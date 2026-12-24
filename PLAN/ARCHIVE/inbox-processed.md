@@ -3908,3 +3908,6 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 
 - **2026-12-23 · test failure · refs M907 · from natron-executor-4**
   `Tests/gui/scene_viewer_select.py` fails on main 3c9414dcc5 (fast run in ne4/m906-main-repeats, 3/3) and on M906 - Gate Flakes Round 2 (run 51447638630): "a click in the corner clears the selection (got ['/World/Box'])" and the follow-on "F with nothing selected frames everything". Diagnosis (consultant): after F frames the ball, the Box fills the view's top-left, so the hard-coded `corner = QPoint(2, 2)` (script :193, reused :246) is no longer empty; fix is test-only — pick an empty corner after F (e.g. `QPoint(v.width() - 3, 2)`, or try the four corners and use the first that clicks to `[]`).
+
+- [ ] 2026-12-23 change-request (natron-executor-4) refs: M1015
+  Tag the follow-up row M1015 - Gate Flakes Round 3 with Epic E14 (same as M906 - Gate Flakes Round 2).

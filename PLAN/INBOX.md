@@ -1,8 +1,5 @@
 ## Pending
 
-- [ ] 2026-12-23 change-request (natron-executor-4) refs: M1015
-  Tag the follow-up row M1015 - Gate Flakes Round 3 with Epic E14 (same as M906 - Gate Flakes Round 2).
-
 - **type:** change-request
   **refs:** M916
   **from:** natron-executor-2, 2026-12-23

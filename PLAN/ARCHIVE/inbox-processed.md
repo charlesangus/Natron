@@ -3918,3 +3918,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 - 2026-12-23 — flake: F11 - Texture Painting release gate rerun (run 51363616289, at bbc58f4d8b): `m709_unthreaded_viewer_close` floatPane 123.7 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). Also `f11_texture_painting_example` failed for real: F33 - Graph Diff And Merge removed `Effect.setLabel`; fixed on the F11 branch. refs: M983, M981
 
 - 2026-12-23 — flake: F11 - Texture Painting release gate (run 51318715457, at e1ff48da06) failed `m709_unthreaded_viewer_close` floatPane at 126.4 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). refs: M983, M981
+
+- 2026-12-22 — flake: F11 - Texture Painting release gate (run 51224338280, at 04d6f34e14) failed `m709_unthreaded_viewer_close` floatPane at 137.5 ms against 100 ms (evidence for M983 - Viewer Float Slowdown), and `node_icons_present` again on main's iconless USDMaterialSettings and USDRenderGeometrySettings. refs: M983, M981

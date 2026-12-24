@@ -11,5 +11,6 @@ Approach: bisect by running m709 alone (`--from-run <gate run> --gui`) against g
 Sightings against the 100 ms limit (inbox, 2026-12-22/23):
 - F11 - Texture Painting release gate rerun 51363616289 (bbc58f4d8b): floatPane 123.7 ms.
 - F11 - Texture Painting release gate 51318715457 (e1ff48da06): floatPane 126.4 ms.
+- F11 - Texture Painting release gate 51224338280 (04d6f34e14): floatPane 137.5 ms.
 
 Blocked on: F11 - Texture Painting landing (Deps M879), and the bisect or profile above naming the cause.

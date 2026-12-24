@@ -69,7 +69,7 @@ Code (2026-12-03):
   - verify: GUI script below; `m511_viewer_toolbar_fit.py` still passes.
   - size: M
 
-- [ ] M739.P1.T4 — Plate GUI script
+- [x] M739.P1.T4 — Plate GUI script
   - files: `Tests/gui/m739_plate_background.py`
   - approach: viewer input 1 = a Constant red at 1920x1080, a scene with a camera and a small cube; look
     through, enable the plate: a corner pixel is red and a pixel at the cube's centre is not; change the

@@ -48,7 +48,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: nine PNGs exist, 128x128, pass the centring check; the 24 px montage is looked at, with the pair icons clearly related and not identical to GeoSolverBegin/End; the specs compile.
   - size: M
 
-- [ ] M825.P1.T4 — VDB and VolumeWrangle icons
+- [x] M825.P1.T4 — VDB and VolumeWrangle icons (8be32d3ec6)
   - files: new `tools/icons/src/VDB{Analysis,Combine,Convert,FromParticles,FromPolygons,Read,Rename,Resample,ReshapeSDF,SmoothSDF,Write}.svg` and `VolumeWrangle.svg`; matching PNGs in `Gui/Resources/Images/NativeNodes/`; `Engine/Nodes/Geometry/VDB{Analysis,Combine,Convert,FromParticles,FromPolygons,Read,Rename,Resample,ReshapeSDF,SmoothSDF,Write}.h`, `Engine/Nodes/Geometry/VolumeWrangle.h`; `tools/icons/src/SOURCES.txt`
   - approach: reuse the voxel-cloud motif of the existing `natron/vdb.svg` glyph in `Gui/Resources/Icons/` (a solid cloud breaking into voxel squares) as the base, with one mark each: Analysis (a magnifier or a chart tick), Combine (two overlapping clouds), Convert (an arrow between a cloud and a mesh triangle), FromParticles (dots feeding the cloud), FromPolygons (a triangle feeding the cloud), Read and Write (the arrow in and out, as the Read icon of M825.P1.T3), Rename (a text caret), Resample (a grid of different density), ReshapeSDF (a morphing outline), SmoothSDF (a soft wave edge), VolumeWrangle (the prompt of `GeoWrangle`'s icon over the cloud). Spec edit and render as in M825.P1.T1.
   - verify: twelve PNGs exist, 128x128, pass the centring check; the 24 px montage is looked at, the VDB family reads as a family and each member is distinguishable; the specs compile.

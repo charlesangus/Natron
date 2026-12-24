@@ -16,8 +16,8 @@ on:
 concurrency:
   # Only PR runs share a group, so a newer push supersedes an older one.
   # Every other run gets a group of its own: a shared group holds just one
-  # pending run and silently replaces it, which would drop a merge to main
-  # from beta-release.yml's workflow_run trigger and skip its beta.
+  # pending run and silently replaces it, which would drop the run for a
+  # merge to main.
   group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -85,7 +85,7 @@ jobs:
       CCACHE_MAXSIZE: 3G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
+      # Split DWARF and mold (NATRON_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
       # link from ~14 GB peak to ~6.5 GB; one link at a time keeps it clear of the compiles running beside it.
       NATRON_LINK_JOBS: 1
 
@@ -154,15 +154,25 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       # build/assets is not just downloads: fetch-assets.sh compiles the
       # openfx-io plugin bundle from pinned source (see that script's
       # header for why the prebuilt one can't be used), and the BaseTest
       # ctest cases fail without it. Caching turns the fetch step into a
       # stamp check on a hit instead of a few minutes of cmake per run.
       #
-      # Keyed on fetch-assets.sh's own hash, which covers BOTH the pinned
-      # SHAs and the build recipe -- change either and the cache
-      # correctly misses and rebuilds. Only the output dir is
+      # Keyed on the pins hash and the recipe key; a miss restores the
+      # newest older entry and fetch-assets.sh rebuilds only what is stale.
+      # Only the output dir is
       # cached, not build/assets in full: plugin-src/ is 62 MB of
       # checkouts and object files needed solely to *produce* Plugins/,
       # and nothing reads it on a hit. The cached dir is ~52 MB,
@@ -190,7 +200,9 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -283,14 +295,15 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Saved release entries are ~2.0 GB (nightly.yml uses the same cap and
-      # the same key family), so 3G matches the debug job. Only main pushes
+      # Saved release entries are ~2.0 GB (release.yml uses the same cap and
+      # restores this family), so 3G matches the debug job. Only main pushes
       # save one (see Save ccache), so this family holds one entry beside
       # the debug ones and stays inside the 10 GB per-repository quota.
       CCACHE_MAXSIZE: 3G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      # Split DWARF and mold (NATRON_LINK_LOW_MEMORY) also apply to this RelWithDebInfo link.
       NATRON_LINK_JOBS: 1
 
     steps:
@@ -300,7 +313,7 @@ jobs:
           submodules: recursive
 
       # Same key scheme as the debug job's ccache, in the release family that
-      # nightly.yml also writes: the branch's last entry, then main's.
+      # release.yml restores: the branch's last entry, then main's.
       - name: Order ccache restore keys
         id: ccache_keys
         env:
@@ -326,6 +339,16 @@ jobs:
         run: tools/ci/ccache-remote-setup.sh
 
       # Same assets and key as the debug job; see the comments there.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -337,7 +360,9 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -405,6 +430,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -412,6 +439,16 @@ jobs:
           git lfs pull
 
       # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -423,7 +460,9 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

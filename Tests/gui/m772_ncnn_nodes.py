@@ -1,6 +1,6 @@
 """The AI nodes on ncnn, with AI Device set to CPU and then to Vulkan.
 
-Preferences: the AI Device menu lists Vulkan. The GPU device menu, whose order AI GPU Index counts,
+Preferences: the AI Device menu lists Vulkan. The GPU device menu, whose order AI Gpu Index counts,
 is reported so a hidden software device (lavapipe) shows in the results.
 
 Each node downloads its model through the node's Download Model button (the real downloader, from
@@ -124,8 +124,8 @@ try:
         require(got == option_id, "%s's %s is %s (got %s)" % (node.getLabel(), name, option_id, got))
 
     def set_device(device):
-        pick_setting("aiDevice", device)
-        settings.getParam("aiGpuIndex").setValue(0)
+        pick_setting("AIDevice", device)
+        settings.getParam("AIGpuIndex").setValue(0)
         QApplication.processEvents()
 
     def pick_setting(name, option_id):
@@ -273,7 +273,7 @@ try:
         no_device = NO_DEVICE_TEXT in after
         gpu_failed = [line for line in after.splitlines() if GPU_FALLBACK_TEXT in line and package in line]
         retries = after.count(TILE_RETRY_TEXT) - before.count(TILE_RETRY_TEXT)
-        check(not no_device, "%s: AI Device Vulkan with AI GPU Index 0 finds a Vulkan device (no %r in the error log)" % (
+        check(not no_device, "%s: AI Device Vulkan with AI Gpu Index 0 finds a Vulkan device (no %r in the error log)" % (
             label, NO_DEVICE_TEXT))
         check(not gpu_failed, "%s: %s did not fall back from Vulkan to the CPU (%r)" % (label, package, gpu_failed[:1]))
         check(retries == 0, "%s: no tile was retried on the CPU (%d new %r)" % (label, retries, TILE_RETRY_TEXT))
@@ -316,8 +316,8 @@ try:
 
     def section_preferences():
         gt.section("preferences")
-        ids = option_ids(settings.getParam("aiDevice"))
-        check("vulkan" in ids and "cpu" in ids, "the aiDevice setting has cpu and vulkan entries (%r)" % (ids,))
+        ids = option_ids(settings.getParam("AIDevice"))
+        check("vulkan" in ids and "cpu" in ids, "the AIDevice setting has cpu and vulkan entries (%r)" % (ids,))
         QMetaObject.invokeMethod(gui_widget(), "showSettings")
         ok = yield ("until", lambda: open_prefs() is not None, POLL_TIMEOUT_S)
         prefs = open_prefs()
@@ -328,7 +328,7 @@ try:
         gpu_menus = [items for items in visible_combos(prefs) if items and items[0] == "Automatic"]
         if gpu_menus:
             devices = gpu_menus[0][1:]
-            report("NOTE GPU device menu (AI GPU Index counts these from 0): %r" % (devices,))
+            report("NOTE GPU device menu (AI Gpu Index counts these from 0): %r" % (devices,))
             software = [d for d in devices if "(CPU)" in d]
             if not devices:
                 report("NOTE the GPU device menu lists no Vulkan device: AI Device Vulkan has nothing to run on")
@@ -344,7 +344,7 @@ try:
         if menus:
             check("Vulkan" in menus[0], "the AI Device menu lists Vulkan (%r)" % (menus[0],))
         gt.shot("m772-prefs-ai.png")
-        providers = settings.getParam("aiDetectedProviders")
+        providers = settings.getParam("AIDetectedProviders")
         if providers is not None:
             report("NOTE AI Detected Providers: %r" % (
                 providers.getValue(),))
@@ -651,8 +651,8 @@ try:
         yield from section_preferences()
 
         gt.section("setup")
-        ai_enabled = settings.getParam("aiEnabled")
-        require(ai_enabled is not None, "Settings has a parameter named aiEnabled")
+        ai_enabled = settings.getParam("AIEnabled")
+        require(ai_enabled is not None, "Settings has a parameter named AIEnabled")
         ai_enabled.setValue(True)
         require(ai_enabled.getValue(), "AI is enabled in Preferences")
         report("NOTE models folder: " + models_dir())

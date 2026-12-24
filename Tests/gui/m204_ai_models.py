@@ -140,8 +140,8 @@ try:
     def steps():
         gt.section("ai-models")
         settings = NatronEngine.natron.getSettings()
-        defaults_param = settings.getParam("aiDefaultModels")
-        require(defaults_param is not None, "Settings has a parameter named aiDefaultModels")
+        defaults_param = settings.getParam("AIDefaultModels")
+        require(defaults_param is not None, "Settings has a parameter named AIDefaultModels")
 
         ok = yield ("until", lambda: node_graph_up() and gui_widget() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the main window and node graph are on screen")
@@ -222,7 +222,7 @@ try:
         yield ("sleep", SETTLE_MS)
         stored = json.loads(defaults_param.getValue() or "{}")
         check(stored.get("denoise") == FIXTURE_DENOISE,
-              "picking Default stores the model in aiDefaultModels (got %r)" % (stored,))
+              "picking Default stores the model in AIDefaultModels (got %r)" % (stored,))
 
         QTimer.singleShot(0, delete.click)
         ok = yield ("until", lambda: modal("aiModelDeleteConfirm") is not None, POLL_TIMEOUT_S)

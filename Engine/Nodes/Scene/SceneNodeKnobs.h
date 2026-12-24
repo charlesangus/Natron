@@ -87,8 +87,16 @@ struct SceneTransformKnobs {
     void create(KnobHolder* holder,
                 const KnobPagePtr& page);
 
+    // The same knobs, as children of a group.
+    void create(KnobHolder* holder,
+                const KnobGroupPtr& group);
+
     // Hides and disables the knobs, for a prim that has no transform.
     void setSecret(bool secret) const;
+
+private:
+    void createIn(KnobHolder* holder,
+                  const std::function<void(const KnobIPtr&)>& add);
 };
 
 /**
@@ -163,11 +171,13 @@ ChoiceOption makeSceneUnsearchedOption(std::size_t unsearched,
 bool isSceneUnsearchedOption(const std::string& id);
 
 /**
- * @brief One thread that runs a node's scene jobs one at a time, started on the first post().
- * It holds the running job and at most one waiting: a post() replaces the waiting one, which is
- * then dropped. stop() drops the waiting job and lets the thread end once the running one
- * returns, without waiting for it: the owner cancels that one first, and its jobs reach the owner
- * through weak references only. joinAll() waits for every such thread at application shutdown.
+ * @brief Runs a node's scene jobs one at a time and in the order posted, on a pool of threads
+ * every worker of the process shares (poolCapacity() at most, made as jobs need them). A worker
+ * holds the running job and at most one waiting: a post() replaces the waiting one, which is
+ * then dropped. stop() drops the waiting job and returns without waiting for the running one:
+ * the owner cancels that one first, and its jobs reach the owner through weak references only.
+ * joinAll() waits for the pool's threads at application shutdown. When no thread can be made
+ * while the pool has none, a post() runs its job on the calling thread.
  * Each job belongs to an app and holds it while it runs, so it never sees that app destroyed: a
  * job whose app is gone or retired (retireApp()) is dropped instead of run.
  **/
@@ -229,6 +239,24 @@ public:
      **/
     static bool joinAll(int timeoutMs);
 
+    // Starts a thread running the given function to its end, detached; throws std::system_error when it cannot.
+    typedef std::function<void(const std::function<void()>&)> ThreadFactory;
+
+    // Replaces how the pool starts its threads; an empty factory restores std::thread. For tests.
+    static void setThreadFactoryForTests(const ThreadFactory& factory);
+
+    /**
+     * @brief Ends the pool's threads once they are idle, waiting up to timeoutMs, so that the next
+     * post() starts threads with the current factory. False on timeout. For tests.
+     **/
+    static bool resetPoolForTests(int timeoutMs);
+
+    // The most threads the pool runs: the hardware thread count, kept within [4, 16].
+    static std::size_t poolCapacity();
+
+    // The pool's threads started and not yet ended. For tests.
+    static std::size_t poolThreadCount();
+
     /**
      * @brief Drops app's waiting jobs and every job of app posted from now on, then waits, with the
      * Python GIL released, up to timeoutMs for its running ones, without stopping the workers.
@@ -262,7 +290,7 @@ public:
     struct Implementation;
 
 private:
-    // Shared with the thread, which outlives the worker once stopped.
+    // Shared with the pool while the worker's jobs are queued or running, which can outlive the worker once stopped.
     std::shared_ptr<Implementation> _imp;
 };
 

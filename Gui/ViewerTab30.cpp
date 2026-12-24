@@ -98,7 +98,7 @@ containsName(const std::vector<std::string>& names,
 // The widest names run to 35 characters, which would make the toolbar row wider than a typical
 // screen. Cap each combo's width and elide the middle of the text; the tooltip and the popup
 // list keep the full names. A fixed width also stops the combo resizing as the selection changes.
-const int kMenuMaxWidth = 180;
+const int kMenuMaxWidth = 160;
 
 void
 fitMenuToItems(ComboBox* menu)
@@ -367,7 +367,9 @@ ViewerTab::getChannelsString(DisplayChannelsEnum c)
     case eDisplayChannelsY:
 
         return "Luminance";
-        break;
+    case eDisplayChannelsMatte:
+
+        return "Matte";
     default:
 
         return "";
@@ -385,11 +387,19 @@ ViewerTab::getChannelsString() const
 void
 ViewerTab::setChannels(const std::string & channelsStr)
 {
-    int index = _imp->viewerChannels->itemIndex( QString::fromUtf8( channelsStr.c_str() ) );
+    // The names are the knob's choice IDs; the toolbar menu labels some of them differently (Red for R).
+    KnobChoicePtr knob = _imp->viewerKnob<KnobChoice>(kViewerParamDisplayChannels);
+    if (!knob) {
+        return;
+    }
+    const std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();
+    for (int index = 0; index < (int)entries.size(); ++index) {
+        if (entries[index].id == channelsStr) {
+            _imp->setViewerValue<int>(kViewerParamDisplayChannels, index);
+            _imp->setViewerValue<int>(kViewerParamDisplayChannelsB, index);
 
-    if (index != -1) {
-        _imp->setViewerValue<int>(kViewerParamDisplayChannels, index);
-        _imp->setViewerValue<int>(kViewerParamDisplayChannelsB, index);
+            return;
+        }
     }
 }
 

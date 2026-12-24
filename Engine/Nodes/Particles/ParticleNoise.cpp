@@ -588,11 +588,11 @@ ParticleNoise::initializeKnobs()
     _output = geoOpsAddChoiceKnob(this, page, tr("Output"), kParticleNoiseParamOutput,
                                   tr("Cellular only: what the noise value is made of."),
                                   choiceOptions(kOutputs, (std::size_t)NoiseCore::kNoiseCellularRanked), defaults.output);
-    _rank0 = geoOpsAddIntKnob(this, page, tr("Rank 0"), kParticleNoiseParamRank0,
+    _rank0 = geoOpsAddIntKnob(this, page, tr("Rank0"), kParticleNoiseParamRank0,
                               tr("Ranked cellular outputs only: the rank of the first feature distance, 0 being the "
                                  "nearest. The lower of Rank 0 and Rank 1 is always read as Rank 0."),
                               defaults.rank0, 0, NoiseCore::kNoiseMaxRank, NoiseCore::kNoiseMaxRank);
-    _rank1 = geoOpsAddIntKnob(this, page, tr("Rank 1"), kParticleNoiseParamRank1,
+    _rank1 = geoOpsAddIntKnob(this, page, tr("Rank1"), kParticleNoiseParamRank1,
                               tr("Ranked cellular outputs only: the rank of the second feature distance, 0 being the "
                                  "nearest. The higher of Rank 0 and Rank 1 is always read as Rank 1."),
                               defaults.rank1, 0, NoiseCore::kNoiseMaxRank, NoiseCore::kNoiseMaxRank);

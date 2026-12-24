@@ -31,6 +31,11 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EffectInstance.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NodeSpec.h"
+
 #include "Gui/Edge.h"
 
 NATRON_NAMESPACE_ENTER
@@ -57,7 +62,13 @@ ConnectorLayout::hitEdge(const Edge* edge,
                          double danglingGrabRadius,
                          double* dist2) const
 {
-    return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
+    if (!edge->isPipe()) {
+        return hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, dist2);
+    }
+    // A pipe is reached along the path it is drawn as, which joins two connected nodes.
+    *dist2 = Edge::dist2ToPath(edge->mapToScene(edge->getPipePath()), scenePos);
+
+    return edge->isScenePointOnArrowhead(scenePos) || !(*dist2 > grabRadius * grabRadius);
 }
 
 bool
@@ -84,6 +95,38 @@ ConnectorLayout::highlightConnectors(const std::vector<ConnectorHit>& /*connecto
 void
 ConnectorLayout::clearConnectorHighlights()
 {
+}
+
+VariadicRun
+variadicRun(const NodePtr& node)
+{
+    VariadicRun run;
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+    if (!spec) {
+        return run;
+    }
+    const std::vector<NodeWPtr>& connections = node->getGuiInputs();
+    const int inputCount = node->getNInputs();
+    for (int i = 0; i < inputCount; ++i) {
+        const NodeSpec::ResolvedInput resolved = spec->resolveInput(i);
+        if (!resolved.spec || (resolved.spec->role != InputRole::Variadic)) {
+            continue;
+        }
+        if (run.first < 0) {
+            run.first = i;
+        }
+        run.last = i;
+        if ((i < (int)connections.size()) && connections[i].lock()) {
+            run.lastConnected = i;
+        }
+    }
+    if (run.first >= 0) {
+        run.spare = (run.lastConnected < 0) ? run.first : ((run.lastConnected < run.last) ? run.lastConnected + 1 : -1);
+    }
+
+    return run;
 }
 
 NATRON_NAMESPACE_EXIT

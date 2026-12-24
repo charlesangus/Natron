@@ -79,6 +79,7 @@ const Viewer3DAction kViewer3DActions[] = {
     { kShortcutIDMouseViewer3DAddToSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DToggleSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DMarquee, eMouseGestureDrag },
+    { kShortcutIDMouseViewer3DSetCloneSource, eMouseGestureClick },
 };
 
 class ShortcutSettingsTest
@@ -292,6 +293,15 @@ TEST(Viewer3DNavigationPresetTest, PresetsFollowTheirApplications)
     EXPECT_EQ(QString::fromUtf8("Space+LeftButton"), mouseBindingToString(b.front(), false));
 }
 
+TEST(Viewer3DNavigationPresetTest, CloneSourceIsShiftCtrlLeftInEveryPreset)
+{
+    for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
+        std::vector<MouseBinding> b;
+        ASSERT_TRUE(getViewer3DNavigationPresetBindings(preset, QString::fromUtf8(kShortcutIDMouseViewer3DSetCloneSource), &b)) << "preset " << preset;
+        expectBindings({ binding(Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton) }, b);
+    }
+}
+
 TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 {
     MouseAction tumble;
@@ -329,7 +339,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(53), keys.size());
+    ASSERT_EQ(std::size_t(54), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;

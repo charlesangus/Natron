@@ -15,6 +15,13 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
 - Camera (`camera`): one of the input scene's cameras, authored as the prim's
   `camera` relationship. If the scene loses a chosen camera, the camera stays
   chosen and a USDRender using the prim reports an error that names its path.
+  With no camera chosen, the prim names no camera, and a USDRender using it
+  fails with an error saying the prim names no camera to render through until
+  one is chosen. The menu picks the scene's first camera once it lists the
+  scene's cameras. Until then, and while the scene has no camera or its
+  cameras sit inside payloads that are not loaded (the menu then shows only
+  the note about unsearched payloads), no camera is chosen and the error
+  stays. Loading those payloads or choosing a camera clears it.
 - Format (`NatronParamFormatChoice`, `NatronParamFormatSize`,
   `NatronParamFormatPar`): the resolution and pixel aspect ratio, authored as
   `resolution` and `pixelAspectRatio`. The project's format is the default.
@@ -30,17 +37,41 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
     instead and shows a warning.
 - Data Window (`dataWindow`): the part of the format to render, in normalized
   coordinates (`dataWindowNDC`).
-- Disable Motion Blur (`disableMotionBlur`) and Disable Depth Of Field
-  (`disableDepthOfField`): authored for renderers and tools that read them.
-  USDRender always renders the whole format and does not read these three
-  attributes (Data Window and the two Disable switches).
+- Disable Motion Blur (`disableMotionBlur`): authored as the prim's
+  `disableMotionBlur`. It also closes the render camera's shutter at the
+  frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and
+  Natron Utility follow, so they all render without motion blur. This wins
+  over Override Shutter.
+- Override Shutter (`overrideShutter`, off by default), Shutter Open
+  (`shutterOpen`, -0.25) and Shutter Close (`shutterClose`, 0.25): when on,
+  the render camera's shutter is replaced by these two values for every
+  renderer. They are in frames relative to the frame rendered and are
+  authored as an `over` of the camera's `shutter:open` and `shutter:close`
+  (doubles) in this node's layer. The render camera is the camera a
+  USDRender renders through: the Camera knob's camera when one is chosen.
+  With no camera chosen and Make Active off, it is the first camera of the
+  input scene at this node, the one a USDRender without an active render
+  settings prim falls back to. A camera added after this node that comes
+  first in the scene is the one USDRender renders through, and it has no
+  override from this node. With no camera chosen and Make Active on, no
+  shutter is authored: a USDRender using the prim fails because it names no
+  camera. Nor is one authored when the input has no camera. Disable Motion
+  Blur closes the same camera's shutter. A Shutter Close that is not after
+  Shutter Open renders without motion blur, and the node shows a warning. A
+  camera node placed after this node authors its own shutter, which wins. A viewer looking through another
+  camera keeps that camera's shutter.
+- Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
+  tools that read it. USDRender always renders the whole format and does not
+  read Data Window or Disable Depth Of Field.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
-  `cycles:background:transparent` for Cycles and
-  `storm:domeLightCameraVisibility` for Storm, and wins over the Transparent
-  setting on the Cycles tab. Off, it authors neither, and each renderer keeps
-  its own default.
+  `cycles:background:transparent` for Cycles,
+  `storm:domeLightCameraVisibility` for Storm and
+  `natronUtility:domeLightCameraVisibility` for Natron Utility, and wins over
+  the Transparent setting on the Cycles tab. Natron Utility still shows the
+  dome in reflections and through refractive surfaces. Off, it authors none of
+  them, and each renderer keeps its own default.
 - Default Renderer (`defaultRenderer`): the renderer for the prim, authored as
   `natron:renderer`. Storm is the default. If the chosen renderer is not
   installed or cannot run here, it stays chosen and is marked unavailable.
@@ -65,13 +96,13 @@ takes this node's source, data type and layer.
 - One group per installed renderer that Natron knows the AOVs of (Cycles AOVs,
   MoonRay AOVs, Storm AOVs, ...), with a switch per AOV. The list is the
   renderer's own when its delegate publishes one, else the AOVs Natron knows it
-  renders. A switch's script name is the renderer's prefix, `Aov` and the AOV's
-  name without the renderer's namespace (`cyclesAovAo` for `cycles:ao`,
-  `cyclesAovDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAovP`).
+  renders. A switch's script name is the renderer's prefix, `AOVs` and the AOV's
+  name without the renderer's namespace (`cyclesAOVsAO` for `cycles:ao`,
+  `cyclesAOVsDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAOVsP`).
 - A ticked AOV is authored in the renderer's namespace (`cycles:normal`,
   `moonray:P`), so other renderers leave it out: ticks for several renderers
   can sit on one node, and each render takes only its own.
-- Custom AOVs (`customAovs`): a table of RenderVars the groups do not list, one
+- Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an
   AOV in a renderer's namespace (`moonray:albedo`), which only that renderer
   renders. Source Type is `raw`, `primvar` or `lpe`; empty is `raw`. Data Type
@@ -112,9 +143,9 @@ with no settings says only that.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
   up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
   how far rays go on past the first surface they meet.
-- Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
-  and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
-  Deformation Motion Blur to turn each kind of motion off.
+- Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
+  and Deformation Motion Blur to turn each kind of motion off. The shutter is
+  the render camera's (see Override Shutter above).
 - Subdivision: Subdiv Level (0, the cage as authored) and Max Subdiv
   Triangles, the most one mesh refines to.
 - Projection: Camera, Spherical, Cylindrical or UV Unwrap, and Overscan, the
@@ -141,10 +172,11 @@ with no settings says only that.
   - Clamping: the brightness limits on samples, against fireflies.
   - Caustics: reflective and refractive caustics, and Filter Glossy.
   - Fast GI: the approximation of distant indirect light.
-- Lights: Match Light Levels, Use Light Tree and Light Sampling Threshold.
-  Match Light Levels, on by default, lights the scene as brightly as Storm
-  does for the same lights and exposure. Off, dome lights are about 3.14 times
-  brighter and distant lights 4 times brighter.
+- Lights: Light Unit Parity, Use Light Tree and Light Sampling Threshold.
+  Light Unit Parity, on by default, lights the scene at the levels the lights'
+  USD intensity, exposure and normalization describe. Off, light values pass
+  to Cycles unchanged: dome lights are about 3.14 times brighter and distant
+  lights 4 times brighter.
 - Volumes: ray marching and its steps.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are diced.
 - Path Guiding: this build of Cycles has no path guiding, so these controls
@@ -166,7 +198,8 @@ with no settings says only that.
   through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
-- Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.
+- Advanced: sampling pattern, minimum bounces and pixel jitter. Cycles blurs whenever the
+  render camera's shutter is open.
   - Sample Subset: rendering part of the sample sequence. Only Sample Offset
     has an effect.
 - Other Settings: every other setting Cycles declares.
@@ -191,6 +224,10 @@ with no settings says only that.
   ray; lower merges more of them and gives smaller deep images, with a coarser
   fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
+  Light Unit Parity, on by default, lights normalized lights at the levels
+  their USD intensity describes. Off, light values pass to MoonRay unchanged,
+  and it lights them at its own levels: normalized distant lights about 3.14
+  times brighter, and normalized area lights far brighter still.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,
   so closed glass loses its exit surface and no longer refracts.
@@ -202,13 +239,42 @@ with no settings says only that.
 - Logging: log levels and writing the scene to an RDLA file.
 - Other Settings: every other setting MoonRay declares.
 
-### Storm and other renderers
+### Storm
+
+The Storm tab starts with a Settings group of Natron's own Storm settings,
+which USDRender reads from the prim:
+
+- Samples (`stormSamples`, authored as `storm:samples`): 1 by default. How many
+  passes Storm renders and averages into each frame, each sampling its pixels
+  at another place within them, which smooths the edges of what it draws. At 1
+  the frame is one pass through pixel centres. The last pass samples the pixel
+  centres, and the depth, primId and other AOVs are that pass's alone: only
+  the colour is averaged.
+- Motion Blur (`stormMotionBlur`, authored as `storm:motionBlur`): off by
+  default. Spreads Storm's passes over the render camera's shutter, its
+  `shutter:open` to `shutter:close` around the frame, which USDCamera sets with
+  Shutter and Shutter Position. Samples is the one count for both: each pass is
+  at its own time within the shutter and samples its pixels at its own place,
+  so Samples 8 is 8 passes, not 8 per time. The pass nearest the frame gives
+  the depth, primId and other AOVs. Motion Blur needs Samples above 1. A closed
+  shutter (Shutter Close not after Shutter Open) blurs nothing and USDRender
+  warns of it. With Disable Motion Blur on, the passes stay at the frame, only
+  smoothing edges, and there is no warning.
+
+The settings Storm declares follow in groups chosen from their names, as for
+the other renderers below: Volumes, Lights and Performance.
+
+Storm's Lights group also holds Light Unit Parity (`stormLightUnitParity`), on
+by default, which lights normalized sphere lights at the levels their USD
+intensity describes. Off, light values pass to Storm unchanged, and it lights a
+normalized sphere light 4 times brighter.
+
+### Other renderers
 
 These tabs have no hand-picked groups. Each setting goes in a group chosen from
 its name, and only groups with a setting appear: Denoise, Path Guiding, Volumes,
 Bounces, Clamping, Lights, Sampling, Filtering, Motion, Performance and Logging.
-A setting whose name matches none of them goes in Other Settings. Storm, for
-example, has Volumes, Lights and Performance.
+A setting whose name matches none of them goes in Other Settings.
 
 ### Script names and attributes
 

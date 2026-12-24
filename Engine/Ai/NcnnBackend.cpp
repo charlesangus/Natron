@@ -309,7 +309,7 @@ private:
     bool _held = false;
 };
 
-// Natron's Vulkan devices, numbered as the GPU device menu and the AI GPU Index count them.
+// Natron's Vulkan devices, numbered as the GPU device menu and the AI Gpu Index count them.
 const std::vector<GpuDeviceSummary>&
 natronGpus()
 {
@@ -391,7 +391,7 @@ runGpu(const AiSessionOptions& options)
     }
     std::optional<VulkanGpu> gpu = explicitGpu(gpus, options.gpuIndex);
     if (!gpu) {
-        warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI GPU Index " + std::to_string(options.gpuIndex) + "; models run in their ONNX format instead of with ncnn");
+        warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI Gpu Index " + std::to_string(options.gpuIndex) + "; models run in their ONNX format instead of with ncnn");
     }
 
     return gpu;

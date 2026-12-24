@@ -147,7 +147,7 @@ haveVulkan()
 class AiEnabledSetting {
 public:
     explicit AiEnabledSetting(bool enabled)
-        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled"))
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled"))
         , _was(_knob->getValue())
     {
         _knob->setValue(enabled);

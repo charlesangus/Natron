@@ -84,7 +84,7 @@ OcioSpaceKnobs::create(KnobHolder* holder,
     _choiceMade = choiceMade;
     _defaultHint = description.defaultHint;
 
-    KnobStringPtr configFile = AppManager::createKnob<KnobString>(holder, tr("OCIO Config File"));
+    KnobStringPtr configFile = AppManager::createKnob<KnobString>(holder, tr("Ocio Config File"));
     configFile->setName(kKnobOCIOConfigFile);
     configFile->setAnimationEnabled(false);
     // The project pushes its config to every node after creation and after a load.
@@ -93,7 +93,7 @@ OcioSpaceKnobs::create(KnobHolder* holder,
     page->addKnob(configFile);
     _configFile = configFile;
 
-    KnobStringPtr workingSpace = AppManager::createKnob<KnobString>(holder, tr("Working Colorspace"));
+    KnobStringPtr workingSpace = AppManager::createKnob<KnobString>(holder, tr("Ocio Working Space"));
     workingSpace->setName(kKnobOCIOWorkingSpace);
     workingSpace->setAnimationEnabled(false);
     workingSpace->setIsPersistent(false);
@@ -124,7 +124,7 @@ OcioSpaceKnobs::createContext(KnobHolder* holder,
                                    "Here you can specify the context name (key) and its corresponding value.\n"
                                    "Full details of how to set up contexts and add them to your config can be found in the OpenColorIO documentation:\n"
                                    "http://opencolorio.org/userguide/contexts.html");
-    KnobGroupPtr context = AppManager::createKnob<KnobGroup>(holder, tr("OCIO Context"));
+    KnobGroupPtr context = AppManager::createKnob<KnobGroup>(holder, tr("Ocio Context"));
     context->setName(kNatronOcioParamContext);
     context->setHintToolTip(contextHint);
     context->setDefaultValue(false);
@@ -132,14 +132,14 @@ OcioSpaceKnobs::createContext(KnobHolder* holder,
     _context = context;
     for (int i = 0; i < 4; ++i) {
         const std::string n = std::to_string(i + 1);
-        KnobStringPtr key = AppManager::createKnob<KnobString>(holder, tr("Context Key %1").arg(i + 1));
+        KnobStringPtr key = AppManager::createKnob<KnobString>(holder, tr("Context Key%1").arg(i + 1));
         key->setName("contextKey" + n);
         key->setHintToolTip(contextHint);
         key->setAddNewLine(false);
         context->addKnob(key);
         _contextKeys[i] = key;
 
-        KnobStringPtr value = AppManager::createKnob<KnobString>(holder, tr("Context Value %1").arg(i + 1));
+        KnobStringPtr value = AppManager::createKnob<KnobString>(holder, tr("Context Value%1").arg(i + 1));
         value->setName("contextValue" + n);
         value->setHintToolTip(contextHint);
         context->addKnob(value);

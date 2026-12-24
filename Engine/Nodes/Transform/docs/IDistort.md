@@ -1,7 +1,7 @@
 # IDistort
 
 Displaces the Source by a per-pixel offset read from the UV input. Output pixel (x, y) samples
-the Source at `(x + 0.5 + (u - uvOffset.u) * uvScale.u, y + 0.5 + (v - uvOffset.v) * uvScale.v)`,
+the Source at `(x + 0.5 + (u - UVOffset.u) * UVScale.u, y + 0.5 + (v - UVOffset.v) * UVScale.v)`,
 where u and v are the channels `channelU` and `channelV` select from any layer of the UV input
 (by default rgba.R and rgba.G). A channel the UV input lacks, or a selector set to None, reads 0.
 Offsets are in full-resolution pixels and are multiplied by the render scale.
@@ -16,7 +16,7 @@ black. NaN never reaches the output.
 
 The Source is read over its whole region of definition, and the UV input over the render window
 grown by one pixel. The output keeps the Source's region of definition. With the UV input
-disconnected, both selectors None, or a zero `uvScale`, the node is an identity of the Source.
+disconnected, both selectors None, or a zero `UVScale`, the node is an identity of the Source.
 The host mask and mix apply as for every staged node.
 
 The optional Map input (input 3, after the Mask) scales the displacement per pixel: output pixel
@@ -36,10 +36,17 @@ whole displacement applies and the output is bit for bit the node's without the 
 - The Jacobian takes the Map's gradient with the UV's, from the same neighbouring coordinates, so
   the Map is read one pixel past the render window. A hard Map edge between black and white tears
   the image along it when the displacement is large; soften the Map to bend the image instead.
-- IDistort is a per-pixel warp: it never concatenates with transforms above or below it, and each
-  of those resamples the image on its own.
+- IDistort is a per-pixel warp and offers nothing to concatenate, so a transform below it resamples
+  the image again. Transforms and warps above the Source (Transform, CornerPin, SplineWarp,
+  LensDistortion) fold into its resample: each displaced coordinate is taken on through them and
+  the image above them is sampled once. The Source is then read where they pull its whole region
+  back to. A warp above it over an infinite region of definition fails the render with an error;
+  crop the image above the warp.
 - The GPU reads the Map as an extra input and remaps it with `mapremap.slang`, the CPU's remap
   operation for operation.
+- The GPU samples through concatenated transforms and warps as the CPU does, the chain packed on
+  the host and evaluated per pixel by `warpchain.slang`.
+  With a mask, a mix below 1 or a partial channel selection the node renders on the CPU.
 
 Tolerance:
 

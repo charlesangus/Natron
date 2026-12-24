@@ -34,6 +34,7 @@
 
 #include <QGraphicsScene>
 #include <QHBoxLayout>
+#include <QStatusBar>
 
 #ifdef DEBUG
 #include "Global/FloatingPointExceptions.h"
@@ -57,7 +58,9 @@
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiPrivate.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NotificationButton.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/Splitter.h"
@@ -125,7 +128,10 @@ Gui::setupUi()
     _imp->createScriptEditorGui();
     _imp->createProgressPanelGui();
     _imp->createSceneGraphPanelGui();
+    _imp->createLiveSessionUsersPanelGui();
     _imp->createGeoSpreadsheetPanelGui();
+    _imp->createAssetGalleryPanelGui();
+    _imp->createMessagesPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.
     _imp->createPropertiesBinGui();
 
@@ -138,6 +144,8 @@ Gui::setupUi()
 
     _imp->_errorLog = new LogWindow(0);
     _imp->_errorLog->hide();
+
+    statusBar()->addPermanentWidget(new NotificationButton(this, statusBar()));
 
     createDefaultLayoutInternal(false);
     noteDefaultLayout();
@@ -154,6 +162,11 @@ Gui::setupUi()
     //the same action also clears the ofx plugins caches, they are not the same cache but are used to the same end
 
     QObject::connect( project.get(), SIGNAL(projectNameChanged(QString,bool)), this, SLOT(onProjectNameChanged(QString,bool)) );
+    QObject::connect(project.get(), SIGNAL(mergeConflictsChanged()), this, SLOT(refreshMergeConflictBadges()));
+    QObject::connect(project.get(), SIGNAL(loaded()), this, SLOT(onProjectLoadedForMerge()));
+    QObject::connect(getApp().get(), SIGNAL(liveSessionChanged()), this, SLOT(onLiveSessionChanged()));
+    QObject::connect(getApp().get(), SIGNAL(liveSessionMessage(QString)), this, SLOT(onLiveSessionMessage(QString)));
+    QObject::connect(getApp().get(), SIGNAL(liveSessionEnded(QString)), this, SLOT(onLiveSessionEnded(QString)));
     TimeLinePtr timeline = project->getTimeLine();
     QObject::connect( timeline.get(), SIGNAL(frameChanged(SequenceTime,int)), this, SLOT(renderViewersAndRefreshKnobsAfterTimelineTimeChange(SequenceTime,int)) );
     QObject::connect( timeline.get(), SIGNAL(frameAboutToChange()), this, SLOT(onTimelineTimeAboutToChange()) );
@@ -306,6 +319,32 @@ Gui::getLastSelectedGraph() const
     assert( QThread::currentThread() == qApp->thread() );
 
     return _imp->_lastFocusedGraph;
+}
+
+void
+Gui::showLiveSessionPersonalViewer(const NodePtr& node)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (!node) {
+        return;
+    }
+    LiveSessionPresenceTracker* tracker = getLiveSessionPresenceTracker();
+    if (tracker && tracker->getLeader()) {
+        // The viewers were recreated: follow the leader's again instead of the one the reload left current.
+        tracker->applyLeaderViewer();
+
+        return;
+    }
+    ViewerInstance* viewer = node->isEffectViewer();
+    ViewerTab* tab = viewer ? getViewerTabForInstance(viewer) : nullptr;
+    if (!tab) {
+        return;
+    }
+    TabWidget* pane = tab->getParentPane();
+    if (pane && (pane->currentWidget() != tab)) {
+        pane->setCurrentWidget(tab);
+    }
+    setActiveViewer(tab);
 }
 
 void

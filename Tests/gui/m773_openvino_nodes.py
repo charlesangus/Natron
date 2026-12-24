@@ -322,12 +322,12 @@ try:
 
     def section_preferences():
         gt.section("preferences")
-        choice = settings.getParam("aiDevice")
+        choice = settings.getParam("AIDevice")
         ids = option_ids(choice)
         check("cpu" in ids and "openvino" not in [i.lower() for i in ids],
-              "the aiDevice setting has a cpu entry and no openvino entry (%r)" % (ids,))
-        providers = settings.getParam("aiDetectedProviders")
-        require(providers is not None, "Settings has a parameter named aiDetectedProviders")
+              "the AIDevice setting has a cpu entry and no openvino entry (%r)" % (ids,))
+        providers = settings.getParam("AIDetectedProviders")
+        require(providers is not None, "Settings has a parameter named AIDetectedProviders")
         ok = yield ("until", lambda: "OpenVINO" in str(providers.getValue()), POLL_TIMEOUT_S)
         check(ok, "AI Detected Providers names OpenVINO (%r)" % (providers.getValue(),))
         QMetaObject.invokeMethod(gui_widget(), "showSettings")
@@ -700,11 +700,11 @@ try:
         require(ok, "the main window and viewer are on screen")
         os.makedirs(WORK, exist_ok=True)
 
-        ai_enabled = settings.getParam("aiEnabled")
-        require(ai_enabled is not None, "Settings has a parameter named aiEnabled")
+        ai_enabled = settings.getParam("AIEnabled")
+        require(ai_enabled is not None, "Settings has a parameter named AIEnabled")
         ai_enabled.setValue(True)
         require(ai_enabled.getValue(), "AI is enabled in Preferences")
-        pick_setting("aiDevice", "cpu")
+        pick_setting("AIDevice", "cpu")
         QApplication.processEvents()
 
         yield from section_preferences()

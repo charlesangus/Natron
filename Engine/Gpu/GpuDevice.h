@@ -269,6 +269,13 @@ public:
     bool supportsRayQuery() const { return info_.rayQuery; }
     bool supportsConditionalRendering() const { return info_.conditionalRendering; }
     bool supportsInt64() const { return info_.shaderInt64; }
+
+    // GpuDeviceInfo::rasterFloatBlend, unless setRasterFloatBlendOffForTests() turned it off. Nodes that draw ask
+    // this rather than the info, so a test can place them as a device without the capability would.
+    bool rasterFloatBlend() const;
+
+    // Makes rasterFloatBlend() false on every device while `off` is true.
+    static void setRasterFloatBlendOffForTests(bool off);
     PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRenderingFn() const { return beginConditionalRendering_; }
     PFN_vkCmdEndConditionalRenderingEXT endConditionalRenderingFn() const { return endConditionalRendering_; }
 

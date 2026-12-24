@@ -56,6 +56,7 @@
 #include "Engine/FrameEntry.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/ScenePayload.h"
@@ -274,6 +275,12 @@ public:
 
     // The input texture textureIndex shows now. Main thread only.
     EffectInstancePtr currentRefinementInput(int textureIndex) const;
+
+    // After the request of age droppedAge was dropped because the hash of input moved from
+    // droppedHash, asks for the current frame again on the main thread, unless a newer request
+    // exists, input is gone, the hash moved back, a request asked for here is still queued, or the
+    // dropped request was made for the last one asked for here.
+    void requestAfterStaleHash(int textureIndex, U64 droppedAge, U64 droppedHash, const EffectInstancePtr& input);
 
     // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
     void showRefinementOverlay(const UpdateViewerParams& params);
@@ -602,6 +609,16 @@ public:
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
     // Only accessed from MT
     RefinementFollowUp refinement;
+    // The request requestAfterStaleHash() last asked for: the ages, per texture, of the requests
+    // made for it, from firstAge to before endAge. Main thread only.
+    struct StaleHashFollowUp {
+        bool made = false;
+        // Set from the request until the queue it went to has been drained; endAge is unset meanwhile.
+        bool asking = false;
+        U64 firstAge[2] = { 0, 0 };
+        U64 endAge[2] = { 0, 0 };
+    };
+    StaleHashFollowUp staleHashFollowUp;
     // Main thread only: whether playback showed a partial pass since it last stopped.
     bool playbackShowedPartial = false;
     // Main thread only: whether each texture shows a sample counter, and the node it counts.
@@ -674,6 +691,7 @@ public:
         KnobChannelSelectWPtr alphaChannel;
         KnobIntWPtr inputs[2]; // input numbers, -1 for none
         KnobStringWPtr lockedInputs[10]; // script names in this viewer's collection, empty for none
+        KnobStringWPtr owner;
         KnobChoiceWPtr operation;
         KnobDoubleWPtr wipeCenter;
         KnobDoubleWPtr wipeAmount;
@@ -704,6 +722,7 @@ public:
         KnobDoubleWPtr fractionPercent;
         KnobChoiceWPtr budgetBoxes;
         KnobBoolWPtr applyCameraExposure;
+        KnobBoolWPtr view3D;
     };
     Knobs knobs;
 
@@ -758,11 +777,13 @@ public:
     bool notifiedWipeDisabled = false;
     // An empty input reads as an image, yet the viewer may keep showing a scene through it.
     bool notifiedHasInputA = false;
+    ViewerInstance::ActiveDisplayEnum notifiedDisplay = ViewerInstance::eActiveDisplayImage;
+    bool notifiedCanSwitchTo3D = false;
 
     // Held from the age check of a scene or geometry evaluation to its publish, so a slower,
     // older evaluation never replaces the detail or scene of a newer one.
     std::mutex scenePublishMutex;
-    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach, geometryLayers
+    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach, lastSceneDisplay*, geometryLayers
     ScenePayload lastScene[2];
     // Made on the first geometry the input of each texture shows.
     std::shared_ptr<GeoViewerLayer> geometryLayers[2];
@@ -770,6 +791,17 @@ public:
     bool lastSceneOk[2];
     SceneLoadSetPtr lastSceneLoadSet[2];
     SceneLoadReachPtr lastSceneReach[2];
+    // The image node whose display source lastScene was evaluated from, and the camera it renders
+    // through. Unset for a scene evaluated from the input itself.
+    NodeWPtr lastSceneDisplaySource[2];
+    std::string lastSceneDisplayCamera[2];
+    std::vector<std::string> lastSceneMessages[2];
+    // One per texture, so each keeps its own memoized binding layers.
+    mutable SceneDisplayBinding displayBinding[2];
+    mutable std::mutex geometryPaintPreviewMutex; // protects geometryPaintPreview and geometryPaintPreviewApplied
+    NodeWPtr geometryPaintPreview;
+    // geometryPaintPreview while it applies; the node this viewer is registered with.
+    NodeWPtr geometryPaintPreviewApplied;
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

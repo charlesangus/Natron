@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -49,13 +50,16 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontPhase.h"
 
 // The GetRenderStats keys, each holding a std::size_t.
 #define kUtilityStatGeometryCount "utilityGeometryCount"
 #define kUtilityStatInstanceCount "utilityInstanceCount"
 #define kUtilityStatTriangleCount "utilityTriangleCount"
+#define kUtilityStatPointCount "utilityPointCount"
 #define kUtilityStatTopologyBuilds "utilityTopologyBuilds"
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
@@ -63,7 +67,9 @@
 #define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
-// Why the last frame did not render on the device asked for, as a std::string; empty when it did.
+// Why the last frame did not render on the device or in the mode asked for, as a std::string; empty when it did.
+#define kUtilityStatFrameWarning "utilityFrameWarning"
+// kUtilityStatFrameWarning and what the prims lack to draw as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatWarning "utilityWarning"
 // What the scene draws other than as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatSceneWarning "utilitySceneWarning"
@@ -119,24 +125,13 @@
 #define kUtilityDefaultPixelSamples 3
 #define kUtilityDefaultFilterWidth 1.5f
 
-// The shutter. The camera's shutter:open and shutter:close are used unless Override Shutter, a bool,
-// is on; then Shutter, a float, is its length in frames, placed by Shutter Offset, a TfToken, one of
-// the four values below; custom opens it Shutter Custom Offset frames, a float, from the frame.
-// Shutter Segments, an int, is the number of times within it the scene is traced at. The three
-// toggles, bools, choose which motion blurs.
-#define kUtilitySettingOverrideShutter "overrideShutter"
-#define kUtilitySettingShutter "shutter"
-#define kUtilitySettingShutterOffset "shutterOffset"
-#define kUtilitySettingShutterCustomOffset "shutterCustomOffset"
+// The shutter is the camera's shutter:open and shutter:close. Shutter Segments, an int, is the
+// number of times within it the scene is traced at. The three toggles, bools, choose which motion
+// blurs.
 #define kUtilitySettingShutterSegments "shutterSegments"
 #define kUtilitySettingCameraMotionBlur "cameraMotionBlur"
 #define kUtilitySettingTransformMotionBlur "transformMotionBlur"
 #define kUtilitySettingDeformationMotionBlur "deformationMotionBlur"
-#define kUtilityShutterCentred "centred"
-#define kUtilityShutterStart "start"
-#define kUtilityShutterEnd "end"
-#define kUtilityShutterCustom "custom"
-#define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
 // What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
@@ -147,6 +142,18 @@
 #define kUtilityMotionVectorsDistance "distance"
 #define kUtilityMotionVectorsVelocity "velocity"
 #define kUtilityMotionVectorsNormalized "normalized"
+
+// How points prims draw: Point Shape and Point Blend, TfTokens, each one of the values below it. A Disc faces the
+// origin of the ray that meets it; a Pixel fills the one pixel its centre projects into, for camera rays alone. Opaque
+// points hide what is behind them; Additive ones add their colour to the frame in front of the nearest surface and
+// leave every data AOV to it.
+#define kUtilitySettingPointShape "pointShape"
+#define kUtilityPointShapeDisc "disc"
+#define kUtilityPointShapeSphere "sphere"
+#define kUtilityPointShapePixel "pixel"
+#define kUtilitySettingPointBlend "pointBlend"
+#define kUtilityPointBlendOpaque "opaque"
+#define kUtilityPointBlendAdditive "additive"
 
 // Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
 // kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
@@ -187,8 +194,13 @@
 // The renderer command that has the delegate drop what it keeps on a lost GPU, so that the device can recover.
 #define kUtilityCommandReleaseLostGpu "releaseLostGpu"
 
+namespace gpu {
+class GpuRuntime;
+}
+
 NATRON_NAMESPACE_ENTER
 
+class UtilityMesh;
 class UtilityRenderBuffer;
 class WavefrontGpu;
 
@@ -213,8 +225,23 @@ public:
      * and the executor lives until dropGpuExecutor() or the param goes.
      **/
     WavefrontGpu* gpuExecutor(std::string* unavailable);
-    // Gives the device's memory back, or lets the application recreate a lost device.
+    /**
+     * @brief Gives the device's memory back, or lets the application recreate a lost device. An executor still
+     * compiling its kernels is not waited for: its thread finishes making it, keeping the runtime held meanwhile,
+     * and destroys it, while the kernels it compiled stay in the device's pipeline cache for the next one.
+     **/
     void dropGpuExecutor();
+
+    /**
+     * @brief Waits up to timeout for the executors still being made on runtime, on the threads dropped params
+     * left them on, to end; false if some still run. A GPU context going away waits for them, for a while, and
+     * leaves its runtime alive if one still runs.
+     **/
+    static bool waitForGpuExecutorsMade(const gpu::GpuRuntime& runtime,
+                                        std::chrono::milliseconds timeout);
+    // For tests: hook, when set, runs on the thread making a GPU executor before it makes it; what it throws
+    // fails the making.
+    static void setGpuExecutorHookForTests(const std::function<void()>& hook);
 
     /**
      * @brief Remembers that scene version could not render on the GPU under budget on the runtime of GPU
@@ -272,6 +299,9 @@ public:
                             bool progressive);
     void frameProgress(std::uint64_t* frame,
                        bool* progressive) const;
+    // What the GPU frame running, or the executor being made for it, reports doing. MT-safe.
+    WavefrontPhase& gpuPhase();
+    const WavefrontPhase& gpuPhase() const;
 
     // What a running frame polls: set by stop() until restart(), and by cancelFrame() until the next
     // frame starts. MT-safe.
@@ -293,6 +323,20 @@ public:
     void syncAgain(const PXR_NS::SdfPath& id,
                    PXR_NS::HdDirtyBits dirtyBits);
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
+
+    /**
+     * @brief The meshes that render as subdivision surfaces, which the render pass dices before each
+     * frame: a mesh adds itself as it syncs and removes itself as it stops subdividing or goes. MT-safe.
+     **/
+    void addDicedMesh(const PXR_NS::SdfPath& id,
+                      UtilityMesh* mesh);
+    void removeDicedMesh(const PXR_NS::SdfPath& id);
+    std::vector<std::pair<PXR_NS::SdfPath, UtilityMesh*>> dicedMeshes() const;
+    // The meshes whose scheme is not none, as each last synced its topology, which turning
+    // Subdivision Surfaces on or off re-syncs. MT-safe.
+    void setSubdivisionScheme(const PXR_NS::SdfPath& id,
+                              bool subdivides);
+    std::vector<PXR_NS::SdfPath> subdivisionMeshes() const;
 
     /**
      * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
@@ -322,6 +366,8 @@ private:
 
     UtilityScene* _scene;
     WavefrontExecutor* _executor;
+    // Before _gpu, as it reports to it until it goes; shared with an executor's making, which may outlive the param.
+    const std::shared_ptr<WavefrontPhase> _gpuPhase;
     // Before _gpu, so that the executor goes before the runtime it was made on may.
     std::shared_ptr<void> _gpuHold;
 #ifdef NATRON_HAVE_GPU
@@ -354,6 +400,9 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _dicedMeshesMutex;
+    std::map<PXR_NS::SdfPath, UtilityMesh*> _dicedMeshes;
+    std::set<PXR_NS::SdfPath> _subdivisionMeshes;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
     PXR_NS::TfTokenVector _cryptomatteAovs;
@@ -393,6 +442,10 @@ public:
 
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
+
+    // For tests only, to reach the delegate an engine made: the most recently constructed one still alive, or
+    // nullptr. It stays valid only while its engine does, which the caller must hold.
+    static UtilityRenderDelegate* lastLive();
 
     // The declared settings, each at the default a delegate holds until one is set.
     static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
@@ -454,6 +507,17 @@ struct UtilityUnwrapTarget {
 };
 
 UtilityUnwrapTarget utilityUnwrapTarget(const PXR_NS::HdRenderDelegate& delegate);
+
+// The subdivision surface settings, as the delegate's settings give them.
+struct UtilitySubdivisionSettings {
+    bool enabled = false;
+    UtilityDicingSettings dicing;
+    // Empty for the render camera.
+    PXR_NS::SdfPath dicingCamera;
+    std::size_t maxTriangles = 0;
+};
+
+UtilitySubdivisionSettings utilitySubdivisionSettings(const PXR_NS::HdRenderDelegate& delegate);
 
 NATRON_NAMESPACE_EXIT
 

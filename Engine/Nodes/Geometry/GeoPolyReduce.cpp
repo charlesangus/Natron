@@ -358,7 +358,7 @@ Reducer::collect(std::string* errorMessage)
         return false;
     }
     GeoElementMask selected;
-    if (!geoSelectElements(_src, eGeoAttribClassPrimitive, _params.group, &selected, errorMessage)) {
+    if (!geoSelectGroupAs(_src, _params.group, eGeoSelectionClassPrimitives, &selected, errorMessage)) {
         return false;
     }
     _processed.assign(_src.elementOffsetSize(eGeoAttribClassPrimitive), 0);
@@ -485,7 +485,7 @@ Reducer::selectFeatures(std::string* errorMessage)
             return true;
         }
         GeoElementMask mask;
-        if (!geoSelectElements(_src, eGeoAttribClassPoint, pattern, &mask, errorMessage)) {
+        if (!geoSelectGroupAs(_src, pattern, eGeoSelectionClassPoints, &mask, errorMessage)) {
             return false;
         }
         for (std::size_t i = 0; i < _pointOffset.size(); ++i) {
@@ -500,11 +500,12 @@ Reducer::selectFeatures(std::string* errorMessage)
         if (isBlank(pattern)) {
             return true;
         }
-        std::set<GeoEdge> selectedEdges;
-        if (!geoSelectEdges(_src, pattern, &selectedEdges, errorMessage)) {
+        GeoGroupSelection selection;
+        if (!geoResolveGroupSelection(_src, pattern, eGeoSelectionClassEdges, { { eGeoSelectionClassEdges }, eGeoSelectionClassEdges },
+                                      &selection, errorMessage)) {
             return false;
         }
-        for (const GeoEdge& e : selectedEdges) {
+        for (const GeoEdge& e : selection.edges(_src)) {
             if (e.p0 < 0 || e.p1 < 0 || static_cast<std::size_t>(std::max(e.p0, e.p1)) >= _localOf.size()) {
                 continue;
             }
@@ -2002,10 +2003,8 @@ GeoPolyReduce::initializeKnobs()
     };
     const QString weightHelp = tr(" Weights have no fixed range: raise one until it has the effect you want.");
 
-    _group = makeString(tr("Group"), kGeoPolyReduceParamGroup,
-                        tr("The polygons to reduce, as a group pattern: group names, element numbers, @attribute comparisons, ! and ^. "
-                           "Empty reduces every polygon. Points shared with polygons outside the group do not move."),
-                        std::string());
+    _group.declare(this, parent, kGeoPolyReduceParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to reduce. Points shared with polygons outside the group do not move."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "targetSeparator");
     {
@@ -2221,7 +2220,7 @@ GeoPolyReduce::readParams(double time,
             *out = knob->getValueAtTime(time, 0, view);
         }
     };
-    text(_group, &p.group);
+    p.group = _group.pattern(time, view);
     if (const KnobChoicePtr knob = _target.lock()) {
         const int value = knob->getValueAtTime(time, 0, view);
         if (value >= static_cast<int>(eGeoPolyReduceTargetPercentPolygons) && value <= static_cast<int>(eGeoPolyReduceTargetPointCount)) {

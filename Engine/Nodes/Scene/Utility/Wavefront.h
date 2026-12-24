@@ -143,6 +143,27 @@ struct WavefrontUnwrap {
 };
 typedef std::shared_ptr<const WavefrontUnwrap> WavefrontUnwrapConstPtr;
 
+// Where a frame's Pixel points land, for Kernels/PointPixels.slang. Each candidate is a placement of a point
+// with its centre in the frame's pixels at steps times spread evenly over the shutter, and every cell of the window
+// its path crosses lists it, so that a ray reads only the points that may lie in its pixel at its time.
+// Candidates that never cross the window are left out.
+struct WavefrontPointPixels {
+    WavefrontRect window;
+    std::uint32_t steps = 1;
+    // Four words per candidate: the geometry's position among the snapshot's geometries, the instance, the
+    // point, and the candidate's first pair in screens.
+    std::vector<std::uint32_t> candidates;
+    // Two floats per candidate and step: x and y in the frame's pixels; NaN behind the camera.
+    std::vector<float> screens;
+    // A cell is 2^cellShift pixels square, starting at the window's corner: one pixel, unless long paths would list
+    // the points in too many.
+    std::uint32_t cellShift = 0;
+    // Cell c, by rows, lists pixelCandidates[pixelOffsets[c]] up to pixelOffsets[c + 1], none twice.
+    std::vector<std::uint32_t> pixelOffsets;
+    std::vector<std::uint32_t> pixelCandidates;
+};
+typedef std::shared_ptr<const WavefrontPointPixels> WavefrontPointPixelsConstPtr;
+
 // What motionFwd and motionBwd measure: the pixels a surface moves per frame; the pixels it moves while
 // the shutter is open; its view-space speed per frame, along the view's x and y; or its pixels per frame
 // over the window's width and height.
@@ -152,6 +173,24 @@ enum class WavefrontMotionVectors {
     Velocity,
     Normalized,
 };
+
+// What a points geometry draws as, and how it combines with the rest; see kUtilitySettingPointShape.
+enum class WavefrontPointShape {
+    Disc,
+    Sphere,
+    Pixel,
+};
+
+enum class WavefrontPointBlend {
+    Opaque,
+    Additive,
+};
+
+inline Tracer::PointShape
+wavefrontTracerPointShape(WavefrontPointShape shape)
+{
+    return shape == WavefrontPointShape::Sphere ? Tracer::PointShape::Sphere : (shape == WavefrontPointShape::Pixel ? Tracer::PointShape::Pixel : Tracer::PointShape::Disc);
+}
 
 // The floats of the cameraRows binding after its world-to-view rows, as wavefrontMotionCameras() lays them out.
 const std::size_t kWavefrontMotionCameraFloats = (kKernelCameraRows - 4) * 4;
@@ -182,11 +221,18 @@ struct WavefrontFrame {
     std::uint32_t maxRayDepth = kWavefrontDefaultMaxRayDepth;
     std::uint32_t reflectionDepth = kWavefrontDefaultReflectionDepth;
     std::uint32_t refractionDepth = kWavefrontDefaultRefractionDepth;
+    // Off, rays from the camera, and those that go straight on through what they meet, show no dome where they
+    // miss: zero colour and alpha. Reflections and refractions still see the domes, which light the scene either way.
+    bool domeCameraVisibility = true;
     WavefrontSampling sampling;
     // A camera that moves over the shutter, as RayGen.slang's cameraSteps binding takes it; empty for one
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
     std::vector<float> cameraSteps;
     WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+    WavefrontPointShape pointShape = WavefrontPointShape::Disc;
+    WavefrontPointBlend pointBlend = WavefrontPointBlend::Opaque;
+    // The Pixel points of a Camera-mapped Ray frame; null for none. wavefrontDrawSamples() fills it in.
+    WavefrontPointPixelsConstPtr pointPixels;
     // The (id, coverage) ranks each pixel of a Cryptomatte level keeps, two to a layer.
     std::uint32_t cryptomatteDepth = kWavefrontDefaultCryptomatteDepth;
     // wavefrontDrawSamples() fills it in from the motion it draws with; all zero, the vectors are zero.
@@ -330,6 +376,9 @@ struct WavefrontTile {
     // The planes of WavefrontAovs::lightGroups, each three floats a pixel of the tile, one after another; null when
     // none are handed over.
     const float* lightGroups = nullptr;
+    // Four floats a pixel that additive points add to its colour sample, over the clear value or the background on
+    // a miss; null without additive points.
+    const float* additiveColor = nullptr;
     // Whether a miss's colour, emission and light groups are the background a dome light shows rather
     // than the film's clear values; a miss's other AOVs stay clear either way.
     bool background = false;
@@ -693,6 +742,16 @@ std::vector<float> wavefrontCameraSteps(const WavefrontFrame& frame,
                                         const WavefrontMotion& motion);
 
 /**
+ * @brief The Pixel points of snapshot, binned for the frame's camera at steps times over the motion's shutter
+ * (one when it is closed); null when there are none, or when stop ended it, which stopped then tells.
+ **/
+WavefrontPointPixelsConstPtr wavefrontPointPixels(const UtilityScene::Snapshot& snapshot,
+                                                  const WavefrontFrame& frame,
+                                                  const WavefrontMotion& motion,
+                                                  const std::atomic<bool>& stop,
+                                                  bool* stopped);
+
+/**
  * @brief How many batches of a frame's passes one submission takes, when each keeps the device busy for about
  * batchNs: as many as fit in targetNs, at least one and at most maxBatches. One while batchNs is unknown (0), so
  * that the device times a batch alone before batches go together. A stop that lands while a submission runs then
@@ -920,7 +979,8 @@ private:
 
 /**
  * @brief Whether the frame's misses show the dome lights' background. A UV unwrap's misses are texels
- * no surface covers, which a bake leaves empty rather than filling with the environment.
+ * no surface covers, which a bake leaves empty rather than filling with the environment, and the camera
+ * sees no dome when WavefrontFrame::domeCameraVisibility is off.
  **/
 bool wavefrontShowsBackground(const WavefrontFrame& frame,
                               const WavefrontShadeTables& tables);

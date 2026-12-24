@@ -16,12 +16,11 @@ import ShadeHit;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, when not 0, shades Project3D plates as
-// a constant colour. deep.x: nonzero for a deep frame, whose camera rays go on through the surfaces that do not
-// end them, each hit being a fragment DeepBins.slang records. deep.y: nonzero for a deep frame of opacity only,
-// whose camera rays sample no lights and bounce off nothing, going on only through the surfaces that do not end
-// them. deep.z: when nonzero, the primId and instanceId of each hit follow the light group planes, a float of
-// each per camera ray.
+// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, the kShade flags. deep.x: nonzero for a
+// deep frame, whose camera rays go on through the surfaces that do not end them, each hit being a fragment
+// DeepBins.slang records. deep.y: nonzero for a deep frame of opacity only, whose camera rays sample no lights and
+// bounce off nothing, going on only through the surfaces that do not end them. deep.z: when nonzero, the primId and
+// instanceId of each hit follow the light group planes, a float of each per camera ray.
 struct ShadeParams
 {
     float4 projection;
@@ -37,6 +36,11 @@ struct ShadeParams
     uint4 deep;
 };
 
+// The bits of ShadeParams::aovLayout.w: shade Project3D plates as a constant colour; hide the domes from the
+// misses of paths that have only gone straight on from the camera.
+static const uint kShadeConstantProject3D = 1;
+static const uint kShadeHideDomes = 2;
+
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
 [[vk::binding(1, 0)]] StructuredBuffer<float> hitSurface;
 [[vk::binding(2, 0)]] StructuredBuffer<uint> hitIds;
@@ -51,14 +55,14 @@ struct ShadeParams
 [[vk::binding(10, 0)]] StructuredBuffer<uint4> images;
 [[vk::binding(11, 0)]] StructuredBuffer<ProjectionRecord> projections;
 [[vk::binding(12, 0)]] StructuredBuffer<LightRecord> lights;
-// One shadow ray per hit per light of the pass, light-major: nine arrays of lightBatch * count values.
+// One shadow ray per hit per light of the pass, light-major: kRayArrays arrays of lightBatch * count values.
 [[vk::binding(13, 0)]] RWStructuredBuffer<float> shadowRays;
 // What each shadow ray's light adds to its pixel when the ray is not blocked, premultiplied.
 [[vk::binding(14, 0)]] RWStructuredBuffer<float4> shadowContributions;
 [[vk::binding(15, 0)]] RWStructuredBuffer<uint> shadowLights;
 // After the first bounce, what each ray's path carries.
 [[vk::binding(16, 0)]] StructuredBuffer<PathState> paths;
-// Each ray's continuation, count rays in nine arrays with a negative tMax where the path ends, and what
+// Each ray's continuation, count rays in kRayArrays arrays with a negative tMax where the path ends, and what
 // it carries; written only when a bounce follows this one.
 [[vk::binding(17, 0)]] RWStructuredBuffer<float> nextRays;
 [[vk::binding(18, 0)]] RWStructuredBuffer<PathState> nextPaths;
@@ -182,6 +186,8 @@ void writeContinuation(uint index, float3 origin, float3 direction, float tMax, 
     nextRays[kRayTMin * n + index] = 0.0;
     nextRays[kRayTMax * n + index] = tMax;
     nextRays[kRayTime * n + index] = rayTime(index);
+    nextRays[kRayFromInstance * n + index] = packRayFrom(hitIds[kHitInstance * n + index]);
+    nextRays[kRayFromPrimitive * n + index] = packRayFrom(hitIds[kHitPrimitive * n + index]);
     nextPaths[index] = path;
 }
 
@@ -264,6 +270,7 @@ void addColor(uint index, PathState path, float4 value)
 void writeShadowRay(uint slot, uint light, float3 origin, float3 direction, float tMax, float3 contribution, float3 diffuse, PathState path)
 {
     const uint n = params.lighting.y * params.count;
+    const uint hit = slot % params.count;
 
     shadowRays[kRayOriginX * n + slot] = origin.x;
     shadowRays[kRayOriginY * n + slot] = origin.y;
@@ -273,7 +280,9 @@ void writeShadowRay(uint slot, uint light, float3 origin, float3 direction, floa
     shadowRays[kRayDirectionZ * n + slot] = direction.z;
     shadowRays[kRayTMin * n + slot] = 0.0;
     shadowRays[kRayTMax * n + slot] = tMax;
-    shadowRays[kRayTime * n + slot] = rayTime(slot % params.count);
+    shadowRays[kRayTime * n + slot] = rayTime(hit);
+    shadowRays[kRayFromInstance * n + slot] = packRayFrom(hitIds[kHitInstance * params.count + hit]);
+    shadowRays[kRayFromPrimitive * n + slot] = packRayFrom(hitIds[kHitPrimitive * params.count + hit]);
     shadowContributions[slot] = float4(contribution, 0.0);
     shadowLights[slot] = light;
     if (!splitsLighting())
@@ -406,10 +415,13 @@ float3 surfaceAt(GeometryRecord geometry, uint instance, uint primitive, float u
     float3 p0;
     float3 p1;
     float3 p2;
+    float3 edge1;
+    float3 edge2;
 
-    triangleCorners(points, triangles, geometry, primitive, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2, edge1, edge2);
 
-    return (1.0 - u - v) * p0 + u * p1 + v * p2;
+    // A point's u and v hold its normal, not a position on it, so a point moves with its centre.
+    return geometry.kind == kGeometryPoints ? p0 : (1.0 - u - v) * p0 + u * p1 + v * p2;
 }
 
 // A world position through one of the cameras at cameraRows[row]; false behind it.
@@ -495,7 +507,8 @@ void writeDataAovs(uint index, GeometryRecord geometry, uint instance, uint prim
         writeAov(kAovPrimvar, index, surfacePrimvar(primvars, triangles, geometry, primitive, u, v));
 }
 
-// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it.
+// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it, unless the domes are
+// hidden from the camera and the path has only gone straight on from it.
 void writeBackground(uint index, PathState path)
 {
     const uint count = params.count;
@@ -505,10 +518,12 @@ void writeBackground(uint index, PathState path)
 
     if (params.bounce.x == 0)
         writeNothing(index);
+    const bool hidden = (params.aovLayout.w & kShadeHideDomes) != 0 && lobeOf(path) == kPathDirect;
+
     for (uint l = 0; l < params.lighting.w; ++l) {
         const LightRecord light = lights[l];
 
-        if (light.kind.x == kLightDome) {
+        if (!hidden && light.kind.x == kLightDome) {
             const float3 seen = domeBackground(light, textureBindings, images, texels, direction);
 
             dome = true;
@@ -732,7 +747,7 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     const float2 footprint = params.bounce.x == 0 ? params.pixelFootprint.xy : float2(0.0);
     const ShadedHit hit = shadeHit<true>(shadingTables(tableAddresses), textureBindings, images, projections, geometry, material, instance, primitive,
                                    hitSurface[kHitT * count + id.x], u, v, origin, direction, rays[kRayTMax * count + id.x], time, footprint,
-                                   params.aovLayout.w != 0);
+                                   (params.aovLayout.w & kShadeConstantProject3D) != 0);
 
     if (material.kind.x == kMaterialProject3D) {
         writeNoShadows(id.x, path);

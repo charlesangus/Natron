@@ -62,10 +62,11 @@ NATRON_NAMESPACE_ENTER
  *
  * When the device runs out of memory, the least recently used buffers are evicted and the region is run once more. Each
  * time it runs out again, it is run as strips half as tall as the last run's, down to strips of kGpuStripRowQuantum
- * rows. When even those run out, when a member cannot render on the GPU, or when no GPU is available, the members are
- * rendered on the CPU with renderRoI instead, in topological order, as tasks outside every region would be, and the
- * reason is counted in the frame's RenderStats. When the device is lost, it sets report->deviceLost and returns at
- * once, for the scheduler renders the whole frame again on the CPU.
+ * rows. When even those run out, when a member cannot render on the GPU or rejects what its device work did
+ * (GpuRenderArgs::rejectResultIfSet()), or when no GPU is available, the members are rendered on the CPU with renderRoI
+ * instead, in topological order, as tasks outside every region would be, and the reason is counted in the frame's
+ * RenderStats. When the device is lost, it sets report->deviceLost and returns at once, for the scheduler renders the
+ * whole frame again on the CPU.
  **/
 EffectInstance::RenderRoIRetCode runGpuRegion(const FrameRenderContextPtr& context,
                                               const FrameGraph& graph,
@@ -73,6 +74,11 @@ EffectInstance::RenderRoIRetCode runGpuRegion(const FrameRenderContextPtr& conte
                                               const RenderScheduler::CpuFallbackLease& leaseCpu,
                                               std::map<ImageLayerDesc, ImagePtr>* rootPlanes,
                                               RenderScheduler::RegionReport* report);
+
+/**
+ * @brief Records every region on the graphics queue, as if one of its members recorded draws.
+ **/
+void setGpuRegionForceRasterForTests(bool force);
 
 /**
  * @brief Keeps the application's GPU runtime from being recreated while the token is alive; null without a GPU.

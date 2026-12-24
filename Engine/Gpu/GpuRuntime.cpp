@@ -513,6 +513,11 @@ GpuRuntime::teardown()
         GpuDevice::parkForever(std::shared_ptr<GpuDevice>(std::move(device_)));
         return;
     }
+    if (device_) {
+        // A loss latched by a failed call, or injected, leaves earlier submissions running, and waits on them return
+        // early once lost: they may still write the pool's buffers or read the pipelines destroyed below.
+        device_->drainQueues();
+    }
     textures_.reset();
     pipelines_.reset();
     pool_.reset();
@@ -608,6 +613,15 @@ GpuRuntime::newRecordContext(std::unique_ptr<GpuRecordContext>& out)
         return lostStatus();
     }
     return note(GpuRecordContext::create(*registry_, out, pool_.get(), pipelines_.get(), textures_.get()));
+}
+
+GpuStatus
+GpuRuntime::newRasterRecordContext(std::unique_ptr<GpuRecordContext>& out)
+{
+    if (isLost()) {
+        return lostStatus();
+    }
+    return note(GpuRecordContext::createRaster(*registry_, out, pool_.get(), pipelines_.get(), textures_.get()));
 }
 
 GpuStatus

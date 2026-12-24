@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <optional>
+#include <string>
 #include <utility>
 
 CLANG_DIAG_OFF(deprecated)
@@ -57,6 +59,14 @@ CLANG_DIAG_ON(uninitialized)
 #define kMainSplitterObjectName "ToolbarSplitter"
 
 NATRON_NAMESPACE_ENTER
+
+namespace ProjectMerge {
+struct ChangeSummary;
+enum class UpdateStatus;
+}
+
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
 
 struct GuiPrivate;
 
@@ -132,6 +142,10 @@ public:
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 
+    // Makes the viewer of node current in its pane and the active viewer. Does nothing for a null
+    // node, one without a viewer tab, or while following another user.
+    void showLiveSessionPersonalViewer(const NodePtr& node);
+
     // Every viewer tab that was made active or given the click focus, most recent first.
     std::list<ViewerTab*> getViewersByRecentFocus() const;
     NodeCollectionPtr getLastSelectedNodeCollection() const;
@@ -149,7 +163,7 @@ public:
 
     /*Called internally by the viewer node. It adds
        a new Viewer tab GUI and returns a pointer to it.*/
-    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where);
+    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where, bool makeCurrent = true);
 
     void addViewerTab(ViewerTab* tab, TabWidget* where);
 
@@ -385,6 +399,10 @@ public:
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
+    AssetGalleryPanel* getAssetGalleryPanel() const;
+
+    MessagesPanel* getMessagesPanel() const;
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());
@@ -410,6 +428,14 @@ public:
     // Destroys the panels addNewSceneGraphPanel made that are in no pane.
     void removeSceneGraphPanelsOutsidePanes();
 
+    LiveSessionUsersPanel* getLiveSessionUsersPanel() const;
+
+    LiveSessionPresenceTracker* getLiveSessionPresenceTracker() const;
+
+    /**
+     * @brief Tells the live session, if any, that this user's selection or open panels may differ.
+     **/
+    void notifyLocalPresenceChanged();
     QVBoxLayout* getPropertiesLayout() const;
     PropertiesBinWrapper* getPropertiesBin() const;
 
@@ -461,6 +487,9 @@ public:
     bool progressUpdate(const NodePtr& node, double t);
 
     PanelWidget* ensureProgressPanelVisible();
+
+    // Makes the Messages panel the current tab of its pane, moving it to the node graph's pane when it is in none.
+    void showMessagesPanel();
     void ensureScriptEditorVisible();
 
     /*Useful function that saves on disk the image in png format.
@@ -655,6 +684,9 @@ Q_SIGNALS:
 
     void s_showLogOnMainThread();
 
+    // Emitted when getGraphComparison() changes, or goes away.
+    void graphComparisonChanged();
+
 public Q_SLOTS:
 
     void onShowLogOnMainThreadReceived();
@@ -679,6 +711,30 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+
+    /**
+     * @brief Asks for a template file and imports it into the graph last worked in.
+     **/
+    void importTemplate();
+
+    /**
+     * @brief Makes a template of the nodes selected in the graph last worked in, or of all its
+     * nodes without an origin when none is selected, as one undo step, and opens the panel of
+     * its template node to name it and set its publish folder.
+     **/
+    void defineTemplate();
+
+    /**
+     * @brief Asks for a project file and compares the open project with it.
+     **/
+    void compareWithFile();
+
+    void hostLiveSession();
+    void joinLiveSession();
+    void leaveLiveSession();
+    void onLiveSessionChanged();
+    void onLiveSessionMessage(const QString& message);
+    void onLiveSessionEnded(const QString& reason);
 
     void autoSave();
 
@@ -797,7 +853,158 @@ public Q_SLOTS:
 #ifdef Q_OS_DARWIN
     void dockClicked();
 #endif
-    
+
+    void onUpdateFromTemplateMenuAboutToShow();
+    void onUpdateFromTemplateActionTriggered();
+
+    // Gives each node the count of its merge conflicts as a badge, clearing those that have none left.
+    void refreshMergeConflictBadges();
+
+    // A loaded project replaces the graph the comparison was made against, and makes the nodes to badge.
+    void onProjectLoadedForMerge();
+
+public:
+    /**
+     * @brief Writes the template import templateKey as its next version in its publish folder.
+     * A refusal is reported in the status bar.
+     **/
+    void publishTemplate(const std::string& templateKey);
+
+    /**
+     * @brief Previews the update of the template import templateKey to the newest version with
+     * the template's ID in its publish folder, as updateTemplateFromPath() does.
+     **/
+    void updateTemplateToLatest(const std::string& templateKey);
+
+    /**
+     * @brief updateTemplateToLatest() with the version the template node's Target Version picks,
+     * or the newest when no scan of the publish folder has finished yet.
+     **/
+    void updateTemplateToTarget(const std::string& templateKey);
+
+    /**
+     * @brief updateTemplateToLatest() with a file the user picks, starting in the publish folder.
+     **/
+    void updateTemplateFromFile(const std::string& templateKey);
+
+    /**
+     * @brief Shows what merging the file at path into the project would change as the node
+     * graph's comparison, the update pending until applyTemplateUpdate() or until the comparison
+     * goes. Only a template ID mismatch asks before previewing. An update that changes nothing is
+     * made at once, since it only records the file; that and errors are reported in the status bar.
+     **/
+    void updateTemplateFromPath(const std::string& templateKey,
+                                const QString& path);
+
+    /**
+     * @brief updateTemplateFromPath() without the question a template ID mismatch asks: returns
+     * eUpdated when the update is pending, eUpToDate when it was made at once, and the other
+     * statuses, with error set, when nothing happened. Mismatches are refused unless allowMismatch.
+     **/
+    ProjectMerge::UpdateStatus previewTemplateUpdate(const std::string& templateKey,
+                                                     const QString& path,
+                                                     bool allowMismatch,
+                                                     QString* error);
+
+    /**
+     * @brief Makes the pending update as one undo step, reports the outcome in the status bar,
+     * and shows and saves the change report of an update that changed the graph. False when no
+     * update is pending.
+     **/
+    bool applyTemplateUpdate();
+    bool hasPendingTemplateUpdate() const;
+
+    /**
+     * @brief Whether Apply Update leaves the knob named knob of the node nodeId as it is now,
+     * instead of giving it what the update merged. False when no update is pending.
+     **/
+    bool isKnobKeptInUpdate(const std::string& nodeId,
+                            const std::string& knob) const;
+
+    // Sets what isKnobKeptInUpdate() answers for the pending update; does nothing without one.
+    void setKnobKeptInUpdate(const std::string& nodeId,
+                             const std::string& knob,
+                             bool keep);
+
+    /**
+     * @brief Whether Apply Update turns down its change to the node the comparison shows as
+     * nodeId: a ghost of a node it adds stays out, a live node it removes stays. False when no
+     * update is pending.
+     **/
+    bool isNodeKeptInUpdate(const std::string& nodeId) const;
+
+    // Sets what isNodeKeptInUpdate() answers for the pending update; does nothing without one, or
+    // for a node the update neither adds nor removes.
+    void setNodeKeptInUpdate(const std::string& nodeId,
+                             bool keep);
+
+    /**
+     * @brief The report of the last update applied, and the file it was appended to, empty when
+     * the project was never saved.
+     **/
+    QString getTemplateUpdateReport() const;
+    QString getTemplateUpdateReportPath() const;
+
+    /**
+     * @brief Whether the last update applied is still the newest step of the undo history, and
+     * undoing it then: the update is undone as one step and the entry it appended to the report
+     * file is taken out again when the file has not changed since. False when it is not the
+     * newest step.
+     **/
+    bool canUndoTemplateUpdate() const;
+    bool undoTemplateUpdate();
+
+    /**
+     * @brief Tags nodes as members of the template import templateKey, or takes them out of it,
+     * as one undo step.
+     **/
+    void addToTemplate(const std::string& templateKey, const NodesList& nodes);
+    void removeFromTemplate(const std::string& templateKey, const NodesList& nodes);
+
+    /**
+     * @brief Takes nodes out of the templates they are members of, by template key, as one undo
+     * step.
+     **/
+    void removeFromTemplates(const std::map<std::string, NodesList>& nodesByTemplate);
+
+    /**
+     * @brief addToTemplate() and removeFromTemplates() on the selection of the graph last
+     * selected; nodes already in, or not in, the template are left as they are.
+     **/
+    void addSelectionToTemplate(const std::string& templateKey);
+    void removeSelectionFromTemplate(const std::string& templateKey);
+
+    /**
+     * @brief Makes the members of the template import templateKey ordinary nodes and removes its
+     * template node, as one undo step.
+     **/
+    void detachTemplate(const std::string& templateKey);
+
+    /**
+     * @brief Compares the nodes of the template import templateKey with its stored base.
+     **/
+    void compareWithTemplateBase(const std::string& templateKey);
+
+    /**
+     * @brief The comparison the node graph shows, or null for none. Main thread only.
+     **/
+    const ProjectMerge::ChangeSummary* getGraphComparison() const;
+    // description names the version compared with, as the merge bar shows it.
+    void setGraphComparison(const ProjectMerge::ChangeSummary& summary,
+                            const QString& description = QString());
+    void clearGraphComparison();
+    QString getGraphComparisonDescription() const;
+
+    /**
+     * @brief Makes the comparison again, after an edit of the project, while it is still one
+     * against source (see ProjectMerge::ChangeSummary::source); does nothing otherwise.
+     **/
+    void recompareGraphComparison(const std::shared_ptr<const Serialization::ProjectSerialization>& source);
+
+    // What the merge bar calls the comparison with the base of the template import templateKey.
+    static QString templateBaseDescription(const ProjectPtr& project,
+                                           const std::string& templateKey);
+
 private:
 
     void setCurrentPanelFocus(PanelWidget* widget);

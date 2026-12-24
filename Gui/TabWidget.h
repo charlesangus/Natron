@@ -188,11 +188,11 @@ public:
 
     /*Appends a new tab to the tab widget. The name of the tab will be the QWidget's object's name.
        Returns false if the object's name is empty but the TabWidget needs a decoration*/
-    bool appendTab(PanelWidget* widget, ScriptObject* object);
+    bool appendTab(PanelWidget* widget, ScriptObject* object, bool makeCurrent = true);
 
     /*Appends a new tab to the tab widget. The name of the tab will be the QWidget's object's name.
        Returns false if the title is empty but the TabWidget needs a decoration*/
-    bool appendTab(const QIcon & icon, PanelWidget* widget,  ScriptObject* object);
+    bool appendTab(const QIcon& icon, PanelWidget* widget, ScriptObject* object, bool makeCurrent = true);
 
     /*Inserts before the element at index.*/
     void insertTab(int index, const QIcon & icon, PanelWidget* widget, ScriptObject* object);
@@ -310,11 +310,16 @@ public Q_SLOTS:
 
     void moveProgressPanelHere();
 
+    void moveMessagesPanelHere();
+
     void moveSceneGraphHere();
 
     void newSceneGraphHere();
 
+    void moveLiveSessionUsersHere();
     void moveGeoSpreadsheetHere();
+
+    void moveAssetGalleryHere();
 
     void onSplitHorizontally()
     {
@@ -380,9 +385,9 @@ private:
      * @brief Deletes container and move the other split (the one that is not this) to the parent of container.
      * If the parent container is a splitter then we will insert it instead of the container.
      * Otherwise if the parent is a floating window we will insert it as embedded widget of the window.
+     * otherSplit is the container's child that survives; this need no longer be in the container.
      **/
-    void closeSplitterAndMoveOtherSplitToParent(Splitter* container);
-
+    void closeSplitterAndMoveOtherSplitToParent(Splitter* container, QWidget* otherSplit);
 
     std::unique_ptr<TabWidgetPrivate> _imp;
 };

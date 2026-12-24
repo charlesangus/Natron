@@ -112,7 +112,7 @@ key and the expression results, not through `computeContentHash`.
 
 `Project::computeContentDigestWithoutFileStamps` (Project.cpp:3504) covers format, PAR, fps, views,
 OCIO source, working colorspace, layers and concatenation. It leaves out the frame range (comment
-at :3518-3519) and GPU rendering (:3544-3545). `getContentDigest` (Project.cpp:3460) adds the OCIO
+at :3518-3519). `getContentDigest` (Project.cpp:3460) adds the OCIO
 file stamp when the source is a file. The default config is a built-in URI (Project.cpp:1458).
 
 Only nodes that read the frame range hash it (step 8). A frame range edit calls
@@ -121,6 +121,14 @@ Only nodes that read the frame range hash it (step 8). A frame range edit calls
 render-hashed or not. The overrides of `EffectInstance::dependsOnProjectFrameRange()`
 (EffectInstance.h:1886, default false) that return true: OfxEffectInstance.h:198,
 DiskCacheNode.cpp:206, NativeWrite.cpp:1698, USDWrite.cpp:554.
+
+### Pixel aspect
+
+No image key carries a pixel aspect: ImageKey and DeepImageKey have no such field. A ratio edit
+moves the node hash through its source instead, a Read's knob through the input hashes and the
+project format through the project digest above. The regions a render plans are level-0 pixel
+rectangles on each node's own grid; pixel aspect is applied once, where a consumer's RoI action
+answers, at the consumer's clip ratio ([../pixel-aspect.md](../pixel-aspect.md)).
 
 ### Stability across sessions and AppImage mounts
 

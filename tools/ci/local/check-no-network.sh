@@ -12,7 +12,7 @@
 #   --xvfb             start a private Xvfb and run the command on it with the natron-dev
 #                      container's software-GL recipe (as in build/deeprepro/run-gui.sh).
 #   --setting K=V      add K=V to [General] in the fresh Natron.conf, for example
-#                      --setting aiEnabled=true. checkForUpdates=false is always written, since a
+#                      --setting AIEnabled=true. checkForUpdates=false is always written, since a
 #                      first run otherwise stops on a modal question.
 #   --expect-ai        exit 2 unless check-no-network-load-ai.py reported a loaded OpenVINO
 #                      (the AI Detected Providers lines name it), so an AI run cannot pass
@@ -35,19 +35,20 @@
 # unset for the command: a library may keep quiet on a build server only, and the natron-dev
 # container sets CI=True.
 #
-# aiEnabled=true alone loads nothing: ncnn and OpenVINO are loaded when the Preferences window
+# AIEnabled=true alone loads nothing: ncnn and OpenVINO are loaded when the Preferences window
 # opens or an AI node renders. Pass check-no-network-load-ai.py, beside this script, as the script
 # to run; it makes Natron load them the way Preferences does, and in NatronRenderer -t it then
-# waits 30 s before exiting, so give it 60 s. The GUI keeps running until it is stopped.
+# waits 30 s before exiting, since the telemetry client's first lookup comes about 8 s later, so
+# give it 60 s. The GUI keeps running until it is stopped.
 #
 # --xvfb needs /tmp/.X11-unix to be writable, so in the natron-dev container run it as root
 # (docker exec -u root) after `chmod 1777 /tmp/.X11-unix`.
 #
 # Examples, from the natron-dev container as root with LD_LIBRARY_PATH unset:
-#   tools/ci/local/check-no-network.sh --seconds 60 --setting aiEnabled=true --expect-ai \
+#   tools/ci/local/check-no-network.sh --seconds 60 --setting AIEnabled=true --expect-ai \
 #       --expect-exe NatronRenderer -- \
 #       squashfs-root/bin/NatronRenderer -t tools/ci/local/check-no-network-load-ai.py
-#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting aiEnabled=true --expect-ai \
+#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting AIEnabled=true --expect-ai \
 #       --expect-exe Natron -- \
 #       squashfs-root/AppRun tools/ci/local/check-no-network-load-ai.py
 #

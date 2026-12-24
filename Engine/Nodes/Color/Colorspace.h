@@ -38,8 +38,8 @@
 #define PLUGINID_NATRON_COLORSPACE "Colorspace"
 #define PLUGIN_MAJOR_NATRON_COLORSPACE 1
 
-#define kColorspaceParamIn "colorspace_in"
-#define kColorspaceParamOut "colorspace_out"
+#define kColorspaceParamIn "colorspaceIn"
+#define kColorspaceParamOut "colorspaceOut"
 
 NATRON_NAMESPACE_ENTER
 
@@ -49,7 +49,7 @@ inline constexpr InputSpec kColorspaceInputs[] = {
 };
 
 /**
- * @brief Converts the RGB of each pixel from the colorspace_in model to the colorspace_out model
+ * @brief Converts the RGB of each pixel from the colorspaceIn model to the colorspaceOut model
  * (ColorMath::ColorspaceModelEnum), through linear RGB, or through XYZ between the XYZ models.
  * RGB is the project's working space, whose matrix to XYZ and white the XYZ, xyY and Lab models
  * use; alpha is left as it is.

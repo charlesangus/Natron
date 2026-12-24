@@ -1,29 +1,34 @@
 #!/usr/bin/env bash
 #
-# Measure the peak memory and wall time of the debug Tests link under each
-# candidate linker setting, by re-running only that link step of an existing
-# debug build tree. Run it where the tree was built (inside natron-dev, or the
+# Measure the peak memory and wall time of the debug or release Tests link under
+# each candidate linker setting, by re-running only that link step of an existing
+# build tree. Run it where the tree was built (inside natron-dev, or the
 # remote-build job's container); the tree's own Tests/Tests is left untouched.
 #
 # Usage:
-#   tools/ci/local/measure-link-memory.sh [--build-dir <dir>] [--out <dir>] [--split-dwarf]
+#   tools/ci/local/measure-link-memory.sh [--build-dir <dir>] [--build-type debug|release]
+#                                         [--out <dir>] [--split-dwarf]
 #
-#   --build-dir <dir> -> a configured debug tree (default build/debug). Any Tests
+#   --build-type <t>  -> debug or release. Default: the type of --build-dir's
+#                        CMAKE_BUILD_TYPE (an empty one is release, the preset passes
+#                        none), or debug when --build-dir is not given too.
+#   --build-dir <dir> -> a configured tree (default build/debug, or build/release
+#                        for --build-type release). Any Tests
 #                        input that is out of date is built first, without the
 #                        Tests link itself, so a tree whose build died in that
 #                        link can still be measured.
 #   --out <dir>       -> where link-memory.md, the per-link logs in logs/ and the
 #                        downloaded linkers in tools/ go (default build/link-memory).
-#   --split-dwarf     -> also build a full debug tree with -gsplit-dwarf and the
-#                        low-memory option OFF (through build.sh, ccache off) and
+#   --split-dwarf     -> also build a full tree of the same type with -gsplit-dwarf
+#                        (low-memory option OFF; through build.sh, ccache off) and
 #                        measure its Tests link the same way, with --gdb-index for
 #                        lld and mold. This adds a full build and the disk its
 #                        tree uses.
 #
 # The "-g" rows need objects with plain -g DWARF and a plain GNU ld link line, which
-# a tree configured with NATRON_DEBUG_LINK_LOW_MEMORY=ON (the default) is not. When
+# a tree configured with NATRON_LINK_LOW_MEMORY=ON (the default) is not. When
 # --build-dir was configured that way, the "-g" baseline is therefore built in its own
-# scratch tree (build.sh debug with the option OFF, ccache off), and --build-dir itself
+# scratch tree (build.sh with the option OFF, ccache off), and --build-dir itself
 # is measured as a single "as configured" row, labelled with the linker CMake chose.
 # A --build-dir configured with the option OFF is used as the baseline directly.
 #
@@ -41,14 +46,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." >/dev/null 2>&1 && pwd)"
 
-MOLD_VERSION=3.0.0
-MOLD_URL="https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-x86_64-linux.tar.gz"
-MOLD_SHA256=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
-LLVM_VERSION=21.1.8
-LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/LLVM-${LLVM_VERSION}-Linux-X64.tar.xz"
-LLVM_SHA256=b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b
-
-BUILD_DIR="${REPO_ROOT}/build/debug"
+BUILD_DIR=""
+BUILD_TYPE=""
 OUT_DIR="${REPO_ROOT}/build/link-memory"
 SPLIT_DWARF=0
 
@@ -61,6 +60,17 @@ while [[ $# -gt 0 ]]; do
         --build-dir)
             [[ $# -ge 2 ]] || { usage >&2; exit 1; }
             BUILD_DIR="$(cd "$2" && pwd)"
+            shift 2
+            ;;
+        --build-type)
+            [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+            case "$2" in
+                debug|release) BUILD_TYPE="$2" ;;
+                *)
+                    echo "measure-link-memory.sh: --build-type must be debug or release" >&2
+                    exit 1
+                    ;;
+            esac
             shift 2
             ;;
         --out)
@@ -85,13 +95,22 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -z "${BUILD_DIR}" ]]; then
+    BUILD_DIR="${REPO_ROOT}/build/${BUILD_TYPE:-debug}"
+fi
 if [[ "${OUT_DIR}" =~ [[:space:]] ]]; then
     echo "measure-link-memory.sh: --out must not contain whitespace (it is spliced into the link command)" >&2
     exit 1
 fi
 if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
-    echo "measure-link-memory.sh: ${BUILD_DIR} has no build.ninja; build the debug preset first" >&2
+    echo "measure-link-memory.sh: ${BUILD_DIR} has no build.ninja; build the preset first" >&2
     exit 1
+fi
+if [[ -z "${BUILD_TYPE}" ]]; then
+    case "$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in
+        debug) BUILD_TYPE=debug ;;
+        *)     BUILD_TYPE=release ;;
+    esac
 fi
 
 JOBS="${NATRON_BUILD_JOBS:-$(nproc)}"
@@ -106,32 +125,12 @@ meminfo_mib() {
 }
 
 fetch_mold() {
-    local tarball="${TOOLS}/mold.tar.gz"
-    curl -fsSL --retry 3 -o "${tarball}" "${MOLD_URL}"
-    echo "${MOLD_SHA256}  ${tarball}" | sha256sum -c - >/dev/null
-    mkdir -p "${TOOLS}/mold"
-    tar -xzf "${tarball}" -C "${TOOLS}/mold" --strip-components=1
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" mold "${TOOLS}/mold" --extract
     ln -sfn ../mold/bin/mold "${TOOLS}/bin/ld.mold"
 }
 
-# The LLVM tarball is about 2 GB, so it is streamed: only lld is unpacked and the
-# checksum is taken on the same stream, then the unpacked lld is discarded on a mismatch.
 fetch_lld() {
-    local fifo="${TOOLS}/llvm.fifo" sum_file="${TOOLS}/llvm.sha256" sum_pid
-    mkdir -p "${TOOLS}/llvm"
-    rm -f "${fifo}"
-    mkfifo "${fifo}"
-    sha256sum <"${fifo}" >"${sum_file}" &
-    sum_pid=$!
-    curl -fsSL --retry 3 "${LLVM_URL}" | tee "${fifo}" \
-        | tar -xJ -C "${TOOLS}/llvm" --strip-components=1 --wildcards '*/bin/lld' || true
-    wait "${sum_pid}"
-    rm -f "${fifo}"
-    if [[ "$(cut -d' ' -f1 "${sum_file}")" != "${LLVM_SHA256}" || ! -x "${TOOLS}/llvm/bin/lld" ]]; then
-        rm -rf "${TOOLS:?}/llvm"
-        echo "measure-link-memory.sh: LLVM ${LLVM_VERSION} download failed or did not match its checksum" >&2
-        return 1
-    fi
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm" --extract --only bin/lld
     ln -sfn ../llvm/bin/lld "${TOOLS}/bin/ld.lld"
 }
 
@@ -217,11 +216,66 @@ fi
 
 ROWS=()
 BASELINE_KB=""
+BAD_ROWS=0
+SYMBOLS_LINE=""
+
+# Resolve a code address of the freshly linked binary back to a source line. With
+# -gsplit-dwarf the check needs a tool that reads DWARF 5 split units.
+fetch_llvm_symbolizer() {
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm-symbolizer" --extract --only bin/llvm-symbolizer
+    ln -sfn ../llvm-symbolizer/bin/llvm-symbolizer "${TOOLS}/bin/llvm-symbolizer"
+}
+
+# "<file>:<line>" with a real file and a line above zero, as each tool prints a resolved address.
+resolves_to_line() {
+    grep -Eq '(^|[ "])[^ ?"]+:[1-9][0-9]*( |:|$)|Line [1-9][0-9]* of "[^"?]+"' <<<"$1"
+}
+
+# GNU addr2line (bfd) does not read split DWARF 5, so its ??:? on a -gsplit-dwarf binary says
+# nothing about the debug info; llvm-symbolizer and gdb do, and either one resolving is the check.
+check_symbols() {
+    local bin="$1" addr sym tool out resolved="" report=""
+    read -r addr sym < <(nm -C "${bin}" 2>/dev/null | awk '
+        $2 == "T" && $3 ~ /^Natron::[A-Za-z_][A-Za-z0-9_:]*\(/ { print $1, substr($0, index($0, $3)); found = 1; exit }
+        $2 == "T" && $3 == "main" && main == "" { main = $1 }
+        END { if (!found && main != "") print main, "main" }') || true
+    if [[ -z "${addr}" ]]; then
+        SYMBOLS_LINE="- Symbols: did not resolve (no Natron:: or main text symbol in the linked Tests/Tests)"
+        return 1
+    fi
+    command -v llvm-symbolizer >/dev/null 2>&1 || fetch_llvm_symbolizer >&2 \
+        || echo "measure-link-memory.sh: no llvm-symbolizer; the symbol check relies on gdb" >&2
+    for tool in llvm-symbolizer gdb addr2line; do
+        command -v "${tool}" >/dev/null 2>&1 || { report="${report}; ${tool}: not installed"; continue; }
+        case "${tool}" in
+            llvm-symbolizer) out="$(llvm-symbolizer --no-inlines -f -C --obj="${bin}" "0x${addr}" 2>&1 | head -6 | paste -sd' ' || true)" ;;
+            gdb)             out="$(gdb -batch -ex "info line *0x${addr}" "${bin}" 2>&1 | head -3 | paste -sd' ' || true)" ;;
+            addr2line)       out="$(addr2line -C -f -e "${bin}" "0x${addr}" 2>&1 | paste -sd' ' || true)" ;;
+        esac
+        report="${report}; $(command -v "${tool}"): ${out:-no output}"
+        if [[ -z "${resolved}" && "${tool}" != addr2line ]] && resolves_to_line "${out}"; then
+            resolved="${tool}"
+        fi
+    done
+    report="0x${addr} ${sym}${report}"
+    # gdb trusts --gdb-index for name lookups, so an incomplete index fails these even when the
+    # address lookup above works.
+    if command -v gdb >/dev/null 2>&1; then
+        out="$(gdb -batch -ex 'info line main' "${bin}" 2>&1 | head -3 | paste -sd' ' || true)"
+        report="${report}; gdb info line main: ${out:-no output}"
+        resolves_to_line "${out}" || resolved=""
+    fi
+    if [[ -z "${resolved}" ]]; then
+        SYMBOLS_LINE="- Symbols: did not resolve (${report})"
+        return 1
+    fi
+    SYMBOLS_LINE="- Symbols: resolved by ${resolved} (${report})"
+}
 
 # measure <dir> <tree label> <option label> <linker: ld|lld|mold> <extra flags>
 measure() {
     local dir="$1" tree="$2" label="$3" linker="$4" flags="$5"
-    local cmd slug out log time_file avail_mib t0 t1 rc=0 rss_kb rss_mib delta wall size_mib debug_mib
+    local cmd slug out log time_file avail_mib t0 t0_s t1 rc=0 bad="" rss_kb rss_mib delta wall size_mib debug_mib
     cmd="$(ninja -C "${dir}" -t commands Tests/Tests | tail -1)"
     if [[ "$(grep -o ' -o Tests/Tests ' <<<"${cmd}" | wc -l)" -ne 1 ]]; then
         echo "measure-link-memory.sh: cannot find '-o Tests/Tests' in the link command of ${dir}" >&2
@@ -231,17 +285,40 @@ measure() {
     out="${OUT_DIR}/bin/Tests-${slug}"
     log="${LOGS}/${slug}.log"
     time_file="${LOGS}/${slug}.time"
+    # mold forks by default and the parent returns once the child is detached, so time -v would
+    # report only the parent's few MiB.
+    if [[ "${linker}" == "mold" && "${flags}" != *--no-fork* ]]; then
+        flags="${flags} -Wl,--no-fork"
+    fi
     cmd="${cmd/ -o Tests\/Tests / -o ${out} ${flags} -Wl,-v }"
+    rm -f -- "${out:?}" "${time_file:?}"
     avail_mib="$(meminfo_mib MemAvailable)"
     echo "== measure-link-memory.sh: ${tree} / ${label} (MemAvailable ${avail_mib} MiB) =="
     t0="${EPOCHREALTIME}"
+    t0_s="${EPOCHSECONDS}"
     (cd "${dir}" && run_timed "${time_file}" bash -c "${cmd}") >"${log}" 2>&1 || rc=$?
     t1="${EPOCHREALTIME}"
     wall="$(awk -v a="${t0}" -v b="${t1}" 'BEGIN { printf "%.0f", b - a }')"
     rss_kb="$(sed -n 's/.*Maximum resident set size (kbytes): *//p' "${time_file}" 2>/dev/null || true)"
     rss_mib="$(awk -v k="${rss_kb:-0}" 'BEGIN { printf "%d", k / 1024 }')"
-    if [[ "${label}" == "GNU ld" && "${tree}" == "-g" && "${rc}" -eq 0 ]]; then
+    if [[ "${label}" == "GNU ld" && "${tree}" == "-g" && "${rc}" == 0 ]]; then
         BASELINE_KB="${rss_kb}"
+    fi
+    # A link that exited 0 must have produced a fresh binary and used real memory; anything else
+    # is a measurement that did not run the link, and must not reach the table as a result.
+    if [[ "${rc}" -eq 0 ]]; then
+        if [[ ! -f "${out}" ]]; then
+            bad="no output binary"
+        elif [[ "$(stat -c %Y "${out}")" -lt "${t0_s}" ]]; then
+            bad="output binary predates the link"
+        elif [[ "${rss_mib}" -lt 256 ]]; then
+            bad="peak RSS ${rss_mib} MiB is too small for a full link (child process not measured?)"
+        fi
+    fi
+    if [[ -n "${bad}" ]]; then
+        echo "measure-link-memory.sh: ${tree} / ${label}: ${bad}" >&2
+        BAD_ROWS=$((BAD_ROWS + 1))
+        rc="invalid: ${bad}"
     fi
     delta="n/a"
     if [[ -n "${BASELINE_KB}" && -n "${rss_kb}" ]]; then
@@ -249,9 +326,12 @@ measure() {
     fi
     size_mib="n/a"
     debug_mib="n/a"
-    if [[ "${rc}" -eq 0 && -f "${out}" ]]; then
+    if [[ "${rc}" == 0 && -f "${out}" ]]; then
         size_mib="$(stat -c %s "${out}" | awk '{ printf "%d", $1 / 1048576 }')"
         debug_mib="$(size -A "${out}" | awk '/^\.debug/ { s += $2 } END { printf "%d", s / 1048576 }')"
+    fi
+    if [[ "${rc}" == 0 && "${SYMBOLS_CHECK:-0}" -eq 1 ]]; then
+        check_symbols "${out}" || BAD_ROWS=$((BAD_ROWS + 1))
     fi
     rm -f -- "${out:?}"
     ROWS+=("| ${tree} | ${label} | $(linker_version "${linker}") | ${rc} | ${rss_mib} | ${delta} | ${wall} | ${size_mib} | ${debug_mib} | ${avail_mib} |")
@@ -268,8 +348,8 @@ measure_tree() {
     measure "${dir}" "${tree}" "mold${gdb_index:+ --gdb-index}" mold "-fuse-ld=mold -Wl,--no-fork ${gdb_index}"
 }
 
-# Build a full debug tree through build.sh with the given cmake args and print its directory.
-# ccache off: these objects would evict the normal debug entries from a size-capped cache.
+# Build a full tree of ${BUILD_TYPE} through build.sh with the given cmake args and print its directory.
+# ccache off: these objects would evict the normal entries of this preset from a size-capped cache.
 # A failed build here is usually its own Tests link running out of memory, which is
 # what gets measured next, so it does not stop the script.
 build_scratch_tree() {
@@ -280,35 +360,37 @@ build_scratch_tree() {
     done
     # build.sh names an extra-argument tree after this hash of its arguments.
     hash="$(printf '%s\n' "${args[@]}" | sha256sum | cut -c1-8)"
-    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" debug --no-ccache-stats "${bs_args[@]}" >&2 \
+    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" "${BUILD_TYPE}" --no-ccache-stats "${bs_args[@]}" >&2 \
         || echo "measure-link-memory.sh: the build of the ${args[*]} tree failed; measuring its Tests link anyway" >&2
-    echo "${REPO_ROOT}/build/debug-${hash}"
+    echo "${REPO_ROOT}/build/${BUILD_TYPE}-${hash}"
 }
 
 OVERLAP="$(link_overlap "${BUILD_DIR}")"
 POOL="$(link_pool_depth "${BUILD_DIR}")"
-LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINK_LOW_MEMORY)"
+LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_LINK_LOW_MEMORY)"
 
 BASELINE_DIR="${BUILD_DIR}"
 if [[ "${LOW_MEMORY}" == "ON" ]]; then
-    BASELINE_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF)"
+    BASELINE_DIR="$(build_scratch_tree -DNATRON_LINK_LOW_MEMORY=OFF)"
 fi
 measure_tree "${BASELINE_DIR}" "-g" "" || true
 
 if [[ "${LOW_MEMORY}" == "ON" ]]; then
-    CONFIGURED_LINKER="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINKER)"
+    CONFIGURED_LINKER="$(cache_value "${BUILD_DIR}" NATRON_LINK_LOW_MEMORY_LINKER)"
     case "${CONFIGURED_LINKER}" in
         mold) CONFIGURED_KIND=mold ;;
         lld)  CONFIGURED_KIND=lld ;;
         *)    CONFIGURED_KIND=ld ;;
     esac
     prepare_inputs "${BUILD_DIR}" || echo "measure-link-memory.sh: some Tests inputs in ${BUILD_DIR} failed to build" >&2
-    measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_DEBUG_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+    SYMBOLS_CHECK=1 measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+    [[ -n "${SYMBOLS_LINE}" ]] || SYMBOLS_LINE="- Symbols: did not resolve (the configured Tests link did not produce a binary to check)"
 fi
 
 DWO_LINE=""
 if [[ "${SPLIT_DWARF}" -eq 1 ]]; then
-    SPLIT_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF -DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)"
+    SPLIT_ARGS=(-DNATRON_LINK_LOW_MEMORY=OFF -DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)
+    SPLIT_DIR="$(build_scratch_tree "${SPLIT_ARGS[@]}")"
     measure_tree "${SPLIT_DIR}" "-gsplit-dwarf" "-Wl,--gdb-index" || true
     DWO_MIB="$(find "${SPLIT_DIR}" -name '*.dwo' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s / 1048576 }')"
     DWO_LINE="- .dwo files in the -gsplit-dwarf tree: ${DWO_MIB} MiB"
@@ -316,13 +398,15 @@ fi
 
 CGROUP_MAX="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo unknown)"
 {
-    echo "## Debug Tests link memory"
+    echo "## ${BUILD_TYPE^} Tests link memory"
     echo
     echo "- Commit: $(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown); $(date -u '+%Y-%m-%d %H:%M UTC')"
     echo "- Host: $(nproc) CPUs, MemTotal $(meminfo_mib MemTotal) MiB, SwapTotal $(meminfo_mib SwapTotal) MiB, cgroup memory.max ${CGROUP_MAX}"
     echo "- Build concurrency: ninja -j${JOBS}, link pool depth ${POOL:-unlimited}; ${OVERLAP}"
+    echo "- Tree: ${BUILD_DIR} (CMAKE_BUILD_TYPE '$(cache_value "${BUILD_DIR}" CMAKE_BUILD_TYPE)')"
     echo "- Each link below ran alone; the build's other edges were finished."
     [[ -n "${DWO_LINE}" ]] && echo "${DWO_LINE}"
+    [[ -n "${SYMBOLS_LINE}" ]] && echo "${SYMBOLS_LINE}"
     echo
     echo "| Tree | Option | Linker | Exit | Max RSS (MiB) | vs GNU ld -g | Wall (s) | Binary (MiB) | .debug_* (MiB) | MemAvailable before (MiB) |"
     echo "|---|---|---|---|---|---|---|---|---|---|"
@@ -334,4 +418,9 @@ cat "${TABLE}"
 echo "===== END LINK MEMORY TABLE ====="
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     cat "${TABLE}" >>"${GITHUB_STEP_SUMMARY}"
+fi
+
+if [[ "${BAD_ROWS}" -gt 0 ]]; then
+    echo "measure-link-memory.sh: ${BAD_ROWS} measurement(s) invalid or unresolved; see the table above" >&2
+    exit 1
 fi

@@ -33,10 +33,12 @@ class GpuAccelRecorder;
 // The command buffers come from a pool owned by the registry and private to the creating
 // thread, so a context must be used and destroyed on that thread.
 //
-// GpuBuffer::createDeviceLocal() and createStaging() buffers are shared by every family of the device when the
-// graphics family is not the compute family, so a compute context and a raster context only need the second
-// submitted to wait for the first to pass a buffer between them. Other buffers are exclusive to one family and
-// cross with releaseToOtherQueue() in the context that last used them and acquireFromOtherQueue() in the next.
+// GpuBuffer::createDeviceLocal() and createStaging() buffers, and GpuTexture::create() textures, are shared by
+// every family of the device when the graphics family is not the compute family, so a compute context and a
+// raster context only need the second submitted to wait for the first to pass a buffer or a texture between
+// them. Other buffers are exclusive to one family and cross with releaseToOtherQueue() in the context that last
+// used them and acquireFromOtherQueue() in the next. Uploads and downloads cross between the transfer family and
+// the context's own family, handoffFamily(), with acquireFromTransfer() and releaseToTransfer().
 class GpuRecordContext {
 public:
     // Without a pool the context cannot hand out scratch buffers; without a pipeline cache it cannot
@@ -45,17 +47,18 @@ public:
                             GpuBufferPool* pool = nullptr, GpuPipelineCache* pipelines = nullptr,
                             GpuTextureCache* textures = nullptr);
 
-    // As create(), for a context on the graphics queue that also records draws; its dispatches and copies
-    // work as a compute context's. When the graphics family is not the compute family, textures stay with the
-    // compute family where they are uploaded: such a context refuses texture(), cachedTexture() and texture
-    // bindings, as it refuses acquireFromTransfer(). Fails with VK_ERROR_FEATURE_NOT_PRESENT when the device
-    // lacks both GpuDeviceInfo::rasterFloatBlend and GpuDeviceInfo::rasterVisibility. Without a pipeline cache
-    // the context builds its own raster pipelines.
+    // As create(), for a context on the graphics queue that also records draws; its dispatches, copies,
+    // textures and transfer handoffs work as a compute context's. Fails with VK_ERROR_FEATURE_NOT_PRESENT when
+    // the device lacks both GpuDeviceInfo::rasterFloatBlend and GpuDeviceInfo::rasterVisibility. Without a
+    // pipeline cache the context builds its own raster pipelines.
     static GpuStatus createRaster(GpuKernelRegistry& registry, std::unique_ptr<GpuRecordContext>& out,
                                   GpuBufferPool* pool = nullptr, GpuPipelineCache* pipelines = nullptr,
                                   GpuTextureCache* textures = nullptr);
 
     bool isRaster() const { return queue_ == QueueKind::Graphics; }
+
+    // The StreamOptions::family of the uploads and downloads whose handoffs the context records.
+    HandoffFamily handoffFamily() const { return isRaster() ? HandoffFamily::Graphics : HandoffFamily::Compute; }
 
     // The registry the context's kernel and raster ids are looked up in.
     GpuKernelRegistry& registry() const { return registry_; }
@@ -175,8 +178,7 @@ public:
     GpuStatus texture(const GpuTextureDesc& desc, std::span<const float> texels, const GpuTexture*& out);
 
     // The texture the runtime's texture cache keeps under `key`, as GpuTextureCache::acquire, held until
-    // the context is destroyed. Without a texture cache it is a texture() of its own. Both are refused by a
-    // raster context outside the compute family.
+    // the context is destroyed. Without a texture cache it is a texture() of its own.
     GpuStatus cachedTexture(const std::string& key, const GpuTextureDesc& desc, std::span<const float> texels,
                             const GpuTexture*& out);
 
@@ -230,9 +232,9 @@ public:
     // to later draws. Both offset and size must be multiples of 4, and the size at most 65536 bytes.
     GpuStatus updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
 
-    // The compute-side halves of the ownership transfers of uploads and downloads made with
-    // ComputeHandoff::Record; the range must match the transfer's exactly. A raster context outside the compute
-    // family refuses them: its buffers come from a compute context through acquireFromOtherQueue().
+    // The halves, on the context's own family, of the ownership transfers of uploads and downloads made with
+    // ComputeHandoff::Record and StreamOptions::family set to handoffFamily(); the range must match the
+    // transfer's exactly.
     GpuStatus acquireFromTransfer(const GpuTransfer& transfer, const GpuBuffer& buffer, VkDeviceSize offset,
                                   VkDeviceSize bytes);
     GpuStatus releaseToTransfer(const GpuTransfer& transfer, const GpuBuffer& buffer, VkDeviceSize offset,
@@ -245,6 +247,11 @@ public:
     // before any command of the context runs. The caller keeps it alive, through hold(), until the context is
     // destroyed.
     void waitExternalSemaphore(VkSemaphore semaphore);
+
+    // Makes submitAndWait() signal `semaphore`, a binary semaphore another API waits on, once every command of the
+    // context is done. The caller keeps it alive until then. A context that fails or is stopped or aborted before
+    // its last command buffer is submitted leaves it unsignalled.
+    void signalExternalSemaphore(VkSemaphore semaphore);
 
     // For tests that need work left pending on the device: makes submit() and submitAndWait() also wait for
     // `value`, a timeline semaphore value that may be signalled later, before any command of the context runs. The
@@ -262,6 +269,13 @@ public:
     // work is done.
     GpuStatus copyFromExternal(const GpuBuffer& src, VkDeviceSize srcBytes, const GpuBuffer& dst,
                                std::span<const VkBufferCopy> regions);
+
+    // Records handing `bytes` of `buffer`, a GpuBuffer::createExportable() buffer, from offset on over to another API,
+    // once the dispatches and copies recorded before it have written them.
+    GpuStatus releaseToExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
+    // Records taking back the range releaseToExternal() handed over, before the dispatches and copies recorded after
+    // it read or write it.
+    GpuStatus acquireFromExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
 
     // Records copies of `regions` from `src` into `dst`, both buffers of this device, ordered after the dispatches
     // recorded before it and visible to those recorded after and to host reads once the context's work is done.
@@ -325,6 +339,15 @@ public:
     // the signal alone, so `signal` is still reached, and returns GpuStatus::aborted.
     GpuStatus submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop = {});
 
+    // As submitAndWait(), but returns once the work is submitted: once done it signals the external semaphores and
+    // `signal`, when given. What the context holds goes to GpuDevice::retireWhenSignalled() at once, so the context
+    // may be destroyed on return and the buffers the caller releases meanwhile are neither reused nor freed before
+    // the work is done; the caller waits for `signal` before writing what the work reads. A split context first
+    // runs all its command buffers but the last as submitAndWait() does. An aborted context submits its external
+    // waits and `signal` alone and returns GpuStatus::aborted. `submitted`, when given, tells whether `signal`
+    // was submitted, so whether it will be reached, whatever the status.
+    GpuStatus submitAndRetire(TimelineValue signal = {}, uint64_t timeoutNs = 30'000'000'000ull,
+                              const std::function<bool()>& stop = {}, bool* submitted = nullptr);
     // For a context given to submit(): leaves its work to finish without waiting, as a stopped submitAndWait()
     // leaves one, once `signal` is reached, so the context may be destroyed at once and the buffers it bound
     // released. Once the device has abandoned its in-flight work, what the context holds is parked instead. On
@@ -344,7 +367,7 @@ private:
     GpuStatus beginCommandBuffer(VkCommandBuffer& out);
     // A null `cmd` submits the waits alone.
     GpuStatus submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
-                           const std::function<bool()>& stop);
+                           const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signalSemaphores = {});
     // Hands the submitted work behind `fence`, and everything the context holds, to GpuDevice::retireWhenSignalled().
     void retireWork(VkFence fence);
     std::shared_ptr<void> takeHoldings(std::shared_ptr<void> finalizer);
@@ -355,8 +378,6 @@ private:
     void parkInFlightWork();
     std::vector<VkSemaphoreSubmitInfo> externalWaitInfos() const;
     GpuStatus checkBindable(const char* where, uint32_t binding, VkDeviceSize bytes) const;
-    bool outsideComputeFamily() const;
-    GpuStatus checkTextureBindings(const char* where, std::span<const GpuBinding> bindings) const;
     // Fails when the context was submitted, aborted, or is between beginRaster() and endRaster().
     GpuStatus recordable(const char* where) const;
     // As recordable(), then runs the abort check.
@@ -391,6 +412,7 @@ private:
     std::vector<std::shared_ptr<GpuKernel>> kernels_;
     std::vector<std::shared_ptr<void>> heldObjects_;
     std::vector<VkSemaphore> externalWaits_;
+    std::vector<VkSemaphore> externalSignals_;
     std::vector<TimelineValue> timelineWaits_;
     // Every buffer the commands read or write, for GpuDevice::retireWhenSignalled().
     std::vector<VkBuffer> touched_;

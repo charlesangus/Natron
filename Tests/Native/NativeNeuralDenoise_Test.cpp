@@ -192,8 +192,8 @@ protected:
                                fixtureEntry(kLinearModel, "Identity Linear", "denoise-linear") });
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     virtual void TearDown() OVERRIDE
@@ -203,8 +203,8 @@ protected:
         NeuralDenoise::downloaderForTesting() = nullptr;
         _downloader.reset();
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
         BaseTest::TearDown();
     }
 
@@ -356,8 +356,8 @@ protected:
                 return;
             }
             SettingsPtr settings = appPTR->getCurrentSettings();
-            settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("vulkan", 0);
-            settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
+            settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("AIGpuIndex")->setValue(0);
             ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
         }
         useRegistry(registry);
@@ -485,11 +485,11 @@ TEST_F(NativeNeuralDenoiseTest, KnobsListBothTasksAndLabelsMatchScriptNames)
         { kNeuralDenoiseParamPreserveWideGamut, "Preserve Wide Gamut" },
         { kNeuralDenoiseParamShadowBoost, "Shadow Boost" },
         { kNeuralDenoiseParamDetailRecovery, "Detail Recovery" },
-        { kNeuralDenoiseParamDetailBand "1", "Detail Band 1" },
-        { kNeuralDenoiseParamDetailBand "2", "Detail Band 2" },
-        { kNeuralDenoiseParamDetailBand "3", "Detail Band 3" },
-        { kNeuralDenoiseParamDetailBand "4", "Detail Band 4" },
-        { kNeuralDenoiseParamDetailBand "5", "Detail Band 5" },
+        { kNeuralDenoiseParamDetailBand "1", "Detail Band1" },
+        { kNeuralDenoiseParamDetailBand "2", "Detail Band2" },
+        { kNeuralDenoiseParamDetailBand "3", "Detail Band3" },
+        { kNeuralDenoiseParamDetailBand "4", "Detail Band4" },
+        { kNeuralDenoiseParamDetailBand "5", "Detail Band5" },
         { kNeuralDenoiseParamTileSize, "Tile Size" },
     };
     for (const std::pair<const char*, const char*>& expected : labels) {
@@ -943,7 +943,7 @@ TEST_F(NativeNeuralDenoiseTest, DisabledAiFailsWithAnError)
     }
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
-    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
+    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
 
     EXPECT_TRUE(renderFails(pair.native, paritySourceWindow(pair.source, kTime, 0)));
     EXPECT_NE(errorOf(pair.native).find("AI is disabled"), std::string::npos) << errorOf(pair.native);

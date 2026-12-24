@@ -1,0 +1,112 @@
+[
+  {
+    "name": "cycles",
+    "version": "9d7eccb94ea5",
+    "kind": "archive",
+    "url": "https://github.com/charlesangus/cycles/archive/9d7eccb94ea5ddeae0e81a7c7b3b59589828cb13.tar.gz",
+    "asset": "cycles-9d7eccb94ea5.tar.gz",
+    "sha256": "835438072753f6b76327ba2d489d3c660d4c8d9f129d3d3bde0ab39254b9d13b",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "openvdb-nanovdb",
+    "version": "13.0.0",
+    "kind": "archive",
+    "url": "https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v13.0.0.tar.gz",
+    "asset": "openvdb-13.0.0.tar.gz",
+    "sha256": "4d6a91df5f347017496fe8d22c3dbb7c4b5d7289499d4eb4d53dd2c75bb454e1"
+  },
+  {
+    "name": "ispc",
+    "version": "v1.21.0",
+    "kind": "archive",
+    "url": "https://github.com/ispc/ispc/releases/download/v1.21.0/ispc-v1.21.0-linux.tar.gz",
+    "asset": "ispc-v1.21.0-linux.tar.gz",
+    "sha256": "fe658893799af46c9cac0153f0bdc9a2ff93541fff9b17cf6b09ffc7576cfdcc",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "openmoonray",
+    "version": "f995909beb43",
+    "kind": "git",
+    "repo": "https://github.com/charlesangus/openmoonray.git",
+    "commit": "f995909beb435477fdc6e31d3d95c703278b77e2",
+    "allowed_origins": [
+      "https://github.com/charlesangus/",
+      "https://github.com/dreamworksanimation/",
+      "https://github.com/OpenMoonRay/"
+    ],
+    "submodules": [
+      "cmake_modules",
+      "arras/arras4_core",
+      "moonray/scene_rdl2",
+      "moonray/mcrt_denoise",
+      "moonray/moonray",
+      "moonray/moonshine",
+      "moonray/moonray_arras/mcrt_messages",
+      "moonray/moonray_arras/mcrt_dataio",
+      "moonray/moonray_arras/mcrt_computation",
+      "moonray/hydra/hdMoonray",
+      "moonray/materialx_shaders",
+      "rats"
+    ],
+    "submodule_commits": {
+      "cmake_modules": "6e4c94b4d1376962f631284378ea859e66199e1b",
+      "arras/arras4_core": "9d549db57912ab16bf5764baa3cfa09e56623bc5",
+      "moonray/scene_rdl2": "d3da03498c261993b50dc2a084f5931b7bfc17dd",
+      "moonray/mcrt_denoise": "0050e726309a533e7964bd05380430e6b06cce7a",
+      "moonray/moonray": "d9dd91a4e340d3331615f14f53ae8fa2c23837be",
+      "moonray/moonshine": "a3c8667298a23df7d6efed128cb475484de66c8e",
+      "moonray/moonray_arras/mcrt_messages": "930c1381e15935e94475b62ca76f70ac1fe99307",
+      "moonray/moonray_arras/mcrt_dataio": "fe9dc636443901506cea5323b29c2a6c30b2de52",
+      "moonray/moonray_arras/mcrt_computation": "c87e479b7011162066f9b1a12f0020e1c664bb52",
+      "moonray/hydra/hdMoonray": "5b0d3e19a638b248f4b87c093efcd5c46f05d63a",
+      "moonray/materialx_shaders": "9b83c0051418e09869c14e2a86abe788a7ab7dca",
+      "rats": "f1278e08878edc6081ca119c03df5d34f0b4b4d5"
+    },
+    "asset": "openmoonray-f995909beb43.tar.gz",
+    "sha256": "274ef4b638dd876576c7884bda6c10f77005d0da136c2c8ee50f359a2ca82055"
+  },
+  {
+    "name": "ccache-storage-http",
+    "version": "0.10.1",
+    "kind": "archive",
+    "url": "https://github.com/ccache/ccache-storage-http-go/releases/download/v0.10.1/ccache-storage-http-go-0.10.1-linux-amd64.tar.gz",
+    "asset": "ccache-storage-http-go-0.10.1-linux-amd64.tar.gz",
+    "sha256": "679a8337cdc32a8bc670a2a91a2c11624d174b41881f0fa14d3c6bd06addf3fe",
+    "extract": {
+      "strip": 1
+    }
+  },
+  {
+    "name": "slang",
+    "version": "2026.19",
+    "kind": "archive",
+    "url": "https://github.com/shader-slang/slang/releases/download/v2026.19/slang-2026.19-linux-x86_64.tar.gz",
+    "asset": "slang-2026.19-linux-x86_64.tar.gz",
+    "sha256": "bd6cfc47b7353b2cffa36a866b1584749f76f4b2dbebf6dda26bc3fb40dc3c0e"
+  },
+  {
+    "name": "git-lfs",
+    "version": "3.8.1",
+    "kind": "archive",
+    "url": "https://github.com/git-lfs/git-lfs/releases/download/v3.8.1/git-lfs-linux-amd64-v3.8.1.tar.gz",
+    "asset": "git-lfs-linux-amd64-v3.8.1.tar.gz",
+    "sha256": "e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75"
+  },
+  {
+    "name": "mold",
+    "version": "3.0.0",
+    "kind": "archive",
+    "url": "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz",
+    "asset": "mold-3.0.0-x86_64-linux.tar.gz",
+    "sha256": "6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189",
+    "extract": {
+      "strip": 1
+    }
+  }
+]

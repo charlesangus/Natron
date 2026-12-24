@@ -6,8 +6,8 @@
 #
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
-#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
-#                            [--measure-link-memory [--measure-split-dwarf]]
+#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
+#                            [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 #   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
 #   tools/ci/remote/build.sh --mode
@@ -67,6 +67,18 @@
 #   --repeat-timeout <S> -> with --repeat-test: seconds each copy may run before its
 #                        stacks are dumped and it is killed (test.sh repeat --timeout;
 #                        default 900). The repeat step itself stops after 90 minutes.
+#   --repeat-no-load  -> with --repeat-test: skip the background ctest load, so
+#                        timings are not skewed by it (test.sh repeat --no-load).
+#   --repeat-env <NAME=VALUE> -> with --repeat-test: set NAME in the repeat step's
+#                        environment, which every iteration inherits but the
+#                        background load does not (a test's own ENVIRONMENT
+#                        property still wins).
+#                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
+#                        contain whitespace. Two are read by the repeat step itself:
+#                        NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]> drops
+#                        those gtest cases from every iteration, and
+#                        NATRON_REPEAT_KEEP_GOING=1 runs all N iterations and reports,
+#                        per case, how many of them FAILED.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run
@@ -79,16 +91,17 @@
 #                        --debuginfo-path and <exe>.bin.syms listings for
 #                        heavy_scene_stack_window.py --symbols. The AppImage is the
 #                        same one a run without it ships.
-#   --measure-link-memory -> debug only; after the build (even a failed one), re-link
-#                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
-#                        lld and mold on a plain -g tree it builds itself with the
-#                        low-memory option off, plus one row for the tree as
-#                        configured (tools/ci/local/measure-link-memory.sh), and
-#                        download the peak-memory table and link logs into
-#                        build/remote/debug/link-memory/. The table is printed at the end.
+#   --measure-link-memory -> debug or release only; after the build (even a failed one),
+#                        re-link Tests under GNU ld, --no-keep-memory,
+#                        --reduce-memory-overheads, lld and mold. Both presets build a
+#                        plain -g tree with the low-memory option off (a full ccache-off
+#                        build, so the run takes much longer), plus one row for the tree
+#                        as configured (tools/ci/local/measure-link-memory.sh). The peak-memory table
+#                        and link logs are downloaded into
+#                        build/remote/<preset>/link-memory/. The table is printed at the end.
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
-#                        -gsplit-dwarf debug tree remotely and measures its Tests
-#                        link, adding a full build to the run time.
+#                        -gsplit-dwarf tree of the same preset remotely and measures its
+#                        Tests link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
@@ -96,6 +109,9 @@
 #                        --cmake-arg -DNATRON_GPU=OFF. Repeatable. The args reach
 #                        the workflow as one space-separated input, so an arg
 #                        containing whitespace is rejected.
+#   --deps-mirror-only -> forbid upstream fallback for pinned build downloads
+#                        (NATRON_DEPS_MIRROR_ONLY=1 for the asset fetch steps and
+#                        the dev image build). Not with --from-run or --attach.
 #   --gui "<script> ..." -> after the build, run each Tests/gui/<name>.py script
 #                        (space-separated) under Xvfb against the AppImage, in up
 #                        to 4 parallel jobs that each run a group of the scripts
@@ -160,7 +176,7 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -206,6 +222,8 @@ SHUFFLE_SEEDS=""
 REPEAT_TEST=""
 REPEAT_PARALLEL=""
 REPEAT_TIMEOUT=""
+REPEAT_ENV=""
+REPEAT_NO_LOAD=false
 CTEST_REGEX=""
 # The remote Test job's matrix; a ctest_regex run uses shard 1 alone.
 CTEST_SHARDS=2
@@ -217,6 +235,7 @@ ATTACH=""
 ATTACH_GUI=false
 REPEAT_COLLECT=false
 BUILD_OPTION=false
+DEPS_MIRROR_ONLY=false
 
 if [[ " $* " == *" --mode "* ]]; then
     if [[ $# -ne 1 ]]; then
@@ -297,6 +316,20 @@ while [[ $# -gt 0 ]]; do
             shift
             BUILD_OPTION=true
             ;;
+        --repeat-no-load)
+            REPEAT_NO_LOAD=true
+            BUILD_OPTION=true
+            ;;
+        --repeat-env)
+            if [[ $# -eq 0 || ! "$1" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*=[^[:space:]]*$ ]]; then
+                echo "build.sh: --repeat-env needs NAME=VALUE with NAME starting NATRON_ or GTEST_ (no whitespace), got '${1:-}'" >&2
+                usage
+                exit 1
+            fi
+            REPEAT_ENV="${REPEAT_ENV:+${REPEAT_ENV} }$1"
+            shift
+            BUILD_OPTION=true
+            ;;
         --appimage)
             WANT_APPIMAGE=true
             BUILD_OPTION=true
@@ -337,6 +370,9 @@ while [[ $# -gt 0 ]]; do
             CMAKE_ARGS="${CMAKE_ARGS:+${CMAKE_ARGS} }$1"
             shift
             BUILD_OPTION=true
+            ;;
+        --deps-mirror-only)
+            DEPS_MIRROR_ONLY=true
             ;;
         --gui)
             if [[ $# -eq 0 ]]; then
@@ -399,8 +435,8 @@ if [[ -z "${PRESET}" ]]; then
     exit 1
 fi
 
-if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" ) && -z "${REPEAT_TEST}" ]]; then
-    echo "build.sh: --repeat-parallel and --repeat-timeout need --repeat-test" >&2
+if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" || -n "${REPEAT_ENV}" || "${REPEAT_NO_LOAD}" == "true" ) && -z "${REPEAT_TEST}" ]]; then
+    echo "build.sh: --repeat-parallel, --repeat-timeout, --repeat-no-load and --repeat-env need --repeat-test" >&2
     usage
     exit 1
 fi
@@ -426,8 +462,8 @@ if [[ -n "${GUI_REF}" && -z "${FROM_RUN}" ]]; then
 fi
 
 if [[ -n "${ATTACH}" ]]; then
-    if [[ "${BUILD_OPTION}" == "true" || -n "${GUI_SCRIPTS}" || -n "${FROM_RUN}" || -n "${GUI_REF}" ]]; then
-        echo "build.sh: --attach collects an existing run and reads what it was asked to do from the run; it takes no dispatch options (build, test, --gui, --from-run, --gui-ref)" >&2
+    if [[ "${BUILD_OPTION}" == "true" || "${DEPS_MIRROR_ONLY}" == "true" || -n "${GUI_SCRIPTS}" || -n "${FROM_RUN}" || -n "${GUI_REF}" ]]; then
+        echo "build.sh: --attach collects an existing run and reads what it was asked to do from the run; it takes no dispatch options (build, test, --deps-mirror-only, --gui, --from-run, --gui-ref)" >&2
         usage
         exit 1
     fi
@@ -437,7 +473,7 @@ elif [[ -n "${FROM_RUN}" ]]; then
         usage
         exit 1
     fi
-    if [[ "${BUILD_OPTION}" == "true" ]]; then
+    if [[ "${BUILD_OPTION}" == "true" || "${DEPS_MIRROR_ONLY}" == "true" ]]; then
         echo "build.sh: --from-run skips the build and tests; it takes no build or test options" >&2
         usage
         exit 1
@@ -463,8 +499,8 @@ if [[ -z "${ATTACH}" && -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_AP
     exit 1
 fi
 
-if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" != "debug" ]]; then
-    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug Tests link, so they need the debug preset" >&2
+if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" == "fast" ]]; then
+    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug or release Tests link, so they need the debug or release preset" >&2
     usage
     exit 1
 fi
@@ -600,6 +636,12 @@ else
     if [[ -n "${REPEAT_TIMEOUT}" ]]; then
         REPEAT_ARGS+=(-f "repeat_timeout=${REPEAT_TIMEOUT}")
     fi
+    if [[ "${REPEAT_NO_LOAD}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "repeat_no_load=true")
+    fi
+    if [[ -n "${REPEAT_ENV}" ]]; then
+        REPEAT_ARGS+=(-f "repeat_env=${REPEAT_ENV}")
+    fi
     if [[ "${DEBUG_SYMBOLS}" == "true" ]]; then
         REPEAT_ARGS+=(-f "debug_symbols=true")
     fi
@@ -619,6 +661,11 @@ else
         REMOTE_CCACHE_ARGS=(-f "remote_ccache=false")
     fi
 
+    DEPS_MIRROR_ARGS=()
+    if [[ "${DEPS_MIRROR_ONLY}" == true ]]; then
+        DEPS_MIRROR_ARGS=(-f "deps_mirror_only=true")
+    fi
+
     echo "== build.sh: dispatching ${WORKFLOW} on ${BRANCH} (${HEAD_SHA:0:10}) token=${TOKEN} =="
     gh workflow run "${WORKFLOW}" --ref "${BRANCH}" \
         -f "preset=${PRESET}" \
@@ -628,6 +675,7 @@ else
         -f "shuffle_seeds=${SHUFFLE_SEEDS}" \
         ${REPEAT_ARGS[@]+"${REPEAT_ARGS[@]}"} \
         ${REMOTE_CCACHE_ARGS[@]+"${REMOTE_CCACHE_ARGS[@]}"} \
+        ${DEPS_MIRROR_ARGS[@]+"${DEPS_MIRROR_ARGS[@]}"} \
         -f "cmake_args=${CMAKE_ARGS}" \
         -f "label=${LABEL}" \
         -f "token=${TOKEN}" \
@@ -839,6 +887,7 @@ CTEST_RESULT_LINES=()
 # An artifact from a run without shards already has ctest.log and is left as it is.
 merge_ctest_shards() {
     local dir="$1" shard log line rerun failed total sum_failed=0 sum_total=0 seeds=() seed name
+    local retried_names retried_count
     local missing=() re='tests passed, ([0-9]+) tests? failed out of ([0-9]+)' note combined
     [[ -n "$(find "${dir}" -maxdepth 1 -name 'ctest-shard*.log' -print -quit)" ]] || return 0
     : >"${dir}/ctest.log"
@@ -864,19 +913,28 @@ merge_ctest_shards() {
         [[ "${line}" =~ ${re} ]]
         failed="${BASH_REMATCH[1]}"
         total="${BASH_REMATCH[2]}"
+        note=""
+        # test.sh passes the step when the serial re-run passes every case that failed; those
+        # cases are in the result line as failures but must not count against the shard.
+        retried_names="$(sed -n 's/^test\.sh: passed only on retry: //p' "${log}" | tr -d '\r' || true)"
+        retried_count=0
+        [[ -z "${retried_names}" ]] || retried_count="$(grep -c . <<<"${retried_names}")"
+        if ((retried_count > 0 && retried_count <= failed)); then
+            failed=$((failed - retried_count))
+            note=" (${retried_count} passed only on retry: $(tr '\n' ' ' <<<"${retried_names}" | sed 's/ $//'))"
+        fi
         sum_failed=$((sum_failed + failed))
         sum_total=$((sum_total + total))
-        note=""
         if ((failed > 0)); then
             rerun="$(grep -E "${re}" "${log}" | sed -n 2p || true)"
             if [[ "${rerun}" =~ ${re} ]]; then
                 if ((BASH_REMATCH[1] == 0)); then
-                    note=" (rerun of the failures passed: flaky)"
+                    note+=" (rerun of the failures passed: flaky)"
                 else
-                    note=" (rerun of the failures: ${BASH_REMATCH[1]} still failed)"
+                    note+=" (rerun of the failures: ${BASH_REMATCH[1]} still failed)"
                 fi
             else
-                note=" (no rerun result)"
+                note+=" (no rerun result)"
             fi
         fi
         CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: ${line}${note}")
@@ -928,6 +986,9 @@ if [[ "${RUN_TESTS}" == "true" ]]; then
     if download_artifact "ctest-logs-${PRESET}-${HEAD_SHA}"; then
         CTEST_LOG_DIR="${OUT_DIR}"
         merge_ctest_shards "${CTEST_LOG_DIR}"
+        while IFS= read -r stall_log; do
+            echo "Watchdog log of a test process that did not finish cleanly: ${stall_log}"
+        done < <(find "${CTEST_LOG_DIR}" -mindepth 2 -maxdepth 2 -path '*/stall-shard*/*.log' -print | sort)
     fi
 fi
 

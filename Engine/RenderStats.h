@@ -294,6 +294,7 @@ struct GpuRegionTimes {
     double transferHiddenMs = 0.;
     double transferExposedMs = 0.;
     double planMs = 0.;
+    double prepareMs = 0.;
     double recordMs = 0.;
     double acquireMs = 0.;
     double submitWaitMs = 0.;

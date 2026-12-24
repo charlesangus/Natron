@@ -25,8 +25,10 @@
 
 #include "FileStampRegistry.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <vector>
 
 #include <fcntl.h>
@@ -164,6 +166,23 @@ FileStampRegistry::instance()
     return registry;
 }
 
+U64
+FileStampRegistry::sessionStamp()
+{
+    static const U64 stamp = [] {
+        std::random_device device;
+        ContentHasher h;
+        h.appendU64(((U64)device() << 32) ^ (U64)device());
+        h.appendU64((U64)std::chrono::steady_clock::now().time_since_epoch().count());
+        h.appendU64((U64)std::chrono::system_clock::now().time_since_epoch().count());
+        const U64 value = h.finalize();
+
+        return value ? value : 1;
+    }();
+
+    return stamp;
+}
+
 FileStampRegistry::Entry
 FileStampRegistry::entry(const std::string& path)
 {
@@ -197,6 +216,36 @@ U64
 FileStampRegistry::stamp(const std::string& path)
 {
     return entry(path).stamp;
+}
+
+U64
+FileStampRegistry::stamp(const std::string& path,
+                         FileIdentity* identity)
+{
+    const Entry recorded = entry(path);
+
+    if (identity) {
+        *identity = recorded.identity;
+    }
+
+    return recorded.stamp;
+}
+
+bool
+FileStampRegistry::recordedStamp(const std::string& path,
+                                 U64* stamp)
+{
+    std::lock_guard<std::mutex> k(_mutex);
+    const std::map<std::string, Entry>::const_iterator it = _entries.find(path);
+
+    if (it == _entries.end()) {
+        return false;
+    }
+    if (stamp) {
+        *stamp = it->second.stamp;
+    }
+
+    return true;
 }
 
 FileIdentity

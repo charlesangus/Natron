@@ -4,7 +4,7 @@ Moves pixels around the Source using a UV map. For each output pixel, the UV inp
 `channelU` and `channelV` give a normalized position in the Source format. Each knob names a
 layer and a channel, from any layer of the input, the same way as IDistort.
 (0,0) is the bottom-left corner of the format and (1,1) its top-right corner. That position is first offset and scaled
-(`(u - uvOffset) * uvScale`), then wrapped per axis (`wrapU`/`wrapV`: Clamp, Repeat, Mirror) into
+(`(u - UVOffset) * UVScale`), then wrapped per axis (`wrapU`/`wrapV`: Clamp, Repeat, Mirror) into
 the Source format, which falls back to the Source region of definition when the Source has no
 format. A pixel centre maps to itself when U = (x + 0.5) / width.
 
@@ -15,6 +15,11 @@ or the UV region of definition. A UV channel that the input lacks, or None, read
 follows its own edge mode: under Stretch it repeats its nearest edge pixel, UV Alpha included, and under
 Black it reads 0. A non-finite coordinate reads black, except under Clamp wrap, where an infinity clamps
 to the edge. With UV or Source disconnected, the output is black.
+
+UV Alpha (on by default) blacks out output pixels where the alpha of the layer Channel U reads
+(Channel V when U is None) is 0 or less. That alpha is the colour layer's A, or the fourth channel
+of any other 4-channel layer, such as SplineWarp's `SplineWarpUV`; a layer without one counts as
+opaque.
 
 Filtering uses the Jacobian of the map, taken from central differences of UV between neighbouring
 pixels. The rows are one pixel wider than the window so that the result does not depend on where
@@ -39,9 +44,17 @@ node's without the input.
 - The Jacobian takes the Map's gradient with the UV's, so the Map is read one pixel past the
   render window. A hard Map edge between black and white tears the image along it when the UV
   moves pixels far; soften the Map to bend the image instead.
-- STMap is a per-pixel warp: it never concatenates with transforms above or below it.
+- STMap is a per-pixel warp and offers nothing to concatenate, so a transform below it resamples
+  the image again. Transforms and warps above the Source (Transform, CornerPin, SplineWarp,
+  LensDistortion) fold into its resample, unless a mask, a mix below 1 or a partial channel
+  selection is set: each coordinate is wrapped in the Source format as before, then taken on
+  through them, and the image above them is sampled once. A warp above it over an infinite region
+  of definition fails the render with an error; crop the image above the warp.
 - The GPU reads the Map as an extra input and remaps it with `mapremap.slang`, the CPU's remap
   operation for operation.
+- The GPU samples through concatenated transforms and warps as the CPU does, the chain packed on
+  the host and evaluated per pixel by `warpchain.slang`, after the wrap.
+  With a mask, a mix below 1 or a partial channel selection the node renders on the CPU.
 
 Tolerance:
 

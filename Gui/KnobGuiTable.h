@@ -96,6 +96,14 @@ protected:
 
     QList<int> selectedRowIndices() const;
 
+    QWidget* tableContainer() const;
+
+private:
+    // editUserEntry() may run a modal dialog, during which a live-session op can rebuild the table:
+    // the edited row is looked up again and dropped unless it still has as many cells as values.
+    bool isRowShaped(int rowIndex, const QStringList& values) const;
+
+protected:
     virtual void createExtraButtons(QWidget* /*parent*/,
                                     QHBoxLayout* /*layout*/)
     {
@@ -164,6 +172,32 @@ private:
     ProjectPtr getProject() const;
 
     KnobLayersWPtr _knob;
+};
+
+class KnobGuiRowTable
+    : public KnobGuiTable {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+
+public:
+    static KnobGui* BuildKnobGui(KnobIPtr knob,
+                                 KnobGuiContainerI* container)
+    {
+        return new KnobGuiRowTable(knob, container);
+    }
+
+    KnobGuiRowTable(KnobIPtr knob,
+                    KnobGuiContainerI* container);
+
+    virtual ~KnobGuiRowTable() OVERRIDE;
+
+    virtual KnobIPtr getKnob() const OVERRIDE FINAL;
+
+private:
+    virtual bool addNewUserEntry(QStringList& row) OVERRIDE FINAL;
+
+    KnobRowTableWPtr _knob;
 };
 
 // A new row is a primvar st, the one primvar every UV-mapped mesh has.

@@ -170,8 +170,8 @@ protected:
         NeuralUpscale::downloaderForTesting() = _downloader.get();
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     virtual void TearDown() OVERRIDE
@@ -182,8 +182,8 @@ protected:
         _downloader.reset();
         _realDownloader.reset();
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
         BaseTest::TearDown();
     }
 
@@ -476,8 +476,8 @@ protected:
                 return;
             }
             SettingsPtr settings = appPTR->getCurrentSettings();
-            settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("vulkan", 0);
-            settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
+            settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("AIGpuIndex")->setValue(0);
             ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
         }
         _realDownloader.reset(new ModelDownloader(registry));

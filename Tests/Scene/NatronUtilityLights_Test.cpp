@@ -38,6 +38,7 @@
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
@@ -74,7 +75,7 @@
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -136,10 +137,11 @@ std::string
 whiteSphere(const char* name,
             double x,
             double y,
-            double z)
+            double z,
+            double radius = 1.)
 {
     return std::string("def Sphere \"") + name + "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        + "    double radius = 1\n" + translate(x, y, z) + kBoundWhite + "}\n";
+        + "    double radius = " + std::to_string(radius) + "\n" + translate(x, y, z) + kBoundWhite + "}\n";
 }
 
 // A distant light of the given intensity whose rays leave it along -Z turned about Y by degrees, so that
@@ -184,7 +186,7 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(int(1)));
         // Direct lighting only, which the expected values are worked out for.
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(int(0)));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
         // Ray draws the pixels these tests read; Raster is the delegate's default.
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
@@ -197,6 +199,21 @@ public:
     void setMaxCutouts(int limit)
     {
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxCutouts), VtValue(limit));
+    }
+
+    void setMaxRayDepth(int depth)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(depth));
+    }
+
+    void setReflectionDepth(int depth)
+    {
+        _engine->SetRendererSetting(TfToken(kUtilitySettingReflectionDepth), VtValue(depth));
+    }
+
+    void setDomeCameraVisibility(bool visible)
+    {
+        _engine->SetRendererSetting(HdRenderSettingsTokens->domeLightCameraVisibility, VtValue(visible));
     }
 
     // The first GPU frame in a process compiles the wavefront kernels, which on a loaded software
@@ -233,6 +250,28 @@ public:
         return value;
     }
 
+    // The window depth, 1 at the far plane and where a ray missed.
+    float windowDepthAt(int x,
+                        int y) const
+    {
+        return pixelAt<float>(HdAovTokens->depth, x, y, 1.f);
+    }
+
+    // The path of the prim drawn at the pixel, empty where a ray missed.
+    SdfPath primPathAt(int x,
+                       int y) const
+    {
+        const std::int32_t prim = pixelAt<std::int32_t>(HdAovTokens->primId, x, y, -1);
+        const std::int32_t instance = pixelAt<std::int32_t>(HdAovTokens->instanceId, x, y, -1);
+        SdfPath path;
+
+        if ((prim >= 0) && !_engine->DecodeIntersection(prim, instance, &path)) {
+            ADD_FAILURE() << "primId " << prim << " decodes to no prim";
+        }
+
+        return path;
+    }
+
     std::vector<GfVec4f> colors() const
     {
         std::vector<GfVec4f> all;
@@ -252,6 +291,28 @@ public:
     }
 
 private:
+    template <typename T>
+    T pixelAt(const TfToken& aov,
+              int x,
+              int y,
+              T fallback) const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(aov);
+
+        if (!buffer) {
+            ADD_FAILURE() << "no " << aov << " buffer";
+
+            return fallback;
+        }
+        EXPECT_EQ(sizeof(T), HdDataSizeOfFormat(buffer->GetFormat())) << aov;
+
+        T value;
+        std::memcpy(&value, static_cast<const unsigned char*>(buffer->Map()) + (y * kRenderSize + x) * sizeof(T), sizeof(T));
+        buffer->Unmap();
+
+        return value;
+    }
+
     void renderOnce()
     {
         GfFrustum camera;
@@ -335,53 +396,6 @@ profileCandela(double thetaDegrees)
 
     return 60. - 40. * (thetaDegrees - 45.) / 45.;
 }
-
-#ifdef NATRON_HAVE_GPU
-// Puts a GPU context of the test's own in the application's place while it lives, able to pick a
-// CPU-type device. Must outlive every LitRender of the test.
-class LightsGpuRuntime {
-public:
-    LightsGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~LightsGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
-};
-#endif // NATRON_HAVE_GPU
 
 // A cube of side 2 two to four units over the ground, under a sun 45 degrees off overhead towards +X.
 // Its shadow falls on x in [-5, -1], y in [-1, 1], and the camera sees past the cube onto it there.
@@ -1023,9 +1037,12 @@ TEST(NatronUtilityLights, ADomeAloneFillsTheFrameWithItsColour)
     }
 }
 
+// A ball the rays through the frame's middle four pixels by four hit, and no others: a unit ball covers no pixel centre.
+const double kCentreBallRadius = 3.;
+
 TEST(NatronUtilityLights, RaysThatMissShowTheDomeBesideGeometry)
 {
-    LitRender render(whiteSphere("Ball", 0., 0., 0.) + kBlueDome);
+    LitRender render(whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome);
 
     render.render();
 
@@ -1035,11 +1052,106 @@ TEST(NatronUtilityLights, RaysThatMissShowTheDomeBesideGeometry)
     EXPECT_NEAR(0.4f, corner[1], 1e-5f);
     EXPECT_NEAR(0.6f, corner[2], 1e-5f);
     EXPECT_FLOAT_EQ(1.f, corner[3]);
+    EXPECT_TRUE(render.primPathAt(0, 0).IsEmpty()) << "the corner's ray missed";
+
+    // A uniform dome lights a white diffuse ball the colour a miss shows, so only the depth and
+    // the prim tell a hit from a miss.
+    const float depth = render.windowDepthAt(8, 8);
+
+    EXPECT_TRUE(std::isfinite(depth));
+    EXPECT_LT(depth, 1.f) << "the centre's ray stopped short of the far plane";
+    EXPECT_EQ(SdfPath("/Ball"), render.primPathAt(8, 8));
 
     const GfVec4f ball = render.colorAt(8, 8);
 
     EXPECT_GT(ball[2], 0.f) << "the dome lights the ball";
     EXPECT_FLOAT_EQ(1.f, ball[3]);
+}
+
+TEST(NatronUtilityLights, ADomeHiddenFromTheCameraLeavesMissesTransparentAndStillLightsTheBall)
+{
+    LitRender render(whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome);
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.render();
+
+    const GfVec4f shownBall = render.colorAt(8, 8);
+
+    render.setDomeCameraVisibility(false);
+    render.render();
+    for (int y = 0; y < kRenderSize; ++y) {
+        for (int x = 0; x < kRenderSize; ++x) {
+            if ((x >= 6) && (x <= 9) && (y >= 6) && (y <= 9)) {
+                continue;
+            }
+            EXPECT_EQ(GfVec4f(0.f), render.colorAt(x, y)) << pixelName(x, y);
+        }
+    }
+
+    const GfVec4f ball = render.colorAt(8, 8);
+
+    EXPECT_GT(ball[2], 0.f) << "the dome lights the ball";
+    EXPECT_FLOAT_EQ(1.f, ball[3]);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_NEAR(shownBall[c], ball[c], 1e-5f) << "channel " << c;
+    }
+}
+
+const char* const kVeilMaterial = R"(
+def Material "Veil" {
+    token outputs:surface.connect = </Veil/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (1, 1, 1)
+        int inputs:useSpecularWorkflow = 1
+        color3f inputs:specularColor = (0, 0, 0)
+        float inputs:opacity = 0.5
+        float inputs:ior = 1
+        token outputs:surface
+    }
+}
+)";
+
+// A half-opaque white card at z = 5 facing the camera, wider than the frame, that light passes straight through.
+std::string
+veilCard()
+{
+    return std::string("def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                       "    int[] faceVertexCounts = [4]\n"
+                       "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                       "    point3f[] points = [(-20, -20, 5), (20, -20, 5), (20, 20, 5), (-20, 20, 5)]\n"
+                       "    rel material:binding = </Veil>\n"
+                       "}\n")
+        + kVeilMaterial;
+}
+
+TEST(NatronUtilityLights, ADomeHiddenFromTheCameraIsNotSeenStraightThroughAHalfOpaqueCard)
+{
+    LitRender render(veilCard() + kBlueDome);
+
+    render.setDevice(kUtilityDeviceCpu);
+    render.setMaxRayDepth(1);
+    // Every path then goes straight through the card, which a reflection at a grazing angle would not.
+    render.setReflectionDepth(0);
+    render.render();
+
+    const std::vector<GfVec4f> shown = render.colors();
+
+    render.setDomeCameraVisibility(false);
+    render.render();
+
+    const std::vector<GfVec4f> hidden = render.colors();
+    const GfVec4f dome(0.2f, 0.4f, 0.6f, 1.f);
+
+    for (std::size_t i = 0; i < shown.size(); ++i) {
+        const std::string where = pixelName(static_cast<int>(i) % kRenderSize, static_cast<int>(i) / kRenderSize);
+
+        EXPECT_NEAR(0.5f, hidden[i][3], 1e-5f) << where;
+        EXPECT_GT(hidden[i][2], 0.f) << where << ": the dome lights the card";
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(shown[i][c] - 0.5f * dome[c], hidden[i][c], 1e-4f) << where << " channel " << c;
+        }
+    }
 }
 
 TEST(NatronUtilityLights, ACutoutCardShowsTheCardBehindItThroughItsHole)
@@ -1111,7 +1223,7 @@ TEST(NatronUtilityLights, ALightLinkedToOneNativeInstanceLightsOnlyThatInstance)
 #ifdef NATRON_HAVE_GPU
 TEST(NatronUtilityLights, GpuShadowsAndLightsAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1146,7 +1258,7 @@ TEST(NatronUtilityLights, GpuShadowsAndLightsAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuHonoursShadowLinksAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1179,7 +1291,7 @@ TEST(NatronUtilityLights, GpuHonoursShadowLinksAsTheCpuDoes)
 }
 TEST(NatronUtilityLights, GpuLightsMaterialsFocusAndTheDomeAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1223,9 +1335,51 @@ TEST(NatronUtilityLights, GpuLightsMaterialsFocusAndTheDomeAsTheCpuDoes)
     EXPECT_FLOAT_EQ(1.f, sky[3]);
 }
 
+TEST(NatronUtilityLights, GpuHidesTheDomeFromTheCameraAsTheCpuDoes)
+{
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+
+    for (int scene = 0; scene < 2; ++scene) {
+        LitRender render(scene == 0 ? whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome : veilCard() + kBlueDome);
+
+        render.setMaxRayDepth(1);
+        render.setReflectionDepth(0);
+        render.setDomeCameraVisibility(false);
+        render.setDevice(kUtilityDeviceCpu);
+        render.render();
+
+        const std::vector<GfVec4f> cpu = render.colors();
+
+        render.setDevice(kUtilityDeviceGpu);
+        render.render();
+        EXPECT_EQ(0u, render.textStat(kUtilityStatDevice).rfind("GPU", 0)) << render.textStat(kUtilityStatDevice);
+        if (scene == 0) {
+            EXPECT_EQ(GfVec4f(0.f), render.colorAt(0, 0));
+        } else {
+            EXPECT_NEAR(0.5f, render.colorAt(0, 0)[3], 1e-5f);
+        }
+
+        const std::vector<GfVec4f> gpu = render.colors();
+
+        for (std::size_t i = 0; i < cpu.size(); ++i) {
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_NEAR(cpu[i][c], gpu[i][c], 1e-4f * std::max(1.f, std::abs(cpu[i][c]))) << "scene " << scene << " " << pixelName(static_cast<int>(i) % kRenderSize, static_cast<int>(i) / kRenderSize);
+            }
+        }
+    }
+}
+
 TEST(NatronUtilityLights, GpuSeesAndLightsThroughCutoutsAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 
@@ -1265,7 +1419,7 @@ TEST(NatronUtilityLights, GpuSeesAndLightsThroughCutoutsAsTheCpuDoes)
 
 TEST(NatronUtilityLights, GpuMaxCutoutsLimitsTheStackAsTheCpuDoes)
 {
-    LightsGpuRuntime runtime;
+    UtilityGpuRuntime runtime;
 
     GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
 

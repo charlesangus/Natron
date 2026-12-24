@@ -58,9 +58,11 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryPanel.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
@@ -70,7 +72,9 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/GuiDensity.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
@@ -447,9 +451,12 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Properties bin here"), this, SLOT(movePropertiesBinHere()) );
     menu.addAction( tr("Script editor here"), this, SLOT(moveScriptEditorHere()) );
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
+    menu.addAction(tr("Messages here"), this, SLOT(moveMessagesPanelHere()));
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
+    menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
+    menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
     if ( !userPanels.empty() ) {
@@ -584,13 +591,9 @@ getOtherSplitWidget(Splitter* parentSplitter,
  * Otherwise if the parent is a floating window we will insert it as embedded widget of the window.
  **/
 void
-TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container)
+TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container,
+                                                  QWidget* otherSplit)
 {
-    QWidget* otherSplit = 0;
-
-    /*identifying the other split*/
-    getOtherSplitWidget(container, this, otherSplit);
-
     Splitter* parentSplitter = dynamic_cast<Splitter*>( container->parentWidget() );
     QWidget* parent = container->parentWidget();
     FloatingWidget* parentWindow = 0;
@@ -693,7 +696,9 @@ TabWidget::closePane()
 
     Splitter* container = dynamic_cast<Splitter*>( parentWidget() );
     if (container) {
-        closeSplitterAndMoveOtherSplitToParent(container);
+        QWidget* otherSplit = 0;
+        getOtherSplitWidget(container, this, otherSplit);
+        closeSplitterAndMoveOtherSplitToParent(container, otherSplit);
     }
 } // closePane
 
@@ -710,22 +715,43 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    // Read the size while still docked: the resizable scroll area may resize this pane to its
+    // viewport, which is not laid out until the window is shown.
     const QSize dockedSize = size();
+    FloatPaneTrace::Laps trace;
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
+    trace.lap("FloatingWidget-construct");
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
-    //setParent(0);
+    QWidget* otherSplit = 0;
     if (parentSplitter) {
-        closeSplitterAndMoveOtherSplitToParent(parentSplitter);
+        getOtherSplitWidget(parentSplitter, this, otherSplit);
     }
 
-    floatingW->setWidget(this, dockedSize);
+    // This pane goes straight from the splitter into the window, before the splitter is
+    // collapsed: collapsing first would carry it along with the container into Gui and then move
+    // it again, re-polishing the whole viewer subtree twice. The window is a child of Gui, so the
+    // GL widgets never lose a top-level window.
+    floatingW->embedWidget(this);
+    trace.lap("embedWidget");
+
+    if (parentSplitter) {
+        closeSplitterAndMoveOtherSplitToParent(parentSplitter, otherSplit);
+    }
+    trace.lap("closeSplitterAndMoveOtherSplitToParent");
+
+    floatingW->showEmbeddedWidget(dockedSize);
+    trace.lap("showEmbeddedWidget");
 
     if (position) {
         floatingW->move(*position);
     }
     _imp->gui->registerFloatingWindow(floatingW);
     _imp->gui->checkNumberOfNonFloatingPanes();
+    trace.lap("register-and-count");
+    trace.total("floatPane-total");
+    if (FloatPaneTrace::enabled() && qApp) {
+        qApp->setProperty("natronFloatPaneTrace", trace.summary());
+    }
 }
 
 void
@@ -885,6 +911,12 @@ TabWidget::moveProgressPanelHere()
 }
 
 void
+TabWidget::moveMessagesPanelHere()
+{
+    moveTab(_imp->gui->getMessagesPanel(), _imp->gui->getMessagesPanel(), this);
+}
+
+void
 TabWidget::moveSceneGraphHere()
 {
     moveTab(_imp->gui->getSceneGraphPanel(), _imp->gui->getSceneGraphPanel(), this);
@@ -897,6 +929,12 @@ TabWidget::moveGeoSpreadsheetHere()
 }
 
 void
+TabWidget::moveAssetGalleryHere()
+{
+    moveTab(_imp->gui->getAssetGalleryPanel(), _imp->gui->getAssetGalleryPanel(), this);
+}
+
+void
 TabWidget::newSceneGraphHere()
 {
     SceneGraphPanel* panel = _imp->gui->addNewSceneGraphPanel();
@@ -904,6 +942,12 @@ TabWidget::newSceneGraphHere()
     appendTab(panel, panel);
 
     _imp->gui->getApp()->triggerAutoSave();
+}
+
+void
+TabWidget::moveLiveSessionUsersHere()
+{
+    moveTab(_imp->gui->getLiveSessionUsersPanel(), _imp->gui->getLiveSessionUsersPanel(), this);
 }
 
 TabWidget*
@@ -1007,15 +1051,17 @@ TabWidget::splitVertically(bool autoSave)
 
 bool
 TabWidget::appendTab(PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
-    return appendTab(QIcon(), widget, object);
+    return appendTab(QIcon(), widget, object, makeCurrent);
 }
 
 bool
-TabWidget::appendTab(const QIcon & icon,
+TabWidget::appendTab(const QIcon& icon,
                      PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
     {
         QMutexLocker l(&_imp->tabWidgetStateMutex);
@@ -1054,8 +1100,12 @@ TabWidget::appendTab(const QIcon & icon,
         // Parented here hidden, as a tab that is not current is: the rebuild shows the pane's current
         // tab once at its end.
         widget->getWidget()->setParent(this);
-    } else {
+    } else if (makeCurrent || _imp->tabs.size() == 1) {
         makeCurrentTab(_imp->tabs.size() - 1);
+    } else {
+        // Parented here hidden, as in a rebuild: the tab stays behind the pane's current one.
+        widget->getWidget()->setParent(this);
+        widget->getWidget()->hide();
     }
 
     return true;
@@ -2170,7 +2220,7 @@ TabWidget::onTabScriptNameChanged(PanelWidget* tab,
 
     std::string paneName = objectName_mt_safe().toStdString();
     if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName) ) {
-        Dialogs::errorDialog(paneName, newName + " is a Python keyword");
+        Notifications::error(paneName, newName + " is a Python keyword");
 
         return;
     }

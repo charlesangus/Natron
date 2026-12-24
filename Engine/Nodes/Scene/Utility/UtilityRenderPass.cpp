@@ -35,16 +35,22 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <tbb/parallel_for.h>
 
 #include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
+#include <pxr/imaging/cameraUtil/conformWindow.h>
 #include <pxr/imaging/cameraUtil/framing.h>
+#include <pxr/imaging/hd/camera.h>
 #include <pxr/imaging/hd/changeTracker.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/renderIndex.h>
@@ -55,6 +61,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
+#include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
@@ -289,6 +296,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         // A miss shows the background in the colour, the lighting lobes and the light groups; the other AOVs keep
         // their clear values.
         bool showsBackground;
+        // What additive points add to each pixel's sample, as many components as the values'; null for none.
+        const float* added;
     };
     std::vector<Plane> planes;
 
@@ -314,6 +323,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             utilityAovIsInt(aov),
             utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
             aov == UtilityAov::Color || (index < 32 && ((kKernelLightingAovs >> index) & 1u)),
+            aov == UtilityAov::Color ? tile.additiveColor : nullptr,
         });
     }
     if (tile.lightGroups) {
@@ -332,6 +342,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                 false,
                 true,
                 true,
+                nullptr,
             });
         }
     }
@@ -358,7 +369,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                     if (plane.isInt) {
                         buffer->addSample(x, y, reinterpret_cast<const std::int32_t*>(pixel), weight);
                     } else {
-                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered);
+                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered,
+                                          plane.added ? plane.added + index * plane.components : nullptr);
                     }
                 }
             }
@@ -724,6 +736,37 @@ rasterSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
 }
 
+WavefrontPointShape
+pointShapeSetting(const VtValue& value)
+{
+    const std::string shape = value.IsEmpty() ? std::string(kUtilityPointShapeDisc) : deviceSettingText(value);
+
+    if (shape == kUtilityPointShapeDisc) {
+        return WavefrontPointShape::Disc;
+    }
+    if (shape == kUtilityPointShapeSphere) {
+        return WavefrontPointShape::Sphere;
+    }
+    if (shape == kUtilityPointShapePixel) {
+        return WavefrontPointShape::Pixel;
+    }
+    throw std::runtime_error("The Utility renderer's point shape must be " kUtilityPointShapeDisc ", " kUtilityPointShapeSphere " or " kUtilityPointShapePixel ", not \"" + shape + "\"");
+}
+
+WavefrontPointBlend
+pointBlendSetting(const VtValue& value)
+{
+    const std::string blend = value.IsEmpty() ? std::string(kUtilityPointBlendOpaque) : deviceSettingText(value);
+
+    if (blend == kUtilityPointBlendOpaque) {
+        return WavefrontPointBlend::Opaque;
+    }
+    if (blend == kUtilityPointBlendAdditive) {
+        return WavefrontPointBlend::Additive;
+    }
+    throw std::runtime_error("The Utility renderer's point blend must be " kUtilityPointBlendOpaque " or " kUtilityPointBlendAdditive ", not \"" + blend + "\"");
+}
+
 WavefrontMotionVectors
 motionVectorsSetting(const VtValue& value)
 {
@@ -848,9 +891,9 @@ bool
 UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
 {
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
-        && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
+        && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && pointShape == other.pointShape && pointBlend == other.pointBlend && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -865,15 +908,18 @@ UtilityRenderPass::_Sync()
 {
     HdRenderIndex* index = GetRenderIndex();
     const HdRenderDelegate* delegate = index->GetRenderDelegate();
-    const VtValue level = delegate->GetRenderSetting(TfToken(kUtilitySettingSubdivLevel));
-    const VtValue budget = delegate->GetRenderSetting(TfToken(kUtilitySettingMaxSubdivTriangles));
+    // The other subdivision settings only change the dicing, which Execute() redoes without a sync.
+    const bool subdivision = utilitySubdivisionSettings(*delegate).enabled;
 
-    if (_subdivSettingsSeen && (level != _subdivLevel || budget != _subdivBudget)) {
-        index->GetChangeTracker().MarkAllRprimsDirty(HdChangeTracker::DirtyTopology);
+    if (_subdivisionSeen && subdivision != _subdivisionEnabled) {
+        for (const SdfPath& id : _renderParam->subdivisionMeshes()) {
+            if (index->HasRprim(id)) {
+                index->GetChangeTracker().MarkRprimDirty(id, HdChangeTracker::DirtyTopology);
+            }
+        }
     }
-    _subdivSettingsSeen = true;
-    _subdivLevel = level;
-    _subdivBudget = budget;
+    _subdivisionSeen = true;
+    _subdivisionEnabled = subdivision;
 
     // A subdivided mesh refines its UVs with its topology.
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*delegate);
@@ -887,6 +933,179 @@ UtilityRenderPass::_Sync()
             index->GetChangeTracker().MarkRprimDirty(prim.first, prim.second);
         }
     }
+}
+
+bool
+UtilityRenderPass::DicingKey::operator==(const DicingKey& other) const
+{
+    const UtilityDicingSettings& a = settings.dicing;
+    const UtilityDicingSettings& b = other.settings.dicing;
+
+    return settings.enabled == other.settings.enabled && settings.dicingCamera == other.settings.dicingCamera
+        && settings.maxTriangles == other.settings.maxTriangles && a.rate == b.rate && a.maxLevel == b.maxLevel
+        && a.space == b.space && a.offscreenScale == b.offscreenScale && a.multiplier == b.multiplier
+        && camera.viewProjections == other.camera.viewProjections && camera.width == other.camera.width
+        && camera.height == other.camera.height && camera.orthographic == other.camera.orthographic;
+}
+
+bool
+UtilityRenderPass::diceMeshes(const HdRenderPassState& state,
+                              const WavefrontFrame& frame,
+                              const WavefrontMotion& motion,
+                              bool hasCamera,
+                              const HdRenderPassAovBindingVector& bindings)
+{
+    UtilityScene* const scene = _renderParam->scene();
+    const std::vector<std::pair<SdfPath, UtilityMesh*>> meshes = _renderParam->dicedMeshes();
+
+    if (meshes.empty()) {
+        if (_hasDicingKey) {
+            scene->setDicingWarning(std::string());
+            _hasDicingKey = false;
+        }
+
+        return true;
+    }
+
+    HdRenderIndex* const index = GetRenderIndex();
+    DicingKey key;
+    std::string cameraWarning;
+
+    key.settings = utilitySubdivisionSettings(*index->GetRenderDelegate());
+
+    const UtilitySubdivisionSettings& settings = key.settings;
+
+    // A spherical, cylindrical or unwrap render has no image plane to measure pixels on.
+    if (settings.dicing.space == UtilityDicingSpace::Pixel && frame.mapping == WavefrontMapping::Camera && frame.window.width > 0 && frame.window.height > 0) {
+        UtilityDicingCamera& camera = key.camera;
+        const HdCamera* dicing = nullptr;
+
+        camera.width = frame.window.width;
+        camera.height = frame.window.height;
+        if (!settings.dicingCamera.IsEmpty()) {
+            dicing = dynamic_cast<const HdCamera*>(index->GetSprim(HdPrimTypeTokens->camera, settings.dicingCamera));
+            if (!dicing) {
+                cameraWarning = "Dicing Camera " + settings.dicingCamera.GetString() + " is not a camera in the scene, so subdivision surfaces were diced as the render camera sees them.";
+            }
+        }
+        if (dicing) {
+            // Hydra holds only the camera's frame, so it dices as if it held still through the shutter.
+            // It is framed as the pass frames the render camera, so that its pixels are the image's.
+            const std::optional<CameraUtilConformWindowPolicy>& overridePolicy = state.GetOverrideWindowPolicy();
+            const CameraUtilConformWindowPolicy policy = overridePolicy ? *overridePolicy : dicing->GetWindowPolicy();
+            const CameraUtilFraming& framing = state.GetFraming();
+            const GfVec4f& viewport = state.GetViewport();
+            const double aspect = viewport[3] != 0.f ? static_cast<double>(viewport[2]) / static_cast<double>(viewport[3]) : 1.;
+            const GfMatrix4d projection = framing.IsValid() ? framing.ApplyToProjectionMatrix(dicing->ComputeProjectionMatrix(), policy)
+                                                            : CameraUtilConformedWindow(dicing->ComputeProjectionMatrix(), policy, aspect);
+
+            camera.viewProjections.push_back(dicing->GetTransform().GetInverse() * projection);
+            camera.orthographic = dicing->GetProjection() == HdCamera::Orthographic;
+        } else if (hasCamera) {
+            if (motion.isOpen() && !motion.cameraTimes.empty()) {
+                for (const double time : motion.cameraTimes) {
+                    const WavefrontFrame at = wavefrontFrameAt(frame, motion, time);
+
+                    camera.viewProjections.push_back(at.worldToView * at.projection);
+                }
+            } else {
+                camera.viewProjections.push_back(frame.worldToView * frame.projection);
+            }
+            camera.orthographic = frame.projection[2][3] == 0.;
+        }
+    }
+
+    bool pending = false;
+
+    for (const std::pair<SdfPath, UtilityMesh*>& mesh : meshes) {
+        pending = pending || mesh.second->dicePending();
+    }
+    if (_hasDicingKey && key == _dicingKey && !pending) {
+        return true;
+    }
+
+    const UtilityDicingCamera* camera = key.camera.viewProjections.empty() ? nullptr : &key.camera;
+    std::vector<std::vector<int>> rates(meshes.size());
+    const UtilitySubdivSurfaces::StopCheck stopRates = [this]() { return _renderParam->isStopped(); };
+
+    tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
+        rates[i] = meshes[i].second->dicingRates(camera, settings.dicing, stopRates);
+    });
+    if (_renderParam->isStopped()) {
+        return false;
+    }
+
+    const auto coarsened = [](const std::vector<int>& from, int halvings) {
+        std::vector<int> to(from);
+
+        for (int& rate : to) {
+            rate = std::max(1, rate >> halvings);
+        }
+
+        return to;
+    };
+    const auto estimate = [&](int halvings) {
+        std::atomic<std::size_t> total { 0 };
+
+        tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
+            total += meshes[i].second->estimateTriangles(halvings ? coarsened(rates[i], halvings) : rates[i]);
+        });
+
+        return total.load();
+    };
+    const std::size_t wanted = estimate(0);
+    std::size_t total = wanted;
+    int halvings = 0;
+
+    while (total > settings.maxTriangles && halvings < settings.dicing.maxLevel) {
+        ++halvings;
+        total = estimate(halvings);
+    }
+    if (halvings > 0) {
+        for (std::vector<int>& meshRates : rates) {
+            meshRates = coarsened(meshRates, halvings);
+        }
+    }
+
+    std::string warning = cameraWarning;
+
+    if (halvings > 0) {
+        warning += (warning.empty() ? "" : "\n") + std::string("Subdivision surfaces would be diced into about ") + std::to_string(wanted)
+            + " triangles, more than Max Subdiv Triangles allows (" + std::to_string(settings.maxTriangles) + "), so they were diced "
+            + std::to_string(1 << halvings) + " times coarser" + (total > settings.maxTriangles ? ", and still exceed it." : ".");
+    }
+    scene->setDicingWarning(warning);
+
+    bool changes = false;
+
+    for (std::size_t i = 0; i < meshes.size() && !changes; ++i) {
+        changes = meshes[i].second->diceChanges(rates[i]);
+    }
+    // The scene is about to change, so the frame drawing it now would be cancelled anyway.
+    if (changes && _renderParam->frameRunning()) {
+        const std::lock_guard<std::mutex> l(_landingMutex);
+
+        _renderParam->cancelFrame();
+        _converged.store(false);
+        setBuffersConverged(bindings, false);
+    }
+
+    std::atomic<bool> stopped { false };
+
+    tbb::parallel_for(std::size_t(0), meshes.size(), [&](std::size_t i) {
+        HdSceneDelegate* const delegate = index->GetSceneDelegateForRprim(meshes[i].first);
+
+        if (delegate && !meshes[i].second->dice(delegate, _renderParam, rates[i])) {
+            stopped = true;
+        }
+    });
+    if (stopped) {
+        return false;
+    }
+    _dicingKey = key;
+    _hasDicingKey = true;
+
+    return true;
 }
 
 void
@@ -974,6 +1193,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.maxRayDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxRayDepth)), kWavefrontDefaultMaxRayDepth);
     frame.reflectionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingReflectionDepth)), kWavefrontDefaultReflectionDepth);
     frame.refractionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRefractionDepth)), kWavefrontDefaultRefractionDepth);
+    frame.domeCameraVisibility = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting<bool>(HdRenderSettingsTokens->domeLightCameraVisibility, true);
     frame.window = renderWindow(*renderPassState);
     frame.display = displayWindow(*renderPassState, frame.window);
     frame.mapping = mappingSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingProjection)));
@@ -981,6 +1201,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
+    frame.pointShape = pointShapeSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointShape)));
+    frame.pointBlend = pointBlendSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointBlend)));
     frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
@@ -1005,6 +1227,15 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         frame.projection = renderPassState->GetProjectionMatrix();
         scene->setViewToWorld(frame.worldToView.GetInverse());
     }
+    if (!diceMeshes(*renderPassState, frame, motion, hasCamera, bindings)) {
+        const std::lock_guard<std::mutex> l(_landingMutex);
+
+        _converged.store(false);
+        setBuffersConverged(bindings, false);
+        _frameFinished = false;
+
+        return;
+    }
 
     FrameKey key;
 
@@ -1018,6 +1249,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
     key.motionVectors = frame.motionVectors;
+    key.pointShape = frame.pointShape;
+    key.pointBlend = frame.pointBlend;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
     key.deep = deep;
@@ -1025,6 +1258,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.maxRayDepth = frame.maxRayDepth;
     key.reflectionDepth = frame.reflectionDepth;
     key.refractionDepth = frame.refractionDepth;
+    key.domeCameraVisibility = frame.domeCameraVisibility;
     key.sampling = frame.sampling;
     key.motion = motion;
     key.bindings = bindings;
@@ -1247,7 +1481,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
             if (onCpu) {
                 // The device warning already names why the frame is on the CPU.
                 drawInRay("the frame was rendered on the CPU");
+                utilityProfile::markPhase("cpu: draw samples");
                 finished = drawSamples(*_renderParam->executor());
+                utilityProfile::markPhase("cpu: samples drawn");
             }
             if (onCpu || renderedOn != "CPU") {
                 const std::string why = (device == Device::Cpu) ? std::string("Device is CPU") : !unavailable.empty() ? unavailable
@@ -1255,6 +1491,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
                 _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
+
             _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {
             failure = e.what();

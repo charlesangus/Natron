@@ -4,14 +4,16 @@
 # tools/ci/local/Dockerfile.
 #
 # MoonRay comes from Natron's fork of DreamWorks' openmoonray (github.com/charlesangus/openmoonray,
-# branch natron/v2026.29.1, on upstream v2026.29.1), Apache-2.0, a super-repository of submodules. It
-# is fetched by commit, and that commit pins every submodule; the forks of arras4_core, moonray,
+# on upstream v2026.29.1), Apache-2.0, a super-repository of submodules. It is fetched by commit, and
+# that commit pins every submodule; the super-repository itself and the forks of arras4_core, moonray,
 # mcrt_messages, mcrt_dataio, mcrt_computation and hdMoonray carry Natron's changes as commits, so the
-# build applies no source patches.
+# build applies no source patches. The other submodules are upstream's, unmodified.
 # CPU only: OptiX/CUDA (the XPU path) is off. The Qt applications, the unit tests, distributed Arras
 # (arras4_node, minicoord), the Houdini plug-ins, the USD geometry procedural (moonshine_usd), the
-# profile viewer, the shader discovery plug-ins and the MaterialX shaders are not built, so their
-# submodules are never fetched.
+# profile viewer and the shader discovery plug-ins are not built, so their submodules are never
+# fetched. The MaterialX shaders (materialx_shaders, one rdl2 DSO per MaterialX nodedef) are built.
+# Their configure step includes the render-test CMake module from the rats submodule, so rats is
+# fetched for that module alone, without its Git LFS reference images; nothing in it is built.
 #
 # Every library MoonRay links comes from the image (/usr/local: OpenUSD, oneTBB, Boost, Embree,
 # OpenVDB, OpenImageIO, OpenEXR/Imath, OpenColorIO, OpenImageDenoise, OpenSubdiv, JsonCpp,
@@ -27,22 +29,59 @@
 # path; Natron finds the prefix at start-up (AppManager) and stage-bundle.sh copies it into the
 # bundle as moonray/.
 #
-# Required environment: NATRON_MOONRAY_COMMIT (a full commit SHA of the super-repository),
-# NATRON_MOONRAY_ISPC_VERSION (e.g. v1.21.0), NATRON_MOONRAY_ISPC_SHA256 (of the ISPC Linux release
-# archive). Optional: NATRON_MOONRAY_REPO (the super-repository's https URL, default
-# https://github.com/charlesangus/openmoonray.git), NATRON_MOONRAY_PREFIX (default /opt/moonray).
+# The super-repository commit, the submodules fetched with it and the ISPC release are the openmoonray
+# and ispc pins of deps/pins-image.json, fetched with deps/fetch.py.
+#
+# Required environment: NATRON_DEPS_FETCH (the path of fetch.py). Optional: NATRON_DEPS_PINS (the
+# pins files, default pins-image.json next to fetch.py), NATRON_DEPS_MIRROR_ONLY (see fetch.py),
+# NATRON_MOONRAY_PREFIX (default /opt/moonray).
 
 set -euo pipefail
 
-repo="${NATRON_MOONRAY_REPO:-https://github.com/charlesangus/openmoonray.git}"
-commit="${NATRON_MOONRAY_COMMIT:?}"
-ispc_version="${NATRON_MOONRAY_ISPC_VERSION:?}"
-ispc_sha256="${NATRON_MOONRAY_ISPC_SHA256:?}"
+fetch="${NATRON_DEPS_FETCH:?}"
+NATRON_DEPS_PINS="${NATRON_DEPS_PINS:-$(dirname "$fetch")/pins-image.json}"
+export NATRON_DEPS_PINS
 prefix="${NATRON_MOONRAY_PREFIX:-/opt/moonray}"
-ispc_url="https://github.com/ispc/ispc/releases/download/${ispc_version}/ispc-${ispc_version}-linux.tar.gz"
+
+pin_field() {
+    python3 -I -c '
+import json, sys
+name, field, files = sys.argv[1], sys.argv[2], sys.argv[3]
+for path in files.split(","):
+    with open(path) as f:
+        for entry in json.load(f):
+            if entry["name"] == name:
+                value = entry[field]
+                if value is True:
+                    sys.exit("pin %s lists %s as true, not paths" % (name, field))
+                if isinstance(value, dict):
+                    value = ["%s %s" % kv for kv in value.items()]
+                print("\n".join(value) if isinstance(value, list) else value)
+                sys.exit(0)
+sys.exit("no pin named %s in %s" % (name, files))
+' "$1" "$2" "$NATRON_DEPS_PINS"
+}
+
+repo="$(pin_field openmoonray repo)"
+commit="$(pin_field openmoonray commit)"
+submodule_paths="$(pin_field openmoonray submodules)"
+# The snapshot has no .git, so the commits the super-repository records come from the pin.
+declare -A submodule_commit
+while read -r path sha; do
+    submodule_commit["$path"]="$sha"
+done <<<"$(pin_field openmoonray submodule_commits)"
 
 usd_prefix=/usr/local
 test -f "${usd_prefix}/pxrConfig.cmake"
+
+# materialx_shaders' configure includes rats' RatsTest.cmake, which requires both tools even with
+# testing off.
+for tool in idiff oiiotool; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "build-moonray: ${tool} is not on PATH; the MaterialX shaders cannot be configured" >&2
+        exit 1
+    fi
+done
 
 work="$(mktemp -d /tmp/moonray-build.XXXXXX)"
 src="${work}/src"
@@ -50,67 +89,58 @@ build="${work}/build"
 ispc_dir="${work}/ispc"
 mkdir -p "$build" "$ispc_dir"
 
-wget -q -O "${work}/ispc.tar.gz" "$ispc_url"
-echo "${ispc_sha256}  ${work}/ispc.tar.gz" | sha256sum -c -
-tar -xzf "${work}/ispc.tar.gz" -C "$ispc_dir" --strip-components=1
+python3 -I "$fetch" ispc "$ispc_dir" --extract
 ispc="${ispc_dir}/bin/ispc"
 "$ispc" --version
 
-# Only Natron's forks and DreamWorks' upstream repositories are fetched.
+# The fork's .gitmodules decides where each submodule's code comes from; this keeps a URL changed in
+# a fork commit from pulling code from an owner nobody has vetted into the image.
 check_origin() {
     case "$1" in
-    https://github.com/charlesangus/?* | https://github.com/dreamworksanimation/?*) ;;
+    https://github.com/charlesangus/?* | https://github.com/dreamworksanimation/?* | https://github.com/OpenMoonRay/?*) ;;
     *)
-        echo "build-moonray: $1 is not under github.com/charlesangus or github.com/dreamworksanimation" >&2
+        echo "build-moonray: $1 is not under github.com/charlesangus, github.com/dreamworksanimation or github.com/OpenMoonRay" >&2
         exit 1
         ;;
     esac
 }
 
 if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "build-moonray: NATRON_MOONRAY_COMMIT ${commit} is not a full commit SHA" >&2
+    echo "build-moonray: the openmoonray pin's commit ${commit} is not a full commit SHA" >&2
     exit 1
 fi
 check_origin "$repo"
-mkdir -p "$src"
-git -C "$src" init -q
-git -C "$src" fetch -q --depth 1 "$repo" "$commit"
-git -C "$src" checkout -q FETCH_HEAD
-if [ "$(git -C "$src" rev-parse HEAD)" != "$commit" ]; then
-    echo "build-moonray: ${repo} fetched $(git -C "$src" rev-parse HEAD), not ${commit}" >&2
-    exit 1
-fi
+# rats is fetched for its CMake module only; its Git LFS reference images are left as pointers.
+GIT_LFS_SKIP_SMUDGE=1 python3 -I "$fetch" openmoonray "$src"
 
-# Each submodule is fetched at the commit the pinned super-repository records for it, from the URL its
-# .gitmodules names. A relative URL resolves against the super-repository's URL, as git does.
+# The tree comes from the mirror's snapshot or from git, so the origins checked are the pin's
+# repository and the URLs the pinned commit's .gitmodules names for each fetched submodule. A
+# relative URL resolves against the super-repository's URL, as git does.
 submodules=()
-fetch_submodule() {
-    local path="$1" sha url
-    sha="$(git -C "$src" ls-tree HEAD "$path" | awk '$2 == "commit" { print $3 }')"
-    if [ -z "$sha" ]; then
+while IFS= read -r path; do
+    url="$(git config -f "${src}/.gitmodules" --get "submodule.${path}.url" || true)"
+    if [ -z "$url" ]; then
         echo "build-moonray: ${path} is not a submodule at ${commit}" >&2
         exit 1
     fi
-    url="$(git -C "$src" config -f .gitmodules --get "submodule.${path}.url")"
     case "$url" in
     ../*) url="${repo%/*}/${url#../}" ;;
     esac
     check_origin "$url"
-    mkdir -p "$src/$path"
-    git -C "$src/$path" init -q
-    git -C "$src/$path" fetch -q --depth 1 "$url" "$sha"
-    git -C "$src/$path" checkout -q FETCH_HEAD
-    if [ "$(git -C "$src/$path" rev-parse HEAD)" != "$sha" ]; then
-        echo "build-moonray: ${url} fetched $(git -C "$src/$path" rev-parse HEAD), not ${sha}" >&2
+    sha="${submodule_commit[$path]:-}"
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "build-moonray: the openmoonray pin has no submodule_commits entry for ${path}" >&2
         exit 1
     fi
-    submodules+=("${path}: ${url}, commit ${sha}")
-}
-for path in cmake_modules arras/arras4_core moonray/scene_rdl2 moonray/mcrt_denoise moonray/moonray \
-    moonray/moonshine moonray/moonray_arras/mcrt_messages moonray/moonray_arras/mcrt_dataio \
-    moonray/moonray_arras/mcrt_computation moonray/hydra/hdMoonray; do
-    fetch_submodule "$path"
-done
+    if [ -z "$(ls -A "${src}/${path}")" ]; then
+        echo "build-moonray: submodule ${path} is empty in the fetched tree" >&2
+        exit 1
+    fi
+    case "$url" in
+    https://github.com/charlesangus/*) submodules+=("${path}: ${url}, commit ${sha} (Natron's fork)") ;;
+    *) submodules+=("${path}: ${url}, commit ${sha} (upstream, unmodified)") ;;
+    esac
+done <<<"$submodule_paths"
 
 # USD sorts render delegates by ascending priority and defaults to the first that loads, so
 # upstream's 99 keeps MoonRay behind Storm (0); it is only used when asked for by id.
@@ -176,7 +206,7 @@ cmake -S "$src" -B "$build" -G "Unix Makefiles" \
     -DBOOST_PYTHON_COMPONENT_NAME="$boost_python" \
     -DMOONRAY_USE_OPTIX=NO \
     -DBUILD_QT_APPS=NO \
-    -DBUILD_MATERIALX_SHADERS=OFF \
+    -DBUILD_MATERIALX_SHADERS=ON \
     -DBUILD_TESTING=OFF \
     -DARRASCORE_BUILD_TESTING=OFF
 
@@ -194,7 +224,9 @@ install -m 0644 "${src}/LICENSE" "${prefix}/LICENSE"
 install -m 0644 "${src}/THIRD-PARTY.md" "${prefix}/THIRD-PARTY.md"
 {
     echo "MoonRay is built from ${repo}, commit ${commit}, with no build-time patches; Natron's"
-    echo "changes are commits on the forks below. Its submodules:"
+    echo "changes are commits on that repository and on the submodules marked as its forks, and the"
+    echo "other submodules are upstream's."
+    echo "Its submodules:"
     printf '  %s\n' "${submodules[@]}"
     echo "MoonRay is licensed under the Apache License 2.0 (LICENSE); THIRD-PARTY.md lists what it bundles."
 } >"${prefix}/SOURCE"
@@ -204,7 +236,9 @@ chmod 0644 "${prefix}/SOURCE"
 for file in plugin/hd_moonray.so plugin/hd_moonray_debug.so plugin/pxr/plugInfo.json \
     plugin/pxr/hd_moonray/plugInfo.json plugin/pxr/hd_moonray_debug/plugInfo.json \
     sessions/hd_single.sessiondef sessions/hd_multi.sessiondef bin/execComp \
-    lib64/libcomputation_progmcrt.so lib64/libdenoiser.so; do
+    lib64/libcomputation_progmcrt.so lib64/libdenoiser.so lib64/libmoonray_mtlx_map.so \
+    rdl2dso/ND_noise3d_color3.so rdl2dso/ND_multiply_color3.so rdl2dso/ND_position_vector3.so \
+    rdl2dso/ND_image_color3.so; do
     if [ ! -e "${prefix}/${file}" ]; then
         echo "build-moonray: ${prefix}/${file} was not installed" >&2
         exit 1
@@ -226,7 +260,13 @@ if [ "$dso_count" -eq 0 ] || [ "$proxy_count" -eq 0 ]; then
     echo "build-moonray: rdl2dso holds ${dso_count} DSOs and ${proxy_count} proxies" >&2
     exit 1
 fi
-echo "build-moonray: ${dso_count} rdl2 DSOs, ${proxy_count} proxies"
+# materialx_shaders implements over 560 nodedefs; far fewer means part of it was skipped.
+mtlx_count="$(find "${prefix}/rdl2dso" -maxdepth 1 -name 'ND_*.so' | wc -l)"
+if [ "$mtlx_count" -lt 500 ]; then
+    echo "build-moonray: rdl2dso holds only ${mtlx_count} MaterialX shader DSOs" >&2
+    exit 1
+fi
+echo "build-moonray: ${dso_count} rdl2 DSOs (${mtlx_count} MaterialX shaders), ${proxy_count} proxies"
 
 # What the delegate loads: the plug-ins, the render process, MoonRay's libraries and the DSOs.
 elves=()
@@ -281,6 +321,23 @@ while IFS= read -r lib; do
         fi
     done
 done < <(find "${prefix}/lib64" -maxdepth 1 -name '*.so*' -printf '%f\n')
+# The MaterialX shaders load from MoonRay's own libraries and the image's, nothing else.
+mtlx_raw="$(for elf in "${prefix}/lib64/libmoonray_mtlx_map.so" "${prefix}"/rdl2dso/ND_*.so; do ldd "$elf"; done)"
+stray="$(awk '/=>/ { print $3 }' <<<"$mtlx_raw" | sort -u | while read -r path; do
+    if ! real="$(realpath -e "$path" 2>/dev/null)"; then
+        echo "unresolvable: ${path}"
+        continue
+    fi
+    case "$real" in
+    "${prefix}"/lib64/* | /usr/local/lib/* | /usr/local/lib64/* | /lib64/* | /usr/lib64/*) ;;
+    *) echo "$real" ;;
+    esac
+done)"
+if [ -n "$stray" ]; then
+    echo "build-moonray: the MaterialX shaders load libraries from outside ${prefix}/lib64 and the image:" >&2
+    echo "$stray" >&2
+    exit 1
+fi
 
 du -sh "$prefix" "${prefix}/lib64" "${prefix}/rdl2dso" "${prefix}/plugin" "${prefix}/bin"
 rm -rf "${work:?}"

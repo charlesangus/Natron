@@ -189,7 +189,7 @@ make()
 
     // direct_light_sampling_type has no entry: Cycles declares it only when built with
     // WITH_CYCLES_DEBUG, and a knob here would be a control the delegate ignores.
-    add("lights", setting("natron:matchLightLevels", "matchLightLevels", "Lights the scene as brightly as Storm does for the same lights and exposure. Turn it off for the levels Cycles gives on its own, where dome lights are about 3.14 times brighter and distant lights 4 times brighter.", VtValue(true)));
+    add("lights", setting("natron:matchLightLevels", "lightUnitParity", "Lights the scene at the levels the lights' USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: dome lights about 3.14 times brighter and distant lights 4 times brighter.", VtValue(true)));
     add("lights", setting("cycles:integrator:use_light_tree", "useLightTree", "Picks the lights that matter most to each point rather than treating them alike. It greatly reduces noise with many lights, at a small cost to prepare, so leave it on. Light Sampling Threshold works only with this off.", VtValue(true)));
     add("lights", setting("cycles:integrator:light_sampling_threshold", "lightSamplingThreshold", "Skips most shadow rays to lights too weak to matter at a point. Higher is faster and can add noise; 0.01 is a good start and 0 turns it off.", VtValue(0.f)));
 
@@ -261,7 +261,6 @@ make()
     add("advanced", setting("cycles:integrator:aa_samples", "aaSamples", "This has no effect: each render overwrites it from Samples, so set Samples instead.", VtValue(0)));
     add("advanced", setting("cycles:integrator:min_bounce", "minBounce", "The bounces a path always takes before it may be ended early at random. Higher gives less noise in dark bounced light and takes longer; 0 is fine for most shots and 3 to 8 can help.", VtValue(0)));
     add("advanced", setting("cycles:integrator:transparent_min_bounce", "transparentMinBounce", "The transparent surfaces a path always passes through before it may be ended early at random. Higher gives less noise in layered transparency and takes longer; 0 is fine for most shots and 3 to 8 can help.", VtValue(0)));
-    add("advanced", setting("cycles:integrator:motion_blur", "motionBlur", "Blurs what moves while the camera's shutter is open. It takes more time and memory; leave it off for sharp frames and previews.", VtValue(false)));
     add("advanced", setting("cycles:integrator:use_pixel_jitter", "usePixelJitter", "Shifts the camera rays within each pixel by an offset that changes at each update, for effects that combine several frames. Most renders leave it off. With Use Custom Pixel Jitter Sample on as well, the offset is the one in Custom Pixel Jitter Sample, if that holds at least two numbers.", VtValue(false)));
     add("advanced", setting("cycles:integrator:use_custom_pixel_jitter_sample", "useCustomPixelJitterSample", "Uses the offset in Custom Pixel Jitter Sample rather than one that changes. Most renders leave it off. It has an effect with Use Pixel Jitter on as well, and with fewer than two numbers in Custom Pixel Jitter Sample, the offset still changes.", VtValue(false)));
     add("advanced", setting("cycles:integrator:custom_pixel_jitter_sample", "customPixelJitterSample", "The offset within the pixel, as two numbers separated by a space, for example 0.5 0.5. Use it to place a sample exactly. It is ignored with fewer than two numbers, or unless Use Pixel Jitter and Use Custom Pixel Jitter Sample are both on.", VtValue(VtFloatArray())));
@@ -327,6 +326,9 @@ make()
     // pass through the output driver, by name, as these leave it.
     c.excludedKeys.push_back("cycles:film:display_pass");
     c.excludedKeys.push_back("cycles:film:show_active_pixels");
+    // Cycles turns motion blur on itself whenever the render camera's shutter is open, so the
+    // shutter, from the camera or the render settings' override, is the one control for it.
+    c.excludedKeys.push_back("cycles:integrator:motion_blur");
 
     return c;
 } // make

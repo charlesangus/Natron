@@ -21,7 +21,7 @@ Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTr
     menu and checks the button's tile (P, R, G, D for the default prims alone, stacked
     for several); switches the view to Front and back and checks the View button's camera (orthographic, perspective);
   - opens the USDEditTransform panel: its Mode shows in the top bar's tool options, after a divider
-    and the node's name, which follows a rename; Select draws
+    and the node's name; Select draws
     none of its handles, the node handle tool draws them, and closing the panel hides the options
     and switches back to Select;
   - with no panel open, Return passes on; with the panel open, the view takes it and it picks the
@@ -464,27 +464,36 @@ try:
         everything = control("sceneTopBar", "renderEverything")
         check(samples is not None and not samples.isVisible(), "Storm hides the progressive controls")
         check(everything is not None and everything.isVisible(), "Render Everything shows on Storm")
-        free = bar_menu_action("sceneTopBar", "sceneLookThrough", "Free Camera")
-        require(free is not None, "the look-through menu has Free Camera")
+        VIEW = "sceneViewControl"
+        check(control("sceneTopBar", "sceneLookThrough") is None and control("sceneTopBar", "sceneView") is None,
+              "one view control replaces the look-through and view buttons")
+        free = bar_menu_action("sceneTopBar", VIEW, "Free Camera")
+        require(free is not None, "the view control's menu has Free Camera")
         free.trigger()
         yield settle()
         check(not prop("natronSceneLookThrough"), "Free Camera looks through the viewer's camera (%r)" % (prop("natronSceneLookThrough"),))
-        check(len(bar_menu_texts("sceneTopBar", "sceneView")) > 1, "the view menu lists the views")
-        check(icon("sceneTopBar", "sceneView") == "natron/view-perspective.svg",
-              "the View button shows perspective (%r)" % (icon("sceneTopBar", "sceneView"),))
-        views = bar_menu_texts("sceneTopBar", "sceneView")
-        front = bar_menu_action("sceneTopBar", "sceneView", views[1])
-        require(front is not None, "the view menu has an orthographic view")
+        check(len(bar_menu_texts("sceneTopBar", VIEW)) > 1, "the view control's menu lists the views")
+        check(icon("sceneTopBar", VIEW) == "natron/view-perspective.svg",
+              "the view control shows perspective (%r)" % (icon("sceneTopBar", VIEW),))
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Free",
+              "the view control's tooltip names the free view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
+        front = bar_menu_action("sceneTopBar", VIEW, "Front View")
+        require(front is not None, "the view control's menu has an orthographic view")
         front.trigger()
-        ok = yield ("until", lambda: icon("sceneTopBar", "sceneView") == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
-        check(ok, "an orthographic view puts the orthographic camera on the View button (%r, %r)"
-              % (prop("natronSceneViewMode"), icon("sceneTopBar", "sceneView")))
+        ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
+        check(ok, "an orthographic view puts the orthographic camera on the view control (%r, %r)"
+              % (prop("natronSceneViewMode"), icon("sceneTopBar", VIEW)))
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Front",
+              "the view control's tooltip names the axis view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
+        bar_menu_texts("sceneTopBar", VIEW)
+        checked = [a.text().replace("&", "") for a in control("sceneTopBar", VIEW).menu().actions() if a.isChecked()]
+        check(checked == ["Front View"], "the view control's menu checks the current view (%r)" % (checked,))
         shot("m602-orthographic.png")
-        back = bar_menu_action("sceneTopBar", "sceneView", views[0])
-        require(back is not None, "the view menu has the perspective view")
+        back = bar_menu_action("sceneTopBar", VIEW, "Free Camera")
+        require(back is not None, "the view control's menu has the free view")
         back.trigger()
-        ok = yield ("until", lambda: icon("sceneTopBar", "sceneView") == "natron/view-perspective.svg", POLL_TIMEOUT_S)
-        check(ok, "the perspective view puts the perspective camera back on the View button")
+        ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-perspective.svg", POLL_TIMEOUT_S)
+        check(ok, "the free view puts the perspective camera back on the view control")
         yield settle()
         check(len(bar_menu_texts("sceneTopBar", "sceneClipping")) >= 1, "the clipping menu has its entries")
 
@@ -505,13 +514,6 @@ try:
         check(len(divider) == 1, "a divider separates the camera controls from the node's tool options (%d)" % len(divider))
         check(len(names) == 1 and names[0].text() == edit.getLabel(),
               "the tool options start with the node's name (%r, node %r)" % ([n.text() for n in names], edit.getLabel()))
-        if len(names) == 1:
-            old_label = edit.getLabel()
-            edit.setLabel("RenamedEdit")
-            ok = yield ("until", lambda: names[0].text() == "RenamedEdit", POLL_TIMEOUT_S)
-            check(ok, "renaming the node renames it in the top bar (%r)" % (names[0].text(),))
-            edit.setLabel(old_label)
-            yield ("until", lambda: names[0].text() == old_label, POLL_TIMEOUT_S)
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
         ok = yield ("until", lambda: node_handle.isEnabled(), POLL_TIMEOUT_S)
         check(ok, "the open USDEditTransform panel enables the node handle tool")

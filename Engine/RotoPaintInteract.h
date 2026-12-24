@@ -44,10 +44,10 @@
 NATRON_NAMESPACE_ENTER
 
 #define kRotoUIParamPaintBrushToolButton "PaintBrushToolButton"
-#define kRotoUIParamPaintBrushToolButtonLabel "Paint Brush Tool"
+#define kRotoUIParamPaintBrushToolButtonLabel "Paint Brush Tool Button"
 
 #define kRotoUIParamDrawBrushToolButtonAction "PaintSolidTool"
-#define kRotoUIParamDrawBrushToolButtonActionLabel "Solid Paint Brush Tool"
+#define kRotoUIParamDrawBrushToolButtonActionLabel "Paint Solid Tool"
 #define kRotoUIParamDrawBrushToolButtonActionHint "Draw using the pen"
 
 #define kRotoUIParamPencilToolButtonAction "PencilTool"
@@ -59,7 +59,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamEraserToolButtonActionHint "Use the Eraser"
 
 #define kRotoUIParamCloneBrushToolButton "CloneToolButton"
-#define kRotoUIParamCloneBrushToolButtonLabel "Clone Tool"
+#define kRotoUIParamCloneBrushToolButtonLabel "Clone Tool Button"
 
 #define kRotoUIParamCloneToolButtonAction "CloneTool"
 #define kRotoUIParamCloneToolButtonActionLabel "Clone Tool"
@@ -70,7 +70,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamRevealToolButtonActionHint "Draw with the pen to apply the effect from the selected source. Hold CTRL to move the offset"
 
 #define kRotoUIParamEffectBrushToolButton "EffectToolButton"
-#define kRotoUIParamEffectBrushToolButtonLabel "Effect Tool"
+#define kRotoUIParamEffectBrushToolButtonLabel "Effect Tool Button"
 
 #define kRotoUIParamBlurToolButtonAction "BlurTool"
 #define kRotoUIParamBlurToolButtonActionLabel "Blur Tool"
@@ -81,7 +81,7 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamSmearToolButtonActionHint "Draw with the pen to blur and displace a portion of the source image along the direction of the pen"
 
 #define kRotoUIParamMergeBrushToolButton "MergeToolButton"
-#define kRotoUIParamMergeBrushToolButtonLabel "Merging Tool"
+#define kRotoUIParamMergeBrushToolButtonLabel "Merge Tool Button"
 
 #define kRotoUIParamDodgeToolButtonAction "DodgeTool"
 #define kRotoUIParamDodgeToolButtonActionLabel "Dodge Tool"
@@ -92,78 +92,84 @@ NATRON_NAMESPACE_ENTER
 #define kRotoUIParamBurnToolButtonActionHint "Make the source image darker"
 
 // RotoPaint
-#define kRotoUIParamColorWheel "strokeColorButton"
+#define kRotoUIParamColorWheel "strokeColor"
 #define kRotoUIParamColorWheelLabel "Stroke Color"
 #define kRotoUIParamColorWheelHint "The color of the next paint brush stroke to be painted"
 
-#define kRotoUIParamBlendingOp "blendingModeButton"
+#define kRotoUIParamBlendingOp "blendingMode"
 #define kRotoUIParamBlendingOpLabel "Blending Mode"
 #define kRotoUIParamBlendingOpHint "The blending mode of the next brush stroke"
 
-#define kRotoUIParamOpacity "opacitySpinbox"
-#define kRotoUIParamOpacityLabel "Opacity"
+#define kRotoUIParamOpacity "strokeOpacity"
+#define kRotoUIParamOpacityLabel "Stroke Opacity"
+#define kRotoUIParamOpacityViewerLabel "Opacity"
 #define kRotoUIParamOpacityHint "The opacity of the next brush stroke to be painted. Use CTRL + SHIFT + drag " \
     "with the mouse to change the opacity."
 
-#define kRotoUIParamPressureOpacity "pressureOpacityButton"
+#define kRotoUIParamPressureOpacity "pressureAffectsOpacity"
 #define kRotoUIParamPressureOpacityLabel "Pressure Affects Opacity"
 #define kRotoUIParamPressureOpacityHint "If checked, the pressure of the pen will dynamically alter the opacity of the next " \
     "brush stroke."
 
-#define kRotoUIParamSize "sizeSpinbox"
-#define kRotoUIParamSizeLabel "Brush Size"
+#define kRotoUIParamSize "strokeSize"
+#define kRotoUIParamSizeLabel "Stroke Size"
+#define kRotoUIParamSizeViewerLabel "Brush Size"
 #define kRotoUIParamSizeHint "The size of the next brush stroke to be painted. Use SHIFT + drag with the mouse " \
     "to change the size."
 
-#define kRotoUIParamPressureSize "pressureSizeButton"
+#define kRotoUIParamPressureSize "pressureAffectsSize"
 #define kRotoUIParamPressureSizeLabel "Pressure Affects Size"
 #define kRotoUIParamPressureSizeHint "If checked, the pressure of the pen will dynamically alter the size of the next " \
     "brush stroke."
 
-#define kRotoUIParamHardness "hardnessSpinbox"
-#define kRotoUIParamHardnessLabel "Brush Hardness"
+#define kRotoUIParamHardness "strokeHardness"
+#define kRotoUIParamHardnessLabel "Stroke Hardness"
+#define kRotoUIParamHardnessViewerLabel "Brush Hardness"
 #define kRotoUIParamHardnessHint "The hardness of the next brush stroke to be painted"
 
-#define kRotoUIParamPressureHardness "pressureHardnessButton"
+#define kRotoUIParamPressureHardness "pressureAffectsHardness"
 #define kRotoUIParamPressureHardnessLabel "Pressure Affects Hardness"
 #define kRotoUIParamPressureHardnessHint "If checked, the pressure of the pen will dynamically alter the hardness of the next " \
     "brush stroke"
 
-#define kRotoUIParamBuildUp "buildUpButton"
-#define kRotoUIParamBuildUpLabel "Build-Up"
+#define kRotoUIParamBuildUp "strokeBuildUp"
+#define kRotoUIParamBuildUpLabel "Stroke Build Up"
+#define kRotoUIParamBuildUpViewerLabel "Build-Up"
 #define kRotoUIParamBuildUpHint "When build-up is enabled, the next brush stroke will build up " \
     "when painted over itself"
 
-#define kRotoUIParamAutoConnectViewer "autoConnectViewerButton"
-#define kRotoUIParamAutoConnectViewerLabel "Auto-connect Viewer"
+#define kRotoUIParamAutoConnectViewer "autoConnectViewer"
+#define kRotoUIParamAutoConnectViewerLabel "Auto Connect Viewer"
 #define kRotoUIParamAutoConnectViewerHint "Auto-connect the viewer(s) to the RotoPaint node when using one of the paint tools."
 
-#define kRotoUIParamEffect "effectSpinbox"
+#define kRotoUIParamEffect "effectStrength"
 #define kRotoUIParamEffectLabel "Effect Strength"
 #define kRotoUIParamEffectHint "The strength of the next paint brush effect"
 
-#define kRotoUIParamTimeOffset "timeOffsetSpinbox"
-#define kRotoUIParamTimeOffsetLabel "Time Offset"
+#define kRotoUIParamTimeOffset "strokeTimeOffset"
+#define kRotoUIParamTimeOffsetLabel "Stroke Time Offset"
+#define kRotoUIParamTimeOffsetViewerLabel "Time Offset"
 #define kRotoUIParamTimeOffsetHint "When the Clone tool is used, this determines depending on the time offset " \
     "mode the source frame to clone. When in absolute mode, this is the frame " \
     "number of the source, when in relative mode, this is an offset relative " \
     "to the current frame"
 
-#define kRotoUIParamTimeOffsetMode "timeOffsetModeChoice"
-#define kRotoUIParamTimeOffsetModeLabel "Time Offset Mode"
+#define kRotoUIParamTimeOffsetMode "strokeTimeOffsetMode"
+#define kRotoUIParamTimeOffsetModeLabel "Stroke Time Offset Mode"
 #define kRotoUIParamTimeOffsetModeHint "When in absolute mode, this is the frame number of the source, " \
-    "when in relative mode, this is an offset relative to " \
-    "the current frame" \
+                                       "when in relative mode, this is an offset relative to "           \
+                                       "the current frame"
 
-#define kRotoUIParamSourceType "sourceTypeChoice"
-#define kRotoUIParamSourceTypeLabel "Source"
+#define kRotoUIParamSourceType "strokeSource"
+#define kRotoUIParamSourceTypeLabel "Stroke Source"
 #define kRotoUIParamSourceTypeHint "Source color used for painting the stroke when the Reveal/Clone tools are used:\n" \
     "- foreground: the painted result at this point in the hierarchy,\n" \
     "- background: the original image unpainted connected to bg,\n" \
     "- backgroundN: the original image unpainted connected to bgN"
 
-#define kRotoUIParamMultiStrokeEnabled "multiStrokeEnabledButton"
-#define kRotoUIParamMultiStrokeEnabledLabel "Multi-Stroke"
+#define kRotoUIParamMultiStrokeEnabled "multiStroke"
+#define kRotoUIParamMultiStrokeEnabledLabel "Multi Stroke"
+#define kRotoUIParamMultiStrokeEnabledViewerLabel "Multi-Stroke"
 #define kRotoUIParamMultiStrokeEnabledHint "When checked, strokes will be appended to the same item " \
     "in the hierarchy as long as the same tool is selected.\n" \
     "Select another tool to make a new item."
@@ -225,26 +231,13 @@ NATRON_NAMESPACE_ENTER
 #define kShortcutIDActionRotoLockCurve "lock"
 #define kShortcutDescActionRotoLockCurve "Lock Shape"
 
-class RotoPaintInteract;
-struct RotoPaintPrivate
-{
-    RotoPaint* publicInterface;
-    bool isPaintByDefault;
-    RotoPaintInteractPtr ui;
-
-    RotoPaintPrivate(RotoPaint* publicInterface,
-                     bool isPaintByDefault);
-};
-
-class RotoPaintInteract
-    : public RotoCurveInteract {
-public:
-    RotoPaintPrivate* p;
-    RotoStrokeItemPtr strokeBeingPaint;
-    int strokeBeingPaintedTimelineFrame; // the frame at which we painted the last brush stroke
-    KnobButtonWPtr lastPaintToolAction;
-    bool lastTabletDownTriggeredEraser;
-
+/**
+ * @brief The paint toolbar and brush knobs a paint-kind host carries: the brush tool groups and
+ * their tools, and the settings a stroke is painted with (colour, blending mode, opacity, size,
+ * hardness, the pressure toggles, build-up, effect strength, the clone/reveal source and time
+ * offset, multi-stroke). RotoPaintInteract reads them when a stroke begins.
+ **/
+struct RotoPaintBrushKnobs {
     //////// Toolbar
     KnobGroupWPtr paintBrushToolGroup;
     KnobButtonWPtr brushAction;
@@ -277,16 +270,62 @@ public:
     KnobChoiceWPtr sourceTypeChoice;
     KnobBoolWPtr multiStrokeEnabled;
 
+    /**
+     * @brief Creates the brush setting knobs on page, hidden until a viewer shows them, in the order
+     * Multi-Stroke, Stroke Color, Blending Mode, Opacity, its pressure toggle, Brush Size, its
+     * pressure toggle, Brush Hardness, its pressure toggle, Build-Up, Auto-connect Viewer, Effect
+     * Strength, Time Offset, Time Offset Mode, Source.
+     **/
+    void createSettingKnobs(EffectInstance* host, const KnobPagePtr& page);
+
+    /**
+     * @brief Adds the setting knobs, then resetCloneOffset when given, to host's viewer UI in
+     * creation order. The viewer shows its knobs in the order they were added.
+     **/
+    void addSettingKnobsToViewerUI(EffectInstance* host, const KnobButtonPtr& resetCloneOffset) const;
+
+    /**
+     * @brief Creates the brush tool groups and their tools on toolbar: the Paint Brush group
+     * (solid brush, pencil, eraser), and with allTools the Clone (clone, reveal), Effect (blur,
+     * smear) and Merging (dodge, burn) groups too.
+     **/
+    void createToolKnobs(EffectInstance* host, const KnobPagePtr& toolbar, bool allTools);
+
+    // The shortcuts of the knobs createSettingKnobs() and createToolKnobs() create, plus the
+    // Reset Clone Offset button's, for the host's getPluginShortcuts().
+    static void getSettingShortcuts(std::list<PluginActionShortcut>* shortcuts);
+    static void getToolShortcuts(std::list<PluginActionShortcut>* shortcuts);
+};
+
+/**
+ * @brief The interact of a paint-kind Roto host: RotoCurveInteract's curve tools plus the brush
+ * tools, painting strokes with the brush knobs. The host creates the knobs through the
+ * RotoPaintBrushKnobs base and forwards knob changes to onKnobChanged(). Strokes are painted from
+ * the host's viewer overlay, or by any other caller through beginPaintStroke(),
+ * continuePaintStroke() and finishPaintStroke().
+ **/
+class RotoPaintInteract
+    : public RotoCurveInteract,
+      public RotoPaintBrushKnobs {
+public:
+    RotoStrokeItemPtr strokeBeingPaint;
+    int strokeBeingPaintedTimelineFrame; // the frame at which we painted the last brush stroke
+    KnobButtonWPtr lastPaintToolAction;
+    bool lastTabletDownTriggeredEraser;
 
 private:
     struct MakeSharedEnabler;
 
     // constructors should be privatized in any class that derives from std::enable_shared_from_this<>
 
-    RotoPaintInteract(RotoPaintPrivate* p);
+    RotoPaintInteract(EffectInstance* host, bool paintByDefault);
 
 public:
-    static RotoPaintInteractPtr create(RotoPaintPrivate* p);
+    /**
+     * @brief The interact of host. With paintByDefault the brush tools draw the brush outline
+     * and a tablet eraser switches to the eraser tool while it is down.
+     **/
+    static RotoPaintInteractPtr create(EffectInstance* host, bool paintByDefault);
 
     RotoContextPtr getContext();
 
@@ -306,6 +345,62 @@ public:
     virtual void refreshAfterTimeChanged(double time) OVERRIDE FINAL;
 
     virtual void removeCurve(const RotoDrawableItemPtr& curve) OVERRIDE FINAL;
+
+    /**
+     * @brief What a Reveal or Clone stroke reads its source with, when the caller sets it instead
+     * of the toolbar: a Transform of the source (p' = center + translate + R(rotate) S(scale) (p - center),
+     * to which a Clone stroke adds its offset) and a time offset.
+     **/
+    struct SourceOverride {
+        bool placed = false;
+        double translate[2] = { 0., 0. };
+        double rotateDegrees = 0.;
+        double scale[2] = { 1., 1. };
+        double center[2] = { 0., 0. };
+        bool timed = false;
+        int timeOffsetMode = 0;
+        int timeOffset = 0;
+
+        bool operator==(const SourceOverride& other) const;
+    };
+
+    /**
+     * @brief Begins a stroke as a pen-down with the selected brush tool does, for a caller other
+     * than the viewer overlay. The stroke takes the tool and brush knobs' settings, starts its
+     * life at frame time and goes into layer, or into the deepest selected layer (else the base
+     * layer) when layer is null. A multi-stroke item only takes strokes aimed at its own layer.
+     * pos is in the host's canonical coordinates, as the overlay's pen positions are; the brush
+     * size and effect knobs' values are multiplied by sizeScale into that space. False, with nothing begun,
+     * when the selected tool is not a brush. Main thread.
+     **/
+    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale, const SourceOverride& source);
+    // A separate overload: SourceOverride's member initializers are not usable in a default argument inside its own enclosing class.
+    bool beginPaintStroke(const RotoLayerPtr& layer, const QPointF& pos, double pressure, double time, double timestamp, double sizeScale = 1.);
+
+    // Adds a point to the stroke beginPaintStroke() began. False when none is open.
+    bool continuePaintStroke(const QPointF& pos, double pressure, double timestamp);
+
+    /**
+     * @brief Ends the stroke beginPaintStroke() began and pushes its undo command. Returns the
+     * painted item, or null when no stroke is open or the stroke waits for the previous stroke's
+     * neat render: it is then painted, and its undo pushed, once that render lands.
+     **/
+    RotoStrokeItemPtr finishPaintStroke();
+
+    // Whether a stroke beginPaintStroke() began is open, or one is still to be painted once the previous stroke's render lands.
+    bool isPaintStrokePending() const WARN_UNUSED_RETURN
+    {
+        return paintStrokeOpen || mustDeferPenEvents();
+    }
+
+    // Whether a stroke's pen-down evaluates the node. A host that lands the stroke's paint itself
+    // clears it, and the pen-down only ages the curves.
+    bool strokeBeginEvaluates = true;
+
+    // A clone source a 3D view's click chose, as normalized view coordinates, waiting for the next
+    // stroke, which turns it into cloneOffset from where it begins. Reset Clone Offset drops it.
+    bool hasPendingCloneSource = false;
+    std::pair<double, double> pendingCloneSource = std::make_pair(0., 0.);
 
 private:
     /**
@@ -372,8 +467,11 @@ private:
         std::pair<double, double> cloneOffset = std::make_pair(0., 0.);
         int frame = 0;
         RotoLayerWPtr layer;
+        // The layer a caller of beginPaintStroke() asked for; null for the overlay's strokes.
+        RotoLayerWPtr targetLayer;
         bool multiStroke = false;
         quint64 multiStrokeBreak = 0;
+        SourceOverride sourceOverride;
 
         /// Whether a multi-stroke item made with other can take a stroke with this configuration.
         bool paintsSameItemAs(const StrokeConfig& other) const;
@@ -399,6 +497,11 @@ private:
 
     // Counts multi-stroke breaks, so that a pen-down knows whether one came between it and the last stroke.
     quint64 multiStrokeBreak = 0;
+
+    bool paintByDefault;
+
+    // Whether beginPaintStroke() began a stroke that finishPaintStroke() has not ended.
+    bool paintStrokeOpen = false;
 
     StrokeConfig captureStrokeConfig();
     void makeStroke(bool prepareForLater, const RotoPoint& p, const StrokeConfig& config);
@@ -435,7 +538,9 @@ private:
 
     virtual void onRoleSelected(RotoRoleEnum role) OVERRIDE FINAL;
     virtual void onToolSelected(const KnobButtonPtr& actionButton, RotoToolEnum tool) OVERRIDE FINAL;
-    virtual void drawPaintToolOverlay(double screenPixelRatio, const std::pair<double, double>& viewportSize) OVERRIDE FINAL;
+    virtual void drawPaintToolPreview() OVERRIDE FINAL;
+    virtual void buildPaintToolOverlay(OverlayDrawListPen& pen, const std::pair<double, double>& pixelScale) OVERRIDE FINAL;
+    virtual void appendPaintToolOverlaySignature(ContentHasher* hasher) const OVERRIDE FINAL;
     virtual void onPenDownStarted(PenType pen) OVERRIDE FINAL;
     virtual bool onPaintToolPenDown(double time, const QPointF& pos, double pressure, double timestamp) OVERRIDE FINAL;
     virtual bool setPaintToolCursor(bool* redraw) OVERRIDE FINAL;

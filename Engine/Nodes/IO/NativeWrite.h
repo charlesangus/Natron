@@ -59,10 +59,10 @@
 
 #define kNatronWriteParamReload "reload"
 
-#define kNatronWriteParamStartRender "startRender"
+#define kNatronWriteParamStartRender "render"
 
 #define kNatronWriteParamOverwrite "overwrite"
-#define kNatronWriteParamClipToRoD "clipToRoD"
+#define kNatronWriteParamClipToRoD "clipToROD"
 #define kNatronWriteParamBitDepth "bitDepth"
 #define kNatronWriteParamCompression "compression"
 #define kNatronWriteParamQuality "quality"
@@ -101,7 +101,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The native image writer, registered under PLUGINID_NATRON_WRITE.
  *
- * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToRoD,
+ * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToROD,
  * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, the ocioContext group
  * contextKey1..4 and contextValue1..4, the hidden ocioConfigFile and ocioWorkingSpace, bitDepth,
  * compression, quality, dwaCompressionLevel, zipCompressionLevel, tileSize, partSplitting,

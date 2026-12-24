@@ -128,7 +128,7 @@ Gui::importLayout()
         Serialization::GuiLayoutSerialization layoutSerialization;
         QString error;
         if (!readLayoutFile(filename, &layoutSerialization, &error)) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
 
             return;
         }
@@ -156,7 +156,7 @@ Gui::createDefaultLayoutInternal(bool wipePrevious)
         createDefaultLayout1();
         // A default layout file that has gone away is not worth a dialog on every launch.
         if (!unreadable) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
         }
 
         return;
@@ -728,6 +728,7 @@ Gui::notifyPanelForegroundChanged() const
 void
 Gui::addVisibleDockablePanel(DockablePanel* panel)
 {
+    notifyLocalPresenceChanged();
     DockablePanel* found = 0;
     int nbDockedPanels = 0;
     {
@@ -821,6 +822,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
 void
 Gui::removeVisibleDockablePanel(DockablePanel* panel)
 {
+    notifyLocalPresenceChanged();
     {
         QMutexLocker k(&_imp->openedPanelsMutex);
         std::list<DockablePanel*>::iterator it = std::find(_imp->openedPanels.begin(), _imp->openedPanels.end(), panel);

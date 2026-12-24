@@ -40,6 +40,7 @@
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Geometry/GeoKernelCook.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOWRANGLE "GeoWrangle"
@@ -151,21 +152,7 @@ protected:
     }
 
     /** @brief What a cook runs: the snippet's program and the options it runs with. */
-    struct KernelSetup {
-        KernelSetup() = default;
-        KernelSetup(const KernelSetup&) = delete;
-        KernelSetup& operator=(const KernelSetup&) = delete;
-
-        // A blank snippet passes Source through.
-        bool blank = true;
-        GeoAttribClassEnum runOver = eGeoAttribClassPoint;
-        // Null when the snippet does not compile; compileError then says why.
-        std::shared_ptr<const KernelProgram> program;
-        std::string compileError;
-        GeoKernelParameters parameters;
-        // Every option but aborted; options.parameters points at parameters.
-        GeoKernelRunOptions options;
-    };
+    using KernelSetup = GeoKernelSetup;
 
     /**
      * @brief Fills setup as a cook at time and view sees it, @TimeInc from the solver substep
@@ -176,16 +163,6 @@ protected:
                      KernelSetup* setup) const;
 
 private:
-    struct Compiled {
-        std::shared_ptr<const KernelProgram> program;
-        KernelCompileError error;
-        KernelGpuPlan gpuPlan;
-        // The GPU compiler's rejection of gpuPlan.source, met by an earlier cook: later cooks go
-        // straight to the CPU with it.
-        mutable std::mutex gpuRejectionLock;
-        mutable std::string gpuRejection;
-    };
-
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -203,25 +180,16 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     GeoAttribClassEnum runOver() const;
-    std::shared_ptr<const Compiled> setupKernel(double time,
-                                                ViewIdx view,
-                                                KernelSetup* setup) const;
-    std::shared_ptr<const Compiled> compile(const std::string& snippet,
-                                            GeoAttribClassEnum runOver,
-                                            const GeoKernelParameters& parameters) const;
+    std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,
+                                                               ViewIdx view,
+                                                               KernelSetup* setup) const;
 
     KnobStringWPtr _snippet;
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;
     KnobButtonWPtr _createParameters;
 
-    mutable std::mutex _compiledLock;
-    mutable std::string _compiledKey;
-    mutable std::shared_ptr<const Compiled> _compiled;
-
-    // Bumped by every edit, which stops a run started before it even when the render carries no
-    // abort information.
-    std::atomic<std::uint64_t> _editGeneration { 0 };
+    GeoKernelCook _cook;
 };
 
 NATRON_NAMESPACE_EXIT

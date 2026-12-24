@@ -193,8 +193,10 @@ LoopEndPairing::getBegins(const NodePtr& end) const
     return begins;
 }
 
-LoopEndCooks::LoopEndCooks(EffectInstance* end)
+LoopEndCooks::LoopEndCooks(EffectInstance* end,
+                           StaleWhenEnum staleWhen)
     : _end(end)
+    , _staleWhen(staleWhen)
 {
 }
 
@@ -207,7 +209,9 @@ LoopEndCooks::Scope::Scope(LoopEndCooks* cooks)
     if (!cooks->_end->getAbortState(&userInteraction, &abortInfo, &treeRoot) || !userInteraction || !abortInfo || !abortInfo->canAbort()) {
         return;
     }
-    _cook.startHash = cooks->_end->getContextFreeRenderHash();
+    if (cooks->_staleWhen == eStaleWhenHashMovesOrEdited) {
+        _cook.startHash = cooks->_end->getContextFreeRenderHash();
+    }
     _cook.abortInfo = abortInfo;
     QMutexLocker k(&cooks->_mutex);
     _entry = cooks->_running.insert(cooks->_running.end(), _cook);
@@ -235,31 +239,53 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
     if (app && app->isDraftRenderEnabled()) {
         return false;
     }
-    const NodePtr node = _end->getNode();
-    if (!node) {
-        return false;
-    }
-    // A dirty mark alone is no edit: a value set back to itself, or an upstream change this node
-    // does not fold in, marks it too. Rehashing settles it, and tells onHashChanged() of a real one.
-    const bool madeBeforeEdit = cook.abortInfo->getRenderSequence() <= _editedAtRenderSequence.load();
-    if (!madeBeforeEdit && (node->getHashValue() == cook.startHash)) {
-        return false;
+    if (_staleWhen == eStaleWhenEdited) {
+        if (!startedBeforeEdit(cook)) {
+            return false;
+        }
+    } else {
+        const NodePtr node = _end->getNode();
+        if (!node) {
+            return false;
+        }
+        // A dirty mark alone is no edit: a value set back to itself, or an upstream change this node
+        // does not fold in, marks it too. Rehashing settles it, and tells onHashChanged() of a real one.
+        const bool madeBeforeEdit = cook.abortInfo->getRenderSequence() <= _editedAtRenderSequence.load();
+        if (!madeBeforeEdit && (node->getHashValue() == cook.startHash)) {
+            return false;
+        }
     }
     cook.abortInfo->setAborted();
 
     return true;
 }
 
+bool
+LoopEndCooks::startedBeforeEdit(const RunningCook& cook) const
+{
+    return cook.abortInfo->getRenderSequence() <= _editedAtStartedSequence.load();
+}
+
 void
 LoopEndCooks::onHashChanged(U64 hash)
 {
+    if (_staleWhen == eStaleWhenEdited) {
+        return;
+    }
     abortRunning(&hash);
 }
 
 void
 LoopEndCooks::abortStaleAfterEdit()
 {
-    noteEditAtLatestRenderSequence(&_editedAtRenderSequence);
+    if (_staleWhen == eStaleWhenEdited) {
+        const U64 latest = AbortableRenderInfo::getLatestStartedRenderSequence();
+        U64 seen = _editedAtStartedSequence.load();
+        while ((seen < latest) && !_editedAtStartedSequence.compare_exchange_weak(seen, latest)) {
+        }
+    } else {
+        noteEditAtLatestRenderSequence(&_editedAtRenderSequence);
+    }
     abortRunning(nullptr);
 }
 
@@ -274,6 +300,9 @@ LoopEndCooks::abortRunning(const U64* keepHash)
     {
         QMutexLocker k(&_mutex);
         for (const RunningCook& cook : _running) {
+            if ((_staleWhen == eStaleWhenEdited) && !startedBeforeEdit(cook)) {
+                continue;
+            }
             if (!keepHash || (cook.startHash != *keepHash)) {
                 stale.push_back(cook.abortInfo);
             }

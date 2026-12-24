@@ -142,6 +142,20 @@ RotoLayer::getTransformAtTime(double time,
     }
 }
 
+U64
+RotoLayer::getKnobsGeneration() const
+{
+    return _imp->knobsGeneration->load(std::memory_order_acquire);
+}
+
+bool
+RotoLayer::transformFollowsKnobsContent(U64 knobsGeneration) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    return _imp->transformFollows.get(_imp->transform, knobsGeneration);
+}
+
 void
 RotoLayer::appendTransformContentHash(ContentHasher& h) const
 {
@@ -165,6 +179,12 @@ RotoLayer::clone(const RotoItem* other)
     }
     for (std::list<KnobIPtr>::iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
         KnobIPtr otherKnob = isOtherLayer->getKnobByName((*it)->getName());
+        if (otherKnob) {
+            (*it)->clone(otherKnob);
+        }
+    }
+    for (std::list<KnobIPtr>::const_iterator it = _imp->hostKnobs.begin(); it != _imp->hostKnobs.end(); ++it) {
+        KnobIPtr otherKnob = isOtherLayer->getHostKnobByName((*it)->getName());
         if (otherKnob) {
             (*it)->clone(otherKnob);
         }
@@ -199,6 +219,7 @@ RotoLayer::clone(const RotoItem* other)
             if (isLayer) {
                 // clone() needs the copy owned by a shared_ptr, so it runs after construction.
                 RotoLayerPtr copy(new RotoLayer(getContext(), isLayer->getScriptName(), RotoLayerPtr()));
+                getContext()->onLayerCreated(copy);
                 copy->clone(isLayer.get());
                 copy->setParentLayer(this_shared);
                 copies.push_back(copy);
@@ -339,16 +360,78 @@ RotoLayer::getItems_mt_safe() const
 }
 
 void
+RotoLayer::addHostKnob(const KnobIPtr& knob)
+{
+    if (!knob) {
+        return;
+    }
+    _imp->hostKnobs.push_back(knob);
+    KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
+    if (handler) {
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, [this](ViewSpec, int, int) {
+            RotoCurveContextPtr context = getContext();
+            if (context) {
+                context->evaluateChange();
+            }
+        });
+    }
+}
+
+const std::list<KnobIPtr>&
+RotoLayer::getHostKnobs() const
+{
+    return _imp->hostKnobs;
+}
+
+KnobIPtr
+RotoLayer::getHostKnobByName(const std::string& name) const
+{
+    for (std::list<KnobIPtr>::const_iterator it = _imp->hostKnobs.begin(); it != _imp->hostKnobs.end(); ++it) {
+        if ((*it)->getName() == name) {
+            return *it;
+        }
+    }
+
+    return KnobIPtr();
+}
+
+void
 RotoLayer::appendLiveContentHash(ContentHasher& h) const
+{
+    appendLiveContentHashWithout(h, nullptr);
+}
+
+U64
+RotoLayer::getContentHashWithout(const RotoItem* skipped) const
+{
+    ContentHasher h;
+
+    appendGeometryContentHash(h);
+    appendLiveContentHashWithout(h, skipped);
+
+    return h.finalize();
+}
+
+void
+RotoLayer::appendLiveContentHashWithout(ContentHasher& h,
+                                        const RotoItem* skipped) const
 {
     RotoItem::appendLiveContentHash(h);
     appendTransformContentHash(h);
 
+    for (std::list<KnobIPtr>::const_iterator it = _imp->hostKnobs.begin(); it != _imp->hostKnobs.end(); ++it) {
+        if ((*it)->isRenderHashed()) {
+            h.appendU64((*it)->getContentHash());
+        }
+    }
+
     // Children render in reverse list order, so the order is part of the content.
     RotoItems items = getItems_mt_safe();
-    h.appendU64(items.size());
+    h.appendU64(items.size() - std::size_t(std::count_if(items.begin(), items.end(), [skipped](const RotoItemPtr& item) { return item.get() == skipped; })));
     for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
-        h.appendU64((*it)->getContentHash());
+        if (it->get() != skipped) {
+            h.appendU64((*it)->getContentHash());
+        }
     }
 }
 

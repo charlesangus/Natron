@@ -1,52 +1,33 @@
 name: Nightly
 
-run-name: ${{ format('Nightly · {0} · {1}', github.event_name == 'schedule' && 'scheduled' || github.event_name == 'push' && 'after merge' || 'manual', github.ref_name) }}
+run-name: ${{ format('Nightly · {0} · {1}', github.event_name == 'schedule' && 'scheduled' || 'manual', github.ref_name) }}
 
-# The PR gate (ci.yml) is deliberately a fast smoke check: debug build +
-# ctest only, so a PR gets a signal in minutes. This workflow runs the
-# fuller, slower suite that gate intentionally skips -- release build,
-# release ctest, and the Python bindings smoke test -- on a cadence where
-# minutes don't matter: after every push to main (so a regression that
-# only shows up in a release build or in the smoke test is caught close to
-# the merge that caused it) and once a night as a standing backstop (so a
-# regression is never silently missed if, say, main goes a while between
-# pushes). workflow_dispatch is included so it can also be run on demand,
-# e.g. to re-check main after fixing something this workflow flagged.
+# Once a night, if main has moved since the last published release, this
+# builds and tests main the way the release ships and publishes it as the
+# next beta: the release job is release.yml itself, so the published
+# AppImage is exactly the build that passed release ctest and the Python
+# smoke test. A failed run publishes nothing and creates no tag, so the
+# next night tries the same or a newer main again.
 #
-# Named "nightly" rather than "post-merge" because the nightly schedule is
-# what makes this workflow load-bearing on its own, independent of push
-# activity on main -- the push-to-main trigger is a (very useful) bonus,
-# not the defining trigger.
+# Build settings (NATRON_BUILD_JOBS, NATRON_LINK_JOBS, the ccache variables)
+# must match ci.yml's release job, so a green PR does not fail here on
+# runner memory or build differences.
 #
-# This is intentionally NOT a merge gate: it is not wired into branch
-# protection / required status checks, and it applies only to the PR gate
-# in ci.yml. A red run here should surface a problem, not block anyone's
-# merge.
+# This is not a merge gate: a red run surfaces a problem without blocking
+# merges.
 
 on:
-  push:
-    branches:
-    - main
   schedule:
-    # 03:17 UTC: outside the well-documented top-of-hour/half-hour pile-up
-    # on GitHub's shared cron fleet (scheduled workflows are best-effort and
-    # can be delayed further under load -- an odd, off-peak minute doesn't
-    # eliminate that, just avoids adding to the busiest slots), and in the
-    # dead of night for the project's US/EU-hours contributors, so a delay
-    # of this run doesn't compete with anyone's working day.
+    # 03:17 UTC: off the top-of-hour pile-up on GitHub's shared cron fleet.
     - cron: '17 3 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Release even if main has not moved since the last release'
+        type: boolean
+        default: false
 
-# cancel-in-progress is deliberately false here, unlike ci.yml: a PR gate
-# only cares about the latest push, so killing a stale run is pure win, but
-# this job's whole purpose is to reliably produce a release-build/test
-# signal and the ctest log artifact -- if a nightly-triggered run got
-# cancelled mid-flight by an overlapping push-to-main (or vice versa), the
-# always() cleanup steps that upload that artifact and save the cache may
-# not get to finish before the runner is torn down, silently losing the
-# one thing this workflow exists to guarantee. Queuing runs on the same ref
-# instead of racing them is a fine tradeoff since this workflow's cadence
-# never demands low latency.
+# Runs queue rather than cancel: a cancelled run could lose a release mid-publish.
 concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: false
@@ -55,204 +36,84 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    name: Check main moved
+    runs-on: ubuntu-latest
+    outputs:
+      moved: ${{ steps.check.outputs.moved }}
+      sha: ${{ steps.check.outputs.sha }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # Compares against the newest published release, not the newest tag:
+      # a tag without a release is a build that never shipped.
+      - name: Compare with the last release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          last="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          last_sha=""
+          if [[ -n "$last" ]]; then
+            last_sha="$(git rev-parse --verify --quiet "refs/tags/$last^{commit}" || true)"
+          fi
+          moved=true
+          if [[ "$sha" == "$last_sha" && "$FORCE" != "true" ]]; then
+            moved=false
+          fi
+          tag="$(tools/release/next-beta-tag.sh)"
+          {
+            echo "moved=$moved"
+            echo "sha=$sha"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Nightly"
+            echo
+            echo "- main: \`$sha\`"
+            echo "- Last release: \`${last:-none}\` at \`${last_sha:-unknown}\`"
+            if [[ "$moved" == "true" ]]; then
+              echo "- Releasing as \`$tag\`"
+            else
+              echo "- main has not moved; nothing to release"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Release
+    needs: check
+    if: needs.check.outputs.moved == 'true'
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      ref: ${{ needs.check.outputs.sha }}
+      # A manual run on another branch tests a workflow change without publishing.
+      dry_run: ${{ github.ref != 'refs/heads/main' }}
+    secrets: inherit
+
   dev-image:
     name: Dev image
+    needs: check
+    if: needs.check.outputs.moved == 'true'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/dev-image.yml
 
-  nightly_release:
-    name: Build and test · release
-    needs: dev-image
-    runs-on: ubuntu-latest
-    # The dev image relinks Mesa to the system LLVM, so GLX has FBConfigs and
-    # the GL tests can run; the bare ASWF image has none.
-    container:
-      image: ${{ needs.dev-image.outputs.image }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    defaults:
-      run:
-        shell: bash -l {0}
-    env:
-      CI: 'True'
-      NATRON_IN_CONTAINER: 1
-      # --- ccache -------------------------------------------------------
-      # Same reasoning as ci.yml: CCACHE_DIR is pinned under
-      # github.workspace (stable across whatever HOME resolves to in a
-      # container: job), and build.sh/test.sh never set it themselves, so
-      # this job-level value flows straight through to ccache.
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      # CCACHE_MAXSIZE: saved release entries are ~2.0 GB; 3G leaves
-      # room under GitHub's 10 GB per-repository actions/cache quota for
-      # the debug (3G) and fast (2G) families to coexist.
-      CCACHE_MAXSIZE: 3G
-
-    steps:
-      - name: Checkout branch
-        uses: actions/checkout@v5.0.1
-        with:
-          submodules: recursive
-          lfs: false
-
-      # LFS objects come from the cache and download only on a miss. The workspace
-      # is not owned by the container's root user, so git needs it marked safe.
-      - name: List LFS objects
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git lfs ls-files -l | cut -d' ' -f1 | sort > .lfs-assets-id
-
-      - name: Restore LFS objects
-        uses: actions/cache@v6.1.0
-        with:
-          path: .git/lfs
-          key: lfs-${{ hashFiles('.lfs-assets-id') }}
-
-      - name: Pull LFS objects
-        run: |
-          git lfs install --local
-          git lfs pull
-
-      # Same key scheme as ci.yml (see its comments for restore-key prefix
-      # matching) with a "release" family segment. remote-build.yml's
-      # release preset shares this family, so a dispatch on another branch
-      # falls back to main's entry saved here.
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-release-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-linux-release-${{ github.head_ref || github.ref_name }}-
-            ccache-linux-release-main-
-
-      # build/assets is no longer just downloads: fetch-assets.sh now compiles
-      # the openfx-io plugin bundle from source (see that script's header for
-      # why the prebuilt one can't be used). Caching it turns the step below
-      # into a stamp check on a hit, instead of a few minutes of cmake per run.
-      #
-      # Keyed on fetch-assets.sh's own hash, which covers BOTH pinned SHAs and
-      # the build recipe -- change either and the cache correctly misses and
-      # rebuilds. Only the output dir is cached, not build/assets in
-      # full: plugin-src/ is 62 MB of checkouts and object files needed solely
-      # to *produce* Plugins/, and on a cache hit nothing reads it. The cached
-      # dir is ~52 MB, negligible against the 10 GB per-repo actions/cache
-      # quota that the ccache entries above actually have to live within.
-      - name: Cache test assets
-        uses: actions/cache@v6.1.0
-        with:
-          path: |
-            build/assets/Plugins
-            build/assets/CImg
-            build/assets/rawspeed
-            build/assets/lensfun
-            build/assets/glslang
-            build/assets/ncnn
-            build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
-
-      - name: Fetch test assets
-        run: tools/ci/local/fetch-assets.sh
-
-      # No continue-on-error here, deliberately: a release-build failure is
-      # a real failure and must turn the job red on its own, not be papered
-      # over. Because this step has no continue-on-error, its failure also
-      # means the two test steps below -- which need a successful build to
-      # have anything to run -- are skipped automatically; the aggregating
-      # step further down accounts for that.
-      - name: Build (release)
-        run: tools/ci/local/build.sh release --no-ccache-stats
-
-      # --- test steps ------------------------------------------------------
-      # Both use continue-on-error: true: ctest and the smoke test are
-      # independent signals, and a failure in one should not prevent the
-      # other from running and reporting its own result. "Check test
-      # results" below is the step that turns any real failure back into a
-      # red job -- without it, continue-on-error would silently swallow
-      # failures.
-      - name: Run ctest suite (release)
-        id: run_ctest
-        continue-on-error: true
-        run: tools/ci/local/test.sh ctest release
-
-      - name: Run Python bindings smoke test (release)
-        id: run_smoke
-        continue-on-error: true
-        run: tools/ci/local/test.sh smoke release
-
-      # if: always() so this uploads whenever the log exists, including
-      # when a prior step failed -- that is precisely when the log is
-      # wanted most. if-no-files-found stays at its default ("warn") rather
-      # than "error": the log legitimately won't exist if the build itself
-      # failed before ctest ever ran, and that's not a separate failure to
-      # report on top of the build step already being red.
-      - name: Upload ctest log artifact
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Linux Release Test Logs
-          path: ${{ github.workspace }}/build/release/Testing/Temporary/LastTest.log
-
-      # if: always() is load-bearing, not decorative -- see ci.yml's Save
-      # ccache step for the full rationale. Short version: actions/cache's
-      # implicit post-job save only runs when the job succeeds, so without
-      # if: always() a failing release build would compile objects into
-      # ccache and then throw all of it away every single run. key reuses
-      # restore_ccache's resolved cache-primary-key output rather than
-      # re-interpolating the key expression here, so restore and save can
-      # never drift apart into different keys.
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
-
-      - name: Show ccache stats
-        if: always()
-        run: ccache -s
-
-      # Aggregates the two continue-on-error test steps. Their outcome is
-      # one of "success", "failure", or "skipped" (skipped happens when the
-      # release build above failed, since neither test step has its own
-      # if: always()) -- only "failure" is treated as this step's failure.
-      # "skipped" is deliberately not an error here: the job is already red
-      # because of the build step's own (non-continue-on-error) failure, so
-      # this step doesn't need to fail it a second time for tests that
-      # never got a chance to run.
-      - name: Fail the job if any test step failed
-        if: always()
-        run: |
-          status=0
-
-          echo "ctest outcome: ${{ steps.run_ctest.outcome }}"
-          if [[ "${{ steps.run_ctest.outcome }}" == "failure" ]]; then
-            echo "::error::ctest (release) failed"
-            status=1
-          fi
-
-          echo "smoke test outcome: ${{ steps.run_smoke.outcome }}"
-          if [[ "${{ steps.run_smoke.outcome }}" == "failure" ]]; then
-            echo "::error::Python bindings smoke test (release) failed"
-            status=1
-          fi
-
-          exit "${status}"
-
-      - name: Job summary
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          tools/ci/summary.sh build release 'Linux Release Test Logs'
-          tools/ci/summary.sh ctest default build/release 'Linux Release Test Logs'
-
   nightly_gpu_off:
     name: Build and test · release, GPU off
-    needs: dev-image
+    needs: [check, dev-image]
+    if: needs.check.outputs.moved == 'true'
     runs-on: ubuntu-latest
     # The dev image relinks Mesa to the system LLVM, so GLX has FBConfigs and
     # the GL tests can run; the bare ASWF image has none.
@@ -269,11 +130,20 @@ jobs:
       NATRON_IN_CONTAINER: 1
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 3G
+      # An empty secret leaves ccache local-only.
+      CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
+      # Compiler mtimes differ between hosts; hash content so keys match.
+      CCACHE_COMPILERCHECK: content
+      # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
+      NATRON_BUILD_JOBS: 4
+      # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      NATRON_LINK_JOBS: 1
 
     steps:
       - name: Checkout branch
         uses: actions/checkout@v5.0.1
         with:
+          ref: ${{ needs.check.outputs.sha }}
           submodules: recursive
           lfs: false
 
@@ -287,11 +157,17 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
           git lfs install --local
           git lfs pull
+
+      # Before any ccache use: the secret's raw value is not a URL ccache accepts.
+      - name: Normalise remote ccache layout
+        run: tools/ci/ccache-remote-setup.sh
 
       # The -gpuoff suffix keeps these entries apart from the GPU-on release
       # family: objects compiled without NATRON_GPU differ, and sharing one
@@ -306,6 +182,16 @@ jobs:
             ccache-linux-release-gpuoff-${{ github.head_ref || github.ref_name }}-
             ccache-linux-release-gpuoff-main-
 
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -317,14 +203,25 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
 
+      # No PR gate builds without the GPU backend, so breaks pile up here between runs. On a failure
+      # the build carries on past failing files (ninja -k 0) and lists every compile error, so one run
+      # shows them all.
       - name: Build (release, GPU off)
         id: build
-        run: tools/ci/local/build.sh release --no-ccache-stats --cmake-arg -DNATRON_GPU=OFF
+        run: |
+          if ! tools/ci/local/build.sh release --no-ccache-stats --cmake-arg -DNATRON_GPU=OFF; then
+            echo "::group::Every GPU-off compile error"
+            ninja -C build/release-*/ -k 0 -j4 2>&1 | grep -E '^FAILED:|error:' | sort -u || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
       # build.sh puts a --cmake-arg build in build/release-<hash>, but test.sh and
       # the steps below look in build/release; a relative link makes the real
@@ -339,9 +236,14 @@ jobs:
 
       # NATRON_TEST_REQUIRE_GPU is deliberately unset: a GPU-off build has no
       # device, so GPU-dependent tests must skip rather than fail.
+      # As ci.yml's ctest leg, minus the Vulkan device this build has no backend for: llvmpipe's
+      # JIT kept off AVX-512, four cases at a time with a serial re-run of failures.
       - name: Run ctest suite (release, GPU off)
         id: run_ctest
         continue-on-error: true
+        env:
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          NATRON_CTEST_JOBS: 4
         run: tools/ci/local/test.sh ctest release
 
       - name: Upload ctest log artifact

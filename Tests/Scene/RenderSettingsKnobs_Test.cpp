@@ -50,10 +50,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -364,9 +366,9 @@ TEST_F(RenderSettingsKnobsTest, NamesAndLabels)
     EXPECT_EQ(std::string("cyclesIntegratorSeed"), RenderSettingsKnobs::camelCaseFromKey("cycles:integrator:seed", true));
     EXPECT_EQ(std::string("enableTinyPrimCulling"), RenderSettingsKnobs::camelCaseFromKey("enableTinyPrimCulling", false));
     EXPECT_EQ(std::string("Max Diffuse Bounce"), RenderSettingsKnobs::labelFromScriptName("cyclesMaxDiffuseBounce", "cycles"));
-    EXPECT_EQ(std::string("AO Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesAoBounces", "cycles"));
+    EXPECT_EQ(std::string("AO Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesAOBounces", "cycles"));
     EXPECT_EQ(std::string("Enable OIDN"), RenderSettingsKnobs::labelFromScriptName("moonrayEnableOIDN", "moonray"));
-    EXPECT_EQ(std::string("BSDF Samples"), RenderSettingsKnobs::labelFromScriptName("moonrayBsdfSamples", "moonray"));
+    EXPECT_EQ(std::string("BSDF Samples"), RenderSettingsKnobs::labelFromScriptName("moonrayBSDFSamples", "moonray"));
     EXPECT_EQ(std::string("Cycles Settings"), RenderSettingsKnobs::labelFromScriptName("cyclesSettings", ""));
     EXPECT_EQ(std::string("Deep Z Tolerance"), RenderSettingsKnobs::labelFromScriptName("moonrayDeepZTolerance", "moonray"));
     EXPECT_EQ(std::string("Object IDs"), RenderSettingsKnobs::labelFromScriptName("moonrayObjectIDs", "moonray"));
@@ -541,7 +543,7 @@ TEST_F(RenderSettingsKnobsTest, GroupTablesAreChecked)
     unknown.settings.push_back(curatedSetting("test:x", "x", "nowhere"));
     EXPECT_FALSE(RenderSettingsKnobs::validateGroups(unknown, &error));
 
-    EXPECT_EQ(std::string("GI Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesGiBounces", "cycles"));
+    EXPECT_EQ(std::string("GI Bounces"), RenderSettingsKnobs::labelFromScriptName("cyclesGIBounces", "cycles"));
 }
 
 // Groups are made in the order settings first need them, nest under their parent, start in
@@ -888,36 +890,104 @@ TEST_F(RenderSettingsKnobsTest, DumpEveryDelegatesDescriptors)
     EXPECT_FALSE(dump.empty());
 }
 
-// The Cycles table's motion blur setting is sent only once its knob leaves the delegate's default,
-// so the camera's shutter drives the blur until the user changes it.
-TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurIsSentOnlyOnceChanged)
+// Cycles' motion blur setting has no knob and is never sent, whatever the delegate declares: the
+// shutter alone turns motion blur on.
+TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurHasNoKnob)
 {
     const std::string key = "cycles:integrator:motion_blur";
-    const std::string knobName = "natronTestSettingsRendererMotionBlur";
     RenderSettingsKnobs::Curated table = CyclesSettings::curated();
     RenderSettingsKnobs::setCuratedForTests(kRenderer, &table);
 
     for (int declaredDefault = 0; declaredDefault < 2; ++declaredDefault) {
-        // An empty list would drop the renderer altogether, so the case without the key declares another.
         RenderSettingsKnobs::DescriptorList declared;
         declared.push_back(descriptor("test:flag", VtValue(false)));
-        if (declaredDefault) {
-            declared.push_back(descriptor(key.c_str(), VtValue(true)));
-        }
+        declared.push_back(descriptor(key.c_str(), VtValue(bool(declaredDefault))));
         RenderSettingsKnobs::setDescriptorsForTests(kRenderer, declared);
         NodePtr node = createSettings();
         ASSERT_TRUE(bool(node));
         const RenderSettingsKnobs* settings = settingsOf(node);
         ASSERT_TRUE(settings != nullptr);
 
-        EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
-        const bool changed = !declaredDefault;
-        setKnob(node, knobName, VtValue(changed));
-        const RenderSettingsKnobs::Values sent = settings->values(kRenderer);
-        ASSERT_EQ(1u, sent.count(key)) << declaredDefault;
-        EXPECT_EQ(VtValue(changed), sent.find(key)->second) << declaredDefault;
-        setKnob(node, knobName, VtValue(!changed));
+        EXPECT_FALSE(bool(settings->knob(kRenderer, key))) << declaredDefault;
+        EXPECT_FALSE(bool(node->getKnobByName("natronTestSettingsRendererMotionBlur"))) << declaredDefault;
         EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
         getApp()->getProject()->reset(false, true);
     }
+}
+
+// Natron Utility's subdivision knobs carry the dicing settings' script names, labels and defaults,
+// the dicing ones greyed until Subdivision Surfaces is on, and the old level setting has no knob.
+TEST_F(RenderSettingsKnobsTest, UtilitySubdivisionKnobs)
+{
+    const std::string prefix = RenderSettingsKnobs::scriptPrefix(kRenderDelegateUtilityId);
+    NodePtr node = createSettings();
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = settingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    ASSERT_EQ(std::string("natronUtility"), prefix);
+
+    const struct {
+        const char* key;
+        const char* scriptName;
+        const char* label;
+        bool dicing;
+    } expected[] = {
+        { kUtilitySettingSubdivisionSurfaces, "natronUtilitySubdivisionSurfaces", "Subdivision Surfaces", false },
+        { kUtilitySettingDicingRate, "natronUtilityDicingRate", "Dicing Rate", true },
+        { kUtilitySettingMaxSubdivisionLevel, "natronUtilityMaxSubdivisionLevel", "Max Subdivision Level", true },
+        { kUtilitySettingAdaptiveSpace, "natronUtilityAdaptiveSpace", "Adaptive Space", true },
+        { kUtilitySettingDicingCamera, "natronUtilityDicingCamera", "Dicing Camera", true },
+        { kUtilitySettingOffscreenDicingScale, "natronUtilityOffscreenDicingScale", "Offscreen Dicing Scale", true },
+        { kUtilitySettingMaxSubdivTriangles, "natronUtilityMaxSubdivTriangles", "Max Subdiv Triangles", true },
+    };
+
+    for (const auto& e : expected) {
+        KnobIPtr k = settings->knob(kRenderDelegateUtilityId, e.key);
+        ASSERT_TRUE(bool(k)) << e.key;
+        EXPECT_EQ(std::string(e.scriptName), k->getName());
+        EXPECT_EQ(k.get(), node->getKnobByName(e.scriptName).get()) << e.key;
+        EXPECT_EQ(std::string(e.label), k->getLabel());
+        EXPECT_EQ(!e.dicing, k->isEnabled(0)) << e.key;
+    }
+
+    KnobBool* surfaces = dynamic_cast<KnobBool*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingSubdivisionSurfaces).get());
+    KnobDouble* rate = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingDicingRate).get());
+    KnobInt* maxLevel = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingMaxSubdivisionLevel).get());
+    KnobChoice* space = dynamic_cast<KnobChoice*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingAdaptiveSpace).get());
+    KnobString* camera = dynamic_cast<KnobString*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingDicingCamera).get());
+    KnobDouble* offscreen = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingOffscreenDicingScale).get());
+    KnobInt* maxTriangles = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateUtilityId, kUtilitySettingMaxSubdivTriangles).get());
+
+    ASSERT_TRUE(surfaces != nullptr);
+    ASSERT_TRUE(rate != nullptr);
+    ASSERT_TRUE(maxLevel != nullptr);
+    ASSERT_TRUE(space != nullptr);
+    ASSERT_TRUE(camera != nullptr);
+    ASSERT_TRUE(offscreen != nullptr);
+    ASSERT_TRUE(maxTriangles != nullptr);
+    EXPECT_FALSE(surfaces->getDefaultValue(0));
+    EXPECT_EQ(1., rate->getDefaultValue(0));
+    EXPECT_EQ(12, maxLevel->getDefaultValue(0));
+    EXPECT_EQ(0, space->getDefaultValue(0));
+    ASSERT_EQ(2, space->getNumEntries());
+    EXPECT_EQ(std::string("pixel"), space->getEntries_mt_safe()[0].id);
+    EXPECT_EQ(std::string("object"), space->getEntries_mt_safe()[1].id);
+    EXPECT_EQ(std::string(), camera->getDefaultValue(0));
+    EXPECT_EQ(4., offscreen->getDefaultValue(0));
+    EXPECT_EQ(50000000, maxTriangles->getDefaultValue(0));
+
+    EXPECT_FALSE(bool(settings->knob(kRenderDelegateUtilityId, "subdivLevel")));
+    EXPECT_FALSE(bool(node->getKnobByName(prefix + "SubdivLevel")));
+    for (const std::pair<std::string, std::string>& reach : settings->audit(kRenderDelegateUtilityId)) {
+        EXPECT_EQ(std::string::npos, reach.first.find("subdivLevel")) << reach.first;
+    }
+
+    setKnob(node, "natronUtilitySubdivisionSurfaces", VtValue(true));
+    for (const auto& e : expected) {
+        EXPECT_TRUE(settings->knob(kRenderDelegateUtilityId, e.key)->isEnabled(0)) << e.key;
+    }
+    space->setValue(1);
+    EXPECT_TRUE(rate->isEnabled(0));
+    EXPECT_FALSE(camera->isEnabled(0));
+    EXPECT_FALSE(offscreen->isEnabled(0));
 }

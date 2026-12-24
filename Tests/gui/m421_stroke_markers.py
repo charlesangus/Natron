@@ -389,8 +389,8 @@ try:
         ok = yield ("until", lambda: panel_of_node(st.node) is not None, POLL_TIMEOUT_S)
         require(ok, "the settings panel of %s is open" % label)
         show_page(st, "General")
-        st.node.getParam("multiStrokeEnabledButton").setValue(False)
-        st.node.getParam("sizeSpinbox").setValue(30.0)
+        st.node.getParam("multiStroke").setValue(False)
+        st.node.getParam("strokeSize").setValue(30.0)
         yield ("sleep", SETTLE_MS)
         create_bezier(st)
         yield ("sleep", SETTLE_MS)
@@ -924,9 +924,9 @@ try:
         inner_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
         inner = app.createNode("RotoPaint", -1, group, inner_props)
         require(inner is not None, "create a RotoPaint inside the Group")
-        # The Group has its own namespace, so the inner node would also be labelled RotoPaint1 and
-        # panels are found by label.
-        inner.setLabel("GroupedRotoPaint")
+        # The Group has its own namespace, so the inner node would also be named RotoPaint1 and
+        # panels are found by name.
+        require(inner.setScriptName("GroupedRotoPaint"), "rename the grouped RotoPaint")
         require(inner.getRotoContext() is not None, "the grouped RotoPaint has a roto context")
         require(show_in_viewer(inner, viewer, group), "showed the grouped RotoPaint in a viewer")
         ok = yield ("until", lambda: rg.viewer_gl() is not None, POLL_TIMEOUT_S)

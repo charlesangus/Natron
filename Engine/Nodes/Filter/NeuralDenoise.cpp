@@ -479,7 +479,7 @@ NeuralDenoise::initializeKnobs()
     page->addKnob(detailRecovery);
     _detailRecovery = detailRecovery;
     for (int b = 0; b < kDetailBands; ++b) {
-        KnobDoublePtr band = createKnob<KnobDouble>(tr("Detail Band %1").arg(b + 1));
+        KnobDoublePtr band = createKnob<KnobDouble>(tr("Detail Band%1").arg(b + 1));
         band->setName(kNeuralDenoiseParamDetailBand + std::to_string(b + 1));
         band->setHintToolTip(tr("The threshold of wavelet band %1 (1 the finest, 5 the coarsest), in standard deviations "
                                 "of the removed luminance.")

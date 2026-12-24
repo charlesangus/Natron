@@ -314,8 +314,8 @@ try:
     def steps():
         gt.section("object-select")
         # A fresh profile has AI off: the tool then only shows "AI is disabled" and adds no prompt.
-        ai_enabled = NatronEngine.natron.getSettings().getParam("aiEnabled")
-        require(ai_enabled is not None, "Settings has a parameter named aiEnabled")
+        ai_enabled = NatronEngine.natron.getSettings().getParam("AIEnabled")
+        require(ai_enabled is not None, "Settings has a parameter named AIEnabled")
         ai_enabled.setValue(True)
         require(ai_enabled.getValue(), "AI is enabled in Preferences")
         app = NatronEngine.natron.getActiveInstance()

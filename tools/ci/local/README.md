@@ -101,18 +101,19 @@ build" for why). The `.ccache` dir and `HOME` volume survive that.
 `tools/ci/local/build-moonray.sh` builds DreamWorks' MoonRay and its Hydra
 render delegate, hdMoonray, CPU only, against the image's own USD, TBB, Boost,
 Embree, OpenVDB, OpenImageIO, OpenEXR and OpenImageDenoise, and installs them
-into `/opt/moonray`. The build applies no patches: it clones the forked
-super-repo `NATRON_MOONRAY_REPO` (default
-`https://github.com/charlesangus/openmoonray.git`) at the full commit
-`NATRON_MOONRAY_COMMIT` (both `ARG`s in the `Dockerfile`) and fetches each
-submodule from its full `.gitmodules` URL, which must be under
-`github.com/charlesangus` or `github.com/dreamworksanimation`. The ISPC
-compiler is a checksummed release binary used for the build only. The image's
-`SOURCE` file lists every repo's URL and commit. It is one of the image's two
-slowest layers and sits right after the Cycles layer, which changes less often,
-so a MoonRay change leaves the Cycles layer cached.
+into `/opt/moonray`. The build applies no patches: it takes the forked super-repo from the
+`openmoonray` entry of `tools/ci/local/deps/pins-image.json` (fields `repo`,
+`commit`, `version`, `asset`, `sha256`, `submodules`, `submodule_commits`),
+fetched with `tools/ci/local/deps/fetch.py`, mirror first (snapshot release
+asset on `charlesangus/natron-deps`) and upstream second, with the sha256
+enforced on both. The image tag is derived from `pins-image.json`, so a new pin
+gives a new tag. The ISPC compiler is a checksummed release binary used for the
+build only. The image's `SOURCE` file lists every repo's URL and commit. It is
+one of the image's two slowest layers and sits right after the Cycles layer,
+which changes less often, so a MoonRay change leaves the Cycles layer cached.
+See `tools/ci/local/deps/README.md` for the entry schema.
 
-The Natron changes live in forks, all on branch `natron/v2026.29.1`:
+The Natron changes live in forks:
 
 - `charlesangus/openmoonray`, the super-repo: drops six unused subdirectories
   and the unpublished `materialx_shaders` submodule, and points its submodules
@@ -122,17 +123,23 @@ The Natron changes live in forks, all on branch `natron/v2026.29.1`:
 - `charlesangus/hdMoonray`: the same, and it also reads the `moonray` material
   render context.
 
-To move the pin, commit on the fork's `natron/v2026.29.1` branch and push it.
-For a submodule fork, push it before the super-repo, so the super-repo never
-references a commit that is not published. Then, in `charlesangus/openmoonray`,
-bump the submodule's gitlink, commit and push that branch, and set
-`NATRON_MOONRAY_COMMIT` in the `Dockerfile` to the new super-repo SHA (a full
-40-character SHA).
+To move the pin:
 
-Never force-push or rebase the forks' `natron/...` branches. The build pins
-commits that are reachable only through those branches, so rewriting one can
-leave a pin pointing at nothing. A new change goes on top as a new commit, and
-the pin moves to that commit.
+1. Commit on a branch of the fork and push it. For a submodule fork, push it
+   before the super-repo, so the super-repo never references a commit that is
+   not published.
+2. In `charlesangus/openmoonray`, bump the submodule's gitlink, commit and push
+   that branch.
+3. In `pins-image.json`, set the `openmoonray` entry's `commit` to the new
+   super-repo SHA and each changed submodule's SHA in `submodule_commits` (full
+   40-character SHAs). Set a new `version` and `asset` (the first 12 characters
+   of the commit, with `-N` for a corrected snapshot of the same commit).
+4. Run `python3 -I tools/ci/local/deps/mirror.py --snapshot-only openmoonray
+   <empty dir>` and put the sha256 of the tarball it builds into `sha256`.
+5. Run `python3 -I tools/ci/local/deps/mirror.py upload openmoonray` to
+   publish the snapshot to the mirror.
+6. Commit the pin change and dispatch `dev-image.yml` to build the image for the
+   new tag.
 
 The prefix is relocatable and is never put on the loader path: MoonRay's
 libraries carry `$ORIGIN` RUNPATHs and link the image's `/usr/local/lib`
@@ -406,8 +413,11 @@ container with `NATRON_DEV_CONTAINER` (see "Where things live").
   forwarded into the container when set. When the parallel run fails,
   `test.sh` then re-runs just the failed cases serially with
   `ctest --rerun-failed -V`, so their complete output (including assert
-  text that parallel output hides) is in the log. The re-run is diagnostic
-  only; the script's exit status stays that of the parallel run.
+  text that parallel output hides) is in the log. If the parallel run
+  exited 8 and the re-run exits 0 with every failed case passed, the step
+  passes and each such case is listed as "passed only on retry". Otherwise
+  the exit status stays that of the parallel run, and under `GTEST_SHUFFLE`
+  or `GTEST_REPEAT` the re-run is diagnostic only.
 - `GTEST_SHUFFLE`, `GTEST_RANDOM_SEED` and `GTEST_REPEAT` (`ctest` only) are
   read by gtest itself; ctest passes its environment on to every suite
   process. `GTEST_SHUFFLE=1 GTEST_RANDOM_SEED=<n>` runs the cases within each

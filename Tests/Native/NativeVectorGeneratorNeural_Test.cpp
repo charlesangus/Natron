@@ -94,8 +94,8 @@ protected:
         ASSERT_TRUE(_models.isValid());
         ASSERT_TRUE(_packages.isValid());
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
 
     virtual void TearDown() OVERRIDE
@@ -105,8 +105,8 @@ protected:
         VectorGenerator::downloaderForTesting() = nullptr;
         _downloader.reset();
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
         NativeTimeNodeTest::TearDown();
     }
 
@@ -339,7 +339,7 @@ TEST_F(NativeVectorGeneratorNeuralTest, DisabledAiIsAnErrorAndNeverFallsBackToAC
     useFlowModel(false);
     NodePtr node = createNeuralGenerator();
     ASSERT_TRUE(bool(node));
-    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
+    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
 
     RenderedPlane forward;
     std::string error;

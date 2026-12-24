@@ -87,10 +87,10 @@ def pick(node, name, option_id):
 
 def configure_ai():
     settings = NatronEngine.natron.getSettings()
-    param(settings, "aiEnabled").setValue(True)
-    pick(settings, "aiDevice", "cpu")
-    param(settings, "aiThreads").setValue(THREADS)
-    providers = settings.getParam("aiDetectedProviders")
+    param(settings, "AIEnabled").setValue(True)
+    pick(settings, "AIDevice", "cpu")
+    param(settings, "AIThreads").setValue(THREADS)
+    providers = settings.getParam("AIDetectedProviders")
     return {
         "ai_device": "cpu",
         "ai_threads": THREADS,

@@ -355,11 +355,32 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
+ * @brief The stack the delegates that draw the stage itself show for payload: payload's layers
+ * with the geometry layer's own layers appended after them, then the overs of the payload's
+ * material assignment (GeoMaterialAssignment::overs). Without @p openLayer the geometry layer is
+ * closed and adds none, nor do the overs, which the scene index serving the geometry serves as
+ * bindings instead. The result carries no geometry and no assignment. *layerStaged tells whether
+ * the geometry layer added any layer; @p error and @p layerStaged may be null.
+ **/
+ScenePayload withGeometryLayer(const ScenePayload& payload,
+                               bool openLayer,
+                               bool* layerStaged,
+                               std::string* error);
+
+/**
  * @brief payload's stack with every entry flagged as context (SceneLayerEntry::context): the same
  * layers, composing the same stage with the same metadata, under another stack hash, and no
  * region left open.
  **/
 ScenePayload markContext(const ScenePayload& payload);
+
+/**
+ * @brief payload with the component part of its top entry, the layer its node emitted, set to
+ * part: the same layers and metadata, regions left open as they were, under another stack hash.
+ * payload itself when it has no layer or the entry already carries part.
+ **/
+ScenePayload tagComponentPart(const ScenePayload& payload,
+                              const SceneComponentPart& part);
 
 /**
  * @brief True when an entry of payload is flagged as context.
@@ -372,6 +393,13 @@ bool hasContext(const ScenePayload& payload);
  * when every entry is context.
  **/
 ScenePayload stripContext(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack without the entries drop returns true for, the others in order, keeping
+ * payload's metadata, with no region left open. Empty when drop takes every entry.
+ **/
+ScenePayload stripEntries(const ScenePayload& payload,
+                          const std::function<bool(const SceneLayerEntry&)>& drop);
 
 /**
  * @brief The regions open on payload, outermost first: appendEntry() puts an entry that has none

@@ -187,7 +187,7 @@ TEST_F(CurveNetViewerUniqueTest, PythonCreatesTheViewerAndRefusesASecond)
         + appVar + ".createNode(\"" PLUGINID_CURVE_VIEWER "\", -1, _uniqueNet)\n"
                    "del _uniqueNet, _uniqueSecond\n";
     std::string error, output;
-    EXPECT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+    EXPECT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, &output)) << error;
 
     NodePtr made;
     for (const NodePtr& node : getApp()->getProject()->getNodes()) {

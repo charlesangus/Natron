@@ -21,14 +21,32 @@
     }
   ],
   "types": [
-    { "name": "int", "description": "A 32-bit signed integer." },
+    { "name": "void", "description": "No value; only valid as the result of a function that returns nothing." },
+    { "name": "int", "description": "A 32-bit signed integer. Arithmetic wraps around on overflow." },
     { "name": "float", "description": "A single-precision floating point number." },
+    { "name": "vector2", "description": "Two floats, used for 2D positions and coordinates." },
     { "name": "vector", "description": "Three floats, used for positions, directions and colours." },
+    { "name": "vector4", "description": "Four floats, used for quaternions, 4D positions and colours with alpha." },
+    { "name": "matrix3", "description": "A 3x3 matrix of floats, stored row by row." },
+    { "name": "matrix", "description": "A 4x4 matrix of floats, stored row by row." },
     { "name": "string", "description": "A text value." }
   ],
   "keywords": [
     { "name": "if", "description": "Runs a block only where a condition holds." },
-    { "name": "return", "description": "Leaves the current function." }
+    { "name": "else", "description": "Introduces the block that runs when the condition of the matching if does not hold." },
+    { "name": "for", "description": "Repeats a block while a condition holds, with a setup statement before the first pass and a step after each pass." },
+    { "name": "foreach", "description": "Runs a block once for each element of an array, optionally also giving the element's index." },
+    { "name": "while", "description": "Repeats a block as long as a condition holds." },
+    { "name": "do", "description": "Starts a loop whose block runs once before its while condition is first tested." },
+    { "name": "return", "description": "Leaves the current function, giving back a value when the function has a result." },
+    { "name": "break", "description": "Leaves the innermost loop." },
+    { "name": "continue", "description": "Skips the rest of the current pass of the innermost loop." },
+    { "name": "function", "description": "Optionally marks the start of a function definition at the top level." },
+    { "name": "const", "description": "Marks a function parameter as read-only." },
+    { "name": "export", "description": "Accepted before a declaration or parameter and has no effect." },
+    { "name": "matrix2", "description": "Reserved for a 2x2 matrix type, which is not supported." },
+    { "name": "dict", "description": "Reserved for a dictionary type, which is not supported." },
+    { "name": "bsdf", "description": "Reserved for a shading type, which is not supported." }
   ],
   "attributes": [
     { "name": "P", "type": "vector", "description": "Position of a point." }
@@ -50,6 +68,831 @@
         }
       ],
       "example": "removepoint(0, ptnum);"
+    },
+    {
+      "name": "sin",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the sine of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector2", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cos",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the cosine of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector2", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tan",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the tangent of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector2", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "asin",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the angle in radians whose sine is the value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "acos",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the angle in radians whose cosine is the value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sqrt",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the square root of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "exp",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns e raised to the power of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The exponent." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The exponent." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The exponent." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The exponent." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "log",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the natural logarithm of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "log10",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the base-10 logarithm of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "floor",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Rounds a value down to the nearest whole number. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ceil",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Rounds a value up to the nearest whole number. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "round",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Rounds a value to the nearest whole number, with halves rounding away from zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "trunc",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Drops the fractional part of a value, rounding towards zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "frac",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns a value minus its floor, so the result is always from 0 up to 1, including for negative values. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to take the fractional part of." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to take the fractional part of." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to take the fractional part of." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to take the fractional part of." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sign",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns -1 for a negative value, 1 for a positive value and 0 for zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to test." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to test." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to test." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to test." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "atan",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the arctangent of a value in radians, or of y divided by x when given two arguments.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "With two arguments it behaves as atan2.",
+          "params": [
+            { "name": "y", "type": "float", "description": "Vertical component of the direction." },
+            { "name": "x", "type": "float", "description": "Horizontal component of the direction." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "atan2",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the angle in radians of the direction (x, y), from -pi to pi, using the signs of both to pick the quadrant.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "y", "type": "float", "description": "Vertical component of the direction." },
+            { "name": "x", "type": "float", "description": "Horizontal component of the direction." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "abs",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the absolute value, which is the value without its sign.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "value", "type": "int", "description": "The value to make positive." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to make positive." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to make positive." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to make positive." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the function to each component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to make positive." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "degrees",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Converts an angle from radians to degrees.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector2", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "radians",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Converts an angle from degrees to radians.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Angle in degrees." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector2", "description": "Angle in degrees." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector", "description": "Angle in degrees." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Converts each component.",
+          "params": [
+            { "name": "angle", "type": "vector4", "description": "Angle in degrees." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "min",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the smaller of two values. A NaN loses against a number, so the number is returned.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "a", "type": "int", "description": "First value." },
+            { "name": "b", "type": "int", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "a", "type": "float", "description": "First value." },
+            { "name": "b", "type": "float", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "First value." },
+            { "name": "b", "type": "vector2", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First value." },
+            { "name": "b", "type": "vector", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "First value." },
+            { "name": "b", "type": "vector4", "description": "Second value." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "max",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Returns the larger of two values. A NaN loses against a number, so the number is returned.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "a", "type": "int", "description": "First value." },
+            { "name": "b", "type": "int", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "a", "type": "float", "description": "First value." },
+            { "name": "b", "type": "float", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "First value." },
+            { "name": "b", "type": "vector2", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First value." },
+            { "name": "b", "type": "vector", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Compares each component separately. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "First value." },
+            { "name": "b", "type": "vector4", "description": "Second value." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pow",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Raises a value to a power. A negative base with a fractional exponent gives NaN.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The base." },
+            { "name": "exponent", "type": "float", "description": "The power to raise the base to." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Applies the power to each component. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The base." },
+            { "name": "exponent", "type": "vector2", "description": "The power to raise the base to." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Applies the power to each component. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The base." },
+            { "name": "exponent", "type": "vector", "description": "The power to raise the base to." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Applies the power to each component. A float may stand in for either argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The base." },
+            { "name": "exponent", "type": "vector4", "description": "The power to raise the base to." }
+          ]
+        }
+      ]
     },
     {
       "name": "clamp",
@@ -81,8 +924,1999 @@
             { "name": "min", "type": "vector", "description": "Lower bound of each component." },
             { "name": "max", "type": "vector", "description": "Upper bound of each component." }
           ]
+        },
+        {
+          "result": "vector2",
+          "description": "Limits each component separately.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to limit." },
+            { "name": "min", "type": "vector2", "description": "Lower bound of each component." },
+            { "name": "max", "type": "vector2", "description": "Upper bound of each component." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Limits each component separately.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to limit." },
+            { "name": "min", "type": "vector4", "description": "Lower bound of each component." },
+            { "name": "max", "type": "vector4", "description": "Upper bound of each component." }
+          ]
         }
       ]
+    },
+    {
+      "name": "lerp",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Blends linearly from one value to another, returning a + (b - a) * amount.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "a", "type": "float", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "float", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b; 0 gives a and 1 gives b. It is not limited to 0 to 1, so other values extrapolate." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Blends each component separately.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector2", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "vector2", "description": "How far to go from a towards b for each component." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Blends each component separately.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "vector", "description": "How far to go from a towards b for each component." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Blends each component separately.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector4", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "vector4", "description": "How far to go from a towards b for each component." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Blends every component by the same amount.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector2", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every component; 0 gives a and 1 gives b." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Blends every component by the same amount.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every component; 0 gives a and 1 gives b." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Blends every component by the same amount.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "vector4", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every component; 0 gives a and 1 gives b." }
+          ]
+        }
+      ],
+      "example": "vector c = lerp({1, 0, 0}, {0, 0, 1}, 0.25);"
+    },
+    {
+      "name": "fit",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Remaps a value from a source range to a target range, holding it at the ends of the target range when the value lies outside the source range.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "A source range of zero width gives the target maximum for values above it and the target minimum for values at or below it.",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "float", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "float", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "float", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "float", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector2", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector2", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector2", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector2", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector4", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector4", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        }
+      ],
+      "example": "float h = fit(v, 0, 10, 0, 1);"
+    },
+    {
+      "name": "efit",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Remaps a value from a source range to a target range without limiting it, so values outside the source range extrapolate.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "A source range of zero width gives infinity or NaN, because the value is not limited.",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "float", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "float", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "float", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "float", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector2", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector2", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector2", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector2", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "vector4", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "vector4", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fit01",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Remaps a value from the range 0 to 1 to a target range, holding it at the ends of the target range.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to remap." },
+            { "name": "targetMin", "type": "float", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "float", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector2", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector2", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fit10",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Remaps a value from the reversed range 1 to 0 to a target range, so 1 gives the target minimum and 0 gives the target maximum.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to remap." },
+            { "name": "targetMin", "type": "float", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "float", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector2", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector2", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fit11",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Remaps a value from the range -1 to 1 to a target range, holding it at the ends of the target range.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to remap." },
+            { "name": "targetMin", "type": "float", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "float", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector2", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector2", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Remaps each component separately. A float may stand in for any argument and is used for every component.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The value to remap." },
+            { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "smooth",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Eases from 0 to 1 between two edges with a smooth S-shaped curve, returning 0 below the minimum and 1 above the maximum.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The curve is u * u * (3 - 2 * u), where u runs from 0 to 1 across the range. With min equal to max it is a hard step: 0 for values at or below min and 1 above it.",
+          "params": [
+            { "name": "min", "type": "float", "description": "Value at and below which the result is 0." },
+            { "name": "max", "type": "float", "description": "Value at and above which the result is 1." },
+            { "name": "value", "type": "float", "description": "The value to ease." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "length",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the length of a vector.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector2", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector4", "description": "The vector to measure." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "length2",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the squared length of a vector, which avoids a square root when only comparing lengths.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector2", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector4", "description": "The vector to measure." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "distance",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the distance between two points.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "First point." },
+            { "name": "b", "type": "vector2", "description": "Second point." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First point." },
+            { "name": "b", "type": "vector", "description": "Second point." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "First point." },
+            { "name": "b", "type": "vector4", "description": "Second point." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "distance2",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the squared distance between two points, which avoids a square root when only comparing distances.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "First point." },
+            { "name": "b", "type": "vector2", "description": "Second point." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First point." },
+            { "name": "b", "type": "vector", "description": "Second point." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "First point." },
+            { "name": "b", "type": "vector4", "description": "Second point." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dot",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the dot product of two vectors.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector2", "description": "First vector." },
+            { "name": "b", "type": "vector2", "description": "Second vector." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First vector." },
+            { "name": "b", "type": "vector", "description": "Second vector." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Both arguments must have the same size.",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "First vector." },
+            { "name": "b", "type": "vector4", "description": "Second vector." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "normalize",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Scales a vector to length 1 while keeping its direction; a vector of length zero is returned as all zeros.",
+      "overloads": [
+        {
+          "result": "vector2",
+          "params": [
+            { "name": "vector", "type": "vector2", "description": "The vector to scale." }
+          ]
+        },
+        {
+          "result": "vector",
+          "params": [
+            { "name": "vector", "type": "vector", "description": "The vector to scale." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "params": [
+            { "name": "vector", "type": "vector4", "description": "The vector to scale." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cross",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Returns the cross product of two vectors, which is perpendicular to both.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Only vectors of three components are accepted.",
+          "params": [
+            { "name": "a", "type": "vector", "description": "First vector." },
+            { "name": "b", "type": "vector", "description": "Second vector." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Builds a vector or matrix from individual numbers. The number of arguments picks the result: 2, 3 or 4 give a vector, 9 gives a matrix3 and 16 gives a matrix.",
+      "overloads": [
+        {
+          "result": "vector2",
+          "description": "Builds a vector2 from 2 numbers; an int is converted to a float.",
+          "params": [
+            { "name": "x", "type": "float", "description": "The x component." },
+            { "name": "y", "type": "float", "description": "The y component." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Builds a vector from 3 numbers; an int is converted to a float.",
+          "params": [
+            { "name": "x", "type": "float", "description": "The x component." },
+            { "name": "y", "type": "float", "description": "The y component." },
+            { "name": "z", "type": "float", "description": "The z component." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "description": "Builds a vector4 from 4 numbers; an int is converted to a float.",
+          "params": [
+            { "name": "x", "type": "float", "description": "The x component." },
+            { "name": "y", "type": "float", "description": "The y component." },
+            { "name": "z", "type": "float", "description": "The z component." },
+            { "name": "w", "type": "float", "description": "The w component." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Builds a 3x3 matrix from 9 numbers, row by row.",
+          "params": [
+            { "name": "m00", "type": "float", "description": "Row 0, column 0." },
+            { "name": "m01", "type": "float", "description": "Row 0, column 1." },
+            { "name": "m02", "type": "float", "description": "Row 0, column 2." },
+            { "name": "m10", "type": "float", "description": "Row 1, column 0." },
+            { "name": "m11", "type": "float", "description": "Row 1, column 1." },
+            { "name": "m12", "type": "float", "description": "Row 1, column 2." },
+            { "name": "m20", "type": "float", "description": "Row 2, column 0." },
+            { "name": "m21", "type": "float", "description": "Row 2, column 1." },
+            { "name": "m22", "type": "float", "description": "Row 2, column 2." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Builds a 4x4 matrix from 16 numbers, row by row.",
+          "params": [
+            { "name": "m00", "type": "float", "description": "Row 0, column 0." },
+            { "name": "m01", "type": "float", "description": "Row 0, column 1." },
+            { "name": "m02", "type": "float", "description": "Row 0, column 2." },
+            { "name": "m03", "type": "float", "description": "Row 0, column 3." },
+            { "name": "m10", "type": "float", "description": "Row 1, column 0." },
+            { "name": "m11", "type": "float", "description": "Row 1, column 1." },
+            { "name": "m12", "type": "float", "description": "Row 1, column 2." },
+            { "name": "m13", "type": "float", "description": "Row 1, column 3." },
+            { "name": "m20", "type": "float", "description": "Row 2, column 0." },
+            { "name": "m21", "type": "float", "description": "Row 2, column 1." },
+            { "name": "m22", "type": "float", "description": "Row 2, column 2." },
+            { "name": "m23", "type": "float", "description": "Row 2, column 3." },
+            { "name": "m30", "type": "float", "description": "Row 3, column 0." },
+            { "name": "m31", "type": "float", "description": "Row 3, column 1." },
+            { "name": "m32", "type": "float", "description": "Row 3, column 2." },
+            { "name": "m33", "type": "float", "description": "Row 3, column 3." }
+          ]
+        }
+      ],
+      "example": "vector4 q = set(0, 0, 0, 1);"
+    },
+    {
+      "name": "getcomp",
+      "contexts": ["*"],
+      "category": "Vector",
+      "summary": "Reads one component of a vector or matrix by a computed index.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector2", "description": "The vector to read from." },
+            { "name": "index", "type": "int", "description": "Zero-based index of the component: 0 for x, 1 for y, 2 for z, 3 for w. An index out of range gives the first component." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector", "description": "The vector to read from." },
+            { "name": "index", "type": "int", "description": "Zero-based index of the component: 0 for x, 1 for y, 2 for z, 3 for w. An index out of range gives the first component." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "vector", "type": "vector4", "description": "The vector to read from." },
+            { "name": "index", "type": "int", "description": "Zero-based index of the component: 0 for x, 1 for y, 2 for z, 3 for w. An index out of range gives the first component." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Matrices are stored row by row.",
+          "params": [
+            { "name": "matrix", "type": "matrix3", "description": "The matrix to read from." },
+            { "name": "row", "type": "int", "description": "Zero-based row. A position out of range gives the first element." },
+            { "name": "column", "type": "int", "description": "Zero-based column." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Matrices are stored row by row.",
+          "params": [
+            { "name": "matrix", "type": "matrix", "description": "The matrix to read from." },
+            { "name": "row", "type": "int", "description": "Zero-based row. A position out of range gives the first element." },
+            { "name": "column", "type": "int", "description": "Zero-based column." }
+          ]
+        }
+      ],
+      "example": "float c = getcomp(p, i % 3);"
+    },
+    {
+      "name": "ident",
+      "contexts": ["*"],
+      "category": "Matrix",
+      "summary": "Returns an identity matrix, which leaves a vector unchanged when it is multiplied.",
+      "overloads": [
+        {
+          "result": "matrix",
+          "description": "Returns a 4x4 identity matrix. The context picks the result type: a matrix3 variable gets the 3x3 form, anything else the 4x4 form.",
+          "params": []
+        },
+        {
+          "result": "matrix3",
+          "description": "Returns a 3x3 identity matrix when the result is assigned to a matrix3.",
+          "params": []
+        }
+      ],
+      "example": "matrix3 m = ident();"
+    },
+    {
+      "name": "transpose",
+      "contexts": ["*"],
+      "category": "Matrix",
+      "summary": "Swaps the rows and columns of a matrix.",
+      "overloads": [
+        {
+          "result": "matrix3",
+          "params": [
+            { "name": "matrix", "type": "matrix3", "description": "The matrix to transpose." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "params": [
+            { "name": "matrix", "type": "matrix", "description": "The matrix to transpose." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "invert",
+      "contexts": ["*"],
+      "category": "Matrix",
+      "summary": "Returns the inverse of a matrix. A matrix that cannot be inverted gives a matrix of all zeros.",
+      "overloads": [
+        {
+          "result": "matrix3",
+          "params": [
+            { "name": "matrix", "type": "matrix3", "description": "The matrix to invert." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "params": [
+            { "name": "matrix", "type": "matrix", "description": "The matrix to invert." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "determinant",
+      "contexts": ["*"],
+      "category": "Matrix",
+      "summary": "Returns the determinant of a matrix, which is zero when the matrix cannot be inverted.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "matrix", "type": "matrix3", "description": "The matrix to measure." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "matrix", "type": "matrix", "description": "The matrix to measure." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "noise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns smooth, repeatable noise between 0 and 1 for a position.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "One-dimensional noise. This form always returns a float.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position to sample along one axis." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Three-dimensional noise. The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Three independent noise values, one per component. The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space." }
+          ]
+        }
+      ],
+      "example": "float n = noise(@P * 2.0);"
+    },
+    {
+      "name": "rand",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns a repeatable pseudo-random number from 0 up to but not including 1 for a seed.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "seed", "type": "float", "description": "Seed value. The same seed always gives the same result, and an int seed gives the same result as the equal float." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Three independent random numbers, one per component. The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "seed", "type": "float", "description": "Seed value. The same seed always gives the same result." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "seed", "type": "vector", "description": "Seed vector, such as a position." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Three independent random numbers, one per component. The context picks the result type: a vector variable gets the vector form and anything else the float form.",
+          "params": [
+            { "name": "seed", "type": "vector", "description": "Seed vector, such as a position." }
+          ]
+        }
+      ],
+      "example": "float r = rand(ptnum);"
+    },
+    {
+      "name": "pnoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns smooth gradient (Perlin) noise for a position. The result runs from about -1 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one. A vector2 position is also accepted and padded with zeros.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        }
+      ],
+      "example": "float n = pnoise(@P * 3.0);"
+    },
+    {
+      "name": "xnoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns smooth simplex-style noise for a position, with fewer visible grid lines than gradient noise. The result runs from about -1 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one. A vector2 position is also accepted and padded with zeros.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        }
+      ],
+      "example": "float n = xnoise(@P * 3.0);"
+    },
+    {
+      "name": "valuenoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns smooth noise built from random values on a grid. The result runs from about -1 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one. A vector2 position is also accepted and padded with zeros.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        }
+      ],
+      "example": "float n = valuenoise(@P * 3.0);"
+    },
+    {
+      "name": "wnoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns cellular (Worley) noise, the distance to the nearest of a set of scattered points. The result runs from 0 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one. A vector2 position is also accepted and padded with zeros.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        }
+      ],
+      "example": "float n = wnoise(@P * 3.0);"
+    },
+    {
+      "name": "onoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns fractal Brownian motion noise, several layers of gradient noise added together at rising frequencies. The result runs from about -1 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        }
+      ],
+      "example": "float n = onoise(@P * 2.0, 6, 2.0, 0.5);"
+    },
+    {
+      "name": "anoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns turbulence noise, layers of gradient noise folded to give billowy ridges. The result runs from 0 to 1.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        }
+      ],
+      "example": "float n = anoise(@P * 2.0, 5);"
+    },
+    {
+      "name": "curlnoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns a swirling vector field with no sources or sinks, made from the curl of three fractal noise fields.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+          ]
+        }
+      ],
+      "example": "vector push = curlnoise(@P * 0.5, 3) * 0.1;"
+    },
+    {
+      "name": "fullnoise",
+      "contexts": ["*"],
+      "category": "Noise",
+      "summary": "Returns noise with every generator setting available: basic noise type, seed, fractal mode, cellular options and domain warp.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
+          "params": [
+            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
+            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+          ]
+        }
+      ],
+      "example": "float n = fullnoise(@P * 2.0, 3, 7, 0, 1, 2.0, 0.5, 0.0, 0, 5);"
+    },
+    {
+      "name": "strlen",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Returns the number of characters in a string.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "text", "type": "string", "description": "The string to measure." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "itoa",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Converts an int to its text form.",
+      "overloads": [
+        {
+          "result": "string",
+          "params": [
+            { "name": "value", "type": "int", "description": "The number to convert." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "atoi",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Converts the leading digits of a string to an int, giving 0 when there are none.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "text", "type": "string", "description": "The text to read. Values beyond the int range are limited to it." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "atof",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Converts the leading number of a string to a float, giving 0 when there is none.",
+      "overloads": [
+        {
+          "result": "float",
+          "params": [
+            { "name": "text", "type": "string", "description": "The text to read." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "startswith",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Returns 1 when a string begins with a prefix and 0 otherwise.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "text", "type": "string", "description": "The string to test." },
+            { "name": "prefix", "type": "string", "description": "The text it should begin with." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "endswith",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Returns 1 when a string ends with a suffix and 0 otherwise.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "text", "type": "string", "description": "The string to test." },
+            { "name": "suffix", "type": "string", "description": "The text it should end with." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sprintf",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Builds a string from a format and values, filling each % conversion with the next value.",
+      "overloads": [
+        {
+          "result": "string",
+          "variadic": true,
+          "description": "A vector argument fills as many conversions as it has components. A conversion with no value left produces nothing. Arrays cannot be formatted.",
+          "params": [
+            { "name": "format", "type": "string", "description": "The text to produce. Conversions are %d %i %u %o %x %X %c for ints, %f %F %e %E %g %G for floats and %s for strings, with the usual flags, width and precision; %% gives a percent sign." }
+          ]
+        }
+      ],
+      "example": "string label = sprintf(\"point %d at %.2f\", ptnum, @P.y);"
+    },
+    {
+      "name": "concat",
+      "contexts": ["*"],
+      "category": "String",
+      "summary": "Joins strings end to end.",
+      "overloads": [
+        {
+          "result": "string",
+          "variadic": true,
+          "description": "Every further argument is a string that is appended. Numbers must first be converted with itoa or sprintf.",
+          "params": [
+            { "name": "text", "type": "string", "description": "The first string." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "len",
+      "contexts": ["*"],
+      "category": "Array",
+      "summary": "Returns the number of elements in an array, characters in a string, or components in a vector or matrix.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "int[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "float[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "vector2[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "vector[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "vector4[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "matrix3[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "matrix[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "array", "type": "string[]", "description": "The array to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "params": [
+            { "name": "text", "type": "string", "description": "The string to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "description": "Returns 2, 3 or 4.",
+          "params": [
+            { "name": "vector", "type": "vector2", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "description": "Returns 2, 3 or 4.",
+          "params": [
+            { "name": "vector", "type": "vector", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "description": "Returns 2, 3 or 4.",
+          "params": [
+            { "name": "vector", "type": "vector4", "description": "The vector to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "description": "Returns 9 or 16.",
+          "params": [
+            { "name": "matrix", "type": "matrix3", "description": "The matrix to measure." }
+          ]
+        },
+        {
+          "result": "int",
+          "description": "Returns 9 or 16.",
+          "params": [
+            { "name": "matrix", "type": "matrix", "description": "The matrix to measure." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "append",
+      "contexts": ["*"],
+      "category": "Array",
+      "summary": "Adds an element to the end of an array. It is the same as push.",
+      "overloads": [
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "int[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "int", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "float[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "float", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector2[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector2", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector4[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector4", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix3[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "matrix3", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "matrix", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "string[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "string", "description": "The element to add." }
+          ]
+        }
+      ],
+      "example": "float values[];\nappend(values, 2.5);"
+    },
+    {
+      "name": "push",
+      "contexts": ["*"],
+      "category": "Array",
+      "summary": "Adds an element to the end of an array. It is the same as append.",
+      "overloads": [
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "int[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "int", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "float[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "float", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector2[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector2", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector4[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "vector4", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix3[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "matrix3", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "matrix", "description": "The element to add." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "string[]", "output": true, "description": "The array to add to. It must be a variable." },
+            { "name": "value", "type": "string", "description": "The element to add." }
+          ]
+        }
+      ],
+      "example": "float values[];\npush(values, 2.5);"
+    },
+    {
+      "name": "resize",
+      "contexts": ["*"],
+      "category": "Array",
+      "summary": "Changes the length of an array. New elements are zero, or empty for strings, and elements beyond the new length are dropped.",
+      "overloads": [
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "int[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "float[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector2[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "vector4[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix3[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "matrix[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        },
+        {
+          "result": "void",
+          "params": [
+            { "name": "array", "type": "string[]", "output": true, "description": "The array to resize. It must be a variable." },
+            { "name": "length", "type": "int", "description": "The new number of elements." }
+          ]
+        }
+      ],
+      "example": "int ids[];\nresize(ids, 10);"
+    },
+    {
+      "name": "array",
+      "contexts": ["*"],
+      "category": "Array",
+      "summary": "Builds an array from its arguments. The element type is the type of the first argument, or that of the array it is assigned to.",
+      "overloads": [
+        {
+          "result": "int[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "int", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "float[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "float", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "vector2[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "vector2", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "vector[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "vector4[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "vector4", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "matrix3[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "matrix[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The first element." }
+          ]
+        },
+        {
+          "result": "string[]",
+          "variadic": true,
+          "description": "Every further argument is another element. Called with no arguments it makes an empty array of the assigned type.",
+          "params": [
+            { "name": "value", "type": "string", "description": "The first element." }
+          ]
+        }
+      ],
+      "example": "float weights[] = array(0.5, 1.0, 2.0);"
+    },
+    {
+      "name": "quaternion",
+      "contexts": ["*"],
+      "category": "Quaternion",
+      "summary": "Builds a rotation quaternion, stored as a vector4 of x, y, z and w, from an angle and an axis.",
+      "overloads": [
+        {
+          "result": "vector4",
+          "params": [
+            { "name": "angle", "type": "float", "description": "Rotation angle in radians." },
+            { "name": "axis", "type": "vector", "description": "Axis to rotate around. It does not need to be normalised; a zero axis gives no rotation." }
+          ]
+        }
+      ],
+      "example": "vector4 q = quaternion(radians(90), {0, 1, 0});"
+    },
+    {
+      "name": "qmultiply",
+      "contexts": ["*"],
+      "category": "Quaternion",
+      "summary": "Combines two rotations: the result applies the second rotation first, then the first.",
+      "overloads": [
+        {
+          "result": "vector4",
+          "params": [
+            { "name": "a", "type": "vector4", "description": "The rotation applied last." },
+            { "name": "b", "type": "vector4", "description": "The rotation applied first." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "qrotate",
+      "contexts": ["*"],
+      "category": "Quaternion",
+      "summary": "Rotates a vector by a quaternion. The quaternion is expected to be normalised.",
+      "overloads": [
+        {
+          "result": "vector",
+          "params": [
+            { "name": "rotation", "type": "vector4", "description": "The rotation as x, y, z and w." },
+            { "name": "vector", "type": "vector", "description": "The vector to rotate." }
+          ]
+        }
+      ],
+      "example": "vector rotated = qrotate(q, {1, 0, 0});"
     },
     {
       "name": "volumesample",

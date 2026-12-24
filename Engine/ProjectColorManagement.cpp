@@ -36,6 +36,7 @@
 #include <thread>
 #include <utility>
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -46,6 +47,9 @@
 #include "Global/FloatingPointExceptions.h"
 
 #include "Engine/Hash64.h"
+#include "Engine/Icc/IccCube.h"
+#include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -56,6 +60,7 @@ const char* const kURIPrefix = "ocio://";
 const char* const kCustomConfigName = "Custom config";
 const char* const kColorPickingRole = "color_picking";
 const char* const kCieXyzD65InterchangeRole = "cie_xyz_d65_interchange";
+const char* const kAcesInterchangeRole = "aces_interchange";
 
 // Rec. 709, used when neither the working-to-XYZ matrix nor the config's own luma coefficients
 // are available.
@@ -71,6 +76,211 @@ std::string
 fromCString(const char* s)
 {
     return s ? std::string(s) : std::string();
+}
+
+void
+setError(std::string* error,
+         const std::string& text)
+{
+    if (error) {
+        *error = text;
+    }
+}
+
+OCIO::ConstContextRcPtr
+contextWith(const OCIO::ConstConfigRcPtr& config,
+            const std::vector<std::pair<std::string, std::string>>& variables)
+{
+    const OCIO::ContextRcPtr context = config->getCurrentContext()->createEditableCopy();
+    for (std::size_t i = 0; i < variables.size(); ++i) {
+        context->setStringVar(variables[i].first.c_str(), variables[i].second.c_str());
+    }
+
+    return context;
+}
+
+struct RgbEncoding {
+    double primaries[3][2];
+    double gamma;
+    // Of the segment near black; 0 for a pure power.
+    double linearOffset;
+};
+
+// The encodings a cube can take, all with a D65 white, in the order inputEncodingOf() tells them.
+const RgbEncoding kRgbEncodings[] = {
+    { { { 0.64, 0.33 }, { 0.30, 0.60 }, { 0.15, 0.06 } }, 2.4, 0.055 },
+    { { { 0.64, 0.33 }, { 0.21, 0.71 }, { 0.15, 0.06 } }, 563. / 256., 0. },
+    { { { 0.680, 0.320 }, { 0.265, 0.690 }, { 0.150, 0.060 } }, 2.4, 0.055 },
+    { { { 0.708, 0.292 }, { 0.170, 0.797 }, { 0.131, 0.046 } }, 2.4, 0. }
+};
+const int kWideEncoding = 3;
+
+// An index into kRgbEncodings, or -1.
+int
+inputEncodingOf(const IccProfile& profile)
+{
+    const IccProfile::Ptr known[] = { IccProfile::builtin(IccProfile::eBuiltinSRGB),
+                                      IccProfile::builtin(IccProfile::eBuiltinAdobeRgb),
+                                      IccProfile::builtin(IccProfile::eBuiltinDisplayP3),
+                                      IccTransform::wideContainer() };
+    for (int i = 0; i < 4; ++i) {
+        if (known[i] && (known[i]->sha256() == profile.sha256())) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+OCIO::MatrixTransformRcPtr
+rgbToXyzD65(const RgbEncoding& encoding)
+{
+    const double white[3] = { 0.3127 / 0.3290, 1., (1. - 0.3127 - 0.3290) / 0.3290 };
+    double m[3][3];
+    for (int c = 0; c < 3; ++c) {
+        const double x = encoding.primaries[c][0];
+        const double y = encoding.primaries[c][1];
+        m[0][c] = x / y;
+        m[1][c] = 1.;
+        m[2][c] = (1. - x - y) / y;
+    }
+    const auto determinant = [](const double a[3][3]) {
+        return a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    };
+    const double whole = determinant(m);
+    double matrix[16] = { 0. };
+    matrix[15] = 1.;
+    for (int c = 0; c < 3; ++c) {
+        // Cramer's rule: the luminance this primary has in white.
+        double replaced[3][3];
+        for (int r = 0; r < 3; ++r) {
+            for (int k = 0; k < 3; ++k) {
+                replaced[r][k] = (k == c) ? white[r] : m[r][k];
+            }
+        }
+        const double luminance = determinant(replaced) / whole;
+        for (int r = 0; r < 3; ++r) {
+            matrix[4 * r + c] = m[r][c] * luminance;
+        }
+    }
+    OCIO::MatrixTransformRcPtr transform = OCIO::MatrixTransform::Create();
+    transform->setMatrix(matrix);
+
+    return transform;
+}
+
+OCIO::TransformRcPtr
+rgbDecoding(const RgbEncoding& encoding)
+{
+    const double gamma[4] = { encoding.gamma, encoding.gamma, encoding.gamma, 1. };
+    if (encoding.linearOffset > 0.) {
+        const double offset[4] = { encoding.linearOffset, encoding.linearOffset, encoding.linearOffset, 0. };
+        OCIO::ExponentWithLinearTransformRcPtr transform = OCIO::ExponentWithLinearTransform::Create();
+        transform->setGamma(gamma);
+        transform->setOffset(offset);
+
+        return transform;
+    }
+    OCIO::ExponentTransformRcPtr transform = OCIO::ExponentTransform::Create();
+    transform->setValue(gamma);
+
+    return transform;
+}
+
+void
+appendInverse(const OCIO::GroupTransformRcPtr& group,
+              const OCIO::TransformRcPtr& transform)
+{
+    transform->setDirection(OCIO::TRANSFORM_DIR_INVERSE);
+    group->appendTransform(transform);
+}
+
+void
+appendXyzD65ToRgb(const OCIO::GroupTransformRcPtr& group,
+                  const RgbEncoding& encoding)
+{
+    appendInverse(group, rgbToXyzD65(encoding));
+    OCIO::RangeTransformRcPtr limits = OCIO::RangeTransform::Create();
+    limits->setMinInValue(0.);
+    limits->setMinOutValue(0.);
+    limits->setMaxInValue(1.);
+    limits->setMaxOutValue(1.);
+    group->appendTransform(limits);
+    appendInverse(group, rgbDecoding(encoding));
+}
+
+void
+appendRgbToXyzD65(const OCIO::GroupTransformRcPtr& group,
+                  const RgbEncoding& encoding)
+{
+    group->appendTransform(rgbDecoding(encoding));
+    group->appendTransform(rgbToXyzD65(encoding));
+}
+
+/**
+ * @brief Appends the conversion from the colour space the view produces to CIE XYZ D65. Returns
+ * false and fills \p error when the config does not define one.
+ **/
+bool
+appendViewToXyzD65(const OCIO::GroupTransformRcPtr& group,
+                   const OCIO::ConstConfigRcPtr& config,
+                   const std::string& display,
+                   const std::string& view,
+                   std::string* error)
+{
+    std::string name = fromCString(config->getDisplayViewColorSpaceName(display.c_str(), view.c_str()));
+    if (name == OCIO::OCIO_VIEW_USE_DISPLAY_NAME) {
+        name = display;
+    }
+    const OCIO::ConstColorSpaceRcPtr space = name.empty() ? OCIO::ConstColorSpaceRcPtr() : config->getColorSpace(name.c_str());
+    if (!space) {
+        setError(error, "The colour space of the view \"" + view + "\" is unknown");
+
+        return false;
+    }
+    if (space->isData()) {
+        setError(error, "The view \"" + view + "\" shows data, not colours");
+
+        return false;
+    }
+
+    // A conversion between a scene-referred and a display-referred space would go through the
+    // config's default view transform, which may tone map a second time. So the interchange space
+    // must be of the view's own kind.
+    const OCIO::ReferenceSpaceType reference = space->getReferenceSpaceType();
+    const char* role = kCieXyzD65InterchangeRole;
+    OCIO::ConstColorSpaceRcPtr interchange = config->getColorSpace(role);
+    if ((reference == OCIO::REFERENCE_SPACE_SCENE) && (!interchange || (interchange->getReferenceSpaceType() != reference))) {
+        role = kAcesInterchangeRole;
+        interchange = config->getColorSpace(role);
+    }
+    if (!interchange || interchange->isData() || (interchange->getReferenceSpaceType() != reference)) {
+        setError(error, "The OpenColorIO config does not relate the view \"" + view + "\" to CIE XYZ: it has no usable " + role + " role");
+
+        return false;
+    }
+
+    OCIO::ColorSpaceTransformRcPtr conversion = OCIO::ColorSpaceTransform::Create();
+    conversion->setSrc(space->getName());
+    conversion->setDst(interchange->getName());
+    group->appendTransform(conversion);
+    if (role == kAcesInterchangeRole) {
+        OCIO::BuiltinTransformRcPtr toXyz = OCIO::BuiltinTransform::Create();
+        toXyz->setStyle("UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD");
+        group->appendTransform(toXyz);
+    }
+
+    return true;
+}
+
+U64
+hashOf(const std::string& cacheID)
+{
+    Hash64 hash;
+    Hash64_appendQString(&hash, QString::fromStdString(cacheID));
+    hash.computeHash();
+
+    return hash.value();
 }
 }
 
@@ -452,12 +662,15 @@ EightBitDisplayLut::apply(const OCIO::CPUProcessor& cpu,
 ProjectColorManagement::ProjectColorManagement()
     : _mutex()
     , _config()
+    , _uncachedConfig()
+    , _reloadCount(0)
     , _source()
     , _directory()
     , _workingSpace()
     , _workingToPicking()
     , _pickingToWorking()
     , _displayCache()
+    , _displayTailLru()
     , _conversionCache()
     , _transformLru()
     , _transformCache()
@@ -501,8 +714,13 @@ ProjectColorManagement::load(const std::string& source,
     }
 
     OCIO::ConstConfigRcPtr config;
+    OCIO::ConfigRcPtr uncached;
     try {
         config = OCIO::Config::CreateFromFile(resolved.c_str());
+        if (config) {
+            uncached = config->createEditableCopy();
+            uncached->setProcessorCacheFlags(OCIO::PROCESSOR_CACHE_OFF);
+        }
     } catch (const std::exception& e) {
         if (error) {
             *error = e.what();
@@ -521,9 +739,11 @@ ProjectColorManagement::load(const std::string& source,
     {
         QMutexLocker k(&_mutex);
         _config = config;
+        _uncachedConfig = uncached;
         _source = resolved;
         _directory = directory;
         _displayCache.clear();
+        _displayTailLru.clear();
         _conversionCache.clear();
         _transformCache.clear();
         _transformLru.clear();
@@ -674,18 +894,47 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
                                             std::string* error) const
 {
     const std::string key = src + "|" + display + "|" + view + "|" + look;
-    OCIO::ConstConfigRcPtr config;
-    bool builtinConfig = false;
+    DisplaySource source;
     {
         QMutexLocker k(&_mutex);
         std::map<std::string, DisplayProcessorPtr>::const_iterator it = _displayCache.find(key);
         if (it != _displayCache.end()) {
             return it->second;
         }
-        config = _config;
-        builtinConfig = isURI(_source);
+        source = displaySource();
     }
-    if (!config) {
+
+    return buildPlainDisplayProcessor(source, key, src, display, view, look, error);
+}
+
+ProjectColorManagement::DisplaySource
+ProjectColorManagement::displaySource() const
+{
+    DisplaySource source;
+    source.config = _config;
+    source.uncachedConfig = _uncachedConfig;
+    source.builtinConfig = isURI(_source);
+    source.reloadCount = _reloadCount;
+
+    return source;
+}
+
+bool
+ProjectColorManagement::isCurrent(const DisplaySource& source) const
+{
+    return (source.config == _config) && (source.reloadCount == _reloadCount);
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::buildPlainDisplayProcessor(const DisplaySource& source,
+                                                   const std::string& key,
+                                                   const std::string& src,
+                                                   const std::string& display,
+                                                   const std::string& view,
+                                                   const std::string& look,
+                                                   std::string* error) const
+{
+    if (!source.config) {
         if (error) {
             *error = "No OpenColorIO config is loaded";
         }
@@ -694,7 +943,7 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
     }
 
     std::shared_ptr<DisplayProcessor> result = std::make_shared<DisplayProcessor>();
-    result->eightBitLutAllowed = builtinConfig;
+    result->eightBitLutAllowed = source.builtinConfig;
     try {
         OCIO::DisplayViewTransformRcPtr transform = OCIO::DisplayViewTransform::Create();
         transform->setSrc(src.c_str());
@@ -709,7 +958,7 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
         }
 
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
-        result->processor = pipeline->getProcessor(config);
+        result->processor = pipeline->getProcessor(source.config);
         result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
         result->cacheID = result->processor->getCacheID();
     } catch (const std::exception& e) {
@@ -720,19 +969,210 @@ ProjectColorManagement::getDisplayProcessor(const std::string& src,
         return DisplayProcessorPtr();
     }
 
-    Hash64 hash;
-    Hash64_appendQString(&hash, QString::fromStdString(result->cacheID));
-    hash.computeHash();
-    result->cacheHash = hash.value();
+    result->cacheHash = hashOf(result->cacheID);
 
     DisplayProcessorPtr shared = result;
     QMutexLocker k(&_mutex);
-    if (_config != config) {
+    if (!isCurrent(source)) {
         return shared;
     }
     std::pair<std::map<std::string, DisplayProcessorPtr>::iterator, bool> inserted = _displayCache.insert(std::make_pair(key, shared));
 
     return inserted.first->second;
+}
+
+ProjectColorManagement::DisplayTail::Ptr
+ProjectColorManagement::DisplayTail::create(const std::shared_ptr<const IccProfile>& input,
+                                            const std::shared_ptr<const IccCube>& proof,
+                                            const Monitor& monitor,
+                                            std::string* error)
+{
+    if (!proof && !monitor.cube && !monitor.fromXyzD65) {
+        setError(error, "A display tail needs a proof or a monitor stage");
+
+        return Ptr();
+    }
+    if (proof && (proof->content() != IccCube::eContentProof)) {
+        setError(error, "The proof stage's cube does not hold a proof");
+
+        return Ptr();
+    }
+    if (monitor.cube && (monitor.cube->content() != IccCube::eContentMonitor)) {
+        setError(error, "The monitor stage's cube does not hold a monitor conversion");
+
+        return Ptr();
+    }
+    if (monitor.cube && monitor.fromXyzD65) {
+        setError(error, "A monitor stage is either a cube or a transform");
+
+        return Ptr();
+    }
+    if (monitor.fromXyzD65 && monitor.fromXyzD65Key.isEmpty()) {
+        setError(error, "The monitor stage's transform has no content key");
+
+        return Ptr();
+    }
+
+    const auto sameEncoding = [](const std::shared_ptr<const IccProfile>& a, const std::shared_ptr<const IccProfile>& b) {
+        return a && b && (a->sha256() == b->sha256());
+    };
+    if (proof && !sameEncoding(proof->inputProfile(), input)) {
+        setError(error, "The proof cube was baked for another input encoding than the display tail's");
+
+        return Ptr();
+    }
+    if (monitor.cube) {
+        const std::shared_ptr<const IccProfile> expected = proof ? proof->outputProfile() : input;
+        if (!sameEncoding(monitor.cube->inputProfile(), expected)) {
+            setError(error, proof ? "The monitor cube was not baked for the proof's output container" : "The monitor cube was baked for another input encoding than the display tail's");
+
+            return Ptr();
+        }
+    }
+
+    std::shared_ptr<DisplayTail> tail(new DisplayTail);
+    if (proof || monitor.cube) {
+        tail->_inputEncoding = input ? inputEncodingOf(*input) : -1;
+        if (tail->_inputEncoding < 0) {
+            setError(error, "The display tail's input encoding is neither a built-in profile nor the wide container");
+
+            return Ptr();
+        }
+    }
+    tail->_proof = proof;
+    tail->_monitor.cube = monitor.cube;
+    if (monitor.fromXyzD65) {
+        tail->_monitor.fromXyzD65 = monitor.fromXyzD65->createEditableCopy();
+        tail->_monitor.fromXyzD65Key = monitor.fromXyzD65Key;
+    }
+
+    // Hashing the caller's key gives it the fixed length the others have.
+    const QByteArray none(32, '\0');
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray(1, static_cast<char>(tail->_inputEncoding + 1)));
+    hash.addData(proof ? proof->key() : none);
+    hash.addData(monitor.cube ? monitor.cube->key() : none);
+    hash.addData(monitor.fromXyzD65 ? QCryptographicHash::hash(monitor.fromXyzD65Key, QCryptographicHash::Sha256) : none);
+    tail->_key = hash.result();
+
+    return tail;
+}
+
+void
+ProjectColorManagement::DisplayTail::appendTo(const OCIO::GroupTransformRcPtr& group) const
+{
+    if (_proof) {
+        appendXyzD65ToRgb(group, kRgbEncodings[_inputEncoding]);
+        group->appendTransform(_proof->toLut3D());
+        if (_monitor.fromXyzD65) {
+            appendRgbToXyzD65(group, kRgbEncodings[kWideEncoding]);
+        }
+    } else if (_monitor.cube) {
+        appendXyzD65ToRgb(group, kRgbEncodings[_inputEncoding]);
+    }
+    if (_monitor.cube) {
+        group->appendTransform(_monitor.cube->toLut3D());
+    } else if (_monitor.fromXyzD65) {
+        group->appendTransform(_monitor.fromXyzD65->createEditableCopy());
+    }
+}
+
+ProjectColorManagement::DisplayProcessorPtr
+ProjectColorManagement::getDisplayProcessor(const std::string& src,
+                                            const std::string& display,
+                                            const std::string& view,
+                                            const std::string& look,
+                                            const DisplayTail::Ptr& tail,
+                                            std::string* error) const
+{
+    setError(error, std::string());
+    if (!tail) {
+        return getDisplayProcessor(src, display, view, look, error);
+    }
+
+    const std::string plainKey = src + "|" + display + "|" + view + "|" + look;
+    const std::string key = plainKey + '\x1f' + tail->key().toStdString();
+    const auto findCached = [&]() {
+        for (auto it = _displayTailLru.begin(); it != _displayTailLru.end(); ++it) {
+            if (it->first == key) {
+                _displayTailLru.splice(_displayTailLru.begin(), _displayTailLru, it);
+
+                return it->second;
+            }
+        }
+
+        return DisplayProcessorPtr();
+    };
+    DisplaySource source;
+    DisplayProcessorPtr plain;
+    {
+        QMutexLocker k(&_mutex);
+        const DisplayProcessorPtr cached = findCached();
+        if (cached) {
+            return cached;
+        }
+        source = displaySource();
+        std::map<std::string, DisplayProcessorPtr>::const_iterator it = _displayCache.find(plainKey);
+        if (it != _displayCache.end()) {
+            plain = it->second;
+        }
+    }
+    if (!plain) {
+        plain = buildPlainDisplayProcessor(source, plainKey, src, display, view, look, error);
+        if (!plain) {
+            return DisplayProcessorPtr();
+        }
+    }
+
+    std::shared_ptr<DisplayProcessor> result = std::make_shared<DisplayProcessor>();
+    result->eightBitLutAllowed = plain->eightBitLutAllowed;
+    result->tailKey = tail->key();
+    try {
+        const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
+        OCIO::GroupTransformRcPtr stages = OCIO::GroupTransform::Create();
+        if (!appendViewToXyzD65(stages, source.uncachedConfig, display, view, error)) {
+            return plain;
+        }
+        tail->appendTo(stages);
+
+        // The picture's own operations, so that the tail starts from exactly what the plain
+        // processor gives.
+        OCIO::GroupTransformRcPtr whole = OCIO::GroupTransform::Create();
+        whole->appendTransform(plain->processor->createGroupTransform());
+        whole->appendTransform(stages);
+        result->processor = source.uncachedConfig->getProcessor(whole);
+        result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
+        result->cacheID = result->processor->getCacheID();
+    } catch (const std::exception& e) {
+        setError(error, e.what());
+
+        return plain;
+    }
+    result->cacheHash = hashOf(result->cacheID);
+
+    DisplayProcessorPtr shared = result;
+    QMutexLocker k(&_mutex);
+    if (!isCurrent(source)) {
+        return shared;
+    }
+    const DisplayProcessorPtr cached = findCached();
+    if (cached) {
+        return cached;
+    }
+    _displayTailLru.push_front(std::make_pair(key, shared));
+    while (_displayTailLru.size() > kDisplayTailCacheCapacity) {
+        _displayTailLru.pop_back();
+    }
+
+    return shared;
+}
+
+std::size_t
+ProjectColorManagement::getDisplayTailCacheSize() const
+{
+    QMutexLocker k(&_mutex);
+
+    return _displayTailLru.size();
 }
 
 void
@@ -787,11 +1227,7 @@ ProjectColorManagement::getConversionProcessor(const std::string& src,
         if (context.empty()) {
             processor = config->getProcessor(src.c_str(), dst.c_str());
         } else {
-            OCIO::ContextRcPtr editable = config->getCurrentContext()->createEditableCopy();
-            for (std::size_t i = 0; i < context.size(); ++i) {
-                editable->setStringVar(context[i].first.c_str(), context[i].second.c_str());
-            }
-            processor = config->getProcessor(editable, src.c_str(), dst.c_str());
+            processor = config->getProcessor(contextWith(config, context), src.c_str(), dst.c_str());
         }
         cpu = processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
     } catch (const std::exception&) {
@@ -849,11 +1285,7 @@ ProjectColorManagement::getTransformProcessor(const OCIO::ConstTransformRcPtr& t
     std::shared_ptr<TransformProcessor> result = std::make_shared<TransformProcessor>();
     try {
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
-        OCIO::ContextRcPtr editable = config->getCurrentContext()->createEditableCopy();
-        for (std::size_t i = 0; i < context.size(); ++i) {
-            editable->setStringVar(context[i].first.c_str(), context[i].second.c_str());
-        }
-        result->processor = config->getProcessor(editable, transform, OCIO::TRANSFORM_DIR_FORWARD);
+        result->processor = config->getProcessor(contextWith(config, context), transform, OCIO::TRANSFORM_DIR_FORWARD);
         result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
     } catch (const std::exception& e) {
         if (error) {
@@ -885,6 +1317,45 @@ ProjectColorManagement::getTransformProcessor(const OCIO::ConstTransformRcPtr& t
     return shared;
 }
 
+std::vector<unsigned char>
+ProjectColorManagement::TransformFile::archivedBytes() const
+{
+    if (!archive) {
+        return std::vector<unsigned char>();
+    }
+    try {
+        return archive->getLutData(path.c_str());
+    } catch (const std::exception&) {
+        return std::vector<unsigned char>();
+    }
+}
+
+ProjectColorManagement::TransformFile
+ProjectColorManagement::findTransformFile(const std::string& src,
+                                          const std::vector<std::pair<std::string, std::string>>& context) const
+{
+    TransformFile found;
+    const OCIO::ConstConfigRcPtr config = getConfig();
+    if (!config || src.empty()) {
+        return found;
+    }
+    try {
+        const OCIO::ConstContextRcPtr resolver = contextWith(config, context);
+        found.path = resolver->resolveFileLocation(src.c_str());
+        const OCIO::ConstConfigIOProxyRcPtr archive = resolver->getConfigIOProxy();
+        if (archive) {
+            found.archiveHash = archive->getFastLutFileHash(found.path.c_str());
+            if (!found.archiveHash.empty()) {
+                found.archive = archive;
+            }
+        }
+    } catch (const std::exception&) {
+        return TransformFile();
+    }
+
+    return found;
+}
+
 std::size_t
 ProjectColorManagement::getTransformCacheSize() const
 {
@@ -904,6 +1375,9 @@ ProjectColorManagement::reloadFile(const std::string& path)
         // what the const interface promises.
         std::const_pointer_cast<OCIO::Config>(_config)->clearProcessorCache();
     }
+    ++_reloadCount;
+    _displayCache.clear();
+    _displayTailLru.clear();
     // A FileTransform describes itself with its source path.
     for (TransformLru::iterator it = _transformLru.begin(); it != _transformLru.end();) {
         if (path.empty() || (it->first.find(path) != std::string::npos)) {

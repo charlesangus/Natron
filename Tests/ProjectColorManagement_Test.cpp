@@ -24,8 +24,14 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <fstream>
+#include <memory>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,6 +50,9 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Icc/IccCube.h"
+#include "Engine/Icc/IccProfile.h"
+#include "Engine/Icc/IccTransform.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LogEntry.h"
@@ -51,6 +60,7 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
+#include "IccTestProfiles.h"
 
 NATRON_NAMESPACE_USING
 
@@ -107,6 +117,59 @@ TEST(ProjectColorManagement, CustomConfigResolvesByAbsoluteAndRelativePath)
     ProjectColorManagement relative;
     ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, relative.load("custom.ocio", dir.path().toStdString(), &error)) << error;
     EXPECT_EQ(absolute.getConfigSource(), relative.getConfigSource());
+}
+
+TEST(ProjectColorManagement, ATransformFileIsFoundAsOpenColorIOFindsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QDir root(QFileInfo(dir.path()).canonicalFilePath());
+    ASSERT_TRUE(root.mkdir(QString::fromUtf8("luts")));
+    const std::string profile = root.filePath(QString::fromUtf8("luts/printer.icc")).toStdString();
+    const IccTestProfiles::Bytes bytes = IccTestProfiles::hybridRgb();
+    {
+        std::ofstream out(profile, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        ASSERT_TRUE(out.good());
+    }
+    const std::string configPath = root.filePath(QString::fromUtf8("config.ocio")).toStdString();
+    const std::string archivePath = root.filePath(QString::fromUtf8("config.ocioz")).toStdString();
+    {
+        const OCIO_NAMESPACE::ConfigRcPtr config = OCIO_NAMESPACE::Config::CreateRaw()->createEditableCopy();
+        config->setSearchPath("luts");
+        config->setWorkingDir(root.path().toStdString().c_str());
+        std::ofstream out(configPath);
+        config->serialize(out);
+        std::ofstream archived(archivePath, std::ios::binary);
+        config->archive(archived);
+        ASSERT_TRUE(out.good());
+        ASSERT_TRUE(archived.good());
+    }
+    const std::vector<std::pair<std::string, std::string>> none;
+    const std::vector<std::pair<std::string, std::string>> look(1, std::make_pair(std::string("LOOK"), std::string("printer")));
+
+    ProjectColorManagement cm;
+    EXPECT_TRUE(cm.findTransformFile(profile, none).path.empty());
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(configPath, std::string(), &error)) << error;
+    EXPECT_EQ(profile, cm.findTransformFile(profile, none).path);
+    EXPECT_EQ(profile, cm.findTransformFile("printer.icc", none).path);
+    EXPECT_EQ(profile, cm.findTransformFile("$LOOK.icc", look).path);
+    EXPECT_FALSE(bool(cm.findTransformFile("printer.icc", none).archive));
+    EXPECT_TRUE(cm.findTransformFile("$LOOK.icc", none).path.empty());
+    EXPECT_TRUE(cm.findTransformFile("missing.icc", none).path.empty());
+    EXPECT_TRUE(cm.findTransformFile(std::string(), none).path.empty());
+
+    // The archive holds a copy, so the profile is found without the one on disk.
+    ASSERT_TRUE(QFile::remove(QString::fromStdString(profile)));
+    OCIO_NAMESPACE::ClearAllCaches();
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(archivePath, std::string(), &error)) << error;
+    const ProjectColorManagement::TransformFile archived = cm.findTransformFile("$LOOK.icc", look);
+    EXPECT_TRUE(bool(archived.archive));
+    EXPECT_FALSE(archived.archiveHash.empty());
+    EXPECT_TRUE(bytes == archived.archivedBytes());
+    EXPECT_TRUE(cm.findTransformFile("missing.icc", none).path.empty());
+    OCIO_NAMESPACE::ClearAllCaches();
 }
 
 TEST(ProjectColorManagement, BadPathReturnsAnErrorAndKeepsThePreviousConfig)
@@ -229,6 +292,597 @@ TEST(ProjectColorManagement, EqualLookupsShareACacheID)
     ProjectColorManagement::DisplayProcessorPtr other = cm.getDisplayProcessor("ACEScct", display, view, std::string(), &error);
     ASSERT_TRUE(other != nullptr);
     EXPECT_NE(a->cacheID, other->cacheID);
+}
+
+namespace {
+typedef ProjectColorManagement::DisplayTail DisplayTail;
+typedef ProjectColorManagement::DisplayProcessorPtr DisplayProcessorPtr;
+
+const char* const kSRGBDisplay = "sRGB - Display";
+const char* const kSDRView = "ACES 2.0 - SDR 100 nits (Rec.709)";
+
+IccProfile::Ptr
+profileFrom(const IccTestProfiles::Bytes& bytes,
+            const char* name)
+{
+    QString error;
+    const IccProfile::Ptr p = IccProfile::fromBytes(bytes, QString::fromLatin1(name), &error);
+    EXPECT_TRUE(p != nullptr) << error.toStdString();
+
+    return p;
+}
+
+IccProfile::Ptr
+sRGBProfile()
+{
+    return IccProfile::builtin(IccProfile::eBuiltinSRGB);
+}
+
+IccTransform::Step
+stepTo(const IccProfile::Ptr& profile)
+{
+    IccTransform::Step step;
+    step.profile = profile;
+
+    return step;
+}
+
+IccCube::Description
+proofOf(const IccProfile::Ptr& input,
+        int gridSize)
+{
+    IccCube::Description d;
+    d.content = IccCube::eContentProof;
+    d.input = input;
+    d.file = stepTo(sRGBProfile());
+    d.paper = stepTo(profileFrom(IccTestProfiles::printerRgbLut(), "printer.icc"));
+    d.simulation = IccTransform::eSimulatePaperAndInk;
+    d.gridSize = gridSize;
+
+    return d;
+}
+
+IccCube::Description
+monitorOf(const IccProfile::Ptr& input,
+          const IccProfile::Ptr& monitor,
+          int gridSize)
+{
+    IccCube::Description d;
+    d.content = IccCube::eContentMonitor;
+    d.input = input;
+    d.monitor = stepTo(monitor);
+    d.gridSize = gridSize;
+
+    return d;
+}
+
+IccCube::Ptr
+bakeCube(const IccCube::Description& d)
+{
+    QString error;
+    const IccCube::Ptr cube = IccCube::bake(d, nullptr, &error);
+    EXPECT_TRUE(cube != nullptr) << error.toStdString();
+
+    return cube;
+}
+
+DisplayTail::Ptr
+makeTail(const IccProfile::Ptr& input,
+         const IccCube::Ptr& proof,
+         const IccCube::Ptr& monitorCube)
+{
+    DisplayTail::Monitor monitor;
+    monitor.cube = monitorCube;
+    std::string error;
+    const DisplayTail::Ptr tail = DisplayTail::create(input, proof, monitor, &error);
+    EXPECT_TRUE(tail != nullptr) << error;
+
+    return tail;
+}
+
+DisplayTail::Ptr
+monitorTail(const IccProfile::Ptr& monitor,
+            int gridSize)
+{
+    const IccProfile::Ptr input = IccTransform::wideContainer();
+
+    return makeTail(input, IccCube::Ptr(), bakeCube(monitorOf(input, monitor, gridSize)));
+}
+
+// Scene-linear RGBA over the range a picture covers, with some negative and very bright values.
+std::vector<float>
+scenePixels(int count)
+{
+    std::vector<float> v(4 * static_cast<std::size_t>(count), 1.f);
+    std::uint32_t state = 2026u;
+    for (int i = 0; i < count; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            state = state * 1664525u + 1013904223u;
+            const float u = (state >> 8) / 16777216.f;
+            v[4 * i + c] = (i % 16 == 0) ? 4.f * u - 1.f : std::exp2(14.f * u - 10.f);
+        }
+        if (i % 5 == 0) {
+            v[4 * i + 1] = v[4 * i + 2] = v[4 * i];
+        }
+    }
+
+    return v;
+}
+
+std::vector<float>
+applyExact(const DisplayProcessorPtr& processor,
+           std::vector<float> rgba)
+{
+    OCIO_NAMESPACE::PackedImageDesc image(rgba.data(), static_cast<long>(rgba.size() / 4), 1, 4);
+    processor->cpu->apply(image);
+
+    return rgba;
+}
+
+// What the profiles say the shown picture becomes, computed without a cube.
+std::vector<float>
+applyIcc(const std::vector<IccTransform::Ptr>& steps,
+         const std::vector<float>& rgba)
+{
+    const std::size_t count = rgba.size() / 4;
+    std::vector<float> rgb(3 * count);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::copy(&rgba[4 * i], &rgba[4 * i] + 3, &rgb[3 * i]);
+    }
+    for (const IccTransform::Ptr& step : steps) {
+        step->apply(rgb.data(), rgb.data(), count);
+    }
+    std::vector<float> out(rgba);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::copy(&rgb[3 * i], &rgb[3 * i] + 3, &out[4 * i]);
+    }
+
+    return out;
+}
+
+struct Difference {
+    double mean;
+    double max;
+};
+
+Difference
+differenceOf(const std::vector<float>& a,
+             const std::vector<float>& b)
+{
+    Difference d = { 0., 0. };
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const double x = std::min(1., std::max(0., static_cast<double>(a[i])));
+        const double y = std::min(1., std::max(0., static_cast<double>(b[i])));
+        d.mean += std::fabs(x - y) / a.size();
+        d.max = std::max(d.max, std::fabs(x - y));
+    }
+
+    return d;
+}
+
+template <typename T>
+std::string
+printed(const T& transform)
+{
+    std::ostringstream s;
+    s << *transform;
+
+    return s.str();
+}
+
+ProjectColorManagement::LoadErrorEnum
+loadEdited(ProjectColorManagement& cm,
+           const QTemporaryDir& dir,
+           const OCIO_NAMESPACE::ConstConfigRcPtr& config)
+{
+    const std::string file = QDir(dir.path()).filePath(QString::fromUtf8("edited.ocio")).toStdString();
+    {
+        std::ofstream out(file);
+        config->serialize(out);
+    }
+    std::string error;
+    const ProjectColorManagement::LoadErrorEnum result = cm.load(file, std::string(), &error);
+    EXPECT_EQ(ProjectColorManagement::eLoadErrorNone, result) << error;
+
+    return result;
+}
+}
+
+TEST(ProjectColorManagement, ANullTailGivesThePlainDisplayProcessor)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error);
+    ASSERT_TRUE(plain != nullptr) << error;
+    const std::string cacheID = plain->cacheID;
+    EXPECT_TRUE(plain->tailKey.isEmpty());
+
+    error = "stale";
+    EXPECT_EQ(plain, cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), DisplayTail::Ptr(), &error));
+    EXPECT_TRUE(error.empty());
+
+    const DisplayTail::Ptr tail = monitorTail(sRGBProfile(), 9);
+    ASSERT_TRUE(tail != nullptr);
+    const DisplayProcessorPtr tailed = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), tail, &error);
+    ASSERT_TRUE(tailed != nullptr);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_TRUE(tail->key() == tailed->tailKey);
+    EXPECT_NE(cacheID, tailed->cacheID);
+
+    // A processor with a tail leaves no trace on the plain one, not even on one built afterwards.
+    EXPECT_EQ(plain, cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error));
+    cm.reloadFile(std::string());
+    const DisplayProcessorPtr rebuilt = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error);
+    ASSERT_TRUE(rebuilt != nullptr) << error;
+    EXPECT_EQ(cacheID, rebuilt->cacheID);
+    EXPECT_EQ(plain->cacheHash, rebuilt->cacheHash);
+}
+
+// OpenColorIO's processor cache sees only a table's size and value range, so with that cache on the second
+// tail would show the first one's colours.
+TEST(ProjectColorManagement, TailsWhoseCubesDescribeThemselvesAlikeStayApart)
+{
+    const IccProfile::Ptr input = IccTransform::wideContainer();
+    const IccCube::Ptr cubeA = bakeCube(monitorOf(input, sRGBProfile(), 17));
+    const IccCube::Ptr cubeB = bakeCube(monitorOf(input, IccProfile::builtin(IccProfile::eBuiltinAdobeRgb), 17));
+    ASSERT_TRUE(cubeA && cubeB);
+    ASSERT_EQ(printed(cubeA->toLut3D()), printed(cubeB->toLut3D()));
+
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const DisplayProcessorPtr a = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), makeTail(input, IccCube::Ptr(), cubeA), &error);
+    const DisplayProcessorPtr b = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), makeTail(input, IccCube::Ptr(), cubeB), &error);
+    ASSERT_TRUE(a && b);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_NE(a->cacheID, b->cacheID);
+    EXPECT_NE(a->cacheHash, b->cacheHash);
+    EXPECT_NE(std::string(a->processor->getCacheID()), std::string(b->processor->getCacheID()));
+
+    // That cache is on for getTransformProcessor(), so no table may go through it.
+    EXPECT_EQ(0u, cm.getTransformCacheSize());
+
+    const std::vector<float> green = { 0.02f, 0.4f, 0.02f, 1.f };
+    EXPECT_GT(differenceOf(applyExact(a, green), applyExact(b, green)).max, 0.1);
+}
+
+TEST(ProjectColorManagement, EqualTailsShareAProcessorAndOldOnesAreDropped)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const auto processorOf = [&](int gridSize) {
+        return cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), monitorTail(sRGBProfile(), gridSize), &error);
+    };
+    const int capacity = static_cast<int>(ProjectColorManagement::kDisplayTailCacheCapacity);
+    const DisplayProcessorPtr first = processorOf(3);
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_FALSE(first->tailKey.isEmpty()) << error;
+    EXPECT_EQ(first, processorOf(3));
+    EXPECT_EQ(1u, cm.getDisplayTailCacheSize());
+
+    const DisplayProcessorPtr second = processorOf(4);
+    for (int i = 2; i < capacity; ++i) {
+        processorOf(3 + i);
+    }
+    EXPECT_EQ(ProjectColorManagement::kDisplayTailCacheCapacity, cm.getDisplayTailCacheSize());
+    // Using the first makes the second the oldest.
+    EXPECT_EQ(first, processorOf(3));
+    processorOf(3 + capacity);
+    EXPECT_EQ(ProjectColorManagement::kDisplayTailCacheCapacity, cm.getDisplayTailCacheSize());
+    EXPECT_EQ(first, processorOf(3));
+    EXPECT_NE(second, processorOf(4));
+}
+
+TEST(ProjectColorManagement, ADisplayTailRefusesStagesItCannotApply)
+{
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccProfile::Ptr synthetic = profileFrom(IccTestProfiles::monitorRgb(), "monitor.icc");
+    const IccCube::Ptr cube = bakeCube(monitorOf(wide, sRGBProfile(), 3));
+    const auto refused = [](const IccProfile::Ptr& input, const IccCube::Ptr& proof, const DisplayTail::Monitor& monitor) {
+        std::string error;
+        const bool isNull = !DisplayTail::create(input, proof, monitor, &error);
+
+        return isNull && !error.empty();
+    };
+    DisplayTail::Monitor none;
+    DisplayTail::Monitor ofCube;
+    ofCube.cube = cube;
+    DisplayTail::Monitor unnamed;
+    unnamed.fromXyzD65 = OCIO_NAMESPACE::MatrixTransform::Create();
+    DisplayTail::Monitor both(ofCube);
+    both.fromXyzD65 = unnamed.fromXyzD65;
+    both.fromXyzD65Key = QByteArray("matrix");
+
+    EXPECT_TRUE(refused(wide, IccCube::Ptr(), none));
+    EXPECT_TRUE(refused(IccProfile::Ptr(), IccCube::Ptr(), ofCube));
+    EXPECT_TRUE(refused(synthetic, IccCube::Ptr(), ofCube));
+    EXPECT_TRUE(refused(wide, cube, none));
+    EXPECT_TRUE(refused(wide, IccCube::Ptr(), unnamed));
+    EXPECT_TRUE(refused(wide, IccCube::Ptr(), both));
+    EXPECT_FALSE(refused(wide, IccCube::Ptr(), ofCube));
+}
+
+TEST(ProjectColorManagement, ADisplayTailRefusesCubesBakedForAnotherInput)
+{
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccProfile::Ptr p3 = IccProfile::builtin(IccProfile::eBuiltinDisplayP3);
+    const IccProfile::Ptr monitor = profileFrom(IccTestProfiles::monitorRgb(), "monitor.icc");
+    const IccCube::Ptr proofOfWide = bakeCube(proofOf(wide, 9));
+    const IccCube::Ptr monitorFromWide = bakeCube(monitorOf(wide, monitor, 9));
+    const IccCube::Ptr monitorFromP3 = bakeCube(monitorOf(p3, monitor, 9));
+    const auto isMade = [](const IccProfile::Ptr& input, const IccCube::Ptr& proof, const IccCube::Ptr& cube) {
+        DisplayTail::Monitor monitorStage;
+        monitorStage.cube = cube;
+        std::string error;
+
+        return DisplayTail::create(input, proof, monitorStage, &error) != nullptr;
+    };
+
+    EXPECT_TRUE(isMade(wide, proofOfWide, IccCube::Ptr()));
+    EXPECT_FALSE(isMade(p3, proofOfWide, IccCube::Ptr()));
+    EXPECT_FALSE(isMade(sRGBProfile(), proofOfWide, monitorFromWide));
+
+    EXPECT_TRUE(isMade(wide, IccCube::Ptr(), monitorFromWide));
+    EXPECT_FALSE(isMade(p3, IccCube::Ptr(), monitorFromWide));
+    EXPECT_TRUE(isMade(p3, IccCube::Ptr(), monitorFromP3));
+
+    EXPECT_TRUE(isMade(wide, proofOfWide, monitorFromWide));
+    EXPECT_FALSE(isMade(wide, proofOfWide, monitorFromP3));
+    EXPECT_FALSE(isMade(wide, IccCube::Ptr(), monitorFromP3));
+}
+
+TEST(ProjectColorManagement, ATailedProcessorMatchesTheProfilesDirectly)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const std::vector<float> scene = scenePixels(8000);
+    const DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error);
+    ASSERT_TRUE(plain != nullptr) << error;
+    const std::vector<float> picture = applyExact(plain, scene);
+
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccProfile::Ptr monitor = profileFrom(IccTestProfiles::monitorRgb(), "monitor.icc");
+    const IccProfile::Ptr inputs[] = { sRGBProfile(), IccProfile::builtin(IccProfile::eBuiltinAdobeRgb), IccProfile::builtin(IccProfile::eBuiltinDisplayP3), wide };
+    QString iccError;
+    const IccTransform::Ptr shown = IccTransform::toMonitor(wide, stepTo(monitor), &iccError);
+    ASSERT_TRUE(shown != nullptr) << iccError.toStdString();
+    const IccCube::Ptr shownCube = bakeCube(monitorOf(wide, monitor, 65));
+
+    for (const IccProfile::Ptr& input : inputs) {
+        const IccCube::Description proof = proofOf(input, 65);
+        const IccTransform::Ptr encode = IccTransform::toFile(sRGBProfile(), stepTo(input), &iccError);
+        ASSERT_TRUE(encode != nullptr) << iccError.toStdString();
+        const IccTransform::Ptr paper = IccTransform::proof(IccTransform::toFile(input, proof.file, &iccError), proof.paper, proof.simulation, &iccError);
+        ASSERT_TRUE(paper != nullptr) << iccError.toStdString();
+        const IccTransform::Ptr direct = IccTransform::toMonitor(input, stepTo(monitor), &iccError);
+        ASSERT_TRUE(direct != nullptr) << iccError.toStdString();
+        const IccCube::Ptr proofCube = bakeCube(proof);
+
+        const struct {
+            const char* name;
+            DisplayTail::Ptr tail;
+            std::vector<IccTransform::Ptr> steps;
+        } cases[] = {
+            { "proof", makeTail(input, proofCube, IccCube::Ptr()), { encode, paper } },
+            { "proof and monitor", makeTail(input, proofCube, shownCube), { encode, paper, shown } },
+            { "monitor", makeTail(input, IccCube::Ptr(), bakeCube(monitorOf(input, monitor, 65))), { encode, direct } },
+        };
+        for (const auto& c : cases) {
+            const DisplayProcessorPtr processor = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), c.tail, &error);
+            ASSERT_TRUE(processor != nullptr);
+            ASSERT_TRUE(error.empty()) << error;
+            const Difference d = differenceOf(applyIcc(c.steps, picture), applyExact(processor, scene));
+            EXPECT_LT(d.mean, 0.002) << c.name << " from " << input->name().toStdString();
+            EXPECT_LT(d.max, 0.03) << c.name << " from " << input->name().toStdString();
+        }
+    }
+}
+
+TEST(ProjectColorManagement, AMatrixMonitorProfileReadByOpenColorIOMatchesItsCube)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const IccTestProfiles::Bytes bytes = IccTestProfiles::monitorRgb();
+    const std::string path = QDir(dir.path()).filePath(QString::fromUtf8("monitor.icc")).toStdString();
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    const IccProfile::Ptr profile = profileFrom(bytes, "monitor.icc");
+    OCIO_NAMESPACE::FileTransformRcPtr file = OCIO_NAMESPACE::FileTransform::Create();
+    file->setSrc(path.c_str());
+    DisplayTail::Monitor monitor;
+    monitor.fromXyzD65 = file;
+    monitor.fromXyzD65Key = profile->sha256();
+
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const std::vector<float> scene = scenePixels(8000);
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccCube::Ptr proofs[] = { IccCube::Ptr(), bakeCube(proofOf(wide, 33)) };
+    const IccCube::Ptr cube = bakeCube(monitorOf(wide, profile, 65));
+    for (const IccCube::Ptr& proof : proofs) {
+        const DisplayTail::Ptr tail = DisplayTail::create(proof ? wide : IccProfile::Ptr(), proof, monitor, &error);
+        ASSERT_TRUE(tail != nullptr) << error;
+        const DisplayProcessorPtr exact = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), tail, &error);
+        ASSERT_TRUE(exact != nullptr);
+        ASSERT_TRUE(error.empty()) << error;
+        const DisplayProcessorPtr sampled = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), makeTail(wide, proof, cube), &error);
+        ASSERT_TRUE(sampled != nullptr);
+        ASSERT_TRUE(error.empty()) << error;
+        const Difference d = differenceOf(applyExact(exact, scene), applyExact(sampled, scene));
+        EXPECT_LT(d.mean, 0.002) << (proof ? "after a proof" : "alone");
+        EXPECT_LT(d.max, 0.03) << (proof ? "after a proof" : "alone");
+    }
+}
+
+// The default view transform here tone maps, and must not be applied again on the way to CIE XYZ.
+TEST(ProjectColorManagement, ATailAfterASceneReferredViewSkipsTheDefaultViewTransform)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ProjectColorManagement cm;
+    OCIO_NAMESPACE::ConfigRcPtr config = OCIO_NAMESPACE::Config::CreateFromFile(kStudioURI)->createEditableCopy();
+    config->setDefaultViewTransformName(kSDRView);
+    config->addDisplayView(kSRGBDisplay, "Scene", kSRGBEncoded, "");
+    config->setActiveViews("");
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, loadEdited(cm, dir, config));
+
+    std::string error;
+    const DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, "Scene", std::string(), &error);
+    ASSERT_TRUE(plain != nullptr) << error;
+    const IccProfile::Ptr monitor = IccProfile::builtin(IccProfile::eBuiltinDisplayP3);
+    const DisplayProcessorPtr tailed = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, "Scene", std::string(), monitorTail(monitor, 65), &error);
+    ASSERT_TRUE(tailed != nullptr);
+    ASSERT_TRUE(error.empty()) << error;
+
+    QString iccError;
+    const IccTransform::Ptr direct = IccTransform::toMonitor(sRGBProfile(), stepTo(monitor), &iccError);
+    ASSERT_TRUE(direct != nullptr) << iccError.toStdString();
+    std::vector<float> scene;
+    for (int i = 0; i <= 20; ++i) {
+        const float v = 0.05f * i;
+        const float pixels[8] = { v, v, v, 1.f, 0.4f * v + 0.2f, 0.3f, 0.5f - 0.4f * v, 1.f };
+        scene.insert(scene.end(), pixels, pixels + 8);
+    }
+    EXPECT_LT(differenceOf(applyIcc({ direct }, applyExact(plain, scene)), applyExact(tailed, scene)).max, 0.01);
+}
+
+TEST(ProjectColorManagement, AViewWithoutKnownColoursKeepsThePlainProcessorAndSaysWhy)
+{
+    const DisplayTail::Ptr tail = monitorTail(sRGBProfile(), 5);
+    ASSERT_TRUE(tail != nullptr);
+    const auto expectPlain = [&](const ProjectColorManagement& cm, const char* display, const char* view, const char* word) {
+        std::string error;
+        const DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", display, view, std::string(), &error);
+        ASSERT_TRUE(plain != nullptr) << error;
+        EXPECT_EQ(plain, cm.getDisplayProcessor("ACEScg", display, view, std::string(), tail, &error)) << view;
+        EXPECT_NE(std::string::npos, error.find(word)) << error;
+        EXPECT_TRUE(plain->tailKey.isEmpty());
+        EXPECT_EQ(0u, cm.getDisplayTailCacheSize());
+    };
+
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    expectPlain(cm, kSRGBDisplay, "Raw", "data");
+    EXPECT_FALSE(cm.getDisplayProcessor("ACEScg", kSRGBDisplay, "no such view", std::string(), tail, &error));
+    EXPECT_FALSE(error.empty());
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ProjectColorManagement bare;
+    OCIO_NAMESPACE::ConfigRcPtr config = OCIO_NAMESPACE::Config::CreateFromFile(kStudioURI)->createEditableCopy();
+    config->setRole("cie_xyz_d65_interchange", nullptr);
+    config->setRole("aces_interchange", nullptr);
+    config->addDisplayView(kSRGBDisplay, "Scene", kSRGBEncoded, "");
+    config->setActiveViews("");
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, loadEdited(bare, dir, config));
+    expectPlain(bare, kSRGBDisplay, kSDRView, "cie_xyz_d65_interchange");
+    expectPlain(bare, kSRGBDisplay, "Scene", "aces_interchange");
+}
+
+TEST(ProjectColorManagement, ReloadingDropsDisplayProcessors)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const DisplayTail::Ptr tail = monitorTail(IccProfile::builtin(IccProfile::eBuiltinDisplayP3), 17);
+    const std::vector<float> scene = scenePixels(64);
+    const DisplayProcessorPtr plain = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error);
+    const DisplayProcessorPtr tailed = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), tail, &error);
+    ASSERT_TRUE(plain && tailed);
+    const std::vector<float> before = applyExact(tailed, scene);
+
+    cm.reloadFile("/no/such/profile.icc");
+    EXPECT_EQ(0u, cm.getDisplayTailCacheSize());
+    EXPECT_NE(plain, cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), &error));
+    const DisplayProcessorPtr rebuilt = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), tail, &error);
+    ASSERT_TRUE(rebuilt != nullptr);
+    EXPECT_NE(tailed, rebuilt);
+    EXPECT_EQ(tailed->cacheID, rebuilt->cacheID);
+
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kCGURI, std::string(), &error)) << error;
+    EXPECT_EQ(0u, cm.getDisplayTailCacheSize());
+    // A processor a viewer still holds outlives its config.
+    EXPECT_EQ(before, applyExact(tailed, scene));
+}
+
+TEST(ProjectColorManagement, TailsSurviveConfigsReloadingInAnotherThread)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const DisplayTail::Ptr tails[] = { monitorTail(sRGBProfile(), 5), monitorTail(IccProfile::builtin(IccProfile::eBuiltinAdobeRgb), 5) };
+    const std::vector<float> scene = scenePixels(16);
+    std::vector<float> expected[2];
+    for (int t = 0; t < 2; ++t) {
+        expected[t] = applyExact(cm.getDisplayProcessor("ACEScg", kSRGBDisplay, "Un-tone-mapped", std::string(), tails[t], &error), scene);
+        ASSERT_TRUE(error.empty()) << error;
+    }
+
+    std::atomic<bool> done(false);
+    std::atomic<int> wrong(0);
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 2; ++t) {
+        readers.emplace_back([&, t]() {
+            while (!done) {
+                std::string readerError;
+                const DisplayProcessorPtr p = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, "Un-tone-mapped", std::string(), tails[t], &readerError);
+                if (!p || !readerError.empty() || (p->tailKey != tails[t]->key()) || (applyExact(p, scene) != expected[t])) {
+                    ++wrong;
+                }
+            }
+        });
+    }
+    for (int i = 0; i < 20; ++i) {
+        cm.reloadFile(std::string());
+        std::string loadError;
+        EXPECT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load((i % 2) ? kStudioURI : kCGURI, std::string(), &loadError)) << loadError;
+    }
+    done = true;
+    for (std::thread& reader : readers) {
+        reader.join();
+    }
+    EXPECT_EQ(0, wrong.load());
+}
+
+TEST(ProjectColorManagement, ATailKeepsEightBitOutputWithinACodeValue)
+{
+    ProjectColorManagement cm;
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(kStudioURI, std::string(), &error)) << error;
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccProfile::Ptr p3 = IccProfile::builtin(IccProfile::eBuiltinDisplayP3);
+    const IccCube::Ptr proof = bakeCube(proofOf(p3, 65));
+    const IccCube::Ptr printer = bakeCube(monitorOf(wide, profileFrom(IccTestProfiles::printerRgbLut(), "printer.icc"), 65));
+    const IccCube::Ptr monitor = bakeCube(monitorOf(wide, profileFrom(IccTestProfiles::monitorRgb(), "monitor.icc"), 65));
+    const DisplayTail::Ptr tails[] = {
+        makeTail(p3, proof, IccCube::Ptr()),
+        makeTail(p3, proof, monitor),
+        makeTail(wide, IccCube::Ptr(), monitor),
+        makeTail(wide, IccCube::Ptr(), printer),
+    };
+    const std::vector<float> scene = scenePixels(200000);
+    for (std::size_t t = 0; t < sizeof(tails) / sizeof(tails[0]); ++t) {
+        const DisplayProcessorPtr processor = cm.getDisplayProcessor("ACEScg", kSRGBDisplay, kSDRView, std::string(), tails[t], &error);
+        ASSERT_TRUE(processor != nullptr);
+        ASSERT_TRUE(error.empty()) << error;
+        const std::vector<float> exact = applyExact(processor, scene);
+        std::vector<float> fast(scene);
+        processor->applyForEightBitOutput(fast.data(), static_cast<int>(fast.size() / 4));
+        int worst = 0;
+        for (std::size_t i = 0; i < exact.size(); ++i) {
+            const int a = static_cast<int>(std::min(1.f, std::max(0.f, exact[i])) * 255.f + 0.5f);
+            const int b = static_cast<int>(std::min(1.f, std::max(0.f, fast[i])) * 255.f + 0.5f);
+            worst = std::max(worst, std::abs(a - b));
+        }
+        EXPECT_LE(worst, 1) << "tail " << t;
+    }
 }
 
 TEST(ProjectColorManagement, ColorPickingRoundTripsThroughTheWorkingSpace)

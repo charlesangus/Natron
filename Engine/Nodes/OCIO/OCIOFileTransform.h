@@ -48,7 +48,8 @@ inline constexpr InputSpec kOCIOFileTransformInputs[] = {
 /**
  * @brief OCIOFileTransform: applies a transform OpenColorIO reads from a file (a LUT, a matrix,
  * a CDL, a CLF...) to RGB, forward or inverse, with the Context variables. No file is an
- * identity; a file that cannot be read is a persistent error, and the input passes through.
+ * identity; a file that cannot be read, or an ICC profile that is not a matrix profile, is a
+ * persistent error, and the input passes through.
  **/
 struct OCIOFileTransformOp
     : public OcioOp<OCIOFileTransformOp> {
@@ -67,6 +68,18 @@ struct OCIOFileTransformOp
                      const KnobPagePtr& page);
 
     OCIO_NAMESPACE::ConstTransformRcPtr transform(const KnobReader& reader) const;
+
+    /**
+     * @brief Params of OcioOp, except that an ICC profile that is not a matrix profile gives an
+     * error and no processor, so the input passes through: OpenColorIO would apply only the matrix
+     * and curves of a hybrid profile and cannot read a table. The file checked is the one
+     * OpenColorIO finds for the name, and it is a profile by its content, or by a .icc, .icm or
+     * .pf suffix. What is found is kept by path, size and modification time.
+     **/
+    Params bake(const KnobReader& reader) const;
+
+    // Forgets what bake() found of every file.
+    static void clearIccInspections();
 
     OcioFileKnobs files;
     KnobChoiceWPtr direction;

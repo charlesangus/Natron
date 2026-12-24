@@ -40,6 +40,7 @@
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
+#include <QByteArray>
 #include <QMutex>
 CLANG_DIAG_ON(deprecated)
 
@@ -59,6 +60,8 @@ enum FileColorCategoryEnum {
 };
 
 class EightBitDisplayLut;
+class IccCube;
+class IccProfile;
 
 class ProjectColorManagement {
 public:
@@ -66,6 +69,65 @@ public:
         eLoadErrorNone,
         eLoadErrorNoSuchFile,
         eLoadErrorOCIO
+    };
+
+    /**
+     * @brief What follows the display/view transform on its way to the screen: a proof cube, a
+     * conversion to the monitor, or both in that order. Never changes once made, so one object can
+     * go to any thread.
+     **/
+    class DisplayTail {
+    public:
+        typedef std::shared_ptr<const DisplayTail> Ptr;
+
+        /**
+         * @brief The conversion to the monitor's device values: either \p cube, or \p fromXyzD65
+         * for a profile OpenColorIO reads exactly (a matrix profile's FileTransform). With neither
+         * there is no monitor stage.
+         **/
+        struct Monitor {
+            // Baked for IccTransform::wideContainer() when a proof comes first, else for the
+            // tail's input encoding.
+            std::shared_ptr<const IccCube> cube;
+            // Takes CIE XYZ D65 with white at Y = 1. A profile's FileTransform does so in the
+            // forward direction, which is the one OpenColorIO gives display profiles.
+            OCIO_NAMESPACE::ConstTransformRcPtr fromXyzD65;
+            // Identifies what fromXyzD65 computes by content, such as the profile's hash; a path
+            // is not enough.
+            QByteArray fromXyzD65Key;
+        };
+
+        /**
+         * @brief \p input is the encoding the first cube was baked for, IccCube::Description::input:
+         * a built-in profile or IccTransform::wideContainer(). It may be null when no cube takes
+         * it. \p proof may be null. Returns null and fills \p error for an empty tail, another input
+         * encoding, or a cube of the wrong content.
+         **/
+        static Ptr create(const std::shared_ptr<const IccProfile>& input,
+                          const std::shared_ptr<const IccCube>& proof,
+                          const Monitor& monitor,
+                          std::string* error);
+
+        /**
+         * @brief SHA-256 over the stages' content: equal for equal tails, whatever objects hold them.
+         **/
+        const QByteArray& key() const { return _key; }
+
+    private:
+        friend class ProjectColorManagement;
+
+        DisplayTail()
+            : _inputEncoding(-1)
+        {
+        }
+
+        // Appends the stages to \p group, whose values are CIE XYZ D65.
+        void appendTo(const OCIO_NAMESPACE::GroupTransformRcPtr& group) const;
+
+        QByteArray _key;
+        int _inputEncoding;
+        std::shared_ptr<const IccCube> _proof;
+        Monitor _monitor;
     };
 
     struct DisplayProcessor {
@@ -76,6 +138,8 @@ public:
         // Only the built-in configs have been checked against the LUT's sampling; a custom
         // config may hide detail between the samples, so it always runs exact.
         bool eightBitLutAllowed;
+        // DisplayTail::key() of the tail this processor applies; empty when it applies none.
+        QByteArray tailKey;
 
         DisplayProcessor()
             : cacheHash(0)
@@ -107,10 +171,33 @@ public:
     typedef std::shared_ptr<const TransformProcessor> TransformProcessorPtr;
 
     /**
+     * @brief The file OpenColorIO opens for the name a FileTransform has.
+     **/
+    struct TransformFile {
+        // Empty when there is no such file.
+        std::string path;
+        // Set when the file is inside the config's archive, where path is not one on disk.
+        OCIO_NAMESPACE::ConstConfigIOProxyRcPtr archive;
+        // Of the archived file's content.
+        std::string archiveHash;
+
+        /**
+         * @brief The content of a file inside the archive; empty for one on disk or on failure.
+         **/
+        std::vector<unsigned char> archivedBytes() const;
+    };
+
+    /**
      * @brief How many transform processors stay cached; past it the least recently used is dropped.
      * A caller holding a dropped processor keeps it alive until it lets go.
      **/
     static constexpr std::size_t kTransformCacheCapacity = 256;
+
+    /**
+     * @brief How many display processors with a tail stay cached. Each holds its cubes, several
+     * megabytes, and a changing proof setting makes a new one every time.
+     **/
+    static constexpr std::size_t kDisplayTailCacheCapacity = 8;
     typedef std::function<void()> ConfigChangedCallback;
 
     ProjectColorManagement();
@@ -151,6 +238,29 @@ public:
                                             std::string* error = 0) const;
 
     /**
+     * @brief The same transform followed by \p tail, for a caller that shows it on a monitor. The
+     * view's own colour space tells what its values mean: they are converted through CIE XYZ D65 to
+     * the encoding the tail takes, and limited to 0-1 before a cube. A null \p tail gives the plain
+     * processor.
+     *
+     * When the tail cannot be applied (the view's colour space is data or unknown, or the config
+     * does not relate it to CIE XYZ D65) the plain processor is returned and \p error says why;
+     * its tailKey is then empty. Returns null only when there is no plain processor either.
+     * \p error is emptied on success.
+     **/
+    DisplayProcessorPtr getDisplayProcessor(const std::string& src,
+                                            const std::string& display,
+                                            const std::string& view,
+                                            const std::string& look,
+                                            const DisplayTail::Ptr& tail,
+                                            std::string* error) const;
+
+    /**
+     * @brief How many display processors with a tail are cached, at most kDisplayTailCacheCapacity.
+     **/
+    std::size_t getDisplayTailCacheSize() const;
+
+    /**
      * @brief The processor converting \p src to \p dst. \p context lists the variables set on the
      * config's current context before the processor is built, in order; a processor is cached per
      * set of them.
@@ -165,15 +275,29 @@ public:
      * transform and set of variables until a config loads, so a transform whose result depends
      * on more than its description (a file whose contents changed) needs reloadFile() to be read
      * again. Returns null and fills \p error on failure.
+     *
+     * Never pass a transform holding an in-memory table, such as IccCube::toLut3D(): its
+     * description is only its size and value range, so another table's processor may come back.
+     * A cube for the display goes in a DisplayTail.
      **/
     TransformProcessorPtr getTransformProcessor(const OCIO_NAMESPACE::ConstTransformRcPtr& transform,
                                                 const std::vector<std::pair<std::string, std::string>>& context,
                                                 std::string* error = 0) const;
 
     /**
+     * @brief Finds the file a FileTransform named \p src opens in the loaded config, as
+     * getTransformProcessor() does with the same \p context: variables in the name are expanded,
+     * and a relative name is looked for along the config's search path. OpenColorIO remembers
+     * which files exist until reloadFile().
+     **/
+    TransformFile findTransformFile(const std::string& src,
+                                    const std::vector<std::pair<std::string, std::string>>& context) const;
+
+    /**
      * @brief Makes the next processor of a transform naming the file \p path read it from disk
      * again: clears OpenColorIO's file caches and the config's processor cache, and drops the
      * cached transform processors whose description names \p path, or all of them for an empty one.
+     * Every cached display processor goes too, because it does not tell which files it read.
      **/
     void reloadFile(const std::string& path);
 
@@ -217,17 +341,43 @@ public:
     void notifyConfigChanged();
 
 private:
+    // The state a display processor is built from outside the lock.
+    struct DisplaySource {
+        OCIO_NAMESPACE::ConstConfigRcPtr config;
+        OCIO_NAMESPACE::ConstConfigRcPtr uncachedConfig;
+        bool builtinConfig;
+        U64 reloadCount;
+    };
+
+    // Both need _mutex held.
+    DisplaySource displaySource() const;
+    bool isCurrent(const DisplaySource& source) const;
+
+    DisplayProcessorPtr buildPlainDisplayProcessor(const DisplaySource& source,
+                                                   const std::string& key,
+                                                   const std::string& src,
+                                                   const std::string& display,
+                                                   const std::string& view,
+                                                   const std::string& look,
+                                                   std::string* error) const;
     void rebuildPickingProcessors();
     void rebuildWorkingColorimetry();
 
     mutable QMutex _mutex;
     OCIO_NAMESPACE::ConstConfigRcPtr _config;
+    // A copy of _config without a processor cache: OpenColorIO keys that cache on a transform's
+    // printed text, which cannot tell two in-memory cubes of equal size and value range apart.
+    OCIO_NAMESPACE::ConstConfigRcPtr _uncachedConfig;
+    // Counts reloadFile() calls, so that a processor built across one is not cached.
+    U64 _reloadCount;
     std::string _source;
     std::string _directory;
     std::string _workingSpace;
     OCIO_NAMESPACE::ConstCPUProcessorRcPtr _workingToPicking;
     OCIO_NAMESPACE::ConstCPUProcessorRcPtr _pickingToWorking;
     mutable std::map<std::string, DisplayProcessorPtr> _displayCache;
+    // Most recently used first; short enough to search.
+    mutable std::list<std::pair<std::string, DisplayProcessorPtr>> _displayTailLru;
     mutable std::map<std::string, OCIO_NAMESPACE::ConstCPUProcessorRcPtr> _conversionCache;
     // Most recently used first; the map indexes the list by key.
     typedef std::list<std::pair<std::string, TransformProcessorPtr>> TransformLru;

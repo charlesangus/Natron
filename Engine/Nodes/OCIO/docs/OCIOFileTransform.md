@@ -15,6 +15,13 @@ inverse, with `interpolation` (nearest, linear, tetrahedral or best) and the con
   file's ids.
 - **Reload.** `reload` reads the file again through the project's colour management, so a file
   changed on disk is what the node applies.
+- **ICC profiles.** An ICC profile is read only when it is a matrix profile: three colorant tags
+  and tone curves, as monitor and working-space profiles usually are. A profile with lookup tables,
+  whether alone or beside a matrix, is an error that names the file and the kind, and the input
+  passes through; the node never applies just the matrix of such a profile. A profile is recognised
+  by its content, whatever its suffix, and a `.icc`, `.icm` or `.pf` file that is not a profile is
+  an error too. The file checked is the one the name leads to, through the config's search path and
+  the context variables. Reload checks it again, on every node that reads the same file.
 - **Errors.** A file that cannot be read is a persistent error, and the input passes through.
 - **GPU.** None yet: the node renders on the CPU.
 

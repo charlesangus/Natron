@@ -390,6 +390,13 @@ public:
         }
     }
 
+    // Another node's Reload clears this node's message whatever the file now holds.
+    virtual void onFilesReloaded() OVERRIDE
+    {
+        ImageNode<OP>::onFilesReloaded();
+        refreshStatus();
+    }
+
 protected:
     virtual void initializeKnobs() OVERRIDE
     {

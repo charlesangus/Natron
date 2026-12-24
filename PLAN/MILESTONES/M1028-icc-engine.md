@@ -88,7 +88,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
   - verify: ctest IccCube_Test against direct `IccTransform` on uniform and grey samples: 65 points within 2.0 dE00 max and 0.5 p99; the distance cube misclassifies under 1% at threshold 5; two cubes with equal size and ranges but different content have different keys; cancel returns without a cube.
   - size: M
 
-- [ ] M1028.P2.T2 — Background bake service
+- [x] M1028.P2.T2 — Background bake service
   - files: new Engine/Icc/IccBakeService.{h,cpp}, Tests/IccBakeService_Test.cpp
   - approach:
     - `request(description, callback)` returns at once. It bakes 33 points, calls back, then 65 points and calls back again. Callbacks name the key they belong to.

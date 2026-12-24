@@ -13,3 +13,9 @@ M874 - GeoAttribDelete Node gate1 (run 51482722432, 5d653fdc29) hit the runner l
 
 ### 2026-12-23 change-request (refs M906)
 Tests/gui/m404_geo_solver.py on the M873 - Solver Re-Solve On Node Delete repro gate (run 51482684504, d95817a128): `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` (1.03 s) and `[seek] the GUI thread never stalls for 100 ms or more` (106.0 ms) failed — runner-timing flakes, unrelated to the change. Also `[edit] the scene view shows frame 10` failed from a test race (asked_ms taken after the edit's resync); fixed in the M873 lane.
+
+### 2026-12-23 change-request (refs M779)
+Follow-up from M779 - USD Light Filters: Storm, Cycles and Nucleon Utility ignore USD light filters entirely (probe table in M779's Decisions, gate run 51472111798). New milestone(s) wanted: light-filter support per delegate where the renderer can express it (Cycles light groups/falloff nodes, Storm barn-door/decay approximation, Nucleon Utility in-tree), so the USDLightFilter node's warning can shrink.
+
+### 2026-12-23 change-request (refs M906)
+M779 - USD Light Filters gate2 (run 51472111798, ee1d2760b8): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory and SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit failed then passed on retry. USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed both attempts (1.119 s vs < 1 s), under investigation on the lane.

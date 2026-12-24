@@ -1011,7 +1011,7 @@ future core work has solid ground to build on.
 | M948 | Renderer Material Settings Node | done | - | natron-executor-7 | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
 | M949 | Keyer Node Icons | todo | M317 |  | E3 | F51 |  | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
 | M950 | Background Take Thumbnails | done | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
-| M951 | Photo Print Colour Management Research | doing | M950 | natron-executor-networked-1 | E29 | F64 | response | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
+| M951 | Photo Print Colour Management Research | doing | M950 | natron-executor-networked-1 | E29 | F64 |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 | M959 | RenderScheduler Concurrent Test Latch | todo | - |  | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
 | M960 | Volume Filter Memory And GPU Path | todo | - |  | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | todo | - |  | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
@@ -1349,4 +1349,3 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M951 - Photo Print Colour Management Research:** steering before the report is written. (1) Own printer, a lab, or both, and which papers? (2) Preview and colour-managed export only, or a print dialog too? (3) Finish for the screen then convert, or let the DRT target the paper? (4) Monitor setup: wide-gamut, ICC-calibrated, several screens, X11 or Wayland? (5) Named output recipes holding separate proof and file profiles, with print edits as a separate Take? (6) Any app whose soft proof the user likes or dislikes?

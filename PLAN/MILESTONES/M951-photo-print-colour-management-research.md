@@ -81,3 +81,11 @@ The deliverable is a report with a recommended design for the display config, th
 - 2026-12-23 — Member of F64 - Display Rendering And Print (user chose membership over a plain dependency). It has no code and no member PR: it is `done` when the user's reply to the report is recorded, and nothing merges into the Feature branch for it. Its survey also covers OpenDRT's place in the print chain (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).
 - 2026-12-23 — **Started before F45 lands (user):** the user asked this PM to pick the milestone up while F45 - Photo Library is still at its UAT, and to be consulted during the research so they can steer it. No code is involved, so nothing depends on F45's branch.
 - 2026-12-23 — **Survey and OCIO check done (PM):** notes on the networked host in `.local/tmp/m951/` (`survey-open.md`, `survey-commercial.md`, `ocio.md`). OCIO 2.5.2 loads only matrix/TRC ICC profiles, with no intent or black point control, so printer profiles need lcms2 baking a cube that OCIO applies. Labs sampled supply ICCs for proofing only, so proof and file profiles must be separate settings. The report (P3.T1) waits for the user's steering answers.
+- 2026-12-23 — **Steering answers (user):**
+  - Export and proofing for labs is the priority: a standardised workflow out of the box, with flexibility for power users.
+  - No actual printing: preview and colour-managed export only.
+  - Finish for the screen, then convert to the output profile. Shaping the picture for the paper is at most a later experiment.
+  - X11 only for now. The user's monitor is calibrated, 8-bit; whether it has an ICC profile is unknown.
+  - Per-output edits are separate output nodes inside one Take, not separate Takes.
+  - Named recipes are good if the user can edit them and keep their own store of them.
+  - No app's soft proofing to copy or avoid.

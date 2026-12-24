@@ -51,6 +51,11 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 const char* const kControlsPage = "Controls";
 const char* const kStructureCategory = "Structure";
 
+// The new graph flows left to right, so the output sits right of the input, with room between
+// them for a node; without a GUI the input has no size, so a typical width stands in for it.
+const double kFallbackNodeWidth = 120.;
+const double kInputToOutputGapX = 200.;
+
 bool
 onMainThread()
 {
@@ -539,14 +544,11 @@ KernelGroup::populateNewGraph()
         if (created[i] && (i == 0)) {
             created[i]->setPosition(0., 0.);
         } else if (created[i]) {
-            // The graph flows left to right, so the output sits right of the input, with room
-            // between them for a node; without a GUI the input has no size, so a typical width
-            // stands in for it.
             double width = 0., height = 0.;
             if (created[0]) {
                 created[0]->getSize(&width, &height);
             }
-            created[i]->setPosition(((width > 0.) ? width : 120.) + 200., 0.);
+            created[i]->setPosition(((width > 0.) ? width : kFallbackNodeWidth) + kInputToOutputGapX, 0.);
         }
         const NetworkNode* connector = created[i] ? dynamic_cast<const NetworkNode*>(created[i]->getEffectInstance().get()) : nullptr;
         const KnobStringPtr portName = connector ? std::dynamic_pointer_cast<KnobString>(connector->getAttributeKnob(kKernelGroupParamPortName)) : KnobStringPtr();

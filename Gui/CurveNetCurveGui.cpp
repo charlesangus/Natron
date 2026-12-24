@@ -683,7 +683,7 @@ curveNetPlotValue(const CurveNetSampleSet::SampledCurve& sampled,
         if (frame >= sides.rightFrame) {
             return strided->sample(frame);
         }
-        if (sampled.interpolation() == CurveNetInterpolation::Hold) {
+        if (strided->interpolation() == CurveNetInterpolation::Hold) {
             return sampled.samples().back();
         }
         const double t = (frame - sampled.endFrame()) / (sides.rightFrame - sampled.endFrame());
@@ -701,6 +701,7 @@ CurveNetCurveGui::CurveNetCurveGui(CurveWidget* curveWidget,
     , _set(set)
     , _sampledCurveIndex(sampledCurveIndex)
     , _viewSet()
+    , _strided(nullptr)
     , _outdated(false)
     , _geometryValid(false)
     , _plotBuilds(0)
@@ -720,6 +721,7 @@ CurveNetCurveGui::setSampledCurve(const CurveNetSampleSetConstPtr& set,
     }
     _set = set;
     _sampledCurveIndex = sampledCurveIndex;
+    findStridedCurve();
 }
 
 void
@@ -729,22 +731,30 @@ CurveNetCurveGui::setViewSet(const CurveNetSampleSetConstPtr& viewSet)
         _geometryValid = false;
     }
     _viewSet = viewSet;
+    findStridedCurve();
+}
+
+void
+CurveNetCurveGui::findStridedCurve()
+{
+    _strided = nullptr;
+    if (!_viewSet || !_set || (_sampledCurveIndex >= _set->curveCount())) {
+        return;
+    }
+    const std::string& name = getSampledCurve().name();
+    for (std::size_t i = 0; i < _viewSet->curveCount(); ++i) {
+        if (_viewSet->curve(i).name() == name) {
+            _strided = &_viewSet->curve(i);
+
+            return;
+        }
+    }
 }
 
 const CurveNetSampleSet::SampledCurve*
 CurveNetCurveGui::stridedCurve() const
 {
-    if (!_viewSet) {
-        return nullptr;
-    }
-    const std::string& name = getSampledCurve().name();
-    for (std::size_t i = 0; i < _viewSet->curveCount(); ++i) {
-        if (_viewSet->curve(i).name() == name) {
-            return &_viewSet->curve(i);
-        }
-    }
-
-    return nullptr;
+    return _strided;
 }
 
 double

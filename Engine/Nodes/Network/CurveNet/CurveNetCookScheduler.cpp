@@ -73,8 +73,8 @@ const double kProgressStep = 0.01;
 // A cook over many curves may warn about each; the node shows the first ones.
 const std::size_t kMaxWarningsKept = 16;
 
-// A node of a view's own cook holds at most this many times the samples its view shows, and never
-// fewer than kMinStridedSamples, whatever frames the nodes below it read.
+// A node of a strided view's own cook holds at most this many times the samples its view shows,
+// and never fewer than kMinStridedSamples, whatever frames the nodes below it read.
 const double kStridedSamplesPerShown = 2.;
 const double kMinStridedSamples = 1024.;
 
@@ -751,6 +751,10 @@ CurveNetCookScheduler::Implementation::computeDemands()
             demand.sensitive = inputSensitive;
         } else if (current.hasSettings) {
             demand.sensitive = current.settings.unbounded || (!current.settings.ownRange && inputSensitive);
+        } else {
+            // Settings that resolve by the time it cooks may make it unbounded, so its key tells
+            // apart the frames asked of it rather than share one set between them.
+            demand.sensitive = true;
         }
         demands[node.get()] = demand;
         order.push_back(std::move(current));
@@ -782,15 +786,17 @@ CurveNetCookScheduler::Implementation::computeDemands()
         }
     }
     for (std::vector<Visit>::const_reverse_iterator it = order.rbegin(); it != order.rend(); ++it) {
-        // A node reading far more frames than it is asked for, as one that integrates from the
-        // project start does, reads them at a coarser step, so that a view's cook stays as cheap
-        // at any zoom and any distance from the project range.
+        // In a strided lane, a node reading far more frames than it is asked for, as one that
+        // integrates from the project start does, reads them at a coarser step, so that a wide
+        // view's cook stays as cheap at any zoom. A lane whose views show every frame reads every
+        // frame, however far from the project range, since a history read at a coarser step would
+        // change the values shown at each frame.
         Demand& own = demands[it->node];
         if (apart && own.pinned) {
             // Its set, or that of a node shared with the exact lane above it, would not hold every
             // frame the shared cook needs, under a key that does not tell the two apart.
             own.frames = own.pinnedFrames;
-        } else if (apart && own.sensitive) {
+        } else if (apart && own.sensitive && (lane->step > 1.)) {
             own.frames = withinSamples(own.frames, lane->sampleBudget);
         }
         const CurveNetDemand output = own.frames;

@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -126,19 +127,23 @@ NodeGraph::showCurveViewerInput(int inputNB)
     const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
     const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
     const NodeGuiPtr source = locked ? lockedGui : ((_imp->_selection.size() == 1) ? _imp->_selection.front() : NodeGuiPtr());
-    if (source && network->canView(source->getNode())) {
-        const int index = viewer->revealInput(number);
-        const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
-        const NodePtr current = (index >= 0) ? viewerNode->getInput(index) : NodePtr();
-        if (viewerGui && (index >= 0) && (current != source->getNode())) {
-            const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+    const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
+    if (viewerGui && source && network->canView(source->getNode())) {
+        const std::vector<std::string> ports = viewer->getPorts();
+        const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), CurveNetViewer::inputPortName(number));
+        const bool piped = (port != ports.end()) && (viewerNode->getInput((int)(port - ports.begin())) == source->getNode());
+        if (!piped) {
+            CurveViewerShowInputCommand* const command = new CurveViewerShowInputCommand(this, viewerGui, number, source);
             NodesGuiList touched { viewerGui, source };
-            if (currentGui) {
-                touched.push_back(currentGui);
+            if (const NodeGuiPtr replaced = command->replacedSource()) {
+                touched.push_back(replaced);
             }
-            pushUndoCommand(new ConnectCommand(this, viewerGui, index, currentGui, source), touched);
+            pushUndoCommand(command, touched);
+
+            return true;
         }
     }
+    // Like the image Viewer's active input, only a change that pipes a node is undoable.
     viewer->setShownInput(number);
 
     return true;

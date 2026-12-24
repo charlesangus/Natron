@@ -321,9 +321,10 @@ public:
     /**
      * @brief Callback called when an active node of the collection is deactivated to be
      * destroyed, which does not call notifyNodeDeactivated(). The node already says it is being
-     * destroyed and still says it is active.
+     * destroyed and still says it is active. It may be destroyed from its deleter, with no owner
+     * left to hand out, so only its address is given.
      **/
-    virtual void notifyNodeDestroying(const NodePtr& /*node*/) { }
+    virtual void notifyNodeDestroying(const Node* /*node*/) { }
 
     /**
      * @brief Callback called when an input of the group changed

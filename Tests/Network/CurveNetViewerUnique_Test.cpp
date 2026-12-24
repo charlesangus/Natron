@@ -25,9 +25,11 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <QString>
 #include <QTemporaryDir>
@@ -43,6 +45,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
 
@@ -130,6 +133,62 @@ protected:
         return ::testing::AssertionSuccess();
     }
 
+    static CurveNetViewer* viewerEffectOf(const NodePtr& node)
+    {
+        CurveNetwork* const network = networkOf(node);
+        const NodePtr viewer = network ? network->getCurveViewerNode() : NodePtr();
+
+        return viewer ? dynamic_cast<CurveNetViewer*>(viewer->getEffectInstance().get()) : nullptr;
+    }
+
+    // Pipes the viewer's input 2 from a new Wave, shows it and locks it there; the Wave's name.
+    std::string giveTheViewerAState(const NodePtr& node)
+    {
+        CurveNetViewer* const effect = viewerEffectOf(node);
+        const NodePtr wave = create(PLUGINID_CURVE_WAVE, inside(node));
+        EXPECT_TRUE(effect != nullptr);
+        EXPECT_TRUE(wave != nullptr);
+        if (!effect || !wave) {
+            return std::string();
+        }
+        const NodePtr viewer = networkOf(node)->getCurveViewerNode();
+        const int index = effect->revealInput(2);
+        EXPECT_LE(0, index);
+        EXPECT_TRUE(viewer->connectInput(wave, index));
+        effect->setShownInput(2);
+        effect->setLockedInput(1, wave->getScriptName());
+        EXPECT_TRUE(keepsTheViewerState(node, wave->getScriptName()));
+
+        return wave->getScriptName();
+    }
+
+    // The state giveTheViewerAState() gave, the Wave being waveName inside node.
+    static ::testing::AssertionResult keepsTheViewerState(const NodePtr& node,
+                                                          const std::string& waveName)
+    {
+        CurveNetViewer* const effect = viewerEffectOf(node);
+        if (!effect) {
+            return ::testing::AssertionFailure() << "no viewer";
+        }
+        if (effect->getShownInput() != 2) {
+            return ::testing::AssertionFailure() << "shows input " << effect->getShownInput();
+        }
+        const std::vector<std::string> ports = effect->getPorts();
+        const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), CurveNetViewer::inputPortName(2));
+        if (port == ports.end()) {
+            return ::testing::AssertionFailure() << "input 2 is hidden";
+        }
+        const NodePtr source = networkOf(node)->getCurveViewerNode()->getInput((int)(port - ports.begin()));
+        if (!source || (source->getScriptName() != waveName) || (source->getGroup() != inside(node))) {
+            return ::testing::AssertionFailure() << "input 2 reads " << (source ? source->getFullyQualifiedName() : std::string("nothing"));
+        }
+        if (effect->getLockedInput(1) != waveName) {
+            return ::testing::AssertionFailure() << "input 2 is locked to '" << effect->getLockedInput(1) << "'";
+        }
+
+        return ::testing::AssertionSuccess();
+    }
+
     NodePtr container;
 };
 
@@ -201,6 +260,8 @@ TEST_F(CurveNetViewerUniqueTest, PythonCreatesTheViewerAndRefusesASecond)
 
 TEST_F(CurveNetViewerUniqueTest, SaveAndLoadKeepOneViewer)
 {
+    const std::string waveName = giveTheViewerAState(container);
+    ASSERT_FALSE(waveName.empty());
     const std::string name = container->getScriptName();
     container.reset();
 
@@ -216,10 +277,13 @@ TEST_F(CurveNetViewerUniqueTest, SaveAndLoadKeepOneViewer)
 
     container = project->getNodeByName(name);
     EXPECT_TRUE(holdsItsViewer(container));
+    EXPECT_TRUE(keepsTheViewerState(container, waveName));
 }
 
 TEST_F(CurveNetViewerUniqueTest, APastedNetworkKeepsOneViewer)
 {
+    const std::string waveName = giveTheViewerAState(container);
+    ASSERT_FALSE(waveName.empty());
     Serialization::NodeSerializationPtr copy = std::make_shared<Serialization::NodeSerialization>();
     container->toSerialization(copy.get(), false);
     const NodePtr pasted = create(copy->pluginID, getApp()->getProject(), copy);
@@ -228,6 +292,8 @@ TEST_F(CurveNetViewerUniqueTest, APastedNetworkKeepsOneViewer)
     EXPECT_TRUE(NodeCollection::restoreFromSerialization(copy->children, inside(pasted), true, &moduleUpdatesProcessed));
 
     EXPECT_TRUE(holdsItsViewer(pasted));
+    EXPECT_TRUE(keepsTheViewerState(pasted, waveName));
     EXPECT_TRUE(networkOf(pasted)->getCurveViewerNode() != networkOf(container)->getCurveViewerNode());
     EXPECT_TRUE(holdsItsViewer(container));
+    EXPECT_TRUE(keepsTheViewerState(container, waveName));
 }

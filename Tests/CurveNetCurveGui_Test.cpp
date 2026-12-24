@@ -626,6 +626,23 @@ TEST(CurveNetCurveGuiPlot, StridedSamplesJoinTheExactOnes)
     EXPECT_NEAR(10. + 0.5 * (100. - 10.), curveNetPlotValue(exact, &coarse, 55.), 1e-12);
     EXPECT_EQ(10., curveNetPlotValue(exact, nullptr, 55.));
 
+    // Past the exact samples, the value read back follows the strided curve's interpolation, as
+    // the join drawn there does.
+    CurveNetDescription heldCurve;
+    heldCurve.name = "c";
+    heldCurve.startFrame = -1000.;
+    heldCurve.sampleRate = 24. / 100.;
+    heldCurve.sampleStride = 100.;
+    heldCurve.fps = 24.;
+    heldCurve.unbounded = true;
+    heldCurve.interpolation = CurveNetInterpolation::Hold;
+    for (int i = 0; i <= 20; ++i) {
+        heldCurve.samples.push_back(-1000. + 100. * i);
+    }
+    CurveNetSampleSet heldSet;
+    ASSERT_TRUE(heldSet.addCurve(std::move(heldCurve), &error)) << error;
+    EXPECT_EQ(10., curveNetPlotValue(exact, &heldSet.curve(0), 55.));
+
     CurveNetPlotGeometry alone, joined;
     const CurveNetPlotView view = makeView(-1000., 1000., -1000., 1000., 400, 200);
     buildCurveNetPlot(exact, view, &alone);
@@ -1116,6 +1133,27 @@ TEST_F(CurveNetEditorContextTest, TheViewAsksForRealValuesPastTheProjectRange)
     EXPECT_EQ(CurveNetDemand::frames(768., 1280.), _curves->viewDemand());
     ASSERT_TRUE(pumpUntil([&]() { return curve->getSampledCurve().endFrame() >= 1100. && !scheduler->published(wave).cooking; }));
     EXPECT_NEAR(waveAt(1050.), curve->evaluate(false, 1050.), 1e-9);
+}
+
+TEST_F(CurveNetEditorContextTest, AProjectRangeChangeAsksAgainForTheViewsFrames)
+{
+    KnobInt* const range = dynamic_cast<KnobInt*>(_app->getProject()->getKnobByName("frameRange").get());
+    ASSERT_TRUE(range != nullptr);
+    range->setValue(1, ViewSpec::all(), 0);
+    range->setValue(1000, ViewSpec::all(), 1);
+    const NodePtr container = create(PLUGINID_NATRON_CURVENETWORK, _app->getProject());
+    ASSERT_TRUE(bool(container));
+    const NodePtr wave = create(PLUGINID_CURVE_WAVE, std::dynamic_pointer_cast<NodeCollection>(container->getEffectInstance()));
+    ASSERT_TRUE(bool(wave));
+
+    makeContext(wave);
+    ASSERT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 1; }));
+    _curves->setViewFrames(400., 500.);
+    EXPECT_TRUE(_curves->viewDemand().isEmpty());
+
+    // The view is now past the project range, with no edit of the view to say so.
+    range->setValue(100, ViewSpec::all(), 1);
+    EXPECT_EQ(CurveNetDemand::frames(256., 512.), _curves->viewDemand());
 }
 
 TEST_F(CurveNetEditorContextTest, AWideViewCooksAboutOneSamplePerPixel)

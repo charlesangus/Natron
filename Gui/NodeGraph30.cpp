@@ -311,13 +311,12 @@ NodeGraph::lockViewerInputToSelection(int inputNB)
     if (!locks || (inputNB < 0) || (inputNB >= locks->getLockableInputCount())) {
         return;
     }
+    ViewerInputLockCommand* const command = new ViewerInputLockCommand(this, viewerGui, inputNB, selected);
     NodesGuiList touched { viewerGui, selected };
-    const int index = locks->revealLockableInput(inputNB);
-    const NodePtr current = (index >= 0) ? viewerGui->getNode()->getInput(index) : NodePtr();
-    if (const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr()) {
-        touched.push_back(currentGui);
+    if (const NodeGuiPtr replaced = command->replacedSource()) {
+        touched.push_back(replaced);
     }
-    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, inputNB, selected), touched);
+    pushUndoCommand(command, touched);
 }
 
 void

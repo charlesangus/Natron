@@ -663,6 +663,7 @@ CurveWidget::centerOn(double xmin,
         _imp->zoomCtx.fill(xmin, xmax, ymin, ymax);
     }
     _imp->zoomOrPannedSinceLastFit = false;
+    _imp->hasFit = true;
     _imp->lastFit = QRectF(QPointF(xmin, ymin), QPointF(xmax, ymax));
 
     refreshDisplayedTangents();
@@ -853,7 +854,7 @@ CurveWidget::resizeGL(int width,
     // Refitting the curves would move the view whenever a cook gives them new bounds; the
     // rect framed last is what the user chose to look at.
     const QRectF fit = _imp->lastFit;
-    if (fit.isNull()) {
+    if (!_imp->hasFit) {
         centerOn(std::vector<CurveGuiPtr>(), true);
     } else {
         centerOn(fit.left(), fit.right(), fit.top(), fit.bottom());

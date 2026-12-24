@@ -768,15 +768,53 @@ public:
     virtual void undo();
     virtual void redo();
 
+    /**
+     * @brief The node the lock unpipes from the viewer input, if any.
+     **/
+    NodeGuiPtr replacedSource() const;
+
 private:
     void setLock(const std::string& name);
 
     NodeGuiWPtr _viewer;
+    NodeGuiWPtr _replaced;
     int _inputNb;
     bool _locking;
     std::string _oldLock, _newLock;
     int _oldActiveA, _oldActiveB;
     int _oldShown;
+    std::vector<std::string> _oldPorts, _newPorts; //< of a viewer whose inputs are ports
+};
+
+/**
+ * @brief Pipes a Curve Viewer's input number from a node, showing its port first when it is
+ * hidden, and shows that input.
+ **/
+class CurveViewerShowInputCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(CurveViewerShowInputCommand)
+
+public:
+    CurveViewerShowInputCommand(NodeGraph* graph,
+                                const NodeGuiPtr& viewer,
+                                int number,
+                                const NodeGuiPtr& source,
+                                QUndoCommand* parent = 0);
+
+    virtual void undo();
+    virtual void redo();
+
+    /**
+     * @brief The node the command unpipes from the input, if any.
+     **/
+    NodeGuiPtr replacedSource() const;
+
+private:
+    NodeGuiWPtr _viewer;
+    NodeGuiWPtr _replaced;
+    int _number;
+    int _oldShown;
+    std::vector<std::string> _oldPorts, _newPorts;
 };
 
 NATRON_NAMESPACE_EXIT

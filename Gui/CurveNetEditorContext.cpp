@@ -379,6 +379,8 @@ CurveNetEditorContext::refreshSubscription()
         double projectStart = 1., projectEnd = 1.;
         if (project) {
             project->getFrameRange(&projectStart, &projectEnd);
+            // Whether a view is cooked apart, and at what step, depends on the project range.
+            QObject::connect(project.get(), &Project::frameRangeChanged, this, &CurveNetEditorContext::onProjectFrameRangeChanged, Qt::UniqueConnection);
         }
         _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), CurveNetDemand(), _viewColumns);
         _subscription = scheduler->subscribe(followed, [this]() { onPublished(); }, _viewDemand);
@@ -462,6 +464,15 @@ CurveNetEditorContext::onViewDemandTimeout()
     double left = 0., right = 0.;
     if (_curveWidget->visibleFrames(&left, &right)) {
         setViewFrames(left, right);
+    }
+}
+
+void
+CurveNetEditorContext::onProjectFrameRangeChanged(int /*first*/,
+                                                  int /*last*/)
+{
+    if (!_viewFrames.isEmpty()) {
+        setViewFrames(_viewFrames.startFrame, _viewFrames.endFrame, _viewColumns);
     }
 }
 

@@ -128,9 +128,11 @@ class CurveNetCookable;
  *    far views of every frame, each shared by the subscriptions asking for it, with its own
  *    records and tasks. Cooking those with the project range would cook every frame between.
  *    The subscriber sees that cook's set as Published::viewSet.
- *  - The step passes up to the inputs unchanged, but a node reading more than a few times the
- *    samples its view shows reads its inputs at a coarser step, so that the cost of a strided
- *    cook stays near the width of the view whatever frames it shows.
+ *  - The step passes up to the inputs unchanged, but in a strided cook a node reading more than a
+ *    few times the samples its view shows reads its inputs at a coarser step, so that the cost of
+ *    a strided cook stays near the width of the view whatever frames it shows. The cook of far
+ *    views of every frame reads every frame its nodes ask for, from the project start for a
+ *    history operator, so that each frame shown is exact.
  *  - The nodes whose cook does not depend on the frames asked share their sets with the exact
  *    cooks. The other strided sets are cached under a key holding the step, never under the content
  *    hash alone, and post no message on the nodes.

@@ -101,6 +101,7 @@ CurveWidgetPrivate::CurveWidgetPrivate(Gui* gui,
     , savedTexture(0)
     , sizeH()
     , zoomOrPannedSinceLastFit(false)
+    , hasFit(false)
     , lastFit()
     , paintedLeft(0.)
     , paintedRight(0.)

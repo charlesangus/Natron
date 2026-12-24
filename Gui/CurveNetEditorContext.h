@@ -187,6 +187,8 @@ private Q_SLOTS:
 
     void onViewDemandTimeout();
 
+    void onProjectFrameRangeChanged(int first, int last);
+
     void onFollowedDeactivated();
 
     void onCookIsSlow();

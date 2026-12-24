@@ -281,9 +281,12 @@ public:
                              const QColor& color);
 
 private:
+    void findStridedCurve();
+
     CurveNetSampleSetConstPtr _set;
     std::size_t _sampledCurveIndex;
     CurveNetSampleSetConstPtr _viewSet;
+    const CurveNetSampleSet::SampledCurve* _strided; //< in _viewSet, by the sampled curve's name
     bool _outdated;
     CurveNetPlotGeometry _geometry;
     CurveNetPlotView _geometryView;

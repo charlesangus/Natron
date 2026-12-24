@@ -38,6 +38,8 @@ The operator set for F32 - Curve Networks, plus a kernel path for curves. M486 -
 - 2026-12-23 — (user) Curve Editor view: try both approaches for comparison in UAT. (A) a Viewed flag on one curve node per network (default Output); (B) a Curve Viewer node inside curve networks with numbered inputs, number keys switch the shown input like the image viewer. When a network has a Curve Viewer node it drives the editor; otherwise the Viewed flag does. Either way panels opening/closing and node add/delete no longer change what is shown or the zoom; reframe only on F/A or when the viewed node/input changes; curve colours are stable per name.
 - 2026-12-23 — (user) Wide Curve Editor views: past the project range, a wide view cooks unbounded curves at about one sample per pixel instead of every frame, so cost stays bounded at any zoom; where individual frames are visible, values are per frame and exact.
 - 2026-12-23 — (PM, from the user's viewer semantics) A curve network's viewed curves (Curve Viewer's shown input, else the Viewed node) draw in the Curve Editor with no row selected, like the image viewer shows its input; selection still picks, highlights and decides F framing. Ordinary knob curves keep select-to-show. Unbounded curves frame on the project range for F/A.
+- 2026-12-24 — UAT round 2 (user, build 96c075bc38): keep the **Curve Viewer node**, drop the Viewed flag (approach A). Viewer polish, in this milestone: (1) creating it with a node selected whose output is connected must not insert it in-line (it has no output); (2) every Curve Network always has exactly one Curve Viewer, created with the network; (3) viewer lock like the image Viewer's; (4) it must be able to view the Output node (default connection) — user suggests it attach to a whole node rather than a port, avoiding a special case; (5) viewer pipes hidden unless the viewer is selected; (6) viewing a node shows every curve in a distinct readable colour (some drew black on the dark background).
+
 ## Phase 488.1: Operator Foundation
 
 - [x] M488.P1.T1 — Shared operator attributes and a per-curve cook helper
@@ -216,27 +218,27 @@ Every node task in this phase and the next two does the same set of things. It c
 
 ## Phase 488.7: UAT Round 1 — Unbounded Generators And A Stable Curve Editor
 
-- [ ] M488.P7.T1 — Demand pass
+- [x] M488.P7.T1 — Demand pass
   - files: `Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.{h,cpp}`, `CurveNetCookable.h`, `CurveNetCookContext.h`, `Tests/CurveNet*_Test.cpp`
   - approach: Before cooking, compute each node's demanded frame range top-down from the roots (Output, export, the Curve Editor's view). Add `inputDemand(outputDemand, input)` to cookables (identity by default). Key cooks on (hash, demand).
   - verify: gtest: same hash with a new demand recooks; unchanged demand reuses the cook.
   - size: L
-- [ ] M488.P7.T2 — Unbounded range mode
+- [x] M488.P7.T2 — Unbounded range mode
   - files: `CurveNetNode.{h,cpp}`, `CurveNetSampleSet.h`, generator nodes
   - approach: Add Unbounded to the Curve page range choice, the generators' default. Unbounded curves carry the flag and a nominal range (the project range); they cook exactly the demanded frames.
   - verify: gtest: Wave -> Shift +50 equals Wave at f-50 on every project frame to 1e-12.
   - size: M
-- [ ] M488.P7.T3 — Per-operator input demand
+- [x] M488.P7.T3 — Per-operator input demand
   - files: Shift, Stretch, Filter, Slope, Cycle, Resample, Lag, Spring, Area, Align/Merge and the other operators under `Engine/Nodes/Network/CurveNet/`
   - approach: Map output demand to input demand per operator (point-wise pass-through, Shift subtracts its offset, filters widen by width, Stretch scales). Absolute/End Position and history operators start an unbounded input at the project range start.
   - verify: one exactness gtest per operator family.
   - size: L
-- [ ] M488.P7.T4 — Editor view drives demand; unbounded display
+- [x] M488.P7.T4 — Editor view drives demand; unbounded display
   - files: `Gui/CurveNetCurveGui.cpp`, `Gui/CurveNetEditorContext.cpp`
   - approach: Add the editor's visible range, rounded to blocks, to the viewed node's demand; draw unbounded curves without the extend tint.
   - verify: Xvfb: pan past the project range and read real Wave values there.
   - size: M
-- [ ] M488.P7.T5 — Stable Curve Editor view: Viewed flag and Curve Viewer node
+- [x] M488.P7.T5 — Stable Curve Editor view: Viewed flag and Curve Viewer node
   - files: `Gui/CurveEditor.cpp`, `Gui/CurveWidget.cpp`, `Gui/CurveNetEditorContext.cpp`, `Engine/Nodes/Network/CurveNet/CurveNetwork.cpp`, node-graph tile flag drawing, a new `curve_Viewer` node, `Tests/gui/curve_editor_view.py` (new)
   - approach: Viewed flag (hotkey + menu, default Output) and a Curve Viewer node with numbered inputs (number keys switch, like the image viewer); the Curve Viewer node drives the editor when present. Panels of nodes inside a network add no rows; removing a row never recentres; cooks never reframe; F/A or a viewed change reframes; stable colour per curve name.
   - verify: GUI script: add, delete and open nodes and check the editor's zoom and shown curves are unchanged; switching Viewer inputs by number key changes the shown curve; screenshots of both approaches.

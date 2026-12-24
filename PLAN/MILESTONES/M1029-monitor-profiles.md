@@ -112,3 +112,4 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 
 - 2026-12-23 — X11 only for now; Automatic, Choose File or None (user; `DECISIONS/2026-12-23-photo-print-colour-management-report.md`).
 - 2026-12-23 — The no-profile message names the current display instead of saying sRGB: with no profile, Natron assumes the screen matches the chosen OCIO display, whichever it is (planner).
+- 2026-12-24 — **The user's own monitor doesn't matter (user):** design for the general case; don't ask for their profile or calibration target.

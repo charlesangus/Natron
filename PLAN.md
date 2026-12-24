@@ -464,7 +464,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | done | M292, M474 | | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | done | M292 | | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | done | M292, M473, M474, M476 | natron-executor-4 | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | doing | M291, M292, M293, M473, M474, M475, M476 | natron-executor-6 | E24 | F13 | response | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -1381,7 +1381,6 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M478 - Cinema And Vintage Lens Prescriptions:** quality limits for reconstructed lenses; PM recommends yes to all four. (1) Apply the "no blurrier than 2.5x the seed design" limit only above 0.045 mm: passes Cooke Anamorphic/i 32mm, 50mm and full-frame 40mm, and Speed Panchro 32mm. (2) Allow 0.08 mm of blur instead of 0.06 mm for fast vintage spherical lenses: passes Helios 40, K35 35mm and 55mm, Super Speed Mk1 35mm. (3) Allow 0.075 mm at the edge of the field for anamorphics and Panchro Classic: with (1), passes Remus 100mm, Panchro Classic 32mm and LOMO 35NAS4 75mm. (4) Drop what still fails. All eleven would still have to pass the engine bake.
 
 - **M870 - Point Normals Icon** (natron-executor-2, 2026-12-24): approve the new point-normals icon (two dots with up arrows) from the display-bar screenshot, or enlarge the dots from r=1.6 to about 2–2.5 first (review finding on PR #786)?
 - **M899 - Collapsible Viewer Warning Banner** (natron-executor-2, 2026-12-24): approve the collapsed and expanded banner from the screenshots (a fresh narrow-viewer one follows)?

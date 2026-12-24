@@ -62,3 +62,4 @@ Code: read from `feature/f45-photo-library`, which must land first. `NativeWrite
 ## Decisions
 
 - 2026-12-23 — Needs M1028 - ICC Engine for the built-in profiles and hashing, which the report's table did not list; a second copy of either would have to be removed later (planner).
+- 2026-12-24 — **Ships with F64 - Display Rendering And Print (user):** not split out to main ahead of the Feature.

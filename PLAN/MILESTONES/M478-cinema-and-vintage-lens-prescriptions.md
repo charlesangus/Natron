@@ -150,7 +150,7 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: the GUI script passes, and its screenshots are collected for F13 - ZDefocus Rework's UAT; `ctest -R Optics` passes.
   - size: M
 
-**Verification gate:** the full build and `ctest -R Optics` pass, with biconic/toroidal GPU parity on RADV; every approved lens is in the archive and passes the EFL, f-number and focus checks; the user approved the candidate list (recorded in `## Decisions`); the GUI screenshots are collected at F13 - ZDefocus Rework's UAT.
+**Verification gate:** the full build and `ctest -R Optics` pass, with biconic/toroidal GPU parity on RADV; every approved lens is in the archive and passes the EFL, f-number and focus checks, except reconstructions dropped after round 3 (see `## Decisions`); the user approved the candidate list (recorded in `## Decisions`); the GUI screenshots are collected at F13 - ZDefocus Rework's UAT.
 
 ## Decisions
 
@@ -191,3 +191,5 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 - 2026-12-24 — **Seven round-2 lenses shipped (PM):** ff9de1445b adds Proteus 45 and 60, Nanomorph 35, K35 85, Remus 65, Cooke 100 and Venus 75 (79 patent and reconstructed lenses). Laowa reconstructions go under the existing "Venus Laowa" vendor. Panavision C40 is held: 20 failed chief-ray entries exactly on the image-circle edge in the engine bake.
 - 2026-12-24 — **Reconstruction round 3 (PM):** 2 of 11 pass (Kowa Prominar 40, Venus 50), engine bake pending; VM destroyed, results in `.local/tmp/m478/vm/round3` on the networked host. LOMO 35BAS10-1 misses only by 0.012 mm of coverage. Mercury 36, Saturn 35, Venus 35 and Technovision 32 end 2.1 to 2.6 mm short of the image-circle edge, so no blur limit admits them. No round 4 planned.
 - 2026-12-24 — **Venus 50 shipped, Kowa 40 and C40 held (PM):** fd004fbca9 (80 patent and reconstructed lenses). Both held lenses reach the image-circle edge, but the engine's x-axis object-height search in LensTable.cpp gives up after 20 iterations at about 13.7 of 14.4 mm. Fix: walk the symmetric chief ray out from the last solved one, as chief2 already does.
+- 2026-12-24 — **Quality limits (user: yes to all):** (1) the 2.5x-the-seed blur limit applies only above 0.045 mm; (2) fast vintage spherical lenses may have 0.08 mm of blur instead of 0.06 mm; (3) anamorphics and the Panchro Classic may have 0.075 mm at the edge of the field; (4) a reconstruction that still fails after round 3 is dropped, although the approved list has it. This replaces "every approved lens ships" in the gate.
+- 2026-12-24 — **LOMO 35BAS10-1 (PM):** passes `--check` with no limit loosened after a restart that scored the real image end; engine bake pending. The coverage figure the tool prints is a softened score, not millimetres (this lens was 0.25 mm short when it read 0.012).

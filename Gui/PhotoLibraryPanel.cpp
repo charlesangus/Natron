@@ -263,6 +263,13 @@ public:
         form->addRow(tr("Date Template:"), dateTemplate);
         layout->addLayout(form);
 
+        problem = new QLabel(this);
+        problem->setObjectName(QStringLiteral("photoImportProblem"));
+        problem->setWordWrap(true);
+        problem->setStyleSheet(QStringLiteral("color: #e05050;"));
+        problem->hide();
+        layout->addWidget(problem);
+
         QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
         buttons->button(QDialogButtonBox::Ok)->setText(tr("Import"));
         layout->addWidget(buttons);
@@ -292,19 +299,19 @@ public:
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
             if (sources->count() == 0) {
-                QMessageBox::warning(this, tr("Import Photos"), tr("Add at least one source folder."));
+                showProblem(tr("Add at least one source folder."));
 
                 return;
             }
             if (mode->currentIndex() == 1) {
                 if (destination->text().trimmed().isEmpty()) {
-                    QMessageBox::warning(this, tr("Import Photos"), tr("Choose a destination folder for the copies."));
+                    showProblem(tr("Choose a destination folder for the copies."));
 
                     return;
                 }
-                const std::string problem = PhotoImport::checkDateTemplate(dateTemplate->text().toStdString());
-                if (!problem.empty()) {
-                    QMessageBox::warning(this, tr("Import Photos"), fromStd(problem));
+                const std::string templateProblem = PhotoImport::checkDateTemplate(dateTemplate->text().toStdString());
+                if (!templateProblem.empty()) {
+                    showProblem(fromStd(templateProblem));
 
                     return;
                 }
@@ -334,6 +341,15 @@ public:
     QComboBox* mode;
     QLineEdit* destination;
     QLineEdit* dateTemplate;
+
+private:
+    void showProblem(const QString& text)
+    {
+        problem->setText(text);
+        problem->show();
+    }
+
+    QLabel* problem;
 };
 
 QString
@@ -1708,7 +1724,7 @@ void
 PhotoLibraryPanel::Implementation::showError(const QString& text)
 {
     showMessage(text);
-    Dialogs::errorDialog(NATRON_APPLICATION_NAME, text.toStdString());
+    Notifications::error(tr("Library").toStdString(), text.toStdString());
 }
 
 void

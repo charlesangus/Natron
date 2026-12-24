@@ -53,7 +53,6 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
-#include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSpinBox>
 #include <QtWidgets/QToolButton>
@@ -119,6 +118,7 @@ struct PhotoExportDialog::Implementation {
     QLineEdit* fileName = nullptr;
     QComboBox* conflict = nullptr;
     QLabel* summary = nullptr;
+    QLabel* notice = nullptr;
     QPushButton* exportButton = nullptr;
     QTimer* replanTimer = nullptr;
     QTimer* describeTimer = nullptr;
@@ -152,6 +152,7 @@ struct PhotoExportDialog::Implementation {
     void cancelPlan();
     void showSummary();
     void reportBackup(const std::string& backup, const QString& title);
+    void showNotice(const QString& text);
 };
 
 void
@@ -248,7 +249,7 @@ PhotoExportDialog::Implementation::saveAsNew()
     std::string backup;
     const std::string error = saveExportPresets(exportPresetsFile(), presets, &backup);
     if (!error.empty()) {
-        QMessageBox::warning(q, tr("Save Preset"), fromStd(error));
+        showNotice(tr("Save Preset: %1").arg(fromStd(error)));
 
         return;
     }
@@ -274,7 +275,7 @@ PhotoExportDialog::Implementation::removePreset()
         error = loadExportPresets(exportPresetsFile(), &presets);
     }
     if (!error.empty()) {
-        QMessageBox::warning(q, tr("Delete Preset"), fromStd(error));
+        showNotice(tr("Delete Preset: %1").arg(fromStd(error)));
     }
     fillPresetCombo(QString());
     showPreset(presets.empty() ? PhotoExportPreset() : presets[presetCombo->currentIndex()]);
@@ -285,8 +286,15 @@ void
 PhotoExportDialog::Implementation::reportBackup(const std::string& backup, const QString& title)
 {
     if (!backup.empty()) {
-        QMessageBox::information(q, title, tr("The export presets file could not be read completely, so it was kept as %1 before being replaced.").arg(fromStd(backup)));
+        showNotice(title + QStringLiteral(": ") + tr("The export presets file could not be read completely, so it was kept as %1 before being replaced.").arg(fromStd(backup)));
     }
+}
+
+void
+PhotoExportDialog::Implementation::showNotice(const QString& text)
+{
+    notice->setText(text);
+    notice->show();
 }
 
 void
@@ -520,6 +528,12 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     _imp->summary->setWordWrap(true);
     layout->addWidget(_imp->summary);
 
+    _imp->notice = new QLabel(this);
+    _imp->notice->setObjectName(QStringLiteral("photoExportNotice"));
+    _imp->notice->setWordWrap(true);
+    _imp->notice->hide();
+    layout->addWidget(_imp->notice);
+
     if (!skipped.empty()) {
         layout->addWidget(new QLabel(tr("Not exported:"), this));
         QListWidget* list = new QListWidget(this);
@@ -541,7 +555,7 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
 
     std::string error = loadExportPresets(exportPresetsFile(), &_imp->presets);
     if (!error.empty()) {
-        QTimer::singleShot(0, this, [this, error]() { QMessageBox::warning(this, tr("Export Presets"), fromStd(error)); });
+        _imp->showNotice(tr("Export Presets: %1").arg(fromStd(error)));
     }
     _imp->fillPresetCombo(QSettings().value(QString::fromUtf8(kLastPresetKey)).toString());
     _imp->showPreset(_imp->presets[_imp->presetCombo->currentIndex()]);

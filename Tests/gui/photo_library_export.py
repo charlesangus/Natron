@@ -6,8 +6,7 @@ Asserts, on a catalog of 3 imported 3000x2000 images without takes:
   - with img_000 and img_001 selected, Export... opens the Export dialog, the Web JPEG 2048 preset
     can be picked, and with a destination folder set the dialog counts 2 files to write;
   - the colourspace dropdown starts with Match the Viewer, which the built-in preset keeps, then the
-    output's own colourspace and the config's spaces; Bake the View into EXR is usable only while
-    matching the viewer;
+    output's own colourspace and the config's spaces, and there is no option to bake the view;
   - Export runs in the queue under the grid, which ends with no error and 2 files written; the
     queue has no progress bar or cancel button of its own, and the renders show as tasks of the
     Progress panel;
@@ -174,9 +173,8 @@ try:
             file_name = hold(dialog.findChild(QLineEdit, "photoExportFileName"))
             browse = hold(dialog.findChild(QToolButton, "photoExportBrowse"))
             colourspace = hold(dialog.findChild(QComboBox, "photoExportColourspace"))
-            bake = hold(dialog.findChild(QCheckBox, "photoExportViewForSceneReferred"))
-            require(None not in (file_name, browse, colourspace, bake),
-                    "the dialog has the file name, browse, colourspace and bake-the-view controls")
+            require(None not in (file_name, browse, colourspace), "the dialog has the file name, browse and colourspace controls")
+            check(dialog.findChild(QCheckBox, "photoExportViewForSceneReferred") is None, "the dialog has no bake-the-view option")
             check(folder.text() == "", "the built-in preset's folder is empty, not a token (%r)" % folder.text())
             check("/" in file_name.text() and "{" in file_name.text(),
                   "the built-in preset's subfolders live in the file name (%r)" % file_name.text())
@@ -187,9 +185,7 @@ try:
                   "the colourspace dropdown starts with Match the Viewer, then the output's own, then the config's spaces (%d: %r)"
                   % (colourspace.count(), [colourspace.itemText(i) for i in range(min(3, colourspace.count()))]))
             check(colourspace.currentIndex() == 0, "the built-in preset matches the viewer")
-            check(bake.isEnabled() and not bake.isChecked(), "Bake the View into EXR is usable and off while matching the viewer")
             colourspace.setCurrentIndex(1)
-            check(not bake.isEnabled(), "Bake the View into EXR is off limits with the output's own colourspace")
             space = colourspace.itemData(2)
             colourspace.setCurrentIndex(2)
             other = combo.findText("Full TIFF 16-bit")

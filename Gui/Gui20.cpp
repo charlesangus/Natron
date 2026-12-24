@@ -1142,7 +1142,7 @@ Gui::saveProject()
             if (getApp()->getCurrentTake(&take)) {
                 const std::string error = recordTakeSaved(getApp(), take);
                 if (!error.empty()) {
-                    Dialogs::warningDialog(NATRON_APPLICATION_NAME, error);
+                    Notifications::warning(tr("Save Take").toStdString(), error);
                 }
             }
             QString file = projectPath + projectFilename;
@@ -1287,7 +1287,7 @@ Gui::versionUpTake()
     const std::string error = NATRON_NAMESPACE::versionUpTake(getApp(), &saved);
 
     if (!error.empty()) {
-        Dialogs::errorDialog(NATRON_APPLICATION_NAME, error);
+        Notifications::error(tr("Version Up").toStdString(), error);
 
         return;
     }
@@ -1302,7 +1302,8 @@ Gui::saveAsTake()
 
     dialog.setObjectName(QString::fromUtf8("SaveAsTakeDialog"));
     dialog.setWindowTitle(tr("Save As Take"));
-    dialog.setLabelText(tr("Take name (letters, digits, _ and -):"));
+    const QString prompt = tr("Take name (letters, digits, _ and -):");
+    dialog.setLabelText(prompt);
     while (dialog.exec() == QDialog::Accepted) {
         TakeName saved;
         const std::string error = NATRON_NAMESPACE::saveAsTake(getApp(), dialog.textValue().trimmed().toStdString(), &saved);
@@ -1312,7 +1313,8 @@ Gui::saveAsTake()
 
             return;
         }
-        Dialogs::errorDialog(NATRON_APPLICATION_NAME, error);
+        // The dialog reopens at once, so the error goes in its label where it stays in view.
+        dialog.setLabelText(QString::fromStdString(error) + QLatin1String("\n\n") + prompt);
     }
 }
 

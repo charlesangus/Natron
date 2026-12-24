@@ -642,7 +642,7 @@ future core work has solid ground to build on.
 | M887 | Pyro Shaping Microsolvers | done | M884 | natron-executor-8 | E22 | F35 | | [M887-pyro-shaping-microsolvers.md](PLAN/MILESTONES/M887-pyro-shaping-microsolvers.md) |
 | M888 | Volume Blur And Sharpen | done | - | natron-executor-8 | E22 | F35 | | [M888-volume-blur-and-sharpen.md](PLAN/MILESTONES/M888-volume-blur-and-sharpen.md) |
 | M889 | Pyro Sharpen And Speed Limit Microsolvers | done | M884, M888 | natron-executor-8 | E22 | F35 | | [M889-pyro-sharpen-and-speed-limit-microsolvers.md](PLAN/MILESTONES/M889-pyro-sharpen-and-speed-limit-microsolvers.md) |
-| M890 | Pyro Field Wrangle | doing | M884 | natron-executor-8 | E22 | F35 | | [M890-pyro-field-wrangle.md](PLAN/MILESTONES/M890-pyro-field-wrangle.md) |
+| M890 | Pyro Field Wrangle | done | M884 | natron-executor-8 | E22 | F35 | | [M890-pyro-field-wrangle.md](PLAN/MILESTONES/M890-pyro-field-wrangle.md) |
 | M891 | Volume Visualize | done | - | natron-executor-8 | E22 | F35 | | [M891-volume-visualize.md](PLAN/MILESTONES/M891-volume-visualize.md) |
 | M892 | Volume Activate, Vector And Precision Ops | done | M884 | natron-executor-8 | E22 | F35 | | [M892-volume-activate-vector-and-precision-ops.md](PLAN/MILESTONES/M892-volume-activate-vector-and-precision-ops.md) |
 | M893 | Volume Look In USDVolumeMaterial | doing | M884, M897 | natron-executor-8 | E22 | F35 | | [M893-volume-look-in-usdvolumematerial.md](PLAN/MILESTONES/M893-volume-look-in-usdvolumematerial.md) |

@@ -1,5 +1,6 @@
 ## Pending
 
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle PR CI (run 51439052865, 5885013e61): passed only on retry: NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayLooksTest, USDRenderMoonRayTest (refs M908).
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 7 (run 51442672926, 529f2fa55e): passed only on retry: NatronUtilityRasterPart4, USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41.5 s, refs M908), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (96 s).
 - [ ] 2026-12-23 change-request (natron-executor-4) refs: M1015
   Tag the follow-up row M1015 - Gate Flakes Round 3 with Epic E14 (same as M906 - Gate Flakes Round 2).

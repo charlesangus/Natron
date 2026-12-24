@@ -95,13 +95,6 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 - 2026-12-24 · test-failure · refs M916, M632 · natron-executor-3
   M632 - Linear Input Data Refresh gate 51539044575: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM; no GUI script ran. Rerunning failed jobs.
 
-### 2026-12-24 — test-failure: runner link OOM on M873 gate2
-- type: test-failure
-- refs: M916
-- from: natron-executor-6
-
-Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789) died linking Tests/Tests: `ld terminated with signal 9 [Killed]`. Rerun with --failed.
-
 ### 2026-12-24 — test-failure: GeoAttribDelete debug assert in PR CI
 - type: test-failure
 - refs: M874
@@ -144,11 +137,6 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - from: natron-executor-7
 - F45 - Stills Library gate (run 51517297327, 40425c74be): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (`reads >= 50` got 14 in 466 ms on the optimised build). The branch touches no Geo code; the test's writer holds the mutex across serve and sync, so the reader starves on an unfair `std::mutex`. Needs a fairer handoff in the test (from M720 - Level-Set Isosurface Display). `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` passed only on retry again.
-
-### 2026-12-24 — flake — M785 - Viewer Surface Snapping PR CI 51543333103 (debug ctest)
-- refs: M906
-- USDRenderMoonRayTest (abort) failed in the main pass (115 s), passed on rerun.
-- USDTexturePaintPrepareTest (300 s) and USDTexturePaintTest (600 s) timed out in the main pass, passed on rerun (330 s). Main's CI 51478804851 passes them at 193/300 s and 490/600 s, so both run close to their limits under debug; consider raising the timeouts or slimming the tests (F11 - Texture Painting).
 
 ### 2026-12-24T07:17:17-05:00 — info
 - refs: none

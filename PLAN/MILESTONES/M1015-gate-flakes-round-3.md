@@ -5,6 +5,7 @@
 Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which closed the round-2 set; these were reported while it shipped.
 
 ## Sightings (2026-12-23)
+- `USDTexturePaintPrepareTest` (300 s limit) and `USDTexturePaintTest` (600 s) timed out in the main pass of M785 - Viewer Surface Snapping PR CI 51543333103 (debug), passed on rerun at 330 s. Main CI 51478804851 runs them at 193/300 s and 490/600 s, so under debug they sit near their limits: raise the timeouts or slim the tests.
 - `GeoWrangleGpuTest` — SEGFAULT on first try, passed on retry: M916 gate 4 (run 51421381317, release); F38 main-sync rerun (run 51399425633); M893 gate 5 (run 51420134262). A real crash, not a timeout: start with a core or stack from the stall log dir.
 - `USDRenderNodeTest.AConvergedProgressiveNatronUtilityRenderLetsALostGpuRecover` (64 s) and `WarpChainAbortLatencyTest.STMapReturnsPromptlyAfterAnAbort` (3.8 s): M890 gate 4 (run 51419018776).
 - `USDRenderNodeTest` (case not named): F38 main-sync rerun (run 51399425633).

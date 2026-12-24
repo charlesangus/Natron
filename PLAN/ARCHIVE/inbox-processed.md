@@ -3974,3 +3974,6 @@ M779 - USD Light Filters gate1 (run 51460612372) failed in Dev image: check_mani
 
 - **2026-12-23 · flake · refs M908** — from natron-executor-1. M735 - UV View Display phase-1 gate (run 51502280091, 6c9987647d): USDRenderMoonRayTest failed in shard 2 (108 s, "{sendFailed} Message send from computation failed for ProgressiveFrame"), passed on retry; the branch does not touch MoonRay or USDRender.
 - drained 2026-12-23 by /cat-plan: added to M908 - MoonRay First Pass Blocks Cancel evidence.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial PR CI (run 51475635536, 079ef3430b): passed only on retry: NatronUtilityGoldenTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayTest (refs M908).
+- drained 2026-12-23 by /cat-plan: added to M1015 - Gate Flakes Round 3 and, for MoonRay, M908 - MoonRay First Pass Blocks Cancel.

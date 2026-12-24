@@ -10,3 +10,6 @@ slang_add_kernel(fluid2d_curl Kernels/fluid2d.slang ENTRY fluid2d_curl FLAGS -fp
 slang_add_kernel(fluid2d_confinement_force Kernels/fluid2d.slang ENTRY fluid2d_confinement_force FLAGS -fp-mode precise REGISTRY NatronGpu)
 slang_add_kernel(fluid2d_confinement_apply Kernels/fluid2d.slang ENTRY fluid2d_confinement_apply FLAGS -fp-mode precise REGISTRY NatronGpu)
 slang_add_kernel(fluid2d_turbulence Kernels/fluid2d.slang ENTRY fluid2d_turbulence FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(fluid2d_combustion Kernels/fluid2d.slang ENTRY fluid2d_combustion FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(fluid2d_source_velocity Kernels/fluid2d.slang ENTRY fluid2d_source_velocity FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(fluid2d_wind Kernels/fluid2d.slang ENTRY fluid2d_wind FLAGS -fp-mode precise REGISTRY NatronGpu)

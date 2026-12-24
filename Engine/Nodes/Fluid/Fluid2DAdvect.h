@@ -42,7 +42,7 @@ struct Fluid2DAdvectParams {
 };
 
 /**
- * @brief Carries density, temperature and both velocity components along the grid's own
+ * @brief Carries density, temperature, fuel, flame and both velocity components along the grid's own
  * velocity for one step, every field from the same old velocity. MacCormack and BFECC correct
  * the semi-Lagrangian error with a backward trace and clamp each result to the range of the
  * four source samples it was interpolated from, so they never overshoot. Closed boundaries

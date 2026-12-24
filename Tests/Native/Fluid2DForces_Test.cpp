@@ -416,3 +416,161 @@ TEST(Fluid2DForcesTest, ACancelledForceLeavesTheGridUntouched)
     EXPECT_FALSE(fluid2DApplyVelocityInput(&grid, field.data(), field.data(), p, cancel, kThreads));
     EXPECT_TRUE(grid == start);
 }
+
+TEST(Fluid2DForcesTest, SourceModesAddRaiseOrReplaceEachFieldAtItsScale)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.density.begin(), grid.density.end(), .5f);
+    std::fill(grid.temperature.begin(), grid.temperature.end(), .5f);
+    std::fill(grid.fuel.begin(), grid.fuel.end(), .5f);
+    std::vector<float> source(grid.cellCount(), .2f);
+    source[3] = 0.f;
+    Fluid2DForceParams p = paramsWith(.5f);
+    p.densitySourceMode = eFluid2DSourceAdd;
+    p.densitySourceScale = 2.f;
+    p.temperatureSourceMode = eFluid2DSourceMax;
+    p.temperatureSourceScale = 4.f;
+    p.fuelSourceMode = eFluid2DSourceReplace;
+    p.fuelSourceScale = 1.f;
+    ASSERT_TRUE(fluid2DInjectSources(&grid, source.data(), source.data(), source.data(), nullptr, p, neverCancel(), kThreads));
+
+    EXPECT_FLOAT_EQ(.5f + .5f * 2.f * .2f, grid.density[0]);
+    EXPECT_FLOAT_EQ(.8f, grid.temperature[0]);
+    EXPECT_FLOAT_EQ(.2f, grid.fuel[0]);
+    // Where the source is 0, Replace leaves the field and Max cannot lower it.
+    EXPECT_FLOAT_EQ(.5f, grid.fuel[3]);
+    EXPECT_FLOAT_EQ(.5f, grid.temperature[3]);
+    EXPECT_FLOAT_EQ(.5f, grid.density[3]);
+}
+
+TEST(Fluid2DForcesTest, FuelAboveIgnitionBurnsAtTheBurnRateIntoFlameHeatSmokeAndExpansion)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.fuel.begin(), grid.fuel.end(), 1.f);
+    // The left half is hot enough to ignite, the right half is not.
+    for (int j = 0; j < kSize; ++j) {
+        for (int i = 0; i < kSize / 2; ++i) {
+            grid.temperature[(std::size_t)j * kSize + i] = 1.f;
+        }
+    }
+    Fluid2DForceParams p = paramsWith(.5f);
+    p.ignitionTemperature = .5f;
+    p.burnRate = .8f;
+    p.flameLifetime = 2.f;
+    p.heatOutput = 3.f;
+    p.smokeOutput = .25f;
+    p.expansion = 2.f;
+    std::vector<float> divergence;
+    ASSERT_TRUE(fluid2DApplyCombustion(&grid, p, &divergence, neverCancel(), kThreads));
+    ASSERT_EQ(grid.cellCount(), divergence.size());
+
+    const float left = std::exp(-.8f * .5f);
+    const float burned = 1.f - left;
+    const std::size_t hot = (std::size_t)5 * kSize + 3;
+    const std::size_t cold = (std::size_t)5 * kSize + kSize - 3;
+    EXPECT_FLOAT_EQ(left, grid.fuel[hot]);
+    EXPECT_FLOAT_EQ(1.f + 3.f * burned, grid.temperature[hot]);
+    EXPECT_FLOAT_EQ(.25f * burned, grid.density[hot]);
+    EXPECT_FLOAT_EQ(burned / .5f, grid.flame[hot]);
+    EXPECT_FLOAT_EQ(2.f * burned / .5f, divergence[hot]);
+    EXPECT_EQ(1.f, grid.fuel[cold]);
+    EXPECT_EQ(0.f, grid.flame[cold]);
+    EXPECT_EQ(0.f, divergence[cold]);
+
+    // With nothing left to burn the flame fades over its lifetime.
+    std::fill(grid.fuel.begin(), grid.fuel.end(), 0.f);
+    const float flame = grid.flame[hot];
+    ASSERT_TRUE(fluid2DApplyCombustion(&grid, p, &divergence, neverCancel(), kThreads));
+    EXPECT_FLOAT_EQ(flame * std::exp(-.5f / 2.f), grid.flame[hot]);
+}
+
+TEST(Fluid2DForcesTest, TotalFuelFallsByTheBurnRateEachStep)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.temperature.begin(), grid.temperature.end(), 1.f);
+    for (std::size_t k = 0; k < grid.cellCount(); ++k) {
+        grid.fuel[k] = (float)(k % 7) * .1f;
+    }
+    Fluid2DForceParams p = paramsWith(.25f);
+    p.ignitionTemperature = .5f;
+    p.burnRate = 1.5f;
+    auto total = [](const std::vector<float>& field) {
+        double sum = 0.;
+        for (float x : field) {
+            sum += x;
+        }
+
+        return sum;
+    };
+    double expected = total(grid.fuel);
+    for (int step = 0; step < 4; ++step) {
+        ASSERT_TRUE(fluid2DApplyCombustion(&grid, p, nullptr, neverCancel(), kThreads));
+        expected *= std::exp(-1.5 * .25);
+        EXPECT_NEAR(expected, total(grid.fuel), 1e-4 * expected) << "step " << step;
+    }
+}
+
+TEST(Fluid2DForcesTest, MovingCollidersSetTheirFacesToTheirVelocity)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::vector<float> solid(grid.cellCount(), 0.f);
+    std::vector<float> cx(grid.cellCount(), 0.f);
+    std::vector<float> cy(grid.cellCount(), 0.f);
+    const std::size_t a = (std::size_t)20 * kSize + 12;
+    solid[a] = 1.f;
+    solid[a + 1] = 1.f;
+    cx[a] = 2.f;
+    cx[a + 1] = 4.f;
+    cy[a] = -1.f;
+    cy[a + 1] = -1.f;
+    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), cx.data(), cy.data(), neverCancel(), kThreads));
+
+    EXPECT_FLOAT_EQ(2.f, grid.u[(std::size_t)20 * grid.uStride() + 12]);
+    EXPECT_FLOAT_EQ(3.f, grid.u[(std::size_t)20 * grid.uStride() + 13]);
+    EXPECT_FLOAT_EQ(4.f, grid.u[(std::size_t)20 * grid.uStride() + 14]);
+    EXPECT_FLOAT_EQ(-1.f, grid.v[(std::size_t)20 * grid.vStride() + 12]);
+    EXPECT_FLOAT_EQ(-1.f, grid.v[(std::size_t)21 * grid.vStride() + 13]);
+    EXPECT_EQ(0.f, grid.u[(std::size_t)20 * grid.uStride() + 11]);
+}
+
+TEST(Fluid2DForcesTest, SourceVelocityPullsTheFacesByTheSourceWeight)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.u.begin(), grid.u.end(), 1.f);
+    std::vector<float> vx(grid.cellCount(), 5.f);
+    std::vector<float> vy(grid.cellCount(), -2.f);
+    std::vector<float> weight(grid.cellCount(), 0.f);
+    const std::size_t full = (std::size_t)10 * kSize + 10;
+    weight[full] = 3.f;
+    weight[full + 1] = 3.f;
+    weight[(std::size_t)30 * kSize + 30] = .5f;
+    weight[(std::size_t)30 * kSize + 31] = .5f;
+    ASSERT_TRUE(fluid2DApplySourceVelocity(&grid, vx.data(), vy.data(), weight.data(), paramsWith(1.f), neverCancel(), kThreads));
+
+    EXPECT_FLOAT_EQ(5.f, grid.u[(std::size_t)10 * grid.uStride() + 11]);
+    EXPECT_FLOAT_EQ(1.f + .5f * 4.f, grid.u[(std::size_t)30 * grid.uStride() + 31]);
+    EXPECT_EQ(1.f, grid.u[(std::size_t)5 * grid.uStride() + 5]);
+}
+
+TEST(Fluid2DForcesTest, WindRelaxesTheVelocityTowardsItself)
+{
+    Fluid2DGrid grid(kSize, kSize);
+    std::fill(grid.u.begin(), grid.u.end(), 1.f);
+    Fluid2DForceParams p = paramsWith(.5f);
+    p.windX = 3.f;
+    p.windY = -1.f;
+    p.windStrength = 2.f;
+    ASSERT_TRUE(fluid2DApplyWind(&grid, p, neverCancel(), kThreads));
+    const float keep = std::exp(-2.f * .5f);
+    for (float u : grid.u) {
+        EXPECT_FLOAT_EQ(3.f + (1.f - 3.f) * keep, u);
+    }
+    for (float v : grid.v) {
+        EXPECT_FLOAT_EQ(-1.f + 1.f * keep, v);
+    }
+
+    Fluid2DGrid calm(kSize, kSize);
+    p.windStrength = 0.f;
+    ASSERT_TRUE(fluid2DApplyWind(&calm, p, neverCancel(), kThreads));
+    EXPECT_TRUE(calm == Fluid2DGrid(kSize, kSize));
+}

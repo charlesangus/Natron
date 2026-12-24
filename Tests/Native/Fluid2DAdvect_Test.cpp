@@ -230,7 +230,7 @@ TEST(Fluid2DGridTest, PackAndUnpackRoundTripExactly)
 {
     Fluid2DGrid grid(13, 7);
     std::uint32_t state = 99u;
-    for (std::vector<float>* field : { &grid.density, &grid.temperature, &grid.u, &grid.v }) {
+    for (std::vector<float>* field : { &grid.density, &grid.temperature, &grid.fuel, &grid.flame, &grid.u, &grid.v }) {
         for (float& value : *field) {
             value = pseudoRandom(&state) * 8.f - 4.f;
         }
@@ -241,7 +241,7 @@ TEST(Fluid2DGridTest, PackAndUnpackRoundTripExactly)
         ASSERT_TRUE(image.get() != nullptr);
         EXPECT_TRUE(fluid2DPackedBounds(13, 7, origins[o][0], origins[o][1]) == image->getBounds());
         EXPECT_EQ(14, image->getBounds().width());
-        EXPECT_EQ(8, image->getBounds().height());
+        EXPECT_EQ(16, image->getBounds().height());
         Fluid2DGrid back;
         ASSERT_TRUE(fluid2DUnpack(*image, &back));
         EXPECT_TRUE(grid == back);

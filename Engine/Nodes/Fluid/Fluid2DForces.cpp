@@ -212,7 +212,9 @@ bool
 fluid2DInjectSources(Fluid2DGrid* grid,
                      const float* sourceDensity,
                      const float* sourceTemperature,
+                     const float* sourceFuel,
                      const float* collision,
+                     const Fluid2DForceParams& params,
                      RenderCancellation& cancel,
                      int maxThreads)
 {
@@ -224,25 +226,200 @@ fluid2DInjectSources(Fluid2DGrid* grid,
     }
     const int w = grid->width;
     const int h = grid->height;
-    std::vector<float> newDensity, newTemperature;
-    if (!mapField(grid->density, newDensity, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
-            if (!sourceDensity || isSolid(collision, w, i, j)) {
+    const auto inject = [&](std::vector<float>& field,
+                            const float* source,
+                            Fluid2DSourceModeEnum mode,
+                            float scale,
+                            std::vector<float>& out) {
+        if (!source) {
+            return true;
+        }
+        const float gain = scale * ((mode == eFluid2DSourceAdd) ? params.dt : 1.f);
+
+        return mapField(field, out, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
+            if (isSolid(collision, w, i, j)) {
                 return cur;
             }
+            const float src = source[(std::size_t)j * w + i];
+            if (mode == eFluid2DSourceAdd) {
+                return cur + gain * src;
+            }
+            if (mode == eFluid2DSourceReplace) {
+                return (src > 0.f) ? gain * src : cur;
+            }
 
-            return std::max(cur, sourceDensity[(std::size_t)j * w + i]);
+            return std::max(cur, gain * src);
+        });
+    };
+    std::vector<float> newDensity, newTemperature, newFuel;
+    if (!inject(grid->density, sourceDensity, params.densitySourceMode, params.densitySourceScale, newDensity)
+        || !inject(grid->temperature, sourceTemperature, params.temperatureSourceMode, params.temperatureSourceScale, newTemperature)
+        || !inject(grid->fuel, sourceFuel, params.fuelSourceMode, params.fuelSourceScale, newFuel)) {
+        return false;
+    }
+    if (sourceDensity) {
+        grid->density.swap(newDensity);
+    }
+    if (sourceTemperature) {
+        grid->temperature.swap(newTemperature);
+    }
+    if (sourceFuel) {
+        grid->fuel.swap(newFuel);
+    }
+
+    return true;
+}
+
+bool
+fluid2DInjectSources(Fluid2DGrid* grid,
+                     const float* sourceDensity,
+                     const float* sourceTemperature,
+                     const float* collision,
+                     RenderCancellation& cancel,
+                     int maxThreads)
+{
+    return fluid2DInjectSources(grid, sourceDensity, sourceTemperature, nullptr, collision, Fluid2DForceParams(), cancel, maxThreads);
+}
+
+bool
+fluid2DApplyCombustion(Fluid2DGrid* grid,
+                       const Fluid2DForceParams& params,
+                       std::vector<float>* divergence,
+                       RenderCancellation& cancel,
+                       int maxThreads)
+{
+    if (divergence) {
+        divergence->clear();
+    }
+    if (nothingToDo(grid)) {
+        return true;
+    }
+    if (cancel.check()) {
+        return false;
+    }
+    const auto anyAbove = [](const std::vector<float>& field) {
+        return std::any_of(field.begin(), field.end(), [](float x) { return x > 0.f; });
+    };
+    const bool burns = (params.burnRate > 0.f) && anyAbove(grid->fuel);
+    if (!burns && !anyAbove(grid->flame)) {
+        return true;
+    }
+    const int w = grid->width;
+    const int h = grid->height;
+    const float burnKeep = std::exp(-params.burnRate * params.dt);
+    const float flameKeep = (params.flameLifetime > 0.f) ? std::exp(-params.dt / params.flameLifetime) : 0.f;
+    const float invDt = 1.f / params.dt;
+    const float ignition = params.ignitionTemperature;
+    const std::size_t cells = (std::size_t)w * h;
+    std::vector<float> burned(cells, 0.f);
+    std::vector<float> newFuel, newTemperature, newDensity, newFlame;
+    if (!mapField(grid->fuel, newFuel, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
+            const std::size_t k = (std::size_t)j * w + i;
+            const bool burning = (params.burnRate > 0.f) && (grid->temperature[k] >= ignition) && (cur > 0.f);
+            const float left = cur * burnKeep;
+            burned[k] = burning ? cur - left : 0.f;
+
+            return burning ? left : cur;
         })
         || !mapField(grid->temperature, newTemperature, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
-               if (!sourceTemperature || isSolid(collision, w, i, j)) {
-                   return cur;
-               }
-
-               return std::max(cur, sourceTemperature[(std::size_t)j * w + i]);
+               return cur + params.heatOutput * burned[(std::size_t)j * w + i];
+           })
+        || !mapField(grid->density, newDensity, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
+               return cur + params.smokeOutput * burned[(std::size_t)j * w + i];
+           })
+        || !mapField(grid->flame, newFlame, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
+               return std::max(cur * flameKeep, burned[(std::size_t)j * w + i] * invDt);
            })) {
         return false;
     }
-    grid->density.swap(newDensity);
+    if (divergence && (params.expansion != 0.f)) {
+        divergence->resize(cells);
+        for (std::size_t k = 0; k < cells; ++k) {
+            (*divergence)[k] = params.expansion * (burned[k] * invDt);
+        }
+    }
+    grid->fuel.swap(newFuel);
     grid->temperature.swap(newTemperature);
+    grid->density.swap(newDensity);
+    grid->flame.swap(newFlame);
+
+    return true;
+} // fluid2DApplyCombustion
+
+bool
+fluid2DApplySourceVelocity(Fluid2DGrid* grid,
+                           const float* velocityX,
+                           const float* velocityY,
+                           const float* weight,
+                           const Fluid2DForceParams& params,
+                           RenderCancellation& cancel,
+                           int maxThreads)
+{
+    if (nothingToDo(grid) || !velocityX || !velocityY || !weight) {
+        return true;
+    }
+    if (cancel.check()) {
+        return false;
+    }
+    const int w = grid->width;
+    const int h = grid->height;
+    const auto clamp01 = [](float x) {
+        return std::min(std::max(x, 0.f), 1.f);
+    };
+    std::vector<float> newU, newV;
+    if (!mapField(grid->u, newU, w + 1, h, cancel, maxThreads, [&](int i, int j, float cur) {
+            if (uWall(params, w, i)) {
+                return cur;
+            }
+            const float a = clamp01(cellsToU(weight, w, i, j));
+
+            return cur + a * (cellsToU(velocityX, w, i, j) - cur);
+        })
+        || !mapField(grid->v, newV, w, h + 1, cancel, maxThreads, [&](int i, int j, float cur) {
+               if (vWall(params, h, j)) {
+                   return cur;
+               }
+               const float a = clamp01(cellsToV(weight, w, h, i, j));
+
+               return cur + a * (cellsToV(velocityY, w, h, i, j) - cur);
+           })) {
+        return false;
+    }
+    grid->u.swap(newU);
+    grid->v.swap(newV);
+
+    return true;
+} // fluid2DApplySourceVelocity
+
+bool
+fluid2DApplyWind(Fluid2DGrid* grid,
+                 const Fluid2DForceParams& params,
+                 RenderCancellation& cancel,
+                 int maxThreads)
+{
+    if (nothingToDo(grid)) {
+        return true;
+    }
+    if (cancel.check()) {
+        return false;
+    }
+    if (!(params.windStrength > 0.f)) {
+        return true;
+    }
+    const int w = grid->width;
+    const int h = grid->height;
+    const float keep = std::exp(-params.windStrength * params.dt);
+    std::vector<float> newU, newV;
+    if (!mapField(grid->u, newU, w + 1, h, cancel, maxThreads, [&](int i, int, float cur) {
+            return uWall(params, w, i) ? cur : params.windX + (cur - params.windX) * keep;
+        })
+        || !mapField(grid->v, newV, w, h + 1, cancel, maxThreads, [&](int, int j, float cur) {
+               return vWall(params, h, j) ? cur : params.windY + (cur - params.windY) * keep;
+           })) {
+        return false;
+    }
+    grid->u.swap(newU);
+    grid->v.swap(newV);
 
     return true;
 }
@@ -293,6 +470,8 @@ fluid2DApplyVelocityInput(Fluid2DGrid* grid,
 bool
 fluid2DApplyCollision(Fluid2DGrid* grid,
                       const float* collision,
+                      const float* colliderX,
+                      const float* colliderY,
                       RenderCancellation& cancel,
                       int maxThreads)
 {
@@ -304,31 +483,67 @@ fluid2DApplyCollision(Fluid2DGrid* grid,
     }
     const int w = grid->width;
     const int h = grid->height;
-    std::vector<float> newDensity, newTemperature, newU, newV;
-    if (!mapField(grid->density, newDensity, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
-            return isSolid(collision, w, i, j) ? 0.f : cur;
-        })
-        || !mapField(grid->temperature, newTemperature, w, h, cancel, maxThreads, [&](int i, int j, float cur) {
-               return isSolid(collision, w, i, j) ? 0.f : cur;
-           })
-        || !mapField(grid->u, newU, w + 1, h, cancel, maxThreads, [&](int i, int j, float cur) {
-               const bool solid = ((i > 0) && isSolid(collision, w, i - 1, j)) || ((i < w) && isSolid(collision, w, i, j));
+    const bool moving = colliderX && colliderY;
+    const auto clearSolid = [&](int i, int j, float cur) {
+        return isSolid(collision, w, i, j) ? 0.f : cur;
+    };
+    // The velocity of the solid cells a face touches: their mean, or the one solid cell's.
+    const auto wall = [](bool solidA, bool solidB, float a, float b) {
+        if (solidA && solidB) {
+            return .5f * (a + b);
+        }
 
-               return solid ? 0.f : cur;
+        return solidA ? a : b;
+    };
+    std::vector<float> newDensity, newTemperature, newFuel, newFlame, newU, newV;
+    if (!mapField(grid->density, newDensity, w, h, cancel, maxThreads, clearSolid)
+        || !mapField(grid->temperature, newTemperature, w, h, cancel, maxThreads, clearSolid)
+        || !mapField(grid->fuel, newFuel, w, h, cancel, maxThreads, clearSolid)
+        || !mapField(grid->flame, newFlame, w, h, cancel, maxThreads, clearSolid)
+        || !mapField(grid->u, newU, w + 1, h, cancel, maxThreads, [&](int i, int j, float cur) {
+               const bool behind = (i > 0) && isSolid(collision, w, i - 1, j);
+               const bool ahead = (i < w) && isSolid(collision, w, i, j);
+               if (!behind && !ahead) {
+                   return cur;
+               }
+               if (!moving || (i == 0) || (i == w)) {
+                   return 0.f;
+               }
+               const float* row = colliderX + (std::size_t)j * w;
+
+               return wall(behind, ahead, row[i - 1], row[i]);
            })
         || !mapField(grid->v, newV, w, h + 1, cancel, maxThreads, [&](int i, int j, float cur) {
-               const bool solid = ((j > 0) && isSolid(collision, w, i, j - 1)) || ((j < h) && isSolid(collision, w, i, j));
+               const bool below = (j > 0) && isSolid(collision, w, i, j - 1);
+               const bool above = (j < h) && isSolid(collision, w, i, j);
+               if (!below && !above) {
+                   return cur;
+               }
+               if (!moving || (j == 0) || (j == h)) {
+                   return 0.f;
+               }
 
-               return solid ? 0.f : cur;
+               return wall(below, above, colliderY[(std::size_t)(j - 1) * w + i], colliderY[(std::size_t)j * w + i]);
            })) {
         return false;
     }
     grid->density.swap(newDensity);
     grid->temperature.swap(newTemperature);
+    grid->fuel.swap(newFuel);
+    grid->flame.swap(newFlame);
     grid->u.swap(newU);
     grid->v.swap(newV);
 
     return true;
+} // fluid2DApplyCollision
+
+bool
+fluid2DApplyCollision(Fluid2DGrid* grid,
+                      const float* collision,
+                      RenderCancellation& cancel,
+                      int maxThreads)
+{
+    return fluid2DApplyCollision(grid, collision, nullptr, nullptr, cancel, maxThreads);
 }
 
 bool

@@ -58,6 +58,7 @@
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -79,6 +80,8 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 constexpr double kDefaultTurbulenceScale = 48.;
+constexpr double kDefaultTurbulenceMediumScale = 8.;
+constexpr double kDefaultTurbulenceSmallScale = 2.;
 
 // Per cell of one hierarchy level: both face couplings, the inverse diagonal, the prolongation
 // norm, and the V-cycle's correction, right-hand side and residual.
@@ -137,6 +140,18 @@ channelOptions(const QString& what)
 
     return options;
 }
+
+std::vector<ChoiceOption>
+sourceModeOptions(const QString& what)
+{
+    std::vector<ChoiceOption> options;
+
+    options.push_back(option("add", EffectInstance::tr("Add"), EffectInstance::tr("The Source adds %1 each frame, so it builds up while the Source stays.").arg(what)));
+    options.push_back(option("max", EffectInstance::tr("Max"), EffectInstance::tr("The %1 is raised to the Source's wherever it is lower, and left alone where it is higher.").arg(what)));
+    options.push_back(option("replace", EffectInstance::tr("Replace"), EffectInstance::tr("The %1 is set to the Source's wherever the Source is above 0, lower or higher.").arg(what)));
+
+    return options;
+}
 } // anon namespace
 
 std::size_t
@@ -147,7 +162,8 @@ fluid2DEstimateMemoryBytes(int width,
         return 0;
     }
     const std::size_t cells = cellCount(width, height);
-    const std::size_t stateFloats = 2 * cells + cellCount(width + 1, height) + cellCount(width, height + 1);
+    // Density, temperature, fuel and flame, and the faces.
+    const std::size_t stateFloats = 4 * cells + cellCount(width + 1, height) + cellCount(width, height + 1);
     const std::size_t levelFloats = kLevelFloatsPerCell * cells * (1 + kCoarseLevelsCellRatio);
     const std::size_t finestFloats = (kFinestFloatsPerCell + kFinestOtherPerCell) * cells;
 
@@ -182,9 +198,17 @@ struct Fluid2D::Series {
 struct Fluid2D::InputPlanes {
     std::vector<float> density;
     std::vector<float> temperature;
+    std::vector<float> fuel;
+    std::vector<float> sourceVelocityX;
+    std::vector<float> sourceVelocityY;
+    std::vector<float> sourceWeight;
     std::vector<float> velocityX;
     std::vector<float> velocityY;
+    std::vector<float> forceX;
+    std::vector<float> forceY;
     std::vector<float> collision;
+    std::vector<float> colliderX;
+    std::vector<float> colliderY;
 
     Fluid2DInputs inputs(int width,
                          int height) const
@@ -194,9 +218,17 @@ struct Fluid2D::InputPlanes {
         in.height = height;
         in.sourceDensity = density.empty() ? nullptr : density.data();
         in.sourceTemperature = temperature.empty() ? nullptr : temperature.data();
+        in.sourceFuel = fuel.empty() ? nullptr : fuel.data();
+        in.sourceVelocityX = sourceVelocityX.empty() ? nullptr : sourceVelocityX.data();
+        in.sourceVelocityY = sourceVelocityY.empty() ? nullptr : sourceVelocityY.data();
+        in.sourceWeight = sourceWeight.empty() ? nullptr : sourceWeight.data();
         in.velocityX = velocityX.empty() ? nullptr : velocityX.data();
         in.velocityY = velocityY.empty() ? nullptr : velocityY.data();
+        in.forceX = forceX.empty() ? nullptr : forceX.data();
+        in.forceY = forceY.empty() ? nullptr : forceY.data();
         in.collision = collision.empty() ? nullptr : collision.data();
+        in.colliderX = colliderX.empty() ? nullptr : colliderX.data();
+        in.colliderY = colliderY.empty() ? nullptr : colliderY.data();
 
         return in;
     }
@@ -289,6 +321,20 @@ Fluid2D::initializeKnobs()
         parent->addKnob(knob);
         *out = knob;
     };
+    auto addLayer = [&](const auto& parent, KnobLayerSelectWPtr* out, const char* name, const QString& label, const QString& hint) {
+        KnobLayerSelectPtr knob = createKnob<KnobLayerSelect>(label.toStdString());
+        knob->setName(name);
+        knob->setHintToolTip(hint.toStdString());
+        knob->setWithChannelButtons(false);
+        knob->setAllowNone(true);
+        knob->setAnimationEnabled(false);
+        knob->setDefaultValue(knob->encode(std::string(), std::vector<std::string>()));
+        parent->addKnob(knob);
+        *out = knob;
+
+        return knob;
+    };
+    const QString unitsNote = tr("Read in the unit Vector Units sets.");
 
     addDouble(page, &_resolutionScale, kFluid2DParamResolutionScale, tr("Resolution Scale"),
               tr("Multiplies the Format's size to give the simulation grid, so 0.5 simulates on a quarter of the cells. "
@@ -309,9 +355,67 @@ Fluid2D::initializeKnobs()
     addChoice(source, &_densityChannel, kFluid2DParamDensityChannel, tr("Density Channel"),
               tr("The channel of the Source image that adds smoke to the simulation each frame."),
               channelOptions(tr("density")), (int)eFluid2DChannelAlpha);
+    addChoice(source, &_densitySourceMode, kFluid2DParamDensitySourceMode, tr("Density Source Mode"),
+              tr("How the Source's density meets the smoke already there."),
+              sourceModeOptions(tr("density")), (int)eFluid2DSourceMax);
+    addDouble(source, &_densitySourceScale, kFluid2DParamDensitySourceScale, tr("Density Source Scale"),
+              tr("Multiplies the Source's density. In Add mode it is the density added per frame."),
+              1., 0., 0., 4.);
     addChoice(source, &_temperatureChannel, kFluid2DParamTemperatureChannel, tr("Temperature Channel"),
               tr("The channel of the Source image that adds heat to the simulation each frame. Hot fluid rises when Buoyancy is above 0."),
               channelOptions(tr("temperature")), (int)eFluid2DChannelAlpha);
+    addChoice(source, &_temperatureSourceMode, kFluid2DParamTemperatureSourceMode, tr("Temperature Source Mode"),
+              tr("How the Source's temperature meets the heat already there."),
+              sourceModeOptions(tr("temperature")), (int)eFluid2DSourceMax);
+    addDouble(source, &_temperatureSourceScale, kFluid2DParamTemperatureSourceScale, tr("Temperature Source Scale"),
+              tr("Multiplies the Source's temperature. In Add mode it is the temperature added per frame."),
+              1., 0., 0., 4.);
+    addChoice(source, &_fuelChannel, kFluid2DParamFuelChannel, tr("Fuel Channel"),
+              tr("The channel of the Source image that adds fuel each frame. Fuel burns where the temperature reaches "
+                 "Ignition Temperature, giving off flame, heat and smoke; see Fire."),
+              channelOptions(tr("fuel")), (int)eFluid2DChannelNone);
+    addChoice(source, &_fuelSourceMode, kFluid2DParamFuelSourceMode, tr("Fuel Source Mode"),
+              tr("How the Source's fuel meets the fuel already there."),
+              sourceModeOptions(tr("fuel")), (int)eFluid2DSourceMax);
+    addDouble(source, &_fuelSourceScale, kFluid2DParamFuelSourceScale, tr("Fuel Source Scale"),
+              tr("Multiplies the Source's fuel. In Add mode it is the fuel added per frame."),
+              1., 0., 0., 4.);
+    {
+        const KnobLayerSelectPtr layer = addLayer(source, &_sourceVelocityLayer, kFluid2DParamSourceVelocityLayer, tr("Source Velocity Layer"),
+                                                  tr("A layer of the Source image, such as forward, whose first two channels are the velocity "
+                                                     "the source moves at. Where the Source adds density, temperature or fuel, the fluid takes "
+                                                     "on that velocity, so smoke follows the motion. %1 None imposes nothing; a layer the "
+                                                     "Source does not have is an error.")
+                                                      .arg(unitsNote));
+        if (const NodePtr node = getNode()) {
+            node->declareLayerKnob(layer, kInputSource, LayerKnobSpec::eRoleInputBound);
+        }
+    }
+    addDouble(source, &_sourceVelocityScale, kFluid2DParamSourceVelocityScale, tr("Source Velocity Scale"),
+              tr("Multiplies the velocity read from Source Velocity Layer. Negative values reverse it."),
+              1., -DBL_MAX, -2., 2.);
+
+    KnobGroupPtr fire = group("fireGroup", tr("Fire"));
+    addDouble(fire, &_ignitionTemperature, kFluid2DParamIgnitionTemperature, tr("Ignition Temperature"),
+              tr("The temperature at which fuel starts to burn."),
+              0.2, -DBL_MAX, 0., 1.);
+    addDouble(fire, &_burnRate, kFluid2DParamBurnRate, tr("Burn Rate"),
+              tr("How fast burning fuel is used up: the fraction burned each frame is 1 - exp(-Burn Rate). 0 turns burning off."),
+              0.5, 0., 0., 4.);
+    addDouble(fire, &_flameLifetime, kFluid2DParamFlameLifetime, tr("Flame Lifetime"),
+              tr("How many frames a flame takes to fade to about a third once its fuel stops burning. The flame "
+                 "field is the fuel burned per frame, kept as it fades. 0 shows only the fuel burning this frame."),
+              3., 0., 0., 20.);
+    addDouble(fire, &_heatOutput, kFluid2DParamHeatOutput, tr("Heat Output"),
+              tr("The temperature added per unit of fuel burned, which makes the fire rise when Buoyancy is above 0."),
+              1., -DBL_MAX, 0., 4.);
+    addDouble(fire, &_smokeOutput, kFluid2DParamSmokeOutput, tr("Smoke Output"),
+              tr("The density added per unit of fuel burned."),
+              0.3, 0., 0., 2.);
+    addDouble(fire, &_expansion, kFluid2DParamExpansion, tr("Expansion"),
+              tr("How much burning gas swells: the pressure solve lets the fluid spread out by this much per unit "
+                 "of fuel burned per frame, pushing the fire outwards. 0 keeps the fluid incompressible."),
+              0.5, -DBL_MAX, 0., 2.);
 
     KnobGroupPtr velocity = group("velocityGroup", tr("Velocity"));
     {
@@ -323,6 +427,42 @@ Fluid2D::initializeKnobs()
     addDouble(velocity, &_velocityScale, kFluid2DParamVelocityScale, tr("Velocity Scale"),
               tr("Multiplies the Velocity image. Negative values reverse it."),
               1., -DBL_MAX, -10., 10.);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(option("pixelsPerFrame", tr("Pixels Per Frame"), tr("The vectors are in pixels per frame, as motion vectors are.")));
+        options.push_back(option("pixelsPerSecond", tr("Pixels Per Second"),
+                                 tr("The vectors are in pixels per second: velocities are divided by the project's frame rate, "
+                                    "and the Force Layer's accelerations by its square.")));
+        addChoice(velocity, &_vectorUnits, kFluid2DParamVectorUnits, tr("Vector Units"),
+                  tr("The unit of the Velocity image, Source Velocity Layer, Force Layer and Collider Velocity Layer, "
+                     "in full-resolution pixels of each image. The Force Layer is in pixels per frame, or per second, "
+                     "per frame. Substeps need no conversion: each substep moves its share of the frame."),
+                  options, (int)eFluid2DVectorUnitsPixelsPerFrame);
+    }
+    {
+        const KnobLayerSelectPtr layer = addLayer(velocity, &_colliderVelocityLayer, kFluid2DParamColliderVelocityLayer, tr("Collider Velocity Layer"),
+                                                  tr("A layer of the Collision image, such as forward, whose first two channels are how fast "
+                                                     "the colliders move. Their walls then push the fluid along at that velocity instead of "
+                                                     "holding it still. %1 None keeps the colliders at rest; a layer the Collision image does "
+                                                     "not have is an error. Without a Collision image it is ignored.")
+                                                      .arg(unitsNote));
+        if (const NodePtr node = getNode()) {
+            node->declareLayerKnob(layer, kInputCollision, LayerKnobSpec::eRoleInputBound);
+        }
+    }
+    {
+        const KnobLayerSelectPtr layer = addLayer(velocity, &_forceLayer, kFluid2DParamForceLayer, tr("Force Layer"),
+                                                  tr("A layer of the Source image whose first two channels are an acceleration added to "
+                                                     "the fluid's velocity each frame, wherever it is not 0. %1 None adds nothing; a "
+                                                     "layer the Source does not have is an error.")
+                                                      .arg(unitsNote));
+        if (const NodePtr node = getNode()) {
+            node->declareLayerKnob(layer, kInputSource, LayerKnobSpec::eRoleInputBound);
+        }
+    }
+    addDouble(velocity, &_forceScale, kFluid2DParamForceScale, tr("Force Scale"),
+              tr("Multiplies the acceleration read from Force Layer. Negative values reverse it."),
+              1., -DBL_MAX, -2., 2.);
 
     KnobGroupPtr solver = group("solverGroup", tr("Solver"));
     {
@@ -344,6 +484,16 @@ Fluid2D::initializeKnobs()
     addDouble(solver, &_densityWeight, kFluid2DParamDensityWeight, tr("Density Weight"),
               tr("How strongly density pulls the fluid down: the downward acceleration per unit of density."),
               0., -DBL_MAX, -1., 1.);
+    addDouble(solver, &_windDirection, kFluid2DParamWindDirection, tr("Wind Direction"),
+              tr("Where the wind blows to, in degrees: 0 is to the right and 90 is up."),
+              0., -DBL_MAX, -180., 180.);
+    addDouble(solver, &_windSpeed, kFluid2DParamWindSpeed, tr("Wind Speed"),
+              tr("How fast the wind blows, in pixels per frame of the Format."),
+              0., 0., 0., 20.);
+    addDouble(solver, &_windStrength, kFluid2DParamWindStrength, tr("Wind Strength"),
+              tr("How quickly the fluid takes on the wind's velocity: the share of the difference left after a "
+                 "frame is exp(-Wind Strength). 0 turns the wind off."),
+              0., 0., 0., 2.);
     addDouble(solver, &_dissipation, kFluid2DParamDissipation, tr("Dissipation"),
               tr("How fast density fades away. 0 keeps it forever; higher values fade it sooner."),
               0., 0., 0., 1.);
@@ -359,6 +509,18 @@ Fluid2D::initializeKnobs()
     addDouble(solver, &_turbulenceScale, kFluid2DParamTurbulenceScale, tr("Turbulence Scale"),
               tr("The size of the turbulence's swirls, in simulation cells. Smaller values give finer swirls; below about 48 the noise stops being divergence-free and the pressure solve has to remove more of it."),
               kDefaultTurbulenceScale, 1., 4., 512.);
+    addDouble(solver, &_turbulenceMedium, kFluid2DParamTurbulenceMedium, tr("Turbulence Medium"),
+              tr("The strength of a second, finer band of turbulence, its own noise, at Turbulence Medium Scale. 0 turns it off."),
+              0., 0., 0., 1.);
+    addDouble(solver, &_turbulenceMediumScale, kFluid2DParamTurbulenceMediumScale, tr("Turbulence Medium Scale"),
+              tr("The size of the medium band's swirls, in simulation cells."),
+              kDefaultTurbulenceMediumScale, 1., 2., 128.);
+    addDouble(solver, &_turbulenceSmall, kFluid2DParamTurbulenceSmall, tr("Turbulence Small"),
+              tr("The strength of a third, finest band of turbulence, its own noise, at Turbulence Small Scale. 0 turns it off."),
+              0., 0., 0., 1.);
+    addDouble(solver, &_turbulenceSmallScale, kFluid2DParamTurbulenceSmallScale, tr("Turbulence Small Scale"),
+              tr("The size of the small band's swirls, in simulation cells."),
+              kDefaultTurbulenceSmallScale, 1., 1., 32.);
     addInt(solver, &_turbulenceSeed, kFluid2DParamTurbulenceSeed, tr("Turbulence Seed"),
            tr("Changes the turbulence's pattern without changing its look."),
            0, 0, 0, 100);
@@ -388,8 +550,8 @@ Fluid2D::initializeKnobs()
         cacheFile->setAnimationEnabled(false);
         cacheFile->setHintToolTip(tr("The EXR sequence Bake writes the frames to and Load From Cache reads them from, "
                                      "its frame number written #### or %04d, as in smoke.####.exr. Each file holds the "
-                                     "whole simulation state of a frame, one pixel wider and taller than the grid, and "
-                                     "is not an image to view.")
+                                     "whole simulation state of a frame, one pixel wider than the grid and two pixels more "
+                                     "than twice its height, and is not an image to view.")
                                       .toStdString());
         cache->addKnob(cacheFile);
         _cacheFile = cacheFile;
@@ -602,7 +764,44 @@ Fluid2D::readParams(double time,
     p.vorticity = (float)std::max(0., value(_vorticity, p.vorticity));
     p.turbulence = (float)std::max(0., value(_turbulence, p.turbulence));
     p.turbulenceScale = (float)std::max(1., value(_turbulenceScale, kDefaultTurbulenceScale));
+    p.turbulenceMedium = (float)std::max(0., value(_turbulenceMedium, p.turbulenceMedium));
+    p.turbulenceMediumScale = (float)std::max(1., value(_turbulenceMediumScale, kDefaultTurbulenceMediumScale));
+    p.turbulenceSmall = (float)std::max(0., value(_turbulenceSmall, p.turbulenceSmall));
+    p.turbulenceSmallScale = (float)std::max(1., value(_turbulenceSmallScale, kDefaultTurbulenceSmallScale));
     p.turbulenceSeed = (std::uint32_t)std::max(0, integer(_turbulenceSeed, 0));
+    auto mode = [&](const KnobChoiceWPtr& weak) {
+        const int m = choice(weak, (int)eFluid2DSourceMax);
+
+        return ((m >= (int)eFluid2DSourceAdd) && (m <= (int)eFluid2DSourceReplace)) ? (Fluid2DSourceModeEnum)m : eFluid2DSourceMax;
+    };
+    p.densitySourceMode = mode(_densitySourceMode);
+    p.temperatureSourceMode = mode(_temperatureSourceMode);
+    p.fuelSourceMode = mode(_fuelSourceMode);
+    p.densitySourceScale = (float)std::max(0., value(_densitySourceScale, p.densitySourceScale));
+    p.temperatureSourceScale = (float)std::max(0., value(_temperatureSourceScale, p.temperatureSourceScale));
+    p.fuelSourceScale = (float)std::max(0., value(_fuelSourceScale, p.fuelSourceScale));
+    p.ignitionTemperature = (float)value(_ignitionTemperature, p.ignitionTemperature);
+    p.burnRate = (float)std::max(0., value(_burnRate, p.burnRate));
+    p.flameLifetime = (float)std::max(0., value(_flameLifetime, p.flameLifetime));
+    p.heatOutput = (float)value(_heatOutput, p.heatOutput);
+    p.smokeOutput = (float)std::max(0., value(_smokeOutput, p.smokeOutput));
+    p.expansion = (float)value(_expansion, p.expansion);
+    p.forceScale = (float)value(_forceScale, p.forceScale);
+    p.windStrength = (float)std::max(0., value(_windStrength, p.windStrength));
+    {
+        // Canonical units per frame to cells per frame, as the vector images are converted.
+        int formatWidth = 0;
+        int formatHeight = 0;
+        double par = 1.;
+        int width = 0;
+        int height = 0;
+        const double speed = std::max(0., value(_windSpeed, 0.));
+        if ((speed > 0.) && getFormat(time, view, &formatWidth, &formatHeight, &par) && (formatWidth > 0) && (formatHeight > 0) && (par > 0.) && getDomainSize(time, view, &width, &height)) {
+            const double angle = value(_windDirection, 0.) * M_PI / 180.;
+            p.windX = (float)(speed * std::cos(angle) * (double)width / ((double)formatWidth * par));
+            p.windY = (float)(speed * std::sin(angle) * (double)height / (double)formatHeight);
+        }
+    }
     p.tolerance = (float)std::max(0., value(_tolerance, p.tolerance));
     p.maxVCycles = std::max(1, integer(_maxVCycles, p.maxVCycles));
     p.substeps = std::max(1, integer(_substeps, p.substeps));
@@ -669,16 +868,67 @@ Fluid2D::addProducedPlanes(double /*time*/,
     planes->push_back(ImageLayerDesc(kFluid2DLayerDensity, std::vector<std::string>(1, "density")));
     planes->push_back(ImageLayerDesc(kFluid2DLayerTemperature, std::vector<std::string>(1, "temperature")));
     planes->push_back(ImageLayerDesc(kFluid2DLayerVelocity, std::vector<std::string>(velocityChannels, velocityChannels + 2)));
+    planes->push_back(ImageLayerDesc(kFluid2DLayerFuel, std::vector<std::string>(1, "fuel")));
+    planes->push_back(ImageLayerDesc(kFluid2DLayerFlame, std::vector<std::string>(1, "flame")));
+}
+
+std::string
+Fluid2D::chosenLayer(const KnobLayerSelectWPtr& weak)
+{
+    const KnobLayerSelectPtr knob = weak.lock();
+    const std::string layer = knob ? knob->getLayer() : std::string();
+
+    return (layer == kNatronLayerSelectAll) ? std::string() : layer;
 }
 
 bool
-Fluid2D::getInputLayersRead(int /*inputNb*/,
-                            double /*time*/,
-                            ViewIdx /*view*/,
+Fluid2D::resolveVectorLayer(double time,
+                            ViewIdx view,
+                            int inputNb,
+                            const std::string& name,
+                            ImageLayerDesc* layer,
+                            std::string* error)
+{
+    std::list<ImageLayerDesc> present;
+    getPresentLayers(time, view, inputNb, &present);
+    for (const ImageLayerDesc& candidate : present) {
+        if (((candidate.getLayerID() == name) || (candidate.getUserFacingLabel() == name)) && (candidate.getNumComponents() >= 2)) {
+            *layer = candidate;
+
+            return true;
+        }
+    }
+    const EffectInstancePtr input = getInput(inputNb);
+    const NodePtr node = input ? input->getNode() : NodePtr();
+    const std::string inputName = node ? node->getFullyQualifiedName() : getInputLabel(inputNb);
+    *error = tr("%1 has no layer %2 of two channels or more").arg(QString::fromUtf8(inputName.c_str())).arg(QString::fromUtf8(name.c_str())).toStdString();
+
+    return false;
+}
+
+bool
+Fluid2D::getInputLayersRead(int inputNb,
+                            double time,
+                            ViewIdx view,
                             std::list<ImageLayerDesc>* layers)
 {
-    // The inputs are read as colour; the produced planes exist only on the output.
+    // The inputs are read as colour, besides the vector layers chosen of them; the produced
+    // planes exist only on the output.
     layers->push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<std::string> names;
+    if (inputNb == kInputSource) {
+        names.push_back(chosenLayer(_sourceVelocityLayer));
+        names.push_back(chosenLayer(_forceLayer));
+    } else if (inputNb == kInputCollision) {
+        names.push_back(chosenLayer(_colliderVelocityLayer));
+    }
+    for (const std::string& name : names) {
+        ImageLayerDesc layer;
+        std::string error;
+        if (!name.empty() && resolveVectorLayer(time, view, inputNb, name, &layer, &error) && (std::find(layers->begin(), layers->end(), layer) == layers->end())) {
+            layers->push_back(layer);
+        }
+    }
 
     return true;
 }
@@ -1055,6 +1305,18 @@ Fluid2D::refreshSolverWarning(U64 hash,
 }
 
 void
+Fluid2D::refreshInputMessage(MessageTypeEnum type,
+                             const std::string& message)
+{
+    QMutexLocker k(&_messageMutex);
+
+    if (message.empty() && _inputPosted.empty()) {
+        return;
+    }
+    refreshLoopMessage(getNode(), type, message, &_inputPosted);
+}
+
+void
 Fluid2D::refreshBakeMessage(const std::string& message)
 {
     QMutexLocker k(&_messageMutex);
@@ -1427,24 +1689,67 @@ Fluid2D::pullInputs(int frame,
     if (!getFormat(time, view, &formatWidth, &formatHeight, &par) || (formatWidth <= 0) || (formatHeight <= 0)) {
         return eRenderRoIRetCodeOk;
     }
-    const KnobChoicePtr densityKnob = _densityChannel.lock();
-    const KnobChoicePtr temperatureKnob = _temperatureChannel.lock();
-    const int densityChannel = densityKnob ? (int)densityKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
-    const int temperatureChannel = temperatureKnob ? (int)temperatureKnob->getValueAtTime(time, 0, view) : (int)eFluid2DChannelAlpha;
+    auto channelOf = [&](const KnobChoiceWPtr& weak, int fallback) {
+        const KnobChoicePtr knob = weak.lock();
+
+        return knob ? (int)knob->getValueAtTime(time, 0, view) : fallback;
+    };
+    const int densityChannel = channelOf(_densityChannel, (int)eFluid2DChannelAlpha);
+    const int temperatureChannel = channelOf(_temperatureChannel, (int)eFluid2DChannelAlpha);
+    const int fuelChannel = channelOf(_fuelChannel, (int)eFluid2DChannelNone);
+    const std::string sourceVelocityName = chosenLayer(_sourceVelocityLayer);
+    const std::string forceName = chosenLayer(_forceLayer);
+    const std::string colliderName = chosenLayer(_colliderVelocityLayer);
+    const KnobDoublePtr sourceVelocityScaleKnob = _sourceVelocityScale.lock();
+    const double sourceVelocityScale = sourceVelocityScaleKnob ? sourceVelocityScaleKnob->getValueAtTime(time, 0, view) : 1.;
+    // Each substep integrates its share of the frame, so frames are the only time unit to meet.
+    double perFrame = 1.;
+    if (channelOf(_vectorUnits, (int)eFluid2DVectorUnitsPixelsPerFrame) == (int)eFluid2DVectorUnitsPixelsPerSecond) {
+        const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
+        perFrame = (fps > 0.) ? 1. / fps : 1.;
+    }
     // At full resolution over the whole format, whatever the render asks of this node.
     const RectD domain(0., 0., formatWidth * par, formatHeight);
     const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    std::string error;
 
     for (int inputNb = 0; inputNb < getNInputs(); ++inputNb) {
         const EffectInstancePtr input = getInput(inputNb);
         if (!input) {
             continue;
         }
-        if ((inputNb == kInputSource) && (densityChannel == eFluid2DChannelNone) && (temperatureChannel == eFluid2DChannelNone)) {
+        if ((inputNb == kInputSource) && (densityChannel == eFluid2DChannelNone) && (temperatureChannel == eFluid2DChannelNone) && (fuelChannel == eFluid2DChannelNone)
+            && sourceVelocityName.empty() && forceName.empty()) {
             continue;
         }
         if (aborted()) {
             return eRenderRoIRetCodeAborted;
+        }
+        ImageLayerDesc sourceVelocityLayer;
+        ImageLayerDesc forceLayer;
+        ImageLayerDesc colliderLayer;
+        std::list<ImageLayerDesc> requested(1, ImageLayerDesc::getRGBAComponents());
+        auto request = [&](const std::string& name, ImageLayerDesc* layer) {
+            if (name.empty()) {
+                return true;
+            }
+            if (!resolveVectorLayer(time, view, inputNb, name, layer, &error)) {
+                return false;
+            }
+            if (std::find(requested.begin(), requested.end(), *layer) == requested.end()) {
+                requested.push_back(*layer);
+            }
+
+            return true;
+        };
+        if (inputNb == kInputSource) {
+            if (!request(sourceVelocityName, &sourceVelocityLayer) || !request(forceName, &forceLayer)) {
+                break;
+            }
+        } else if (inputNb == kInputCollision) {
+            if (!request(colliderName, &colliderLayer)) {
+                break;
+            }
         }
         const double inputPar = (metadata && (metadata->getPixelAspectRatio(inputNb) > 0.)) ? metadata->getPixelAspectRatio(inputNb) : par;
         const RectI window = domain.toPixelEnclosing(RenderScale::identity, inputPar);
@@ -1459,7 +1764,16 @@ Fluid2D::pullInputs(int frame,
         auto inGrid = [&](const ImagePtr& src, int channel) {
             return resampleArea(windowPlane(src, window, channel), window.width(), window.height(), extentX, extentY, width, height);
         };
-        ImagePtr src;
+        // The input's full-resolution pixels per frame to cells per frame.
+        const float toCellsX = (float)(inputPar * width / (formatWidth * par));
+        const float toCellsY = (float)height / (float)formatHeight;
+        auto vectorsInGrid = [&](const ImagePtr& src, double scale, std::vector<float>* x, std::vector<float>* y) {
+            *x = inGrid(src, eFluid2DChannelRed);
+            *y = inGrid(src, eFluid2DChannelGreen);
+            scaleValues(x, (float)(scale * toCellsX));
+            scaleValues(y, (float)(scale * toCellsY));
+        };
+        std::map<ImageLayerDesc, ImagePtr> images;
         {
             InputContextArgs context(this, input, inputNb, time, view);
             RenderRoIArgs args(time,
@@ -1469,21 +1783,27 @@ Fluid2D::pullInputs(int frame,
                                byPassCache,
                                window,
                                RectD(),
-                               std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()),
+                               requested,
                                eImageBitDepthFloat,
                                false,
                                this,
                                eStorageModeRAM,
                                time);
-            std::map<ImageLayerDesc, ImagePtr> images;
             const RenderRoIRetCode code = renderInputOrTakeFromStore(input, inputNb, &args, &images, this, &context);
             if (code != eRenderRoIRetCodeOk) {
                 return code;
             }
-            if (!images.empty()) {
-                src = images.begin()->second;
-            }
         }
+        auto imageOf = [&images](const ImageLayerDesc& layer) {
+            for (const std::pair<const ImageLayerDesc, ImagePtr>& image : images) {
+                if (layer.isColorLayer() ? image.first.isColorLayer() : (image.first.getLayerID() == layer.getLayerID())) {
+                    return image.second;
+                }
+            }
+
+            return ImagePtr();
+        };
+        const ImagePtr src = imageOf(ImageLayerDesc::getRGBAComponents());
         if (inputNb == kInputSource) {
             if (densityChannel != eFluid2DChannelNone) {
                 planes->density = inGrid(src, densityChannel);
@@ -1491,19 +1811,45 @@ Fluid2D::pullInputs(int frame,
             if (temperatureChannel != eFluid2DChannelNone) {
                 planes->temperature = inGrid(src, temperatureChannel);
             }
+            if (fuelChannel != eFluid2DChannelNone) {
+                planes->fuel = inGrid(src, fuelChannel);
+            }
+            if (!sourceVelocityName.empty()) {
+                // The fluid takes on the source's motion where the source adds anything.
+                planes->sourceWeight.assign((std::size_t)width * (std::size_t)height, 0.f);
+                for (const std::vector<float>* field : { &planes->density, &planes->temperature, &planes->fuel }) {
+                    for (std::size_t k = 0; k < field->size(); ++k) {
+                        planes->sourceWeight[k] = std::max(planes->sourceWeight[k], (*field)[k]);
+                    }
+                }
+                vectorsInGrid(imageOf(sourceVelocityLayer), sourceVelocityScale * perFrame, &planes->sourceVelocityX, &planes->sourceVelocityY);
+            }
+            if (!forceName.empty()) {
+                vectorsInGrid(imageOf(forceLayer), perFrame * perFrame, &planes->forceX, &planes->forceY);
+            }
         } else if (inputNb == kInputVelocity) {
-            // The input's full-resolution pixels per frame to cells per frame.
-            planes->velocityX = inGrid(src, eFluid2DChannelRed);
-            planes->velocityY = inGrid(src, eFluid2DChannelGreen);
-            scaleValues(&planes->velocityX, (float)(inputPar * width / (formatWidth * par)));
-            scaleValues(&planes->velocityY, (float)height / (float)formatHeight);
+            vectorsInGrid(src, perFrame, &planes->velocityX, &planes->velocityY);
         } else if (inputNb == kInputCollision) {
             planes->collision = inGrid(src, eFluid2DChannelAlpha);
+            if (!colliderName.empty()) {
+                vectorsInGrid(imageOf(colliderLayer), perFrame, &planes->colliderX, &planes->colliderY);
+            }
         }
+    }
+    if (!error.empty()) {
+        refreshInputMessage(eMessageTypeError, error);
+
+        return eRenderRoIRetCodeFailed;
+    }
+    if (!colliderName.empty() && !getInput(kInputCollision)) {
+        refreshInputMessage(eMessageTypeInfo,
+                            tr("Collider Velocity Layer is ignored: it needs a Collision image whose alpha says where the colliders are.").toStdString());
+    } else {
+        refreshInputMessage(eMessageTypeInfo, std::string());
     }
 
     return eRenderRoIRetCodeOk;
-}
+} // Fluid2D::pullInputs
 
 EffectInstance::RenderRoIRetCode
 Fluid2D::simulatedFrame(int frame,
@@ -1855,6 +2201,10 @@ Fluid2D::writeOutput(const RenderActionArgs& args,
                     sources[c] = (c == 0) ? velocityX.data() : ((c == 1) ? velocityY.data() : nullptr);
                 } else if (layer == kFluid2DLayerDensity) {
                     sources[c] = (c == 0) ? grid.density.data() : nullptr;
+                } else if (layer == kFluid2DLayerFuel) {
+                    sources[c] = ((c == 0) && !grid.fuel.empty()) ? grid.fuel.data() : nullptr;
+                } else if (layer == kFluid2DLayerFlame) {
+                    sources[c] = ((c == 0) && !grid.flame.empty()) ? grid.flame.data() : nullptr;
                 } else {
                     // The colour plane previews the density in every channel.
                     sources[c] = grid.density.data();

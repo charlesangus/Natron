@@ -74,6 +74,8 @@ struct PressurePush
     uint regionCount;
     int maxCycles;
     float tolerance;
+    // The kOption bits.
+    uint options;
 };
 [[vk::push_constant]] ConstantBuffer<PressurePush> pushed;
 
@@ -100,6 +102,12 @@ static const uint kStateNotConverged = 9;
 
 static const uint kPrepareRhs = 0;
 static const uint kPrepareDivergence = 1;
+
+// Divergence mode adds source to the right-hand side, so the projection leaves that divergence.
+static const uint kOptionAddSource = 1u;
+// Faces with no coupling keep their velocity, a moving collider's, instead of ending at zero, and
+// count in the divergence.
+static const uint kOptionKeepWalls = 2u;
 
 static const uint kSmoothZero = 0;
 static const uint kSmoothFromZero = 1;
@@ -282,8 +290,8 @@ bool halvedY()
     return (pushed.halved & kHalvedY) != 0u;
 }
 
-// The finest level's right-hand side, from the given one or as minus the velocity's divergence, and
-// the starting guess, both 0 outside the solve.
+// The finest level's right-hand side, from the given one or as minus the velocity's divergence plus
+// any source, and the starting guess, both 0 outside the solve.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void fluid2d_pressure_prepare(uint3 tid : SV_DispatchThreadID)
@@ -302,11 +310,13 @@ void fluid2d_pressure_prepare(uint3 tid : SV_DispatchThreadID)
             const uint fyB = pushed.faceY + at(i, j, w);
             const uint fyT = pushed.faceY + at(i, j + 1, w);
             const uint ku = at(i, j, w + 1);
-            const float uL = (coefficients[fx] > 0.0f) ? u[ku] : 0.0f;
-            const float uR = (coefficients[fx + 1] > 0.0f) ? u[ku + 1] : 0.0f;
-            const float vb = (coefficients[fyB] > 0.0f) ? v[at(i, j, w)] : 0.0f;
-            const float vt = (coefficients[fyT] > 0.0f) ? v[at(i, j + 1, w)] : 0.0f;
-            b = (uL - uR) + (vb - vt);
+            const bool keep = (pushed.options & kOptionKeepWalls) != 0u;
+            const float uL = (keep || coefficients[fx] > 0.0f) ? u[ku] : 0.0f;
+            const float uR = (keep || coefficients[fx + 1] > 0.0f) ? u[ku + 1] : 0.0f;
+            const float vb = (keep || coefficients[fyB] > 0.0f) ? v[at(i, j, w)] : 0.0f;
+            const float vt = (keep || coefficients[fyT] > 0.0f) ? v[at(i, j + 1, w)] : 0.0f;
+            const float divergence = (uL - uR) + (vb - vt);
+            b = ((pushed.options & kOptionAddSource) != 0u) ? divergence + source[k] : divergence;
         }
         else
         {
@@ -739,7 +749,8 @@ void fluid2d_pressure_prolong(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// Subtracts the pressure gradient from the face velocities; a face with no coupling ends at zero.
+// Subtracts the pressure gradient from the face velocities; a face with no coupling ends at zero
+// unless kOptionKeepWalls keeps it.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void fluid2d_pressure_project(uint3 tid : SV_DispatchThreadID)
@@ -748,6 +759,7 @@ void fluid2d_pressure_project(uint3 tid : SV_DispatchThreadID)
     const int j = int(tid.y);
     const int w = pushed.width;
     const int h = pushed.height;
+    const bool keep = (pushed.options & kOptionKeepWalls) != 0u;
     if (i <= w && j < h)
     {
         const uint k = at(i, j, w + 1);
@@ -756,7 +768,8 @@ void fluid2d_pressure_project(uint3 tid : SV_DispatchThreadID)
         const float right = pressure[at(min(i, w - 1), j, w)];
         const float behind = (i > 0) ? left : 0.0f;
         const float ahead = (i < w) ? right : 0.0f;
-        u[k] = (c == 0.0f) ? 0.0f : u[k] - c * (ahead - behind);
+        const float kept = keep ? u[k] : 0.0f;
+        u[k] = (c == 0.0f) ? kept : u[k] - c * (ahead - behind);
     }
     if (i < w && j <= h)
     {
@@ -766,6 +779,7 @@ void fluid2d_pressure_project(uint3 tid : SV_DispatchThreadID)
         const float above = pressure[at(i, min(j, h - 1), w)];
         const float behind = (j > 0) ? below : 0.0f;
         const float ahead = (j < h) ? above : 0.0f;
-        v[k] = (c == 0.0f) ? 0.0f : v[k] - c * (ahead - behind);
+        const float kept = keep ? v[k] : 0.0f;
+        v[k] = (c == 0.0f) ? kept : v[k] - c * (ahead - behind);
     }
 }

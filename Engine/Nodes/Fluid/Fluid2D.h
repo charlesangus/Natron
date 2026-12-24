@@ -49,7 +49,33 @@
 #define kFluid2DParamResolutionScale "resolutionScale"
 #define kFluid2DParamBoundary "boundary"
 #define kFluid2DParamDensityChannel "densityChannel"
+#define kFluid2DParamDensitySourceMode "densitySourceMode"
+#define kFluid2DParamDensitySourceScale "densitySourceScale"
 #define kFluid2DParamTemperatureChannel "temperatureChannel"
+#define kFluid2DParamTemperatureSourceMode "temperatureSourceMode"
+#define kFluid2DParamTemperatureSourceScale "temperatureSourceScale"
+#define kFluid2DParamFuelChannel "fuelChannel"
+#define kFluid2DParamFuelSourceMode "fuelSourceMode"
+#define kFluid2DParamFuelSourceScale "fuelSourceScale"
+#define kFluid2DParamSourceVelocityLayer "sourceVelocityLayer"
+#define kFluid2DParamSourceVelocityScale "sourceVelocityScale"
+#define kFluid2DParamForceLayer "forceLayer"
+#define kFluid2DParamForceScale "forceScale"
+#define kFluid2DParamIgnitionTemperature "ignitionTemperature"
+#define kFluid2DParamBurnRate "burnRate"
+#define kFluid2DParamFlameLifetime "flameLifetime"
+#define kFluid2DParamHeatOutput "heatOutput"
+#define kFluid2DParamSmokeOutput "smokeOutput"
+#define kFluid2DParamExpansion "expansion"
+#define kFluid2DParamVectorUnits "vectorUnits"
+#define kFluid2DParamColliderVelocityLayer "colliderVelocityLayer"
+#define kFluid2DParamWindDirection "windDirection"
+#define kFluid2DParamWindSpeed "windSpeed"
+#define kFluid2DParamWindStrength "windStrength"
+#define kFluid2DParamTurbulenceMedium "turbulenceMedium"
+#define kFluid2DParamTurbulenceMediumScale "turbulenceMediumScale"
+#define kFluid2DParamTurbulenceSmall "turbulenceSmall"
+#define kFluid2DParamTurbulenceSmallScale "turbulenceSmallScale"
 #define kFluid2DParamVelocityMode "velocityMode"
 #define kFluid2DParamVelocityScale "velocityScale"
 #define kFluid2DParamAdvection "advection"
@@ -76,6 +102,8 @@
 #define kFluid2DLayerDensity "density"
 #define kFluid2DLayerTemperature "temperature"
 #define kFluid2DLayerVelocity "vel"
+#define kFluid2DLayerFuel "fuel"
+#define kFluid2DLayerFlame "flame"
 
 NATRON_NAMESPACE_ENTER
 
@@ -90,6 +118,12 @@ enum Fluid2DChannelEnum {
     eFluid2DChannelAlpha = 3,
     eFluid2DChannelLuminance = 4,
     eFluid2DChannelNone = 5,
+};
+
+/** @brief The unit of the vector images: the Velocity input and the vector layers. Stable values: they are saved. */
+enum Fluid2DVectorUnitsEnum {
+    eFluid2DVectorUnitsPixelsPerFrame = 0,
+    eFluid2DVectorUnitsPixelsPerSecond = 1,
 };
 
 /**
@@ -310,6 +344,24 @@ private:
 
     void refreshBakeMessage(const std::string& message);
 
+    /** @brief Posts, or with an empty message takes back, the message about the inputs' layers. */
+    void refreshInputMessage(MessageTypeEnum type,
+                             const std::string& message);
+
+    /**
+     * @brief The vector layer named name of input inputNb, of two channels or more. False, with
+     * error naming it, when the input has no such layer.
+     **/
+    bool resolveVectorLayer(double time,
+                            ViewIdx view,
+                            int inputNb,
+                            const std::string& name,
+                            ImageLayerDesc* layer,
+                            std::string* error);
+
+    /** @brief The layer a layer knob names; empty for none. */
+    static std::string chosenLayer(const KnobLayerSelectWPtr& knob);
+
     struct BakeSettings {
         std::string cacheFile;
         int start = 1;
@@ -351,7 +403,29 @@ private:
     KnobDoubleWPtr _resolutionScale;
     KnobChoiceWPtr _boundary;
     KnobChoiceWPtr _densityChannel;
+    KnobChoiceWPtr _densitySourceMode;
+    KnobDoubleWPtr _densitySourceScale;
     KnobChoiceWPtr _temperatureChannel;
+    KnobChoiceWPtr _temperatureSourceMode;
+    KnobDoubleWPtr _temperatureSourceScale;
+    KnobChoiceWPtr _fuelChannel;
+    KnobChoiceWPtr _fuelSourceMode;
+    KnobDoubleWPtr _fuelSourceScale;
+    KnobLayerSelectWPtr _sourceVelocityLayer;
+    KnobDoubleWPtr _sourceVelocityScale;
+    KnobLayerSelectWPtr _forceLayer;
+    KnobDoubleWPtr _forceScale;
+    KnobDoubleWPtr _ignitionTemperature;
+    KnobDoubleWPtr _burnRate;
+    KnobDoubleWPtr _flameLifetime;
+    KnobDoubleWPtr _heatOutput;
+    KnobDoubleWPtr _smokeOutput;
+    KnobDoubleWPtr _expansion;
+    KnobChoiceWPtr _vectorUnits;
+    KnobLayerSelectWPtr _colliderVelocityLayer;
+    KnobDoubleWPtr _windDirection;
+    KnobDoubleWPtr _windSpeed;
+    KnobDoubleWPtr _windStrength;
     KnobChoiceWPtr _velocityMode;
     KnobDoubleWPtr _velocityScale;
     KnobChoiceWPtr _advection;
@@ -364,6 +438,10 @@ private:
     KnobDoubleWPtr _vorticity;
     KnobDoubleWPtr _turbulence;
     KnobDoubleWPtr _turbulenceScale;
+    KnobDoubleWPtr _turbulenceMedium;
+    KnobDoubleWPtr _turbulenceMediumScale;
+    KnobDoubleWPtr _turbulenceSmall;
+    KnobDoubleWPtr _turbulenceSmallScale;
     KnobIntWPtr _turbulenceSeed;
     KnobIntWPtr _startFrame;
     KnobIntWPtr _substeps;
@@ -391,6 +469,7 @@ private:
     std::string _posted;
     U64 _warnedHash;
     std::string _bakePosted;
+    std::string _inputPosted;
 
     std::atomic<bool> _baking;
     std::atomic<bool> _bakeCancelled;

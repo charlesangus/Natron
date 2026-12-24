@@ -7,6 +7,8 @@ layers:
   deepMatte: {channels: ["alpha"], origin: 1}
   density: {channels: ["density"], origin: 1}
   depth: {channels: ["Z"], origin: 1}
+  flame: {channels: ["flame"], origin: 1}
+  fuel: {channels: ["fuel"], origin: 1}
   normal: {channels: ["x", "y", "z"], origin: 1}
   primId: {channels: ["id"], origin: 1}
   temperature: {channels: ["temperature"], origin: 1}

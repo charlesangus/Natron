@@ -462,7 +462,7 @@ TEST_F(BaseTest, RoundTripsLayerRegistry)
 
     {
         std::shared_ptr<const std::vector<LayerRegistryEntry>> snapshot = project->getLayerRegistrySnapshot();
-        EXPECT_EQ((std::size_t)16, snapshot->size()); // rgba, rgb, alpha, xy, DisparityLeft, DisparityRight, Backward, Forward + depth, primId, normal, P, deepMatte, density, temperature, vel
+        EXPECT_EQ((std::size_t)18, snapshot->size()); // rgba, rgb, alpha, xy, DisparityLeft, DisparityRight, Backward, Forward + depth, primId, normal, P, deepMatte, density, temperature, vel, fuel, flame
         ImageLayerDesc unused;
         EXPECT_FALSE(project->findLayer("diffuse", &unused));
         EXPECT_FALSE(project->findLayer("specular", &unused));

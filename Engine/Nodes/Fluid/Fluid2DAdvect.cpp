@@ -236,6 +236,8 @@ fluid2DAdvect(Fluid2DGrid* grid,
     }
     const Field density = { grid->density.data(), w, h, grid->cellStride(), .5f, .5f };
     const Field temperature = { grid->temperature.data(), w, h, grid->cellStride(), .5f, .5f };
+    const Field fuel = { grid->fuel.data(), w, h, grid->cellStride(), .5f, .5f };
+    const Field flame = { grid->flame.data(), w, h, grid->cellStride(), .5f, .5f };
     const Field uField = { grid->u.data(), w + 1, h, grid->uStride(), 0.f, .5f };
     const Field vField = { grid->v.data(), w, h + 1, grid->vStride(), .5f, 0.f };
     const Velocity vel = { uField, vField };
@@ -249,9 +251,18 @@ fluid2DAdvect(Fluid2DGrid* grid,
 
     std::vector<float> newDensity(grid->cellCount());
     std::vector<float> newTemperature(grid->cellCount());
+    // An empty field advects to an empty one, so a sim without fire skips the work.
+    const auto allZero = [](const std::vector<float>& field) {
+        return std::all_of(field.begin(), field.end(), [](float value) { return value == 0.f; });
+    };
+    const bool withFuel = !allZero(grid->fuel);
+    const bool withFlame = !allZero(grid->flame);
+    std::vector<float> newFuel(withFuel ? grid->cellCount() : 0);
+    std::vector<float> newFlame(withFlame ? grid->cellCount() : 0);
     std::vector<float> newU(grid->uCount());
     std::vector<float> newV(grid->vCount());
     if (!advectField(ctx, density, newDensity.data()) || !advectField(ctx, temperature, newTemperature.data())
+        || (withFuel && !advectField(ctx, fuel, newFuel.data())) || (withFlame && !advectField(ctx, flame, newFlame.data()))
         || !advectField(ctx, uField, newU.data()) || !advectField(ctx, vField, newV.data())) {
         return false;
     }
@@ -268,6 +279,12 @@ fluid2DAdvect(Fluid2DGrid* grid,
     }
     grid->density.swap(newDensity);
     grid->temperature.swap(newTemperature);
+    if (withFuel) {
+        grid->fuel.swap(newFuel);
+    }
+    if (withFlame) {
+        grid->flame.swap(newFlame);
+    }
     grid->u.swap(newU);
     grid->v.swap(newV);
 

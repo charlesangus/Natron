@@ -241,7 +241,7 @@ LayerRegistry::LayerRegistry()
     }
 
     {
-        // Fluid2D's smoke density, temperature and velocity fields.
+        // Fluid2D's smoke density, temperature, velocity, fuel and flame fields.
         static const char* densityChannels[1] = { "density" };
         LayerRegistryEntry e;
         e.desc = ImageLayerDesc("density", densityChannels, 1);
@@ -261,6 +261,22 @@ LayerRegistry::LayerRegistry()
         static const char* velChannels[2] = { "x", "y" };
         LayerRegistryEntry e;
         e.desc = ImageLayerDesc("vel", velChannels, 2);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
+    {
+        static const char* fuelChannels[1] = { "fuel" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("fuel", fuelChannels, 1);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
+    {
+        static const char* flameChannels[1] = { "flame" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("flame", flameChannels, 1);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }

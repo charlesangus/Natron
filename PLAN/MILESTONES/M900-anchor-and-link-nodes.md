@@ -153,7 +153,7 @@ Existing pieces:
 
 ## Phase 900.3: GUI check
 
-- [ ] M900.P3.T1 — GUI script for anchors and links
+- [x] M900.P3.T1 — GUI script for anchors and links
   - files: `Tests/gui/m900_anchor_link_nodes.py`
   - approach:
     1. On a Read of a plate inside a labelled Backdrop, run Create Anchor and accept the suggestion. Check the name, the anchor and its auto link.

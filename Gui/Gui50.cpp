@@ -997,7 +997,7 @@ Gui::onCloseTabTriggered()
 }
 
 void
-Gui::onColorTrackballActionTriggered()
+Gui::onEditModeActionTriggered()
 {
     EditModeController* mode = EditModeController::instanceFor(this);
 

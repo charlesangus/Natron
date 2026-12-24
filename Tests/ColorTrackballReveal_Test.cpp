@@ -53,11 +53,11 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-typedef Settings::ColorTrackballFeedbackEnum F;
+typedef Settings::EditModeFeedbackEnum F;
 
-const F kCrosshairReveal = Settings::eColorTrackballFeedbackCrosshairReveal;
-const F kWidgetCursor = Settings::eColorTrackballFeedbackWidgetCursor;
-const F kCrosshairOnly = Settings::eColorTrackballFeedbackCrosshairOnly;
+const F kCrosshairReveal = Settings::eEditModeFeedbackCrosshairReveal;
+const F kWidgetCursor = Settings::eEditModeFeedbackWidgetCursor;
+const F kCrosshairOnly = Settings::eEditModeFeedbackCrosshairOnly;
 
 const double kAP1Weights[3] = { 0.2722287168, 0.6740817658, 0.0536895174 };
 const double kAP1ToXYZ[9] = {

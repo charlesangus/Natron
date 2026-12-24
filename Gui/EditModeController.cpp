@@ -236,15 +236,15 @@ takeColorEditModeWheelNotches(int* accumulator,
 }
 
 bool
-colorEditModeFeedbackShowsCrosshair(Settings::ColorTrackballFeedbackEnum feedback)
+colorEditModeFeedbackShowsCrosshair(Settings::EditModeFeedbackEnum feedback)
 {
-    return (feedback == Settings::eColorTrackballFeedbackCrosshairReveal) || (feedback == Settings::eColorTrackballFeedbackCrosshairOnly);
+    return (feedback == Settings::eEditModeFeedbackCrosshairReveal) || (feedback == Settings::eEditModeFeedbackCrosshairOnly);
 }
 
 bool
-colorEditModeFeedbackGraphicIsCursor(Settings::ColorTrackballFeedbackEnum feedback)
+colorEditModeFeedbackGraphicIsCursor(Settings::EditModeFeedbackEnum feedback)
 {
-    return feedback == Settings::eColorTrackballFeedbackWidgetCursor;
+    return feedback == Settings::eEditModeFeedbackWidgetCursor;
 }
 
 bool
@@ -256,7 +256,7 @@ colorEditModeReturnPointer(const QPoint& target)
 }
 
 ColorEditModeFeedbackState
-colorEditModeFeedbackState(Settings::ColorTrackballFeedbackEnum feedback,
+colorEditModeFeedbackState(Settings::EditModeFeedbackEnum feedback,
                            bool engaged,
                            bool strokeActive)
 {
@@ -269,7 +269,7 @@ colorEditModeFeedbackState(Settings::ColorTrackballFeedbackEnum feedback,
     if (colorEditModeFeedbackGraphicIsCursor(feedback)) {
         state.graphicShown = true;
         state.graphicFollowsPointer = !strokeActive;
-    } else if (feedback == Settings::eColorTrackballFeedbackCrosshairReveal) {
+    } else if (feedback == Settings::eEditModeFeedbackCrosshairReveal) {
         state.graphicShown = strokeActive;
     }
     state.blankCursor = state.graphicShown;
@@ -299,19 +299,19 @@ colorEditModeSyncPointerHud(ColorTrackballPointerHud& hud,
 }
 
 ColorEditModeFeedbackSwitch::ColorEditModeFeedbackSwitch()
-    : _feedback(Settings::eColorTrackballFeedbackCrosshairReveal)
+    : _feedback(Settings::eEditModeFeedbackCrosshairReveal)
     , _pending(false)
-    , _pendingFeedback(Settings::eColorTrackballFeedbackCrosshairReveal)
+    , _pendingFeedback(Settings::eEditModeFeedbackCrosshairReveal)
 {
 }
 
 bool
-ColorEditModeFeedbackSwitch::offer(Settings::ColorTrackballFeedbackEnum latest,
+ColorEditModeFeedbackSwitch::offer(Settings::EditModeFeedbackEnum latest,
                                    bool strokeActive)
 {
     _pending = true;
     _pendingFeedback = latest;
-    if (strokeActive && (latest != Settings::eColorTrackballFeedbackCrosshairOnly)) {
+    if (strokeActive && (latest != Settings::eEditModeFeedbackCrosshairOnly)) {
         return false;
     }
 
@@ -1245,7 +1245,7 @@ EditModeController::offerFeedbackSetting()
         return false;
     }
 
-    return _feedback.offer(settings->getColorTrackballFeedback(), _strokeActive);
+    return _feedback.offer(settings->getEditModeFeedback(), _strokeActive);
 }
 
 // Brings the cursor, the graphic and the hints in line with the feedback in effect. The

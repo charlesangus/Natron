@@ -450,9 +450,9 @@ overrideCursorDepth()
     return (int)shapes.size();
 }
 
-const Settings::ColorTrackballFeedbackEnum kCrosshairReveal = Settings::eColorTrackballFeedbackCrosshairReveal;
-const Settings::ColorTrackballFeedbackEnum kWidgetCursor = Settings::eColorTrackballFeedbackWidgetCursor;
-const Settings::ColorTrackballFeedbackEnum kCrosshairOnly = Settings::eColorTrackballFeedbackCrosshairOnly;
+const Settings::EditModeFeedbackEnum kCrosshairReveal = Settings::eEditModeFeedbackCrosshairReveal;
+const Settings::EditModeFeedbackEnum kWidgetCursor = Settings::eEditModeFeedbackWidgetCursor;
+const Settings::EditModeFeedbackEnum kCrosshairOnly = Settings::eEditModeFeedbackCrosshairOnly;
 
 Qt::CursorShape
 topCursor()
@@ -483,7 +483,7 @@ TEST(EditModeControllerFeedback, OnlyTheCrosshairFeedbacksShowTheCrosshair)
 
 TEST(EditModeControllerFeedback, ASwitchToCrosshairOnlyMidStrokeAppliesAtOnce)
 {
-    for (Settings::ColorTrackballFeedbackEnum from : { kCrosshairReveal, kWidgetCursor }) {
+    for (Settings::EditModeFeedbackEnum from : { kCrosshairReveal, kWidgetCursor }) {
         ColorEditModeFeedbackSwitch sw;
 
         sw.offer(from, false);
@@ -571,7 +571,7 @@ TEST(EditModeControllerFeedback, AFlipMidStrokeShowsAfterReleaseAndExitLeavesNoC
         EXPECT_EQ(baseline, overrideCursorDepth());
 
         // Exit mid-stroke with each value.
-        for (Settings::ColorTrackballFeedbackEnum f : { kCrosshairReveal, kWidgetCursor, kCrosshairOnly }) {
+        for (Settings::EditModeFeedbackEnum f : { kCrosshairReveal, kWidgetCursor, kCrosshairOnly }) {
             sw.offer(f, false);
             syncCursors(cursors, sw, true, false);
             syncCursors(cursors, sw, true, true);
@@ -695,7 +695,7 @@ layoutPointer(const ColorTrackballPointerHud& hud)
 
 void
 syncPointerHud(ColorTrackballPointerHud& hud,
-               Settings::ColorTrackballFeedbackEnum feedback,
+               Settings::EditModeFeedbackEnum feedback,
                bool engaged,
                bool strokeActive,
                ColorEditModeEnum mode,
@@ -872,7 +872,7 @@ TEST(EditModeControllerPointerHud, WidgetCursorAndExitNeverShowIt)
     syncPointerHud(hud, kCrosshairOnly, true, false, eColorEditModeS, mid);
     waitVisible(hud);
     ASSERT_TRUE(hud.isVisible());
-    for (Settings::ColorTrackballFeedbackEnum f : { kCrosshairReveal, kWidgetCursor, kCrosshairOnly }) {
+    for (Settings::EditModeFeedbackEnum f : { kCrosshairReveal, kWidgetCursor, kCrosshairOnly }) {
         syncPointerHud(hud, f, false, false, eColorEditModeS, mid);
         EXPECT_FALSE(hud.isVisible()) << (int)f;
     }

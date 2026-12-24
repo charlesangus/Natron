@@ -129,13 +129,13 @@ int takeColorEditModeWheelNotches(int* accumulator, int angleDelta);
 /**
  * @brief Whether Edit Mode swaps the pointer for a crosshair from engage to exit.
  **/
-bool colorEditModeFeedbackShowsCrosshair(Settings::ColorTrackballFeedbackEnum feedback);
+bool colorEditModeFeedbackShowsCrosshair(Settings::EditModeFeedbackEnum feedback);
 
 /**
  * @brief Whether the mode graphic stands in for the pointer from engage to exit, rather than
  * coming up at the press point for the stroke's length or never coming up at all.
  **/
-bool colorEditModeFeedbackGraphicIsCursor(Settings::ColorTrackballFeedbackEnum feedback);
+bool colorEditModeFeedbackGraphicIsCursor(Settings::EditModeFeedbackEnum feedback);
 
 /**
  * @brief What Edit Mode shows for a feedback at one moment. The crosshair stays pushed under
@@ -158,7 +158,7 @@ struct ColorEditModeFeedbackState {
  **/
 bool colorEditModeReturnPointer(const QPoint& target);
 
-ColorEditModeFeedbackState colorEditModeFeedbackState(Settings::ColorTrackballFeedbackEnum feedback, bool engaged, bool strokeActive);
+ColorEditModeFeedbackState colorEditModeFeedbackState(Settings::EditModeFeedbackEnum feedback, bool engaged, bool strokeActive);
 
 /**
  * @brief Brings the pointer window in line with state: hidden unless the hint block follows
@@ -180,22 +180,22 @@ public:
      * crosshairOnly, which only ever hides the graphic, always applies at once. True when the
      * value in effect changed.
      **/
-    bool offer(Settings::ColorTrackballFeedbackEnum latest, bool strokeActive);
+    bool offer(Settings::EditModeFeedbackEnum latest, bool strokeActive);
 
     /**
      * @brief Puts a held change into effect. True when the value in effect changed.
      **/
     bool strokeEnded();
 
-    Settings::ColorTrackballFeedbackEnum getFeedback() const
+    Settings::EditModeFeedbackEnum getFeedback() const
     {
         return _feedback;
     }
 
 private:
-    Settings::ColorTrackballFeedbackEnum _feedback;
+    Settings::EditModeFeedbackEnum _feedback;
     bool _pending;
-    Settings::ColorTrackballFeedbackEnum _pendingFeedback;
+    Settings::EditModeFeedbackEnum _pendingFeedback;
 };
 
 /**

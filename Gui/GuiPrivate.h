@@ -144,7 +144,7 @@ public:
     ActionWithShortcut* actionNextTab;
     ActionWithShortcut* actionPrevTab;
     ActionWithShortcut* actionCloseTab;
-    ActionWithShortcut* actionColorTrackball;
+    ActionWithShortcut* actionEditMode;
     QAction* actionHelpWebsite;
     QAction* actionHelpForum;
     QAction* actionHelpIssues;

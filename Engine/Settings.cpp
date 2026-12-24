@@ -766,32 +766,32 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
-    _colorTrackballFeedback->setName("editModeFeedback");
+    _editModeFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
+    _editModeFeedback->setName("editModeFeedback");
     {
         std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairReveal);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairReveal);
         entries.push_back(ChoiceOption("crosshairReveal",
                                        tr("Crosshair + reveal").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD, and reveal the mode's graphic at the press point.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackWidgetCursor);
+        assert(entries.size() == (int)eEditModeFeedbackWidgetCursor);
         entries.push_back(ChoiceOption("widgetCursor",
                                        tr("Widget cursor").toStdString(),
                                        tr("Replace the cursor with the mode's widget, which follows the pointer and freezes on press.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairOnly);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairOnly);
         entries.push_back(ChoiceOption("crosshairOnly",
                                        tr("Crosshair only").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD and never show the mode's graphic, not even during a stroke.").toStdString()));
-        _colorTrackballFeedback->populateChoices(entries);
+        _editModeFeedback->populateChoices(entries);
     }
-    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
-                                               "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
-                                               "mode's graphic at the press point. \n"
-                                               "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
-                                               "and freezes on press. \n"
-                                               "Crosshair only shows the crosshair cursor and following HUD and never shows the "
-                                               "mode's graphic, on engage, on press or during a stroke."));
-    _uiPage->addKnob(_colorTrackballFeedback);
+    _editModeFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
+                                         "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
+                                         "mode's graphic at the press point. \n"
+                                         "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
+                                         "and freezes on press. \n"
+                                         "Crosshair only shows the crosshair cursor and following HUD and never shows the "
+                                         "mode's graphic, on engage, on press or during a stroke."));
+    _uiPage->addKnob(_editModeFeedback);
 
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
@@ -2182,7 +2182,7 @@ Settings::setDefaultValues()
     _renderOnEditingFinished->setDefaultValue(false);
     _maxPanelsOpened->setDefaultValue(10, 0);
     _useCursorPositionIncrements->setDefaultValue(true);
-    _colorTrackballFeedback->setDefaultValue((int)eColorTrackballFeedbackCrosshairReveal);
+    _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -4319,10 +4319,10 @@ Settings::useCursorPositionIncrements() const
     return _useCursorPositionIncrements->getValue();
 }
 
-Settings::ColorTrackballFeedbackEnum
-Settings::getColorTrackballFeedback() const
+Settings::EditModeFeedbackEnum
+Settings::getEditModeFeedback() const
 {
-    return (ColorTrackballFeedbackEnum)_colorTrackballFeedback->getValue();
+    return (EditModeFeedbackEnum)_editModeFeedback->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum

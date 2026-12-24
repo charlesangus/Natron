@@ -37,7 +37,7 @@ The deliverable is a report with a recommended design for the display config, th
 
 ## Phase 951.1: Survey
 
-- [ ] M951.P1.T1 — Survey of colour management in photo software
+- [x] M951.P1.T1 — Survey of colour management in photo software
   - files: new .local/tmp/m951/survey.md (working notes, not committed)
   - approach:
     - For each application in Scope, record from public documentation (and source for GIMP, darktable, RawTherapee and digiKam) the points listed: display profile, working space, soft proof, rendering intents, black point compensation, gamut warning, print sharpening, export/lab workflow.
@@ -48,7 +48,7 @@ The deliverable is a report with a recommended design for the display config, th
 
 ## Phase 951.2: OCIO check
 
-- [ ] M951.P2.T1 — What OCIO 2.x can express
+- [x] M951.P2.T1 — What OCIO 2.x can express
   - files: new .local/tmp/m951/ocio-check/ (scratch configs and a script; the script is run with ocioconvert or the OCIO Python bindings in the dev container), notes in .local/tmp/m951/ocio.md
   - approach:
     - Build small configs and test each: a display with `FileTransform` on a matrix/TRC `.icc`, one on a LUT-based `.icc`, the inverse direction, an ICC builtin, and a chain image-space to printer-profile to display-profile for a soft proof.
@@ -80,3 +80,4 @@ The deliverable is a report with a recommended design for the display config, th
 - 2026-12-18 — Not an F45 member; runs after F45 - Photo Library lands, and its report goes to the user before any implementation milestone is planned (user).
 - 2026-12-23 — Member of F64 - Display Rendering And Print (user chose membership over a plain dependency). It has no code and no member PR: it is `done` when the user's reply to the report is recorded, and nothing merges into the Feature branch for it. Its survey also covers OpenDRT's place in the print chain (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).
 - 2026-12-23 — **Started before F45 lands (user):** the user asked this PM to pick the milestone up while F45 - Photo Library is still at its UAT, and to be consulted during the research so they can steer it. No code is involved, so nothing depends on F45's branch.
+- 2026-12-23 — **Survey and OCIO check done (PM):** notes on the networked host in `.local/tmp/m951/` (`survey-open.md`, `survey-commercial.md`, `ocio.md`). OCIO 2.5.2 loads only matrix/TRC ICC profiles, with no intent or black point control, so printer profiles need lcms2 baking a cube that OCIO applies. Labs sampled supply ICCs for proofing only, so proof and file profiles must be separate settings. The report (P3.T1) waits for the user's steering answers.

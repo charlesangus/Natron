@@ -1,12 +1,14 @@
-# A focus rack through a traced lens: a 2K ZDefocus of point highlights over a depth ramp, through
-# the Double-Gauss 50mm with lensColour on, its focalPlane keyed across the frames so that every
-# frame traces a new lens table. Reports each frame's render time and the table bake time
-# LensTableCache logs, whether the bake ran on the GPU, and the frames per second. No thresholds.
+# A focus rack through ZDefocus: point highlights over a depth ramp, its focalPlane keyed across the
+# frames. With --lens traced the lens is the Double-Gauss 50mm with lensColour on, so every frame
+# traces a new lens table; with --lens thin it is the thin-lens disc, which every build with
+# ZDefocus's Lens mode has and which bakes no table. Reports each frame's render time and the table
+# bake time LensTableCache logs, whether the bake ran on the GPU, and the frames per second. No
+# thresholds.
 #
 # Run it with python3; it launches NatronRenderer (or an AppImage) on itself:
 #
 #   python3 tools/bench/zdefocus_focus_rack.py --natron <NatronRenderer or .AppImage> [--cpu]
-#       [--preset rack|4k-zero-alpha] [--frames N] [--quality high|draft] [--threads N]
+#       [--preset rack|4k-zero-alpha] [--lens thin|traced] [--frames N] [--quality high|draft] [--threads N]
 #       [--budget-s S] [--label NAME] [--out-dir build/bench/zdefocus-focus-rack]
 #
 #   --cpu       launches with NATRON_GPU=off: the CPU fallback for the bake and the render
@@ -15,16 +17,26 @@
 #               left 40% of the plate at depth 0 (alpha 0) behind the depth ramp, 6 frames, a 360 s
 #               budget. A zero-alpha background renders at full-size kernels on black pixels, which
 #               is the slow case this preset exists to time.
+#   --lens      thin: the thin-lens disc, no traced lens; runs on any build. traced: the Double-Gauss
+#               50mm with lensColour on; needs a build with the traced lens, and a build without it
+#               stops with an error naming the missing parameter. Default: the preset's (rack traced,
+#               4k-zero-alpha thin, so main and a branch time the same algorithm)
 #   --budget-s  stop starting new frames once this many seconds have passed (0 = no budget)
 #   --label     recorded in the results (default: the --natron file name)
 #
 # Comparing two builds is two runs per build, one per mode, with one --out-dir each, in one sitting
-# on one host (the 4k-zero-alpha preset is about 6 minutes per run, 25 minutes for all four):
+# on one host (the 4k-zero-alpha preset is about 6 minutes per run, 25 minutes for all four). That
+# preset defaults to --lens thin, which main's AppImage runs too:
 #
 #   for b in main branch; do for m in "" --cpu; do
 #     python3 tools/bench/zdefocus_focus_rack.py --natron <AppImage of $b> $m --preset 4k-zero-alpha \
 #         --label $b --out-dir build/bench/zd4k-$b${m:+-cpu}
 #   done; done
+#
+# To time the traced path, run the branch alone with --lens traced:
+#
+#   python3 tools/bench/zdefocus_focus_rack.py --natron <AppImage of branch> --preset 4k-zero-alpha \
+#       --lens traced --label branch-traced --out-dir build/bench/zd4k-branch-traced
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
 # in <out-dir>/lens-table.log and the renderer's output in <out-dir>/renderer.log. The AppImage
@@ -33,6 +45,7 @@
 #
 # Inside NatronRenderer it reads:
 #   BENCH_PRESET      rack or 4k-zero-alpha (default rack)
+#   BENCH_LENS        thin or traced (default: the preset's)
 #   BENCH_FRAMES      frames in the rack (default: the preset's)
 #   BENCH_BUDGET_S    no new frame starts after this many seconds (default: the preset's)
 #   BENCH_LABEL       recorded in the results only
@@ -59,12 +72,12 @@ except ImportError:
     IN_NATRON = False
 
 # Per preset: the output format and its size, Max Size, whether the plate's left part has alpha 0
-# (the depth), the default frames and the default time budget in seconds.
+# (the depth), the default frames, the default time budget in seconds and the default lens.
 PRESETS = {
     "rack": {"format": "2K_DCP", "width": 2048, "height": 1080, "max_size": 96.0, "zero_alpha": False,
-             "frames": 48, "budget_s": 0},
+             "frames": 48, "budget_s": 0, "lens": "traced"},
     "4k-zero-alpha": {"format": "UHD_4K", "width": 3840, "height": 2160, "max_size": 256.0,
-                      "zero_alpha": True, "frames": 6, "budget_s": 360},
+                      "zero_alpha": True, "frames": 6, "budget_s": 360, "lens": "thin"},
 }
 ZERO_ALPHA_FRACTION = 0.4
 LENS = "Classic Designs/dgauss50"
@@ -94,12 +107,13 @@ def log(msg):
 
 def launch():
     parser = argparse.ArgumentParser(
-        description="Times a traced-lens focus rack through ZDefocus. To compare two builds, run it "
+        description="Times a focus rack through ZDefocus, with a thin or a traced lens. To compare two builds, run it "
                     "once per build and mode with the same --preset and a separate --out-dir each "
                     "(and --cpu for the CPU runs); see the header of this file for the loop.")
     parser.add_argument("--natron", required=True, help="NatronRenderer, or a Natron AppImage")
     parser.add_argument("--cpu", action="store_true", help="launch with NATRON_GPU=off")
     parser.add_argument("--preset", choices=sorted(PRESETS), default="rack")
+    parser.add_argument("--lens", choices=("thin", "traced"), default="", help="unset takes the preset's")
     parser.add_argument("--frames", type=int, default=0, help="0 takes the preset's")
     parser.add_argument("--budget-s", type=int, default=-1, help="0 for none; unset takes the preset's")
     parser.add_argument("--label", default="")
@@ -124,6 +138,7 @@ def launch():
     env = dict(os.environ)
     env.update({
         "BENCH_PRESET": args.preset,
+        "BENCH_LENS": args.lens or preset["lens"],
         "BENCH_BUDGET_S": str(budget),
         "BENCH_LABEL": args.label or os.path.basename(natron),
         "BENCH_FRAMES": str(frames),
@@ -156,6 +171,10 @@ def launch():
         else:
             log("summary: %s" % json.dumps(row))
     if code != 0:
+        with open(os.path.join(out, "renderer.log")) as f:
+            for line in f:
+                if line.startswith("[zdefocus-focus-rack] error"):
+                    print(line.rstrip())
         log("the renderer exited with %d; see %s" % (code, os.path.join(out, "renderer.log")))
     return code
 
@@ -163,10 +182,15 @@ def launch():
 # ---- inside NatronRenderer -----------------------------------------------------------------
 
 
+class MissingParam(RuntimeError):
+    pass
+
+
 def param(node, name):
     p = node.getParam(name)
     if p is None:
-        raise RuntimeError("%s has no parameter %s" % (node.getPluginID(), name))
+        raise MissingParam("%s has no parameter %s; this build predates what the script sets (--lens traced "
+                           "needs the traced lens, and only the thin lens runs on main)" % (node.getPluginID(), name))
     return p
 
 
@@ -246,6 +270,9 @@ def bench():
     budget_s = float(os.environ.get("BENCH_BUDGET_S", str(preset["budget_s"])))
     label = os.environ.get("BENCH_LABEL", "")
     quality = os.environ.get("BENCH_QUALITY", "high")
+    lens_kind = os.environ.get("BENCH_LENS", preset["lens"])
+    if lens_kind not in ("thin", "traced"):
+        raise RuntimeError("BENCH_LENS must be thin or traced, got %r" % lens_kind)
     gpu = os.environ.get("BENCH_GPU", "")
     render_dir = os.environ.get("BENCH_RENDER_DIR", "")
     out = os.environ.get("BENCH_OUT", "")
@@ -257,7 +284,7 @@ def bench():
 
     def result(**fields):
         fields.update({"preset": preset_name, "label": label, "frames": frames, "quality": quality,
-                       "gpu": gpu, "lens": LENS, "width": width, "height": height,
+                       "gpu": gpu, "lens": LENS if lens_kind == "traced" else "thin", "width": width, "height": height,
                        "max_size": preset["max_size"], "budget_s": budget_s})
         if out:
             with open(out, "a") as f:
@@ -279,10 +306,11 @@ def bench():
     param(zd, "fStop").set(F_STOP)
     param(zd, "filmBackWidth").set(FILM_BACK)
     param(zd, "maxSize").set(preset["max_size"])
-    param(zd, "lensModel").set("database")
-    param(zd, "lens").set(LENS)
-    param(zd, "lensColour").set(True)
-    param(zd, "lensQuality").set(quality)
+    if lens_kind == "traced":
+        param(zd, "lensModel").set("database")
+        param(zd, "lens").set(LENS)
+        param(zd, "lensColour").set(True)
+        param(zd, "lensQuality").set(quality)
     focal = param(zd, "focalPlane")
     focal.setValueAtTime(FOCUS_START, 1)
     focal.setValueAtTime(FOCUS_END, frames)
@@ -337,6 +365,10 @@ def bench():
 
 
 if IN_NATRON:
-    bench()
+    try:
+        bench()
+    except MissingParam as e:
+        log("error: %s" % e)
+        sys.exit(1)
 elif __name__ == "__main__":
     sys.exit(launch())

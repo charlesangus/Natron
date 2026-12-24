@@ -16,10 +16,20 @@ Sections:
                  selected;
   drag-selection pressing one of three selected nodes and dragging it 20 px moves all three by the
                  same amount and keeps them selected;
+  click-wobble   a click that moves the pointer a couple of pixels, short of the drag distance,
+                 still leaves only the clicked node selected and moves nothing;
   shift-click    a Shift-click on one of three selected nodes removes only it from the selection;
+  ctrl-click     a Ctrl-click on one of three selected nodes keeps all three selected and opens the
+                 clicked node's panel;
+  double-click   a double-click on one of three selected nodes leaves only it selected and opens
+                 its panel;
+  backdrop-click a click on a backdrop's header, with the backdrop and two nodes selected, leaves
+                 only the backdrop selected;
   viewer-key     with Constant -> Blur -> Grade and a lone Constant selected, "1" pipes Grade into
                  the Viewer: Blur sits lowest but has Grade downstream, and Grade is lower than
-                 the lone Constant.
+                 the lone Constant. With the Viewer selected as well Grade is still piped; with
+                 only the Viewer selected "1" leaves the pipe alone; Shift+2 pipes Grade into input
+                 2 and makes it the active B input.
 
 Mouse events are synthetic QMouseEvents sent to the NodeGraph's viewport; the key goes through
 QTest, which runs the shortcut step a plain sendEvent skips. The main window must be active before
@@ -41,6 +51,12 @@ ACTIVATE_TIMEOUT_S = 10.0
 ZOOM = 1.5
 DRAG_STEPS = 4
 DRAG_PX = 20.0
+# Viewport pixels a wobbling click moves, short of QApplication::startDragDistance().
+WOBBLE_PX = (2, 1)
+PANEL_TIMEOUT_S = 10.0
+KEY_TIMEOUT_S = 10.0
+# How far, in scene units below a backdrop's top edge, a click lands in its header.
+BACKDROP_HEADER_DY = 8.0
 # How far, in viewport pixels, a dragged node may land from where the pointer took it.
 DRAG_TOLERANCE_PX = 4.0
 # How far, in scene units, the nodes of one selection may move differently.
@@ -57,7 +73,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
     from PySide6.QtGui import QCursor, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow
 
     import graph_frame_util as gfu
     import guitest as gt
@@ -169,6 +185,23 @@ try:
         result = during(graph) if during is not None else None
         send_mouse(graph, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
         return result, end
+
+    def click_at(graph, scene_pos, modifiers=Qt.NoModifier):
+        send_mouse(graph, QEvent.MouseButtonPress, scene_pos, Qt.LeftButton, Qt.LeftButton, modifiers)
+        send_mouse(graph, QEvent.MouseButtonRelease, scene_pos, Qt.LeftButton, Qt.NoButton, modifiers)
+
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return panel
+                except RuntimeError:
+                    continue
+        return None
 
     def select(nodes):
         app.clearSelection()
@@ -323,6 +356,68 @@ try:
         check(selected(trio) == [name(trio[0]), name(trio[1])], "shift: Shift-click removed only %s (got %r)"
               % (name(trio[2]), selected(trio)))
 
+        gt.section("click-wobble")
+        select(trio)
+        gt.require(len(selected(trio)) == 3, "wobble: three nodes start selected", repr(selected(trio)))
+        positions = [box(n)[0:2] for n in trio]
+        start = centre(trio[0])
+        p0 = graph.mapFromScene(QPointF(start[0], start[1]))
+        q = graph.mapToScene(p0.x() + WOBBLE_PX[0], p0.y() + WOBBLE_PX[1])
+        send_mouse(graph, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(graph, QEvent.MouseMove, (q.x(), q.y()), Qt.NoButton, Qt.LeftButton)
+        send_mouse(graph, QEvent.MouseButtonRelease, (q.x(), q.y()), Qt.LeftButton, Qt.NoButton)
+        check(selected(trio) == [name(trio[0])], "wobble: a click moving %r px leaves only %s selected (got %r)"
+              % (WOBBLE_PX, name(trio[0]), selected(trio)))
+        check([box(n)[0:2] for n in trio] == positions, "wobble: no node moved (%r -> %r)"
+              % (positions, [box(n)[0:2] for n in trio]))
+
+        gt.section("ctrl-click")
+        gt.close_all_panels()
+        ok = yield ("until", lambda: panel_of(trio[0]) is None, PANEL_TIMEOUT_S)
+        gt.require(ok, "ctrl: %s's panel starts closed" % name(trio[0]))
+        select(trio)
+        gt.require(len(selected(trio)) == 3, "ctrl: three nodes start selected", repr(selected(trio)))
+        click(graph, trio[0], Qt.ControlModifier)
+        check(len(selected(trio)) == 3, "ctrl: a Ctrl-click keeps all three selected (got %r)" % (selected(trio),))
+        ok = yield ("until", lambda: panel_of(trio[0]) is not None, PANEL_TIMEOUT_S)
+        check(ok, "ctrl: the Ctrl-click opened %s's panel" % name(trio[0]))
+
+        gt.section("double-click")
+        gt.close_all_panels()
+        ok = yield ("until", lambda: panel_of(trio[2]) is None, PANEL_TIMEOUT_S)
+        gt.require(ok, "double: %s's panel starts closed" % name(trio[2]))
+        gt.require(activate_main_window(), "double: the main window is active")
+        select(trio)
+        gt.require(len(selected(trio)) == 3, "double: three nodes start selected", repr(selected(trio)))
+        pos = centre(trio[2])
+        send_mouse(graph, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(graph, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        send_mouse(graph, QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(graph, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        check(selected(trio) == [name(trio[2])], "double: only the double-clicked %s stays selected (got %r)"
+              % (name(trio[2]), selected(trio)))
+        ok = yield ("until", lambda: panel_of(trio[2]) is not None, PANEL_TIMEOUT_S)
+        check(ok, "double: the double-click opened %s's panel" % name(trio[2]))
+        gt.close_all_panels()
+
+        gt.section("backdrop-click")
+        bd = create("Backdrop", 1000, 600)
+        bd.setSize(300, 200)
+        pair = [create("Blur", 1400, 650), create("Blur", 1600, 650)]
+        group = [bd] + pair
+        gfu.frame(graph, group, ZOOM)
+        bx, by, bw, bh = box(bd)
+        header = (bx + bw / 2.0, by + BACKDROP_HEADER_DY)
+        ok = yield ("until", lambda: in_open_area(graph, header), KEY_TIMEOUT_S)
+        gt.require(ok, "backdrop: the backdrop header %r is in view and clear of the navigator" % (header,))
+        gt.require(activate_main_window(), "backdrop: the main window is active")
+        select(group)
+        gt.require(len(selected(group)) == 3, "backdrop: the backdrop and two nodes start selected",
+                   repr(selected(group)))
+        click_at(graph, header)
+        check(selected(group) == [name(bd)], "backdrop: a click on the header leaves only %s selected (got %r)"
+              % (name(bd), selected(group)))
+
         gt.section("viewer-key")
         destroy_viewers()
         viewer = create(VIEWER, 2000, 700)
@@ -347,6 +442,40 @@ try:
         check(len(viewers()) == 1, "keys: no Viewer was made (got %d)" % len(viewers()))
         got = name(viewer.getInput(0))
         check(got == name(grade), "keys: the Viewer's input 1 is %s (got %r)" % (name(grade), got))
+
+        viewer.disconnectInput(0)
+        ok = yield ("until", lambda: viewer.getInput(0) is None, KEY_TIMEOUT_S)
+        gt.require(ok, "keys: the Viewer's input 1 is disconnected")
+        select(four + [viewer])
+        gt.require(len(selected(four + [viewer])) == 5, "keys: the four nodes and the Viewer are selected",
+                   repr(selected(four + [viewer])))
+        gt.require(focus_graph(), "keys: the root graph is focused again")
+        QTest.keyClick(root_graph(), Qt.Key_1)
+        ok = yield ("until", lambda: name(viewer.getInput(0)) == name(grade), KEY_TIMEOUT_S)
+        check(ok, "keys: with the Viewer selected too, '1' still pipes %s (got %r)"
+              % (name(grade), name(viewer.getInput(0))))
+
+        before = name(viewer.getInput(0))
+        select([viewer])
+        gt.require(selected([viewer] + four) == [name(viewer)], "keys: only the Viewer is selected",
+                   repr(selected([viewer] + four)))
+        gt.require(focus_graph(), "keys: the root graph is focused for the Viewer-only press")
+        QTest.keyClick(root_graph(), Qt.Key_1)
+        QApplication.processEvents()
+        # Nothing is expected to happen, so there is no state to wait for.
+        yield ("sleep", SETTLE_MS)
+        check(name(viewer.getInput(0)) == before, "keys: with only the Viewer selected '1' leaves input 1 as %r "
+              "(got %r)" % (before, name(viewer.getInput(0))))
+        check(len(viewers()) == 1, "keys: the Viewer-only press made no Viewer (got %d)" % len(viewers()))
+
+        select(four)
+        gt.require(len(selected(four)) == 4, "keys: the four nodes are selected for Shift+2", repr(selected(four)))
+        gt.require(focus_graph(), "keys: the root graph is focused for Shift+2")
+        QTest.keyClick(root_graph(), Qt.Key_2, Qt.ShiftModifier)
+        ok = yield ("until", lambda: name(viewer.getInput(1)) == name(grade), KEY_TIMEOUT_S)
+        check(ok, "keys: Shift+2 pipes %s into input 2 (got %r)" % (name(grade), name(viewer.getInput(1))))
+        b_input = viewer.getParam("bInput").get()
+        check(b_input == 1, "keys: Shift+2 makes input 2 the active B input (got %r)" % (b_input,))
 
         faulthandler.cancel_dump_traceback_later()
 

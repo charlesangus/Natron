@@ -322,8 +322,9 @@ public:
     NodeGuiPtr getOrCreateViewerForInputKeys();
 
     /**
-     * @brief The selected node a viewer input can pipe from that no other such selected node lies below, the lowest
-     * on the graph and then the leftmost when several do; NULL when none can be piped from.
+     * @brief The selected node a viewer input can pipe from with no other such selected node downstream of it
+     * (through outputs, across groups); ties go to the lowest on the graph, then the leftmost. NULL when no
+     * selected node can be piped from.
      **/
     NodeGuiPtr getSelectionForViewerInput() const;
 
@@ -889,6 +890,9 @@ private:
 
     // An uneditable or unedited PyPlug's graph is painted under a veil with the unlock button.
     bool isDrawingLockedVeil() const;
+
+    // False inside a PyPlug that has not been unlocked, where presses and keys may not edit the graph.
+    bool isGroupEdited() const;
 
     // A null viewPivot zooms about the view centre.
     void wheelEventInternal(double delta, const QPointF* viewPivot);

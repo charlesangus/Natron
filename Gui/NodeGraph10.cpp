@@ -993,10 +993,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     NodeCollectionPtr collection = getGroup();
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
     bool isGroupEditable = true;
-    bool groupEdited = true;
+    const bool groupEdited = isGroupEdited();
     if (isGroup) {
         isGroupEditable = isGroup->isSubGraphEditable();
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
     }
 
 
@@ -1072,14 +1071,23 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
         didSomething = true;
         if (buttonDownIsLeft(e)) {
-            if ( !selectedNode->getIsSelected() ) {
-                selectNode( selectedNode, modCASIsShift(e) );
-            } else if (pressRemembersClickedItem(true, modCASIsNone(e), _imp->_selection.size())) {
+            switch (pressOnItemSelection(selectedNode->getIsSelected(), modCASIsShift(e), modCASIsNone(e), _imp->_selection.size())) {
+            case ePressOnItemSelectAlone:
+                selectNode(selectedNode, false);
+                break;
+            case ePressOnItemAddToSelection:
+                selectNode(selectedNode, true);
+                break;
+            case ePressOnItemRememberForCollapse:
                 _imp->_clickCollapseItem = selectedNode;
-            } else if (modCASIsShift(e)) {
+                break;
+            case ePressOnItemRemoveFromSelection:
                 if (_imp->_selection.remove(selectedNode.get())) {
                     selectedNode->setUserSelected(false);
                 }
+                break;
+            case ePressOnItemKeepSelection:
+                break;
             }
             if ( groupEdited && (_imp->_evtState != eEventStateResizingBackdrop) ) {
                 _imp->_evtState = eEventStateDraggingNode;

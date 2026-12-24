@@ -59,7 +59,6 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 
-#include "Engine/NodeGroup.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/ConnectorCycle.h"
 #include "Gui/Edge.h"
@@ -1972,19 +1971,20 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             hideCarriedEdge();
         }
     } else if (state == eEventStateDraggingNode) {
-        if ( !_imp->_hasMovedOnce ) {
-            if ( modCASIsControl(e) ) { // control-click is the same as double-click, see NodeGraph::mouseDoubleClickEvent
-                NodeGui* nearbyNode;
-                Edge* nearbyEdge;
-                NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        const NodeGuiPtr collapseItem = _imp->_clickCollapseItem.lock();
+        const bool collapseItemSelected = collapseItem && collapseItem->isVisible() && _imp->_selection.contains(collapseItem);
+        const NodeReleaseEnum releaseAction = nodeReleaseAction(_imp->_hasMovedOnce, modCASIsControl(e), collapseItemSelected);
+        if (releaseAction == eNodeReleaseOpenPanel) { // control-click is the same as double-click, see NodeGraph::mouseDoubleClickEvent
+            NodeGui* nearbyNode;
+            Edge* nearbyEdge;
+            NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
-                if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-                    showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
-                }
-            } else if (releaseCollapsesSelection(_imp->_clickCollapseItem != nullptr, _imp->_hasMovedOnce)) {
-                selectNode(_imp->_clickCollapseItem, false);
+            if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
+                showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
             }
-        } else if (!_imp->_selection.empty()) {
+        } else if (releaseAction == eNodeReleaseCollapseSelection) {
+            selectNode(collapseItem, false);
+        } else if ((releaseAction == eNodeReleaseEndDrag) && !_imp->_selection.empty()) {
             NodesGuiList kissTouched;
             QUndoCommand* kissCommand = takeKissCommand(&kissTouched);
             // Alt returns the nodes to where they were picked up, with the pipes the drag kissed.
@@ -2043,8 +2043,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
     _imp->_clickCollapseItem.reset();
 
     // The viewport's default cursor is the arrow, so a release over the canvas must restore the crosshair.
-    NodeGroup* releasedGroup = dynamic_cast<NodeGroup*>(getGroup().get());
-    if (!releasedGroup || releasedGroup->getNode()->hasPyPlugBeenEdited()) {
+    if (isGroupEdited()) {
         _imp->cursorSet = true;
         setCursor(QCursor(Qt::CrossCursor));
     } else {

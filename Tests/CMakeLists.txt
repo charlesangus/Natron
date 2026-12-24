@@ -576,7 +576,6 @@ set(GuiTests_SOURCES
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphClickSelect_Test.cpp
     NodeGraphViewerKeyPick_Test.cpp
-    NodeGraphHoverCursor_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp

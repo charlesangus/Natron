@@ -459,7 +459,7 @@ public:
     bool _hasMovedOnce;
     // Set by a plain press on an already-selected item of a multi-selection; a release without a drag
     // collapses the selection to it.
-    NodeGuiPtr _clickCollapseItem;
+    NodeGuiWPtr _clickCollapseItem;
     // Weak because a Viewer destroyed outright has already dropped its node when its tab goes,
     // so neither the tab removal nor the tab's destructor can tell which group's graph to clear.
     QPointer<ViewerTab> lastSelectedViewer;

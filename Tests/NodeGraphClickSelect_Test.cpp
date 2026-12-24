@@ -31,37 +31,60 @@
 
 NATRON_NAMESPACE_USING
 
+TEST(NodeGraphClickSelect, PressOnUnselectedItemSelectsItAlone)
+{
+    EXPECT_EQ(ePressOnItemSelectAlone, pressOnItemSelection(false, false, true, 3));
+}
+
+TEST(NodeGraphClickSelect, ShiftPressOnUnselectedItemAddsIt)
+{
+    EXPECT_EQ(ePressOnItemAddToSelection, pressOnItemSelection(false, true, false, 3));
+}
+
+TEST(NodeGraphClickSelect, CtrlPressOnUnselectedItemSelectsItAlone)
+{
+    EXPECT_EQ(ePressOnItemSelectAlone, pressOnItemSelection(false, false, false, 3));
+}
+
 TEST(NodeGraphClickSelect, PlainPressOnSelectedItemOfMultiSelectionIsRemembered)
 {
-    EXPECT_TRUE(pressRemembersClickedItem(true, true, 3));
+    EXPECT_EQ(ePressOnItemRememberForCollapse, pressOnItemSelection(true, false, true, 3));
 }
 
-TEST(NodeGraphClickSelect, PressOnUnselectedItemIsNotRemembered)
+TEST(NodeGraphClickSelect, PlainPressOnSoleSelectedItemKeepsIt)
 {
-    EXPECT_FALSE(pressRemembersClickedItem(false, true, 3));
+    EXPECT_EQ(ePressOnItemKeepSelection, pressOnItemSelection(true, false, true, 1));
 }
 
-TEST(NodeGraphClickSelect, ModifiedPressIsNotRemembered)
+TEST(NodeGraphClickSelect, ShiftPressOnSelectedItemRemovesIt)
 {
-    EXPECT_FALSE(pressRemembersClickedItem(true, false, 3));
+    EXPECT_EQ(ePressOnItemRemoveFromSelection, pressOnItemSelection(true, true, false, 3));
+    EXPECT_EQ(ePressOnItemRemoveFromSelection, pressOnItemSelection(true, true, false, 1));
 }
 
-TEST(NodeGraphClickSelect, SingleSelectionIsNotRemembered)
+TEST(NodeGraphClickSelect, CtrlPressOnSelectedItemKeepsTheSelection)
 {
-    EXPECT_FALSE(pressRemembersClickedItem(true, true, 1));
+    EXPECT_EQ(ePressOnItemKeepSelection, pressOnItemSelection(true, false, false, 3));
 }
 
-TEST(NodeGraphClickSelect, ReleaseWithoutDragCollapses)
+TEST(NodeGraphClickSelect, ReleaseWithoutDragCollapsesToTheRememberedItem)
 {
-    EXPECT_TRUE(releaseCollapsesSelection(true, false));
+    EXPECT_EQ(eNodeReleaseCollapseSelection, nodeReleaseAction(false, false, true));
 }
 
-TEST(NodeGraphClickSelect, ReleaseAfterDragKeepsSelection)
+TEST(NodeGraphClickSelect, ReleaseWithNothingRememberedDoesNothing)
 {
-    EXPECT_FALSE(releaseCollapsesSelection(true, true));
+    EXPECT_EQ(eNodeReleaseNothing, nodeReleaseAction(false, false, false));
 }
 
-TEST(NodeGraphClickSelect, ReleaseWithNothingRememberedKeepsSelection)
+TEST(NodeGraphClickSelect, CtrlReleaseWithoutDragOpensThePanelInsteadOfCollapsing)
 {
-    EXPECT_FALSE(releaseCollapsesSelection(false, false));
+    EXPECT_EQ(eNodeReleaseOpenPanel, nodeReleaseAction(false, true, true));
+    EXPECT_EQ(eNodeReleaseOpenPanel, nodeReleaseAction(false, true, false));
+}
+
+TEST(NodeGraphClickSelect, ReleaseAfterDragEndsTheDragWhateverIsHeldOrRemembered)
+{
+    EXPECT_EQ(eNodeReleaseEndDrag, nodeReleaseAction(true, false, true));
+    EXPECT_EQ(eNodeReleaseEndDrag, nodeReleaseAction(true, true, false));
 }

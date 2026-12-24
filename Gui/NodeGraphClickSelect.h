@@ -26,21 +26,58 @@
 
 NATRON_NAMESPACE_ENTER
 
-// A press on a selected node keeps the whole selection so a drag can move it; a click that never
-// became a drag then narrows the selection to the pressed item, as in any file browser.
-inline bool
-pressRemembersClickedItem(bool pressedItemSelected,
-                          bool noModifiers,
-                          std::size_t selectionSize)
+enum PressOnItemSelectionEnum {
+    ePressOnItemSelectAlone,
+    ePressOnItemAddToSelection,
+    // A press on a selected item keeps the whole selection so a drag can move it; a release that
+    // never became a drag then narrows the selection to the pressed item, as in any file browser.
+    ePressOnItemRememberForCollapse,
+    ePressOnItemRemoveFromSelection,
+    ePressOnItemKeepSelection,
+};
+
+// shiftOnly and noModifiers are exclusive, so Ctrl (with or without Shift) keeps the selection.
+inline PressOnItemSelectionEnum
+pressOnItemSelection(bool itemSelected,
+                     bool shiftOnly,
+                     bool noModifiers,
+                     std::size_t selectionSize)
 {
-    return pressedItemSelected && noModifiers && selectionSize > 1;
+    if (!itemSelected) {
+        return shiftOnly ? ePressOnItemAddToSelection : ePressOnItemSelectAlone;
+    }
+    if (noModifiers && (selectionSize > 1)) {
+        return ePressOnItemRememberForCollapse;
+    }
+    if (shiftOnly) {
+        return ePressOnItemRemoveFromSelection;
+    }
+
+    return ePressOnItemKeepSelection;
 }
 
-inline bool
-releaseCollapsesSelection(bool hasRememberedItem,
-                          bool movedSincePress)
+enum NodeReleaseEnum {
+    eNodeReleaseNothing,
+    eNodeReleaseOpenPanel,
+    eNodeReleaseCollapseSelection,
+    eNodeReleaseEndDrag,
+};
+
+// rememberedItemStillSelected is false when the remembered item went away or left the selection
+// while the button was held.
+inline NodeReleaseEnum
+nodeReleaseAction(bool draggedPastDragDistance,
+                  bool controlDown,
+                  bool rememberedItemStillSelected)
 {
-    return hasRememberedItem && !movedSincePress;
+    if (draggedPastDragDistance) {
+        return eNodeReleaseEndDrag;
+    }
+    if (controlDown) {
+        return eNodeReleaseOpenPanel;
+    }
+
+    return rememberedItemStillSelected ? eNodeReleaseCollapseSelection : eNodeReleaseNothing;
 }
 
 NATRON_NAMESPACE_EXIT

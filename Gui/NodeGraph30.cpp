@@ -215,8 +215,8 @@ NodeGraph::getSelectionForViewerInput() const
         candidates.push_back(ViewerKeyCandidate(reinterpret_cast<ConnectNodeId>(node.get()), pos.x(), pos.y()));
         candidateGuis.push_back(gui);
     }
-    // The ids are Node pointers: the selection keeps every node alive for the whole walk, and the
-    // nodes it reaches through the outputs are held by their own outputs lists.
+    // The ids are raw Node pointers: the walk runs synchronously on the main thread, nothing is
+    // deleted during it, and the owning node collections keep every node it reaches alive.
     const int index = pickViewerKeyNode(candidates, [](ConnectNodeId id, std::vector<ConnectNodeId>* out) {
         std::vector<NodePtr> outputs;
         reinterpret_cast<const Node*>(id)->appendOutputsWithGroupRedirection(&outputs);

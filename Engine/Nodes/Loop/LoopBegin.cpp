@@ -97,7 +97,15 @@ refreshLoopMessage(const NodePtr& node,
     node->getPersistentMessage(&current, &currentType, false);
     if (!message.empty()) {
         if ((current != QString::fromUtf8(message.c_str())) || (currentType != (int)type)) {
-            node->setPersistentMessage(type, message);
+            if (type == eMessageTypeInfo) {
+                // setPersistentMessage turns an info into a modal dialog on the main thread and a
+                // log line elsewhere, and keeps neither as the node's message.
+                if (!node->isBeingDestroyed()) {
+                    node->setQuietInfoMessage(message);
+                }
+            } else {
+                node->setPersistentMessage(type, message);
+            }
         }
         *posted = message;
 

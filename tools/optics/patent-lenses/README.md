@@ -1,6 +1,6 @@
 # Patent lenses
 
-Prescriptions transcribed from patent examples, as `.zmx` files under `tools/optics/patent-lenses/<vendor>/<name>.zmx`. `convert_lenses.py` adds them to `Gui/Resources/Optics/lenses.zmx.gz` after the OpticsDatabase lenses, with the id `<vendor>/<name>` (the file stem), sorted by id. An id already used by an OpticsDatabase lens is an error, and so is a patent lens that fails to parse or has no paraxial focus. The candidate research is in `CANDIDATES.md`.
+Prescriptions transcribed from patent examples, as `.zmx` files under `tools/optics/patent-lenses/<vendor>/<name>.zmx`. `convert_lenses.py` adds them to `Gui/Resources/Optics/lenses.zmx.gz` after the OpticsDatabase lenses, with the id `<vendor>/<name>` (the file stem), sorted by id. An id already used by an OpticsDatabase lens is an error, and so is a patent lens that fails to parse or has no paraxial focus. The candidate research is in `CANDIDATES.md`. The tables in `Gui/Resources/Optics/README.md` are generated from these files: run `python3 tools/optics/patent_lens_table.py` after changing one.
 
 ## Header
 
@@ -11,9 +11,9 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 | `product` | yes | The product the design stands for, for example `Master Prime 50mm T1.3`. The browser lists it as `<product> (patent)`, or `<product> (reconstruction)` for a reconstruction, so a reconstruction's `product` carries the style marker, for example `Kowa-style Prominar 50mm T2.3`. |
 | `patent` | yes, not for `reconstructed` | The patent number, for example `US 2007/0236805`. |
 | `example` | yes, not for `reconstructed` | The example within the patent, for example `Example 4`. |
-| `confidence` | yes | `confirmed`, `likely` or `reconstructed`. `likely` needs a `source` that ties the patent to the product. `reconstructed` marks a design assembled from seed designs rather than transcribed from one patent example. |
-| `basis` | reconstructed only | The seed designs, for example `US 2,821,110 Ex. I + US 2,532,751 Ex. 1`. |
-| `method` | reconstructed only | How the seeds became the prescription: `composed` or `optimised`. |
+| `confidence` | yes | `confirmed`, `likely` or `reconstructed`. `likely` needs a `source` that ties the patent to the product. `reconstructed` marks a design assembled from published starting designs rather than transcribed from one patent example. |
+| `basis` | reconstructed only | The starting designs, for example `US 2,821,110 Ex. I + US 2,532,751 Ex. 1`. |
+| `method` | reconstructed only | How the starting designs became the prescription: `composed` or `optimised`. |
 | `source` | yes | A URL for the patent and the product link. |
 | `blades` | no | The recommended aperture blade count, a positive integer. The browser shows it; the node's `blades` knob is not set from it. |
 | `character` | no | A one-line note on the lens's rendering character. |

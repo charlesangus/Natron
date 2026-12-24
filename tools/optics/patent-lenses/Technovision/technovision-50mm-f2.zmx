@@ -9,7 +9,7 @@
 #META squeeze: 2
 #META imageCircle: 28.8
 #META frame: 21.95x18.6
-#META notes: stop: from F#; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2 in y, BFD 31.81 mm. X/Y focus split -7.73e-05 mm at infinity and -0.379 mm at 5 m; focus is by image-plane shift only.; seed character: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
+#META notes: stop: from F#; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2 in y, BFD 31.81 mm. X/Y focus split -7.73e-05 mm at infinity and -0.379 mm at 5 m; focus is by image-plane shift only.; starting design: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
 VERS 161019 507 33785
 MODE SEQ
 NAME Reconstruction: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)

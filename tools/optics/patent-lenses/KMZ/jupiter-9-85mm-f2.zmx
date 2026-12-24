@@ -1,6 +1,6 @@
 #META product: Jupiter-9-style 85mm f/2
 #META confidence: reconstructed
-#META basis: Yakovlev catalogue first-order data on a Bertele Sonnar seed
+#META basis: Yakovlev catalogue first-order data on a Bertele Sonnar design (US 1,998,704 Example I)
 #META method: optimised
 #META source: https://www.lallement.com/pictures/files.htm, https://zeissikonveb.de/start/objektive/normalobjektive/sonnar.html, https://patents.google.com/patent/US1998704A
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
@@ -8,10 +8,10 @@
 #META fnum: 2
 #META imageCircle: 43.3
 #META frame: 36x24
-#META notes: stop: from F#; Traced: fY 85 mm, fX 85 mm, squeeze 1, F# 2 in y, BFD 39.5 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Bertele Sonnar f/2, a 3-group Sonnar with strong spherochromatism and a busy rim; chosen as the Sonnar the Jupiter-9 descends from.; Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; the seed has 6 and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands.
+#META notes: stop: from F#; Traced: fY 85 mm, fX 85 mm, squeeze 1, F# 2 in y, BFD 39.5 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Bertele Sonnar f/2, a 3-group Sonnar with strong spherochromatism and a busy rim; chosen as the Sonnar the Jupiter-9 descends from.; Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; this design has 6. The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: Yakovlev catalogue first-order data on a Bertele Sonnar seed
+NAME Reconstruction: Yakovlev catalogue first-order data on a Bertele Sonnar design (US 1,998,704 Example I)
 UNIT MM X W X CM MR CPMM
 FNUM 2 0
 SURF 0

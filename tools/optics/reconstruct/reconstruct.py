@@ -1113,7 +1113,7 @@ def output_meta(lens, spec, summary):
     method, source, efl, fnum and squeeze derived from the spec where its meta leaves them out."""
     m = spec.data["meta"]
     stop_note = "stop: from T-stop, T%g at a T/F ratio of %g" % (spec.data["targets"]["tstop"], spec.data["targets"].get("tfRatio", 1.0)) if "tstop" in spec.data["targets"] else "stop: from F#"
-    seed_note = "seed character: " + spec.data["seedCharacter"] if spec.data.get("seedCharacter") else ""
+    seed_note = "starting design: " + spec.data["seedCharacter"] if spec.data.get("seedCharacter") else ""
     glass_note = "glass: " + "; ".join(spec.glass_notes) if spec.glass_notes else ""
     values = {
         "confidence": "reconstructed",
@@ -1129,7 +1129,7 @@ def output_meta(lens, spec, summary):
     circle_note = ""
     if spec.stated_circle and spec.image_circle() != spec.stated_circle:
         values["imageCircle"] = "%g" % spec.image_circle()
-        circle_note = "imageCircle: the diagonal of the %gx%g mm frame the lens is checked over, not the published %g mm" % (*spec.frame, spec.stated_circle)
+        circle_note = "image circle: the diagonal of the %gx%g mm frame the lens is checked over, not the published %g mm" % (*spec.frame, spec.stated_circle)
     values["notes"] = "; ".join(x for x in (stop_note, summary, seed_note, glass_note, circle_note, m.get("notes", "")) if x)
     return [(key, values[key]) for key in META_KEYS if key in values]
 

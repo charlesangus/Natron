@@ -51,7 +51,7 @@
       18
     ]
   },
-  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction in this library (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
   "bounds": {
     "minRadius": 8.75
   },
@@ -71,6 +71,6 @@
     "fnum": 1.727,
     "blades": 15,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (ARRI leaflet 2015): 35 mm, T1.9, 2x, 183 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.75 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published; the layout is the family's own patent design (the 50 mm), scaled and re-optimised. The 50 mm patent seed stalled when scaled to 35 mm (edge rays lost); the passing 40 mm 2x design replaces it."
+    "notes": "Published specs (ARRI leaflet 2015): 35 mm, T1.9, 2x, 183 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.75 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published; the layout is the family's own patent design (the 50 mm), scaled and re-optimised. The 50 mm patent design loses its edge rays when scaled to 35 mm, so the 40 mm 2x design is used instead."
   }
 }

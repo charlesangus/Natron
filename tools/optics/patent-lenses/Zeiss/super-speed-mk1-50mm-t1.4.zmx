@@ -1,6 +1,6 @@
 #META product: Zeiss-style Super Speed Mk I 50mm T1.4
 #META confidence: reconstructed
-#META basis: archive seed scaled to the published focal length and T-stop
+#META basis: US 3,874,771 Example 5 (Zeiss Planar 50mm f/1.4), scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://www.pacificrimcamera.com/rl/01386/01386.pdf
 #META blades: 6
@@ -9,10 +9,10 @@
 #META fnum: 1.27
 #META imageCircle: 31.1
 #META frame: 24.89x18.66
-#META notes: stop: from T-stop, T1.4 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 50 mm, squeeze 1, F# 1.27 in y, BFD 31.71 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Zeiss Planar 50/1.4, a 7/6 Gauss; chosen as the closest published layout.; 7 elements in 5 groups (data sheet cross-section); full aperture 35 mm cine gate. Frame: Super 35.
+#META notes: stop: from T-stop, T1.4 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 50 mm, squeeze 1, F# 1.27 in y, BFD 31.71 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Zeiss Planar 50/1.4, a 7/6 Gauss; chosen as the closest published layout.; 7 elements in 5 groups (data sheet cross-section); full aperture 35 mm cine gate. Frame: Super 35.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+NAME Reconstruction: US 3,874,771 Example 5 (Zeiss Planar 50mm f/1.4), scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 1.273 0
 SURF 0

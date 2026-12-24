@@ -1,6 +1,6 @@
 #META product: Laowa Nanomorph-style 35mm T2.4 1.5x
 #META confidence: reconstructed
-#META basis: Sirui 1.33x 24 mm patent seed, re-optimised to the published data
+#META basis: Sirui 1.33x 24 mm patent, re-optimised to the published data
 #META method: optimised
 #META source: https://www.laowacine.com, https://www.adorama.com/venus-laowa-nanomorph-1-5x-s35-anamorphic-cinema-lens/p/ve3524lb, https://www.adorama.com/venus-laowa-nanomorph-1-5x-s35-anamorphic-cinema-lens/p/ve5024ses, https://patents.google.com/patent/US9063321B2/en
 #META blades: 13
@@ -10,10 +10,10 @@
 #META squeeze: 1.5
 #META imageCircle: 30.2
 #META frame: 25.6x16
-#META notes: stop: from T-stop, T2.4 at a T/F ratio of 1.1; Traced: fY 35 mm, fX 23.33 mm, squeeze 1.5, F# 2.18 in y, BFD 14.62 mm. X/Y focus split -0.000149 mm at infinity and -1.18 mm at 0.6 m; focus is by image-plane shift only.; seed character: Sirui 1.33x 24 mm patent: a front cylinder group ahead of a compact spherical base; its cylinders lead the lens rather than sitting behind it. Chosen as a compact front-anamorphic with a short back focus.; Published specs (Laowa and retailer listings): 35 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, about 88 mm long (listings give 86 to 90 mm), 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). The seed has 16 elements; no diagram is published. The rear-anamorphic patent seed collapsed (focal length and squeeze off, rim rays lost); a compact front-anamorphic replaces it, so the cylinder placement differs from the real lens.
+#META notes: stop: from T-stop, T2.4 at a T/F ratio of 1.1; Traced: fY 35 mm, fX 23.33 mm, squeeze 1.5, F# 2.18 in y, BFD 14.62 mm. X/Y focus split -0.000149 mm at infinity and -1.18 mm at 0.6 m; focus is by image-plane shift only.; starting design: Sirui 1.33x 24 mm patent: a front cylinder group ahead of a compact spherical base; its cylinders lead the lens rather than sitting behind it. Chosen as a compact front-anamorphic with a short back focus.; Published specs (Laowa and retailer listings): 35 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, about 88 mm long (listings give 86 to 90 mm), 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). This design has 13 elements; no diagram is published. The rear-anamorphic patent design does not reach this focal length and squeeze, so a compact front-anamorphic design is used instead and the cylinder placement differs from the real lens.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: Sirui 1.33x 24 mm patent seed, re-optimised to the published data
+NAME Reconstruction: Sirui 1.33x 24 mm patent, re-optimised to the published data
 UNIT MM X W X CM MR CPMM
 FNUM 2.182 0
 SURF 0

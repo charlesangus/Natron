@@ -64,13 +64,13 @@
   ],
   "meta": {
     "product": "Atlas Orion-style 65mm T2",
-    "basis": "US 12,379,576 B2 Table 1 seed",
+    "basis": "US 12,379,576 B2 Table 1, re-optimised to the published data",
     "imageCircle": 31.0,
     "frame": "24.89x18.66",
     "squeeze": 2.0,
     "efl": 65,
     "fnum": 1.818,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Atlas Orion technical data v2): 65 mm, T2, 2x, image circle 31 mm, Super 35 full aperture 24.89 x 18.66 mm, 184 mm long, 114 mm front (clear taken as 0.8 of it), close focus 0.84 m. US 12,535,663 FIG. 7 shows the Orion 80 mm: a front cylinder group ahead of a spherical primary lens, the layout of the Mercury patent seed, re-optimised to 2x."
+    "notes": "Published specs (Atlas Orion technical data v2): 65 mm, T2, 2x, image circle 31 mm, Super 35 full aperture 24.89 x 18.66 mm, 184 mm long, 114 mm front (clear taken as 0.8 of it), close focus 0.84 m. US 12,535,663 FIG. 7 shows the Orion 80 mm: a front cylinder group ahead of a spherical primary lens, the layout of the Mercury patent, re-optimised to 2x."
   }
 }

@@ -63,11 +63,11 @@
   ],
   "meta": {
     "product": "Cooke-style S4/i 50mm T2",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 4,143,944 Example 1 (Pentax-M 35mm f/1.4), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 30.0,
     "frame": "24x18",
-    "notes": "Super 35, 30 mm image circle, 10 elements in 8 groups; the seed's count stands.",
+    "notes": "Super 35, 30 mm image circle, 10 elements in 8 groups; the element count here is the starting design's.",
     "blades": 8
   }
 }

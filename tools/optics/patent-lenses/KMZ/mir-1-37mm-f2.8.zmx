@@ -1,6 +1,6 @@
 #META product: Mir-1-style 37mm f/2.8
 #META confidence: reconstructed
-#META basis: GOI catalogue first-order data on a retrofocus seed
+#META basis: GOI catalogue first-order data on a retrofocus design (US 3,963,325 Example 1)
 #META method: optimised
 #META source: https://www.lallement.com/pictures/files.htm
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
@@ -8,10 +8,10 @@
 #META fnum: 2.8
 #META imageCircle: 43.3
 #META frame: 36x24
-#META notes: stop: from F#; Traced: fY 37 mm, fX 37 mm, squeeze 1, F# 2.8 in y, BFD 40.73 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A compact 6/6 retrofocus with a negative front meniscus and moderate distortion; chosen for the early retrofocus layout the Mir lenses use.; Catalogue vertex length 53, back focus 37.17, front clear 41, stop 11.9, 2w 60 deg. Catalogue glass LK6, TF5, TK11, TF10, TF5, TK14; GOST glass is not in the engine's catalogues, so the seed's glass stands. The seed's element layout is a later retrofocus, not the Mir-1's own.
+#META notes: stop: from F#; Traced: fY 37 mm, fX 37 mm, squeeze 1, F# 2.8 in y, BFD 40.73 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: A compact 6/6 retrofocus with a negative front meniscus and moderate distortion; chosen for the early retrofocus layout the Mir lenses use.; Catalogue vertex length 53, back focus 37.17, front clear 41, stop 11.9, 2w 60 deg. Catalogue glass LK6, TF5, TK11, TF10, TF5, TK14; the GOST glasses are not in the glass catalogue, so the starting design's glasses are kept. The starting design's element layout is a later retrofocus, not the Mir-1's own.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: GOI catalogue first-order data on a retrofocus seed
+NAME Reconstruction: GOI catalogue first-order data on a retrofocus design (US 3,963,325 Example 1)
 UNIT MM X W X CM MR CPMM
 FNUM 2.8 0
 SURF 0

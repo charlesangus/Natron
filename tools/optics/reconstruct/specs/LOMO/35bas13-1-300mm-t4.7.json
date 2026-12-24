@@ -16,7 +16,7 @@
     ]
   },
   "seed": "tools/optics/reconstruct/seeds/composed/35bas13-1-300mm-t4.7.zmx",
-  "seedCharacter": "Zuiko 300/4.5: a simple all-spherical telephoto, the layout the catalogue drawing shows behind the attachment, with a back focus (84.8 mm) near the sheet's s' 90.84. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "seedCharacter": "Zuiko 300/4.5: a simple all-spherical telephoto, the layout the catalogue drawing shows behind the attachment, with a back focus (84.8 mm) near the sheet's s' 90.84. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.",
   "variables": {
     "curv": [
       7,
@@ -67,7 +67,7 @@
   ],
   "meta": {
     "product": "LOMO-style 35 BAS 13-1 300mm T4.7 2x",
-    "basis": "US 2,821,110 Ex. I + Zuiko 300mm f/4.5 (archive)",
+    "basis": "US 2,821,110 Ex. I + Zuiko 300mm f/4.5 (US 3,819,253 Example 1)",
     "imageCircle": 28.9,
     "frame": "22x18.7",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Long round-front 2x: an afocal cylinder attachment ahead of a telephoto base; a narrow field, so mostly axial character; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",

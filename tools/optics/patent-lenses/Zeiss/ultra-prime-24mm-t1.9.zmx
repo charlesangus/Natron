@@ -1,6 +1,6 @@
 #META product: Zeiss-style Ultra Prime 24mm T1.9
 #META confidence: reconstructed
-#META basis: archive seed scaled to the published focal length and T-stop
+#META basis: US 4,934,797 Example 3 (Pentax-FA 24mm f/2 AL), scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://www.nacinc.jp/wp-content/uploads/2014/12/ultraprime_catalog.pdf
 #META blades: 9
@@ -9,10 +9,10 @@
 #META fnum: 1.73
 #META imageCircle: 31.1
 #META frame: 24.89x18.66
-#META notes: stop: from T-stop, T1.9 at a T/F ratio of 1.1; Traced: fY 24 mm, fX 24 mm, squeeze 1, F# 1.73 in y, BFD 31.46 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A 12/9 retrofocus with one asphere; chosen for its element count, close to the published one.; Super 35, 12/9 elements/groups; the seed's count stands.
+#META notes: stop: from T-stop, T1.9 at a T/F ratio of 1.1; Traced: fY 24 mm, fX 24 mm, squeeze 1, F# 1.73 in y, BFD 31.46 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: A 12/9 retrofocus with one asphere; chosen for its element count, close to the published one.; Super 35, 12/9 elements/groups; the element count here is the starting design's.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+NAME Reconstruction: US 4,934,797 Example 3 (Pentax-FA 24mm f/2 AL), scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 1.727 0
 SURF 0

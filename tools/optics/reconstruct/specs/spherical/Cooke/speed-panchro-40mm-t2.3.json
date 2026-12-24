@@ -47,10 +47,10 @@
   ],
   "meta": {
     "product": "Cooke-style Speed Panchro 40mm T2.3",
-    "basis": "US 1,955,591 seed scaled to the published focal length and T-stop",
+    "basis": "US 1,955,591, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 27.2,
     "frame": "21.95x16",
-    "notes": "Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent seed."
+    "notes": "Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent."
   }
 }

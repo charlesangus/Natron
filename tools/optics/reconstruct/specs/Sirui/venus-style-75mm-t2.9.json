@@ -67,7 +67,7 @@
   ],
   "meta": {
     "product": "Sirui Venus-style 75mm T2.9 1.6x",
-    "basis": "EP 3 936 919 A1 Table 1 seed",
+    "basis": "EP 3 936 919 A1 Table 1, re-optimised to the published data",
     "imageCircle": 43.3,
     "frame": "36x24",
     "squeeze": 1.6,
@@ -75,6 +75,6 @@
     "fnum": 2.636,
     "blades": 10,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Sirui lens spec table): 75 mm, T2.9, 1.6x, full frame, 15 elements in 13 groups, 153.5 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.85 m, 10 blades. The seed has fewer elements than the product; no diagram is published."
+    "notes": "Published specs (Sirui lens spec table): 75 mm, T2.9, 1.6x, full frame, 15 elements in 13 groups, 153.5 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.85 m, 10 blades. The starting design has fewer elements than the product; no diagram is published."
   }
 }

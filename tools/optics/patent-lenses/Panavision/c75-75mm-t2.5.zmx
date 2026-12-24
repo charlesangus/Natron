@@ -1,6 +1,6 @@
 #META product: Panavision-style C75 75mm T2.5 2x
 #META confidence: reconstructed
-#META basis: US 2,932,236 + Xenon 50mm f/2 (archive)
+#META basis: US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1)
 #META method: optimised
 #META source: https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf, http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf, https://patents.google.com/patent/US2932236A/en
 #META character: Plausible design matching published specs; not the manufacturer's prescription. Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
@@ -9,10 +9,10 @@
 #META squeeze: 2
 #META imageCircle: 28.8
 #META frame: 21.95x18.6
-#META notes: stop: from T-stop, T2.5 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 37.5 mm, squeeze 2, F# 2.27 in y, BFD 50.41 mm. X/Y focus split 9.01e-05 mm at infinity and -3.28 mm at 1.372 m; focus is by image-plane shift only.; seed character: Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base. Composed with the US 2,932,236 cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 75 mm, T2.5, 2x, close focus 1.372 m, length 141 mm from the Panavision mount (flange 57.15 mm), front diameter 84.1 mm (clear aperture taken as 0.8 of it). No cross-section is published.
+#META notes: stop: from T-stop, T2.5 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 37.5 mm, squeeze 2, F# 2.27 in y, BFD 50.41 mm. X/Y focus split 9.01e-05 mm at infinity and -3.28 mm at 1.372 m; focus is by image-plane shift only.; starting design: Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base. Composed with the US 2,932,236 cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.; Published: 75 mm, T2.5, 2x, close focus 1.372 m, length 141 mm from the Panavision mount (flange 57.15 mm), front diameter 84.1 mm (clear aperture taken as 0.8 of it). No cross-section is published.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 2,932,236 + Xenon 50mm f/2 (archive)
+NAME Reconstruction: US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1)
 UNIT MM X W X CM MR CPMM
 FNUM 2.273 0
 SURF 0

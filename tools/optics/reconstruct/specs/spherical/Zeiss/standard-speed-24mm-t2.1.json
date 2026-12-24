@@ -62,10 +62,10 @@
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 24mm T2.1",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 3,830,559 Example 1 (Olympus Zuiko 24mm f/2), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, Planar/Distagon types; counts are not published, so the seed's count stands."
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the element count here is the starting design's."
   }
 }

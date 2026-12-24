@@ -1,6 +1,6 @@
 #META product: Zeiss-style Ultra Prime 32mm T1.9
 #META confidence: reconstructed
-#META basis: archive seed scaled to the published focal length and T-stop
+#META basis: US 4,143,944 Example 1 (Pentax-M 35mm f/1.4), scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://www.nacinc.jp/wp-content/uploads/2014/12/ultraprime_catalog.pdf
 #META blades: 9
@@ -9,10 +9,10 @@
 #META fnum: 1.73
 #META imageCircle: 31.1
 #META frame: 24.89x18.66
-#META notes: stop: from T-stop, T1.9 at a T/F ratio of 1.1; Traced: fY 32 mm, fX 32 mm, squeeze 1, F# 1.73 in y, BFD 38.23 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A 10/8 retrofocus Gauss; chosen for its element count, close to the published one.; Super 35, 10/9 elements/groups; the seed's count stands.
+#META notes: stop: from T-stop, T1.9 at a T/F ratio of 1.1; Traced: fY 32 mm, fX 32 mm, squeeze 1, F# 1.73 in y, BFD 38.23 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: A 10/8 retrofocus Gauss; chosen for its element count, close to the published one.; Super 35, 10/9 elements/groups; the element count here is the starting design's.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+NAME Reconstruction: US 4,143,944 Example 1 (Pentax-M 35mm f/1.4), scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 1.727 0
 SURF 0

@@ -47,10 +47,10 @@
   ],
   "meta": {
     "product": "Jupiter-9-style 85mm f/2",
-    "basis": "Yakovlev catalogue first-order data on a Bertele Sonnar seed",
+    "basis": "Yakovlev catalogue first-order data on a Bertele Sonnar design (US 1,998,704 Example I)",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 43.3,
     "frame": "36x24",
-    "notes": "Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; the seed has 6 and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands."
+    "notes": "Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; this design has 6. The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept."
   }
 }

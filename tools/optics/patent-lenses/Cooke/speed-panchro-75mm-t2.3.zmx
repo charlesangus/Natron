@@ -1,6 +1,6 @@
 #META product: Cooke-style Speed Panchro 75mm T2.3
 #META confidence: reconstructed
-#META basis: US 1,955,591 seed scaled to the published focal length and T-stop
+#META basis: US 1,955,591, scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://cookeoptics.com/news-and-events/the-history-of-panchro-part-1/, https://cinelenswiki.com/lens:cke75csp2
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
@@ -8,10 +8,10 @@
 #META fnum: 2.09
 #META imageCircle: 27.2
 #META frame: 21.95x16
-#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 75 mm, squeeze 1, F# 2.09 in y, BFD 49.79 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent seed.
+#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 75 mm, squeeze 1, F# 2.09 in y, BFD 49.79 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 1,955,591 seed scaled to the published focal length and T-stop
+NAME Reconstruction: US 1,955,591, scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 2.091 0
 SURF 0

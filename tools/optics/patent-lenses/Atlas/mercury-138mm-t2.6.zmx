@@ -1,6 +1,6 @@
 #META product: Atlas Mercury-style 138mm T2.6 1.5x
 #META confidence: reconstructed
-#META basis: US 12,379,576 B2 Table 1 seed
+#META basis: US 12,379,576 B2 Table 1, re-optimised to the published data
 #META method: optimised
 #META source: https://atlaslensco.com/mercury/, https://www.rule.com/?p=2455, https://www.adorama.com/atlas-mercury-138-mm-t2-6-1-5x-anamorphic-prime-lens-pl-mount/p/atmerc01383s, https://patents.google.com/patent/US12379576B2/en
 #META blades: 14
@@ -10,10 +10,10 @@
 #META squeeze: 1.5
 #META imageCircle: 44.7
 #META frame: 36.7x25.54
-#META notes: stop: from T-stop, T2.6 at a T/F ratio of 1.1; Traced: fY 138 mm, fX 91.99 mm, squeeze 1.5, F# 2.36 in y, BFD 34.85 mm. X/Y focus split -0.00248 mm at infinity and -12.2 mm at 1.2 m; focus is by image-plane shift only.; seed character: Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.; Published specs (Atlas and retailer listings): 138 mm, T2.6, 1.5x, imaging area 36.7 x 25.54 mm, 205 mm long, 95 mm front (clear taken as 0.8 of it), close focus 1.20 m, 14-blade iris. Element count not published; the layout is the family's own patent design (Table 1, which matches the 42 mm), scaled and re-optimised.
+#META notes: stop: from T-stop, T2.6 at a T/F ratio of 1.1; Traced: fY 138 mm, fX 91.99 mm, squeeze 1.5, F# 2.36 in y, BFD 34.85 mm. X/Y focus split -0.00248 mm at infinity and -12.2 mm at 1.2 m; focus is by image-plane shift only.; starting design: Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.; Published specs (Atlas and retailer listings): 138 mm, T2.6, 1.5x, imaging area 36.7 x 25.54 mm, 205 mm long, 95 mm front (clear taken as 0.8 of it), close focus 1.20 m, 14-blade iris. Element count not published; the layout is the family's own patent design (Table 1, which matches the 42 mm), scaled and re-optimised.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 12,379,576 B2 Table 1 seed
+NAME Reconstruction: US 12,379,576 B2 Table 1, re-optimised to the published data
 UNIT MM X W X CM MR CPMM
 FNUM 2.364 0
 SURF 0

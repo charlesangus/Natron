@@ -78,11 +78,11 @@
   ],
   "meta": {
     "product": "Zeiss-style Super Speed Mk II 18mm T1.3",
-    "basis": "JP 2019-117419 Ex 1 seed scaled to the published focal length and T-stop",
+    "basis": "JP 2019-117419 Ex 1, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "13 elements in 11 groups with a floating group; the seed has 11 and the tool cannot add elements or float a group. Frame: Super 35. The f/2 21 mm seed lost its rim rays at T1.3; an f/1.4 fast wide replaces it.",
+    "notes": "13 elements in 11 groups with a floating group; this design has 11 elements and no floating group. Frame: Super 35. An f/2 21 mm design loses its edge rays at T1.3, so an f/1.4 wide-angle design is used instead.",
     "blades": 6
   }
 }

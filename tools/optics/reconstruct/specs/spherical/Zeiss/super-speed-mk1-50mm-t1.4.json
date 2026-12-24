@@ -52,7 +52,7 @@
   ],
   "meta": {
     "product": "Zeiss-style Super Speed Mk I 50mm T1.4",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 3,874,771 Example 5 (Zeiss Planar 50mm f/1.4), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",

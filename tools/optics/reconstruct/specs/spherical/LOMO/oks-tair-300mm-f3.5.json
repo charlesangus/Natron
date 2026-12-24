@@ -42,10 +42,10 @@
   ],
   "meta": {
     "product": "LOMO Tair-style 300mm f/3.5",
-    "basis": "Yakovlev catalogue first-order data on the SU 78122 Ex 3 Tair seed",
+    "basis": "Yakovlev catalogue first-order data on a Tair design (SU 78122 Example 3)",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 27.2,
     "frame": "22x16",
-    "notes": "Catalogue vertex length 109.3, back focus 181.74, iris 76.84, 16 x 22 frame; 4 elements (cemented front doublet, positive meniscus, stop, negative rear meniscus with a second fixed stop). GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine. The seed now carries the fourth element as a weak meniscus that the optimiser shapes."
+    "notes": "Catalogue vertex length 109.3, back focus 181.74, iris 76.84, 16 x 22 frame; 4 elements (cemented front doublet, positive meniscus, stop, negative rear meniscus with a second fixed stop). The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept. Frame: 35 mm cine. The starting design carries the fourth element as a weak meniscus, which the re-optimisation shapes."
   }
 }

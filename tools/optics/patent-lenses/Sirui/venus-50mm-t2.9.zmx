@@ -1,6 +1,6 @@
 #META product: Sirui Venus-style 50mm T2.9 1.6x
 #META confidence: reconstructed
-#META basis: US 10,838,171 B1 Ex. 1 seed
+#META basis: US 10,838,171 B1 Ex. 1, re-optimised to the published data
 #META method: optimised
 #META source: https://store.sirui.com/pages/lens-spec-table, https://patents.google.com/patent/US10838171B1/en
 #META blades: 10
@@ -10,10 +10,10 @@
 #META squeeze: 1.6
 #META imageCircle: 43.3
 #META frame: 36x24
-#META notes: stop: from T-stop, T2.9 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 31.25 mm, squeeze 1.6, F# 2.64 in y, BFD 19.67 mm. X/Y focus split -0.000551 mm at infinity and -2.13 mm at 0.75 m; focus is by image-plane shift only.; seed character: Sirui 1.33x patent US 10,838,171 Example 1: 10 elements, front X-cylinder group ahead of a spherical imaging group, f/1.8, short mirrorless back focus.; Published specs (Sirui lens spec table): 50 mm, T2.9, 1.6x, full frame, 16 elements in 13 groups, 140 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.75 m, 10 blades. The seed has fewer elements than the product; no diagram is published.
+#META notes: stop: from T-stop, T2.9 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 31.25 mm, squeeze 1.6, F# 2.64 in y, BFD 19.67 mm. X/Y focus split -0.000551 mm at infinity and -2.13 mm at 0.75 m; focus is by image-plane shift only.; starting design: Sirui 1.33x patent US 10,838,171 Example 1: 10 elements, front X-cylinder group ahead of a spherical imaging group, f/1.8, short mirrorless back focus.; Published specs (Sirui lens spec table): 50 mm, T2.9, 1.6x, full frame, 16 elements in 13 groups, 140 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.75 m, 10 blades. The starting design has fewer elements than the product; no diagram is published.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 10,838,171 B1 Ex. 1 seed
+NAME Reconstruction: US 10,838,171 B1 Ex. 1, re-optimised to the published data
 UNIT MM X W X CM MR CPMM
 FNUM 2.636 0
 SURF 0

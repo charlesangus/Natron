@@ -16,7 +16,7 @@
     "closeFocus": 910
   },
   "seed": "tools/optics/reconstruct/seeds/composed/prominar-50mm-t2.3.zmx",
-  "seedCharacter": "Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "seedCharacter": "Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.",
   "variables": {
     "curv": [
       8,
@@ -75,7 +75,7 @@
   ],
   "meta": {
     "product": "Kowa-style Prominar 50mm T2.3 2x",
-    "basis": "US 1,962,892 Table I + Planar 50mm f/1.4 (archive)",
+    "basis": "US 1,962,892 Table I + Planar 50mm f/1.4 (US 3,874,771 Example 5)",
     "imageCircle": 31.1,
     "frame": "21.95x18.6",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Front cylinder groups fixed ahead of a compact spherical rear group; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",

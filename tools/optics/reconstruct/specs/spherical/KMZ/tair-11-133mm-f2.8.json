@@ -44,11 +44,11 @@
   ],
   "meta": {
     "product": "Tair-11-style 133mm f/2.8",
-    "basis": "Yakovlev catalogue first-order data on the SU 78122 Ex 3 Tair seed",
+    "basis": "Yakovlev catalogue first-order data on a Tair design (SU 78122 Example 3)",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 43.3,
     "frame": "36x24",
-    "notes": "Catalogue vertex length 57.81, stop to rear 25.05, back focus 78.82, clear diameters 47.6/42.2/26.6, 2w 18 deg. The Tair-11 is 4 elements in 3 groups (cemented front doublet, positive meniscus, stop, negative rear meniscus). GOST glass is not in the engine's catalogues, so the seed's glass stands. The seed now carries the fourth element as a weak meniscus that the optimiser shapes.",
+    "notes": "Catalogue vertex length 57.81, stop to rear 25.05, back focus 78.82, clear diameters 47.6/42.2/26.6, 2w 18 deg. The Tair-11 is 4 elements in 3 groups (cemented front doublet, positive meniscus, stop, negative rear meniscus). The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept. The starting design carries the fourth element as a weak meniscus, which the re-optimisation shapes.",
     "blades": 20
   }
 }

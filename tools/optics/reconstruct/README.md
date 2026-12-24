@@ -441,7 +441,7 @@ stops the tool when the spec loads. Its `character:` text must start with:
 
 > Plausible design matching published specs; not the manufacturer's prescription.
 
-The `notes` record how the stop was derived, the traced first-order facts, the seed character, any
+The `notes` record how the stop was derived, the traced first-order facts, the starting design, any
 glass given by index, an image circle cut to the frame's diagonal, and the spec's own `notes`.
 
 **Front anamorphics focus by image-plane shift only.** Natron focuses a lens by moving the image

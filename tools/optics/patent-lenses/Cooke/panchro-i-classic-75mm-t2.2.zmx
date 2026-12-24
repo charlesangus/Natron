@@ -1,6 +1,6 @@
 #META product: Cooke-style Panchro/i Classic 75mm T2.2
 #META confidence: reconstructed
-#META basis: US 1,955,591 seed with free glass, scaled to the published focal length and T-stop
+#META basis: US 1,955,591 with modern glass, scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://www.cinelenswiki.com/, https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf
 #META blades: 9
@@ -9,10 +9,10 @@
 #META fnum: 2
 #META imageCircle: 31.1
 #META frame: 24.89x18.66
-#META notes: stop: from T-stop, T2.2 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 75 mm, squeeze 1, F# 2 in y, BFD 48.91 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glass is free and snaps to the catalogue; counts are not published.
+#META notes: stop: from T-stop, T2.2 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 75 mm, squeeze 1, F# 2 in y, BFD 48.91 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glasses were chosen freely from the catalogue; counts are not published.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 1,955,591 seed with free glass, scaled to the published focal length and T-stop
+NAME Reconstruction: US 1,955,591 with modern glass, scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 2 0
 SURF 0

@@ -63,11 +63,11 @@
   ],
   "meta": {
     "product": "Cooke-style S4/i 25mm T2",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 3,992,085 Example 1 (Canon FD 24mm f/1.4 S.S.C. Aspherical), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 30.0,
     "frame": "24x18",
-    "notes": "Super 35, 30 mm image circle, 10 elements in 9 groups; the seed's count stands.",
+    "notes": "Super 35, 30 mm image circle, 10 elements in 9 groups; the element count here is the starting design's.",
     "blades": 8
   }
 }

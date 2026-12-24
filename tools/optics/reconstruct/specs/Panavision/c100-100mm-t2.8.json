@@ -18,7 +18,7 @@
     "closeFocus": 1372
   },
   "seed": "tools/optics/reconstruct/seeds/composed/c100-100mm-t2.8.zmx",
-  "seedCharacter": "Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base. Composed with the US 2,932,236 cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "seedCharacter": "Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base. Composed with the US 2,932,236 cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.",
   "variables": {
     "curv": [
       10,
@@ -74,7 +74,7 @@
   ],
   "meta": {
     "product": "Panavision-style C100 100mm T2.8 2x",
-    "basis": "US 2,932,236 + Xenon 50mm f/2 (archive)",
+    "basis": "US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1)",
     "imageCircle": 28.8,
     "frame": "21.95x18.6",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",

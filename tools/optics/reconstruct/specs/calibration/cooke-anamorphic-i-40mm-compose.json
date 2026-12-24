@@ -13,7 +13,7 @@
     "gap": 3,
     "free": [7, 8, 9, 10, 11]
   },
-  "seedCharacter": "Speed Panchro: undercorrected spherical, a bright bokeh rim like a vintage-styled cine lens. Its rear group is freed because the frozen prime's back focus is under bfdMin at 40 mm.",
+  "seedCharacter": "Speed Panchro: undercorrected spherical, a bright bokeh rim like a vintage-styled cine lens. Its rear group is re-optimised because the base lens's own back focus is too short at 40 mm.",
   "maxEvaluations": 300,
   "sources": [
     "https://cookeoptics.com/wp-content/uploads/2022/10/COOKE_Anamorphic-i-S35_Specification_110222.pdf",

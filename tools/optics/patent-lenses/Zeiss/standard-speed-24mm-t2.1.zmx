@@ -1,6 +1,6 @@
 #META product: Zeiss-style Standard Speed 24mm T2.1
 #META confidence: reconstructed
-#META basis: archive seed scaled to the published focal length and T-stop
+#META basis: US 3,830,559 Example 1 (Olympus Zuiko 24mm f/2), scaled to the published focal length and T-stop and re-optimised
 #META method: optimised
 #META source: https://www.cinelenswiki.com/
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
@@ -8,10 +8,10 @@
 #META fnum: 1.91
 #META imageCircle: 31.1
 #META frame: 24.89x18.66
-#META notes: stop: from T-stop, T2.1 at a T/F ratio of 1.1; Traced: fY 24 mm, fX 24 mm, squeeze 1, F# 1.91 in y, BFD 36.49 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A 10/8 f/2 retrofocus; chosen as a Zeiss-era layout at a similar aperture.; Super 35, Planar/Distagon types; counts are not published, so the seed's count stands.
+#META notes: stop: from T-stop, T2.1 at a T/F ratio of 1.1; Traced: fY 24 mm, fX 24 mm, squeeze 1, F# 1.91 in y, BFD 36.49 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: A 10/8 f/2 retrofocus; chosen as a Zeiss-era layout at a similar aperture.; Super 35, Planar/Distagon types; counts are not published, so the element count here is the starting design's.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+NAME Reconstruction: US 3,830,559 Example 1 (Olympus Zuiko 24mm f/2), scaled to the published focal length and T-stop and re-optimised
 UNIT MM X W X CM MR CPMM
 FNUM 1.909 0
 SURF 0

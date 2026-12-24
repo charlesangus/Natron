@@ -58,11 +58,11 @@
   ],
   "meta": {
     "product": "Zeiss-style Ultra Prime 85mm T1.9",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "JP 1993-157964 Example 1 (Canon EF 85mm f/1.8 USM), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, 8/7 elements/groups; the seed's count stands.",
+    "notes": "Super 35, 8/7 elements/groups; the element count here is the starting design's.",
     "blades": 9
   }
 }

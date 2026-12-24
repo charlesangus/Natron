@@ -51,10 +51,10 @@
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 85mm T2.1",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "JP 1995-209571 Example 2 (Nikon AF Nikkor 85mm f/1.8D), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, Planar/Distagon types; counts are not published, so the seed's count stands."
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the element count here is the starting design's."
   }
 }

@@ -47,10 +47,10 @@
   ],
   "meta": {
     "product": "LOMO OKS-style 100mm f/2",
-    "basis": "Yakovlev catalogue first-order data on a Biotar seed",
+    "basis": "Yakovlev catalogue first-order data on a Biotar design (US 1,786,916 Example 2)",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 27.2,
     "frame": "22x16",
-    "notes": "Catalogue vertex length 80.3, back focus 64.88, front clear 52.5, 16 x 22 frame, Biotar type. GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine."
+    "notes": "Catalogue vertex length 80.3, back focus 64.88, front clear 52.5, 16 x 22 frame, Biotar type. The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept. Frame: 35 mm cine."
   }
 }

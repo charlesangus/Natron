@@ -59,11 +59,11 @@
   ],
   "meta": {
     "product": "Cooke-style Panchro/i Classic 75mm T2.2",
-    "basis": "US 1,955,591 seed with free glass, scaled to the published focal length and T-stop",
+    "basis": "US 1,955,591 with modern glass, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glass is free and snaps to the catalogue; counts are not published.",
+    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glasses were chosen freely from the catalogue; counts are not published.",
     "blades": 9
   }
 }

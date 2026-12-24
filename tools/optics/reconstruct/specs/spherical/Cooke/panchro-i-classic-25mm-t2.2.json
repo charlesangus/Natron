@@ -59,11 +59,11 @@
   ],
   "meta": {
     "product": "Cooke-style Panchro/i Classic 25mm T2.2",
-    "basis": "Speed Panchro 25 mm seed with free glass, scaled to the published focal length and T-stop",
+    "basis": "Speed Panchro 25 mm with modern glass, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glass is free and snaps to the catalogue; counts are not published. The 50 mm seed left field curvature turning back at 25 mm; the 25 mm Speed Panchro replaces it.",
+    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glasses were chosen freely from the catalogue; counts are not published. The 50 mm design leaves uneven field curvature at 25 mm, so the 25 mm Speed Panchro is used instead.",
     "blades": 9
   }
 }

@@ -69,9 +69,9 @@ set(_natron_long_suite_timeouts
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTableGpu 1200
-    # Each shard bakes about three anamorphic lenses, at up to 26 s each in release under load, and
-    # the debug PR CI build runs about 4× slower. Every bake uses all cores, so shards that run side
-    # by side slow each other down as well.
+    # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
+    # slowest 175 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
+    # shards that run side by side slow each other down as well.
     Bundled0/OpticsPatentLensBake 1200
     Bundled1/OpticsPatentLensBake 1200
     Bundled2/OpticsPatentLensBake 1200
@@ -80,6 +80,10 @@ set(_natron_long_suite_timeouts
     Bundled5/OpticsPatentLensBake 1200
     Bundled6/OpticsPatentLensBake 1200
     Bundled7/OpticsPatentLensBake 1200
+    Bundled8/OpticsPatentLensBake 1200
+    Bundled9/OpticsPatentLensBake 1200
+    Bundled10/OpticsPatentLensBake 1200
+    Bundled11/OpticsPatentLensBake 1200
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.

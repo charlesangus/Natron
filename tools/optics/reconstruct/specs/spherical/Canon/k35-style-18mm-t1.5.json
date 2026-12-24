@@ -78,11 +78,11 @@
   ],
   "meta": {
     "product": "Canon-style K35 18mm T1.5",
-    "basis": "JP 2019-117419 Ex 1 seed scaled to the published focal length and T-stop",
+    "basis": "JP 2019-117419 Ex 1, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 43.0,
     "frame": "36x24",
-    "notes": "43 mm image circle, 12 elements in 11 groups (Mk III); the seed's count stands. The K35 24 mm seed collapsed when scaled to 18 mm at T1.5 (edge rays lost, focal length off); a native fast wide replaces it.",
+    "notes": "43 mm image circle, 12 elements in 11 groups (Mk III); the element count here is the starting design's. The K35 24 mm design loses its edge rays when scaled to 18 mm at T1.5, so a fast wide-angle design is used instead.",
     "blades": 15
   }
 }

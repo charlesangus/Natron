@@ -14,7 +14,7 @@
     ]
   },
   "seed": "tools/optics/reconstruct/seeds/composed/technovision-50mm-2x.zmx",
-  "seedCharacter": "Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "seedCharacter": "Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.",
   "variables": {
     "curv": [
       7,

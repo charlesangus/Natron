@@ -52,7 +52,7 @@
   },
   "meta": {
     "product": "Calibration: blind 50mm T1.9 2x front anamorphic",
-    "basis": "Atlas Mercury 42mm seed",
+    "basis": "Atlas Mercury 42mm, re-optimised to the published data",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
     "notes": "Product specs only: 50mm, T1.9, 2x, 183 mm mount to front, 95 mm barrel (clear taken as 0.8 of it), ALEV III 4:3 gate."
   },

@@ -86,7 +86,7 @@
   ],
   "meta": {
     "product": "Laowa Nanomorph-style 50mm T2.4 1.5x",
-    "basis": "Sirui 1.33x 24 mm patent seed, re-optimised to the published data",
+    "basis": "Sirui 1.33x 24 mm patent, re-optimised to the published data",
     "imageCircle": 30.2,
     "frame": "25.6x16",
     "squeeze": 1.5,
@@ -94,6 +94,6 @@
     "fnum": 2.182,
     "blades": 13,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Rear anamorphic: the iris sits ahead of the cylinders, so out-of-focus highlights stay nearly round. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Laowa and retailer listings): 50 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, 96 mm long, 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). The seed has 16 elements; no diagram is published. The rear-anamorphic patent seed collapsed (focal length and squeeze off, rim rays lost); a compact front-anamorphic replaces it, so the cylinder placement differs from the real lens."
+    "notes": "Published specs (Laowa and retailer listings): 50 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, 96 mm long, 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). This design has 13 elements; no diagram is published. The rear-anamorphic patent design does not reach this focal length and squeeze, so a compact front-anamorphic design is used instead and the cylinder placement differs from the real lens."
   }
 }

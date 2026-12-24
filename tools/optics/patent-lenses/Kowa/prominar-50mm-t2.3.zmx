@@ -1,6 +1,6 @@
 #META product: Kowa-style Prominar 50mm T2.3 2x
 #META confidence: reconstructed
-#META basis: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+#META basis: US 1,962,892 Table I + Planar 50mm f/1.4 (US 3,874,771 Example 5)
 #META method: optimised
 #META source: https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf, https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf, https://patents.google.com/patent/US1962892A/en
 #META character: Plausible design matching published specs; not the manufacturer's prescription. Front cylinder groups fixed ahead of a compact spherical rear group; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
@@ -9,10 +9,10 @@
 #META squeeze: 2
 #META imageCircle: 31.1
 #META frame: 21.95x18.6
-#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2.09 in y, BFD 44.66 mm. X/Y focus split 0.00013 mm at infinity and -2.15 mm at 0.91 m; focus is by image-plane shift only.; seed character: Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 50 mm, T2.3 (Vantage), 2x, close focus 0.91 m, image circle 31.1 mm, front diameter 80 mm (clear aperture taken as 0.8 of it), PL mount. The real lens focuses internally; no length or cross-section is published.
+#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2.09 in y, BFD 44.66 mm. X/Y focus split 0.00013 mm at infinity and -2.15 mm at 0.91 m; focus is by image-plane shift only.; starting design: Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then re-optimised as a whole.; Published: 50 mm, T2.3 (Vantage), 2x, close focus 0.91 m, image circle 31.1 mm, front diameter 80 mm (clear aperture taken as 0.8 of it), PL mount. The real lens focuses internally; no length or cross-section is published.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+NAME Reconstruction: US 1,962,892 Table I + Planar 50mm f/1.4 (US 3,874,771 Example 5)
 UNIT MM X W X CM MR CPMM
 FNUM 2.091 0
 SURF 0

@@ -58,10 +58,10 @@
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 32mm T2.1",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 6,560,042 Example 3 (Pentax-FA 31mm f/1.8 AL Limited), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, Planar/Distagon types; counts are not published, so the seed's count stands."
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the element count here is the starting design's."
   }
 }

@@ -68,11 +68,11 @@
   ],
   "meta": {
     "product": "Zeiss-style Ultra Prime 24mm T1.9",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 4,934,797 Example 3 (Pentax-FA 24mm f/2 AL), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, 12/9 elements/groups; the seed's count stands.",
+    "notes": "Super 35, 12/9 elements/groups; the element count here is the starting design's.",
     "blades": 9
   }
 }

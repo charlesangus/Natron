@@ -62,7 +62,7 @@
   ],
   "meta": {
     "product": "Blazar Remus-style 45mm T2 1.5x",
-    "basis": "US 12,379,576 B2 Table 1 seed",
+    "basis": "US 12,379,576 B2 Table 1, re-optimised to the published data",
     "imageCircle": 43.3,
     "frame": "36x24",
     "squeeze": 1.5,
@@ -70,6 +70,6 @@
     "fnum": 1.818,
     "blades": 16,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Blazar, via Newsshooter): 45 mm, T2, 1.5x, full frame 36 x 24 mm, 12 elements in 10 groups, 80 mm outer diameter (clear taken as 0.8 of it), close focus 0.68 m, 16 blades. Length not published. The seed has 11 elements; no diagram is published."
+    "notes": "Published specs (Blazar, via Newsshooter): 45 mm, T2, 1.5x, full frame 36 x 24 mm, 12 elements in 10 groups, 80 mm outer diameter (clear taken as 0.8 of it), close focus 0.68 m, 16 blades. Length not published. The starting design has 11 elements; no diagram is published."
   }
 }

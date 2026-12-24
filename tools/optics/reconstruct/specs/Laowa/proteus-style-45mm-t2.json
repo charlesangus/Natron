@@ -51,7 +51,7 @@
       18
     ]
   },
-  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction in this library (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
   "bounds": {
     "minRadius": 11.25
   },
@@ -71,6 +71,6 @@
     "fnum": 1.818,
     "blades": 10,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Laowa Proteus 2x spec sheet): 45 mm, T2, 2x, Super 35, image area 25.92 x 21.6 mm (matches the stated angle of view H59.9 / V27 deg), 17 elements in 14 groups, 182 mm long, 114 mm front (clear taken as 0.8 of it), MOD 550 mm, 10 blades. The seed has the same 17 elements; no diagram is published. The Master Anamorphic patent seed left field curvature turning back; the passing 40 mm 2x design replaces it."
+    "notes": "Published specs (Laowa Proteus 2x spec sheet): 45 mm, T2, 2x, Super 35, image area 25.92 x 21.6 mm (matches the stated angle of view H59.9 / V27 deg), 17 elements in 14 groups, 182 mm long, 114 mm front (clear taken as 0.8 of it), MOD 550 mm, 10 blades. This design has 11 elements; no diagram is published. The Master Anamorphic patent design leaves uneven field curvature here, so the 40 mm 2x design is used instead."
   }
 }

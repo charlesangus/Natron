@@ -28,7 +28,7 @@
   },
   "meta": {
     "product": "Calibration: blind 40mm T2.3 2x front anamorphic",
-    "basis": "Sirui 24mm 1.33x seed",
+    "basis": "Sirui 24mm 1.33x, re-optimised to the published data",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
     "notes": "Product specs only: 40mm, T2.3, 2x, 205 mm front to PL mount, 110 mm barrel (clear taken as 0.8 of it), angle of view H62.8/V26.3 deg giving a 24.4 x 18.7 mm gate."
   },

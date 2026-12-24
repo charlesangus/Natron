@@ -1,6 +1,6 @@
 #META product: RO3-3M-style 50mm f/2
 #META confidence: reconstructed
-#META basis: GOI catalogue first-order data on a Biotar seed
+#META basis: GOI catalogue first-order data on a Biotar design (US 1,786,916 Example 2)
 #META method: optimised
 #META source: https://www.lallement.com/pictures/files.htm
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
@@ -8,10 +8,10 @@
 #META fnum: 2
 #META imageCircle: 27.2
 #META frame: 22x16
-#META notes: stop: from F#; Traced: fY 50 mm, fX 50 mm, squeeze 1, F# 2 in y, BFD 33.93 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.; Catalogue vertex length 40.7, back focus 32.83, front clear 26.5, stop 15.9, 16 x 22 frame, 6/4 Biotar. Catalogue glass TK8, TK8, F1, F1, TK8, TK8; GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine.
+#META notes: stop: from F#; Traced: fY 50 mm, fX 50 mm, squeeze 1, F# 2 in y, BFD 33.93 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.; Catalogue vertex length 40.7, back focus 32.83, front clear 26.5, stop 15.9, 16 x 22 frame, 6/4 Biotar. Catalogue glass TK8, TK8, F1, F1, TK8, TK8; the GOST glasses are not in the glass catalogue, so the starting design's glasses are kept. Frame: 35 mm cine.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: GOI catalogue first-order data on a Biotar seed
+NAME Reconstruction: GOI catalogue first-order data on a Biotar design (US 1,786,916 Example 2)
 UNIT MM X W X CM MR CPMM
 FNUM 2 0
 SURF 0

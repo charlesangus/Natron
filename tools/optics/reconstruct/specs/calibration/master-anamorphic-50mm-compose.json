@@ -13,7 +13,7 @@
     "gap": 3,
     "free": [7, 8, 9, 10, 11]
   },
-  "seedCharacter": "Biotar double-Gauss: a compact fast prime (rim index 1.12) whose track fits the 183 mm package with the attachment in front; the Master Prime's 200 mm track and back focus alone overrun it. Its rear group is freed because the attachment's field curvature in y is the prime's to correct.",
+  "seedCharacter": "Biotar double-Gauss: a compact fast prime (rim index 1.12) whose track fits the 183 mm package with the attachment in front; the Master Prime's 200 mm track and back focus alone overrun it. Its rear group is re-optimised to correct the attachment's field curvature in Y.",
   "maxEvaluations": 300,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",

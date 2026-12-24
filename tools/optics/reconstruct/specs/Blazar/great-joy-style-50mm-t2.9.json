@@ -68,7 +68,7 @@
   ],
   "meta": {
     "product": "Great Joy-style 50mm T2.9 1.8x",
-    "basis": "US 9,341,827 B2 seed",
+    "basis": "US 9,341,827 B2, re-optimised to the published data",
     "imageCircle": 40.8,
     "frame": "33x24",
     "squeeze": 1.8,
@@ -76,6 +76,6 @@
     "fnum": 2.636,
     "blades": 11,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Great Joy, via Newsshooter and CineD): 50 mm, T2.9, 1.8x, image area 33 x 24 mm, 16 elements in 12 groups, 162.3 mm long in E mount (18 mm flange), 82 mm filter (clear taken as 0.85 of it), close focus 0.70 m, 11 blades. The seed has 14 elements; no diagram is published. Only the 50 mm has a published element count."
+    "notes": "Published specs (Great Joy, via Newsshooter and CineD): 50 mm, T2.9, 1.8x, image area 33 x 24 mm, 16 elements in 12 groups, 162.3 mm long in E mount (18 mm flange), 82 mm filter (clear taken as 0.85 of it), close focus 0.70 m, 11 blades. The starting design has 14 elements; no diagram is published. Only the 50 mm has a published element count."
   }
 }

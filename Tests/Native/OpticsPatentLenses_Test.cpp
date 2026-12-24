@@ -86,7 +86,7 @@ checkedPatentLensIds()
 // Baking the tables takes minutes of every core over the whole archive, nearly all of it on the
 // anamorphic lenses, whose tables span a 2D field. Each shard is a ctest entry of its own and gets
 // an even share of them.
-const int kBakeShards = 8;
+const int kBakeShards = 12;
 
 std::vector<std::string>
 bakeShardLensIds(int shard)
@@ -261,3 +261,7 @@ INSTANTIATE_TEST_CASE_P(Bundled4, OpticsPatentLensBake, ::testing::ValuesIn(bake
 INSTANTIATE_TEST_CASE_P(Bundled5, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(5)));
 INSTANTIATE_TEST_CASE_P(Bundled6, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(6)));
 INSTANTIATE_TEST_CASE_P(Bundled7, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(7)));
+INSTANTIATE_TEST_CASE_P(Bundled8, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(8)));
+INSTANTIATE_TEST_CASE_P(Bundled9, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(9)));
+INSTANTIATE_TEST_CASE_P(Bundled10, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(10)));
+INSTANTIATE_TEST_CASE_P(Bundled11, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(11)));

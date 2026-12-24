@@ -142,10 +142,6 @@ try:
         ox, oy, sx, sy = mapping()
         return ox + sx * x, oy + sy * y
 
-    def to_canonical(wx, wy):
-        ox, oy, sx, sy = mapping()
-        return (wx - ox) / sx, (wy - oy) / sy
-
     def anchored(dx, dy):
         ax, ay = held["anchor"]
         return ax + dx, ay + dy
@@ -591,8 +587,17 @@ try:
             yield ("sleep", SETTLE_MS)
         gt.require(gl.width() >= CROP and gl.height() >= CROP + VIEWER_HEADROOM,
                    "the viewer is at least %d x %d px (%d x %d)" % (CROP, CROP + VIEWER_HEADROOM, gl.width(), gl.height()))
-        cx, cy = to_canonical(gl.width() / 2.0, gl.height() / 2.0)
-        held["anchor"] = (float(round(cx)), float(round(cy)))
+        # The anchor is the image's centre rather than the widget's: a CornerPin's "from" lines run to the image
+        # corners, so an anchor that follows the viewer's height would change what its crop shows.
+        rod = probe.getRegionOfDefinition(app.timelineGetTime(), 0)
+        gt.require(rod is not None and rod.x2 > rod.x1 and rod.y2 > rod.y1,
+                   "the probe Constant has a region of definition")
+        held["anchor"] = (float(round((rod.x1 + rod.x2) / 2.0)), float(round((rod.y1 + rod.y2) / 2.0)))
+        wx, wy = to_widget(*held["anchor"])
+        half = CROP // 2
+        fits = half <= wx <= gl.width() - half and half <= wy <= gl.height() - half - VIEWER_HEADROOM // 2
+        gt.require(fits, "the crop around the anchor fits in the viewer with room for toolbar rows "
+                   "(anchor at %.0f, %.0f in %d x %d)" % (wx, wy, gl.width(), gl.height()))
         report("NOTE canonical to widget mapping %r, anchor %r" % (mapping(), held["anchor"]))
         clear_scene()
         win.activateWindow()

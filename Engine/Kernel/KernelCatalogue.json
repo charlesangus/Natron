@@ -1,0 +1,133 @@
+{
+  "contexts": [
+    {
+      "id": "geometry",
+      "label": "Geometry",
+      "aliases": ["particles"],
+      "variables": [
+        { "name": "ptnum", "type": "int", "description": "Index of the point being processed." },
+        { "name": "numpt", "type": "int", "description": "Number of points in the geometry." }
+      ]
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "aliases": [],
+      "variables": [
+        { "name": "ix", "type": "int", "description": "Voxel index along X." },
+        { "name": "iy", "type": "int", "description": "Voxel index along Y." },
+        { "name": "iz", "type": "int", "description": "Voxel index along Z." }
+      ]
+    }
+  ],
+  "types": [
+    { "name": "int", "description": "A 32-bit signed integer." },
+    { "name": "float", "description": "A single-precision floating point number." },
+    { "name": "vector", "description": "Three floats, used for positions, directions and colours." },
+    { "name": "string", "description": "A text value." }
+  ],
+  "keywords": [
+    { "name": "if", "description": "Runs a block only where a condition holds." },
+    { "name": "return", "description": "Leaves the current function." }
+  ],
+  "attributes": [
+    { "name": "P", "type": "vector", "description": "Position of a point." }
+  ],
+  "functions": [
+    {
+      "name": "removepoint",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Marks a point for removal when the run finishes.",
+      "overloads": [
+        {
+          "result": "int",
+          "description": "Returns the index of the point that was queued for removal.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit." },
+            { "name": "point", "type": "int", "description": "Index of the point to remove." }
+          ]
+        }
+      ],
+      "example": "removepoint(0, ptnum);"
+    },
+    {
+      "name": "clamp",
+      "contexts": ["*"],
+      "category": "Maths",
+      "summary": "Limits a value to the range between a minimum and a maximum.",
+      "overloads": [
+        {
+          "result": "int",
+          "params": [
+            { "name": "value", "type": "int", "description": "The value to limit." },
+            { "name": "min", "type": "int", "description": "Lower bound of the range." },
+            { "name": "max", "type": "int", "description": "Upper bound of the range." }
+          ]
+        },
+        {
+          "result": "float",
+          "params": [
+            { "name": "value", "type": "float", "description": "The value to limit." },
+            { "name": "min", "type": "float", "description": "Lower bound of the range." },
+            { "name": "max", "type": "float", "description": "Upper bound of the range." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Limits each component separately.",
+          "params": [
+            { "name": "value", "type": "vector", "description": "The value to limit." },
+            { "name": "min", "type": "vector", "description": "Lower bound of each component." },
+            { "name": "max", "type": "vector", "description": "Upper bound of each component." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "volumesample",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Samples a volume grid at a position, interpolating between voxels.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Samples a scalar grid chosen by name. The result type follows the context.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid to sample." },
+            { "name": "position", "type": "vector", "description": "Position to sample at." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Samples a vector grid chosen by name. The result type follows the context.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid to sample." },
+            { "name": "position", "type": "vector", "description": "Position to sample at." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Samples a scalar grid chosen by its index. The result type follows the context.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Index of the grid to sample." },
+            { "name": "position", "type": "vector", "description": "Position to sample at." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Samples a vector grid chosen by its index. The result type follows the context.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Index of the grid to sample." },
+            { "name": "position", "type": "vector", "description": "Position to sample at." }
+          ]
+        }
+      ],
+      "example": "float d = volumesample(0, \"density\", @P);"
+    }
+  ]
+}

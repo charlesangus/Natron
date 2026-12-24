@@ -23,7 +23,7 @@ Removing a node from a Geometry Solver's body while a solve is running (for exam
 
 ## Phase 873.1: Reproduce and diagnose
 
-- [ ] M873.P1.T1 — Reproduce a cut during a solve and find which step fails (d95817a128, awaiting repro gate)
+- [x] M873.P1.T1 — Reproduce a cut during a solve and find which step fails (d95817a128; repro gate 51482684504)
   - files: `Tests/Native/GeoSolver_Test.cpp`, `Tests/gui/m404_geo_solver.py`, `Engine/Nodes/Loop/GeoSolverEnd.cpp` (`renderGeometry` ~908-1094, frame loop ~1054, `cookFrame` ~744-783, `walkMutex` ~785-800, wait loop ~998-1011, `onNodeHashChanged` ~727-735, `abortCooksStaleAfterEdit` ~737-741), `Engine/Nodes/Loop/LoopEndCooks.cpp`, `Engine/Node.cpp` (`deactivate` ~6093-6448, `abortCooksStaleAfterEditDownstream` ~5815-5875), `Gui/NodeGraphUndoRedo.cpp` (`RemoveMultipleNodesCommand::redo` ~451-562), `Engine/ViewerInstance.cpp` (`appendViewersShowingBodyOf` ~452)
   - approach: add a failing gtest: a solver whose body is Source → two geometry nodes → End, a solve to frame 40 started on a render thread with a slow body (enough substeps to take over a second), then, once a few frames are cached, deactivate the middle body node and reconnect around it the way `RemoveMultipleNodesCommand::redo` does (use the command itself if the test target links Gui), and assert that the running solve stops within 500 ms, that a new render of frame 40 completes from the edited body and that the End carries no persistent error. Add a second case with the viewer showing a body node. Extend `m404_geo_solver.py` with a cut (Edit > Cut on a body node) during a solve that checks the End re-solves (its solved frame count rises again and its message is cleared). Log which abort and restart calls happen. Record in Decisions which step is missing (no abort, abort without restart, empty viewer list, stale error).
   - verify: the new gtest cases fail on main for the recorded reason; the Decisions entry names it with the log.
@@ -38,3 +38,6 @@ Removing a node from a Geometry Solver's body while a solve is running (for exam
   - size: L
 
 **Verification gate:** `GeoSolver*` repeated 20 times on both presets with zero FAILED lines; `m404_geo_solver.py` green in a remote GUI gate; the full ctest suite green; PR CI green.
+
+## Decisions
+- 2026-12-23 (P1.T1 diagnosis, repro gate run 51482684504 at d95817a128): on the unfixed engine, DeletingABodyNodeDuringASolveStopsItAndSolvesTheEditedBody (viewer on the End) passes; DeletingABodyNodeDuringASolveReachesAViewerOfTheBody fails (the viewer on a body node shows a stale frame: rise 76.0 vs 78.0); UndoingTheDeletion... fails (the restored viewer is not re-rendered and the End keeps the "no begin node" error). Cause: Node::deactivate aborts without restart (abortAllRendersReadingThis) and rewires edges through the internal connect calls; only the GUI redo re-renders, and nothing clears the End's posted error at solve start. Fix: abort-with-restart in deactivate (also on the Python destroy path outside teardown), clear the End's own posted error at solve start.

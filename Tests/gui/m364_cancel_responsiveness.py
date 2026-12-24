@@ -338,7 +338,8 @@ try:
     # which the GUI thread waited for it on the GPU may have begun.
     beat = {"last": None, "last_wall_ms": None, "sched": None, "phase": "idle", "max": {}, "raw_max": {},
             "split": {}, "gaps": {}, "frames": {}, "view": None, "picked": None, "first_frame": None,
-            "upload_ms": 0.0, "paints_in_gap": 0, "phase_wall_ms": 0.0, "switch": {}, "at": {}, "starts": []}
+            "upload_ms": 0.0, "paints_in_gap": 0, "phase_wall_ms": 0.0, "switch": {}, "at": {}, "at_wall": {},
+            "starts": [], "restore": None}
     timer = QTimer()
     timer.setInterval(HEARTBEAT_MS)
     schedstat = "/proc/self/task/%d/schedstat" % threading.get_native_id()
@@ -379,6 +380,7 @@ try:
             elif gap > beat["max"].get(beat["phase"], 0.0):
                 beat["max"][beat["phase"]] = gap
                 beat["at"][beat["phase"]] = (beat["last"] * 1000.0, now * 1000.0)
+                beat["at_wall"][beat["phase"]] = (beat["last_wall_ms"], now_wall_ms)
                 if split is not None:
                     beat["split"][beat["phase"]] = split
         beat["last"] = now
@@ -457,8 +459,11 @@ try:
                         report("NOTE steady frame %d: %.1f ms, %d pass(es), fill complete at start %r"
                                % (i, ms, passes, complete))
         finally:
+            restored_ms = time.time() * 1000.0
+            requests = num("natronSceneSyncRequests", None)
             if navigation is not None:
                 navigation.setValue(original)
+            beat["restore"] = (restored_ms, requests, num("natronSceneSyncRequests", None))
             beat["last"] = None
             timer.start()
         return max(costs) if costs else None
@@ -614,6 +619,19 @@ try:
                % ({k: (round(b, 1), round(e, 1)) for k, (b, e) in beat["at"].items()},))
         report("NOTE view main-thread wait now %r ms, longest %r ms"
                % (prop("natronSceneMainWaitMs"), prop("natronSceneMainWaitMaxMs")))
+        beat["frames"].update(storm_frames())
+        frames = sorted(beat["frames"].items())
+        # A frame the GUI thread waits for on software GL is published when its commands are
+        # flushed, so the wait can outlast it: frames ending up to a second before a gap are listed.
+        report("NOTE Storm frames over or just before each phase's longest gap, as (start ms from the gap's begin, cost ms): %r"
+               % ({k: [(round(start - b, 1), round(ms, 1)) for start, ms in frames if start < e and start + ms > b - 1000.0]
+                   for k, (b, e) in beat["at_wall"].items()},))
+        restore = beat["restore"]
+        if restore is not None:
+            report("NOTE the 3D navigation preference was restored at wall %.1f ms; view sync requests before %r, "
+                   "just after %r, now %r; Storm frames from a second before it, as (start ms from the restore, cost ms): %r"
+                   % (restore[0], restore[1], restore[2], num("natronSceneSyncRequests", None),
+                      [(round(start - restore[0], 1), round(ms, 1)) for start, ms in frames if start >= restore[0] - 1000.0]))
         check(not over_limit(), "the GUI thread never stalled over %d ms, the Storm frames aside on the switch to Storm "
               "(worst %.1f ms; over: %r)" % (STALL_LIMIT_MS, worst(), over_limit()))
         shot("m364-final-frame.png")

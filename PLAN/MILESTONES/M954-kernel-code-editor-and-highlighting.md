@@ -42,6 +42,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-24 — Explicit editor heights are stored in the node's layout (`NodeLayoutSerialization::knobHeights`, keyed by knob script name, YAML `knobHeights`), beside panel size and colour. They are GUI state, so three-way merge, snapshot diff and ApplyOps don't track them; only the ProjectMerge appearance copy carries them.
 - 2026-12-24 — Typing a closer over an identical next character steps over it, whether or not it was auto-inserted. The kernel editor font size is its own QSettings value (`KernelCodeEdit/fontSize`), shared by every kernel editor and separate from the script editor's size.
 - 2026-12-24 — The diagnostic API is the interface `KernelSourceDiagnoser` in `Engine/Kernel/KernelDiagnostics.h`, reached by dynamic_cast, so `EffectInstance.h` is untouched. The Code node diagnoses its own code wrapped in the scope `expandCode()` builds, not the whole generated graph, so a clash with names in the surrounding generated code is not marked. VolumeWrangle compiles against the grid layouts of its last cook. Unknown `ch` parameters are marked, as the cook reports them.
+- 2026-12-24 — The pop-out closes, committing any pending edit, whenever its node's panel is hidden, including when a tab switch hides it. Deleting the node closes it without a commit. Its editor fills the window, so it has no resize handle.
 
 ## Phase 954.1: Editor widget and highlighting
 
@@ -89,7 +90,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: `Tests/gui/m954_kernel_editor.py` gains a case: type a broken snippet, wait 1 s, check the status label text names line and column; fix it, check the label clears. Screenshot of the mark.
   - size: M
 
-- [ ] M954.P2.T3 — Pop-out editor window
+- [x] M954.P2.T3 — Pop-out editor window (618aed81aa)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`, `Gui/KnobGuiString.cpp`, new `Gui/KernelCodeWindow.{h,cpp}`
   - approach: an expand tool button in the inline editor's corner opens a non-modal `KernelCodeWindow` (title "<node name>: <knob label>") holding a second `KernelCodeEdit` with the same context, highlighter and diagnostics, initial size 1000x700 or the last saved geometry (QSettings). Typing in either editor updates the other's text without committing; commit (focus-out, Ctrl+Enter, window close) goes through the knob's normal path once. One window per knob; pressing expand again raises it. The window closes with the node's panel or the node.
   - verify: GUI script case: open the pop-out, type, Ctrl+Enter, check the knob value and the inline editor text; close the panel, check the window is gone. Screenshot of the window at 1920x1080.

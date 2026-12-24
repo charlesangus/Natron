@@ -30,23 +30,25 @@ Code (2026-12-03, F11 - Texture Painting):
 ## Decisions
 
 - 2026-12-24: claimed by natron-executor-1 ahead of M736 - GeoUVEdit Select And Transform merging (user's work-ahead rule); branch milestone/m737-uv-pins-and-interactive-flatten stacks on milestone/m736-geouvedit-select-and-transform and is rebased onto F46 once M736 lands.
+- 2026-12-24 freshness check: the flatten solver already takes pins (GeoUVFlattenPin per chart; 2+ pins replace autoLock/spectral, 1 pin translates, or fits similarity when a reference UV is set; abort callback) and GeoUVFlatten already has Enable Pins and a Pins table keyed by (primitive, vertex-in-polygon). Kept: chart-vertex solver API, the single-pin reference option (a plain single pin still translates only), and the node's pin keys. Swapped pins give a 180° rotation about their midpoint (a conformal solve cannot mirror), so the test asserts that. P1.T1/T2 reduced to the missing tests and node gaps.
 
 ## Phase 737.1: Solver and node
 
-- [ ] M737.P1.T1 — Pinned constraints in the flatten solver
-  - files: `Engine/Geo/GeoUVFlattenSolver.{h,cpp}`, `Tests/GeoUVFlatten_Test.cpp`
-  - approach: accept a list of (vertex, uv) fixed constraints per island; with ≥2 pins on an island use
-    them in place of the solver's default two fixed vertices; with one pin, solve unpinned and translate.
-  - verify: gtests: pinned vertices land exactly on their targets; a cylinder unwrap with two pins swapped
-    mirrors the result; one pin translates only.
-  - size: L
+- [ ] M737.P1.T1 — Pinned-solve test gaps
+  - files: `Tests/GeoUVFlattenSolver_Test.cpp`
+  - approach: the solver already supports pins; add the missing cases.
+  - verify: gtests: a single pin (no reference) matches the unpinned solve's shape, rotation and scale,
+    translated onto the pin; pins on two islands each land; swapping two pins on a cylinder unwrap gives
+    the 180° rotation about their midpoint.
+  - size: M
 
-- [ ] M737.P1.T2 — GeoUVFlatten pin knobs
+- [ ] M737.P1.T2 — GeoUVFlatten pin knob gaps
   - files: `Engine/Nodes/Geometry/GeoUVFlatten.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoUVFlatten.md`,
     `Tests/GeoUVFlatten_Test.cpp`
-  - approach: a serialized pin list knob (vertex, target uv, fingerprint) passed to the solver; Clear Pins
-    button; stale pins dropped with a warning.
-  - verify: gtests: pins round-trip through save/load and change the cooked `uv`.
+  - approach: on the existing Enable Pins + Pins table, add what is missing of: a Clear Pins button,
+    stale pins (primitive/vertex no longer present) dropped with a warning, and an API the viewer
+    interact can call to add, move and remove one pin as one undo step.
+  - verify: gtests: pins round-trip through save/load and change the cooked `uv`; a stale pin warns.
   - size: M
 
 ## Phase 737.2: Interaction

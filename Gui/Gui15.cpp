@@ -128,7 +128,7 @@ Gui::importLayout()
         Serialization::GuiLayoutSerialization layoutSerialization;
         QString error;
         if (!readLayoutFile(filename, &layoutSerialization, &error)) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
 
             return;
         }
@@ -156,7 +156,7 @@ Gui::createDefaultLayoutInternal(bool wipePrevious)
         createDefaultLayout1();
         // A default layout file that has gone away is not worth a dialog on every launch.
         if (!unreadable) {
-            Dialogs::errorDialog(tr("Error").toStdString(), error.toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), error.toStdString(), false);
         }
 
         return;

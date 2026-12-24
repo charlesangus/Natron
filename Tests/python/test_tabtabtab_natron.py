@@ -1069,6 +1069,16 @@ class NatronAdapterTests(unittest.TestCase):
             self.assertIn("Constant", labels, kind)
             self.assertIn("USDCamera", labels, kind)
 
+    def test_selected_network_lists_zero_input_nodes(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"selectedKind": "network"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertIn("Constant", labels)
+        self.assertIn("USDCamera", labels)
+
     def test_selected_kind_still_drops_a_mask_only_node_of_another_kind(self):
         h = self._load_adapter()
         self._selected_kind_menu(h)

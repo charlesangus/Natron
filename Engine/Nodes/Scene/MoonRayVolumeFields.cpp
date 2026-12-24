@@ -162,21 +162,43 @@ namespace {
         return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &context, &network));
     }
 
-    bool
-    hasBinding(const HdContainerDataSourceHandle& primSource)
+    // The material bound for all purposes, or else for the first purpose that binds one; empty when
+    // none is bound.
+    SdfPath
+    boundMaterial(const HdContainerDataSourceHandle& primSource)
     {
         const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(primSource);
         if (!bindings) {
-            return false;
+            return SdfPath();
+        }
+        const HdPathDataSourceHandle all = bindings.GetMaterialBinding().GetPath();
+        if (all && !all->GetTypedValue(0.f).IsEmpty()) {
+            return all->GetTypedValue(0.f);
         }
         for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
             const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
             if (material && !material->GetTypedValue(0.f).IsEmpty()) {
-                return true;
+                return material->GetTypedValue(0.f);
             }
         }
 
-        return false;
+        return SdfPath();
+    }
+
+    // A volume bound to a material without a volume terminal is treated as unbound, so it takes the
+    // emission material when it has an emission field. A MaterialX volume terminal counts even
+    // before translation: MtlxSceneIndex may come after this filter, and a volume material that
+    // fails to translate still falls back with a volume terminal.
+    bool
+    lacksVolumeShader(const HdSceneIndexPrim& material)
+    {
+        if (material.primType != HdPrimTypeTokens->material) {
+            return false;
+        }
+        static const TfTokenVector contexts = { TfToken("moonray"), TfToken("mtlx") };
+        const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(material.dataSource).GetMaterialNetwork(contexts);
+
+        return !network.GetTerminals().Get(HdMaterialSchemaTokens->volume).IsDefined();
     }
 
     HdContainerDataSourceHandle
@@ -864,7 +886,11 @@ namespace {
             }
             DelegateSupport::FieldPlan plan;
             std::map<TfToken, SdfPath> fieldPaths = keptFields(path, prim.dataSource, &plan, true);
-            const bool bindEmission = fieldPaths.count(getEmissionToken()) && !hasBinding(prim.dataSource);
+            const SdfPath material = boundMaterial(prim.dataSource);
+            const bool unusable = !material.IsEmpty() && lacksVolumeShader(_GetInputSceneIndex()->GetPrim(material));
+            const bool bindEmission = fieldPaths.count(getEmissionToken()) && (material.IsEmpty() || unusable);
+            const bool unbind = unusable && !bindEmission;
+            noteUnusable(path, unusable ? material : SdfPath());
             const std::map<SdfPath, SdfPath> copies = copiesFor(path, prim.dataSource);
             const OnesPlan ones = cachedOnesPlan(path, prim.dataSource, fieldPaths, plan);
             if (!ones.onesPrim.IsEmpty()) {
@@ -874,7 +900,7 @@ namespace {
                 fieldPaths[getEmissionToken()] = ones.onesPrim;
             }
             const bool rebind = !plan.leftOut.empty() || !plan.density.IsEmpty() || !ones.onesPrim.IsEmpty();
-            if (!rebind && !bindEmission && copies.empty()) {
+            if (!rebind && !bindEmission && !unbind && copies.empty()) {
                 return prim;
             }
             HdContainerDataSourceEditor editor(prim.dataSource);
@@ -889,8 +915,10 @@ namespace {
             }
             if (bindEmission) {
                 editor.Set(HdMaterialBindingsSchema::GetDefaultLocator(), buildEmissionBindings());
+            } else if (unbind) {
+                editor.Set(HdMaterialBindingsSchema::GetDefaultLocator(), HdRetainedContainerDataSource::New());
             }
-            if (!copies.empty()) {
+            if (!copies.empty() && !bindEmission && !unbind) {
                 const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource);
                 for (const TfToken& purpose : bindings.GetContainer()->GetNames()) {
                     const HdPathDataSourceHandle material = bindings.GetMaterialBinding(purpose).GetPath();
@@ -995,11 +1023,14 @@ namespace {
                         _announced = false;
                     }
                     forgetFailuresUnder(entry.primPath);
-                    for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeFields.lower_bound(entry.primPath); (it != _volumeFields.end()) && it->first.HasPrefix(entry.primPath);) {
-                        for (const SdfPath& field : it->second) {
-                            forgetUser(field, it->first);
+                    for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeInputs.lower_bound(entry.primPath); (it != _volumeInputs.end()) && it->first.HasPrefix(entry.primPath);) {
+                        for (const SdfPath& input : it->second) {
+                            forgetUser(input, it->first);
                         }
-                        it = _volumeFields.erase(it);
+                        it = _volumeInputs.erase(it);
+                    }
+                    for (std::map<SdfPath, SdfPath>::iterator it = _unusableMaterials.lower_bound(entry.primPath); (it != _unusableMaterials.end()) && it->first.HasPrefix(entry.primPath);) {
+                        it = _unusableMaterials.erase(it);
                     }
                     // The copies are below their volume, so they went with it.
                     for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeMaterials.lower_bound(entry.primPath); (it != _volumeMaterials.end()) && it->first.HasPrefix(entry.primPath);) {
@@ -1014,7 +1045,7 @@ namespace {
                     }
                 }
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
-                    for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _fieldUsers.lower_bound(entry.primPath); (it != _fieldUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
+                    for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _inputUsers.lower_bound(entry.primPath); (it != _inputUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
                         dirtyUsersOf(it->first, &dirtied);
                         volumesWithCopiesUsing(it->first, &changed);
                     }
@@ -1058,6 +1089,7 @@ namespace {
             } else {
                 _SendPrimsDirtied(entries);
             }
+            static const HdDataSourceLocatorSet kInputs = { HdVolumeFieldSchema::GetDefaultLocator(), HdMaterialSchema::GetDefaultLocator() };
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
             std::set<SdfPath> rebound;
             std::set<SdfPath> changed;
@@ -1065,7 +1097,7 @@ namespace {
                 std::lock_guard<std::mutex> lock(_mutex);
                 forgetPlans();
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
-                    if (entry.dirtyLocators.Intersects(HdVolumeFieldSchema::GetDefaultLocator())) {
+                    if (entry.dirtyLocators.Intersects(kInputs)) {
                         dirtyUsersOf(entry.primPath, &dirtied);
                         volumesWithCopiesUsing(entry.primPath, &changed);
                     }
@@ -1146,7 +1178,7 @@ namespace {
                 fieldPaths[name] = fieldPath;
             }
             if (note) {
-                noteVolume(volume, fieldPaths);
+                noteVolume(volume, inputsOf(fieldPaths, volumeSource));
             }
             *plan = DelegateSupport::planFields(fields, DelegateSupport::VolumeLimits::moonRay());
             for (const TfToken& name : plan->leftOut) {
@@ -1469,7 +1501,7 @@ namespace {
                         fieldPaths[name] = target->GetTypedValue(0.f);
                     }
                 }
-                noteVolume(volume, fieldPaths);
+                noteVolume(volume, inputsOf(fieldPaths, prim.dataSource));
             }
             std::lock_guard<std::mutex> lock(_mutex);
             if (prim.primType != HdPrimTypeTokens->volume) {
@@ -1572,12 +1604,12 @@ namespace {
             }
         }
 
-        // Needs _mutex. The volumes with copies or field prims that read field, which may change them.
-        void volumesWithCopiesUsing(const SdfPath& field,
+        // Needs _mutex. The volumes with copies or field prims that read input, which may change them.
+        void volumesWithCopiesUsing(const SdfPath& input,
                                     std::set<SdfPath>* volumes) const
         {
-            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _fieldUsers.find(field);
-            if (users == _fieldUsers.end()) {
+            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _inputUsers.find(input);
+            if (users == _inputUsers.end()) {
                 return;
             }
             for (const SdfPath& volume : users->second) {
@@ -1587,54 +1619,85 @@ namespace {
             }
         }
 
-        // Notes a volume's fields, a change of whose grid may change what is kept of the volume.
-        void noteVolume(const SdfPath& volume,
-                        const std::map<TfToken, SdfPath>& fieldPaths) const
+        // The field and material prims a volume reads, for noteVolume().
+        static std::set<SdfPath> inputsOf(const std::map<TfToken, SdfPath>& fieldPaths,
+                                          const HdContainerDataSourceHandle& volumeSource)
         {
-            std::set<SdfPath> fields;
+            std::set<SdfPath> inputs = boundMaterials(volumeSource);
             for (const std::pair<const TfToken, SdfPath>& field : fieldPaths) {
-                fields.insert(field.second);
+                inputs.insert(field.second);
             }
+
+            return inputs;
+        }
+
+        // Notes the field and material prims a volume reads, a change of which may change what is
+        // kept of the volume or the material it is bound to.
+        void noteVolume(const SdfPath& volume,
+                        const std::set<SdfPath>& inputs) const
+        {
             std::lock_guard<std::mutex> lock(_mutex);
-            std::map<SdfPath, std::set<SdfPath>>::iterator previous = _volumeFields.find(volume);
-            if (previous != _volumeFields.end()) {
-                if (previous->second == fields) {
+            std::map<SdfPath, std::set<SdfPath>>::iterator previous = _volumeInputs.find(volume);
+            if (previous != _volumeInputs.end()) {
+                if (previous->second == inputs) {
                     return;
                 }
-                for (const SdfPath& field : previous->second) {
-                    forgetUser(field, volume);
+                for (const SdfPath& input : previous->second) {
+                    forgetUser(input, volume);
                 }
             }
-            for (const SdfPath& field : fields) {
-                _fieldUsers[field].insert(volume);
+            for (const SdfPath& input : inputs) {
+                _inputUsers[input].insert(volume);
             }
-            _volumeFields[volume] = fields;
+            _volumeInputs[volume] = inputs;
         }
 
         // Needs _mutex.
-        void forgetUser(const SdfPath& field,
+        void forgetUser(const SdfPath& input,
                         const SdfPath& volume) const
         {
-            std::map<SdfPath, std::set<SdfPath>>::iterator users = _fieldUsers.find(field);
-            if (users == _fieldUsers.end()) {
+            std::map<SdfPath, std::set<SdfPath>>::iterator users = _inputUsers.find(input);
+            if (users == _inputUsers.end()) {
                 return;
             }
             users->second.erase(volume);
             if (users->second.empty()) {
-                _fieldUsers.erase(users);
+                _inputUsers.erase(users);
             }
         }
 
         // Needs _mutex.
-        void dirtyUsersOf(const SdfPath& field,
+        void dirtyUsersOf(const SdfPath& input,
                           HdSceneIndexObserver::DirtiedPrimEntries* dirtied) const
         {
-            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _fieldUsers.find(field);
-            if (users == _fieldUsers.end()) {
+            std::map<SdfPath, std::set<SdfPath>>::const_iterator users = _inputUsers.find(input);
+            if (users == _inputUsers.end()) {
                 return;
             }
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(input);
+            // A material that has a volume shader and had one leaves the binding as it was, so an
+            // ordinary material's changes reach MoonRay without dirtying its volumes.
+            const bool keepsVolumeShader = (prim.primType == HdPrimTypeTokens->material) && !lacksVolumeShader(prim);
             for (const SdfPath& volume : users->second) {
+                if (keepsVolumeShader) {
+                    const std::map<SdfPath, SdfPath>::const_iterator unusable = _unusableMaterials.find(volume);
+                    if ((unusable == _unusableMaterials.end()) || (unusable->second != input)) {
+                        continue;
+                    }
+                }
                 dirtied->emplace_back(volume, HdDataSourceLocatorSet { HdMaterialBindingsSchema::GetDefaultLocator(), HdVolumeFieldBindingSchema::GetDefaultLocator() });
+            }
+        }
+
+        // Notes the material bound to volume that has no volume shader, or that it has none such.
+        void noteUnusable(const SdfPath& volume,
+                          const SdfPath& material) const
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (material.IsEmpty()) {
+                _unusableMaterials.erase(volume);
+            } else {
+                _unusableMaterials[volume] = material;
             }
         }
 
@@ -1642,8 +1705,10 @@ namespace {
         mutable std::mutex _mutex;
         bool _announced = false;
         // Ordered, so that everything below a removed prim is one range.
-        mutable std::map<SdfPath, std::set<SdfPath>> _volumeFields;
-        mutable std::map<SdfPath, std::set<SdfPath>> _fieldUsers;
+        mutable std::map<SdfPath, std::set<SdfPath>> _volumeInputs;
+        mutable std::map<SdfPath, std::set<SdfPath>> _inputUsers;
+        // By volume, the bound material GetPrim() last found without a volume shader.
+        mutable std::map<SdfPath, SdfPath> _unusableMaterials;
         mutable std::map<SdfPath, std::set<SdfPath>> _volumeMaterials;
         mutable std::map<SdfPath, std::set<SdfPath>> _materialUsers;
         // By volume, the copies announced for it, by source material.

@@ -455,7 +455,6 @@ GeoKernelGraph::populateNewGraph()
     for (int i = 0; i < context.getInputCount(); ++i) {
         const NodePtr input = create(kernelContextPluginId(context, KernelContextPlugin::GraphInput), "Input" + std::to_string(i));
         if (input) {
-            input->setLabel(context.getInputLabel(i));
             inputs.push_back(input);
         }
     }

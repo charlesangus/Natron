@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,8 +44,8 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A request to bind an @ reference. type comes from the prefix when typeExplicit is set,
- * otherwise from the language's table of well-known names, otherwise float. input is N for an
- * @opinputN_name reference and 0 otherwise.
+ * otherwise from KernelBinding::attributeType(), otherwise from the language's table of well-known
+ * names, otherwise float. input is N for an @opinputN_name reference and 0 otherwise.
  **/
 struct KernelAttributeRequest {
     std::string name;
@@ -85,15 +86,26 @@ public:
      **/
     virtual std::optional<KernelVariable> builtinVariable(std::string_view name) const = 0;
 
-    virtual KernelBindResult bindAttribute(const KernelAttributeRequest& request) const = 0;
     /**
-     * @brief The type an @ name written without a type prefix takes when the context knows it, such
-     * as that of a field it holds; nothing leaves it to the language's well-known names.
+     * @brief The type of an attribute written without a type prefix, for a context whose data
+     * decides it; nothing leaves the choice to the language's table of well-known names.
      **/
-    virtual std::optional<KernelType> attributeType(std::string_view /*name*/,
-                                                    std::int32_t /*input*/) const
+    virtual std::optional<KernelType> attributeType(std::string_view /*name*/, std::int32_t /*input*/) const
     {
         return std::nullopt;
+    }
+
+    virtual KernelBindResult bindAttribute(const KernelAttributeRequest& request) const = 0;
+
+    /**
+     * @brief Called once request has bound, with the attributes bound before it, so a context can
+     * refuse names that stand for the same data: each has registers of its own. A non-empty result
+     * is a compile error reported at the reference.
+     **/
+    virtual std::string checkAttributes(const KernelAttributeRequest& /*request*/,
+                                        std::span<const KernelAttributeRequest> /*bound*/) const
+    {
+        return std::string();
     }
 
     /**
@@ -116,14 +128,13 @@ public:
     }
 
     /**
-     * @brief Called for each context function call once checkLiteralArgument() accepted each of
-     * its constant arguments, with them in parameter order, unset for a parameter that is not
-     * constant, so a context can check arguments that only mean something together, such as a
-     * field name and the input it is read from. A non-empty result is a compile error reported at
-     * the call.
+     * @brief Called once every literal argument of a context function call has passed
+     * checkLiteralArgument(), for what only their combination decides. arguments holds one entry
+     * per parameter, of type eVoid where the parameter is not constant. A non-empty result is a
+     * compile error reported at the call.
      **/
-    virtual std::string checkLiteralArguments(const KernelFunctionSignature& /*function*/,
-                                              const std::vector<std::optional<KernelLiteral>>& /*arguments*/) const
+    virtual std::string checkCall(const KernelFunctionSignature& /*function*/,
+                                  std::span<const KernelLiteral> /*arguments*/) const
     {
         return std::string();
     }

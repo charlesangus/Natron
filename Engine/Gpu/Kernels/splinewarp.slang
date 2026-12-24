@@ -22,7 +22,9 @@ import warpchain;
 // kSplineWarpChain the Source is upstream of nodes concatenated into it, and chainBuf holds the
 // format crop as kSplineWarpChainCropWords words, flags then the rect as warpchain.slang crops,
 // then the chain as InverseWarpChain::packGpu() writes it: each field coordinate, scaled by the
-// Map, is cropped and mapped through it, as SplineWarp::renderOp maps a chained plane.
+// Map, is cropped and mapped through it, as SplineWarp::renderOp maps a chained plane. Under
+// kSplineWarpOutUV or kSplineWarpOutVector the kernel writes a data plane: each pixel's source
+// coordinate, unchained, in place of a sample.
 
 [[vk::binding(4, 0)]] StructuredBuffer<uint> fieldBuf;
 [[vk::binding(5, 0)]] StructuredBuffer<float> sampleBuf;
@@ -42,6 +44,10 @@ static const uint kSplineWarpMapSmooth = 512;
 static const uint kSplineWarpMapEdgeBlack = 1024;
 static const uint kSplineWarpChain = 2048;
 static const uint kSplineWarpChainCropWords = 5;
+static const uint kSplineWarpOutUV = 4096;
+static const uint kSplineWarpOutVector = 8192;
+static const uint kSplineWarpCrop = 16384;
+static const uint kSplineWarpCropBlack = 32768;
 
 // Words per grid point and per window column or row in fieldBuf.
 static const uint kNodeWords = 8;
@@ -83,6 +89,9 @@ struct SplineWarpParams
     int sampleY2;
     uint sampleNComps;
     SplineWarpMap map;
+    int4 dataDomain;
+    int4 crop;
+    float2 scale;
 }
 
 SplineWarpParams splineWarpLoad(StructuredBuffer<uint> params)
@@ -117,6 +126,9 @@ SplineWarpParams splineWarpLoad(StructuredBuffer<uint> params)
     s.map.comps = params[26];
     s.map.component = int(params[27]);
     s.map.exponent = asfloat(params[28]);
+    s.dataDomain = int4(int(params[32]), int(params[33]), int(params[34]), int(params[35]));
+    s.crop = int4(int(params[36]), int(params[37]), int(params[38]), int(params[39]));
+    s.scale = float2(asfloat(params[40]), asfloat(params[41]));
     return s;
 }
 
@@ -354,6 +366,52 @@ float4 splineWarpSample(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
     return v;
 }
 
+// SplineWarp::renderOp's data band for one field at p: the source coordinate, the float the
+// sampling path forms, clamped into the crop under Stretch and left in place under Black.
+float2 splineWarpCoord(SplineWarpParams s, int2 p, SplineWarpMapSample ms)
+{
+    FF cx;
+    FF cy;
+    float4 J;
+    fieldAt(s, p, cx, cy, J);
+    cx = ffMake(cx.hi, 0.0);
+    cy = ffMake(cy.hi, 0.0);
+    scaleByMap(ms, p, false, cx, cy, J);
+    float px = cx.hi;
+    float py = cy.hi;
+    const bool inside = px >= float(s.crop.x) && px <= float(s.crop.z) && py >= float(s.crop.y) && py <= float(s.crop.w);
+    if ((s.flags & kSplineWarpCrop) != 0 && (s.flags & kSplineWarpCropBlack) == 0 && !inside)
+    {
+        px = min(max(px, float(s.crop.x) + 0.5), float(s.crop.z) - 0.5);
+        py = min(max(py, float(s.crop.y) + 0.5), float(s.crop.w) - 0.5);
+    }
+    return float2(px, py);
+}
+
+// The data at p from its coordinate c, averaged over the sub-frames: the UVs as (U, V, 0, A) or
+// the vectors as (X, Y, 0, 0), in component order. Under the Black crop A is 1 only where c lies
+// in the crop's half-open pixel rect, as the CPU decides it.
+float4 splineWarpData(SplineWarpParams s, int2 p, float2 c)
+{
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    if ((s.flags & kSplineWarpOutUV) != 0)
+    {
+        const float w = float(s.dataDomain.z - s.dataDomain.x);
+        const float h = float(s.dataDomain.w - s.dataDomain.y);
+        v.x = (w > 0.0) ? (c.x - float(s.dataDomain.x)) / w : 0.0;
+        v.y = (h > 0.0) ? (c.y - float(s.dataDomain.y)) / h : 0.0;
+        const bool inside = c.x >= float(s.crop.x) && c.x < float(s.crop.z) && c.y >= float(s.crop.y) && c.y < float(s.crop.w);
+        const bool blackCrop = (s.flags & kSplineWarpCrop) != 0 && (s.flags & kSplineWarpCropBlack) != 0;
+        v.w = (blackCrop && !inside) ? 0.0 : 1.0;
+    }
+    else
+    {
+        v.x = (c.x - (float(p.x) + 0.5)) / s.scale.x;
+        v.y = (c.y - (float(p.y) + 0.5)) / s.scale.y;
+    }
+    return v;
+}
+
 struct SplineWarpOp : IPixelOp
 {
     SplineWarpParams s;
@@ -367,13 +425,40 @@ struct SplineWarpOp : IPixelOp
     {
         // The Map is read once, at the render time, for every sub-frame.
         const SplineWarpMapSample ms = splineWarpMapSample(s, xy);
-        if (s.subFrames == 0)
-            return splineWarpSample(s, xy, ms);
-        // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
-        float4 sum = splineWarpSample(subFrameParams(s, 0), xy, ms);
-        for (uint i = 1; i < s.subFrames; ++i)
-            sum += splineWarpSample(subFrameParams(s, i), xy, ms);
-        return sum / float(s.subFrames);
+        float4 result;
+        if ((s.flags & (kSplineWarpOutUV | kSplineWarpOutVector)) != 0)
+        {
+            float2 c;
+            if (s.subFrames == 0)
+            {
+                c = splineWarpCoord(s, xy, ms);
+            }
+            else
+            {
+                // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
+                float2 sum = splineWarpCoord(subFrameParams(s, 0), xy, ms);
+                for (uint i = 1; i < s.subFrames; ++i)
+                    sum += splineWarpCoord(subFrameParams(s, i), xy, ms);
+                c = sum / float(s.subFrames);
+            }
+            result = splineWarpData(s, xy, c);
+        }
+        else if (s.subFrames == 0)
+        {
+            result = splineWarpSample(s, xy, ms);
+        }
+        else
+        {
+            // Summed in sub-frame order then divided, as SplineWarp::renderOp does.
+            float4 sum = splineWarpSample(subFrameParams(s, 0), xy, ms);
+            for (uint i = 1; i < s.subFrames; ++i)
+                sum += splineWarpSample(subFrameParams(s, i), xy, ms);
+            result = sum / float(s.subFrames);
+        }
+        // A one-channel data layer holds the first value, which the wrap reads from alpha.
+        if ((s.flags & (kSplineWarpOutUV | kSplineWarpOutVector)) != 0 && wrap.nComps == 1)
+            result = float4(0.0, 0.0, 0.0, result.x);
+        return result;
     }
 }
 

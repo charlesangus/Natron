@@ -227,7 +227,7 @@ OutputEffectInstance::renderFullSequence(bool isBlocking,
                             return;
                         }
                     } else {
-                        Dialogs::warningDialog( tr("Multi-view support").toStdString(), message.toStdString() );
+                        Notifications::warning(tr("Multi-view support").toStdString(), message.toStdString());
                     }
                 }
                 //Render the main-view only...
@@ -258,7 +258,7 @@ OutputEffectInstance::renderFullSequence(bool isBlocking,
                     return;
                 }
             } else {
-                Dialogs::warningDialog( tr("Multi-view support").toStdString(), message.toStdString() );
+                Notifications::warning(tr("Multi-view support").toStdString(), message.toStdString());
             }
         }
     }
@@ -283,7 +283,7 @@ OutputEffectInstance::renderFullSequence(bool isBlocking,
                         return;
                     }
                 } else {
-                    Dialogs::warningDialog( tr("Image Sequence").toStdString(), message.toStdString() );
+                    Notifications::warning(tr("Image Sequence").toStdString(), message.toStdString());
                 }
                 
             }

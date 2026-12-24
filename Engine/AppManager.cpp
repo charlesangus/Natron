@@ -134,6 +134,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
 #endif
@@ -162,6 +163,7 @@
 #include "Engine/StandardPaths.h"
 #include "Engine/StartupGLDiag.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/ThreadPool.h"
 #include "Engine/TrackerNode.h"
 
@@ -182,7 +184,11 @@
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/MoonRayMaterialSettings.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -190,6 +196,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
+#include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "Engine/Nodes/Test/PortTestNode.h"
@@ -694,6 +701,8 @@ AppManager::AppManager()
     assert(!_instance);
     _instance = this;
 
+    applyMallocDefaults();
+
     CacheRetention::readAdmissionPolicyOverrideFromEnvironment();
 
     QObject::connect( this, SIGNAL(s_requestOFXDialogOnMainThread(OfxImageEffectInstance*,void*)), this, SLOT(onOFXDialogOnMainThreadReceived(OfxImageEffectInstance*,void*)) );
@@ -798,6 +807,11 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // Every MaterialX backend must be registered before this, as it registers each renderer once.
+    registerMtlxCyclesBackend();
+    registerMtlxMoonRayBackend();
+    EngineLifecycle::addSceneIndexRegistration(&MtlxSceneIndex::registerForRenderers);
+    EngineLifecycle::addSceneIndexRegistration(&MoonRayMaterialSettings::registerForMoonRay);
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
     // when first used.
     EngineLifecycle::registerAllSceneIndices();
@@ -806,6 +820,7 @@ AppManager::loadFromArgs(const CLArgs& cl)
         initPython(); // calls Py_InitializeEx(), which calls setlocale()
     } catch (const std::runtime_error& e) {
         std::cerr << e.what() << std::endl;
+        _imp->loadFailed = true;
 
         return false;
     }
@@ -838,11 +853,19 @@ AppManager::loadFromArgs(const CLArgs& cl)
     bool ret = false;
     try {
         ret = loadInternal(cl);
-    } catch (const std::runtime_error& e) {
+    } catch (const std::exception& e) {
+        // In the GUI this includes an exception that left an event handler and ended exec().
         std::cerr << e.what() << std::endl;
+        _imp->loadFailed = true;
     }
     return ret;
 } // loadFromArgs
+
+bool
+AppManager::hasLoadFailed() const
+{
+    return _imp->loadFailed;
+}
 
 bool
 AppManager::load(int argc,
@@ -903,6 +926,11 @@ AppManager::~AppManager()
         }
     }
 
+    // No event loop deletes retired bakers or lands bakes any more: every texture paint bake is
+    // stopped and joined here, the files of those that never landed go back, and every file step
+    // runs whole, while the plug-ins and statics they use still exist.
+    setTeardownStage("stopping the texture paint bakers");
+    USDTexturePaintBaker::shutdownAll();
     // Overlay map fetches run on the global pool and use the app TLS and the plugins.
     setTeardownStage("waiting for overlay map fetches");
     OverlayMapFetch::abortAllFetches(true);
@@ -2317,6 +2345,7 @@ void
 AppManager::loadBuiltinNodePlugins()
 {
     registerBuiltInPlugin<Backdrop>(QString::fromUtf8(NATRON_IMAGES_PATH "backdrop_icon.png"), false, false);
+    registerBuiltInPlugin<TemplateNode>(QString(), false, true);
     registerBuiltInPlugin<GroupOutput>(QString::fromUtf8(NATRON_IMAGES_PATH "output_icon.png"), false, false);
     registerBuiltInPlugin<GroupInput>(QString::fromUtf8(NATRON_IMAGES_PATH "input_icon.png"), false, false);
     registerBuiltInPlugin<NodeGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, false);
@@ -3497,6 +3526,12 @@ AppManager::getErrorLog_mt_safe(std::list<LogEntry>* entries) const
     *entries = _imp->errorLog;
 }
 
+NotificationCenter&
+AppManager::getNotificationCenter() const
+{
+    return *_imp->notificationCenter;
+}
+
 void
 AppManager::writeToErrorLog_mt_safe(const QString& context,
                                     const QDateTime& date,
@@ -4395,6 +4430,57 @@ GPUContextPool*
 AppManager::getGPUContextPool() const
 {
     return _imp->renderingContextPool.get();
+}
+
+static void
+postNotification(NotificationSeverityEnum severity,
+                 const char* consolePrefix,
+                 const std::string& title,
+                 const std::string& message,
+                 const std::vector<NotificationAction>& actions,
+                 bool useHtml,
+                 bool writeToErrorLog)
+{
+    if (appPTR->isBackground() || !appPTR->getTopLevelInstance()) {
+        std::cout << consolePrefix << ": " << title << ": " << message << std::endl;
+    }
+    appPTR->getNotificationCenter().post(severity, QString::fromStdString(title), QString::fromStdString(message), actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, std::vector<NotificationAction>(), useHtml, writeToErrorLog);
+}
+
+void
+Notifications::error(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityError, "ERROR", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::warning(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityWarning, "WARNING", title, message, actions, useHtml, writeToErrorLog);
+}
+
+void
+Notifications::info(const std::string& title, const std::string& message, const std::vector<NotificationAction>& actions, bool useHtml, bool writeToErrorLog)
+{
+    postNotification(eNotificationSeverityInfo, "INFO", title, message, actions, useHtml, writeToErrorLog);
 }
 
 void

@@ -43,6 +43,8 @@ namespace VolumeFields {
 struct Grid;
 }
 
+struct MtlxMaterialReport;
+
 /**
  * @brief What of a stage a render delegate cannot render. Hydra drops a prim of a type its
  * delegate does not make, and a delegate renders a material it cannot build with its fallback,
@@ -174,6 +176,21 @@ std::string downsampleText(const PXR_NS::UsdStageRefPtr& stage,
 
 // Whether line is one volumeWarningText() writes, of any renderer.
 bool isVolumeWarningLine(const std::string& line) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The node's warning about the MaterialX nodes rendererName cannot translate, which make
+ * their materials render its fallback: one line per nodedef, or per reason where no nodedef is to
+ * blame, naming the materials. Empty when every material translates.
+ **/
+std::string mtlxWarningText(const std::vector<MtlxMaterialReport>& reports,
+                            const std::string& rendererName) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The node's information about the MaterialX inputs rendererName only approximates: one
+ * line per nodedef input, naming the materials. Empty when none is.
+ **/
+std::string mtlxInfoText(const std::vector<MtlxMaterialReport>& reports,
+                         const std::string& rendererName) WARN_UNUSED_RETURN;
 } // namespace DelegateSupport
 
 NATRON_NAMESPACE_EXIT

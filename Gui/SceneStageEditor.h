@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -140,6 +141,21 @@ public:
     virtual std::shared_ptr<const SceneOverlayLines> overlayLines() const
     {
         return std::shared_ptr<const SceneOverlayLines>();
+    }
+
+    /**
+     * @brief The frame the stage's own geometry was evaluated at as editStage() last left it, and
+     * when on the steady clock, in ns, editStage() first put that frame or an edit of it on the
+     * stage. False when the editor stages no frame. Read under the lock editStage() runs under to
+     * get the frame a render of the stage shows.
+     **/
+    virtual bool getStagedFrame(int* frame,
+                                std::uint64_t* stagedAtNs) const
+    {
+        (void)frame;
+        (void)stagedAtNs;
+
+        return false;
     }
 
     /**

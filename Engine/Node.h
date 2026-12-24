@@ -374,6 +374,14 @@ public:
     U64 getStoredBaseContentHash() const;
 
     /**
+     * @brief The content hash with each connected input folded in as inputHash gives it instead of
+     * by its stored hash, so a caller can ask what the node's hash would be over other input
+     * hashes. Refreshes the dirty hashes first; inputHash runs with hash recomputation suspended,
+     * so the hashes it reads are the stored ones. MT-safe.
+     **/
+    U64 computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const;
+
+    /**
      * @brief Digest of the render-hashed knobs by name, memoized until the effect's knobs content
      * generation moves. hasExpression is set if any knob, hashed or not, has an expression.
      * Scene nodes key their memoized layer on it (SceneLayerMemo): unlike the content hash, it
@@ -576,6 +584,31 @@ public:
      **/
     bool adoptNodeId(const std::string& id, QString* refusal);
 
+    /**
+     * @brief The template import the node came from, by its key in the project's template list,
+     * and the ID of the node in that template; both empty for a node the artist made. Saved with
+     * the project and the clipboard, never with a preset. MT-safe.
+     **/
+    std::string getOriginTemplate() const;
+    std::string getOriginNode() const;
+    void setOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Takes the origin saved with the node. A project load always does; a paste or a
+     * duplicate does only when no other active node of the project has that origin, so the copy of
+     * a template node is the artist's own node and the template keeps merging into the original.
+     * A node pasted from another shot keeps its origin, so a merge given that template's base
+     * still finds it.
+     **/
+    void restoreSerializedOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Exchanges the persistent IDs and origins of a and b, which must belong to the same
+     * project. Group from selection and ungroup make copies of the nodes they move, and the copies
+     * take over the originals' identities so a template merge still finds them.
+     **/
+    static void swapIdentity(const NodePtr& a, const NodePtr& b);
+
 private:
     static bool claimCacheID(const std::string& cacheID);
     static void releaseCacheID(const std::string& cacheID);
@@ -602,6 +635,20 @@ public:
 
     /*Returns in viewers the list of all the viewers connected to this node*/
     void hasViewersConnected(std::list<ViewerInstance* >* viewers) const;
+
+    /**
+     * @brief Registers a viewer node that shows what this node outputs without being downstream of
+     * it, as one previewing it. Walks downstream of this node (hasViewersConnected(), the render
+     * and abort walks of an edit) reach it as if it were an output, and marking this node's hash
+     * dirty marks it. Held weakly; adding one twice adds it once. MT-safe.
+     **/
+    void addOffGraphViewer(const NodePtr& viewer);
+    void removeOffGraphViewer(const Node* viewer);
+
+    /**
+     * @brief Appends the live viewers addOffGraphViewer() registered. MT-safe.
+     **/
+    void appendOffGraphViewers(std::vector<NodePtr>* viewers) const;
 
     /**
      * @brief False when no walk downstream of this node can reach a viewer: it is not one, and no
@@ -1210,8 +1257,6 @@ public:
 
     bool isSettingsPanelMinimized() const;
 
-    void onOpenGLEnabledKnobChangedOnProject(bool activated);
-
 private:
     // queueWhileRendering false applies the edit to the real inputs even while a render holds the node.
     bool replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhileRendering);
@@ -1424,6 +1469,13 @@ public:
        @param reconnect If set to true Natron will attempt to re-connect disconnected output to an input of this node
        @param hideGui When true, the node gui will be notified so it gets hidden
      */
+    /**
+     * @brief The input whose source a delete with reconnection connects this node's readers to,
+     * or -1 when it disconnects them: the one connected input that is not optional, or the one
+     * connected optional input when none that is not optional is connected.
+     **/
+    int getInputReconnectedOnDelete() const;
+
     void deactivate(const std::list<NodePtr> & outputsToDisconnect = std::list<NodePtr>(),
                     bool disconnectAll = true,
                     bool reconnect = true,
@@ -2061,6 +2113,46 @@ public:
 
     bool isForceCachingEnabled() const;
 
+    enum ExecutionEnum {
+        eExecutionAuto = 0,
+        eExecutionCpu = 1,
+        eExecutionGpu = 2
+    };
+
+    /**
+     * @brief This node's own Execution setting; Auto when the node has no such knob. Safe from any thread.
+     **/
+    ExecutionEnum getExecution() const;
+
+    /**
+     * @brief The setting that applies: this node's own unless it is Auto, in which case the nearest enclosing
+     * Group's that is not. Safe from any thread.
+     **/
+    ExecutionEnum getEffectiveExecution() const;
+
+    /**
+     * @brief Records why placement kept this node, forced onto the GPU, on the CPU; empty clears it. Safe from any
+     * render thread. Emits forcedGpuFallbackChanged(), and descendantForcedGpuFallbackChanged() on each enclosing
+     * Group's node, when getForcedGpuFallbackText() changes.
+     **/
+    void setForcedGpuPlacementFallback(const std::string& reason);
+
+    /**
+     * @brief Like setForcedGpuPlacementFallback(), for a fallback found while rendering, such as an exhausted device
+     * or a lost one.
+     **/
+    void setForcedGpuRuntimeFallback(const std::string& reason);
+
+    /**
+     * @brief "forced GPU, ran CPU: " and the placement reason, else the runtime one; empty when there is neither.
+     * Safe from any thread.
+     **/
+    std::string getForcedGpuFallbackText() const;
+
+    /**
+     * @brief Clears both fallback records unless the effective Execution is GPU.
+     **/
+    void clearForcedGpuFallbacksUnlessGpu();
 
     /**
      * @brief Declares to Python all parameters as attribute of the variable representing this node.
@@ -2098,8 +2190,9 @@ public:
      **/
     std::string getFullyQualifiedName() const;
 
-    void setLabel(const std::string& label);
-
+    /**
+     * @brief The script name; see getScriptName().
+     **/
     const std::string& getLabel() const;
     std::string getLabel_mt_safe() const;
     std::string getBeforeRenderCallback() const;
@@ -3015,7 +3108,6 @@ Q_SIGNALS:
 
     void canRedoChanged(bool);
 
-    void labelChanged(QString);
     void scriptNameChanged(QString);
     void inputEdgeLabelChanged(int, QString);
 
@@ -3051,6 +3143,15 @@ Q_SIGNALS:
     void previewKnobToggled();
 
     void templateDisplayChanged();
+
+    void executionChanged();
+
+    // Emitted from the thread that recorded the fallback, which is often a render thread: connect it queued.
+    void forcedGpuFallbackChanged();
+
+    // Emitted on a Group's node when a descendant's fallback text changes, or a node with one is added or removed;
+    // from any thread, like forcedGpuFallbackChanged().
+    void descendantForcedGpuFallbackChanged();
 
     void disabledKnobToggled(bool disabled);
 

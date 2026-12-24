@@ -398,9 +398,6 @@ struct SessionHost::Implementation {
                 const std::string name = LiveSession::uniqueScriptName(collection, create->node->scriptName, nullptr, taken);
                 if (name != create->node->scriptName) {
                     Serialization::NodeSerializationPtr copy = Serialization::OpsDetail::deepCopyNode(*create->node);
-                    if (copy->label == copy->scriptName) {
-                        copy->label = name;
-                    }
                     copy->scriptName = name;
                     create->node = copy;
                 }
@@ -426,9 +423,6 @@ struct SessionHost::Implementation {
                 }
                 const std::string name = LiveSession::uniqueScriptName(collection, rename->scriptName, node.get(), taken);
                 if (name != rename->scriptName) {
-                    if (rename->label && (*rename->label == rename->scriptName)) {
-                        rename->label = name;
-                    }
                     rename->scriptName = name;
                 }
                 taken.insert(name);

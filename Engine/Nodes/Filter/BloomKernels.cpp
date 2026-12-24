@@ -56,8 +56,6 @@ namespace {
     // A bound no halo of a blur of at most kMaxBlurSize reaches; a halo is clamped to it all the
     // same, so the regions of interest grown by it stay inside int.
     const int64_t kMaxHalo = int64_t(1) << 24;
-    // The [1 3 3 1] / 8 downsampling kernel, applied to samples 2j - 1 to 2j + 2 for sample j.
-    const float kDown[4] = { 0.125f, 0.375f, 0.375f, 0.125f };
 
     bool
     isGaussianFamily(BlurKernels::Filter filter)
@@ -69,15 +67,6 @@ namespace {
     boxIterations(BlurKernels::Filter filter)
     {
         return (filter == BlurKernels::eFilterBox) ? 1 : ((filter == BlurKernels::eFilterTriangle) ? 2 : 3);
-    }
-
-    int
-    floorDiv(int a,
-             int b)
-    {
-        const int q = a / b;
-
-        return ((a % b != 0) && ((a < 0) != (b < 0))) ? (q - 1) : q;
     }
 
     int
@@ -119,44 +108,6 @@ namespace {
         const double v = s * s - 0.25 * (1. - std::ldexp(1., -2 * k));
 
         return std::sqrt(std::max(0., v));
-    }
-
-    /// The level samples, and their weights, that pixel x reads when upsampling by factor: a
-    /// Catmull-Rom spline through four samples, or the sample itself at factor 1. bloom.slang's
-    /// upTaps() computes the same in float.
-    struct Taps {
-        int i0 = 0;
-        int n = 1;
-        float w[4] = { 1.f, 0.f, 0.f, 0.f };
-    };
-
-    Taps
-    upTaps(int factor,
-           int x)
-    {
-        Taps t;
-
-        if (factor == 1) {
-            t.i0 = x;
-
-            return t;
-        }
-        // Level sample i is centred at factor * i + factor / 2, so pixel x sits at level position
-        // (2x + 1 - factor) / (2 factor); the fraction is exact in float.
-        const int num = 2 * x + 1 - factor;
-        const int den = 2 * factor;
-        const int i = floorDiv(num, den);
-        const float f = (float)(num - i * den) / (float)den;
-        const float f2 = f * f;
-        const float f3 = f2 * f;
-        t.i0 = i - 1;
-        t.n = 4;
-        t.w[0] = 0.5f * (-f3 + 2.f * f2 - f);
-        t.w[1] = 0.5f * (3.f * f3 - 5.f * f2 + 2.f);
-        t.w[2] = 0.5f * (-3.f * f3 + 4.f * f2 + f);
-        t.w[3] = 0.5f * (f3 - f2);
-
-        return t;
     }
 
     /// Index i of a line of n samples as read past its ends by edgeMode, or -1 for zero.

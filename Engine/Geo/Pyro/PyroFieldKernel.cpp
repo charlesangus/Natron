@@ -1032,22 +1032,23 @@ PyroFieldKernelBinding::checkLiteralArgument(const KernelFunctionSignature& func
 }
 
 std::string
-PyroFieldKernelBinding::checkLiteralArguments(const KernelFunctionSignature& function,
-                                              const std::vector<std::optional<KernelLiteral>>& arguments) const
+PyroFieldKernelBinding::checkCall(const KernelFunctionSignature& function,
+                                  std::span<const KernelLiteral> arguments) const
 {
     const std::vector<FnEntry>& table = functionTable();
     if (function.id < 0 || std::size_t(function.id) >= table.size()) {
         return std::string();
     }
     const Fn fn = table[std::size_t(function.id)].fn;
-    if ((fn == Fn::eParameter) || (arguments.size() < 2) || !arguments[0] || !arguments[1]) {
+    if ((fn == Fn::eParameter) || (arguments.size() < 2) || (arguments[0].type == B::eVoid)
+        || (arguments[1].type == B::eVoid)) {
         return std::string();
     }
-    const std::int64_t input = arguments[0]->intValue;
+    const std::int64_t input = arguments[0].intValue;
     if ((input != 0) && (input != 1)) {
         return std::string();
     }
-    const std::string& name = arguments[1]->text;
+    const std::string& name = arguments[1].text;
     const bool vector = (fn == Fn::eSample) && (function.result.base == B::eVector);
     if (!heldAsOther(input == 0 ? _layout.fields : _layout.sideFields, name, vector)) {
         return std::string();

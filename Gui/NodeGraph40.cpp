@@ -80,7 +80,7 @@ NodeGraph::togglePreviewsForSelectedNodes()
     }
 
     if (empty) {
-        Dialogs::warningDialog( tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString() );
+        Notifications::warning(tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString());
     }
 }
 
@@ -156,7 +156,7 @@ putOnSystemClipboard(const NodeClipBoard& cb)
         serialization.sourceProject = cb.sourceProject;
         text = Serialization::encodeClipboardYaml(serialization);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
+        Notifications::error(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
 
         return false;
     }
@@ -176,7 +176,7 @@ void
 NodeGraph::copySelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString() );
+        Notifications::warning(tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString());
 
         return;
     }
@@ -190,7 +190,7 @@ void
 NodeGraph::cutSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString() );
+        Notifications::warning(tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString());
 
         return;
     }
@@ -430,7 +430,7 @@ void
 NodeGraph::duplicateSelectedNodes(const QPointF& pos)
 {
     if ( _imp->_selection.empty() && _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString() );
+        Notifications::warning(tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString());
 
         return;
     }
@@ -454,7 +454,7 @@ void
 NodeGraph::createLinkedNodes(const QPointF& scenePos)
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
+        Notifications::warning(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
 
         return;
     }
@@ -499,13 +499,13 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     for (NodesGuiList::iterator it = nodesToCopy.begin(); it != nodesToCopy.end(); ++it) {
         ViewerInstance* isViewer = (*it)->getNode()->isEffectViewer();
         if (isViewer) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
+            Notifications::error(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
 
             return;
         }
         // A missing-plugin placeholder is saved back unchanged, so a Linked Node of it would lose its links on save.
         if (!(*it)->getNode()->canBeLinkedNode() || !(*it)->getNode()->getEffectInstance()->getIsEditable()) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+            Notifications::error(tr("Create Linked Node").toStdString(),
                                  tr("%1 cannot be a Linked Node.").arg(QString::fromUtf8((*it)->getNode()->getLabel().c_str())).toStdString());
 
             return;
@@ -567,7 +567,7 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     }
     if (!notLinked.isEmpty()) {
         // The preflight above refuses what linkAllKnobsTo() refuses; a copy left unlinked anyway stays, undoable with the others.
-        Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+        Notifications::error(tr("Create Linked Node").toStdString(),
                              tr("The copy of %1 could not be linked to it.").arg(notLinked.join(QString::fromUtf8(", "))).toStdString());
     }
 
@@ -606,7 +606,7 @@ void
 NodeGraph::unlinkSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
+        Notifications::warning(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
 
         return;
     }

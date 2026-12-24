@@ -1539,6 +1539,20 @@ through `runCompositeStep<Op>` (`Kernels/compositestep.slang`): it is dispatched
 once per further input, folding it into the result so far between two scratch
 buffers, and a finishing pass then blends and passes through. A Passes op names
 its GPU work in `PassList::gpu`; the placement test is `canRecordPassesGpu()`.
+A Passes op that produces a plane of its own from the source's colour (an edge
+mask, say) maps that plane to the colour layer with `opPassesSourceLayer()`; its
+recorder then sees the plane in `PassGpuIO::plane` and the source's component
+count in `PassGpuIO::sourceNComps`, and writes the plane whole, with no finish.
+
+GPU work that can tell its own result is not to be shown, a loop cut off by its
+iteration budget say, registers a status buffer and a reason from `renderGpu()`
+with `GpuRenderArgs::rejectResultIfSet()`. The region copies the words to host
+memory in the submission that writes them and reads them after the wait it makes
+anyway, before any member's output reaches the frame's store, another region, a
+cache or the viewer. A word that is not zero, in any strip, discards the whole
+region's result: its members render on the CPU, and `RenderStats` counts the
+fallback under the reason. Clear the words before the work that sets them, and
+fail the render when the call returns false, for then nobody reads them.
 
 Keep the C++ maths and its Slang twin in step: the same operand types and
 evaluation order, the twin in a Slang module beside the kernel (`gradeops.slang`

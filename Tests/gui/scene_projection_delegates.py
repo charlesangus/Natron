@@ -133,10 +133,15 @@ try:
         return "%r of %r samples drawn, converged %r" % (
             prop("natronSceneDrawnSamples"), prop("natronSceneSamples"), prop("natronSceneRefineConverged"))
 
-    def refine_done():
-        """True once a progressive render drew all the samples it rendered; a view with none has nothing to wait for."""
+    def refine_done(after_restarts=None):
+        """True once a progressive render drew all the samples it rendered; a view with none (-1) has nothing to
+        wait for, a missing property is not done. With after_restarts, the render must also have restarted since."""
         samples = prop("natronSceneSamples")
-        if samples is None or samples < 0:
+        if samples is None:
+            return False
+        if after_restarts is not None and not (prop("natronSceneRestartCount") or 0) > after_restarts:
+            return False
+        if samples < 0:
             return True
         return bool(prop("natronSceneRefineConverged")) and prop("natronSceneDrawnSamples") == samples
 
@@ -301,10 +306,9 @@ try:
         camera_lens = param(camera, "lensDistortion")
         focal = param(camera, "focalLength")
         camera_path = str(param(camera, "primPath").getValue())
-        focal.set(LENS_FOCAL_LENGTH)
         max_samples = viewer.getParam("maxSamples")
         samples_before = max_samples.getValue()
-        max_samples.setValue(LENS_MAX_SAMPLES)
+        looking = False
         renderer = prop("natronSceneRenderer")
         project.disconnectInput(0)
         require(project.connectInput(0, checker), "connect CheckerBoard1 to USDProject3D1's Image input")
@@ -321,71 +325,76 @@ try:
             focal.set(FOCAL_LENGTH)
             max_samples.setValue(samples_before)
 
-        # The menu lists the cameras of the stage the view last composed, which the new input
-        # replaces only after a sync.
-        looking = yield ("until", lambda: pick_view(camera_path), POLL_TIMEOUT_S)
-        check(looking, "the view control lists %s" % camera_path)
-        ok = yield ("until", lambda: scene_drawn() and patch("r") is not None and prop("natronSceneRenderer") == renderer
-                    and (not looking or prop("natronSceneLookThrough") == camera_path), POLL_TIMEOUT_S)
-        check(ok, "%s shows the checker before the lens (error %r, renderer %r, looking through %r)"
-              % (label, prop("natronSceneError"), prop("natronSceneRenderer"), prop("natronSceneLookThrough")))
-        converged = (yield ("until", refine_done, POLL_TIMEOUT_S)) if ok else False
-        check(not ok or converged, "the lens-free picture converges in %s (%s)" % (label, sample_counts()))
-        plain = (yield from settled_cells()) if ok and converged else None
-        check(not ok or not converged or plain is not None, "the lens-free checker settles in %s" % label)
-        if ok and converged:
-            report("NOTE %s lens-free picture: %s" % (label, sample_counts()))
-        if not ok or not converged or plain is None:
+        focal.set(LENS_FOCAL_LENGTH)
+        max_samples.setValue(LENS_MAX_SAMPLES)
+        try:
+            # The menu lists the cameras of the stage the view last composed, which the new input
+            # replaces only after a sync.
+            looking = yield ("until", lambda: pick_view(camera_path), POLL_TIMEOUT_S)
+            check(looking, "the view control lists %s" % camera_path)
+            ok = yield ("until", lambda: scene_drawn() and patch("r") is not None and prop("natronSceneRenderer") == renderer
+                        and (not looking or prop("natronSceneLookThrough") == camera_path), POLL_TIMEOUT_S)
+            check(ok, "%s shows the checker before the lens (error %r, renderer %r, looking through %r)"
+                  % (label, prop("natronSceneError"), prop("natronSceneRenderer"), prop("natronSceneLookThrough")))
+            converged = (yield ("until", refine_done, POLL_TIMEOUT_S)) if ok else False
+            check(not ok or converged, "the lens-free picture converges in %s (%s)" % (label, sample_counts()))
+            plain = (yield from settled_cells()) if ok and converged else None
+            check(not ok or not converged or plain is not None, "the lens-free checker settles in %s" % label)
+            if ok and converged:
+                report("NOTE %s lens-free picture: %s" % (label, sample_counts()))
+            if not ok or not converged or plain is None:
+                return
+
+            restarts = prop("natronSceneRestartCount")
+            param(camera, "model").set("Radial")
+            param(camera, "k1").set(LENS_K1)
+            camera_lens.set(True)
+
+            def lens_listed():
+                return any(str(o) == "lens" for o in lens_menu.getOptions())
+
+            ok = yield ("until", lens_listed, POLL_TIMEOUT_S)
+            ids = [str(o) for o in lens_menu.getOptions()]
+            check(ok, "the Lens menu lists the camera's lens, lens (%r)" % (ids,))
+            none_index = next((i for i, o in enumerate(ids) if "none" in o.lower()), -1)
+            check(none_index >= 0, "the Lens menu has None (%r)" % (ids,))
+
+            def reshaped():
+                now = cells("r", LENS_STEP_PX)
+                return scene_drawn() and now is not None and len(now ^ plain) >= MIN_LENS_CELLS
+
+            ok = yield ("until", reshaped, POLL_TIMEOUT_S)
+            now = cells("r", LENS_STEP_PX) or set()
+            check(ok, "the camera's lens reshapes the checker in %s (%d of %d cells changed, error %r, projector %r)"
+                  % (label, len(now ^ plain), len(plain), prop("natronSceneError"), project.getPersistentMessage()))
+            check(not prop("natronSceneError"), "no scene error through the lens in %s (%r)" % (label, prop("natronSceneError")))
+            check(not prop("natronSceneRendererError"),
+                  "no renderer error through the lens in %s (%r)" % (label, prop("natronSceneRendererError")))
+            converged = yield ("until", lambda: refine_done(restarts), POLL_TIMEOUT_S)
+            check(converged, "the lens picture converges in %s (%s)" % (label, sample_counts()))
+            report("NOTE %s lens picture saved at %s" % (label, sample_counts()))
+            save_view_only("scene_projection_%s_lens" % slug)
+
+            if none_index >= 0:
+                restarts = prop("natronSceneRestartCount")
+                lens_menu.setValue(none_index)
+
+                def plain_again():
+                    back = cells("r", LENS_STEP_PX)
+                    return (scene_drawn() and refine_done(restarts) and back is not None
+                            and len(back ^ plain) < MIN_LENS_CELLS)
+
+                ok = yield ("until", plain_again, POLL_TIMEOUT_S)
+                back = cells("r", LENS_STEP_PX) or set()
+                report("NOTE %s lens-free picture again: %s, %d of %d cells changed"
+                       % (label, sample_counts(), len(back ^ plain), len(plain)))
+                check(ok, "Lens None shows the lens-free picture again in %s" % label)
+                lens_menu.setValue(0)
+            camera_lens.set(False)
+            yield ("sleep", SETTLE_MS)
+        finally:
             restore()
-            return
 
-        param(camera, "model").set("Radial")
-        param(camera, "k1").set(LENS_K1)
-        camera_lens.set(True)
-
-        def lens_listed():
-            return any(str(o) == "lens" for o in lens_menu.getOptions())
-
-        ok = yield ("until", lens_listed, POLL_TIMEOUT_S)
-        ids = [str(o) for o in lens_menu.getOptions()]
-        check(ok, "the Lens menu lists the camera's lens, lens (%r)" % (ids,))
-        none_index = next((i for i, o in enumerate(ids) if "none" in o.lower()), -1)
-        check(none_index >= 0, "the Lens menu has None (%r)" % (ids,))
-
-        def reshaped():
-            now = cells("r", LENS_STEP_PX)
-            return scene_drawn() and now is not None and len(now ^ plain) >= MIN_LENS_CELLS
-
-        ok = yield ("until", reshaped, POLL_TIMEOUT_S)
-        now = cells("r", LENS_STEP_PX) or set()
-        check(ok, "the camera's lens reshapes the checker in %s (%d of %d cells changed, error %r, projector %r)"
-              % (label, len(now ^ plain), len(plain), prop("natronSceneError"), project.getPersistentMessage()))
-        check(not prop("natronSceneError"), "no scene error through the lens in %s (%r)" % (label, prop("natronSceneError")))
-        check(not prop("natronSceneRendererError"),
-              "no renderer error through the lens in %s (%r)" % (label, prop("natronSceneRendererError")))
-        converged = yield ("until", refine_done, POLL_TIMEOUT_S)
-        check(converged, "the lens picture converges in %s (%s)" % (label, sample_counts()))
-        report("NOTE %s lens picture saved at %s" % (label, sample_counts()))
-        save_view_only("scene_projection_%s_lens" % slug)
-
-        if none_index >= 0:
-            lens_menu.setValue(none_index)
-
-            def plain_again():
-                back = cells("r", LENS_STEP_PX)
-                return (scene_drawn() and refine_done() and back is not None
-                        and len(back ^ plain) < MIN_LENS_CELLS)
-
-            ok = yield ("until", plain_again, POLL_TIMEOUT_S)
-            back = cells("r", LENS_STEP_PX) or set()
-            report("NOTE %s lens-free picture again: %s, %d of %d cells changed"
-                   % (label, sample_counts(), len(back ^ plain), len(plain)))
-            check(ok, "Lens None shows the lens-free picture again in %s (%s, %d of %d cells changed)"
-                  % (label, sample_counts(), len(back ^ plain), len(plain)))
-            lens_menu.setValue(0)
-        camera_lens.set(False)
-        restore()
-        yield ("sleep", SETTLE_MS)
 
     def exercise(label, slug, renderer_id):
         translate.set(0.0, 0.0, CAMERA_DISTANCE)

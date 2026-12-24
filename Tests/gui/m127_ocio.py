@@ -44,6 +44,8 @@ SPACE_A = "ACES2065-1"
 SPACE_B = "ACEScg"
 
 PIXEL_DIFF_MIN = 40
+# The file's grade lifts the dark checker squares by about 30 summed over the channels.
+GRADE_DIFF_MIN = 15
 CHANGED_PIXELS_MIN = 150
 
 # The ASC CDL held by the test file, with values distinct per channel.
@@ -175,7 +177,7 @@ try:
         top_left = widget.mapToGlobal(widget.rect().topLeft())
         return screen_image().copy(top_left.x(), top_left.y(), widget.width(), widget.height())
 
-    def changed_pixels(a, b, stride=2):
+    def changed_pixels(a, b, stride=2, diff_min=PIXEL_DIFF_MIN):
         """How many sampled pixels differ clearly between two same-sized viewer grabs."""
         if a is None or b is None or a.size() != b.size():
             return -1
@@ -183,7 +185,7 @@ try:
         for y in range(0, a.height(), stride):
             for x in range(0, a.width(), stride):
                 ca, cb = a.pixelColor(x, y), b.pixelColor(x, y)
-                if abs(ca.red() - cb.red()) + abs(ca.green() - cb.green()) + abs(ca.blue() - cb.blue()) > PIXEL_DIFF_MIN:
+                if abs(ca.red() - cb.red()) + abs(ca.green() - cb.green()) + abs(ca.blue() - cb.blue()) > diff_min:
                     count += 1
         return count
 
@@ -320,19 +322,18 @@ try:
 
         # A different view must change the picture.
         view = param(display, "view")
-        current = str(view.getOption(view.get()))
-        same = {current}
-        if current.startswith("Project default (") and current.endswith(")"):
-            same.add(current[len("Project default ("):-1])
-        others = [i for i in range(view.getNumOptions())
-                  if str(view.getOption(i)) not in same and not str(view.getOption(i)).startswith("Project default")]
-        if others:
-            view.set(others[0])
-            yield ("sleep", SETTLE_MS * 3)
-            other = viewer_crop()
-            diff = changed_pixels(shown, other)
-            check(diff >= CHANGED_PIXELS_MIN,
-                  "choosing another view changes the picture (%d sampled pixels differ)" % diff)
+        labels = options_of(view)
+        default_name = labels[0]
+        if default_name.startswith("Project default (") and default_name.endswith(")"):
+            default_name = default_name[len("Project default ("):-1]
+        others = [i for i in range(1, len(labels)) if labels[i] != default_name]
+        require(bool(others), "the view menu has a view other than the default %r" % default_name, repr(labels))
+        view.set(labels[others[0]])
+        yield ("sleep", SETTLE_MS * 3)
+        other = viewer_crop()
+        diff = changed_pixels(shown, other)
+        check(diff >= CHANGED_PIXELS_MIN,
+              "choosing view %r changes the picture (%d sampled pixels differ)" % (labels[others[0]], diff))
         gt.close_all_panels()
         connect(viewer, 0, checker)
         destroy_all([display, space, checker])
@@ -379,7 +380,7 @@ try:
         fit_viewer()
         yield ("sleep", SETTLE_MS)
         graded = viewer_crop()
-        diff = changed_pixels(source, graded)
+        diff = changed_pixels(source, graded, diff_min=GRADE_DIFF_MIN)
         check(diff >= CHANGED_PIXELS_MIN,
               "the viewer on OCIOCDLTransform differs from the source (%d sampled pixels differ)" % diff)
         gt.shot("ocio-cdl.png")
@@ -394,7 +395,7 @@ try:
         param(cdl, "saturation").set(1.0)
         yield ("sleep", SETTLE_MS * 3)
         identity = viewer_crop()
-        diff = changed_pixels(source, identity)
+        diff = changed_pixels(source, identity, diff_min=GRADE_DIFF_MIN)
         check(0 <= diff < CHANGED_PIXELS_MIN,
               "with the file off and identity knobs the picture matches the source (%d sampled pixels differ)" % diff)
         gt.close_all_panels()

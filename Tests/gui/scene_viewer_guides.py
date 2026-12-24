@@ -36,6 +36,7 @@ SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 NUKE_PRESET = 0
 # Half the side of the square searched around a reported guide point.
+BACKGROUND_SLACK = 4
 SEARCH_RADIUS = 4
 # Half the side of the square around a clicked guide pixel that holds nothing but the guide and the
 # empty background: SceneGuides' 4-pixel pick tolerance plus a margin. A pixel where a guide line
@@ -189,9 +190,15 @@ try:
                     return True
         return False
 
-    def is_background(c):
-        """The empty view and its grid: neutral greys, lighter than the box's black faces."""
-        return max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) < 16 and 50 <= c.green() <= 140
+    def view_background(image):
+        """The viewer's own empty-view grey: the commonest colour of a frame, which is mostly empty."""
+        counts = {}
+        for y in range(0, image.height(), 2):
+            for x in range(0, image.width(), 2):
+                c = image.pixelColor(x, y)
+                key = (c.red(), c.green(), c.blue())
+                counts[key] = counts.get(key, 0) + 1
+        return max(counts, key=counts.get)
 
     def clear_point(image, anchor, test):
         """The pixel nearest anchor that passes test with only guide pixels or background within
@@ -199,6 +206,13 @@ try:
         scene's geometry may hide there, and a click picks what is drawn."""
         if image is None:
             return None
+        floor = view_background(image)[1] - BACKGROUND_SLACK
+
+        def is_background(c):
+            """The empty view and its grid: neutral greys no darker than the empty view, lighter
+            than the box's black faces."""
+            return max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) < 16 and floor <= c.green() <= 140
+
         candidates = []
         for y in range(image.height()):
             for x in range(image.width()):

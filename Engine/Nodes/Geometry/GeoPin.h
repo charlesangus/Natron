@@ -56,6 +56,7 @@
 #define kGeoPinParamSolveKeyedFrames "solveKeyedFrames"
 #define kGeoPinParamClearPins "clearPins"
 #define kGeoPinParamRemoveKey "removeKey"
+#define kGeoPinParamExportCamera "exportCamera"
 #define kGeoPinParamTranslate "translate"
 #define kGeoPinParamRotate "rotate"
 #define kGeoPinParamScale "scale"
@@ -308,6 +309,16 @@ public:
      **/
     void removeKey(double frame);
 
+    /**
+     * @brief Camera mode: makes a USDCamera beside the node whose translate, rotate and focal
+     * length are keyed at every frame the camera knobs are keyed at, with the Camera input's
+     * aperture and clipping, so it carries what the output camera does. Fails, making nothing,
+     * with *errorMessage set when the camera knobs have no keys, or the Camera input's camera
+     * cannot be read. *created gets the new node.
+     **/
+    bool exportCamera(NodePtr* created,
+                      std::string* errorMessage);
+
     /** @brief What the last solve reported, shown as the node's warning until the next one. */
     std::string getSolveReport() const;
     void setSolveReport(const std::string& report);
@@ -418,6 +429,12 @@ private:
                      ViewIdx view,
                      Surface* surface,
                      std::string* errorMessage);
+    bool readInputCamera(double frame,
+                         ViewIdx view,
+                         GeoPinCamera* camera,
+                         std::string* errorMessage,
+                         std::array<double, 2>* clippingRange);
+
     bool readCamera(double frame,
                     ViewIdx view,
                     const Surface& surface,
@@ -470,6 +487,7 @@ private:
     KnobButtonWPtr _solveKeyedFrames;
     KnobButtonWPtr _clearPins;
     KnobButtonWPtr _removeKey;
+    KnobButtonWPtr _exportCamera;
     KnobDoubleWPtr _translate;
     KnobDoubleWPtr _rotate;
     KnobDoubleWPtr _scale;

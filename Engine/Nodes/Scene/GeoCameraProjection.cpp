@@ -197,6 +197,7 @@ pinholeCamera(const ScenePayload& scene,
                           }
                           camera->focalLength = gf.GetFocalLength();
                           camera->horizontalAperture = gf.GetHorizontalAperture();
+                          camera->verticalAperture = gf.GetVerticalAperture();
                           camera->horizontalApertureOffset = gf.GetHorizontalApertureOffset();
                           camera->verticalApertureOffset = gf.GetVerticalApertureOffset();
                           if (clippingRange) {

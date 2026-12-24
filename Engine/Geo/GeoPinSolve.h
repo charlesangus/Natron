@@ -62,6 +62,7 @@ struct GeoPinCamera {
     GeoMatrix4 worldToCamera = geoMatrixIdentity();
     double focalLength = 50.;
     double horizontalAperture = 20.955;
+    double verticalAperture = 15.2908;
     double horizontalApertureOffset = 0.;
     double verticalApertureOffset = 0.;
     int imageWidth = 1920;

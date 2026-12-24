@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -51,6 +53,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/Format.h"
 #include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -64,6 +67,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -564,6 +568,10 @@ GeoPinNode::initializeKnobs()
                               tr("Removes every pin. The transform keeps its keys."));
     _removeKey = createButton(this, page, tr("Remove Key"), kGeoPinParamRemoveKey,
                               tr("Removes the transform's key and the pins' keys at the current frame."));
+    _exportCamera = createButton(this, page, tr("Export Camera"), kGeoPinParamExportCamera,
+                                 tr("Camera mode: makes a USDCamera beside this node with the solved camera keyed on "
+                                    "it, at every frame Camera Translate, Camera Rotate or Focal Length is keyed at. "
+                                    "Its aperture and clipping are the Camera input's."));
 
     _translate = createVectorKnob(this, page, tr("Translate"), kGeoPinParamTranslate,
                                   tr("The move along the X, Y and Z axes, applied last. Solved."), 3, 0.);
@@ -631,7 +639,7 @@ GeoPinNode::refreshModeKnobs()
             knob->setSecret(camera);
         }
     }
-    const KnobIPtr cameraKnobs[] = { _outputCameraPath.lock(), _solveFocalLength.lock(), _cameraTranslate.lock(), _cameraRotate.lock(), _focalLength.lock() };
+    const KnobIPtr cameraKnobs[] = { _exportCamera.lock(), _outputCameraPath.lock(), _solveFocalLength.lock(), _cameraTranslate.lock(), _cameraRotate.lock(), _focalLength.lock() };
     for (const KnobIPtr& knob : cameraKnobs) {
         if (knob) {
             knob->setSecret(!camera);
@@ -878,12 +886,11 @@ GeoPinNode::readSurface(double frame,
 } // GeoPinNode::readSurface
 
 bool
-GeoPinNode::readCamera(double frame,
-                       ViewIdx view,
-                       const Surface& surface,
-                       GeoPinCamera* camera,
-                       std::string* errorMessage,
-                       std::array<double, 2>* clippingRange)
+GeoPinNode::readInputCamera(double frame,
+                            ViewIdx view,
+                            GeoPinCamera* camera,
+                            std::string* errorMessage,
+                            std::array<double, 2>* clippingRange)
 {
     const EffectInstancePtr cameraInput = getInput(kGeoPinInputCamera);
     if (!cameraInput) {
@@ -900,9 +907,21 @@ GeoPinNode::readCamera(double frame,
     }
     const KnobStringPtr cameraPath = _cameraPath.lock();
     std::string usedPath;
-    if (!GeoCameraProjection::pinholeCamera(scene, cameraPath ? cameraPath->getValue() : std::string(), frame,
-                                            getApp()->getProjectFrameRate(), camera, &usedPath, errorMessage,
-                                            SceneEvaluationContext::current().loadSet, clippingRange)) {
+
+    return GeoCameraProjection::pinholeCamera(scene, cameraPath ? cameraPath->getValue() : std::string(), frame,
+                                              getApp()->getProjectFrameRate(), camera, &usedPath, errorMessage,
+                                              SceneEvaluationContext::current().loadSet, clippingRange);
+}
+
+bool
+GeoPinNode::readCamera(double frame,
+                       ViewIdx view,
+                       const Surface& surface,
+                       GeoPinCamera* camera,
+                       std::string* errorMessage,
+                       std::array<double, 2>* clippingRange)
+{
+    if (!readInputCamera(frame, view, camera, errorMessage, clippingRange)) {
         return false;
     }
 
@@ -1737,6 +1756,153 @@ GeoPinNode::removeKey(double frame)
 }
 
 bool
+GeoPinNode::exportCamera(NodePtr* created,
+                         std::string* errorMessage)
+{
+    const KnobDoublePtr translate = _cameraTranslate.lock();
+    const KnobDoublePtr rotate = _cameraRotate.lock();
+    const KnobDoublePtr focalLength = _focalLength.lock();
+    const NodePtr node = getNode();
+    if (!translate || !rotate || !focalLength || !node) {
+        *errorMessage = tr("The camera knobs are missing.").toStdString();
+
+        return false;
+    }
+    if (getMode() != eGeoPinModeCamera) {
+        *errorMessage = tr("Export Camera needs the Camera mode.").toStdString();
+
+        return false;
+    }
+    std::set<double> frames;
+    for (const KnobDoublePtr& knob : { translate, rotate, focalLength }) {
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            const int count = knob->getKeyFramesCount(ViewSpec::all(), d);
+            for (int i = 0; i < count; ++i) {
+                double time;
+                if (knob->getKeyFrameTime(ViewSpec::all(), i, d, &time)) {
+                    frames.insert(time);
+                }
+            }
+        }
+    }
+    if (frames.empty()) {
+        *errorMessage = tr("Camera Translate, Camera Rotate and Focal Length have no keys. Solve the camera at a frame first.").toStdString();
+
+        return false;
+    }
+    if (!SceneNodeAuthoring::isAnimated(translate) && !SceneNodeAuthoring::isAnimated(rotate)) {
+        *errorMessage = tr("Camera Translate and Camera Rotate have no keys. Solve the camera with them first.").toStdString();
+
+        return false;
+    }
+
+    struct FrameSample {
+        std::array<double, 3> translate;
+        std::array<double, 3> rotate;
+        GeoPinCamera camera;
+        double focalLength;
+        std::array<double, 2> clipping;
+    };
+    std::map<double, FrameSample> samples;
+    for (double frame : frames) {
+        FrameSample sample;
+        if (!readInputCamera(frame, ViewIdx(0), &sample.camera, errorMessage, &sample.clipping)) {
+            return false;
+        }
+        const GeoPinCameraParams params = getCameraParams(frame, ViewSpec(0));
+        for (int d = 0; d < 3; ++d) {
+            sample.translate[d] = translate->getValueAtTime(frame, d, ViewSpec(0));
+            sample.rotate[d] = rotate->getValueAtTime(frame, d, ViewSpec(0));
+        }
+        sample.focalLength = params.focalLength ? *params.focalLength : sample.camera.focalLength;
+        samples[frame] = sample;
+    }
+
+    const NodeCollectionPtr group = node->getGroup();
+    if (!group) {
+        *errorMessage = tr("The node is in no graph.").toStdString();
+
+        return false;
+    }
+    double x = 0.;
+    double y = 0.;
+    double width = 0.;
+    double height = 0.;
+    node->getPosition(&x, &y);
+    node->getSize(&width, &height);
+    CreateNodeArgs args(PLUGINID_NATRON_USDCAMERA, group);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, x + width + 50., 0);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, y, 1);
+    const NodePtr camera = getApp()->createNode(args);
+    if (!camera) {
+        *errorMessage = tr("The USDCamera node could not be made.").toStdString();
+
+        return false;
+    }
+    const KnobDoublePtr cameraTranslate = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kSceneParamTranslate));
+    const KnobDoublePtr cameraRotate = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kSceneParamRotate));
+    const KnobChoicePtr cameraOrder = std::dynamic_pointer_cast<KnobChoice>(camera->getKnobByName(kSceneParamRotateOrder));
+    const KnobDoublePtr cameraFocal = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamFocalLength));
+    const KnobDoublePtr cameraAperture[] = { std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamHorizontalAperture)),
+                                             std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamVerticalAperture)),
+                                             std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamHorizontalApertureOffset)),
+                                             std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamVerticalApertureOffset)) };
+    const KnobDoublePtr cameraNear = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamNear));
+    const KnobDoublePtr cameraFar = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kUSDCameraParamFar));
+    bool complete = cameraTranslate && cameraRotate && cameraOrder && cameraFocal && cameraNear && cameraFar;
+    for (const KnobDoublePtr& knob : cameraAperture) {
+        complete = complete && knob;
+    }
+    if (!complete) {
+        camera->destroyNode(true, false);
+        *errorMessage = tr("The USDCamera node lacks a knob the export sets.").toStdString();
+
+        return false;
+    }
+
+    // The knobs are in millimetres; the camera's values are in tenths of a scene unit.
+    const double toMillimetres = 100. * getApp()->getProject()->getProjectMetersPerUnit();
+    // Constant over the frames, a value is set rather than keyed.
+    const auto keyValues = [&samples](const KnobDoublePtr& knob, int dimension, const std::function<double(const FrameSample&)>& get) {
+        bool constant = true;
+        const double first = get(samples.begin()->second);
+        for (const std::pair<const double, FrameSample>& sample : samples) {
+            constant = constant && (get(sample.second) == first);
+        }
+        if (constant) {
+            knob->setValue(first, ViewSpec::all(), dimension);
+
+            return;
+        }
+        for (const std::pair<const double, FrameSample>& sample : samples) {
+            knob->setValueAtTimeFromPlugin(sample.first, get(sample.second), ViewSpec::all(), dimension);
+        }
+    };
+
+    cameraOrder->setValue(valueAt<int>(_rotateOrder, (int)eGeoRotateOrderXYZ, samples.begin()->first, ViewSpec(0)));
+    for (const std::pair<const double, FrameSample>& sample : samples) {
+        for (int d = 0; d < 3; ++d) {
+            cameraTranslate->setValueAtTimeFromPlugin(sample.first, sample.second.translate[d], ViewSpec::all(), d);
+            cameraRotate->setValueAtTimeFromPlugin(sample.first, sample.second.rotate[d], ViewSpec::all(), d);
+        }
+        cameraFocal->setValueAtTimeFromPlugin(sample.first, sample.second.focalLength * toMillimetres, ViewSpec::all(), 0);
+    }
+    keyValues(cameraAperture[0], 0, [toMillimetres](const FrameSample& s) { return s.camera.horizontalAperture * toMillimetres; });
+    keyValues(cameraAperture[1], 0, [toMillimetres](const FrameSample& s) { return s.camera.verticalAperture * toMillimetres; });
+    keyValues(cameraAperture[2], 0, [toMillimetres](const FrameSample& s) { return s.camera.horizontalApertureOffset * toMillimetres; });
+    keyValues(cameraAperture[3], 0, [toMillimetres](const FrameSample& s) { return s.camera.verticalApertureOffset * toMillimetres; });
+    keyValues(cameraNear, 0, [](const FrameSample& s) { return s.clipping[0]; });
+    keyValues(cameraFar, 0, [](const FrameSample& s) { return s.clipping[1]; });
+    if (created) {
+        *created = camera;
+    }
+
+    return true;
+} // GeoPinNode::exportCamera
+
+bool
 GeoPinNode::knobChanged(KnobI* k,
                         ValueChangedReasonEnum /*reason*/,
                         ViewSpec /*view*/,
@@ -1757,6 +1923,9 @@ GeoPinNode::knobChanged(KnobI* k,
         clearPins();
     } else if (k == _removeKey.lock().get()) {
         removeKey(getCurrentTime());
+    } else if (k == _exportCamera.lock().get()) {
+        NodePtr created;
+        ok = exportCamera(&created, &error);
     } else if (k == _mode.lock().get()) {
         refreshModeKnobs();
         if (const NodePtr node = getNode()) {

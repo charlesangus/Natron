@@ -41,6 +41,8 @@ A solve keys **Camera Translate** and **Camera Rotate**, the camera's position a
 
 Until **Camera Translate** or **Camera Rotate** has a key, the camera's placement comes from the Camera input, and the first solve starts from it. Until **Focal Length** has a key, the focal length does too. **Solve Frame**, **Solve Keyed Frames** and **Remove Key** work on the camera knobs in this mode. In the viewer, a drag of a pin solves the camera and the view follows the solved camera.
 
+**Export Camera** makes a USDCamera beside the node with the solved camera on it: translate, rotate and focal length keyed at every frame Camera Translate, Camera Rotate or Focal Length is keyed at, and the aperture, aperture offsets and clipping of the Camera input's camera, so it matches the camera the node outputs. The new node takes the node's Rotate Order. One undo removes it. It is refused, and nothing is made, while Camera Translate and Camera Rotate have no keys.
+
 The output is a USD scene holding a single camera, at **Output Camera Path**, whatever the Source is. Its placement and focal length come from the camera knobs, interpolating between solved frames, and its aperture, aperture offsets and clipping range from the Camera input's camera at each frame.
 
 ## Output

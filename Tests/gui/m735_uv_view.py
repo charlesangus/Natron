@@ -732,6 +732,7 @@ try:
         ok = yield ("until", lambda: override_prims() == 0, POLL_TIMEOUT_S)
         check(ok, "setUVChecker off drops the display overrides (%d)" % override_prims())
 
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the USD scene is drawn (%r)" % (prop("natronSceneError"),))
@@ -750,6 +751,7 @@ try:
         probe_wireframe("usd")
         shot("m735-uv-usd.png")
 
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
         ok = yield ("until", lambda: scene_drawn() and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
         check(ok, "the point cloud is drawn without a uv read pending (%r)" % (prop("natronSceneError"),))

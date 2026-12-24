@@ -42,7 +42,14 @@
 #define NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec2d.h>
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec2h.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec3h.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
@@ -424,6 +431,122 @@ private:
     bool _fits = false;
     std::once_flag _checked;
 };
+
+template <class Vec>
+VtVec2fArray
+firstTwo(const VtArray<Vec>& values)
+{
+    VtVec2fArray result(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        result[i] = GfVec2f(float(values[i][0]), float(values[i][1]));
+    }
+
+    return result;
+}
+
+// Storm declares the checker's primvar reader as reading a float2, and refuses to compile the
+// gprim's shader when the primvar it reads has another type; uv attributes often carry three
+// components or doubles, so the copy hands Storm their first two components as floats.
+VtValue
+asTexCoord2f(const VtValue& value)
+{
+    if (value.IsHolding<VtVec2fArray>()) {
+        return value;
+    }
+    if (value.IsHolding<VtVec3fArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3fArray>()));
+    }
+    if (value.IsHolding<VtVec2dArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec2dArray>()));
+    }
+    if (value.IsHolding<VtVec3dArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3dArray>()));
+    }
+    if (value.IsHolding<VtVec2hArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec2hArray>()));
+    }
+    if (value.IsHolding<VtVec3hArray>()) {
+        return VtValue(firstTwo(value.UncheckedGet<VtVec3hArray>()));
+    }
+    if (value.IsHolding<GfVec2f>()) {
+        return value;
+    }
+    if (value.IsHolding<GfVec3f>()) {
+        const GfVec3f& v = value.UncheckedGet<GfVec3f>();
+
+        return VtValue(GfVec2f(v[0], v[1]));
+    }
+    if (value.IsHolding<GfVec2d>()) {
+        return VtValue(GfVec2f(value.UncheckedGet<GfVec2d>()));
+    }
+    if (value.IsHolding<GfVec3d>()) {
+        const GfVec3d& v = value.UncheckedGet<GfVec3d>();
+
+        return VtValue(GfVec2f(float(v[0]), float(v[1])));
+    }
+
+    // Any other type would break the shader too, so the reader's fallback shows instead.
+    return VtValue();
+}
+
+class TexCoord2fValueDataSource : public HdSampledDataSource {
+public:
+    HD_DECLARE_DATASOURCE(TexCoord2fValueDataSource);
+
+    VtValue GetValue(Time shutterOffset) override
+    {
+        return asTexCoord2f(_input->GetValue(shutterOffset));
+    }
+
+    bool GetContributingSampleTimesForInterval(Time startTime,
+                                               Time endTime,
+                                               std::vector<Time>* outSampleTimes) override
+    {
+        return _input->GetContributingSampleTimesForInterval(startTime, endTime, outSampleTimes);
+    }
+
+private:
+    explicit TexCoord2fValueDataSource(const HdSampledDataSourceHandle& input)
+        : _input(input)
+    {
+    }
+
+    const HdSampledDataSourceHandle _input;
+};
+
+// The input's primvar with its values, indexed or not, read as float2 texture coordinates.
+class TexCoord2fPrimvarDataSource : public HdContainerDataSource {
+public:
+    HD_DECLARE_DATASOURCE(TexCoord2fPrimvarDataSource);
+
+    TfTokenVector GetNames() override
+    {
+        return _input->GetNames();
+    }
+
+    HdDataSourceBaseHandle Get(const TfToken& name) override
+    {
+        const HdDataSourceBaseHandle child = _input->Get(name);
+        if ((name == HdPrimvarSchemaTokens->primvarValue) || (name == HdPrimvarSchemaTokens->indexedPrimvarValue)) {
+            const HdSampledDataSourceHandle value = HdSampledDataSource::Cast(child);
+
+            return value ? TexCoord2fValueDataSource::New(value) : HdDataSourceBaseHandle();
+        }
+        if (name == HdPrimvarSchemaTokens->role) {
+            return HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->textureCoordinate);
+        }
+
+        return child;
+    }
+
+private:
+    explicit TexCoord2fPrimvarDataSource(const HdContainerDataSourceHandle& input)
+        : _input(input)
+    {
+    }
+
+    const HdContainerDataSourceHandle _input;
+};
 } // anon namespace
 
 HdContainerDataSourceHandle
@@ -433,7 +556,8 @@ SceneDisplayOverride::applyTo(const TfToken& primType,
     if (isChecker()) {
         // The copy is the input's primvar whole, indices and interpolation with it, read when the
         // delegate reads it.
-        const HdDataSourceBaseHandle coordinates = HdContainerDataSource::Get(primData, HdPrimvarsSchema::GetDefaultLocator().Append(checkerPrimvar));
+        const HdContainerDataSourceHandle input = HdContainerDataSource::Cast(HdContainerDataSource::Get(primData, HdPrimvarsSchema::GetDefaultLocator().Append(checkerPrimvar)));
+        const HdDataSourceBaseHandle coordinates = input ? TexCoord2fPrimvarDataSource::New(input) : HdDataSourceBaseHandle();
 
         return HdContainerDataSourceEditor(primData)
             .Set(getCheckerPrimvarLocator(), coordinates)

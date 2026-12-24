@@ -19810,7 +19810,7 @@ SceneViewport::setDisplayTransform(const SceneViewportRenderer::DisplayTransform
 void
 SceneViewport::setLookThroughCamera(const QString& path)
 {
-    _imp->uvMode = false;
+    setUVMode(false);
     if (_imp->cameraLock.active) {
         endCameraLock();
     }
@@ -21556,7 +21556,7 @@ SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds
 void
 SceneViewport::setViewMode(SceneViewportRenderer::ViewModeEnum mode)
 {
-    _imp->uvMode = false;
+    setUVMode(false);
     _imp->renderer.setViewMode(mode);
     endLockOutsideLookThrough();
     publishState();

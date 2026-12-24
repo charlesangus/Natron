@@ -41,6 +41,7 @@ CHROMA_MARGIN = 60
 MAX_CHROMATIC_FRACTION = 0.15
 MIN_CHANGED_PIXELS = 2000
 SPHERE_SEGMENTS = 12
+PROJECTION_SCALE = 2.2
 MIN_SPHERE_TRIANGLES = 100
 CYLINDRICAL_PROJECTION = 2
 CUBE_FACES = 6
@@ -90,6 +91,9 @@ try:
     param(sphere, "sphereColumns").setValue(SPHERE_SEGMENTS)
     project = chain(sphere, "GeoUVProject", 0, 120)
     param(project, "projection").setValue(CYLINDRICAL_PROJECTION)
+    # The projection cylinder is 1 high and the unit sphere 2, so it is scaled past the sphere to
+    # keep v inside tile 1001.
+    param(project, "scale").set(PROJECTION_SCALE, PROJECTION_SCALE, PROJECTION_SCALE)
 
     cube = make("GeoPrimitive", 300, 0)
     param(cube, "type").setValue(2)
@@ -320,8 +324,10 @@ try:
 
     def show(node, label, expected_triangles=None):
         current = viewer.getInput(0)
-        # The Viewer refuses to reconnect an input to the node it already shows.
+        # connectInput refuses an occupied input, so the node shown now is let go first.
         if current is None or current.getScriptName() != node.getScriptName():
+            if current is not None:
+                viewer.disconnectInput(0)
             require(viewer.connectInput(0, node), "connect the Viewer to " + label)
         yield ("sleep", QUIET_MS)
         if expected_triangles is None:

@@ -35,7 +35,7 @@ One machine-readable catalogue of the kernel language: every builtin function (c
 
 ## Phase 952.1: Schema, loader and coverage test
 
-- [ ] M952.P1.T1 — Catalogue schema, loader and resource
+- [x] M952.P1.T1 — Catalogue schema, loader and resource
   - files: new `Engine/Kernel/KernelCatalogue.h`, `Engine/Kernel/KernelCatalogue.cpp`, `Engine/Kernel/KernelCatalogue.json`, `Engine/CMakeLists.txt` (resource next to `kernel.json`), `Engine/Engine.pro` if the TU list is mirrored there
   - approach: JSON object with `contexts` (id, label, aliases, builtin variables with type and description), `types`, `keywords` (each with a one-line description), `attributes` (name, type, description), and `functions` (name, contexts, category such as Geometry/Maths/Noise/String/Parameter/Volume, summary, `overloads` of {result, params [{name, type, output, description}], variadic, description?}, optional `example`). Loader parses it once with `QJsonDocument` into plain structs (`KernelCatalogueFunction`, `KernelCatalogueOverload`, …) and exposes lookups by name and by context: `functionsFor(contextId)`, `function(name)`, `variablesFor(contextId)`, `keywords()`, `types()`, `attributes()`. Types are written in kernel spelling (`float`, `vector`, `int[]`, …) and parsed into `KernelType`. Seed the JSON with three functions (`removepoint`, `clamp`, `volumesample`) so the loader has data; the full population is Phase 952.2.
   - verify: new `Tests/KernelCatalogue_Test.cpp` loads the resource, finds the three seeded functions with the right overload count, parameter names and parsed types, and `functionsFor("volume")` includes `volumesample` but not `removepoint`. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.

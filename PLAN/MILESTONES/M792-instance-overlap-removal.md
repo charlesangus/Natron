@@ -40,12 +40,12 @@ Code (origin/main, 2026-12-05):
 
 ## Phase 792.1: Helper
 
-- [ ] M792.P1.T1 — Shapes, broad phase and Remove mode
+- [x] M792.P1.T1 — Shapes, broad phase and Remove mode (ea15a9bd8f, milestone/m792-instance-overlap-removal)
   - files: `Engine/Geo/InstanceOverlap.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/InstanceOverlap_Test.cpp` (new)
   - approach: Shape construction per prototype (box, sphere, footprint circle, convex hull via quickhull), narrow-phase tests (SAT for boxes, GJK for hulls, distance for spheres and circles), the grid broad phase, and the greedy keep-by-priority pass.
   - verify: gtests. Two unit boxes 0.9 apart overlap and 1.1 apart do not. Rotated boxes are tested by SAT correctly against a brute-force sampled reference. 10k random boxes after Remove have no overlapping pair (brute-force check). Priority by `pscale` descending keeps the largest.
   - size: L
-- [ ] M792.P1.T2 — Push mode
+- [x] M792.P1.T2 — Push mode (ea15a9bd8f)
   - files: `Engine/Geo/InstanceOverlap.{h,cpp}`, `Tests/InstanceOverlap_Test.cpp`
   - approach: Iterative pairwise separation with a re-projection callback (supplied by the caller), a seeded tie-break direction, and the Leftover Action.
   - verify: gtest. 200 spheres scattered densely on a plane, Push 50 iterations with the plane re-projection: none overlap beyond 1e-4, all stay on the plane, and leftovers are reported.
@@ -70,3 +70,4 @@ Code (origin/main, 2026-12-05):
 - 2026-12-05 — Oriented box by default, plus sphere, footprint and convex hull shapes (user, grill).
 - 2026-12-05 — Remove or Push modes (user, grill).
 - 2026-12-05 — Both geometry and USD nodes over one shared helper (user, grill).
+- 2026-12-24 — Helper API: Shape and Up Axis are constructor arguments (shapes built once); Instance takes a general 3x3 linear part plus `fromOrientScale`; Push ignores priority and moves pairs apart equally; hull push depth is approximate (face normals + centre direction), not exact minimum depth.

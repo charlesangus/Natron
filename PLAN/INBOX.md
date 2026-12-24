@@ -7,6 +7,7 @@
 - type: change-request
 - refs: F45
 - from: natron-executor-7
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 5 (run 51582208504, c7bbb5d922): `GeoDisplayMarkersTest` and `USDRenderMoonRayTest` each failed once and passed on ctest retry; the branch does not touch either. The GUI scripts `m735_uv_view.py` (4 failed) and `m735_uv_operators.py` (3 failed) are being fixed on the lane.
 
 F45 - Stills Library gate run 51576283162 (266e8f8908), Test 2 of 2: `USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay` failed, passed on retry. Independent of the F45 diff.
 - **2026-12-24 · test-failure · refs M908** — from natron-executor-2. M900 - Anchor And Link Nodes gate 5 (run 51571573441, 674fc82fca): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and failed again on rerun. The branch doesn't touch MoonRay or USDRender. Merged on the GUI and other-ctest results.

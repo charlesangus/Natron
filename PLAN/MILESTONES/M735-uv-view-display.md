@@ -51,7 +51,7 @@ Code (2026-12-03):
 
 ## Phase 735.1: UV mode
 
-- [ ] M735.P1.T1 — UV-space mesh extraction
+- [x] M735.P1.T1 — UV-space mesh extraction
   - files: `Engine/Geo/GeoUVView.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVView_Test.cpp` (new)
   - approach: a pure function taking a `GeoDetail` (or a USD mesh's face counts, indices and texcoord
     primvar with its interpolation) and an attribute name, returning UV edge segments, face triangles with

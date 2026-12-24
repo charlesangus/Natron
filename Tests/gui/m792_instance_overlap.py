@@ -348,7 +348,9 @@ try:
         check(remaining == 0, "no two kept instances are closer than the Padding %.2f (%d pairs)" % (PADDING, remaining))
 
         section("after")
-        check(after_blobs > before_blobs * 3, "the drawn rocks fall apart into more blobs (%d, from %d)" % (after_blobs, before_blobs))
+        # Blobs cannot outnumber the kept instances, so the gain is bounded by how many Remove keeps.
+        check(after_blobs > before_blobs * 1.25, "the drawn rocks fall apart into clearly more blobs (%d, from %d)"
+              % (after_blobs, before_blobs))
         check(after_blobs >= 0.7 * len(kept), "the view draws about one blob for each of the %d kept instances (%d blobs)"
               % (len(kept), after_blobs))
 

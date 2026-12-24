@@ -29,7 +29,7 @@ A Prototype with no geometry, and a point with a `pscale` or `scale` of 0, never
 - **Up Axis** (Footprint): X, Y (default) or Z.
 - **Mode**:
   - Remove (default): copies are kept in **Priority** order, and each one that overlaps a copy already kept is removed.
-  - Push: overlapping copies move apart along their contact direction, half the overlap each, for at most **Iterations** rounds, back onto the Surface after each round when one is connected. Copies on the same spot separate along a direction drawn from the **Seed**. Priority does not change how far a copy moves.
+  - Push: overlapping copies move apart along their contact direction, half the overlap each, for at most **Iterations** rounds, back onto the Surface after each round when one is connected. With a Surface, copies only move along it: each pair separates within the plane of the surface at the two points (the mean of their face normals there), by however far it takes to part them along that plane, so flat copies that overlap least across the surface still slide apart on it, on slopes and uneven ground too. Without a Surface they move in any direction. Copies on the same spot separate along a direction drawn from the **Seed**. Priority does not change how far a copy moves.
 - **Priority**: Random (default) draws the order from the Seed. Attribute Ascending and Attribute Descending sort by the **Priority Attribute** (default `pscale`, its first component), smallest or largest first; with `pscale` descending, the biggest copies win.
 - **Seed**: changes the Random order and the separation direction of copies on the same spot.
 - **Iterations** (Push, default 10): the most rounds of separation.

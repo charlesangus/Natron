@@ -160,12 +160,30 @@ plane(double size)
     return b.finish();
 }
 
-// 1000 points scattered over a 10 x 10 plane with a random pscale, orient and variant 0 or 1.
+// A 10 x 10 square in x and y, rising 5 in z along y.
 GeoDetail
-scatteredPoints(const GeoDetail& surface)
+ramp()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    b.setPointPosition(first, 0., 0., 0.);
+    b.setPointPosition(first + 1, 10., 0., 0.);
+    b.setPointPosition(first + 2, 10., 10., 5.);
+    b.setPointPosition(first + 3, 0., 10., 5.);
+    const std::int32_t count = 4;
+    const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+    b.appendPrimitives(eGeoPrimitivePolygon, std::span<const std::int32_t>(&count, 1), corners);
+
+    return b.finish();
+}
+
+// Points scattered over a surface with a random pscale, orient and variant 0 or 1.
+GeoDetail
+scatteredPoints(const GeoDetail& surface,
+                int count = 1000)
 {
     GeoScatterParams params;
-    params.count = 1000;
+    params.count = count;
     params.seed = 7;
     GeoDetailBuilder scattered;
     std::string error;
@@ -398,10 +416,11 @@ TEST(GeoInstanceOverlap, OutputGroupKeepsEveryPoint)
     EXPECT_EQ(report.removed, members);
 }
 
+// 100 copies cover about a third of the 10 x 10 surface, so pushing has the room to part most pairs.
 TEST(GeoInstanceOverlap, PushKeepsPointsOnTheSurface)
 {
     const GeoDetail surface = plane(10.);
-    const GeoDetail scattered = scatteredPoints(surface);
+    const GeoDetail scattered = scatteredPoints(surface, 100);
     GeoDetailBuilder points { GeoDetail(scattered) };
     GeoInstanceOverlapParams params;
     params.mode = InstanceOverlap::Mode::Push;
@@ -418,6 +437,7 @@ TEST(GeoInstanceOverlap, PushKeepsPointsOnTheSurface)
     EXPECT_EQ(scattered.pointCount(), result.pointCount());
     const std::size_t before = intersectingPairs(copiedBoxes(copyBoxes(scattered)));
     const std::size_t after = intersectingPairs(copiedBoxes(copyBoxes(result)));
+    EXPECT_GT(before, 10u);
     EXPECT_LT(after * 2, before);
     if (after > 0) {
         EXPECT_GT(report.leftovers, 0u);
@@ -425,6 +445,39 @@ TEST(GeoInstanceOverlap, PushKeepsPointsOnTheSurface)
     result.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
         const Vec3 p = result.pointPosition(point);
         EXPECT_NEAR(0., p[2], 1e-5);
+        EXPECT_GE(p[0], -1e-5);
+        EXPECT_LE(p[0], 10. + 1e-5);
+        EXPECT_GE(p[1], -1e-5);
+        EXPECT_LE(p[1], 10. + 1e-5);
+    });
+}
+
+TEST(GeoInstanceOverlap, PushKeepsPointsOnASlope)
+{
+    const GeoDetail surface = ramp();
+    const GeoDetail scattered = scatteredPoints(surface, 100);
+    GeoDetailBuilder points { GeoDetail(scattered) };
+    GeoInstanceOverlapParams params;
+    params.mode = InstanceOverlap::Mode::Push;
+    params.iterations = 20;
+    params.leftoverAction = InstanceOverlap::LeftoverAction::Keep;
+    GeoInstanceOverlapReport report;
+    std::string error;
+    const std::vector<GeoDetailConstPtr> prototypes = twoBoxPrototypes();
+    ASSERT_TRUE(removeGeoInstanceOverlaps(points, prototypes, &surface, params, &report, &error)) << error;
+    const GeoDetail result = points.finish();
+
+    EXPECT_GT(report.moved, 0u);
+    EXPECT_EQ(0u, report.removed);
+    EXPECT_EQ(scattered.pointCount(), result.pointCount());
+    const std::size_t before = intersectingPairs(copiedBoxes(copyBoxes(scattered)));
+    const std::size_t after = intersectingPairs(copiedBoxes(copyBoxes(result)));
+    EXPECT_GT(before, 10u);
+    EXPECT_LT(after * 2, before);
+    // The ramp is the plane 2 z = y.
+    result.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
+        const Vec3 p = result.pointPosition(point);
+        EXPECT_NEAR(0., (2. * p[2] - p[1]) / std::sqrt(5.), 1e-5);
         EXPECT_GE(p[0], -1e-5);
         EXPECT_LE(p[0], 10. + 1e-5);
         EXPECT_GE(p[1], -1e-5);

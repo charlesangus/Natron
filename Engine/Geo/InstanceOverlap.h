@@ -140,12 +140,20 @@ public:
                                         std::uint32_t prototype);
     };
 
+    struct SurfacePoint {
+        Vec3 position { 0., 0., 0. };
+        // Either sign; need not be normalised. Zero or non-finite when there is no surface there.
+        Vec3 normal { 0., 0., 0. };
+    };
+
     /**
      * @brief Moves a pushed instance's position back onto a surface: called with the instance
-     * number and its pushed position, returns the position to use. Called concurrently from
-     * several threads, for the instances one Push iteration moved.
+     * number and a position, returns the position to use and the surface normal there. Called
+     * concurrently from several threads: once for every colliding instance at its input position
+     * before the first Push iteration, where only the normal is used, then for the instances each
+     * iteration moved.
      **/
-    typedef std::function<Vec3(std::size_t instance, const Vec3& position)> Reproject;
+    typedef std::function<SurfacePoint(std::size_t instance, const Vec3& position)> Reproject;
 
     struct Options {
         // World units.
@@ -212,8 +220,11 @@ public:
      * Push moves every overlapping pair apart along its contact normal by half the overlap each,
      * all pairs at once, then re-projects the moved instances, for at most Iterations rounds or
      * until nothing overlaps. Pairs whose centres coincide separate along a direction drawn from
-     * the seed. The instances still overlapping afterwards are the leftovers: Leftover Action
-     * Remove keeps them by priority as Remove does, Keep keeps them all.
+     * the seed. With a reproject callback the separation of a pair stays in the plane normal to
+     * the mean of the two instances' surface normals, and its length is what separates the pair
+     * along that plane (see contact()); a pair where neither instance has a normal separates in 3D.
+     * The instances still overlapping afterwards are the leftovers: Leftover Action Remove keeps
+     * them by priority as Remove does, Keep keeps them all.
      *
      * Throws std::invalid_argument when priorityValues does not hold one value per instance for
      * an attribute priority, or when there are 2^32 or more instances.
@@ -233,13 +244,22 @@ public:
      * least over their face normals and the centre-to-centre direction, which always separates
      * them but may exceed the least. Coincident centres separate along a direction drawn from
      * @p seed.
+     *
+     * A non-zero @p surfaceNormal keeps @p normal in the plane normal to it, and @p depth is then
+     * the distance along @p normal that separates the pair: for boxes the least over the separating
+     * axes of overlap / |axis component in the plane|, axes nearly parallel to the surface normal
+     * left out; for spheres along the in-plane part of the centre offset; for hulls the least
+     * translation within the plane, short of exact only where hulls fall back to face normals as
+     * above. Footprints move along their circle plane, the step lifted into the surface plane so
+     * that its part in the circle plane is the overlap, unless the surface is nearly vertical.
      **/
     bool contact(const Instance& a,
                  const Instance& b,
                  double padding,
                  Vec3& normal,
                  double& depth,
-                 std::uint32_t seed = 0) const;
+                 std::uint32_t seed = 0,
+                 const Vec3& surfaceNormal = Vec3 { 0., 0., 0. }) const;
 
 private:
     struct PrototypeShape;

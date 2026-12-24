@@ -216,14 +216,28 @@ removeGeoInstanceOverlaps(GeoDetailBuilder& points,
         bvh = GeoBVH::forDetail(*surface);
         if (bvh && (bvh->triangleCount() > 0)) {
             const GeoBVH* tree = bvh.get();
-            options.reproject = [tree, &placementToP](std::size_t i, const Vec3& placement) {
+            options.reproject = [tree, surface, &placementToP](std::size_t i, const Vec3& placement) {
                 const Vec3& d = placementToP[i];
                 const GeoBVH::Hit hit = tree->closest({ placement[0] + d[0], placement[1] + d[1], placement[2] + d[2] });
+                InstanceOverlap::SurfacePoint out;
                 if (hit.primitive < 0) {
-                    return placement;
+                    out.position = placement;
+
+                    return out;
+                }
+                out.position = { hit.position[0] - d[0], hit.position[1] - d[1], hit.position[2] - d[2] };
+                std::array<GeoOffset, 3> vertices;
+                std::array<double, 3> weights;
+                if (tree->vertexWeights(hit.primitive, hit.uv, vertices, weights)) {
+                    const Vec3 a = surface->pointPosition(surface->vertexPoint(vertices[0]));
+                    const Vec3 b = surface->pointPosition(surface->vertexPoint(vertices[1]));
+                    const Vec3 c = surface->pointPosition(surface->vertexPoint(vertices[2]));
+                    const Vec3 ab { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+                    const Vec3 ac { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+                    out.normal = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0] };
                 }
 
-                return Vec3 { hit.position[0] - d[0], hit.position[1] - d[1], hit.position[2] - d[2] };
+                return out;
             };
         }
     }

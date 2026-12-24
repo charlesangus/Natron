@@ -539,6 +539,52 @@ TEST(InstanceOverlap, DenseHullsAreReducedConservatively)
     EXPECT_GT(reported, 500);
 }
 
+TEST(InstanceOverlap, ContactWithinASurfaceStaysInItsPlane)
+{
+    // Flattened shapes overlap least across the surface, which an in-plane step must not take.
+    Random random(43);
+    std::vector<Vec3> pebble;
+    for (int k = 0; k < 60; ++k) {
+        pebble.push_back({ random.range(-0.5, 0.5), random.range(-0.5, 0.5), random.range(-0.5, 0.5) });
+    }
+    const std::vector<Prototype> prototypes { unitBox(), unitBall(), Prototype::fromPoints(pebble) };
+    const auto dot = [](const Vec3& a, const Vec3& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    for (InstanceOverlap::Shape shape : { InstanceOverlap::Shape::OrientedBox, InstanceOverlap::Shape::Sphere, InstanceOverlap::Shape::ConvexHull, InstanceOverlap::Shape::Footprint }) {
+        const InstanceOverlap overlap(prototypes, shape);
+        int reported = 0;
+        for (int pair = 0; pair < 600; ++pair) {
+            Vec3 s { random.range(-1., 1.), random.range(0.6, 1.), random.range(-1., 1.) };
+            const double sl = std::sqrt(dot(s, s));
+            s = { s[0] / sl, s[1] / sl, s[2] / sl };
+            Vec3 e1 { s[1], -s[0], 0. };
+            const double el = std::sqrt(dot(e1, e1));
+            e1 = { e1[0] / el, e1[1] / el, 0. };
+            const Vec3 e2 { s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0] };
+            const double x = random.range(-1., 1.), y = random.range(-1., 1.), z = random.range(-0.2, 0.2);
+            const Vec3 offset { x * e1[0] + y * e2[0] + z * s[0], x * e1[1] + y * e2[1] + z * s[1], x * e1[2] + y * e2[2] + z * s[2] };
+            const std::uint32_t prototype = std::uint32_t(pair % 3);
+            const Instance a = Instance::fromOrientScale({ 0., 0., 0. }, random.orientation(), { 1., 1., 0.3 }, random.range(0.5, 1.5), prototype);
+            const Instance b = Instance::fromOrientScale(offset, random.orientation(), { 1., 1., 0.3 }, random.range(0.5, 1.5), prototype);
+            Vec3 normal;
+            double depth = 0.;
+            if (!overlap.contact(a, b, 0., normal, depth, std::uint32_t(pair), s)) {
+                continue;
+            }
+            ++reported;
+            EXPECT_NEAR(0., dot(normal, s), 1e-9) << "shape " << int(shape) << " pair " << pair;
+            EXPECT_NEAR(1., std::sqrt(dot(normal, normal)), 1e-9) << "shape " << int(shape) << " pair " << pair;
+            Instance moved = b;
+            for (int k = 0; k < 3; ++k) {
+                moved.position[k] += normal[k] * (depth + 1e-6);
+            }
+            EXPECT_FALSE(overlap.overlaps(a, moved)) << "shape " << int(shape) << " pair " << pair;
+        }
+        EXPECT_GT(reported, 100) << "shape " << int(shape);
+    }
+}
+
 TEST(InstanceOverlap, PushSeparatesSpheresOnAPlane)
 {
     const std::vector<Prototype> balls { unitBall() };
@@ -555,7 +601,7 @@ TEST(InstanceOverlap, PushSeparatesSpheresOnAPlane)
     options.iterations = 50;
     options.seed = 2;
     options.reproject = [](std::size_t, const Vec3& p) {
-        return Vec3 { p[0], p[1], 0. };
+        return InstanceOverlap::SurfacePoint { { p[0], p[1], 0. }, { 0., 0., 1. } };
     };
 
     for (InstanceOverlap::LeftoverAction action : { InstanceOverlap::LeftoverAction::Remove, InstanceOverlap::LeftoverAction::Keep }) {
@@ -603,7 +649,7 @@ TEST(InstanceOverlap, PushSeparatesSpheresOnAPlane)
     options.reproject = [](std::size_t, const Vec3& p) {
         const double r = std::sqrt(p[0] * p[0] + p[1] * p[1]);
         const double s = r > 3. ? 3. / r : 1.;
-        return Vec3 { p[0] * s, p[1] * s, 0. };
+        return InstanceOverlap::SurfacePoint { { p[0] * s, p[1] * s, 0. }, { 0., 0., 1. } };
     };
     std::vector<Instance> crowded;
     for (int i = 0; i < 200; ++i) {

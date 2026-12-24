@@ -101,6 +101,30 @@ length(const Vec3& a)
     return std::sqrt(dot(a, a));
 }
 
+// A surface normal as a unit vector, or zero when it is too short or not finite to give a plane.
+inline Vec3
+unitOrZero(const Vec3& v)
+{
+    const double l = length(v);
+    if (!std::isfinite(l) || !(l > 1e-12)) {
+        return { 0., 0., 0. };
+    }
+
+    return mul(v, 1. / l);
+}
+
+// A separating axis whose part in the surface plane is shorter than this cannot be reached by
+// moving in the plane without a step many thousands of times its overlap, so it is left out.
+constexpr double kMinTangent = 1e-4;
+
+// The component of v in the plane of the unit normal s.
+inline Vec3
+tangential(const Vec3& v,
+           const Vec3& s)
+{
+    return sub(v, mul(s, dot(v, s)));
+}
+
 inline Vec3
 transformed(const Mat3& m,
             const Vec3& v)
@@ -1196,6 +1220,12 @@ public:
         return _positions;
     }
 
+    // One unit normal or zero per instance, or empty when Push has no surface.
+    std::vector<Vec3>& surfaceNormals()
+    {
+        return _surfaceNormals;
+    }
+
     const std::vector<Vec3>& centres() const
     {
         return _centres;
@@ -1249,7 +1279,7 @@ public:
             Vec3 normal;
             double depth;
 
-            return boxSat(i, j, false, normal, depth);
+            return boxSat(i, j, false, Vec3 { 0., 0., 0. }, normal, depth);
         }
         case Shape::ConvexHull:
             return hullsWithin(i, j);
@@ -1260,16 +1290,19 @@ public:
 
     /**
      * The contact normal points from i to j. Pairs are evaluated in one order whichever way they are
-     * asked, so i and j always get exactly opposite pushes.
+     * asked, so i and j always get exactly opposite pushes. With withinSurface and a surface normal
+     * at either instance, the normal stays in the plane of the pair's surface normal and depth is
+     * the distance along it that separates the pair.
      **/
     bool contact(std::size_t i,
                  std::size_t j,
                  std::uint32_t iteration,
+                 bool withinSurface,
                  Vec3& normal,
                  double& depth) const
     {
         if (i > j) {
-            const bool hit = contact(j, i, iteration, normal, depth);
+            const bool hit = contact(j, i, iteration, withinSurface, normal, depth);
             normal = neg(normal);
 
             return hit;
@@ -1285,31 +1318,54 @@ public:
         }
         const double dist = std::sqrt(d2);
         const bool coincident = dist <= 1e-12 * reach;
+        const Vec3 surface = withinSurface ? pairSurfaceNormal(i, j) : Vec3 { 0., 0., 0. };
+        const bool planar = length2(surface) > 0.;
         switch (_owner._shape) {
         case Shape::Sphere:
-        case Shape::Footprint:
+            if (planar) {
+                const double across = dot(d, surface);
+                const Vec3 along = tangential(d, surface);
+                const double l = length(along);
+                normal = l <= 1e-12 * reach ? randomTangent(i, j, iteration, surface) : mul(along, 1. / l);
+                depth = std::sqrt(std::max(0., reach * reach - across * across)) - l;
+
+                return true;
+            }
             normal = coincident ? randomDirection(i, j, iteration) : mul(d, 1. / dist);
             depth = reach - dist;
 
             return true;
+        case Shape::Footprint:
+            normal = coincident ? randomDirection(i, j, iteration) : mul(d, 1. / dist);
+            depth = reach - dist;
+            if (planar) {
+                liftIntoSurface(surface, normal, depth);
+            }
+
+            return true;
         case Shape::OrientedBox:
             if (coincident) {
-                normal = randomDirection(i, j, iteration);
+                normal = planar ? randomTangent(i, j, iteration, surface) : randomDirection(i, j, iteration);
                 depth = boxRadius(i, normal) + boxRadius(j, normal);
 
                 return depth > 0.;
             }
 
-            return boxSat(i, j, true, normal, depth);
+            return boxSat(i, j, true, surface, normal, depth);
         case Shape::ConvexHull: {
-            const Vec3 direction = coincident ? randomDirection(i, j, iteration) : mul(d, 1. / dist);
+            Vec3 direction;
+            if (coincident) {
+                direction = planar ? randomTangent(i, j, iteration, surface) : randomDirection(i, j, iteration);
+            } else {
+                direction = mul(d, 1. / dist);
+            }
 
-            return hullContact(i, j, coincident, direction, normal, depth);
+            return hullContact(i, j, coincident, direction, surface, normal, depth);
         }
         }
 
         return false;
-    }
+    } // contact
 
 private:
     void setup(std::size_t i)
@@ -1403,6 +1459,61 @@ private:
         return { r * std::cos(phi), r * std::sin(phi), z };
     }
 
+    // The mean of the two instances' surface normals, oriented alike first, or zero.
+    Vec3 pairSurfaceNormal(std::size_t i,
+                           std::size_t j) const
+    {
+        if (_surfaceNormals.empty()) {
+            return { 0., 0., 0. };
+        }
+        const Vec3& a = _surfaceNormals[i];
+        const Vec3& b = _surfaceNormals[j];
+
+        return unitOrZero(dot(a, b) < 0. ? sub(a, b) : add(a, b));
+    }
+
+    // A direction in the plane of the unit normal s drawn from the seed, the pair and the iteration.
+    Vec3 randomTangent(std::size_t lo,
+                       std::size_t hi,
+                       std::uint32_t iteration,
+                       const Vec3& s) const
+    {
+        int least = 0;
+        for (int k = 1; k < 3; ++k) {
+            if (std::abs(s[k]) < std::abs(s[least])) {
+                least = k;
+            }
+        }
+        Vec3 axis { 0., 0., 0. };
+        axis[least] = 1.;
+        const Vec3 e1 = unitOrZero(cross(s, axis));
+        const Vec3 e2 = cross(s, e1);
+        const double phi = kTwoPi * unitDouble(mix64(mix64(mix64(mix64(_seed) ^ lo) ^ hi) ^ iteration));
+
+        return add(mul(e1, std::cos(phi)), mul(e2, std::sin(phi)));
+    }
+
+    /**
+     * Footprints overlap in the plane normal to the up axis, so a footprint step keeps its direction
+     * there and is tilted into the surface plane, lengthened so that its part in the up plane is
+     * still the overlap; a step along a slope would otherwise lose that part to re-projection.
+     * Left as is on a surface too near vertical for that.
+     **/
+    void liftIntoSurface(const Vec3& s,
+                         Vec3& normal,
+                         double& depth) const
+    {
+        const double up = s[_up];
+        if (std::abs(up) < 0.2) {
+            return;
+        }
+        Vec3 v = normal;
+        v[_up] -= dot(normal, s) / up;
+        const double l = length(v);
+        normal = mul(v, 1. / l);
+        depth *= l;
+    }
+
     double boxRadius(std::size_t i,
                      const Vec3& n) const
     {
@@ -1411,19 +1522,27 @@ private:
         return b.half[0] * std::abs(dot(n, b.axes[0])) + b.half[1] * std::abs(dot(n, b.axes[1])) + b.half[2] * std::abs(dot(n, b.axes[2]));
     }
 
-    // Separating axes of two parallelepipeds: the face normals of each and the cross products of
-    // their edge directions. Overlap is the least penetration over the axes.
+    /**
+     * Separating axes of two parallelepipeds: the face normals of each and the cross products of
+     * their edge directions. Overlap is the least penetration over the axes. With a unit surface
+     * normal, moving along an axis's part in the surface plane by penetration / |that part| makes
+     * the axis separate, so the least of that over the axes is the shortest in-plane separation.
+     **/
     bool boxSat(std::size_t i,
                 std::size_t j,
                 bool wantDepth,
+                const Vec3& surface,
                 Vec3& normal,
                 double& depth) const
     {
         const BoxFrame& a = _boxes[i];
         const BoxFrame& b = _boxes[j];
         const Vec3 d = sub(_centres[j], _centres[i]);
+        const bool planar = length2(surface) > 0.;
         double best = std::numeric_limits<double>::infinity();
         Vec3 bestAxis { 0., 0., 0. };
+        double best3D = std::numeric_limits<double>::infinity();
+        Vec3 bestAxis3D { 0., 0., 0. };
 
         auto separated = [&](const Vec3& axis, double minLength) {
             const double l = length(axis);
@@ -1436,9 +1555,21 @@ private:
             if (!(penetration > 0.)) {
                 return true;
             }
-            if (wantDepth && (penetration < best)) {
-                best = penetration;
-                bestAxis = s < 0. ? neg(n) : n;
+            if (!wantDepth) {
+                return false;
+            }
+            const Vec3 axis3D = s < 0. ? neg(n) : n;
+            if (penetration < best3D) {
+                best3D = penetration;
+                bestAxis3D = axis3D;
+            }
+            if (planar) {
+                const Vec3 t = tangential(axis3D, surface);
+                const double lt = length(t);
+                if ((lt > kMinTangent) && (penetration / lt < best)) {
+                    best = penetration / lt;
+                    bestAxis = mul(t, 1. / lt);
+                }
             }
 
             return false;
@@ -1463,8 +1594,13 @@ private:
             }
         }
         if (wantDepth) {
-            normal = bestAxis;
-            depth = best;
+            if (planar && std::isfinite(best)) {
+                normal = bestAxis;
+                depth = best;
+            } else {
+                normal = bestAxis3D;
+                depth = best3D;
+            }
         }
 
         return true;
@@ -1565,15 +1701,20 @@ private:
      * The push that separates hulls i and j, normal from i to j: GJK finds their distance, and when
      * they intersect, the expanding polytope search on the Minkowski difference finds the least
      * translation; the padding and both reduction margins are added either way. False when they are
-     * no closer than those. Centres that coincide use a seeded direction instead.
+     * no closer than those. Centres that coincide use a seeded direction instead. With a unit
+     * surface normal the translation stays in its plane: the polytope search then finds the least
+     * translation within the plane, and hulls closer than the padding without touching move along
+     * the in-plane part of their closest direction, or by the face normals when that part is short.
      **/
     bool hullContact(std::size_t i,
                      std::size_t j,
                      bool coincident,
                      const Vec3& direction,
+                     const Vec3& surface,
                      Vec3& normal,
                      double& depth) const
     {
+        const bool planar = length2(surface) > 0.;
         const double reach = _padding + _margins[i] + _margins[j];
         const double threshold = reach > 0. ? reach : 1e-12 * (_radii[i] + _radii[j]);
         const double threshold2 = threshold * threshold;
@@ -1630,6 +1771,21 @@ private:
             const double l = std::sqrt(vv);
             normal = mul(v, -1. / l);
             depth = std::max(0., reach - l);
+            if (planar) {
+                const Vec3 t = tangential(normal, surface);
+                const double lt = length(t);
+                const double alongClosest = lt > kMinTangent ? depth / lt : std::numeric_limits<double>::infinity();
+                if (lt < 0.5) {
+                    hullSeparation(i, j, direction, surface, normal, depth);
+                    if (alongClosest < depth) {
+                        normal = mul(t, 1. / lt);
+                        depth = alongClosest;
+                    }
+                } else {
+                    normal = mul(t, 1. / lt);
+                    depth = alongClosest;
+                }
+            }
 
             return true;
         }
@@ -1640,8 +1796,16 @@ private:
             return true;
         }
         double penetration = 0.;
-        if (!expandPolytope(s, support, tiny, 1e-7 * (_radii[i] + _radii[j]), normal, penetration)) {
-            hullSeparation(i, j, direction, normal, depth);
+        if (!expandPolytope(s, support, tiny, 1e-7 * (_radii[i] + _radii[j]), surface, normal, penetration)) {
+            hullSeparation(i, j, direction, surface, normal, depth);
+
+            return true;
+        }
+        if (planar) {
+            const Vec3 t = tangential(normal, surface);
+            const double lt = length(t);
+            normal = mul(t, 1. / lt);
+            depth = (penetration + reach) / lt;
 
             return true;
         }
@@ -1666,15 +1830,25 @@ private:
      * gains no more than the accuracy; the face's normal and distance are then the least
      * translation, short by at most the accuracy. False when the
      * Minkowski difference is flat, so no tetrahedron exists.
+     *
+     * With a unit surface normal the face pushed out is instead the one least distance / |in-plane
+     * part of its normal| away: the polytope's slice through the surface plane is the intersection
+     * of its faces' half planes there, so that is the least in-plane translation out of the
+     * polytope, and it bounds the Minkowski difference's from below as the plain distance does. The
+     * face's normal is returned with the Minkowski difference's support along it as penetration, so
+     * the in-plane step it gives always separates; a face whose normal has no in-plane part to
+     * speak of is never picked, and false is returned when no face is left.
      **/
     template <typename Support>
     static bool expandPolytope(Simplex s,
                                const Support& support,
                                double tiny,
                                double accuracy,
+                               const Vec3& surface,
                                Vec3& normal,
                                double& penetration)
     {
+        const bool planar = length2(surface) > 0.;
         const std::array<Vec3, 6> axes { { { 1., 0., 0. }, { -1., 0., 0. }, { 0., 1., 0. }, { 0., -1., 0. }, { 0., 0., 1. }, { 0., 0., -1. } } };
         auto distinct = [&](const Vec3& w) {
             for (int k = 0; k < s.n; ++k) {
@@ -1726,6 +1900,8 @@ private:
             std::array<std::uint32_t, 3> v;
             Vec3 n;
             double d;
+            // What the search minimises: d, or d over the in-plane part of n with a surface.
+            double cost;
             bool alive;
         };
         std::vector<Vec3> points(s.p.begin(), s.p.end());
@@ -1733,10 +1909,15 @@ private:
         auto addFace = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
             const Vec3 n = cross(sub(points[b], points[a]), sub(points[c], points[a]));
             const double l = length(n);
-            Face f { { a, b, c }, { 0., 0., 0. }, std::numeric_limits<double>::infinity(), true };
+            Face f { { a, b, c }, { 0., 0., 0. }, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), true };
             if (l > 0.) {
                 f.n = mul(n, 1. / l);
                 f.d = dot(f.n, points[a]);
+                f.cost = f.d;
+                if (planar) {
+                    const double lt = length(tangential(f.n, surface));
+                    f.cost = lt > kMinTangent ? f.d / lt : std::numeric_limits<double>::infinity();
+                }
             }
             faces.push_back(f);
         };
@@ -1752,19 +1933,21 @@ private:
 
         std::vector<std::pair<std::uint32_t, std::uint32_t>> horizon;
         std::size_t best = 0;
+        double reached = std::numeric_limits<double>::quiet_NaN();
         for (int iteration = 0; iteration < 128; ++iteration) {
             best = faces.size();
             for (std::size_t f = 0; f < faces.size(); ++f) {
-                if (faces[f].alive && ((best == faces.size()) || (faces[f].d < faces[best].d))) {
+                if (faces[f].alive && ((best == faces.size()) || (faces[f].cost < faces[best].cost))) {
                     best = f;
                 }
             }
-            if ((best == faces.size()) || !std::isfinite(faces[best].d)) {
+            if ((best == faces.size()) || !std::isfinite(faces[best].cost)) {
                 return false;
             }
             const Vec3 w = support(faces[best].n);
             const double gain = dot(w, faces[best].n) - faces[best].d;
             if (gain <= accuracy) {
+                reached = dot(w, faces[best].n);
                 break;
             }
             const std::uint32_t added = std::uint32_t(points.size());
@@ -1790,7 +1973,11 @@ private:
             }
         }
         normal = faces[best].n;
-        penetration = std::max(0., faces[best].d);
+        if (planar) {
+            penetration = std::max(0., std::isnan(reached) ? dot(support(normal), normal) : reached);
+        } else {
+            penetration = std::max(0., faces[best].d);
+        }
 
         return true;
     } // expandPolytope
@@ -1799,15 +1986,21 @@ private:
      * The least overlap of the two hulls' extents over the centre direction and the face normals of
      * both. A hull's extent along its own face normal comes from the prototype's precomputed range:
      * the world normal u = cof(L) n / |cof(L) n| gives u . L p = det(L) / |cof(L) n| * (n . p).
+     * With a unit surface normal each axis costs the overlap plus padding and margins over the
+     * length of its in-plane part, the in-plane centre direction is an axis too, and the result is
+     * the least of those along that part.
      **/
     void hullSeparation(std::size_t i,
                         std::size_t j,
                         const Vec3& centreDirection,
+                        const Vec3& surface,
                         Vec3& normal,
                         double& depth) const
     {
+        const bool planar = length2(surface) > 0.;
+        const double reach = _padding + _margins[i] + _margins[j];
         double best = std::numeric_limits<double>::infinity();
-        Vec3 bestAxis = centreDirection;
+        Vec3 bestAxis = planar ? unitOrZero(tangential(centreDirection, surface)) : centreDirection;
         std::uint32_t hints[2][2] = { { 0, 0 }, { 0, 0 } };
         auto supportRange = [&](int side, const Vec3& n, double& lo, double& hi) {
             const std::size_t k = side == 0 ? i : j;
@@ -1815,27 +2008,42 @@ private:
             lo = -dot(neg(n), hullSupport(k, neg(n), hints[side][1]));
         };
         auto consider = [&](const Vec3& n, double loA, double hiA, double loB, double hiB) {
-            const double forward = hiA - loB;
-            const double backward = hiB - loA;
+            double forward = hiA - loB + reach;
+            double backward = hiB - loA + reach;
+            Vec3 along = n;
+            if (planar) {
+                const Vec3 t = tangential(n, surface);
+                const double lt = length(t);
+                if (!(lt > kMinTangent)) {
+                    return;
+                }
+                along = mul(t, 1. / lt);
+                forward /= lt;
+                backward /= lt;
+            }
             if (forward <= backward) {
                 if (forward < best) {
                     best = forward;
-                    bestAxis = n;
+                    bestAxis = along;
                 }
             } else if (backward < best) {
                 best = backward;
-                bestAxis = neg(n);
+                bestAxis = neg(along);
             }
         };
-        {
-            const double l = length(centreDirection);
+        auto considerDirection = [&](const Vec3& direction) {
+            const double l = length(direction);
             if (l > 0.) {
-                const Vec3 n = mul(centreDirection, 1. / l);
+                const Vec3 n = mul(direction, 1. / l);
                 double loA, hiA, loB, hiB;
                 supportRange(0, n, loA, hiA);
                 supportRange(1, n, loB, hiB);
                 consider(n, loA, hiA, loB, hiB);
             }
+        };
+        considerDirection(centreDirection);
+        if (planar) {
+            considerDirection(tangential(centreDirection, surface));
         }
         for (int side = 0; side < 2; ++side) {
             const std::size_t k = side == 0 ? i : j;
@@ -1867,7 +2075,7 @@ private:
             }
         }
         normal = bestAxis;
-        depth = std::max(0., best + _padding + _margins[i] + _margins[j]);
+        depth = std::isfinite(best) ? std::max(0., best) : 0.;
     }
 
     const InstanceOverlap& _owner;
@@ -1884,6 +2092,7 @@ private:
     std::vector<BoxFrame> _boxes;
     // Per instance, the prototype's hull reduction margin under the instance's stretch.
     std::vector<double> _margins;
+    std::vector<Vec3> _surfaceNormals;
 };
 
 namespace {
@@ -2239,12 +2448,17 @@ InstanceOverlap::contact(const Instance& a,
                          double padding,
                          Vec3& normal,
                          double& depth,
-                         std::uint32_t seed) const
+                         std::uint32_t seed,
+                         const Vec3& surfaceNormal) const
 {
     const std::array<Instance, 2> pair { a, b };
-    const Solver solver(*this, pair, padding, seed, 1);
+    Solver solver(*this, pair, padding, seed, 1);
+    const Vec3 surface = unitOrZero(surfaceNormal);
+    if (length2(surface) > 0.) {
+        solver.surfaceNormals().assign(2, surface);
+    }
 
-    return solver.contact(0, 1, 0, normal, depth);
+    return solver.contact(0, 1, 0, true, normal, depth);
 }
 
 InstanceOverlap::Result
@@ -2318,6 +2532,16 @@ InstanceOverlap::run(std::span<const Instance> instances,
 
     const double tolerance = std::max(0., options.tolerance);
     std::vector<Vec3>& positions = solver.positions();
+    std::vector<Vec3>& surfaceNormals = solver.surfaceNormals();
+    if (options.reproject) {
+        surfaceNormals.assign(n, Vec3 { 0., 0., 0. });
+        const bool swept = sweep([&](std::uint32_t i, std::uint64_t&) {
+            surfaceNormals[i] = unitOrZero(options.reproject(i, positions[i]).normal);
+        });
+        if (!swept) {
+            return abortedResult();
+        }
+    }
     std::vector<Vec3> push(n);
     std::vector<std::uint8_t> pushed(n);
     for (int iteration = 0; iteration < options.iterations; ++iteration) {
@@ -2339,7 +2563,7 @@ InstanceOverlap::run(std::span<const Instance> instances,
                 ++tested;
                 Vec3 normal;
                 double depth;
-                if (solver.contact(i, j, std::uint32_t(iteration), normal, depth) && (depth > 0.)) {
+                if (solver.contact(i, j, std::uint32_t(iteration), true, normal, depth) && (depth > 0.)) {
                     sum = sub(sum, mul(normal, 0.5 * (depth + tolerance)));
                     hit = true;
                 }
@@ -2363,11 +2587,14 @@ InstanceOverlap::run(std::span<const Instance> instances,
                 if (!pushed[i]) {
                     continue;
                 }
-                Vec3 p = add(positions[i], push[i]);
+                const Vec3 p = add(positions[i], push[i]);
                 if (options.reproject) {
-                    p = options.reproject(i, p);
+                    const SurfacePoint onSurface = options.reproject(i, p);
+                    positions[i] = onSurface.position;
+                    surfaceNormals[i] = unitOrZero(onSurface.normal);
+                } else {
+                    positions[i] = p;
                 }
-                positions[i] = p;
             }
         });
         solver.updateCentres();
@@ -2381,7 +2608,7 @@ InstanceOverlap::run(std::span<const Instance> instances,
             Vec3 normal;
             double depth;
 
-            return solver.contact(i, j, finalIteration, normal, depth) && (depth > tolerance);
+            return solver.contact(i, j, finalIteration, false, normal, depth) && (depth > tolerance);
         };
         const std::vector<Vec3>& centres = solver.centres();
         std::vector<std::uint8_t> isLeftover(n, 0);

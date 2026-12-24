@@ -538,12 +538,17 @@ solveInstancer(const PXR_NS::UsdStageRefPtr& stage,
         options.reproject = [caster, filter, &pivotOffsets](std::size_t i, const Vec3& position) {
             const PXR_NS::GfVec3d placed(position[0], position[1], position[2]);
             const SceneRayCaster::Hit hit = caster->closestPoint(placed - pivotOffsets[i], std::numeric_limits<double>::infinity(), filter);
+            InstanceOverlap::SurfacePoint out;
             if (!hit.isHit()) {
-                return position;
+                out.position = position;
+
+                return out;
             }
             const PXR_NS::GfVec3d projected = hit.point + pivotOffsets[i];
+            out.position = { projected[0], projected[1], projected[2] };
+            out.normal = { hit.geometricNormal[0], hit.geometricNormal[1], hit.geometricNormal[2] };
 
-            return Vec3 { projected[0], projected[1], projected[2] };
+            return out;
         };
     }
 

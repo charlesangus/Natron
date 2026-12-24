@@ -645,7 +645,7 @@ future core work has solid ground to build on.
 | M890 | Pyro Field Wrangle | done | M884 | natron-executor-8 | E22 | F35 | | [M890-pyro-field-wrangle.md](PLAN/MILESTONES/M890-pyro-field-wrangle.md) |
 | M891 | Volume Visualize | done | - | natron-executor-8 | E22 | F35 | | [M891-volume-visualize.md](PLAN/MILESTONES/M891-volume-visualize.md) |
 | M892 | Volume Activate, Vector And Precision Ops | done | M884 | natron-executor-8 | E22 | F35 | | [M892-volume-activate-vector-and-precision-ops.md](PLAN/MILESTONES/M892-volume-activate-vector-and-precision-ops.md) |
-| M893 | Volume Look In USDVolumeMaterial | doing | M884, M897 | natron-executor-8 | E22 | F35 | | [M893-volume-look-in-usdvolumematerial.md](PLAN/MILESTONES/M893-volume-look-in-usdvolumematerial.md) |
+| M893 | Volume Look In USDVolumeMaterial | done | M884, M897 | natron-executor-8 | E22 | F35 | | [M893-volume-look-in-usdvolumematerial.md](PLAN/MILESTONES/M893-volume-look-in-usdvolumematerial.md) |
 | M894 | Pyro Checkpoint Feedback | doing | M884 | natron-executor-8 | E22 | F35 | | [M894-pyro-checkpoint-feedback.md](PLAN/MILESTONES/M894-pyro-checkpoint-feedback.md) |
 | M895 | Pyro Toolsets | todo | M881, M885, M886, M887, M889, M893 |  | E22 | F35 | | [M895-pyro-toolsets.md](PLAN/MILESTONES/M895-pyro-toolsets.md) |
 | M896 | Pyro Redesign Audit, Proof And UAT | todo | M885, M886, M887, M889, M890, M891, M892, M893, M894, M895, M897 |  | E22 | F35 | | [M896-pyro-redesign-audit-proof-and-uat.md](PLAN/MILESTONES/M896-pyro-redesign-audit-proof-and-uat.md) |

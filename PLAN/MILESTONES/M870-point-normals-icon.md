@@ -17,6 +17,7 @@ The 3D viewer display bar's Normals toggle (`eViewerMarkerPointNormals`, drawn f
 ## Decisions
 
 - 2026-12-24 — (user) Make the dots a bit bigger: r=1.6 became 2.4, with the stems starting just above each dot. Otherwise the icon is approved.
+- 2026-12-24 — Merged into F51 as 5b1b2d4be2 (PR #786). Gate 3 (run 51594919527) passed m607 68/68; m602 had the same 2 node-handle failures that are already on main (M864).
 
 ## Phase 870.1: Redraw the icon
 

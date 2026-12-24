@@ -53,3 +53,10 @@ Adds toolbar toolsets in the Pyro group that build networks (PyPlug toolsets: `E
   - size: M
 
 **Verification gate:** `Tests/gui/m895_pyro_toolsets.py` passes under Xvfb; screenshots of each toolset at frame 24 approved by the user.
+
+## Decisions
+- bc9371d9f9 (not yet compiled): P1.T1 and P1.T2. One shared builder `Gui/Resources/PyPlugs/pyroToolsets.py`; toolset files PyroSmoke/PyroFire/PyroColorSmoke/PyroExplosion/PyroCollision/PyroCache with 128 px icons.
+- Engine/AppInstance.cpp `createNodeFromPythonModule` turned undo off for every Python-built network; now only container scripts, so a toolset undoes as one step.
+- Chains gain nodes the spec omits: VolumeRasterizeAttributes between PyroSource and the solver, USDAssignMaterial to bind the material, and for Explosion a VolumeWrangle + VolumeBlur making the `scatter` field.
+- Cooling comes from PyroDissipate on temperature (the solver has no cooling knob). Colour Smoke's material is density only (USDVolumeMaterial has no albedo-from-field); Cd is sourced and exported. Menu label "Color Smoke" (US spelling, matching Natron).
+- Gate 1 running (tests + m895, m881, node_icons_present).

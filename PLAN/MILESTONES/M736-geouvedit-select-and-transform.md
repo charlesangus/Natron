@@ -38,10 +38,11 @@ Code (2026-12-03):
 
 - 2026-12-24 — Claimed stacked on M735 - UV View Display's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
 - 2026-12-24 — Topology change follows GeoEdit: a fingerprint mismatch skips all edits with a warning and keeps them saved, since vertex numbers no longer name the same corners. GeoUVEdit sits in the geometry Modify group with GeoUVProject/Flatten/Layout (there is no UV submenu). The interact writes through `getEditsKnob()` for labelled per-drag undo, as GeoEdit's viewport does.
+- 2026-12-24 — The UV interact picks and highlights on GeoUVEdit's cooked output (same numbering as its input, matches what is drawn); a separate per-component highlight buffer is used because M735's highlights whole parts. Remove/select-all/invert are Ctrl+Shift, Ctrl+A, Ctrl+I.
 
 ## Phase 736.1: Node
 
-- [x] M736.P1.T1 — GeoUVEdit node core (269651023e, milestone/m736-geouvedit-select-and-transform)
+- [x] M736.P1.T1 — GeoUVEdit node core (795ede94c0, milestone/m736-geouvedit-select-and-transform)
   - files: `Engine/Nodes/Geometry/GeoUVEdit.{h,cpp,reg.inc}` (new),
     `Engine/Nodes/Geometry/docs/GeoUVEdit.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVEdit_Test.cpp`
     (new)
@@ -54,7 +55,7 @@ Code (2026-12-03):
 
 ## Phase 736.2: Interaction
 
-- [x] M736.P2.T1 — UV-space picking (3bccc2f189, milestone/m736-geouvedit-select-and-transform)
+- [x] M736.P2.T1 — UV-space picking (84af09d184, milestone/m736-geouvedit-select-and-transform)
   - files: `Engine/Geo/GeoUVView.{h,cpp}`, `Tests/GeoUVView_Test.cpp`
   - approach: CPU picking on M735's UV buffers: nearest point/vertex within a pixel radius, nearest edge,
     face containing the point, island of that face (via `GeoUVIslands`), and box selection for each
@@ -62,7 +63,7 @@ Code (2026-12-03):
   - verify: gtests on a two-island mesh for each component type and the box select.
   - size: M
 
-- [ ] M736.P2.T2 — Selection and transform interact
+- [x] M736.P2.T2 — Selection and transform interact (fc5c58056e, milestone/m736-geouvedit-select-and-transform)
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneGizmo.{h,cpp}`, `Engine/Nodes/Geometry/GeoUVEdit.cpp`
   - approach: when GeoUVEdit's panel is open and the viewer is in UV mode, route clicks to P2.T1's
     picking with the F40 pick-mode keys; draw the selection; show the combined handle constrained to the

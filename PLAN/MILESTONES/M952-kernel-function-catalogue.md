@@ -32,6 +32,7 @@ One machine-readable catalogue of the kernel language: every builtin function (c
 - 2026-12-20 — Summary and described parameters for every overload, examples only where useful (user, grill).
 - 2026-12-20 — Parameter names are our own descriptive names, not borrowed conventions (user, grill).
 - 2026-12-20 — A missing catalogue entry fails ctest, not a warning (user, grill).
+- 2026-12-24 — `KernelParserTest.KernelDirectoryIncludesNoGeometryHeaders` scans only C++ sources (`.h/.hpp/.cpp/.cc/.inl`), since the catalogue JSON lives in `Engine/Kernel/` per Scope; accepted deviation from the test's previous scan-every-file form (review finding, PR #784).
 
 ## Phase 952.1: Schema, loader and coverage test
 

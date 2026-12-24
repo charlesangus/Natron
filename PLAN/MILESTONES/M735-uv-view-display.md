@@ -111,7 +111,7 @@ Code (2026-12-03):
   - verify: `m735_uv_view.py`: in 3D, Stretch Area changes a mesh pixel's colour vs Off; Off restores it.
   - size: L
 
-- [ ] M735.P2.T6 — Checker texture on the meshes in 3D
+- [x] M735.P2.T6 — Checker texture on the meshes in 3D
   - files: `Engine/Nodes/Scene/SceneDisplayOverrides.{h,cpp}`, `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
   - approach: extend `SceneDisplayOverride` with a second private material: a UV texture reader on the mesh's chosen texcoord primvar (find how native geometry names its UV primvar when converted) sampling a generated 8x8-per-tile checker image, served beside the scene like the existing displayColor material. Toolbar toggle `sceneUVChecker`, 3D only; `natronSceneUVChecker` property, `setUVChecker(bool)`. Viewer-only.
   - verify: `m735_uv_view.py`: in 3D, Checker on makes two nearby mesh probes differ; off restores the original colour.

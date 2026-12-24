@@ -134,7 +134,54 @@ NodeGraph::switchInputs1and2ForSelectedNodes()
 void
 NodeGraph::centerOnItem(QGraphicsItem* item)
 {
+    pushViewHistory();
     centerOn(item);
+}
+
+static void
+applyViewState(NodeGraph* graph,
+               const NodeGraphViewState& state)
+{
+    graph->setTransform(QTransform::fromScale(state.zoom, state.zoom));
+    graph->centerOn(QPointF(state.centerX, state.centerY));
+}
+
+static NodeGraphViewState
+currentViewState(const NodeGraph* graph)
+{
+    const QPointF center = graph->mapToScene(graph->viewport()->rect().center());
+
+    return NodeGraphViewState(center.x(), center.y(), graph->transform().mapRect(QRectF(0, 0, 1, 1)).width());
+}
+
+void
+NodeGraph::pushViewHistory()
+{
+    _imp->_viewHistory.push(currentViewState(this));
+}
+
+void
+NodeGraph::navigateBack()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.back(currentViewState(this), &target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
+}
+
+void
+NodeGraph::navigateForward()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.forward(&target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
 }
 
 void
@@ -721,6 +768,7 @@ NodeGraph::centerOnAllNodes()
         return;
     }
     QRectF bbox(xmin, ymin, (xmax - xmin), (ymax - ymin));
+    pushViewHistory();
     fitInView(bbox, Qt::KeepAspectRatio);
 
     double currentZoomFactor = transform().mapRect( QRectF(0, 0, 1, 1) ).width();

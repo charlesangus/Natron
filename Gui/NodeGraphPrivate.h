@@ -66,6 +66,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphPickUp.h"
 #include "Gui/NodeGraphShake.h"
 #include "Gui/NodeGraphUndoRedo.h" // NodeGuiPtr
+#include "Gui/NodeGraphViewHistory.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -450,6 +451,7 @@ public:
     bool _bendPointsVisible;
     bool _knobLinksVisible;
     double _accumDelta;
+    NodeGraphViewHistory _viewHistory;
     bool _detailsVisible;
     QPointF _deltaSinceMousePress; //< mouse delta since last press
     // Where each node a drag has moved stood when the drag first moved it. Backdrop contents move

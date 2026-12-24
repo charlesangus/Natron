@@ -582,6 +582,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp

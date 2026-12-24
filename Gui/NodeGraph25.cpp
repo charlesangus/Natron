@@ -685,6 +685,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         popFindDialog(QCursor::pos());
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphRenameNode, modifiers, key)) {
         renameNode();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, modifiers, key)) {
+        navigateBack();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, modifiers, key)) {
+        navigateForward();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
         createAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {

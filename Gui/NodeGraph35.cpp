@@ -918,6 +918,16 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect( frameAllNodes, SIGNAL(triggered()), this, SLOT(centerOnAllNodes()) );
     viewMenu->addAction(frameAllNodes);
 
+    QAction* navigateBackAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack,
+                                                         kShortcutDescActionGraphNavigateBack, viewMenu);
+    QObject::connect(navigateBackAction, SIGNAL(triggered()), this, SLOT(navigateBack()));
+    viewMenu->addAction(navigateBackAction);
+
+    QAction* navigateForwardAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward,
+                                                            kShortcutDescActionGraphNavigateForward, viewMenu);
+    QObject::connect(navigateForwardAction, SIGNAL(triggered()), this, SLOT(navigateForward()));
+    viewMenu->addAction(navigateForwardAction);
+
     viewMenu->addSeparator();
     QAction* nextConflict = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict,
                                                    kShortcutDescActionGraphNextMergeConflict, viewMenu);

@@ -574,6 +574,14 @@ public Q_SLOTS:
 
     void centerOnAllNodes();
 
+    // Records the current view so navigateBack() can return to it. Called before a programmatic
+    // move of the view, never for manual panning or zooming.
+    void pushViewHistory();
+
+    void navigateBack();
+
+    void navigateForward();
+
     void toggleHideInputs();
 
     void popCreateNodeDialog();

@@ -753,6 +753,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphCreateLocalLink "createLocalLink"
 #define kShortcutDescActionGraphCreateLocalLink "Create Local Link"
 
+#define kShortcutIDActionGraphNavigateBack "navigateBack"
+#define kShortcutDescActionGraphNavigateBack "Navigate Back"
+
+#define kShortcutIDActionGraphNavigateForward "navigateForward"
+#define kShortcutDescActionGraphNavigateForward "Navigate Forward"
+
 #define kShortcutIDActionGraphConnectSelectedToLast "connectSelectedToLast"
 #define kShortcutDescActionGraphConnectSelectedToLast "Connect Later-Selected Nodes into First Selected"
 

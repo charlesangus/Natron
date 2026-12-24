@@ -21,12 +21,12 @@ Acceptance sketch:
 - A filter is Xformable: it gets USDLight's Transform group, since Rod and the cookie projector use it.
 
 ## Phase 1.1: Delegate probe
-- [ ] M779.P1.T1 — Probe which delegates honour light filters and filterLink (ab95423474, probe gate running)
+- [x] M779.P1.T1 — Probe which delegates honour light filters and filterLink (ab95423474, probe gate running)
   - files: Tests/Scene/USDLightFilterDelegates_Test.cpp (new), Engine/Nodes/Scene/RenderDelegates.{h,cpp}, Tests/SuiteProperties.cmake
   - approach: Mirror Tests/Scene/USDLightLinkDelegates_Test.cpp (bundledDelegates, Verdict, region levels, kSamePixel), on hand-authored stages with no node. Case a: a plain UsdLuxLightFilter on `light:filters`. Case b: UsdLuxLightFilter plus `moonray:class`=DecayLightFilter with near/far falloff. Case c: the same as a typed `MoonrayLightFilter` prim (the hats/lightfilter/lightfilter_decay.usd shape in hdMoonray f79febe). Case d: filterLink exclude in includes/excludes relationship mode. Case e: filterLink in membershipExpression mode. Each case prints a verdict per delegate. Add `honoursLightFilters(id)` / `honoursFilterLinks(id)` beside honoursLightLinks (RenderDelegates.cpp:210), set to what the probe finds, and assert them as TheConstantsMatchWhatEachDelegateRenders does. Add the suite's REQUIRE_GL/CYCLES/MOONRAY env as SuiteProperties.cmake:315-326 does. Old gtest: no GTEST_SKIP, no ASSERT_TRUE(ptr). Source reading predicts Storm, Cycles (cycles 40694da src/hydra/render_delegate.cpp sprim list) and Utility (UtilityRenderDelegate.cpp:778) ignore filters, having no lightFilter sprim. MoonRay picks the rdl2 class from `moonray:class` (lib/hydramoonray/LightFilter.cc:214) and links via lightFilterLink. Whether the hdMoonrayAdapters plugin (MoonrayLightFilter type) is bundled is unverified; case c answers it.
   - verify: the suite passes under the remote gate with MoonRay and Cycles required, and prints the table
   - size: L
-- [ ] M779.P1.T2 — Record the probe table and file follow-ups
+- [x] M779.P1.T2 — Record the probe table and file follow-ups (table in Decisions; follow-ups filed)
   - files: this milestone's `## Decisions`, .plan/PLAN/INBOX.md
   - approach: Record per-delegate verdicts for filters and filterLink, and which prim form (b or c) MoonRay needs. Record which filterLink mode works. File one follow-up per ignoring delegate.
   - verify: Decisions carries the table; check-plan.py is clean
@@ -58,7 +58,7 @@ Acceptance sketch:
   - approach: One Type entry per manifest class. Knobs for every attribute, grouped per manifest groups and hidden per type (USDLight::refreshKnobVisibility, USDLight.cpp:527). Author `moonray:<attr>` and `moonray:class` on the prim form P1.T2 chose. Binding attributes follow Edge cases.
   - verify: the unit test covers every class's attributes and the Cookie texture connection
   - size: L
-- [ ] M779.P2.T3 — Includes and Excludes author filterLink (1677988636, awaiting gate; patterns match the own stage, no membershipExpression yet)
+- [x] M779.P2.T3 — Includes and Excludes author filterLink (1677988636, gate2 51472111798; patterns match the own stage, no membershipExpression yet)
   - files: USDLightFilter.{h,cpp}, USDLightFilter_Test.cpp
   - approach: PrimSelector knobs `includes`/`excludes`, set through UsdLuxLightFilter::GetFilterLinkCollectionAPI. Plain paths go to includes/excludes relationships as given. Other patterns per the branch line above.
   - verify: the unit test covers blank, plain, excluded-and-included and pattern cases

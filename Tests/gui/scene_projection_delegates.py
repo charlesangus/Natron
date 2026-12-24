@@ -134,15 +134,16 @@ try:
             prop("natronSceneDrawnSamples"), prop("natronSceneSamples"), prop("natronSceneRefineConverged"))
 
     def refine_done(after_restarts=None):
-        """True once a progressive render drew all the samples it rendered; a view with none (-1) has nothing to
-        wait for, a missing property is not done. With after_restarts, the render must also have restarted since."""
+        """True once a progressive render drew all the samples it rendered, and, with after_restarts, restarted since.
+        A non-progressive view (-1 samples) has no sample count or restart counter, so it is done at once and the
+        caller's picture comparison is the only signal; a missing property is not done."""
         samples = prop("natronSceneSamples")
         if samples is None:
             return False
-        if after_restarts is not None and not (prop("natronSceneRestartCount") or 0) > after_restarts:
-            return False
         if samples < 0:
             return True
+        if after_restarts is not None and not (prop("natronSceneRestartCount") or 0) > after_restarts:
+            return False
         return bool(prop("natronSceneRefineConverged")) and prop("natronSceneDrawnSamples") == samples
 
     def grab_view():

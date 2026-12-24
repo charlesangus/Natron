@@ -1125,6 +1125,7 @@ future core work has solid ground to build on.
 | M1061 | Lens Maps In Mesh Texture Bake | todo |  |  |  |  |  | [M1061-lens-maps-in-mesh-texture-bake.md](PLAN/MILESTONES/M1061-lens-maps-in-mesh-texture-bake.md) |
 | M1062 | ImageWrangle Code Editor | todo |  |  |  |  |  | [M1062-imagewrangle-code-editor.md](PLAN/MILESTONES/M1062-imagewrangle-code-editor.md) |
 | M1063 | Pipe Hint Colour Check After Drag Preview | todo |  |  |  |  |  | [M1063-pipe-hint-colour-check-after-drag-preview.md](PLAN/MILESTONES/M1063-pipe-hint-colour-check-after-drag-preview.md) |
+| M1064 | Sub-Pixel Traced Lens Kernel Placement | todo |  |  |  |  |  | [M1064-sub-pixel-traced-lens-kernel-placement.md](PLAN/MILESTONES/M1064-sub-pixel-traced-lens-kernel-placement.md) |
 
 # Epics
 

@@ -32,15 +32,17 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare",
-    "MetadataContribute", "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView",
-    "OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBuoyancy",
-    "PyroDiffuse", "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen",
-    "PyroShred", "PyroSolver", "PyroSource", "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read",
-    "RemoveLayers", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBActivate",
-    "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
-    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur",
-    "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeVisualize", "VolumeWrangle",
+    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte", "EdgeClamp", "EdgeDetail", "EdgeDistort",
+    "EdgePushVector", "EdgeSmear", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy",
+    "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
+    "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBuoyancy", "PyroDiffuse", "PyroDissipate",
+    "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSolver",
+    "PyroSource", "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers",
+    "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDMaterialSettings",
+    "USDRenderGeometrySettings", "USDTexturePaint", "VDBActivate", "VDBAnalysis", "VDBCombine", "VDBConvert",
+    "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
+    "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur", "VolumeRasterizeAttributes", "VolumeSharpen",
+    "VolumeVisualize", "VolumeWrangle",
 })
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.

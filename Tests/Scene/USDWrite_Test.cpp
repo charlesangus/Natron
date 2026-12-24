@@ -1468,7 +1468,7 @@ TEST_F(USDWriteVdbMapTest, TheGridIsExportedBesideTheLayer)
         // The sidecar is written directly, not through the disk cache.
         EXPECT_EQ(cached, fileNames(QString::fromStdString(geoVDBCacheDirectory()))) << name.toStdString();
 
-        const QString texturesDir = tmp.path() + QString::fromUtf8("/out/") + name + QString::fromUtf8("_textures");
+        const QString texturesDir = path + QString::fromUtf8("_textures");
         EXPECT_EQ(QStringList() << QString::fromUtf8("Smoke1_density.vdb"), fileNames(texturesDir));
         PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
         ASSERT_TRUE(bool(stage));
@@ -1476,7 +1476,7 @@ TEST_F(USDWriteVdbMapTest, TheGridIsExportedBesideTheLayer)
         ASSERT_TRUE(bool(texture));
         PXR_NS::SdfAssetPath asset;
         ASSERT_TRUE(texture.Get(&asset));
-        EXPECT_EQ("./" + name.toStdString() + "_textures/Smoke1_density.vdb", asset.GetAssetPath());
+        EXPECT_EQ("./" + name.toStdString() + ".usda_textures/Smoke1_density.vdb", asset.GetAssetPath());
         const std::string exported = asset.GetResolvedPath();
         EXPECT_EQ(cleanAbsolute(texturesDir + QString::fromUtf8("/Smoke1_density.vdb")).toStdString(), QDir::cleanPath(QString::fromStdString(exported)).toStdString());
 
@@ -1509,7 +1509,7 @@ TEST_F(USDWriteVdbMapTest, AGridNoLongerHeldWarnsAsSuch)
     ASSERT_TRUE(writer && getWriter(writer));
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
 
-    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/later_textures")).exists());
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/later.usda_textures")).exists());
     ASSERT_TRUE(writer->hasPersistentMessage());
     QString message;
     int type = 0;
@@ -1530,7 +1530,7 @@ TEST_F(USDWriteVdbMapTest, AGridLeftUnexportedWarnsAsAVdbMap)
     getKnob<KnobBool>(writer, kUSDWriteParamExportLiveTextures)->setValue(false);
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
 
-    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene_textures")).exists());
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene.usda_textures")).exists());
     ASSERT_TRUE(writer->hasPersistentMessage());
     QString message;
     int type = 0;
@@ -4851,7 +4851,7 @@ TEST_F(USDWriteTest, AServedVolumeIsExportedWithoutTheOnesGrid)
 
     const std::string copied = exportedFieldFile(copiedPath);
     ASSERT_FALSE(copied.empty());
-    const QString texturesDir = cleanAbsolute(tmp.path() + QString::fromUtf8("/copied/scene_textures"));
+    const QString texturesDir = cleanAbsolute(tmp.path() + QString::fromUtf8("/copied/scene.usda_textures"));
     EXPECT_EQ(texturesDir.toStdString(), QFileInfo(QString::fromStdString(copied)).absolutePath().toStdString());
 
     std::vector<std::string> names;

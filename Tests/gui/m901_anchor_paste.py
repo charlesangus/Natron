@@ -378,7 +378,10 @@ try:
         if anchors:
             moved = anchors[0]
             check(value(moved, "anchorId") == anchor_id, "the cut anchor kept its anchorId (got %r)" % (value(moved, "anchorId"),))
-            check(input_name(moved) == read_name, "the moved anchor is fed by the Read")
+            # Paste restores inputs only between pasted nodes, as for any node, so the Read left
+            # outside the clipboard no longer feeds the anchor.
+            check(input_name(moved) is None,
+                  "the moved anchor lost its outside input like any pasted node (got %r)" % (input_name(moved),))
             moved_name = moved.getScriptName()
             ok = yield ("until", lambda: all(input_name(app.getNode(n)) == moved_name for n in all_links), 10.0)
             check(ok, "every link stays connected to the moved anchor")

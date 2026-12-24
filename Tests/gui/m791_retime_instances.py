@@ -2,11 +2,12 @@
 in Storm and in Cycles.
 
 Graph: USDRead of a generated stage (a long-lens camera, a dome light, and a point instancer of six
-instances of one yellow blade whose scale and rotation are animated over a 24 frame loop) into
+instances of one thin blade with a yellow UsdPreviewSurface, whose scale and rotation are animated over
+a 24 frame loop) into
 USDRetimeInstances (Retime Using Random Values, 24 frame offsets from 0 to 23, time scale fixed at 1)
 into USDRenderSettings (renderer under test, 960x360) into USDRender, with a Write on the USDRender.
 Where the instances' blades sit in the picture is known from the camera, so each instance has a
-column of the image to itself.
+column of the image to itself, wide enough that a blade leaning its furthest stays inside it.
 
 Checks:
   - a probe USDWrite flattening the retimed scene at frame 1 shows the instancer with more than one
@@ -17,6 +18,8 @@ Checks:
       without the node (the USDRenderSettings fed by the USDRead) at frame 13: every column holds a
         blade and no two columns differ by more than SAME_TOLERANCE pixels, since every instance is in
         step;
+    two columns differ at a blade pixel of one that has no blade pixel of the other within
+    EDGE_SLACK pixels, so antialiased edges falling a fraction of a pixel apart do not count;
       with the node at frames 1 and 13: every column holds a blade, at least half of the pairs of
         columns differ by DIFFER_MIN pixels or more, and the most different pair by MIN_SPREAD or more,
         since the instances are in different phases.
@@ -43,7 +46,7 @@ FRAMES = (1, 13)
 BASE_FRAME = 13
 
 INSTANCES = 6
-SPACING = 2.6
+SPACING = 3.2
 PIXELS_PER_UNIT = 40.0
 COLUMN_HALF_WIDTH = int(SPACING * PIXELS_PER_UNIT / 2)
 LOOP_FRAMES = 24
@@ -52,6 +55,7 @@ LAST_SAMPLE = 2 * LOOP_FRAMES
 
 BACKGROUND_TOLERANCE = 48
 MIN_BLADE_PIXELS = 150
+EDGE_SLACK = 1
 SAME_TOLERANCE = 24
 DIFFER_MIN = 48
 MIN_SPREAD = 150
@@ -65,13 +69,18 @@ INSTANCER = "/World/Inst"
 def make_stage():
     """The scene: the blade rocks by up to 30 degrees while its height breathes, both on the same 24
     frame loop. A plain sine would give two phases the same pose; with the height out of step with the
-    rocking, every phase of the loop is a pose of its own."""
+    rocking, every phase of the loop is a pose of its own.
+
+    The blade's colour comes from a material rather than displayColor, because Cycles' Hydra delegate
+    gives a constant displayColor to the first instance of a prototype only. The blade is thin in depth
+    so that the long lens shows no side faces on the off-centre instances, which would make columns
+    that are in step differ."""
     rotations = []
     scales = []
     for t in range(FIRST_SAMPLE, LAST_SAMPLE + 1):
         phase = 2.0 * math.pi * t / LOOP_FRAMES
         rotations.append("%d: %.4f" % (t, 30.0 * math.sin(phase)))
-        scales.append("%d: (0.15, %.4f, 0.15)" % (t, 1.0 + 0.25 * math.cos(phase)))
+        scales.append("%d: (0.15, %.4f, 0.02)" % (t, 1.0 + 0.25 * math.cos(phase)))
     positions = ", ".join("(%.3f, 0, 0)" % ((i - (INSTANCES - 1) / 2.0) * SPACING) for i in range(INSTANCES))
     indices = ", ".join("0" for _ in range(INSTANCES))
     return """#usda 1.0
@@ -100,6 +109,22 @@ def Xform "World"
         float inputs:intensity = 1
     }
 
+    def Scope "Looks"
+    {
+        def Material "Yellow"
+        {
+            token outputs:surface.connect = </World/Looks/Yellow/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.9, 0.8, 0.1)
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+        }
+    }
+
     def PointInstancer "Inst"
     {
         rel prototypes = [</World/Inst/Prototypes/Blade>]
@@ -118,9 +143,11 @@ def Xform "World"
                 }
                 uniform token[] xformOpOrder = ["xformOp:rotateZ", "xformOp:scale"]
 
-                def Cube "Geo"
+                def Cube "Geo" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
                 {
-                    color3f[] primvars:displayColor = [(0.9, 0.8, 0.1)]
+                    rel material:binding = </World/Looks/Yellow>
                     double3 xformOp:translate = (0, 1, 0)
                     uniform token[] xformOpOrder = ["xformOp:translate"]
                 }
@@ -242,8 +269,9 @@ try:
         return [int(round(width / 2.0 + (i - (INSTANCES - 1) / 2.0) * SPACING * PIXELS_PER_UNIT)) for i in range(INSTANCES)]
 
     def blade_masks(path):
-        """One list per instance column of rows of booleans, true where the pixel is not the background,
-        which is the median colour of the image border; or None when the image cannot be read."""
+        """One set per instance column of the (row, column offset) of its pixels that are not the
+        background, which is the median colour of the image border; or None when the image cannot be
+        read."""
         image = QImage(path)
         if image.isNull():
             return None
@@ -265,28 +293,27 @@ try:
               median([c.blue() for c in edge]), median([c.alpha() for c in edge])]
         columns = []
         for cx in column_centres(width):
-            rows = []
+            hits = set()
             for y in range(height):
-                row = []
-                for x in range(cx - COLUMN_HALF_WIDTH, cx + COLUMN_HALF_WIDTH):
-                    if x < 0 or x >= width:
-                        row.append(False)
-                        continue
+                for x in range(max(0, cx - COLUMN_HALF_WIDTH), min(width, cx + COLUMN_HALF_WIDTH)):
                     c = image.pixelColor(x, y)
-                    row.append(max(abs(c.red() - bg[0]), abs(c.green() - bg[1]), abs(c.blue() - bg[2]),
-                                   abs(c.alpha() - bg[3])) > BACKGROUND_TOLERANCE)
-                rows.append(row)
-            columns.append(rows)
+                    if max(abs(c.red() - bg[0]), abs(c.green() - bg[1]), abs(c.blue() - bg[2]),
+                           abs(c.alpha() - bg[3])) > BACKGROUND_TOLERANCE:
+                        hits.add((y, x - cx))
+            columns.append(hits)
         return columns
 
     def blade_pixels(column):
-        return sum(sum(1 for hit in row if hit) for row in column)
+        return len(column)
 
-    def column_difference(a, b):
-        return sum(sum(1 for p, q in zip(ra, rb) if p != q) for ra, rb in zip(a, b))
+    def widened(column):
+        return set((y + dy, x + dx) for y, x in column
+                   for dy in range(-EDGE_SLACK, EDGE_SLACK + 1) for dx in range(-EDGE_SLACK, EDGE_SLACK + 1))
 
     def pair_differences(masks):
-        return [column_difference(masks[i], masks[j]) for i in range(len(masks)) for j in range(i + 1, len(masks))]
+        wide = [widened(m) for m in masks]
+        return [len(masks[i] - wide[j]) + len(masks[j] - wide[i])
+                for i in range(len(masks)) for j in range(i + 1, len(masks))]
 
     def judge(label, path, in_step):
         masks = blade_masks(path)

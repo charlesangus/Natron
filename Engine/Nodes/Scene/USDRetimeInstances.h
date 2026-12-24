@@ -42,7 +42,7 @@
 #define kUSDRetimeInstancesParamRetimeUsing "retimeUsing"
 #define kUSDRetimeInstancesParamInstanceValues "instanceValues"
 #define kUSDRetimeInstancesParamRetimeMethod "retimeMethod"
-#define kUSDRetimeInstancesParamMatchById "matchById"
+#define kUSDRetimeInstancesParamMatchById "matchByID"
 #define kUSDRetimeInstancesParamGroup "group"
 #define kUSDRetimeInstancesParamRetimePrototypes "retimePrototypes"
 #define kUSDRetimeInstancesParamRetimeTransforms "retimeTransforms"

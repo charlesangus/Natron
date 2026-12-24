@@ -54,7 +54,8 @@
   },
   "maxEvaluations": 300,
   "sources": [
-    "https://www.nacinc.jp/wp-content/uploads/2014/12/ultraprime_catalog.pdf"
+    "https://www.nacinc.jp/wp-content/uploads/2014/12/ultraprime_catalog.pdf",
+    "JP 1993-157964 Example 1"
   ],
   "meta": {
     "product": "Zeiss-style Ultra Prime 85mm T1.9",

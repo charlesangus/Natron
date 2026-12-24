@@ -48,7 +48,8 @@
   },
   "maxEvaluations": 3000,
   "sources": [
-    "https://www.cinelenswiki.com/"
+    "https://www.cinelenswiki.com/",
+    "US 4,508,434 Example 1"
   ],
   "meta": {
     "product": "Canon-style K35 85mm T1.4",

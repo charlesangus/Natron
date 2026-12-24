@@ -23,11 +23,12 @@
   "maxEvaluations": 0,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/75-mm-35-nas-4-18",
-    "https://patents.google.com/patent/US2821110A/en"
+    "https://patents.google.com/patent/US2821110A/en",
+    "https://patents.google.com/patent/US1998704A"
   ],
   "meta": {
     "product": "Assembly: LOMO-style 35 NAS 4-18 75mm T2.4 2x",
-    "basis": "US 2,821,110 Ex. I + Sonnar 85mm f/2",
+    "basis": "US 2,821,110 Ex. I + Sonnar 85mm f/2 (US 1,998,704 Example I)",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
     "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
   }

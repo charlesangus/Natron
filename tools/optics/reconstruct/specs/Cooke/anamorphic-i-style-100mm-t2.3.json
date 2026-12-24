@@ -62,7 +62,7 @@
       19
     ]
   },
-  "seedCharacter": "The 100 mm 2x reconstruction in this library (cylinder group ahead of a Speed Panchro-type base); chosen as the nearest 2x 100 mm design.",
+  "seedCharacter": "The 100 mm 2x reconstruction in this library (the US 2,932,236 cylinder group ahead of a Xenon 2/50 base, CH 352844 Example 1); chosen as the nearest 2x 100 mm design.",
   "bounds": {
     "minRadius": 25.0
   },
@@ -70,7 +70,8 @@
   "maxEvaluations": 800,
   "sources": [
     "https://cookeoptics.com/wp-content/uploads/2022/10/COOKE_Anamorphic-i-S35_Specification_110222.pdf",
-    "https://patents.google.com/patent/US9341827B2/en"
+    "https://patents.google.com/patent/US2932236A/en",
+    "CH 352844 Example 1"
   ],
   "meta": {
     "product": "Cooke Anamorphic/i-style 100mm T2.3",
@@ -81,6 +82,6 @@
     "efl": 100,
     "fnum": 2.091,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Cooke Anamorphic/i S35 specification 110222): 100 mm, T2.3, 2x, 205 mm front to PL mount, 110 mm max front diameter (clear taken as 0.8 of it), MOD 1200 mm, angle of view H25.7 / V10.7 deg giving a 22.8 x 18.7 mm gate; coverage optimised for 31.1 mm; frame from the 100 mm's angle of view. Element count not published; the layout is the family's own patent design (the 40 mm), scaled and re-optimised. The 40 mm patent design loses its edge rays when scaled to 100 mm, so a 2x 100 mm design is used instead."
+    "notes": "Published specs (Cooke Anamorphic/i S35 specification 110222): 100 mm, T2.3, 2x, 205 mm front to PL mount, 110 mm max front diameter (clear taken as 0.8 of it), MOD 1200 mm, angle of view H25.7 / V10.7 deg giving a 22.8 x 18.7 mm gate; coverage optimised for 31.1 mm; frame from the 100 mm's angle of view. Element count not published. The 40 mm patent design (US 9,341,827) loses its edge rays when scaled to 100 mm, so a 2x 100 mm design is used instead."
   }
 }

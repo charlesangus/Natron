@@ -74,7 +74,8 @@
   },
   "maxEvaluations": 400,
   "sources": [
-    "https://www.cinelenswiki.com/"
+    "https://www.cinelenswiki.com/",
+    "JP 2019-117419 Ex 1"
   ],
   "meta": {
     "product": "Canon-style K35 18mm T1.5",

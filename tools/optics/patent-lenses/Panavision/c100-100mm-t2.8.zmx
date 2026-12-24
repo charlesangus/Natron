@@ -2,7 +2,7 @@
 #META confidence: reconstructed
 #META basis: US 2,932,236 + Xenon 50mm f/2 (CH 352844 Example 1)
 #META method: optimised
-#META source: https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf, http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf, https://patents.google.com/patent/US2932236A/en
+#META source: https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf, http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf, https://patents.google.com/patent/US2932236A/en, CH 352844 Example 1
 #META character: Plausible design matching published specs; not the manufacturer's prescription. Front cylinder attachment ahead of a double-Gauss base; vertical oval bokeh. The focus-coupled astigmatizer of the real lens is not modelled. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
 #META efl: 100
 #META fnum: 2.55

@@ -58,8 +58,9 @@ def cell(text):
 
 
 def sources(meta):
-    urls = [url.strip() for url in meta["source"].split(",")]
-    return ", ".join("[%d](%s)" % (i, url) for i, url in enumerate(urls, 1))
+    # Some of the links have commas in them, so only a comma and a space ends a source.
+    items = re.split(r",\s+", meta["source"])
+    return ", ".join("[%d](%s)" % (i, item) if item.startswith("http") else item for i, item in enumerate(items, 1))
 
 
 def table(head, rows):

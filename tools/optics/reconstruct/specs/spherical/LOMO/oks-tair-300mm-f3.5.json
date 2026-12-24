@@ -38,7 +38,8 @@
   },
   "maxEvaluations": 3000,
   "sources": [
-    "https://www.lallement.com/pictures/files.htm"
+    "https://www.lallement.com/pictures/files.htm",
+    "https://new.fips.ru/registers-doc-view/fips_servlet?DB=RUPAT&DocNumber=78122&TypeFile=html"
   ],
   "meta": {
     "product": "LOMO Tair-style 300mm f/3.5",

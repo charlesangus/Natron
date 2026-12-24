@@ -1,5 +1,6 @@
 """The lens browser's patent and reconstructed designs: the Patents and Reconstructions filter lists
-only lenses tagged "(patent)" or "(reconstruction)", and a vintage, a Zeiss and an anamorphic lens each
+only lenses tagged "(patent)" or "(reconstruction)" and the two database lenses that also go by a cine
+lens's name, which carry no tag, and a vintage, a Zeiss and an anamorphic lens each
 show their cross-section and the details that say where the design came from. A reconstruction's details
 say it is not the manufacturer's prescription. OK writes the last lens into the node's lens knob.
 
@@ -24,6 +25,7 @@ PLUGIN_LENS = "ZDefocus"
 MIN_PATENT_LENSES = 95
 FILTER_YES = 1
 TAGS = ("(patent)", "(reconstruction)")
+RENAMED = {"Canon/Canon K35 24mm T1.5": "Canon K35 24mm T1.5", "Canon/Canon K35 50mm T1.3": "Canon K35 50mm T1.3"}
 NOT_THE_MAKERS = "not the manufacturer's prescription"
 LENSES = (
     ("vintage", "Voigtlander/petzval-portrait-100mm-f3.4", "(patent)", "likely", "No"),
@@ -66,7 +68,7 @@ try:
         node = app.createNode(PLUGIN_LENS, -1, None, {})
         require(node is not None, "create " + PLUGIN_LENS, gt.plugin_problem(PLUGIN_LENS))
         lens = node.getParam("lens")
-        node.getParam("lensModel").set("Database")
+        node.getParam("lensModel").set("database")
         yield ("sleep", SETTLE_MS)
 
         gt.section("open")
@@ -93,8 +95,8 @@ try:
         ids = listed(table, Qt.UserRole)
         check(MIN_PATENT_LENSES <= len(ids) < total,
               "the filter leaves the patent designs: %d of %d lenses" % (len(ids), total))
-        untagged = [n for n in names if not n.endswith(TAGS)]
-        check(not untagged, "every listed lens is tagged patent or reconstruction: %r" % untagged[:5])
+        untagged = {i: n for i, n in zip(ids, names) if not n.endswith(TAGS)}
+        check(untagged == RENAMED, "every listed lens but the renamed ones is tagged: %r" % sorted(untagged.values())[:5])
 
         drawn = {}
         for kind, lens_id, tag, confidence, anamorphic in LENSES:
@@ -111,7 +113,7 @@ try:
             check("Error" not in text, "%s loads without an error" % lens_id)
             check("Confidence %s" % confidence in text, "%s shows its confidence, %s" % (lens_id, confidence))
             check("Anamorphic %s" % anamorphic in text, "%s shows Anamorphic %s" % (lens_id, anamorphic))
-            check("Character" in text and "Patent Source" in text, "%s shows its character and source" % lens_id)
+            check("Character" in text and "Sources" in text, "%s shows its character and sources" % lens_id)
             check((NOT_THE_MAKERS in text) == (tag == "(reconstruction)"),
                   "%s says it is not the maker's design only if it is a reconstruction" % lens_id)
             drawn[lens_id] = diagram.grab().toImage()

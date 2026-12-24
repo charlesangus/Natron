@@ -388,6 +388,32 @@ TEST(OpticsZemax, AFileWithoutAnImageSurfaceKeepsItsLastSurface)
     EXPECT_DOUBLE_EQ(*lens.imageDistance, 30.);
 }
 
+TEST(OpticsZemax, CurvedImageSurfaceIsTheImage)
+{
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/curved-image.zmx", &lens, &error)) << error.text();
+    ASSERT_EQ(lens.surfaces.size(), 3u);
+    EXPECT_DOUBLE_EQ(lens.surfaces[1].curvature, -0.02);
+    EXPECT_EQ(lens.surfaces[2].type, SurfaceType::Stop);
+    ASSERT_TRUE(lens.imageDistance.has_value());
+    EXPECT_DOUBLE_EQ(*lens.imageDistance, 45.);
+}
+
+TEST(OpticsZemax, ACurvedRearFaceOnTheImageIsKept)
+{
+    const std::string text = "SURF 1\n  STOP\n  DISZ 10\n  DIAM 4\n"
+                             "SURF 2\n  CURV 0.1\n  DISZ 2\n  GLAS ___BLANK 1 0 1.5 60\n  DIAM 5\n"
+                             "SURF 3\n  CURV -0.05\n  DISZ 0\n  DIAM 5\n";
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(text, &lens, &error)) << error.text();
+    ASSERT_EQ(lens.surfaces.size(), 3u);
+    EXPECT_DOUBLE_EQ(lens.surfaces[2].curvature, -0.05);
+    ASSERT_TRUE(lens.imageDistance.has_value());
+    EXPECT_DOUBLE_EQ(*lens.imageDistance, 0.);
+}
+
 TEST(OpticsZemax, StopWithoutSemiDiameterIsAnError)
 {
     const std::string text = "SURF 0\n  DISZ INFINITY\n"

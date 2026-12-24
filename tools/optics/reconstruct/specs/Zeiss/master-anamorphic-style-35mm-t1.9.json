@@ -59,7 +59,7 @@
   "maxEvaluations": 1200,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
-    "https://patents.google.com/patent/US8858099B2/en"
+    "https://patents.google.com/patent/US12379576B2/en"
   ],
   "meta": {
     "product": "Master Anamorphic-style 35mm T1.9",
@@ -71,6 +71,6 @@
     "fnum": 1.727,
     "blades": 15,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (ARRI leaflet 2015): 35 mm, T1.9, 2x, 183 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.75 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published; the layout is the family's own patent design (the 50 mm), scaled and re-optimised. The 50 mm patent design loses its edge rays when scaled to 35 mm, so the 40 mm 2x design is used instead."
+    "notes": "Published specs (ARRI leaflet 2015): 35 mm, T1.9, 2x, 183 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.75 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published. The 50 mm patent design (US 8,858,099) loses its edge rays when scaled to 35 mm, so the 40 mm 2x design is used instead."
   }
 }

@@ -730,7 +730,7 @@ LensBrowser::onSelectionChanged()
             row(tr("Recommended Blades"), QString::number(info->blades));
         }
         if (!info->sourceUrl.empty()) {
-            row(tr("Patent Source"), QString::fromStdString(info->sourceUrl));
+            row(tr("Sources"), QString::fromStdString(info->sourceUrl));
         }
         if (!info->notes.empty()) {
             row(tr("Notes"), QString::fromStdString(info->notes));

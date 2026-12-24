@@ -14,7 +14,7 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 | `confidence` | yes | `confirmed`, `likely` or `reconstructed`. `likely` needs a `source` that ties the patent to the product. `reconstructed` marks a design assembled from published starting designs rather than transcribed from one patent example. |
 | `basis` | reconstructed only | The starting designs, for example `US 2,821,110 Ex. I + US 2,532,751 Ex. 1`. |
 | `method` | reconstructed only | How the starting designs became the prescription: `composed` or `optimised`. |
-| `source` | yes | A URL for the patent and the product link. |
+| `source` | yes | A link to the patent and the product link, separated by a comma and a space. A reconstruction names every design it started from, by link or, where no link is recorded, by number and example (`US 4,143,944 Example 1`), and the pages its published figures come from. |
 | `blades` | no | The recommended aperture blade count, a positive integer. The browser shows it; the node's `blades` knob is not set from it. |
 | `character` | no | A one-line note on the lens's rendering character. |
 | `efl` | no | The focal length the source states, in mm, scaled with the prescription. The tests trace the lens and expect its paraxial focal length within 2% of this; for an anamorphic lens, the focal length in Y. |

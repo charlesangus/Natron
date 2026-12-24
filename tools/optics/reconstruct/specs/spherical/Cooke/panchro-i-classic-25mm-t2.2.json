@@ -55,11 +55,12 @@
   },
   "sources": [
     "https://www.cinelenswiki.com/",
-    "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"
+    "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf",
+    "https://patents.google.com/patent/US1955591A/en"
   ],
   "meta": {
     "product": "Cooke-style Panchro/i Classic 25mm T2.2",
-    "basis": "Speed Panchro 25 mm with modern glass, scaled to the published focal length and T-stop and re-optimised",
+    "basis": "US 1,955,591 (Speed Panchro 25 mm) with modern glass, scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",

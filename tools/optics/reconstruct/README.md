@@ -79,7 +79,7 @@ For compose mode, that is the attachment followed by the prime.
   "bounds": {"minRadius": 12.5, "maxThickness": 50, "nd": [1.45, 2.0], "vd": [18, 95], "conic": [-10, 10], "asphereDeparture": 1.0},
   "glassVendor": "Schott",
   "maxEvaluations": 200,
-  "sources": ["<patent URL>", "<spec sheet URL>"],
+  "sources": ["<spec sheet URL>", "<URL or number of each starting design>"],
   "meta": {
     "product": "...", "basis": "US x,xxx,xxx", "blades": 9, "imageCircle": 31.1, "frame": "21.95x18.6",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. ...",
@@ -432,7 +432,7 @@ Master Anamorphic's 0.79.
 ## What the output says
 
 Every reconstruction is marked `#META confidence: reconstructed`, with `method: composed` or
-`method: optimised`, the `basis` and the `source` URLs. Every key of the spec's `meta` goes to the
+`method: optimised`, the `basis` and the `source` links. Every key of the spec's `meta` goes to the
 output, in the converter's order: those `tools/optics/patent-lenses/README.md` lists, and no others.
 `product`, `basis` and `character` are required. `source`, `efl`, `fnum` and `squeeze` default to the
 spec's `sources` and targets. `confidence` can only be `reconstructed` and `method` must match

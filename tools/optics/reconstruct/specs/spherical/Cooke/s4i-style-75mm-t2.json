@@ -55,7 +55,8 @@
   "maxEvaluations": 300,
   "sources": [
     "https://www.cinelenswiki.com/",
-    "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"
+    "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf",
+    "JP 1993-157964 Example 1"
   ],
   "meta": {
     "product": "Cooke-style S4/i 75mm T2",

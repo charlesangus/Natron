@@ -2,7 +2,7 @@
 #META confidence: reconstructed
 #META basis: this library's Orion-style 40 mm reconstruction, re-optimised to the published data
 #META method: optimised
-#META source: https://www.laowacine.com, https://patents.google.com/patent/US8858099B2/en
+#META source: https://www.laowacine.com, https://patents.google.com/patent/US12379576B2/en
 #META blades: 10
 #META character: Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.
 #META efl: 45

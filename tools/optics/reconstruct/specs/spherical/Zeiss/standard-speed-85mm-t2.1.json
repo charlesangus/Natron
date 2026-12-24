@@ -47,7 +47,8 @@
   },
   "maxEvaluations": 300,
   "sources": [
-    "https://www.cinelenswiki.com/"
+    "https://www.cinelenswiki.com/",
+    "JP 1995-209571 Example 2"
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 85mm T2.1",

@@ -44,7 +44,8 @@
   "maxEvaluations": 300,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
-    "https://www.abelcine.com/buy/lenses-accessories/cine-lenses/arri-zeiss-50mm-master-anamorphic-prime-lds-t19-pl-mount"
+    "https://www.abelcine.com/buy/lenses-accessories/cine-lenses/arri-zeiss-50mm-master-anamorphic-prime-lds-t19-pl-mount",
+    "https://patents.google.com/patent/US12379576B2/en"
   ],
   "calibration": {
     "reference": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",

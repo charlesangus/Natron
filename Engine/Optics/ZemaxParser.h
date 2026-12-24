@@ -38,8 +38,9 @@
  * XASPHERE with nonzero PARM coefficients reads them as EVENASPH does and must have no nonzero XDAT
  * coefficients. Numbers must be finite; only DISZ may be
  * INFINITY. Surface 0, the object, and any surface spaced at infinity are dropped; a last surface
- * that is a glass-free plane is the image plane and sets Prescription::imageDistance; a file that ends
- * on a curved or glass surface has no image surface, and that surface's spacing is the image distance. A surface without CURV is a plane. Files
+ * that is a glass-free plane is the image plane and sets Prescription::imageDistance. So is a curved
+ * last surface with air on both sides and no spacing, taken flat at its vertex. Any other last surface
+ * belongs to the lens, and its spacing is the image distance. A surface without CURV is a plane. Files
  * may be UTF-8 or UTF-16.
  */
 

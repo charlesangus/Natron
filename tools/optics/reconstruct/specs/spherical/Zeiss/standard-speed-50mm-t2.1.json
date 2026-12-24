@@ -48,7 +48,8 @@
   },
   "maxEvaluations": 300,
   "sources": [
-    "https://www.cinelenswiki.com/"
+    "https://www.cinelenswiki.com/",
+    "https://uspto.report/patent/grant/3,874,771"
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 50mm T2.1",

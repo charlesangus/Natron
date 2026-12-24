@@ -58,7 +58,8 @@
   },
   "maxEvaluations": 300,
   "sources": [
-    "https://www.cinelenswiki.com/"
+    "https://www.cinelenswiki.com/",
+    "US 3,830,559 Example 1"
   ],
   "meta": {
     "product": "Zeiss-style Standard Speed 24mm T2.1",

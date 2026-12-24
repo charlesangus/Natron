@@ -523,7 +523,10 @@ namespace Optics {
             return fail(error, lineNumber, "no lens surfaces before the image surface");
         }
         const Surface& last = kept.back();
-        const bool lastIsImage = last.type == SurfaceType::Standard && last.curvature == 0. && !last.isGlass();
+        const bool lastIsFlat = last.type == SurfaceType::Standard && last.curvature == 0.;
+        // Light does not bend at a surface with air on both sides, so a curved one is the image, not a lens face.
+        const bool lastIsCurvedImage = last.type != SurfaceType::Stop && !kept[kept.size() - 2].isGlass() && last.spacing == 0.;
+        const bool lastIsImage = !last.isGlass() && (lastIsFlat || lastIsCurvedImage);
         if (lastIsImage) {
             lens.imageDistance = kept[kept.size() - 2].spacing;
             kept.pop_back();

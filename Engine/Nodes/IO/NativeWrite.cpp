@@ -79,6 +79,7 @@
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/Settings.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1227,6 +1228,16 @@ NativeWrite::initializeKnobs()
     page->addKnob(reload);
     _reload = reload;
 
+    KnobStringPtr statusKnob = createKnob<KnobString>(tr("Read Back Status"));
+    statusKnob->setName("readBackStatus");
+    statusKnob->setHintToolTip(tr("Whether the node outputs the written file or needs a render first."));
+    statusKnob->setAsLabel();
+    statusKnob->setEvaluateOnChange(false);
+    statusKnob->setIsPersistent(false);
+    statusKnob->setSecret(true);
+    page->addKnob(statusKnob);
+    _readBackStatusKnob = statusKnob;
+
     // A render can keep this effect alive after its node is destroyed, and purging caches or refreshing
     // a menu then reaches the node, so the node scopes the connections. A render thread may also drop
     // the last reference while a slot is about to run on the main thread, so the slots hold the node,
@@ -1594,6 +1605,14 @@ NativeWrite::readBackActive() const
     return readBack && readBack->getValue() && readBackAvailable() && !isDoingSequentialRender();
 }
 
+bool
+NativeWrite::servesDownstream() const
+{
+    const KnobBoolPtr readBack = _readBack.lock();
+
+    return readBack && readBack->getValue() && readBackAvailable();
+}
+
 std::string
 NativeWrite::outputHashText(U64 hash)
 {
@@ -1624,6 +1643,107 @@ NativeWrite::readBackFrame(double time,
     *path = candidate;
 
     return file.header;
+}
+
+NativeWrite::ReadBackStatusEnum
+NativeWrite::readBackStatus(double time,
+                            ViewIdx view,
+                            std::string* path) const
+{
+    path->clear();
+    const KnobBoolPtr readBack = _readBack.lock();
+    if (!readBack || !readBack->getValue() || !readBackAvailable()) {
+        return eReadBackStatusOff;
+    }
+    if (isDoingSequentialRender()) {
+        return eReadBackStatusRendering;
+    }
+    const KnobOutputFilePtr filename = _filename.lock();
+    const std::string candidate = filename ? filename->generateFileNameAtTime((SequenceTime)std::floor(time + 0.5), view).toStdString() : std::string();
+    if (candidate.empty()) {
+        return eReadBackStatusNoFile;
+    }
+    *path = candidate;
+    const ReadBackFile file = readBackFile(candidate);
+    if (!file.header) {
+        return eReadBackStatusFileMissing;
+    }
+
+    return (file.storedHash == outputHashText(getOutputContentHash())) ? eReadBackStatusServing : eReadBackStatusFileStale;
+}
+
+std::string
+NativeWrite::readBackStatusText() const
+{
+    std::string path;
+    const ReadBackStatusEnum status = readBackStatus(getApp()->getTimeLine()->currentFrame(), ViewIdx(0), &path);
+    std::string name = path;
+    const std::size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) {
+        name = name.substr(slash + 1);
+    }
+    const QString file = QString::fromStdString(name);
+
+    switch (status) {
+    case eReadBackStatusOff:
+        return std::string();
+    case eReadBackStatusServing:
+        return tr("Serving file %1").arg(file).toStdString();
+    case eReadBackStatusNoFile:
+        return tr("Needs render: no file name").toStdString();
+    case eReadBackStatusFileMissing:
+        return tr("Needs render: file missing (%1)").arg(file).toStdString();
+    case eReadBackStatusFileStale:
+        return tr("Needs render: file is stale (%1)").arg(file).toStdString();
+    case eReadBackStatusRendering:
+        return tr("Writing the sequence").toStdString();
+    }
+
+    return std::string();
+}
+
+void
+NativeWrite::refreshReadBackStatus()
+{
+    const KnobStringPtr knob = _readBackStatusKnob.lock();
+    if (!knob) {
+        return;
+    }
+    const std::string text = readBackStatusText();
+    knob->setSecret(text.empty());
+    if (knob->getValue() != text) {
+        knob->setValue(text);
+    }
+}
+
+void
+NativeWrite::scheduleReadBackStatusRefresh()
+{
+    if (_readBackStatusPending.exchange(true)) {
+        return;
+    }
+    const NodePtr node = getNode();
+    if (!node) {
+        _readBackStatusPending = false;
+
+        return;
+    }
+    NodeWPtr weakNode = node;
+    // The hash is mid-recompute when the hook fires, so the label is set once it settled.
+    QMetaObject::invokeMethod(node.get(), [this, weakNode]() {
+        NodePtr aliveNode = weakNode.lock();
+        EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+        if (alive.get() == this) {
+            _readBackStatusPending = false;
+            refreshReadBackStatus();
+        } }, Qt::QueuedConnection);
+}
+
+void
+NativeWrite::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    scheduleReadBackStatusRefresh();
 }
 
 NativeWrite::ReadBackFile
@@ -1873,6 +1993,7 @@ NativeWrite::refreshReadBackState()
         reload->setSecret(!available);
         reload->setAllDimensionsEnabled(on);
     }
+    scheduleReadBackStatusRefresh();
 }
 
 void
@@ -1937,6 +2058,7 @@ NativeWrite::onSequenceRenderFinished()
 {
     // Also while read back is off: what was cached while it was on no longer matches the files.
     purgeCaches();
+    scheduleReadBackStatusRefresh();
 }
 
 bool
@@ -2052,6 +2174,8 @@ NativeWrite::knobChanged(KnobI* k,
                          bool /*originatedFromMainThread*/)
 {
     if (reason == eValueChangedReasonTimeChanged) {
+        scheduleReadBackStatusRefresh();
+
         return false;
     }
     const KnobBoolPtr readBack = _readBack.lock();
@@ -2064,6 +2188,7 @@ NativeWrite::knobChanged(KnobI* k,
     const KnobButtonPtr reload = _reload.lock();
     if (reload && (k == reload.get())) {
         purgeCaches();
+        scheduleReadBackStatusRefresh();
         clearPersistentMessage(false);
 
         return true;

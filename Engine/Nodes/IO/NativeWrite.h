@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <list>
 #include <map>
@@ -192,6 +193,21 @@ public:
 
     virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    enum ReadBackStatusEnum {
+        eReadBackStatusOff, //< read back is off or not offered for the file
+        eReadBackStatusServing, //< the frame is the file
+        eReadBackStatusNoFile, //< no file name
+        eReadBackStatusFileMissing, //< no readable file for the frame
+        eReadBackStatusFileStale, //< a file that is not what the input renders now
+        eReadBackStatusRendering //< the sequence is being written
+    };
+
+    // What the frame of `time` and `view` outputs while Read Back is on; `path` is the file looked at.
+    ReadBackStatusEnum readBackStatus(double time, ViewIdx view, std::string* path) const WARN_UNUSED_RETURN;
+
+    // The text of the status label for the current frame.
+    std::string readBackStatusText() const WARN_UNUSED_RETURN;
+
     // How an output content hash is stored in the file's header.
     static std::string outputHashText(U64 hash) WARN_UNUSED_RETURN;
 
@@ -333,6 +349,9 @@ private:
     // file only when readBackFrame() finds one.
     bool readBackActive() const WARN_UNUSED_RETURN;
 
+    // A Write with Read Back on outputs the file, so nodes connect below it.
+    virtual bool servesDownstream() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // The headers of the file of `time` and `view` when read back is on and the hash stored in the
     // file is getOutputContentHash(), so the file is what the input would render; null otherwise,
     // and the frame passes the input through.
@@ -350,6 +369,14 @@ private:
 
     // Read Back and Reload show only for an EXR file, and Reload is on only while Read Back is.
     void refreshReadBackState();
+
+    // Sets the status label from readBackStatusText(), and hides it while Read Back is off.
+    void refreshReadBackStatus();
+
+    // Refreshes the status label on the main thread once the hash or metadata settles.
+    void scheduleReadBackStatusRefresh();
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
     // A finished sequence wrote files that the cached images, layers and headers do not reflect.
     void onSequenceRenderFinished();
@@ -395,6 +422,8 @@ private:
     KnobChoiceWPtr _metadata;
     KnobBoolWPtr _readBack;
     KnobButtonWPtr _reload;
+    KnobStringWPtr _readBackStatusKnob;
+    std::atomic<bool> _readBackStatusPending { false };
     // The files read back, kept until purgeCaches() (Reload, a finished render) so that rendering
     // a frame does not look at the disk again.
     mutable std::mutex _readBackFilesMutex;

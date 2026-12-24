@@ -314,6 +314,14 @@ try:
         read = app.createReader(write_source())
         gt.require(read is not None, "create a Read on the generated source")
         gt.close_all_panels()
+        closed_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
+        probe = app.createNode(PLUGIN_CROP, -1, None, closed_props)
+        gt.require(probe is not None, "create a StillsCrop with its panel closed", gt.plugin_problem(PLUGIN_CROP))
+        yield ("sleep", SETTLE_MS)
+        check(tool_action("crop") is None and tool_action("straighten") is None,
+              "a StillsCrop whose panel is closed shows no viewer toolbar")
+        probe.destroy()
+        yield ("sleep", SETTLE_MS)
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
         crop = app.createNode(PLUGIN_CROP, -1, None, props)
         gt.require(crop is not None, "create " + PLUGIN_CROP, gt.plugin_problem(PLUGIN_CROP))
@@ -326,6 +334,7 @@ try:
         held["read"] = read
         yield ("sleep", SETTLE_MS)
         check(gt.any_panel_open(), "the StillsCrop settings panel is open")
+        check(tool_action("crop") is not None, "the StillsCrop viewer toolbar shows while its panel is open")
         check(output_size() == (SOURCE_W, SOURCE_H), "the default crop is the whole %dx%d source (%r)"
               % (SOURCE_W, SOURCE_H, output_size()))
 

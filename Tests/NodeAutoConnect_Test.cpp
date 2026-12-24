@@ -35,9 +35,12 @@
 #include "DataKindTestEffect.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
@@ -142,4 +145,74 @@ TEST_F(NodeAutoConnectTest, AnUnfedDotMatchesEveryInput)
     const NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
     ASSERT_TRUE(dot != nullptr);
     ASSERT_TRUE(dot->getOutputDataKindIfKnown() == std::optional<DataKindEnum>(eDataKindPolymorphic));
+}
+
+namespace {
+NodePtr
+createWrite(const AppInstancePtr& app,
+            const std::string& file,
+            bool readBack)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_WRITE, app->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    const NodePtr write = app->createNode(args);
+    if (write) {
+        write->setOutputFilesForWriter(file);
+        KnobBool* readBackKnob = dynamic_cast<KnobBool*>(write->getKnobByName(kNatronWriteParamReadBack).get());
+        if (readBackKnob) {
+            readBackKnob->setValue(readBack);
+        }
+    }
+
+    return write;
+}
+} // namespace
+
+TEST_F(NodeAutoConnectTest, AWriteWithoutReadBackIsATerminalOutput)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect.exr", false);
+    ASSERT_TRUE(write != nullptr);
+    EXPECT_TRUE(write->isTerminalOutputNode());
+}
+
+TEST_F(NodeAutoConnectTest, AReadBackWriteIsNotATerminalOutput)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect.exr", true);
+    ASSERT_TRUE(write != nullptr);
+    EXPECT_FALSE(write->isTerminalOutputNode());
+}
+
+TEST_F(NodeAutoConnectTest, ReadBackIsOnlyOfferedForAnExrFile)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect.png", true);
+    ASSERT_TRUE(write != nullptr);
+    EXPECT_TRUE(write->isTerminalOutputNode());
+}
+
+TEST_F(NodeAutoConnectTest, ANodeCreatedWithAReadBackWriteSelectedIsFedByIt)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect.exr", true);
+    const NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    ASSERT_TRUE(write != nullptr);
+    ASSERT_TRUE(blur != nullptr);
+    ASSERT_TRUE(getApp()->getProject()->autoConnectNodes(write, blur));
+    EXPECT_EQ(write, blur->getInput(0));
+}
+
+TEST_F(NodeAutoConnectTest, TheReadBackStatusFollowsTheFile)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect-missing-file.exr", false);
+    ASSERT_TRUE(write != nullptr);
+    NativeWrite* effect = dynamic_cast<NativeWrite*>(write->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    std::string path;
+    EXPECT_EQ(NativeWrite::eReadBackStatusOff, effect->readBackStatus(1., ViewIdx(0), &path));
+    EXPECT_TRUE(effect->readBackStatusText().empty());
+
+    KnobBool* readBackKnob = dynamic_cast<KnobBool*>(write->getKnobByName(kNatronWriteParamReadBack).get());
+    ASSERT_TRUE(readBackKnob != nullptr);
+    readBackKnob->setValue(true);
+    EXPECT_EQ(NativeWrite::eReadBackStatusFileMissing, effect->readBackStatus(1., ViewIdx(0), &path));
+    EXPECT_NE(std::string::npos, effect->readBackStatusText().find("Needs render"));
 }

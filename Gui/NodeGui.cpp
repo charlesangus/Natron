@@ -3450,8 +3450,8 @@ NodeGui::showGui()
     if (viewer) {
         _graph->getGui()->activateViewerTab(viewer);
     } else {
-        NodeGuiPtr thisShared = shared_from_this();
-        _graph->getGui()->setNodeViewerInterface(thisShared);
+        // Only an open panel earns the node its viewer toolbar; a reactivated node whose panel is closed keeps none.
+        showViewerInterfaceIfPanelShown();
 
         OfxEffectInstance* ofxNode = dynamic_cast<OfxEffectInstance*>( node->getEffectInstance().get() );
         if (ofxNode) {

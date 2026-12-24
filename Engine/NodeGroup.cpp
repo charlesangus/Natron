@@ -998,19 +998,19 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
         return false;
     }
     ///cannot connect 2 output nodes together: case 1-a)
-    if ( selected->isOutputNode() && created->isOutputNode() ) {
+    if (selected->isTerminalOutputNode() && created->isOutputNode()) {
         return false;
     }
 
     ///1)
-    if ( selected->isOutputNode() ) {
+    if (selected->isTerminalOutputNode()) {
         ///assert we're not in 1-a)
         assert( !created->isOutputNode() );
 
         ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
         connectAsInput = true;
     }
-    ///2) and 3) are similar exceptfor case b)
+    /// 2) and 3) are similar exceptfor case b)
     else {
         ///case 2 or 3- a): connect the created node as output of the selected node.
         if ( created->isOutputNode() ) {

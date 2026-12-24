@@ -7352,6 +7352,12 @@ Node::isOutputNode() const
 }
 
 bool
+Node::isTerminalOutputNode() const
+{
+    return _imp->effect->isOutput() && !_imp->effect->servesDownstream();
+}
+
+bool
 Node::isOpenFXNode() const
 {
     ///MT-safe, never changes

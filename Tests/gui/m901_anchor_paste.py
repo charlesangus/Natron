@@ -418,7 +418,11 @@ try:
 
         gt.section("8 group from selection")
         groups_before = ids(GROUP_ID)
-        root_links = ids(LINK_ID)
+        # The anchor pasted in section 4 still feeds its own link, which grouping must leave alone.
+        root_sources = dict((n, input_name(app.getNode(n))) for n in ids(LINK_ID))
+        root_links = set(n for n, src in root_sources.items() if src == anchor_name)
+        other_links = dict((n, src) for n, src in root_sources.items() if src != anchor_name)
+        require(link_name in root_links, "the grouped link follows the anchor before grouping (got %r)" % (root_sources.get(link_name),))
         select(app.getNode(anchor_name), app.getNode(link_name))
         yield from activate()
         QMetaObject.invokeMethod(root_graph(), "createGroupFromSelection")
@@ -444,7 +448,10 @@ try:
         check(ok, "undo put the anchor back in place of the Group")
         check(value(app.getNode(anchor_name), "anchorId") == anchor_id, "undo left the anchor its anchorId")
         ok = yield ("until", lambda: all(input_name(app.getNode(n)) == anchor_name for n in root_links), 5.0)
-        check(ok, "after the undo every link is fed by the anchor again")
+        check(ok, "after the undo every link is fed by the anchor again (%r)"
+              % (sorted((n, input_name(app.getNode(n))) for n in root_links),))
+        check(all(input_name(app.getNode(n)) == src for n, src in other_links.items()),
+              "after the undo the other links keep their sources (%r)" % (sorted(other_links.items()),))
         yield ("sleep", SETTLE_MS)
 
         gt.section("6 link and local link pasted into a new project")

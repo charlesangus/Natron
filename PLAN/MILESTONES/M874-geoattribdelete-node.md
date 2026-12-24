@@ -26,7 +26,7 @@ There is no node to delete geometry attributes (user, 2026-12-09); today only `G
   - verify: the node builds, appears under Geometry > Modify and its doc page renders in the help viewer (`Tests/` doc registration test, found with `git grep -l 'docs/GeoAttribCreate.md' Tests/`, passes).
   - size: M
 
-- [ ] M874.P1.T2 — Icon for `GeoAttribDelete` (5d653fdc29; menu screenshot sent, awaiting user OK)
+- [x] M874.P1.T2 — Icon for `GeoAttribDelete` (5d653fdc29; menu + panel screenshots approved by the user)
   - files: new `tools/icons/src/GeoAttribDelete.svg` (model `tools/icons/src/GeoAttribCreate.svg`), `tools/icons/render_node_icons.py`, `tools/icons/recentre_icons.py`, new `Gui/Resources/Images/NativeNodes/GeoAttribDelete.png`, the qrc that lists `GeoAttribCreate.png`
   - approach: draw the icon in the `GeoAttribCreate.svg` style with a minus or strike mark in place of its create mark, then render and centre it with the two scripts exactly as the other geometry icons were produced, and list the PNG beside `GeoAttribCreate.png`.
   - verify: the PNG renders at the node-icon size with the scripts and shows in the node menu (Xvfb screenshot of the Geometry > Modify menu shared with the user).
@@ -41,3 +41,6 @@ There is no node to delete geometry attributes (user, 2026-12-09); today only `G
   - size: M
 
 **Verification gate:** `GeoAttribDelete*` and `GeoAttrib*` green on both presets; the menu screenshot approved by the user; PR CI green.
+
+## Decisions
+- 2026-12-24 (user): the Geometry > Modify menu and GeoAttribDelete panel screenshots are approved.

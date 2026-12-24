@@ -20,6 +20,16 @@ Checks:
     move is marked as a surface, and the GeoTransform made moves the face along X only, by
     exactly the hit point's X, which puts the face's bounds bottom at the hit on the arrow's axis.
 
+Both drags are also checked in the drawn image, mid-drag once the move has landed and again after
+the drop, against an empty spot of the view's background. The moved points share the left cube's
+mesh, so moving them stretches it toward the right cube, over the empty gap between the two:
+  - Vertex: the triangle of the gap the stretched front face spans is drawn over, and the part
+    of the gap under the edge from the cube's bottom right corner to the moved corner stays empty;
+  - Surface: the gap is drawn over by the stretched sides, and the left cube's back half still
+    covers its old place, so the cube was stretched, not moved whole. The moved face lands in the
+    right cube's front face, where it can't be told apart from it.
+Each picture is taken mid-drag, once the drawn image shows the move.
+
 Writes m785-geometry-vertex.png and m785-geometry-surface.png to $NATRON_GUI_TEST_OUT.
 """
 import os
@@ -43,11 +53,18 @@ TRANSLATE_X = 0
 SHIFT_X = 3.0
 TOL = 1e-4
 DRAG_STEPS = 12
+# How far a colour channel may stray from the background's and still be background.
+COLOUR_TOL = 0.08
+FILLED = 0.9
+EMPTY = 0.1
+# Above the gap between the cubes, where nothing is drawn.
+BACKGROUND_AT = (1.5, 1.5, 0.5)
+BACKGROUND_RADIUS = 3
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -153,6 +170,56 @@ try:
             return None
         return QPointF((clip[0] / clip[3] + 1.0) * 0.5 * width / dpr, (1.0 - clip[1] / clip[3]) * 0.5 * height / dpr)
 
+    def framebuffer():
+        v = view()
+        image = v.grab().toImage()
+        if image.isNull():
+            origin = v.mapToGlobal(QPoint(0, 0))
+            image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), v.width(), v.height()).toImage()
+        return image
+
+    def screen_rect(x0, y0, x1, y1, z):
+        """The widget rectangle a world rectangle at depth z facing the front view is drawn in."""
+        a, b = on_screen((x0, y0, z)), on_screen((x1, y1, z))
+        if a is None or b is None:
+            return None
+        return (min(a.x(), b.x()), min(a.y(), b.y()), max(a.x(), b.x()), max(a.y(), b.y()))
+
+    def rect_colours(image, rect):
+        """The colours of image in a widget rectangle, every other logical pixel."""
+        scale = float(image.width()) / max(1, view().width())
+        out = []
+        y = rect[1]
+        while y <= rect[3]:
+            x = rect[0]
+            while x <= rect[2]:
+                px, py = int(x * scale), int(y * scale)
+                if 0 <= px < image.width() and 0 <= py < image.height():
+                    c = image.pixelColor(px, py)
+                    out.append((c.redF(), c.greenF(), c.blueF()))
+                x += 2.0
+            y += 2.0
+        return out
+
+    def background_of(image):
+        at = on_screen(BACKGROUND_AT)
+        if at is None:
+            return None
+        r = BACKGROUND_RADIUS
+        colours = rect_colours(image, (at.x() - r, at.y() - r, at.x() + r, at.y() + r))
+        if not colours:
+            return None
+        return tuple(sum(c[i] for c in colours) / len(colours) for i in range(3))
+
+    def covered(image, rect, background):
+        """The share of a widget rectangle drawn in something other than the background."""
+        if rect is None:
+            return None
+        colours = rect_colours(image, rect)
+        if not colours:
+            return None
+        return float(sum(1 for c in colours if max(abs(a - b) for a, b in zip(c, background)) > COLOUR_TOL)) / len(colours)
+
     def settle():
         v = view()
         if v is not None:
@@ -225,23 +292,61 @@ try:
                 return True
         return False
 
-    def drag_onto(world, kind, picture):
-        """Drags the X arrow until the pointer is over world, then waits for the move to land on
-        kind and for the scene to be drawn before the picture, and releases."""
+    def drag_onto(world, kind, picture, drawn_moved, what):
+        """Drags the X arrow until the pointer is over world, waits for the move to land on kind
+        and for the drawn image to show it before the picture, releases, and checks the drawn
+        image again once the drop is drawn. drawn_moved(image, background) says whether an image
+        shows the move, as (shown, share of the stretched part drawn over, share of the kept
+        part drawn over)."""
         ok = yield ("until", lambda: TRANSLATE_X in handles(), PICK_TIMEOUT_S)
         require(ok, "the X arrow is drawn (%r)" % (sorted(handles()),))
         start = handles()[TRANSLATE_X]
         end = on_screen(world)
         require(end is not None, "the target is on screen")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the scene is drawn before the drag")
+        before = framebuffer()
+        background = background_of(before)
+        require(background is not None, "an empty spot of the view is on screen")
+        unmoved = drawn_moved(before, background)
+        check(unmoved is not None and unmoved[1] <= EMPTY, "before the drag the gap between the cubes is empty (%r)" % (unmoved,))
+
+        def shown():
+            if not scene_drawn():
+                return False
+            seen = drawn_moved(framebuffer(), background)
+            return seen is not None and seen[0]
+
         press_and_move(start, end)
         ok = yield ("until", lambda: marker() is not None and marker()[0] == kind, POLL_TIMEOUT_S)
         check(ok, "the move lands on a %s (%r)" % (kind, marker()))
         landed = marker()
-        yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        ok = yield ("until", shown, POLL_TIMEOUT_S)
+        check(ok, "mid-drag the view draws %s (%r)" % (what, drawn_moved(framebuffer(), background)))
         shot(picture)
         release(end)
         yield from wait_scene("the %s snap drop" % kind)
+        ok = yield ("until", shown, POLL_TIMEOUT_S)
+        check(ok, "after the drop the view draws %s (%r)" % (what, drawn_moved(framebuffer(), background)))
         return landed
+
+    def vertex_moved(image, background):
+        """The front face stretched to the moved corner covers the gap above its new bottom right
+        edge, from (0.5, -0.5) to (2.5, 0.5), and leaves the gap below it empty."""
+        upper = covered(image, screen_rect(1.3, 0.2, 1.7, 0.45, 0.5), background)
+        lower = covered(image, screen_rect(1.7, -0.45, 2.3, -0.25, 0.5), background)
+        if upper is None or lower is None:
+            return None
+        return upper >= FILLED and lower <= EMPTY, upper, lower
+
+    def surface_moved(image, background):
+        """The sides stretched to the moved front face cover the gap, off the X axis line, and
+        the back half still covers the cube's old place."""
+        gap = covered(image, screen_rect(1.0, 0.1, 2.0, 0.4, 0.5), background)
+        back = covered(image, screen_rect(-0.4, -0.4, -0.1, 0.4, 0.5), background)
+        if gap is None or back is None:
+            return None
+        return gap >= FILLED and back >= FILLED, gap, back
 
     def steps():
         view_input(edit, "Edit")
@@ -268,7 +373,8 @@ try:
         key(Qt.Key_T)
         ok = yield ("until", lambda: prop("natronSceneTransformTool") == "translate", PICK_TIMEOUT_S)
         require(ok, "T picks the Translate tool")
-        landed = yield from drag_onto((SHIFT_X - 0.5, 0.5, 0.5), "vertex", "m785-geometry-vertex.png")
+        landed = yield from drag_onto((SHIFT_X - 0.5, 0.5, 0.5), "vertex", "m785-geometry-vertex.png", vertex_moved,
+                                      "the left cube's front face stretched to the moved corner")
         moved = offsets()
         report("NOTE vertex marker %r, offsets %r" % (landed, moved))
         if landed is not None:
@@ -293,7 +399,8 @@ try:
         ok = yield ("until", lambda: prop("natronSceneTransformTool") == "translate", PICK_TIMEOUT_S)
         require(ok, "T picks the Translate tool")
         before = set(n.getScriptName() for n in geo_transforms())
-        landed = yield from drag_onto((SHIFT_X, 0.0, 0.5), "surface", "m785-geometry-surface.png")
+        landed = yield from drag_onto((SHIFT_X, 0.0, 0.5), "surface", "m785-geometry-surface.png", surface_moved,
+                                      "the left cube stretched to the moved front face")
         made = [n for n in geo_transforms() if n.getScriptName() not in before]
         report("NOTE surface marker %r, made %r" % (landed, [n.getScriptName() for n in made]))
         # The surface is hit under one pixel, so where on the face is only as exact as a pixel.

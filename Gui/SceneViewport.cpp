@@ -13705,6 +13705,34 @@ struct SceneViewport::Implementation {
         return snap;
     }
 
+    // Every knob dimension geoDragHandle binds, as it is now, into geoDragEdits.
+    void rememberGeoDragKnobs()
+    {
+        geoDragEdits.clear();
+        const auto remember = [this](const GeoNodeHandle::Binding& b) {
+            KnobDoublePtr knob = b.knob.lock();
+            if (!knob) {
+                return;
+            }
+            for (const SceneKnobEdit& edit : geoDragEdits) {
+                if ((edit.knob.lock() == knob) && (edit.dimension == b.dimension)) {
+                    return;
+                }
+            }
+            geoDragEdits.push_back(makeSceneKnobEdit(knob, b.dimension, frame, knob->getValueAtTime(frame, b.dimension)));
+        };
+        for (const std::vector<GeoNodeHandle::Binding>& part : geoDragHandle.bindings) {
+            for (const GeoNodeHandle::Binding& b : part) {
+                remember(b);
+            }
+        }
+        if (geoDragHandle.hasPivot) {
+            for (const GeoNodeHandle::Binding& b : geoDragHandle.pivot) {
+                remember(b);
+            }
+        }
+    }
+
     /**
      * @brief Tells the renderer what a drag of components or of a geometry node's handle moves,
      * by the points of the detail shown, so that its snaps measure their contact from them and
@@ -13998,6 +14026,12 @@ struct SceneViewport::Implementation {
     std::vector<SceneKnobEdit> geoDragEdits;
     bool geoDragWritten = false;
     bool geoDragCreates = false;
+    // A drag that creates its GeoTransform makes it at the first write, so that the moved
+    // geometry is drawn as the drag goes, and gathers the creation and every edit into one undo
+    // step, closed when the drag ends; an Escape undoes that step, removing the node.
+    bool geoDragMade = false;
+    bool geoDragStepOpen = false;
+    const QUndoCommand* geoDragUndoBefore = nullptr;
     GeoDetailConstPtr geoDragDetail;
     GeoComponentSelection geoDragSelection;
     // The last edits text read, decoded, as each paint looks at it.
@@ -21744,7 +21778,7 @@ SceneViewport::dragHandle(const QPoint& pos)
     // each time, and the prims would only move as fast as that round trip.
     _imp->handleChange = change;
     _imp->handleChanged = true;
-    if (_imp->renderer.isComponentTransformDrag() || (_imp->renderer.isGeoTransformDrag() && !_imp->geoDragCreates)) {
+    if (_imp->renderer.isComponentTransformDrag() || _imp->renderer.isGeoTransformDrag()) {
         // Written as it goes, the latest move at each write: the geometry shown is the node's
         // output, with no stage-side preview.
         _imp->renderer.previewTransformDrag(change, &busy);
@@ -22003,34 +22037,15 @@ SceneViewport::beginGeoDrag()
     _imp->geoDragHandle = _imp->geoHandle;
     _imp->geoDragRecentre = _imp->geoHandleRecentre;
     _imp->geoDragCreates = _imp->geoHandleCreates;
+    _imp->geoDragMade = false;
+    _imp->geoDragStepOpen = false;
+    _imp->geoDragUndoBefore = nullptr;
     _imp->geoDragWritten = false;
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail = shownDetail();
     _imp->geoDragSelection = (_imp->geoPickMode == eGeoComponentObjects) ? GeoComponentSelection() : _imp->componentSelection;
-    if (_imp->geoDragCreates) {
-        return;
-    }
-    const auto remember = [this](const GeoNodeHandle::Binding& b) {
-        KnobDoublePtr knob = b.knob.lock();
-        if (!knob) {
-            return;
-        }
-        for (const SceneKnobEdit& edit : _imp->geoDragEdits) {
-            if ((edit.knob.lock() == knob) && (edit.dimension == b.dimension)) {
-                return;
-            }
-        }
-        _imp->geoDragEdits.push_back(makeSceneKnobEdit(knob, b.dimension, _imp->frame, knob->getValueAtTime(_imp->frame, b.dimension)));
-    };
-    for (const std::vector<GeoNodeHandle::Binding>& part : _imp->geoDragHandle.bindings) {
-        for (const GeoNodeHandle::Binding& b : part) {
-            remember(b);
-        }
-    }
-    if (_imp->geoDragHandle.hasPivot) {
-        for (const GeoNodeHandle::Binding& b : _imp->geoDragHandle.pivot) {
-            remember(b);
-        }
+    if (!_imp->geoDragCreates) {
+        _imp->rememberGeoDragKnobs();
     }
 }
 
@@ -22038,46 +22053,63 @@ bool
 SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
                             bool commit)
 {
+    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second) || change.snapped;
+    if (_imp->geoDragCreates && !_imp->geoDragMade) {
+        NodePtr viewed = _imp->handleNode.lock();
+        if (!viewed || !moved) {
+            return false;
+        }
+        UndoHistory* history = _imp->undoHistory.data();
+        if (history) {
+            _imp->geoDragUndoBefore = history->getLastCommand();
+            history->openStep(tr("Move %1").arg(QString::fromUtf8(viewed->getLabel().c_str())));
+            _imp->geoDragStepOpen = true;
+        }
+        _imp->geoDragMade = true;
+        NodePtr created = createGeoTransformAfter(viewed, _imp->geoDragDetail.get(), _imp->geoDragSelection, _imp->geoDragHandle.origin);
+        const NativeEffectBase* native = created ? dynamic_cast<const NativeEffectBase*>(created->getEffectInstance().get()) : nullptr;
+        std::vector<GeoNodeHandle> handles;
+        if (native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()) {
+            // The made GeoTransform starts unturned, so its handle keeps the axes the drag was drawn with.
+            _imp->geoDragHandle = geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes);
+        } else {
+            _imp->geoDragHandle = GeoNodeHandle();
+        }
+        if (created) {
+            _imp->handleNode = created;
+        }
+        _imp->geoDragRecentre.clear();
+        _imp->rememberGeoDragKnobs();
+    }
+    const bool written = writeGeoDragValues(change, commit, moved);
+    UndoHistory* history = _imp->undoHistory.data();
+    if (commit && _imp->geoDragStepOpen && history) {
+        _imp->geoDragStepOpen = false;
+        history->closeStep();
+        const QUndoCommand* last = history->getLastCommand();
+        if (!written && last && (last != _imp->geoDragUndoBefore)) {
+            // Nothing is left to move by the GeoTransform the drag made: it goes with the step.
+            history->undo();
+            history->discardUndone();
+        }
+    }
+
+    return written;
+} // SceneViewport::writeGeoDrag
+
+bool
+SceneViewport::writeGeoDragValues(const SceneTransform::Change& change,
+                                  bool commit,
+                                  bool moved)
+{
     NodePtr node = _imp->handleNode.lock();
     if (!node) {
         return false;
     }
-    const bool pivotMode = _imp->renderer.isTransformPivotMode();
-    const bool moved = (change.value != SceneTransform::Change().value) || (change.second != SceneTransform::Change().second) || change.snapped;
+    // Pivot mode moves an existing node's pivot; a GeoTransform the drag made keeps the one it was made with.
+    const bool pivotMode = !_imp->geoDragCreates && _imp->renderer.isTransformPivotMode();
     const GeoMatrix4 snapDelta = geoMatrixOf(SceneTransformWidget::loadMatrix(change.delta));
     UndoHistory* history = _imp->undoHistory.data();
-
-    if (_imp->geoDragCreates) {
-        // Nothing exists to preview on: the GeoTransform is made once the drag is let go.
-        if (!commit || !moved) {
-            return false;
-        }
-        const QString text = tr("Move %1").arg(QString::fromUtf8(node->getLabel().c_str()));
-        if (history) {
-            history->openStep(text);
-        }
-        bool written = false;
-        NodePtr created = createGeoTransformAfter(node, _imp->geoDragDetail.get(), _imp->geoDragSelection, _imp->geoDragHandle.origin);
-        const NativeEffectBase* native = created ? dynamic_cast<const NativeEffectBase*>(created->getEffectInstance().get()) : nullptr;
-        std::vector<GeoNodeHandle> handles;
-        std::vector<GeoHandleKnobValue> values;
-        const bool valued = native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()
-            && (change.snapped ? geoHandleWorldValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), false, snapDelta, &values)
-                               : computeGeoHandleValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), _imp->handle, false, change.value, change.second, &values));
-        if (valued) {
-            std::vector<SceneKnobEdit> edits;
-            for (const GeoHandleKnobValue& v : values) {
-                edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, _imp->frame, v.value));
-            }
-            applySceneKnobEdits(created, _imp->frame, edits, history, text);
-            written = true;
-        }
-        if (history) {
-            history->closeStep();
-        }
-
-        return written || bool(created);
-    }
 
     std::vector<GeoHandleKnobValue> values;
     const bool valued = change.snapped ? geoHandleWorldValues(_imp->geoDragHandle, pivotMode, snapDelta, &values)
@@ -22126,7 +22158,7 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
     _imp->geoDragWritten = false;
 
     return true;
-} // SceneViewport::writeGeoDrag
+} // SceneViewport::writeGeoDragValues
 
 void
 SceneViewport::highlightHandleAt(const QPoint& pos)

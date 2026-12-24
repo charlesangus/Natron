@@ -2552,11 +2552,16 @@ private:
 
     /**
      * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
-     * auto-keying animated ones: with @p commit as one undo step, creating the GeoTransform first
-     * when the drag makes one, else without one, as a live preview. A change that moves nothing
-     * restores what the drag wrote. True if a commit wrote an edit.
+     * auto-keying animated ones: with @p commit as one undo step, else without one, as a live
+     * preview. A drag that makes its GeoTransform creates it at the first write that moves
+     * something, live or committed, opening the undo step that the commit closes. A change that
+     * moves nothing restores what the drag wrote, and a commit of one undoes the creation too.
+     * True if a commit wrote an edit.
      **/
     bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
+
+    // writeGeoDrag()'s write to the knobs of the node the drag edits, once that node exists.
+    bool writeGeoDragValues(const SceneTransform::Change& change, bool commit, bool moved);
 
     /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget

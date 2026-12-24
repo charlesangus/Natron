@@ -117,7 +117,7 @@ Code (2026-12-03):
   - verify: `m735_uv_view.py`: in 3D, Checker on makes two nearby mesh probes differ; off restores the original colour.
   - size: L
 
-- [ ] M735.P2.T4 — Check F11 - Texture Painting's UV tools in the UV view
+- [x] M735.P2.T4 — Check F11 - Texture Painting's UV tools in the UV view
   - files: `Tests/gui/m735_uv_view.py`; reads F11's UV code (`Engine/Geo/GeoUV{FlattenSolver,Islands,Pack}.*`, `Engine/Nodes/Geometry/GeoUVFlatten.*`, `GeoUVLayout.*`)
   - approach: the user accepted F11's UV operators without testing them, because there was no UV viewer. View the output of each F11 UV operator (GeoUVProject, GeoUVFlatten, GeoUVLayout) on native geometry in UV mode. Check how their seams and islands look: islands do not overlap, seams match the 3D cuts, layout fills the tile, stretch heat map shows sane values. Extend the GUI script with the checks and file every defect found as an inbox entry or a task here.
   - verify: the script passes under Xvfb. Screenshots of each operator's UV layout are sent to the user, one file each.

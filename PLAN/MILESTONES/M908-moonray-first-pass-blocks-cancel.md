@@ -244,6 +244,7 @@ Verbatim from the inbox; the non-MoonRay retries in them are also M1015 - Gate F
 - **51502280091:** M735 phase-1 gate (6c9987647d). `USDRenderMoonRayTest` failed after 108 s with "{sendFailed} Message send from computation failed for ProgressiveFrame", retry; the branch does not touch MoonRay.
 - **51475635536:** M893 PR CI (079ef3430b). `USDRenderMoonRayTest` retry, case not named.
 - **51478112986:** M894 gate 1 (e43571ed4c). Large 36.3 s, retry.
+- **51469072339:** M785 gate 5 (bf2f223a59). Large 42 s, failed again on rerun: both.
 ## Findings
 
 Commands (e311ba984a): `tools/ci/remote/build.sh release --tests --ctest-regex '^RenderProfileReportSelfTest$' --repeat-test '^Probe\.USDRenderMoonRayTest$:<N>' --repeat-parallel <P> [--repeat-no-load] --repeat-env NATRON_MOONRAY_PASS_TRACE=1 --repeat-env NATRON_TEST_HDM_LOG=1 --repeat-env NATRON_REPEAT_KEEP_GOING=1 --repeat-env NATRON_TEST_PROBE=1 --repeat-env NATRON_REPEAT_GTEST_EXCLUDE=USDRenderMoonRayTest.HeavySceneTimingProbe`. Loaded = run 51480953552 (P=4 with test.sh load, N=20). Idle = P=1 `--repeat-no-load`, N=10. Raw logs kept under the main checkout's .local/tmp/ne4-m908-run{A-loaded,B-idle}/.

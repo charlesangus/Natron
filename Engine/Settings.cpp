@@ -1308,6 +1308,11 @@ Settings::initializeKnobsViewers()
                                       "at least Stale Cue Hold, and is never drawn during playback."));
     _viewersTab->addKnob(_staleCueStyle);
 
+    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
+    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
+    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
+    _viewersTab->addKnob(_viewerMessagesCollapsed);
+
     _staleCueDelay = AppManager::createKnob<KnobInt>(this, tr("Stale Cue Delay"));
     _staleCueDelay->setName("staleCueDelay");
     _staleCueDelay->setMinimum(0);
@@ -2213,6 +2218,7 @@ Settings::setDefaultValues()
     _checkerboardColor2->setDefaultValue(0., 2);
     _checkerboardColor2->setDefaultValue(0., 3);
     _staleCueStyle->setDefaultValue((int)eStaleCueStyleCornerDot);
+    _viewerMessagesCollapsed->setDefaultValue(false);
     _staleCueDelay->setDefaultValue(400);
     _staleCueHold->setDefaultValue(500);
     _autoProxyWhenScrubbingTimeline->setDefaultValue(true);
@@ -3090,6 +3096,12 @@ StaleCueStyleEnum
 Settings::getStaleCueStyle() const
 {
     return (StaleCueStyleEnum)_staleCueStyle->getValue();
+}
+
+bool
+Settings::isViewerMessagesCollapsed() const
+{
+    return _viewerMessagesCollapsed->getValue();
 }
 
 int

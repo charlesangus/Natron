@@ -450,6 +450,7 @@ public:
     int getViewerTilesPowerOf2() const;
     int getCheckerboardTileSize() const;
     StaleCueStyleEnum getStaleCueStyle() const;
+    bool isViewerMessagesCollapsed() const;
     int getStaleCueDelayMs() const;
     int getStaleCueHoldMs() const;
 
@@ -823,6 +824,7 @@ private:
     KnobIntPtr _powerOf2Tiling;
     KnobIntPtr _checkerboardTileSize;
     KnobChoicePtr _staleCueStyle;
+    KnobBoolPtr _viewerMessagesCollapsed;
     KnobIntPtr _staleCueDelay;
     KnobIntPtr _staleCueHold;
     KnobColorPtr _checkerboardColor1;

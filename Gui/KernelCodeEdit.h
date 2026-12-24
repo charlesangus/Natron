@@ -1,0 +1,119 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Gui_KernelCodeEdit_h
+#define Gui_KernelCodeEdit_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include "Gui/GuiFwd.h"
+#include "Gui/ScriptTextEdit.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The editor a kernel-code string knob shows in its panel: a line-numbered monospace code
+ * editor with the animation, dirty and read-only states a string knob widget carries.
+ *
+ * Edits reach the knob only through editingFinished(), emitted on focus-out and Ctrl+Enter, never
+ * while typing. The knob's value is pushed in with setCodeText().
+ **/
+class KernelCodeEdit
+    : public LineNumberedPlainTextEdit {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+    // Styled from the stylesheet exactly like AnimatingTextEdit.
+    Q_PROPERTY(int animation READ getAnimation WRITE setAnimation)
+    Q_PROPERTY(bool readOnlyNatron READ isReadOnlyNatron WRITE setReadOnlyNatron)
+    Q_PROPERTY(bool dirty READ getDirty WRITE setDirty)
+
+public:
+    KernelCodeEdit(const KnobGuiPtr& knob,
+                   QWidget* parent = 0);
+
+    virtual ~KernelCodeEdit();
+
+    int getAnimation() const
+    {
+        return _animation;
+    }
+
+    void setAnimation(int v);
+
+    bool isReadOnlyNatron() const
+    {
+        return _readOnlyNatron;
+    }
+
+    void setReadOnlyNatron(bool ro);
+
+    bool getDirty() const
+    {
+        return _dirty;
+    }
+
+    void setDirty(bool b);
+
+    /**
+     * @brief Replaces the text with the knob's value without raising editingFinished(). Does nothing
+     * when the text is already equal, so the cursor and scroll position survive a commit's own echo.
+     **/
+    void setCodeText(const QString& text);
+
+Q_SIGNALS:
+
+    void editingFinished();
+
+private:
+    void applyEditorFont();
+    void commitIfChanged();
+    bool autoIndentOnReturn();
+
+    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
+    virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
+    virtual void focusInEvent(QFocusEvent* e) OVERRIDE FINAL;
+    virtual void focusOutEvent(QFocusEvent* e) OVERRIDE FINAL;
+    virtual void enterEvent(QEnterEvent* e) OVERRIDE FINAL;
+    virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
+    virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void dragEnterEvent(QDragEnterEvent* e) OVERRIDE FINAL;
+    virtual void dragMoveEvent(QDragMoveEvent* e) OVERRIDE FINAL;
+    virtual void dropEvent(QDropEvent* e) OVERRIDE FINAL;
+
+private:
+    int _animation;
+    bool _readOnlyNatron;
+    bool _dirty;
+    bool _hasChanged;
+    bool _settingText;
+    KnobWidgetDnDPtr _dnd;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Gui_KernelCodeEdit_h

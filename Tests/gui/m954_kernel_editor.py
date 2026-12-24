@@ -1,0 +1,184 @@
+"""The kernel code editor a GeoWrangle's snippet knob shows in its panel, driven through the panel's own widgets.
+
+Graph: GeoPrimitive -> GeoWrangle -> Viewer1.
+
+Checks that typing never reaches the knob, that Ctrl+Enter commits one undoable edit, that the node
+cooks the committed code (a broken snippet reports its error, the repaired one clears it), and that
+undo and redo walk the snippet back and forward.
+
+Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
+(default build/gui-test-out/). Exit status 0 only if every check passed.
+"""
+import os
+import re
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 60.0
+SETTLE_MS = 700
+STARTUP_TIMEOUT_S = 60.0
+SCREEN_W = 1920
+SCREEN_H = 1080
+
+GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "}"]
+GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    }"]
+BROKEN_LINES = ["@P += ;"]
+
+try:
+    from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
+                         widgets_of)
+    from PySide6.QtCore import QMetaObject, QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit
+
+    held = []
+
+    def hold(w):
+        if w is not None and not any(x is w for x in held):
+            held.append(w)
+        return w
+
+    grid = app.createNode("GeoPrimitive")
+    require(grid is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
+    wrangle = app.createNode("GeoWrangle")
+    require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
+    require(wrangle.getParam("snippet") is not None, "GeoWrangle has a snippet parameter")
+    require(wrangle.connectInput(0, grid), "connect the GeoWrangle to the GeoPrimitive")
+    viewer = app.getNode("Viewer1")
+    if viewer is None:
+        viewer = app.createNode("Viewer")
+    require(viewer is not None, "a Viewer exists")
+    grid.setPosition(0, 0)
+    wrangle.setPosition(0, 100)
+    viewer.setPosition(0, 220)
+
+    def snippet_value():
+        return wrangle.getParam("snippet").getValue()
+
+    def node_graph_view():
+        graphs = widgets_of("NodeGraph")
+        visible = [g for g in graphs if g.isVisible()]
+        return hold(visible[0] if visible else (graphs[0] if graphs else None))
+
+    def panel_of_wrangle():
+        label = wrangle.getLabel()
+        for panel in widgets_of("NodeSettingsPanel"):
+            try:
+                if not panel.isVisible():
+                    continue
+                for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                    if w.text() == label:
+                        return hold(panel)
+            except RuntimeError:
+                continue
+        return None
+
+    def editor_of(panel):
+        found = [hold(e) for e in panel.findChildren(QPlainTextEdit)
+                 if e.isVisible() and e.objectName() == "kernelCodeEdit"]
+        return found[0] if len(found) == 1 else None
+
+    def button_with_tip(panel, text):
+        from PySide6.QtWidgets import QAbstractButton
+        found = [hold(b) for b in panel.findChildren(QAbstractButton) if text in b.toolTip()]
+        return found[0] if found else None
+
+    def type_lines(editor, lines):
+        editor.setFocus()
+        QTest.keyClick(editor, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClick(editor, Qt.Key_Delete)
+        for i, line in enumerate(lines):
+            if i:
+                QTest.keyClick(editor, Qt.Key_Return)
+            QTest.keyClicks(editor, line)
+        QApplication.processEvents()
+
+    def commit(editor):
+        QTest.keyClick(editor, Qt.Key_Return, Qt.ControlModifier)
+        QApplication.processEvents()
+
+    def panel_fits(panel):
+        origin = panel.mapToGlobal(QPoint(0, 0))
+        return (origin.x() >= 0 and origin.y() >= 0 and origin.x() + panel.width() <= SCREEN_W
+                and origin.y() + panel.height() <= SCREEN_H)
+
+    def steps():
+        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        graph = node_graph_view()
+        require(graph is not None, "the node graph is on screen")
+        close_all_panels()
+        app.selectNode(wrangle, True)
+        window = graph.window()
+        window.activateWindow()
+        window.raise_()
+        QApplication.processEvents()
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
+        require(ok, "open the GeoWrangle's settings panel")
+        panel = panel_of_wrangle()
+        yield ("sleep", SETTLE_MS)
+        editor = editor_of(panel)
+        require(editor is not None, "the panel has exactly one visible kernel code editor")
+        check(panel_fits(panel), "the panel fits the %dx%d screen (at %r, %dx%d)"
+              % (SCREEN_W, SCREEN_H, panel.mapToGlobal(QPoint(0, 0)).toTuple(), panel.width(), panel.height()))
+        check(not editor.isReadOnly(), "the editor of an enabled knob is editable")
+        original = snippet_value()
+        check(editor.toPlainText() == original, "the editor shows the knob's value (%r)" % editor.toPlainText())
+        check(editor.tabStopDistance() > 0, "the editor has a tab stop")
+
+        good = "\n".join(GOOD_LINES_INDENTED)
+        type_lines(editor, GOOD_LINES)
+        yield ("sleep", SETTLE_MS)
+        check(snippet_value() == original, "typing alone does not change the knob (%r)" % snippet_value())
+        check(editor.toPlainText() == good,
+              "Enter keeps the indent and indents after an opening brace (%r)" % editor.toPlainText())
+        shot("m954-typed.png")
+
+        commit(editor)
+        ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
+        check(ok, "Ctrl+Enter commits the editor's text to the knob (%r)" % snippet_value())
+        ok = yield ("until", lambda: node_error(wrangle) == "", POLL_TIMEOUT_S)
+        check(ok, "the node cooks the committed snippet without an error (%r)" % node_error(wrangle))
+        yield ("sleep", SETTLE_MS)
+        shot("m954-kernel-editor.png")
+
+        type_lines(editor, BROKEN_LINES)
+        commit(editor)
+        broken = "\n".join(BROKEN_LINES)
+        ok = yield ("until", lambda: snippet_value() == broken, POLL_TIMEOUT_S)
+        check(ok, "the broken snippet is committed (%r)" % snippet_value())
+        pattern = re.compile(r"line 1")
+        ok = yield ("until", lambda: pattern.search(node_error(wrangle)) is not None, POLL_TIMEOUT_S)
+        check(ok, "the node cooks the committed code and reports its error (%r)" % node_error(wrangle))
+
+        undo = button_with_tip(panel, "Undo the last change")
+        require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled")
+        undo.click()
+        ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
+        check(ok, "undo restores the previous snippet (%r)" % snippet_value())
+        ok = yield ("until", lambda: editor.toPlainText() == good, POLL_TIMEOUT_S)
+        check(ok, "the editor follows the undone value (%r)" % editor.toPlainText())
+        ok = yield ("until", lambda: node_error(wrangle) == "", POLL_TIMEOUT_S)
+        check(ok, "undo to the good snippet clears the node's error (%r)" % node_error(wrangle))
+        undo = button_with_tip(panel, "Undo the last change")
+        undo.click()
+        ok = yield ("until", lambda: snippet_value() == original, POLL_TIMEOUT_S)
+        check(ok, "a second undo restores the original snippet (%r)" % snippet_value())
+        redo = button_with_tip(panel, "Redo the last change")
+        require(redo is not None and redo.isEnabled(), "the panel's redo button is enabled")
+        redo.click()
+        ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
+        check(ok, "redo returns to the committed snippet (%r)" % snippet_value())
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

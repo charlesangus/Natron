@@ -79,6 +79,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/KernelCodeEdit.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
@@ -426,6 +427,7 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _container(0)
     , _mainLayout(0)
     , _textEdit(0)
+    , _kernelEdit(0)
     , _richTextOptions(0)
     , _richTextOptionsLayout(0)
     , _fontCombo(0)
@@ -452,24 +454,37 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
         _mainLayout->setSpacing(0);
 
         bool useRichText = knob->usesRichText();
-        _textEdit = new AnimatingTextEdit(shared_from_this(), 0, _container);
-        _textEdit->setAcceptRichText(useRichText);
+        if (knob->isKernelCode()) {
+            _kernelEdit = new KernelCodeEdit(shared_from_this(), _container);
+            _mainLayout->addWidget(_kernelEdit);
+            QObject::connect(_kernelEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()));
+            _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            if (knob->getPreferredRows() > 0) {
+                _kernelEdit->setMinimumHeight(_kernelEdit->fontMetrics().lineSpacing() * knob->getPreferredRows() + 2 * _kernelEdit->frameWidth());
+            }
+            enableRightClickMenu(_kernelEdit, 0);
+            // The right-click handler reads the dimension from the object name and takes a
+            // non-numeric one as 0, the only dimension a string knob has.
+            _kernelEdit->setObjectName(QString::fromUtf8("kernelCodeEdit"));
+        } else {
+            _textEdit = new AnimatingTextEdit(shared_from_this(), 0, _container);
+            _textEdit->setAcceptRichText(useRichText);
 
+            _mainLayout->addWidget(_textEdit);
 
-        _mainLayout->addWidget(_textEdit);
+            QObject::connect(_textEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()));
+            // layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+            _textEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            if (knob->getPreferredRows() > 0) {
+                _textEdit->setMinimumHeight(_textEdit->fontMetrics().lineSpacing() * knob->getPreferredRows() + 2 * _textEdit->frameWidth());
+            }
 
-        QObject::connect( _textEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()) );
-        // layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        _textEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        if (knob->getPreferredRows() > 0) {
-            _textEdit->setMinimumHeight(_textEdit->fontMetrics().lineSpacing() * knob->getPreferredRows() + 2 * _textEdit->frameWidth());
-        }
+            /// set the copy/link actions in the right click menu
+            enableRightClickMenu(_textEdit, 0);
 
-        ///set the copy/link actions in the right click menu
-        enableRightClickMenu(_textEdit, 0);
-
-        if ( knob->isCustomHTMLText() ) {
-            _textEdit->setReadOnlyNatron(true);
+            if (knob->isCustomHTMLText()) {
+                _textEdit->setReadOnlyNatron(true);
+            }
         }
 
         if (useRichText) {
@@ -955,7 +970,7 @@ KnobGuiString::stripWhitespaces(const QString & str)
 void
 KnobGuiString::onTextChanged()
 {
-    QString txt = _textEdit->toPlainText();
+    QString txt = _kernelEdit ? _kernelEdit->toPlainText() : _textEdit->toPlainText();
 
     //txt = stripWhitespaces(txt);
     KnobStringPtr knob = _knob.lock();
@@ -1548,7 +1563,9 @@ KnobGuiString::updateGUI(int /*dimension*/)
     KnobStringPtr knob = _knob.lock();
     std::string value = knob->getValue(0);
 
-    if ( knob->isMultiLine() ) {
+    if (_kernelEdit) {
+        _kernelEdit->setCodeText(QString::fromUtf8(value.c_str()));
+    } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->blockSignals(true);
         QTextCursor cursor = _textEdit->textCursor();
@@ -1578,7 +1595,7 @@ KnobGuiString::updateGUI(int /*dimension*/)
 
         _textEdit->setTextCursor(cursor);
         _textEdit->blockSignals(false);
-    } else if ( knob->isLabel() ) {
+    } else if (knob->isLabel()) {
         onLabelChanged();
 
         // If the knob has a label as an icon, set the content of the knob into a label
@@ -1599,10 +1616,12 @@ KnobGuiString::_hide()
 {
     KnobStringPtr knob = _knob.lock();
 
-    if ( knob->isMultiLine() ) {
+    if (_kernelEdit) {
+        _kernelEdit->hide();
+    } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->hide();
-    } else if ( knob->isLabel() ) {
+    } else if (knob->isLabel()) {
         if (_label) {
             _label->hide();
         }
@@ -1629,10 +1648,12 @@ KnobGuiString::_show()
 {
     KnobStringPtr knob = _knob.lock();
 
-    if ( knob->isMultiLine() ) {
+    if (_kernelEdit) {
+        KnobGui::showWidget(_kernelEdit);
+    } else if (knob->isMultiLine()) {
         assert(_textEdit);
         KnobGui::showWidget(_textEdit);
-    } else if ( knob->isLabel() ) {
+    } else if (knob->isLabel()) {
         if (_label) {
             KnobGui::showWidget(_label);
         }
@@ -1660,14 +1681,16 @@ KnobGuiString::setEnabled()
     KnobStringPtr knob = _knob.lock();
     bool b = knob->isEnabled(0)  &&  knob->getExpression(0).empty();
 
-    if ( knob->isMultiLine() ) {
+    if (_kernelEdit) {
+        _kernelEdit->setReadOnlyNatron(!b);
+    } else if (knob->isMultiLine()) {
         assert(_textEdit);
         //_textEdit->setEnabled(b);
         //_textEdit->setReadOnly(!b);
         if ( !knob->isCustomHTMLText() ) {
             _textEdit->setReadOnlyNatron(!b);
         }
-    } else if ( knob->isLabel() ) {
+    } else if (knob->isLabel()) {
         if (_label) {
             _label->setEnabled(b);
         }
@@ -1712,10 +1735,12 @@ KnobGuiString::reflectAnimationLevel(int /*dimension*/,
         break;
     }
 
-    if ( knob->isMultiLine() ) {
+    if (_kernelEdit) {
+        _kernelEdit->setAnimation(value);
+    } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->setAnimation(value);
-    } else if ( knob->isLabel() ) {
+    } else if (knob->isLabel()) {
         //assert(_label);
     } else {
         assert(_lineEdit);
@@ -1731,7 +1756,9 @@ KnobGuiString::setReadOnly(bool readOnly,
     if (!knob) {
         return;
     }
-    if (_textEdit) {
+    if (_kernelEdit) {
+        _kernelEdit->setReadOnlyNatron(readOnly);
+    } else if (_textEdit) {
         if ( !knob->isCustomHTMLText() ) {
             _textEdit->setReadOnlyNatron(readOnly);
         }
@@ -1745,7 +1772,9 @@ KnobGuiString::setReadOnly(bool readOnly,
 void
 KnobGuiString::setDirty(bool dirty)
 {
-    if (_textEdit) {
+    if (_kernelEdit) {
+        _kernelEdit->setDirty(dirty);
+    } else if (_textEdit) {
         _textEdit->setDirty(dirty);
     } else if (_lineEdit) {
         _lineEdit->setDirty(dirty);
@@ -1768,7 +1797,10 @@ KnobGuiString::reflectExpressionState(int /*dimension*/,
     }
     bool isEnabled = knob->isEnabled(0);
 
-    if (_textEdit) {
+    if (_kernelEdit) {
+        _kernelEdit->setAnimation(3);
+        _kernelEdit->setReadOnlyNatron(hasExpr || !isEnabled);
+    } else if (_textEdit) {
         _textEdit->setAnimation(3);
         if ( !knob->isCustomHTMLText() ) {
             _textEdit->setReadOnlyNatron(hasExpr || !isEnabled);
@@ -1784,7 +1816,11 @@ KnobGuiString::updateToolTip()
 {
     if ( hasToolTip() ) {
         QString tt = toolTip();
-        if (_textEdit) {
+        if (_kernelEdit) {
+            QKeySequence seq(Qt::CTRL | Qt::Key_Return);
+            tt += tr("Use %1 to validate changes made to the text.").arg(seq.toString(QKeySequence::NativeText));
+            _kernelEdit->setToolTip(tt);
+        } else if (_textEdit) {
             KnobStringPtr knob = _knob.lock();
             if (!knob) {
                 return;

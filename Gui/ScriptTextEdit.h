@@ -66,47 +66,66 @@ private:
 };
 
 class LineNumberWidget;
-class InputScriptTextEdit
-    : public QPlainTextEdit
-{
-GCC_DIAG_SUGGEST_OVERRIDE_OFF
+
+/**
+ * @brief A plain text edit with a line-number gutter and a highlighted current line.
+ **/
+class LineNumberedPlainTextEdit
+    : public QPlainTextEdit {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
-
 
     friend class LineNumberWidget;
 
 public:
+    explicit LineNumberedPlainTextEdit(QWidget* parent);
 
-    InputScriptTextEdit(Gui* gui,
-                        QWidget* parent);
-
-    virtual ~InputScriptTextEdit();
+    virtual ~LineNumberedPlainTextEdit();
 
     int getLineNumberAreaWidth();
 
-    void reloadHighlighter();
+protected:
+    virtual void resizeEvent(QResizeEvent* event) OVERRIDE;
+
+protected Q_SLOTS:
+
+    void highlightCurrentLine();
 
 private Q_SLOTS:
 
     void updateLineNumberAreaWidth(int newBlockCount);
-    void highlightCurrentLine();
     void updateLineNumberArea(const QRect &, int);
 
 private:
 
     void lineNumberAreaPaintEvent(QPaintEvent *event);
 
+    LineNumberWidget* _lineNumber;
+};
+
+class InputScriptTextEdit
+    : public LineNumberedPlainTextEdit {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+
+public:
+    InputScriptTextEdit(Gui* gui,
+                        QWidget* parent);
+
+    virtual ~InputScriptTextEdit();
+
+    void reloadHighlighter();
+
+private:
     virtual void dragEnterEvent(QDragEnterEvent* e) OVERRIDE FINAL;
     virtual void dropEvent(QDropEvent* e) OVERRIDE FINAL;
-    virtual void resizeEvent(QResizeEvent *event) OVERRIDE FINAL;
     virtual void dragMoveEvent(QDragMoveEvent* e) OVERRIDE FINAL;
     virtual void enterEvent(QEnterEvent* e) OVERRIDE FINAL;
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
 
 private:
-
-    LineNumberWidget* _lineNumber;
     PySyntaxHighlighter* _highlighter;
     Gui* _gui;
 };
@@ -115,8 +134,7 @@ class LineNumberWidget
     : public QWidget
 {
 public:
-
-    LineNumberWidget(InputScriptTextEdit *editor)
+    LineNumberWidget(LineNumberedPlainTextEdit* editor)
         : QWidget(editor)
         , codeEditor(editor)
     {
@@ -136,7 +154,7 @@ protected:
     }
 
 private:
-    InputScriptTextEdit *codeEditor;
+    LineNumberedPlainTextEdit* codeEditor;
 };
 
 class OutputScriptTextEdit

@@ -57,6 +57,8 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class KernelCodeEdit;
+
 class AnimatingTextEdit
     : public QTextEdit
 {
@@ -312,7 +314,8 @@ private:
     Label* _label; // if label and the actual label is an icon
     QWidget* _container; //< only used when multiline is on
     QVBoxLayout* _mainLayout; //< only used when multiline is on
-    AnimatingTextEdit *_textEdit; //< if multiline
+    AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
+    KernelCodeEdit* _kernelEdit; //< if kernel code
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;
     QFontComboBox* _fontCombo;

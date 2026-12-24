@@ -1093,6 +1093,9 @@ future core work has solid ground to build on.
 | M1031 | Output Recipes | todo | M1028 |  | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |
 | M1032 | Recipe Driven Exports | todo | M684, M689, M1030, M1031 |  | E29 | F64 |  | [M1032-recipe-driven-exports.md](PLAN/MILESTONES/M1032-recipe-driven-exports.md) |
 | M1033 | Output Sharpening And Final Size Preview | todo | M1026 |  | E33 | F64 |  | [M1033-output-sharpening-and-final-size-preview.md](PLAN/MILESTONES/M1033-output-sharpening-and-final-size-preview.md) |
+| M1038 | Storm Light Filters | todo | M779 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
+| M1039 | Cycles Light Filters | todo | M779 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
+| M1040 | Nucleon Utility Light Filters | todo | M779 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
 
 # Epics
 

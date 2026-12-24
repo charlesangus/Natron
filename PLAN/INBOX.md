@@ -1,8 +1,5 @@
 ## Pending
 
-### 2026-12-23 change-request (refs M779)
-Follow-up from M779 - USD Light Filters: Storm, Cycles and Nucleon Utility ignore USD light filters entirely (probe table in M779's Decisions, gate run 51472111798). New milestone(s) wanted: light-filter support per delegate where the renderer can express it (Cycles light groups/falloff nodes, Storm barn-door/decay approximation, Nucleon Utility in-tree), so the USDLightFilter node's warning can shrink.
-
 ### 2026-12-23 change-request (refs M906)
 M779 - USD Light Filters gate2 (run 51472111798, ee1d2760b8): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory and SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit failed then passed on retry. USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed both attempts (1.119 s vs < 1 s), under investigation on the lane.
 

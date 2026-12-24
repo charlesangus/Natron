@@ -256,6 +256,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVLayout.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTexturePaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPin.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrimitive.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribTransfer.md

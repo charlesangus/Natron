@@ -1,0 +1,1116 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "GeoPin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <exception>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
+#include <QString>
+#include <QStringList>
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/Format.h"
+#include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoTopology.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Scene/GeoCameraProjection.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kOpPrefix = "xformOp:transform:";
+// Pin keys are matched to frames this closely, since frames travel through the table as text.
+const double kFrameTolerance = 1e-6;
+
+template <typename T>
+T
+valueAt(const std::weak_ptr<Knob<T>>& knob,
+        T fallback,
+        double time,
+        ViewSpec view,
+        int dimension = 0)
+{
+    if (const std::shared_ptr<Knob<T>> locked = knob.lock()) {
+        return locked->getValueAtTime(time, dimension, view);
+    }
+
+    return fallback;
+}
+
+KnobDoublePtr
+createVectorKnob(GeoPinNode* holder,
+                 const KnobPagePtr& page,
+                 const QString& label,
+                 const char* name,
+                 const QString& toolTip,
+                 int dimension,
+                 double defaultValue)
+{
+    KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(holder, label.toStdString(), dimension);
+    knob->setName(name);
+    knob->setHintToolTip(toolTip.toStdString());
+    for (int d = 0; d < dimension; ++d) {
+        knob->setDefaultValue(defaultValue, d);
+    }
+    page->addKnob(knob);
+
+    return knob;
+}
+
+KnobButtonPtr
+createButton(GeoPinNode* holder,
+             const KnobPagePtr& page,
+             const QString& label,
+             const char* name,
+             const QString& toolTip)
+{
+    KnobButtonPtr knob = AppManager::createKnob<KnobButton>(holder, label.toStdString());
+    knob->setName(name);
+    knob->setHintToolTip(toolTip.toStdString());
+    page->addKnob(knob);
+
+    return knob;
+}
+
+bool
+hasKeyAt(const KnobIPtr& knob,
+         int dimension,
+         double frame)
+{
+    const int count = knob->getKeyFramesCount(ViewSpec::all(), dimension);
+    for (int i = 0; i < count; ++i) {
+        double time = 0.;
+        if (knob->getKeyFrameTime(ViewSpec::all(), i, dimension, &time) && (std::abs(time - frame) <= kFrameTolerance)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+std::string
+joinIds(const std::vector<int>& ids)
+{
+    QStringList parts;
+    for (int id : ids) {
+        parts.push_back(QString::number(id));
+    }
+
+    return parts.join(QString::fromUtf8(", ")).toStdString();
+}
+
+// Whether m's linear part is a rotation times a uniform scale, the only maps the solver's
+// camera model admits between the solve space and the camera.
+bool
+isSimilarity(const GeoMatrix4& m)
+{
+    double lengths[3];
+    for (int c = 0; c < 3; ++c) {
+        lengths[c] = std::sqrt(m[c] * m[c] + m[4 + c] * m[4 + c] + m[8 + c] * m[8 + c]);
+    }
+    const double scale = std::max(lengths[0], std::max(lengths[1], lengths[2]));
+    if (!(scale > 0.) || !std::isfinite(scale)) {
+        return false;
+    }
+    const double tolerance = 1e-6 * scale * scale;
+    for (int a = 0; a < 3; ++a) {
+        if (std::abs(lengths[a] - scale) > 1e-6 * scale) {
+            return false;
+        }
+        for (int b = a + 1; b < 3; ++b) {
+            const double dot = m[a] * m[b] + m[4 + a] * m[4 + b] + m[8 + a] * m[8 + b];
+            if (std::abs(dot) > tolerance) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// Polygons of 3 or more vertices are the primitives GeoBVH places a uv on.
+bool
+isPinnablePrimitive(const GeoDetail& detail,
+                    GeoIndex primitive)
+{
+    if ((primitive < 0) || (primitive >= detail.primitiveCount())) {
+        return false;
+    }
+    const GeoOffset offset = detail.primitiveMap().offsetFromIndex(primitive);
+
+    return (detail.primitiveType(offset) == eGeoPrimitivePolygon) && (detail.primitiveVertices(offset).count >= 3);
+}
+} // anonymous namespace
+
+struct GeoPinNode::Surface {
+    GeoDetailConstPtr detail;
+    // From the space the transform applies in to world space.
+    GeoMatrix4 toWorld = geoMatrixIdentity();
+};
+
+const std::array<double, 2>*
+GeoPinEntry::keyAt(double frame) const
+{
+    const std::map<double, std::array<double, 2>>::const_iterator it = keys.lower_bound(frame - kFrameTolerance);
+    if ((it == keys.end()) || (it->first > frame + kFrameTolerance)) {
+        return nullptr;
+    }
+
+    return &it->second;
+}
+
+GeoPinNode::GeoPinNode(NodePtr node)
+    : NativeEffectBase(node)
+{
+}
+
+GeoPinNode::~GeoPinNode()
+{
+}
+
+const NodeSpec*
+GeoPinNode::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+std::string
+GeoPinNode::encodePins(const std::vector<GeoPinEntry>& pins)
+{
+    QJsonArray list;
+    for (const GeoPinEntry& pin : pins) {
+        QJsonObject object;
+        object[QString::fromUtf8("id")] = pin.id;
+        object[QString::fromUtf8("prim")] = (double)pin.primitive;
+        object[QString::fromUtf8("uv")] = QJsonArray { pin.uv[0], pin.uv[1] };
+        QJsonArray keys;
+        for (const std::pair<const double, std::array<double, 2>>& key : pin.keys) {
+            keys.push_back(QJsonArray { key.first, key.second[0], key.second[1] });
+        }
+        object[QString::fromUtf8("keys")] = keys;
+        list.push_back(object);
+    }
+    QJsonObject root;
+    root[QString::fromUtf8("version")] = 1;
+    root[QString::fromUtf8("pins")] = list;
+
+    return QJsonDocument(root).toJson(QJsonDocument::Compact).toStdString();
+}
+
+bool
+GeoPinNode::decodePins(const std::string& text,
+                       std::vector<GeoPinEntry>* pins,
+                       std::string* errorMessage)
+{
+    pins->clear();
+    if (text.empty()) {
+        return true;
+    }
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(QByteArray::fromStdString(text), &parseError);
+    if (!document.isObject()) {
+        *errorMessage = tr("The pin table is not readable: %1.").arg(parseError.errorString()).toStdString();
+
+        return false;
+    }
+    const QJsonValue list = document.object().value(QString::fromUtf8("pins"));
+    if (!list.isArray()) {
+        *errorMessage = tr("The pin table holds no pin list.").toStdString();
+
+        return false;
+    }
+    for (const QJsonValue& value : list.toArray()) {
+        const QJsonObject object = value.toObject();
+        const QJsonArray uv = object.value(QString::fromUtf8("uv")).toArray();
+        const QJsonValue prim = object.value(QString::fromUtf8("prim"));
+        if (!value.isObject() || !prim.isDouble() || (uv.size() != 2) || !object.value(QString::fromUtf8("id")).isDouble()) {
+            *errorMessage = tr("The pin table holds a malformed pin.").toStdString();
+            pins->clear();
+
+            return false;
+        }
+        GeoPinEntry pin;
+        pin.id = object.value(QString::fromUtf8("id")).toInt();
+        pin.primitive = (GeoIndex)prim.toDouble();
+        pin.uv = { uv.at(0).toDouble(), uv.at(1).toDouble() };
+        for (const QJsonValue& keyValue : object.value(QString::fromUtf8("keys")).toArray()) {
+            const QJsonArray key = keyValue.toArray();
+            if (key.size() != 3) {
+                *errorMessage = tr("Pin %1 holds a malformed key.").arg(pin.id).toStdString();
+                pins->clear();
+
+                return false;
+            }
+            pin.keys[key.at(0).toDouble()] = { key.at(1).toDouble(), key.at(2).toDouble() };
+        }
+        pins->push_back(pin);
+    }
+
+    return true;
+}
+
+std::vector<GeoPinEntry>
+GeoPinNode::getPins() const
+{
+    std::vector<GeoPinEntry> pins;
+    std::string error;
+    if (const KnobStringPtr knob = _pins.lock()) {
+        if (!decodePins(knob->getValue(), &pins, &error)) {
+            pins.clear();
+        }
+    }
+
+    return pins;
+}
+
+void
+GeoPinNode::setPins(const std::vector<GeoPinEntry>& pins)
+{
+    if (const KnobStringPtr knob = _pins.lock()) {
+        knob->setValue(encodePins(pins));
+    }
+}
+
+void
+GeoPinNode::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+
+    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode").toStdString());
+    mode->setName(kGeoPinParamMode);
+    mode->setHintToolTip(tr("What the solve moves: the geometry, through a fixed camera, or the camera. Only "
+                            "Geometry is available.")
+                             .toStdString());
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("geometry", tr("Geometry").toStdString(),
+                                 tr("Solve the transform of the geometry.").toStdString()));
+    modes.push_back(ChoiceOption("camera", tr("Camera").toStdString(),
+                                 tr("Solve the camera.").toStdString()));
+    mode->populateChoices(modes);
+    mode->setDefaultValue((int)eGeoPinModeGeometry);
+    mode->setAnimationEnabled(false);
+    mode->setAllDimensionsEnabled(false);
+    page->addKnob(mode);
+    _mode = mode;
+
+    KnobStringPtr primPath = createKnob<KnobString>(tr("Prim Path").toStdString());
+    primPath->setName(kGeoPinParamPrimPath);
+    primPath->setHintToolTip(tr("With a USD scene on Source: the mesh prim to pin. The solved transform is appended "
+                                "to its transform ops.")
+                                 .toStdString());
+    primPath->setAnimationEnabled(false);
+    page->addKnob(primPath);
+    _primPath = primPath;
+
+    KnobStringPtr cameraPath = createKnob<KnobString>(tr("Camera Path").toStdString());
+    cameraPath->setName(kGeoPinParamCameraPath);
+    cameraPath->setHintToolTip(tr("The path of the camera prim in the scene on the Camera input. Empty uses the "
+                                  "scene's first camera.")
+                                   .toStdString());
+    cameraPath->setAnimationEnabled(false);
+    page->addKnob(cameraPath);
+    _cameraPath = cameraPath;
+
+    KnobBoolPtr solveScale = createKnob<KnobBool>(tr("Solve Scale").toStdString());
+    solveScale->setName(kGeoPinParamSolveScale);
+    solveScale->setHintToolTip(tr("From three pins, solves Uniform Scale instead of the distance from the camera: "
+                                  "through a fixed camera, a larger object further away looks the same, so only one "
+                                  "of the two can be solved.")
+                                   .toStdString());
+    solveScale->setDefaultValue(false);
+    solveScale->setAnimationEnabled(false);
+    page->addKnob(solveScale);
+    _solveScale = solveScale;
+
+    KnobStringPtr pins = createKnob<KnobString>(tr("Pins").toStdString());
+    pins->setName(kGeoPinParamPins);
+    pins->setHintToolTip(tr("The pins: each one's point on the surface and the plate position it is keyed at, "
+                            "per frame.")
+                             .toStdString());
+    pins->setAnimationEnabled(false);
+    pins->setSecret(true);
+    page->addKnob(pins);
+    _pins = pins;
+
+    _solveFrame = createButton(this, page, tr("Solve Frame"), kGeoPinParamSolveFrame,
+                               tr("Solves the transform from the pins keyed at the current frame and keys it there."));
+    _solveKeyedFrames = createButton(this, page, tr("Solve Keyed Frames"), kGeoPinParamSolveKeyedFrames,
+                                     tr("Solves and keys the transform at every frame a pin is keyed at, in order."));
+    _clearPins = createButton(this, page, tr("Clear Pins"), kGeoPinParamClearPins,
+                              tr("Removes every pin. The transform keeps its keys."));
+    _removeKey = createButton(this, page, tr("Remove Key"), kGeoPinParamRemoveKey,
+                              tr("Removes the transform's key and the pins' keys at the current frame."));
+
+    _translate = createVectorKnob(this, page, tr("Translate"), kGeoPinParamTranslate,
+                                  tr("The move along the X, Y and Z axes, applied last. Solved."), 3, 0.);
+    _rotate = createVectorKnob(this, page, tr("Rotate"), kGeoPinParamRotate,
+                               tr("Rotations about the X, Y and Z axes, in degrees, applied in the rotate order. "
+                                  "Solved."),
+                               3, 0.);
+    _scale = createVectorKnob(this, page, tr("Scale"), kGeoPinParamScale,
+                              tr("Scale along the X, Y and Z axes, multiplied by the uniform scale. Not solved."), 3, 1.);
+    _uniformScale = createVectorKnob(this, page, tr("Uniform Scale"), kGeoPinParamUniformScale,
+                                     tr("Scale along every axis, multiplied into the scale. Solved when Solve Scale is "
+                                        "on."),
+                                     1, 1.);
+
+    KnobChoicePtr rotateOrder = createKnob<KnobChoice>(tr("Rotate Order").toStdString());
+    rotateOrder->setName(kGeoPinParamRotateOrder);
+    rotateOrder->setHintToolTip(tr("The order the three rotations are applied in: XYZ turns about X first, then Y, "
+                                   "then Z.")
+                                    .toStdString());
+    std::vector<ChoiceOption> orders;
+    for (const char* order : { "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX" }) {
+        orders.push_back(ChoiceOption(order, order, ""));
+    }
+    rotateOrder->populateChoices(orders);
+    rotateOrder->setDefaultValue((int)eGeoRotateOrderXYZ);
+    rotateOrder->setAnimationEnabled(false);
+    page->addKnob(rotateOrder);
+    _rotateOrder = rotateOrder;
+
+    _pivot = createVectorKnob(this, page, tr("Pivot"), kGeoPinParamPivot,
+                              tr("The point the rotation and scale are about. Not solved."), 3, 0.);
+}
+
+GeoTransformParams
+GeoPinNode::getTransformParams(double time,
+                               ViewSpec view) const
+{
+    GeoTransformParams p;
+    for (int d = 0; d < 3; ++d) {
+        p.translate[d] = valueAt<double>(_translate, p.translate[d], time, view, d);
+        p.rotate[d] = valueAt<double>(_rotate, p.rotate[d], time, view, d);
+        p.scale[d] = valueAt<double>(_scale, p.scale[d], time, view, d);
+        p.pivot[d] = valueAt<double>(_pivot, p.pivot[d], time, view, d);
+    }
+    p.uniformScale = valueAt<double>(_uniformScale, p.uniformScale, time, view);
+    const int order = valueAt<int>(_rotateOrder, (int)p.rotateOrder, time, view);
+    if ((order >= eGeoRotateOrderXYZ) && (order <= eGeoRotateOrderZYX)) {
+        p.rotateOrder = (GeoRotateOrderEnum)order;
+    }
+
+    return p;
+}
+
+bool
+GeoPinNode::inputRefusesDataKind(int inputNb,
+                                 DataKindEnum kind,
+                                 std::string* reason) const
+{
+    if ((inputNb != kGeoPinInputSource) || (kind == eDataKindGeometry) || (kind == eDataKindScene) || (kind == eDataKindPolymorphic)) {
+        return false;
+    }
+    if (reason) {
+        *reason = tr("%1 pins native geometry or a USD scene, not images.").arg(QString::fromUtf8(kNodeSpec.label.data(), (int)kNodeSpec.label.size())).toStdString();
+    }
+
+    return true;
+}
+
+std::string
+GeoPinNode::getOpName() const
+{
+    return kOpPrefix + getScriptName_mt_safe();
+}
+
+void
+GeoPinNode::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    // The op name is the node's name: the layer must be authored again under the new one.
+    invalidateSceneLayer();
+    if (NodePtr node = getNode()) {
+        node->markHashDirty();
+    }
+}
+
+void
+GeoPinNode::appendNodeContentHash(ContentHasher& h) const
+{
+    h.appendString(getOpName());
+}
+
+std::string
+GeoPinNode::getSolveReport() const
+{
+    std::lock_guard<std::mutex> l(_reportLock);
+
+    return _solveReport;
+}
+
+void
+GeoPinNode::setSolveReport(const std::string& report)
+{
+    {
+        std::lock_guard<std::mutex> l(_reportLock);
+        _solveReport = report;
+    }
+    showMessages();
+}
+
+void
+GeoPinNode::showMessages()
+{
+    if (!getInput(kGeoPinInputCamera)) {
+        setPersistentMessage(eMessageTypeError, tr("Connect a camera to the Camera input.").toStdString());
+
+        return;
+    }
+    const std::string report = getSolveReport();
+    if (report.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, report);
+    }
+}
+
+bool
+GeoPinNode::readSurface(double frame,
+                        ViewIdx view,
+                        Surface* surface,
+                        std::string* errorMessage)
+{
+    const EffectInstancePtr source = getInput(kGeoPinInputSource);
+    if (!source) {
+        *errorMessage = tr("Connect geometry or a USD scene to the Source input.").toStdString();
+
+        return false;
+    }
+    std::string inputError;
+    if (!source->producesSceneData()) {
+        GeoDetailConstPtr detail;
+        if ((source->evaluateGeometry(EvaluateGeometryArgs(frame, view), &detail, &inputError) != eRenderRoIRetCodeOk) || !detail) {
+            *errorMessage = inputError.empty() ? tr("The Source geometry could not be computed.").toStdString() : inputError;
+
+            return false;
+        }
+        surface->detail = detail;
+        surface->toWorld = geoMatrixIdentity();
+
+        return true;
+    }
+
+    ScenePayload scene;
+    if (source->evaluateScene(EvaluateSceneArgs(frame, view), &scene, &inputError) != eRenderRoIRetCodeOk) {
+        *errorMessage = inputError.empty() ? tr("The Source scene could not be computed.").toStdString() : inputError;
+
+        return false;
+    }
+    PXR_NS::SdfPath path;
+    if (!SceneNodeAuthoring::getPrimPath(_primPath.lock(), &path, errorMessage)) {
+        return false;
+    }
+    const SceneLoadSetPtr loadSet = SceneLoadSet::withPaths(SceneEvaluationContext::current().loadSet, std::vector<std::string>(1, path.GetString()));
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, errorMessage);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not compose the Source scene.").toStdString();
+        }
+
+        return false;
+    }
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+    if (!prim || !prim.IsA<PXR_NS::UsdGeomMesh>()) {
+        *errorMessage = tr("The Source scene has no mesh at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+        return false;
+    }
+    const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, frame, getApp()->getProjectFrameRate()));
+    GeoDetailBuilder builder;
+    std::vector<std::string> warnings;
+    if (!geoUsdReadPrim(prim, time, nullptr, builder, &warnings, errorMessage)) {
+        return false;
+    }
+    surface->detail = std::make_shared<const GeoDetail>(builder.finish());
+    surface->toWorld = geoMatrixFromUsd(PXR_NS::UsdGeomXformable(prim).ComputeLocalToWorldTransform(time));
+
+    return true;
+} // GeoPinNode::readSurface
+
+bool
+GeoPinNode::readCamera(double frame,
+                       ViewIdx view,
+                       const Surface& surface,
+                       GeoPinCamera* camera,
+                       std::string* errorMessage)
+{
+    const EffectInstancePtr cameraInput = getInput(kGeoPinInputCamera);
+    if (!cameraInput) {
+        *errorMessage = tr("Connect a camera to the Camera input.").toStdString();
+
+        return false;
+    }
+    ScenePayload scene;
+    std::string inputError;
+    if (cameraInput->evaluateScene(EvaluateSceneArgs(frame, view), &scene, &inputError) != eRenderRoIRetCodeOk) {
+        *errorMessage = inputError.empty() ? tr("The Camera scene could not be computed.").toStdString() : inputError;
+
+        return false;
+    }
+    const KnobStringPtr cameraPath = _cameraPath.lock();
+    std::string usedPath;
+    if (!GeoCameraProjection::pinholeCamera(scene, cameraPath ? cameraPath->getValue() : std::string(), frame,
+                                            getApp()->getProjectFrameRate(), camera, &usedPath, errorMessage)) {
+        return false;
+    }
+
+    Format format;
+    getApp()->getProject()->getProjectDefaultFormat(&format);
+    int width = format.width();
+    int height = format.height();
+    double pixelAspect = format.getPixelAspectRatio();
+    if (const EffectInstancePtr plate = getInput(kGeoPinInputPlate)) {
+        if (const NodeMetadataConstPtr metadata = plate->getRenderMetadata(frame, view)) {
+            const RectI& plateFormat = metadata->getOutputFormat();
+            if (!plateFormat.isNull()) {
+                width = plateFormat.width();
+                height = plateFormat.height();
+                pixelAspect = metadata->getPixelAspectRatio(-1);
+            }
+        }
+    }
+    camera->imageWidth = width;
+    camera->imageHeight = height;
+    camera->pixelAspect = (pixelAspect > 0.) ? pixelAspect : 1.;
+
+    if (!isSimilarity(surface.toWorld)) {
+        *errorMessage = tr("The prim's transform shears or scales unevenly; GeoPin cannot solve through it.").toStdString();
+
+        return false;
+    }
+    camera->worldToCamera = geoMatrixMultiply(camera->worldToCamera, surface.toWorld);
+
+    return true;
+} // GeoPinNode::readCamera
+
+bool
+GeoPinNode::getSolveCamera(double frame,
+                           ViewIdx view,
+                           GeoPinCamera* camera,
+                           std::string* errorMessage)
+{
+    Surface surface;
+
+    return readSurface(frame, view, &surface, errorMessage) && readCamera(frame, view, surface, camera, errorMessage);
+}
+
+bool
+GeoPinNode::getAnchors(double frame,
+                       ViewIdx view,
+                       const std::vector<GeoPinEntry>& pins,
+                       std::vector<std::optional<std::array<double, 3>>>* anchors,
+                       std::string* errorMessage)
+{
+    Surface surface;
+    if (!readSurface(frame, view, &surface, errorMessage)) {
+        return false;
+    }
+    const GeoTransformParams params = getTransformParams(frame, ViewSpec(view));
+    const std::shared_ptr<const GeoBVH> bvh = surface.detail->bvh();
+    anchors->assign(pins.size(), std::nullopt);
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+        std::array<double, 3> p;
+        if (!bvh || !bvh->position(pins[i].primitive, pins[i].uv, p)) {
+            continue;
+        }
+        std::array<double, 3> anchor;
+        for (int d = 0; d < 3; ++d) {
+            anchor[d] = params.scale[d] * (p[d] - params.pivot[d]);
+        }
+        (*anchors)[i] = anchor;
+    }
+
+    return true;
+}
+
+bool
+GeoPinNode::solveFrameNoReport(double frame,
+                               std::vector<GeoPinEntry>* pins,
+                               std::vector<std::string>* notes,
+                               std::string* errorMessage)
+{
+    const KnobChoicePtr mode = _mode.lock();
+    if (mode && (mode->getValue() != (int)eGeoPinModeGeometry)) {
+        *errorMessage = tr("Only Geometry mode can be solved.").toStdString();
+
+        return false;
+    }
+    const ViewIdx view(0);
+    Surface surface;
+    GeoPinCamera camera;
+    if (!readSurface(frame, view, &surface, errorMessage) || !readCamera(frame, view, surface, &camera, errorMessage)) {
+        return false;
+    }
+    const std::shared_ptr<const GeoBVH> bvh = surface.detail->bvh();
+    const GeoTransformParams params = getTransformParams(frame, ViewSpec(0));
+
+    std::vector<int> gone;
+    std::vector<GeoPinEntry> kept;
+    std::vector<GeoPin> solverPins;
+    std::vector<int> solverIds;
+    for (const GeoPinEntry& pin : *pins) {
+        std::array<double, 3> p;
+        if (!bvh || !bvh->position(pin.primitive, pin.uv, p)) {
+            gone.push_back(pin.id);
+            continue;
+        }
+        kept.push_back(pin);
+        const std::array<double, 2>* pixel = pin.keyAt(frame);
+        if (!pixel) {
+            continue;
+        }
+        GeoPin solverPin;
+        for (int d = 0; d < 3; ++d) {
+            solverPin.anchor[d] = params.scale[d] * (p[d] - params.pivot[d]);
+        }
+        solverPin.pixel = *pixel;
+        solverPins.push_back(solverPin);
+        solverIds.push_back(pin.id);
+    }
+    if (!gone.empty()) {
+        notes->push_back(tr("Pins %1 were removed: their primitives are gone from the Source.").arg(QString::fromStdString(joinIds(gone))).toStdString());
+        *pins = kept;
+    }
+    if (solverPins.empty()) {
+        *errorMessage = tr("No pin is keyed at frame %1.").arg(frame).toStdString();
+
+        return false;
+    }
+
+    const GeoMatrix4 startRotation = geoComposeTransform({ 0., 0., 0. }, params.rotate, { 1., 1., 1. }, { 0., 0., 0. }, params.rotateOrder);
+    GeoPinPose initial;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            initial.rotation[(std::size_t)(r * 3 + c)] = startRotation[(std::size_t)(r * 4 + c)];
+        }
+        initial.translation[r] = params.translate[r] + params.pivot[r];
+    }
+    initial.scale = params.uniformScale;
+
+    GeoPinSolveOptions options;
+    const KnobBoolPtr solveScale = _solveScale.lock();
+    options.solveScale = solveScale && solveScale->getValue();
+    const GeoPinSolveResult result = geoPinSolve(camera, solverPins, initial, options);
+
+    std::vector<int> behind;
+    for (std::size_t i = 0; i < result.pins.size(); ++i) {
+        if (result.pins[i].status == GeoPinStatus::eBehindCamera) {
+            behind.push_back(solverIds[i]);
+        }
+    }
+    if (!behind.empty()) {
+        notes->push_back(tr("At frame %1, pins %2 are behind the camera and were left out.").arg(frame).arg(QString::fromStdString(joinIds(behind))).toStdString());
+    }
+    switch (result.status) {
+    case GeoPinSolveStatus::eConverged:
+    case GeoPinSolveStatus::eIterationLimit:
+        break;
+    case GeoPinSolveStatus::eNoUsablePins:
+        *errorMessage = tr("No pin keyed at frame %1 is in front of the camera.").arg(frame).toStdString();
+
+        return false;
+    case GeoPinSolveStatus::eInvalidCamera:
+        *errorMessage = tr("The camera cannot be solved through at frame %1.").arg(frame).toStdString();
+
+        return false;
+    case GeoPinSolveStatus::eCancelled:
+    case GeoPinSolveStatus::eFailed:
+        *errorMessage = tr("The solve failed at frame %1.").arg(frame).toStdString();
+
+        return false;
+    }
+
+    GeoMatrix4 rotation = geoMatrixIdentity();
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            rotation[(std::size_t)(r * 4 + c)] = result.pose.rotation[(std::size_t)(r * 3 + c)];
+        }
+    }
+    const std::array<double, 3> angles = geoDecomposeRotation(rotation, params.rotateOrder, params.rotate);
+    const KnobDoublePtr translate = _translate.lock();
+    const KnobDoublePtr rotate = _rotate.lock();
+    const KnobDoublePtr uniformScale = _uniformScale.lock();
+    if (!translate || !rotate || !uniformScale) {
+        *errorMessage = tr("The node is being destroyed.").toStdString();
+
+        return false;
+    }
+    for (int d = 0; d < 3; ++d) {
+        translate->setValueAtTimeFromPlugin(frame, result.pose.translation[d] - params.pivot[d], ViewSpec::all(), d);
+        rotate->setValueAtTimeFromPlugin(frame, angles[d], ViewSpec::all(), d);
+    }
+    if (options.solveScale) {
+        uniformScale->setValueAtTimeFromPlugin(frame, result.pose.scale, ViewSpec::all(), 0);
+    }
+
+    return true;
+} // GeoPinNode::solveFrameNoReport
+
+bool
+GeoPinNode::solveFrame(double frame,
+                       std::string* report,
+                       std::string* errorMessage)
+{
+    std::vector<GeoPinEntry> pins = getPins();
+    const std::size_t before = pins.size();
+    std::vector<std::string> notes;
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    const bool ok = solveFrameNoReport(frame, &pins, &notes, errorMessage);
+    if (pins.size() != before) {
+        setPins(pins);
+    }
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+    QStringList lines;
+    for (const std::string& note : notes) {
+        lines.push_back(QString::fromStdString(note));
+    }
+    *report = lines.join(QString::fromUtf8("\n")).toStdString();
+    setSolveReport(*report);
+
+    return ok;
+}
+
+bool
+GeoPinNode::solveKeyedFrames(std::string* report,
+                             std::string* errorMessage)
+{
+    std::vector<GeoPinEntry> pins = getPins();
+    const std::size_t before = pins.size();
+    std::set<double> frames;
+    for (const GeoPinEntry& pin : pins) {
+        for (const std::pair<const double, std::array<double, 2>>& key : pin.keys) {
+            frames.insert(key.first);
+        }
+    }
+    if (frames.empty()) {
+        *errorMessage = tr("No pin is keyed at any frame.").toStdString();
+
+        return false;
+    }
+    std::vector<std::string> notes;
+    std::vector<std::string> failures;
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    for (double frame : frames) {
+        std::string error;
+        if (!solveFrameNoReport(frame, &pins, &notes, &error)) {
+            failures.push_back(error);
+        }
+    }
+    if (pins.size() != before) {
+        setPins(pins);
+    }
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+    QStringList lines;
+    for (const std::string& note : notes) {
+        lines.push_back(QString::fromStdString(note));
+    }
+    for (const std::string& failure : failures) {
+        lines.push_back(QString::fromStdString(failure));
+    }
+    *report = lines.join(QString::fromUtf8("\n")).toStdString();
+    setSolveReport(*report);
+    if (failures.size() == frames.size()) {
+        *errorMessage = failures.front();
+
+        return false;
+    }
+
+    return true;
+} // GeoPinNode::solveKeyedFrames
+
+void
+GeoPinNode::clearPins()
+{
+    setPins(std::vector<GeoPinEntry>());
+    setSolveReport(std::string());
+}
+
+void
+GeoPinNode::removeKey(double frame)
+{
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    const KnobIPtr solved[] = { _translate.lock(), _rotate.lock(), _uniformScale.lock() };
+    for (const KnobIPtr& knob : solved) {
+        if (!knob) {
+            continue;
+        }
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            if (hasKeyAt(knob, d, frame)) {
+                knob->deleteValueAtTime(eCurveChangeReasonInternal, frame, ViewSpec::all(), d, false);
+            }
+        }
+    }
+    std::vector<GeoPinEntry> pins = getPins();
+    bool changed = false;
+    for (GeoPinEntry& pin : pins) {
+        std::map<double, std::array<double, 2>>::iterator it = pin.keys.lower_bound(frame - kFrameTolerance);
+        while ((it != pin.keys.end()) && (it->first <= frame + kFrameTolerance)) {
+            it = pin.keys.erase(it);
+            changed = true;
+        }
+    }
+    if (changed) {
+        setPins(pins);
+    }
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+}
+
+bool
+GeoPinNode::knobChanged(KnobI* k,
+                        ValueChangedReasonEnum /*reason*/,
+                        ViewSpec /*view*/,
+                        double /*time*/,
+                        bool /*originatedFromMainThread*/)
+{
+    std::string report;
+    std::string error;
+    bool ok = true;
+    if (k == _solveFrame.lock().get()) {
+        ok = solveFrame(getCurrentTime(), &report, &error);
+    } else if (k == _solveKeyedFrames.lock().get()) {
+        ok = solveKeyedFrames(&report, &error);
+    } else if (k == _clearPins.lock().get()) {
+        clearPins();
+    } else if (k == _removeKey.lock().get()) {
+        removeKey(getCurrentTime());
+    } else {
+        return false;
+    }
+    if (!ok) {
+        message(eMessageTypeWarning, error);
+    }
+
+    return true;
+}
+
+StatusEnum
+GeoPinNode::renderGeometry(const GeoRenderActionArgs& args,
+                           GeoDetailConstPtr* outputDetail,
+                           std::string* errorMessage)
+{
+    if (!getInput(kGeoPinInputCamera)) {
+        showMessages();
+        if (errorMessage) {
+            *errorMessage = tr("Connect a camera to the Camera input.").toStdString();
+        }
+
+        return eStatusFailed;
+    }
+    const GeoTransformParams params = getTransformParams(args.time, args.view);
+    const std::vector<GeoPinEntry> pins = getPins();
+    std::vector<int> gone;
+    if (const GeoDetailConstPtr input = args.getInputDetail(kGeoPinInputSource)) {
+        for (const GeoPinEntry& pin : pins) {
+            if (!isPinnablePrimitive(*input, pin.primitive)) {
+                gone.push_back(pin.id);
+            }
+        }
+    }
+    if (gone.empty()) {
+        showMessages();
+    } else {
+        setPersistentMessage(eMessageTypeWarning,
+                             tr("Pins %1 sit on primitives the Source no longer has; the next solve removes them.")
+                                 .arg(QString::fromStdString(joinIds(gone)))
+                                 .toStdString());
+    }
+
+    return renderGeometryFromInput(args, kGeoPinInputSource, [this, &params](GeoDetailBuilder& detail, std::string* error) {
+        RenderCancellation cancel(this);
+        try {
+            return GeoTransform::apply(detail, params, error, &cancel) ? eStatusOK : eStatusFailed;
+        } catch (const std::exception& e) {
+            if (error) {
+                *error = e.what();
+            }
+
+            return eStatusFailed;
+        } }, outputDetail, errorMessage);
+}
+
+StatusEnum
+GeoPinNode::renderScene(const SceneRenderActionArgs& args,
+                        ScenePayload* outputScene,
+                        std::string* errorMessage)
+{
+    const ScenePayload upstream = args.getInputScene(kGeoPinInputSource);
+    if (!getInput(kGeoPinInputCamera)) {
+        *errorMessage = tr("Connect a camera to the Camera input.").toStdString();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    const KnobStringPtr primPathKnob = _primPath.lock();
+    if (upstream.isEmpty() || !primPathKnob || primPathKnob->getValue().empty()) {
+        *outputScene = upstream;
+        if (!upstream.isEmpty()) {
+            setPersistentMessage(eMessageTypeWarning, tr("Set Prim Path to the mesh to pin; the scene is passed through unchanged.").toStdString());
+        } else {
+            showMessages();
+        }
+
+        return eStatusOK;
+    }
+    PXR_NS::SdfPath path;
+    if (!SceneNodeAuthoring::getPrimPath(primPathKnob, &path, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
+    // What the layer reads of the input: the op name the prim takes and the op order it goes
+    // after. Read here, so the layer is keyed on them alone.
+    PXR_NS::TfToken opName;
+    PXR_NS::VtTokenArray baseOrder;
+    {
+        const SceneLoadSetPtr loadSet = SceneLoadSet::withPaths(args.getInputContext(kGeoPinInputSource).loadSet, std::vector<std::string>(1, path.GetString()));
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, loadSet, errorMessage);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the input scene.").toStdString();
+            }
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim || !prim.IsA<PXR_NS::UsdGeomXformable>()) {
+            *errorMessage = tr("The Source scene has no prim that can hold a transform at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        std::string name = getOpName();
+        for (int i = 2; prim.HasAttribute(PXR_NS::TfToken(name)); ++i) {
+            name = getOpName() + "_" + std::to_string(i);
+        }
+        opName = PXR_NS::TfToken(name);
+        const PXR_NS::UsdAttribute orderAttr = PXR_NS::UsdGeomXformable(prim).GetXformOpOrderAttr();
+        if (orderAttr) {
+            orderAttr.Get(&baseOrder);
+        }
+    }
+
+    ContentHasher facts;
+    SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+    facts.appendString(path.GetString());
+    facts.appendString(opName.GetString());
+    facts.appendU64(baseOrder.size());
+    for (const PXR_NS::TfToken& op : baseOrder) {
+        facts.appendString(op.GetString());
+    }
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = facts.finalize();
+
+    SceneLayerMemo::AuthorFunc author = [this, path, opName, baseOrder](const SceneLayerEdit& edit,
+                                                                        std::string* error) {
+        PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
+        if (!stage) {
+            if (error->empty()) {
+                *error = tr("USD could not open the node's layer.").toStdString();
+            }
+
+            return false;
+        }
+        const KnobIPtr transformKnobs[] = { _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _pivot.lock() };
+        bool animated = false;
+        for (const KnobIPtr& knob : transformKnobs) {
+            if (!knob) {
+                *error = tr("The node is being destroyed.").toStdString();
+
+                return false;
+            }
+            animated = animated || SceneNodeAuthoring::isAnimated(knob);
+        }
+        auto matrixAt = [this](double frame) {
+            const std::optional<GeoMatrix4> m = GeoTransform::matrix(getTransformParams(frame, ViewSpec(0)));
+
+            return geoUsdMatrix(m ? *m : geoMatrixIdentity());
+        };
+        PXR_NS::UsdPrim prim = stage->OverridePrim(path);
+        if (!prim) {
+            *error = tr("USD could not author over %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+        const PXR_NS::UsdAttribute op = prim.CreateAttribute(opName, PXR_NS::SdfValueTypeNames->Matrix4d, false);
+        if (!SceneNodeAuthoring::authorValue(op, edit, animated, matrixAt)) {
+            *error = tr("USD could not author the transform of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+        PXR_NS::VtTokenArray opOrder = baseOrder;
+        opOrder.push_back(opName);
+        const PXR_NS::UsdAttribute orderAttr = prim.CreateAttribute(PXR_NS::UsdGeomTokens->xformOpOrder, PXR_NS::SdfValueTypeNames->TokenArray, false, PXR_NS::SdfVariabilityUniform);
+        if (!orderAttr || !orderAttr.Set(opOrder)) {
+            *error = tr("USD could not author the op order of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+
+        return true;
+    };
+
+    if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    showMessages();
+
+    return eStatusOK;
+} // GeoPinNode::renderScene
+
+NATRON_NAMESPACE_EXIT

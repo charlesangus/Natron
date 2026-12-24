@@ -1,0 +1,448 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QFileInfo>
+#include <QString>
+#include <QTemporaryDir>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoPinSolve.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPin.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Project.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+const double kCameraDistance = 8.;
+
+GeoTransformParams
+targetParams(const std::array<double, 3>& translate,
+             const std::array<double, 3>& rotate)
+{
+    GeoTransformParams params;
+    params.translate = translate;
+    params.rotate = rotate;
+
+    return params;
+}
+
+// Points on every face of the cube, so the solve sees depth across the whole object.
+std::vector<GeoPinEntry>
+cubePins()
+{
+    const std::array<std::array<double, 2>, 6> uvs = { {
+        { 0.3, 0.4 },
+        { 0.7, 0.2 },
+        { 0.5, 0.5 },
+        { 0.2, 0.8 },
+        { 0.6, 0.6 },
+        { 0.4, 0.1 },
+    } };
+    std::vector<GeoPinEntry> pins;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        GeoPinEntry pin;
+        pin.id = (int)i + 1;
+        pin.primitive = (GeoIndex)i;
+        pin.uv = uvs[i];
+        pins.push_back(pin);
+    }
+
+    return pins;
+}
+
+class GeoPinTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        getApp()->getProject()->reset(false, true);
+        getApp()->getProject()->setAutoSetProjectFormatEnabled(true);
+        getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, 640, 480, "geoPin640x480", 1.));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        destroyNodes();
+        getApp()->getProject()->reset(false, true);
+        BaseTest::TearDown();
+    }
+
+    // A blocking destroy: a queued one would leave the nodes active with no event loop to run it.
+    void destroyNodes()
+    {
+        for (std::vector<NodePtr>::reverse_iterator it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            (*it)->destroyNode(true, false);
+        }
+        _nodes.clear();
+    }
+
+    NodePtr make(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    static GeoPinNode* effectOf(const NodePtr& node)
+    {
+        return dynamic_cast<GeoPinNode*>(node->getEffectInstance().get());
+    }
+
+    // A cube at the origin seen by a camera cameraDistance back along +Z, both feeding a GeoPin.
+    void makeSetup(bool withCamera,
+                   double cameraDistance = kCameraDistance)
+    {
+        _cube = make(PLUGINID_NATRON_GEOPRIMITIVE);
+        ASSERT_TRUE(bool(_cube));
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(_cube->getKnobByName(kGeoPrimitiveParamType));
+        ASSERT_TRUE(bool(type));
+        type->setValue((int)eGeoShapeCube);
+
+        _pin = make(PLUGINID_NATRON_GEOPIN);
+        ASSERT_TRUE(bool(_pin));
+        connectNodes(_cube, _pin, kGeoPinInputSource, true);
+
+        if (withCamera) {
+            _camera = make(PLUGINID_NATRON_USDCAMERA);
+            ASSERT_TRUE(bool(_camera));
+            KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_camera->getKnobByName(kSceneParamTranslate));
+            ASSERT_TRUE(bool(translate));
+            translate->setValue(cameraDistance, ViewSpec::all(), 2);
+            connectNodes(_camera, _pin, kGeoPinInputCamera, true);
+        }
+    }
+
+    GeoDetailConstPtr cook(const NodePtr& node,
+                           double frame)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        const EffectInstance::RenderRoIRetCode code = node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(frame, ViewIdx(0), false), &detail, &error);
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, code) << node->getScriptName_mt_safe() << " at " << frame << ": " << error;
+
+        return detail;
+    }
+
+    // Keys every pin at frame where the target transform puts its anchor on the plate.
+    void keyPins(double frame,
+                 const GeoTransformParams& target,
+                 std::vector<GeoPinEntry>* pins)
+    {
+        GeoPinNode* effect = effectOf(_pin);
+        ASSERT_TRUE(effect != NULL);
+        GeoPinCamera camera;
+        std::string error;
+        ASSERT_TRUE(effect->getSolveCamera(frame, ViewIdx(0), &camera, &error)) << error;
+        std::vector<std::optional<std::array<double, 3>>> anchors;
+        ASSERT_TRUE(effect->getAnchors(frame, ViewIdx(0), *pins, &anchors, &error)) << error;
+        ASSERT_EQ(pins->size(), anchors.size());
+        const std::optional<GeoMatrix4> matrix = GeoTransform::matrix(target);
+        ASSERT_TRUE(matrix.has_value());
+        for (std::size_t i = 0; i < pins->size(); ++i) {
+            ASSERT_TRUE(anchors[i].has_value()) << "pin " << (*pins)[i].id;
+            const std::optional<std::array<double, 2>> pixel = geoPinProject(camera, geoTransformPoint(*matrix, *anchors[i]));
+            ASSERT_TRUE(pixel.has_value()) << "pin " << (*pins)[i].id;
+            (*pins)[i].keys[frame] = *pixel;
+        }
+    }
+
+    // The cooked points against the cube moved by the target transform.
+    void expectCookedMatches(double frame,
+                             const GeoTransformParams& target)
+    {
+        const GeoDetailConstPtr input = cook(_cube, frame);
+        const GeoDetailConstPtr output = cook(_pin, frame);
+        ASSERT_TRUE(input && output);
+        ASSERT_EQ(input->pointCount(), output->pointCount());
+        const std::optional<GeoMatrix4> matrix = GeoTransform::matrix(target);
+        ASSERT_TRUE(matrix.has_value());
+        for (GeoIndex i = 0; i < input->pointCount(); ++i) {
+            const std::array<double, 3> expected = geoTransformPoint(*matrix, input->pointPosition(input->pointMap().offsetFromIndex(i)));
+            const std::array<double, 3> got = output->pointPosition(output->pointMap().offsetFromIndex(i));
+            for (int d = 0; d < 3; ++d) {
+                EXPECT_NEAR(expected[d], got[d], 1e-4) << "point " << i << " axis " << d << " at frame " << frame;
+            }
+        }
+    }
+
+    std::vector<NodePtr> _nodes;
+    NodePtr _cube;
+    NodePtr _camera;
+    NodePtr _pin;
+};
+
+} // anon namespace
+
+TEST_F(GeoPinTest, SolvesKnownTransformAndCooksIt)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    const GeoTransformParams target = targetParams({ 0.4, -0.3, 0.6 }, { 12., -18., 7. });
+    std::vector<GeoPinEntry> pins = cubePins();
+    keyPins(1., target, &pins);
+    effect->setPins(pins);
+
+    std::string report;
+    std::string error;
+    ASSERT_TRUE(effect->solveFrame(1., &report, &error)) << error;
+    EXPECT_TRUE(report.empty()) << report;
+
+    const GeoTransformParams solved = effect->getTransformParams(1., ViewSpec(0));
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(target.translate[d], solved.translate[d], 1e-4) << "translate " << d;
+        EXPECT_NEAR(target.rotate[d], solved.rotate[d], 1e-3) << "rotate " << d;
+    }
+    EXPECT_NEAR(1., solved.uniformScale, 1e-12);
+    expectCookedMatches(1., target);
+}
+
+TEST_F(GeoPinTest, KeysInterpolateBetweenSolvedFrames)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    const GeoTransformParams first = targetParams({ -0.5, 0.2, 0. }, { 0., 10., 0. });
+    const GeoTransformParams last = targetParams({ 0.5, 0.2, 0.4 }, { 0., -10., 5. });
+    std::vector<GeoPinEntry> pins = cubePins();
+    keyPins(1., first, &pins);
+    keyPins(11., last, &pins);
+    effect->setPins(pins);
+
+    std::string report;
+    std::string error;
+    ASSERT_TRUE(effect->solveKeyedFrames(&report, &error)) << error;
+    EXPECT_TRUE(report.empty()) << report;
+
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamTranslate));
+    ASSERT_TRUE(bool(translate));
+    EXPECT_EQ(2, translate->getKeyFramesCount(ViewSpec(0), 0));
+
+    const GeoTransformParams middle = effect->getTransformParams(6., ViewSpec(0));
+    EXPECT_GT(middle.translate[0], first.translate[0] + 0.1);
+    EXPECT_LT(middle.translate[0], last.translate[0] - 0.1);
+    EXPECT_NEAR(0.2, middle.translate[1], 1e-4);
+    EXPECT_GT(middle.rotate[1], last.rotate[1]);
+    EXPECT_LT(middle.rotate[1], first.rotate[1]);
+
+    expectCookedMatches(1., first);
+    expectCookedMatches(11., last);
+    expectCookedMatches(6., middle);
+
+    effect->removeKey(11.);
+    EXPECT_EQ(1, translate->getKeyFramesCount(ViewSpec(0), 0));
+    for (const GeoPinEntry& pin : effect->getPins()) {
+        EXPECT_TRUE(pin.keyAt(11.) == NULL) << "pin " << pin.id;
+        EXPECT_TRUE(pin.keyAt(1.) != NULL) << "pin " << pin.id;
+    }
+}
+
+TEST_F(GeoPinTest, PinsOnMissingPrimitivesAreDropped)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    const GeoTransformParams target = targetParams({ 0.1, 0., 0. }, { 0., 0., 0. });
+    std::vector<GeoPinEntry> pins = cubePins();
+    keyPins(1., target, &pins);
+    GeoPinEntry gone;
+    gone.id = 42;
+    gone.primitive = 1000;
+    gone.keys[1.] = { 10., 10. };
+    pins.push_back(gone);
+    effect->setPins(pins);
+
+    std::string report;
+    std::string error;
+    ASSERT_TRUE(effect->solveFrame(1., &report, &error)) << error;
+    EXPECT_NE(std::string::npos, report.find("42")) << report;
+    const std::vector<GeoPinEntry> kept = effect->getPins();
+    EXPECT_EQ(pins.size() - 1, kept.size());
+    for (const GeoPinEntry& pin : kept) {
+        EXPECT_NE(42, pin.id);
+    }
+}
+
+TEST_F(GeoPinTest, PinsBehindTheCameraAreLeftOut)
+{
+    // The camera sits inside the cube, so the pins on the faces behind it cannot be seen.
+    const double cameraDistance = 0.05;
+    makeSetup(true, cameraDistance);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    std::vector<GeoPinEntry> pins = cubePins();
+    std::vector<std::optional<std::array<double, 3>>> anchors;
+    GeoPinCamera camera;
+    std::string error;
+    ASSERT_TRUE(effect->getAnchors(1., ViewIdx(0), pins, &anchors, &error)) << error;
+    ASSERT_TRUE(effect->getSolveCamera(1., ViewIdx(0), &camera, &error)) << error;
+    std::vector<int> behind;
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+        ASSERT_TRUE(anchors[i].has_value());
+        const std::optional<std::array<double, 2>> pixel = geoPinProject(camera, *anchors[i]);
+        if (pixel) {
+            pins[i].keys[1.] = *pixel;
+        } else {
+            pins[i].keys[1.] = { 320., 240. };
+            behind.push_back(pins[i].id);
+        }
+    }
+    ASSERT_FALSE(behind.empty());
+    ASSERT_LT(behind.size(), pins.size());
+    effect->setPins(pins);
+
+    std::string report;
+    ASSERT_TRUE(effect->solveFrame(1., &report, &error)) << error;
+    EXPECT_NE(std::string::npos, report.find("behind")) << report;
+    for (int id : behind) {
+        EXPECT_NE(std::string::npos, report.find(std::to_string(id))) << report;
+    }
+    EXPECT_EQ(pins.size(), effect->getPins().size());
+    const GeoTransformParams solved = effect->getTransformParams(1., ViewSpec(0));
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(0., solved.translate[d], 1e-6) << "translate " << d;
+        EXPECT_NEAR(0., solved.rotate[d], 1e-4) << "rotate " << d;
+    }
+    EXPECT_EQ(report, effect->getSolveReport());
+}
+
+TEST_F(GeoPinTest, NoCameraIsAnError)
+{
+    makeSetup(false);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    std::vector<GeoPinEntry> pins = cubePins();
+    for (GeoPinEntry& pin : pins) {
+        pin.keys[1.] = { 320., 240. };
+    }
+    effect->setPins(pins);
+
+    std::string report;
+    std::string error;
+    EXPECT_FALSE(effect->solveFrame(1., &report, &error));
+    EXPECT_NE(std::string::npos, error.find("camera")) << error;
+
+    GeoDetailConstPtr detail;
+    std::string cookError;
+    const EffectInstance::RenderRoIRetCode code = _pin->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0), false), &detail, &cookError);
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
+}
+
+TEST_F(GeoPinTest, PinTableEncodesAndDecodes)
+{
+    std::vector<GeoPinEntry> pins = cubePins();
+    pins[0].keys[1.] = { 12.5, -3.25 };
+    pins[0].keys[24.5] = { 640., 0.125 };
+    pins[3].keys[7.] = { 1e-3, 1e5 };
+
+    std::vector<GeoPinEntry> decoded;
+    std::string error;
+    ASSERT_TRUE(GeoPinNode::decodePins(GeoPinNode::encodePins(pins), &decoded, &error)) << error;
+    ASSERT_EQ(pins.size(), decoded.size());
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+        EXPECT_EQ(pins[i].id, decoded[i].id);
+        EXPECT_EQ(pins[i].primitive, decoded[i].primitive);
+        EXPECT_EQ(pins[i].uv, decoded[i].uv);
+        EXPECT_EQ(pins[i].keys, decoded[i].keys);
+    }
+
+    EXPECT_FALSE(GeoPinNode::decodePins("{\"pins\": 3}", &decoded, &error));
+    EXPECT_FALSE(GeoPinNode::decodePins("not json", &decoded, &error));
+}
+
+TEST_F(GeoPinTest, PinTableAndKeysSurviveSaveAndLoad)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    const GeoTransformParams target = targetParams({ 0.2, 0.1, -0.3 }, { 5., 15., -5. });
+    std::vector<GeoPinEntry> pins = cubePins();
+    keyPins(3., target, &pins);
+    effect->setPins(pins);
+    std::string report;
+    std::string error;
+    ASSERT_TRUE(effect->solveFrame(3., &report, &error)) << error;
+    const GeoTransformParams solved = effect->getTransformParams(3., ViewSpec(0));
+    const std::string pinName = _pin->getFullyQualifiedName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    QString savedPath;
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(project->saveProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("geoPin.ntp"), &savedPath));
+
+    _nodes.clear();
+    _cube.reset();
+    _camera.reset();
+    _pin.reset();
+    project->reset(false, true);
+    const QFileInfo info(savedPath);
+    ASSERT_TRUE(project->loadProject(info.absolutePath() + QLatin1Char('/'), info.fileName()));
+
+    NodePtr loaded = getApp()->getNodeByFullySpecifiedName(pinName);
+    ASSERT_TRUE(bool(loaded));
+    GeoPinNode* loadedEffect = effectOf(loaded);
+    ASSERT_TRUE(loadedEffect != NULL);
+    const std::vector<GeoPinEntry> loadedPins = loadedEffect->getPins();
+    ASSERT_EQ(pins.size(), loadedPins.size());
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+        EXPECT_EQ(pins[i].id, loadedPins[i].id);
+        EXPECT_EQ(pins[i].primitive, loadedPins[i].primitive);
+        EXPECT_EQ(pins[i].uv, loadedPins[i].uv);
+        EXPECT_EQ(pins[i].keys, loadedPins[i].keys);
+    }
+    const GeoTransformParams reloaded = loadedEffect->getTransformParams(3., ViewSpec(0));
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_DOUBLE_EQ(solved.translate[d], reloaded.translate[d]);
+        EXPECT_DOUBLE_EQ(solved.rotate[d], reloaded.rotate[d]);
+    }
+}

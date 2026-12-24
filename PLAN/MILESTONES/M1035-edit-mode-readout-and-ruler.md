@@ -53,7 +53,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 
 - [ ] M1035.P2.T2 — Hint Display preference for the hint block
   - files: `Engine/Settings.{h,cpp}` (Edit Mode group), `Gui/ColorTrackballHud.{h,cpp}`, the `fillHudState` implementations, `Tests/ColorTrackballHud_Test.cpp`, `Tests/SettingsColorTrackball_Test.cpp`
-  - approach: (user, 2026-12-24) a choice preference `editModeHintDisplay`, label "Edit Mode Hint Display", in the Edit Mode prefs: Basic (default, everything as now), Advanced (only the knob name and the mode hint line), Expert (only the knob name). The readout box is unaffected. The hint block no longer highlights the active gear in its key line (the graphic shows the gear).
+  - approach: (user, 2026-12-24) a choice preference `editModeHintDisplay`, label "Edit Mode Hint Display", in the Edit Mode prefs: Basic (default, everything as now), Advanced (the knob name, the mode hint line and the mode chips such as Q/W/E/R/A for transform), Expert (only the knob name, and none of the small helper labels around the rulers and discs such as Scale down / Scale up). The readout box is unaffected. The hint block no longer highlights the active gear in its key line (the graphic shows the gear).
   - verify: gtests lay out the block at each level and check which lines are present; the preference round-trips through save and restore.
   - size: M
 - [ ] M1035.P2.T3 — Edit Mode no longer twirls the knob open
@@ -75,6 +75,12 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
   - verify: gtests check which widget each kind shows, that the needle sits on the press point (also at a screen corner), and the swap from rotate to scale in a group.
   - size: L
 
+- [ ] M1035.P3.T3 — Rotate uses the ruler, with a direction preference
+  - files: `Gui/ValueKnobEditModeTarget.cpp`, `Gui/TransformGroupEditModeTarget.cpp`, the ruler widget, `Engine/Settings.{h,cpp}`, the edit-mode stroke code, `Tests/EditModeRuler_Test.cpp`, `Tests/SettingsColorTrackball_Test.cpp`
+  - approach: (user, 2026-12-24) rotate shows the sliding ruler instead of the dial. New preference `editModeRotateClockwise`, label "Edit Mode Rotate Clockwise", on by default: moving the pointer up or right turns clockwise, i.e. reduces the rotation value; off restores the current direction. The ruler's tape follows the same direction.
+  - verify: gtests for the stroke direction under both settings; the preference round-trips; the GUI script shows the ruler on a rotate knob.
+  - size: M
+
 ## Phase 1035.4: Gear feedback
 
 - [ ] M1035.P4.T1 — Draw the gear into the round graphics
@@ -91,6 +97,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — **Mockup round 3 feedback (user):** Advanced keeps the mode chips (QWERA for transform); Expert also drops the helper labels around the rulers and discs (Scale down/up etc.); the ruler visibly expands with extra ticks when geared slower and contracts when geared faster; rotate becomes a ruler instead of a dial, with an `editModeRotateClockwise` preference, on by default (up/right turns clockwise = reduces the value) (P3.T3).
 - 2026-12-24 — **Mockup round 2 feedback (user):** the gear readout under the disc and ruler gains the ×0.01 (Ctrl+Shift) segment; drop the active-gear highlight from the hint block; add a Hint Display preference with Basic / Advanced (knob name + mode hint) / Expert (knob name only) levels (P2.T2); Edit Mode stops twirling the knob open (P2.T3).
 - 2026-12-24 — **Mockup round 1 feedback (user):** gear feedback uses variant B (segmented arc with the active gear lit), adapted as needed for the scale ruler too. The numerical readout goes in its own box between the graphic and the hint block, for the discs and the ruler. Mockup revised before approval.
 

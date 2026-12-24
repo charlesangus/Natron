@@ -64,7 +64,7 @@ Code (2026-12-03):
 
 ## Phase 741.2: Export
 
-- [ ] M741.P2.T1 — Export Camera action
+- [x] M741.P2.T1 — Export Camera action (99028ac497, milestone/m741-geopin-camera-solve-and-export)
   - files: `Engine/Nodes/Geometry/GeoPin.cpp`, `Tests/GeoPin_Test.cpp`
   - approach: a button that creates a USDCamera node next to GeoPin and sets keys for translate, rotate
     and focal on every solved frame, plus aperture from the input camera; one undo step.

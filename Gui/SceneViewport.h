@@ -2526,6 +2526,24 @@ public Q_SLOTS:
      **/
     Q_INVOKABLE QVariantList uvEditUVs();
 
+    /**
+     * @brief Pins of the GeoUVFlatten whose settings panel is open, in UV mode. uvPinAt() pins
+     * the vertex nearest (u, v), within the click tolerance, at its current uv, or picks the pin
+     * already there; uvMovePin() moves row @p row's pin to (u, v) and uvDeletePinAt() removes the
+     * pin at (u, v), or the picked one when none is there, each as one undoable edit. False, changing
+     * nothing, when no GeoUVFlatten is edited or nothing is there. natronSceneUVPinNode,
+     * natronSceneUVPins, natronSceneUVPinSelected and natronSceneUVPinDragging hold the state.
+     **/
+    Q_INVOKABLE bool uvPinAt(double u, double v);
+    Q_INVOKABLE bool uvMovePin(int row, double u, double v);
+    Q_INVOKABLE bool uvDeletePinAt(double u, double v);
+    // The widget pixel [x, y] of row @p row's pin; empty when it is not drawn.
+    Q_INVOKABLE QVariantList uvPinPixel(int row);
+    // The uv of every vertex of the geometry the pins apply to, as u, v by vertex number; empty when no GeoUVFlatten is edited.
+    Q_INVOKABLE QVariantList uvPinVertexUVs();
+    // Whether a pin drag, a write it owes or a sync it asked for is still under way.
+    Q_INVOKABLE bool uvPinsBusy();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2730,6 +2748,22 @@ private:
     void writeUVLiveDrag();
     void paintUVEditOverlay(QPainter& painter);
     void publishUVEditState();
+    // Finds the GeoUVFlatten whose panel is open and the geometry its pins apply to, refreshing
+    // the markers; false when none is edited. Also outside UV mode, for the 3D markers.
+    bool refreshUVPins();
+    // The row of the pin drawn under the widget pixel, or -1.
+    int uvPinAtPixel(const QPointF& pos) const;
+    // Pins the vertex picked at (u, v), or picks the pin already on it; the row, or -1.
+    int pinUVVertexAt(double u, double v);
+    bool beginUVPinDrag(const QPointF& pos, int row);
+    void dragUVPin(const QPointF& pos);
+    void endUVPinDrag(bool cancel);
+    bool writeUVPinDrag(bool commit);
+    void writeUVPinLiveDrag();
+    bool removeUVPin(int row);
+    void paintUVPinOverlay(QPainter& painter);
+    void paintUVPins3D(QPainter& painter, const double viewProjection[16]);
+    void publishUVPinState();
     // What natronSceneViewMode reads.
     QString viewModeProperty() const;
     // The last compose with the overlays over it, as the window shows them, at the view's device

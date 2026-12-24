@@ -264,6 +264,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPatternSelect);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVSelectAll);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVInvertSelection);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVRemovePin);
 
     QString actionIDStr = QString::fromUtf8( actionID.c_str() );
     std::list<QKeySequence> seq = getKeybind(_group, actionIDStr);
@@ -724,6 +725,7 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DPatternSelect, kShortcutDescActionViewer3DPatternSelect, Qt::ShiftModifier, Qt::Key_P, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVSelectAll, kShortcutDescActionViewer3DUVSelectAll, Qt::ControlModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVInvertSelection, kShortcutDescActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_I, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVRemovePin, kShortcutDescActionViewer3DUVRemovePin, Qt::NoModifier, Qt::Key_Delete, Qt::NoModifier, Qt::Key_Backspace },
     };
 
     return bindings;

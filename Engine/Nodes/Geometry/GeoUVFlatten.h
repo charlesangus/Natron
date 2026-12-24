@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <list>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -245,6 +246,31 @@ public:
     // The Pins table, for a view that writes live drags itself.
     KnobRowTablePtr getPinsKnob() const;
 
+    /**
+     * @brief What addPin(), movePin() and removePin() would make of @p text, a value of the Pins
+     * table, without storing it, for a view that writes the table itself. @p text comes back
+     * unchanged when the edit does nothing. *row, when given, is the row pinned, or -1.
+     **/
+    std::string pinsTextWithPin(const std::string& text,
+                                GeoIndex primitive,
+                                int vertex,
+                                const GeoUV& uv,
+                                int* row) const;
+    std::string pinsTextWithMove(const std::string& text,
+                                 int row,
+                                 const GeoUV& uv) const;
+    std::string pinsTextWithout(const std::string& text,
+                                int row) const;
+
+    // The name UV Attribute holds, trimmed.
+    std::string getUVAttributeName() const;
+
+    /**
+     * @brief The detail the last cook output, or null before one. A cook the cache answers does
+     * not run, so this can be an older output.
+     **/
+    GeoDetailConstPtr getCookedOutput() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -264,6 +290,18 @@ private:
     std::list<std::vector<std::string>> pinRows() const;
     // Stores @p rows as the Pins table in one undoable edit; nothing when they are what is stored.
     void writePinRows(const std::list<std::vector<std::string>>& rows);
+    KnobRowTablePtr decodePinsText(const std::string& text,
+                                   std::list<std::vector<std::string>>* rows) const;
+    static int findPinRow(const std::list<std::vector<std::string>>& rows,
+                          GeoIndex primitive,
+                          int vertex);
+    static int addPinRow(std::list<std::vector<std::string>>* rows,
+                         GeoIndex primitive,
+                         int vertex,
+                         const GeoUV& uv);
+    static bool movePinRow(std::list<std::vector<std::string>>* rows,
+                           int row,
+                           const GeoUV& uv);
 
     GeoGroupKnobs _group;
     KnobStringWPtr _uvAttribute;
@@ -288,6 +326,8 @@ private:
     KnobStringWPtr _outputConstrainedIslandsGroup;
     KnobDoubleWPtr _center;
     KnobDoubleWPtr _size;
+    mutable std::mutex _cookMutex;
+    GeoDetailConstPtr _cookOutput;
 };
 
 NATRON_NAMESPACE_EXIT

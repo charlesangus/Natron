@@ -40,6 +40,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <span>
 #include <sstream>
@@ -1118,17 +1119,7 @@ int
 GeoUVFlatten::findPin(GeoIndex primitive,
                       int vertex) const
 {
-    if (primitive < 0) {
-        return -1;
-    }
-    const std::vector<GeoUVFlattenPinSpec> pins = getPins();
-    for (int row = (int)pins.size() - 1; row >= 0; --row) {
-        if ((pins[(std::size_t)row].primitive == primitive) && (pins[(std::size_t)row].vertex == vertex)) {
-            return row;
-        }
-    }
-
-    return -1;
+    return findPinRow(pinRows(), primitive, vertex);
 }
 
 int
@@ -1154,20 +1145,13 @@ GeoUVFlatten::addPin(GeoIndex primitive,
                      int vertex,
                      const GeoUV& uv)
 {
-    if ((primitive < 0) || (vertex < 0)) {
-        return -1;
-    }
-    const int existing = findPin(primitive, vertex);
-    if (existing >= 0) {
-        movePin(existing, uv);
-
-        return existing;
-    }
     std::list<std::vector<std::string>> rows = pinRows();
-    rows.push_back({ formatInteger((long)primitive), formatInteger(vertex), formatUV(uv), std::string() });
-    writePinRows(rows);
+    const int row = addPinRow(&rows, primitive, vertex, uv);
+    if (row >= 0) {
+        writePinRows(rows);
+    }
 
-    return (int)rows.size() - 1;
+    return row;
 }
 
 bool
@@ -1175,16 +1159,9 @@ GeoUVFlatten::movePin(int row,
                       const GeoUV& uv)
 {
     std::list<std::vector<std::string>> rows = pinRows();
-    if ((row < 0) || (row >= (int)rows.size())) {
+    if (!movePinRow(&rows, row, uv)) {
         return false;
     }
-    std::vector<std::string>& cells = *std::next(rows.begin(), row);
-    cells.resize(std::max<std::size_t>(cells.size(), 4));
-    GeoUV from, reference;
-    if (geoUVFlattenParseUV(cells[2], &from) && geoUVFlattenParseUV(cells[3], &reference)) {
-        cells[3] = formatUV({ reference[0] + uv[0] - from[0], reference[1] + uv[1] - from[1] });
-    }
-    cells[2] = formatUV(uv);
     writePinRows(rows);
 
     return true;
@@ -1207,6 +1184,141 @@ void
 GeoUVFlatten::clearPins()
 {
     writePinRows(std::list<std::vector<std::string>>());
+}
+
+std::string
+GeoUVFlatten::pinsTextWithPin(const std::string& text,
+                              GeoIndex primitive,
+                              int vertex,
+                              const GeoUV& uv,
+                              int* row) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+    const int added = addPinRow(&rows, primitive, vertex, uv);
+    if (row) {
+        *row = added;
+    }
+
+    return (knob && (added >= 0)) ? knob->encodeToKnobTableFormat(rows) : text;
+}
+
+std::string
+GeoUVFlatten::pinsTextWithMove(const std::string& text,
+                               int row,
+                               const GeoUV& uv) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+
+    return (knob && movePinRow(&rows, row, uv)) ? knob->encodeToKnobTableFormat(rows) : text;
+}
+
+std::string
+GeoUVFlatten::pinsTextWithout(const std::string& text,
+                              int row) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+    if (!knob || (row < 0) || (row >= (int)rows.size())) {
+        return text;
+    }
+    rows.erase(std::next(rows.begin(), row));
+
+    return knob->encodeToKnobTableFormat(rows);
+}
+
+KnobRowTablePtr
+GeoUVFlatten::decodePinsText(const std::string& text,
+                             std::list<std::vector<std::string>>* rows) const
+{
+    rows->clear();
+    const KnobRowTablePtr knob = _pins.lock();
+    if (knob) {
+        try {
+            knob->decodeFromKnobTableFormat(text, rows);
+        } catch (const std::exception&) {
+            rows->clear();
+        }
+    }
+
+    return knob;
+}
+
+int
+GeoUVFlatten::findPinRow(const std::list<std::vector<std::string>>& rows,
+                         GeoIndex primitive,
+                         int vertex)
+{
+    if (primitive < 0) {
+        return -1;
+    }
+    int found = -1;
+    int row = 0;
+    for (const std::vector<std::string>& cells : rows) {
+        const GeoUVFlattenPinSpec pin = parsePinRow(cells);
+        if ((pin.primitive == primitive) && (pin.vertex == vertex)) {
+            found = row;
+        }
+        ++row;
+    }
+
+    return found;
+}
+
+int
+GeoUVFlatten::addPinRow(std::list<std::vector<std::string>>* rows,
+                        GeoIndex primitive,
+                        int vertex,
+                        const GeoUV& uv)
+{
+    if ((primitive < 0) || (vertex < 0)) {
+        return -1;
+    }
+    const int existing = findPinRow(*rows, primitive, vertex);
+    if (existing >= 0) {
+        movePinRow(rows, existing, uv);
+
+        return existing;
+    }
+    rows->push_back({ formatInteger((long)primitive), formatInteger(vertex), formatUV(uv), std::string() });
+
+    return (int)rows->size() - 1;
+}
+
+bool
+GeoUVFlatten::movePinRow(std::list<std::vector<std::string>>* rows,
+                         int row,
+                         const GeoUV& uv)
+{
+    if ((row < 0) || (row >= (int)rows->size())) {
+        return false;
+    }
+    std::vector<std::string>& cells = *std::next(rows->begin(), row);
+    cells.resize(std::max<std::size_t>(cells.size(), 4));
+    GeoUV from, reference;
+    if (geoUVFlattenParseUV(cells[2], &from) && geoUVFlattenParseUV(cells[3], &reference)) {
+        cells[3] = formatUV({ reference[0] + uv[0] - from[0], reference[1] + uv[1] - from[1] });
+    }
+    cells[2] = formatUV(uv);
+
+    return true;
+}
+
+std::string
+GeoUVFlatten::getUVAttributeName() const
+{
+    const KnobStringPtr knob = _uvAttribute.lock();
+
+    return knob ? trimmed(knob->getValue()) : std::string("uv");
+}
+
+GeoDetailConstPtr
+GeoUVFlatten::getCookedOutput() const
+{
+    std::lock_guard<std::mutex> lock(_cookMutex);
+
+    return _cookOutput;
 }
 
 KnobRowTablePtr
@@ -1242,6 +1354,10 @@ GeoUVFlatten::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK; }, outputDetail, errorMessage);
     if (status != eStatusOK) {
         return status;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_cookMutex);
+        _cookOutput = outputDetail ? *outputDetail : GeoDetailConstPtr();
     }
     std::vector<std::string> warnings;
     if (report.degenerateFaces > 0) {

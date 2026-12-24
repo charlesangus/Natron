@@ -61,7 +61,7 @@ Existing pieces:
 
 ## Phase 900.1: Engine
 
-- [ ] M900.P1.T1 — Anchor, Link and Local Link builtin nodes
+- [x] M900.P1.T1 — Anchor, Link and Local Link builtin nodes
   - files: `Engine/Anchor.h`, `Engine/Anchor.cpp`, `Engine/Link.h`, `Engine/Link.cpp`, `Engine/AppManager.cpp` (`loadBuiltinNodePlugins`), `Engine/CMakeLists.txt` (or the source list Dot is in), `Engine/NodeInputs.cpp` (`canConnectInput`), `Tests/Engine/AnchorLink_Test.cpp`, `Tests/CMakeLists.txt`
   - approach:
     - Mirror `Dot`: `NoOpBase` subclasses with one input each, registered beside Dot.

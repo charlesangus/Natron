@@ -31,7 +31,7 @@ Removing a node from a Geometry Solver's body while a solve is running (for exam
 
 ## Phase 873.2: Fix
 
-- [ ] M873.P2.T1 — Abort and restart a solve when a body node is removed
+- [x] M873.P2.T1 — Abort and restart a solve when a body node is removed (af9842db08, 74b2161789; gate2 run 51529123361: ctest 1705/1705, GeoSolverTest 20/20 release, m404 152/153 with only the known [seek] timing flake; debug coverage from PR CI)
   - files: as T1's finding: likely `Engine/Node.cpp` (`deactivate` ~6124), `Gui/NodeGraphUndoRedo.cpp` (`RemoveMultipleNodesCommand::redo` and `undo`), `Engine/Nodes/Loop/GeoSolverEnd.cpp` (`fail()` and `postSolveNote`), `Tests/Native/GeoSolver_Test.cpp`, `Tests/gui/m404_geo_solver.py`
   - approach: give node removal the same abort-and-restart path as an edge edit: before `deactivate` disconnects outputs, call `abortCooksStaleAfterEditDownstream()` (and `abortViewerRendersForEdit()` where that is what an edge edit calls), so a running solve stops and the viewers restart; make the redo and undo re-render also reach viewers showing a body node, through `appendViewersShowingBodyOf`. Clear the End's persistent error at the start of each solve so a stale cut-mid-solve error never outlives a good solve. Keep the fix in the engine where possible, so a Python `deleteNode` gets it too.
   - verify: T1's gtest cases pass; repeated 20 times on release and debug with zero `FAILED` lines; the For-Each and particle solver tests (`Tests/Native/*Loop*`, `Tests/Native/ParticleSolver*_Test.cpp`) are unchanged; `m404_geo_solver.py` green.

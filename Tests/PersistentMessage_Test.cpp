@@ -549,7 +549,9 @@ TEST_F(PersistentMessageTest, InfoPostedAfterAWarningIsStoredAndReplacesIt)
 
     node->setPersistentMessage(eMessageTypeInfo, "all fine");
     EXPECT_TRUE(node->hasPersistentMessage());
-    node->getPersistentMessage(&message, &type, false);
+    // getPersistentMessage() appends to its argument, so the second read needs its own string.
+    QString replaced;
+    node->getPersistentMessage(&replaced, &type, false);
     EXPECT_EQ(type, int(eMessageTypeInfo));
-    EXPECT_EQ(message.toStdString(), std::string("all fine"));
+    EXPECT_EQ(replaced.toStdString(), std::string("all fine"));
 }

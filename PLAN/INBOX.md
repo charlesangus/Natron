@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · test-failure · refs M916** — from natron-executor-2. M870 - Point Normals Icon gate 1 (run 51540092196, 4ca185abe7): `Tests/gui/m602_viewer_toolbars.py` failed 2 checks — "[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0" and "[panel closed mid-drag] the node handle tool draws the handles to drag". The branch only redraws `normals.svg`; base is `feature/f51-ui-polish-batch-iv`.
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 3 (run 51526920403, 4fef6d500c): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (second time today; also M952 - Kernel Function Catalogue run 51503333554).
 - 2026-12-24 · test-failure · refs M641 · natron-executor-3

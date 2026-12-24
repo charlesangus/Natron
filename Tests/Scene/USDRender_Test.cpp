@@ -132,6 +132,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuPlacement.h"
 #include "Engine/GpuRegionStrips.h"
@@ -5981,6 +5982,11 @@ namespace {
 typedef HydraRender::ProgressiveRender ProgressiveRender;
 
 const std::chrono::seconds kProgressiveTimeout(60);
+// The first frame on a device compiles every Natron Utility kernel at the worker's low priority, which beside other
+// suites on llvmpipe has taken past 120 s: a render that keeps finishing kernels or samples is waited for, one that
+// holds still for kProgressiveStall, which covers the largest kernel's compile, is not.
+const std::chrono::seconds kProgressiveStall(240);
+const std::chrono::seconds kProgressiveConvergeLimit(480);
 
 // A progressive render of stage's root layer synced into a SceneStage, as the 3D viewer drives one. Its
 // worker outlives the render, holding the GPU runtime, so the destructor waits for it to end before the
@@ -6038,18 +6044,28 @@ startUtilityOnGpu(ProgressiveRender& render,
     render.setView(view);
 }
 
-// The converged frame of a restart at least as late as minRestart, null with *error set when the render fails
-// or does not converge in time.
+// The converged frame of a restart at least as late as minRestart, null with *error set when the render fails, holds
+// still for kProgressiveStall, with no kernel of runtime's built and no sample or frame of its own, or does not
+// converge within kProgressiveConvergeLimit.
 std::shared_ptr<const ProgressiveRender::Frame>
 convergedFrame(const ProgressiveRender& render,
+               const gpu::GpuRuntime& runtime,
                std::uint64_t minRestart,
                std::string* error)
 {
-    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + kProgressiveTimeout;
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    const Clock::time_point end = start + kProgressiveConvergeLimit;
+    Clock::time_point moved = start;
+    std::size_t kernels = runtime.pipelines().stats().kernelBuilds;
+    int samples = -1;
+    std::uint64_t frames = 0;
+    std::uint64_t restarts = 0;
 
-    while (std::chrono::steady_clock::now() < end) {
+    for (Clock::time_point now = start; now < end; now = Clock::now()) {
         const ProgressiveRender::Status status = render.getStatus();
         const std::shared_ptr<const ProgressiveRender::Frame> frame = render.getFrame();
+        const std::size_t built = runtime.pipelines().stats().kernelBuilds;
 
         if (!status.error.empty()) {
             *error = status.error;
@@ -6059,9 +6075,20 @@ convergedFrame(const ProgressiveRender& render,
         if (status.converged && frame && frame->converged && (frame->restart == status.restarts) && (status.restarts >= minRestart)) {
             return frame;
         }
+        if ((built != kernels) || (status.samples != samples) || (status.frames != frames) || (status.restarts != restarts)) {
+            kernels = built;
+            samples = status.samples;
+            frames = status.frames;
+            restarts = status.restarts;
+            moved = now;
+        } else if (now - moved >= kProgressiveStall) {
+            *error = "the render held still for " + std::to_string(kProgressiveStall.count()) + " s, " + std::to_string(kernels) + " kernels built, at " + std::to_string(samples) + " samples, frame " + std::to_string(frames) + " of restart " + std::to_string(restarts);
+
+            return std::shared_ptr<const ProgressiveRender::Frame>();
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    *error = "the render did not converge in " + std::to_string(kProgressiveTimeout.count()) + " s";
+    *error = "the render did not converge in " + std::to_string(kProgressiveConvergeLimit.count()) + " s";
 
     return std::shared_ptr<const ProgressiveRender::Frame>();
 }
@@ -6092,7 +6119,7 @@ TEST_F(USDRenderNodeTest, FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersG
     gpu.runtime()->pool().trim();
     startUtilityOnGpu(render, stage, &owner);
 
-    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, *gpu.runtime(), 1, &error);
 
     ASSERT_TRUE(bool(first)) << error;
     ASSERT_TRUE(bool(first->deviceColor)) << "the frame is not on the GPU";
@@ -6122,7 +6149,7 @@ TEST_F(USDRenderNodeTest, FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersG
 
     render.invalidate();
 
-    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, first->restart + 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, *gpu.runtime(), first->restart + 1, &error);
 
     ASSERT_TRUE(bool(again)) << error;
     EXPECT_TRUE(bool(again->deviceColor)) << "the render after Free GPU Memory is not on the GPU";
@@ -6152,7 +6179,7 @@ TEST_F(USDRenderNodeTest, AConvergedProgressiveNatronUtilityRenderLetsALostGpuRe
     HydraRender::releaseAll();
     startUtilityOnGpu(render, stage, &owner);
 
-    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, *gpu.runtime(), 1, &error);
 
     ASSERT_TRUE(bool(first)) << error;
     ASSERT_TRUE(bool(first->deviceColor)) << "the frame is not on the GPU";
@@ -6180,7 +6207,7 @@ TEST_F(USDRenderNodeTest, AConvergedProgressiveNatronUtilityRenderLetsALostGpuRe
 
     render.invalidate();
 
-    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, first->restart + 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, *gpu.runtime(), first->restart + 1, &error);
 
     ASSERT_TRUE(bool(again)) << error;
     EXPECT_TRUE(bool(again->deviceColor)) << "the render after the recovery is not on the GPU";

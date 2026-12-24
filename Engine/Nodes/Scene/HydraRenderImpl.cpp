@@ -163,15 +163,27 @@ namespace {
 const int kMaxRenderPasses = 8;
 
 // Hydra's worker threads rethrow into the caller of Render(), and nothing above it handles an
-// exception. False with what() in *what when one came out.
+// exception. False with what() in *what when one came out, and with *what empty when stopped()
+// was true just before the Render() call, which is then not made: the render thread must not
+// begin a pass for a cancel the waiting caller has not yet relayed.
 bool
 renderGuarded(UsdImagingGLEngine* engine,
               const UsdPrim& root,
               const UsdImagingGLRenderParams& params,
-              std::string* what)
+              std::string* what,
+              const std::function<bool()>& stopped = std::function<bool()>(),
+              const char* site = "viewer")
 {
     try {
         RenderDelegates::runRenderFaultHook();
+        const bool skipped = stopped && stopped();
+        if (utilityProfile::probeEnabled()) {
+            std::fprintf(stderr, "[  PROBE   ] hydra render pass from %s, skipped %d\n", site, (int)skipped);
+        }
+        if (skipped) {
+            return false;
+        }
+        RenderDelegates::runRenderStartHook();
         if (RenderDelegates::isStorm(engine->GetCurrentRendererId().GetString())) {
             StormTextureBudget::sampleFreeVideoMemory();
         }
@@ -1057,9 +1069,15 @@ public:
         stopEngine();
     }
 
+    // Read from the render thread, so source must be safe to call from any thread.
+    void setSource(std::function<bool()> source)
+    {
+        _source = std::move(source);
+    }
+
     bool requested() const
     {
-        return _requested.load();
+        return _requested.load() || (_source && _source());
     }
 
     // For the stage walks that poll an atomic flag rather than a RenderCancel.
@@ -1131,6 +1149,7 @@ private:
         }
     }
 
+    std::function<bool()> _source;
     std::atomic<bool> _requested { false };
     std::atomic<bool> _exportCut { false };
     mutable std::mutex _mutex;
@@ -4232,7 +4251,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (cancel && cancel->requested()) {
                     break;
                 }
-                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure)) {
+                if (!renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure, [cancel]() { return cancel && cancel->requested(); }, "storm")) {
                     break;
                 }
                 // Storm draws each pass whole before it returns: a pass is progress.
@@ -4418,7 +4437,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 ++entry.trace.passes;
                 const bool firstPass = entry.trace.passes == 1;
                 const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
-                const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure);
+                const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure, [cancel]() { return cancel && cancel->requested(); }, "cpu");
                 if (firstPass) {
                     gStartupFirstPassSeconds.store(secondsSince(passStart), std::memory_order_relaxed);
                     if (cancel && cancel->requested()) {
@@ -4426,6 +4445,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 if (!passOk) {
+                    cancelled = renderFailure.empty();
                     break;
                 }
                 // The progress is read before the convergence: once it shows the new render, the
@@ -6005,6 +6025,7 @@ render(const Request& request,
     RenderThread& thread = *routed;
     bool ok = false;
     RenderCancel cancel;
+    cancel.setSource(request.abortedAnyThread);
     const std::function<void()> whileWaiting = pollAborted(request, &cancel);
     const int threadBudget = AppTLS::currentThreadBudget();
     const bool ran = thread.runAndWait([&]() {

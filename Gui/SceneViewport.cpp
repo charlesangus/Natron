@@ -223,6 +223,7 @@
 
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
@@ -1067,6 +1068,28 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> exclusiveOwed { false };
     std::function<void()> readEnded;
 
+    // A shared_mutex is let go by the thread that took it, so a test's hold has a thread of its own.
+    struct StageHold {
+        std::thread thread;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool held = false;
+        bool release = false;
+
+        ~StageHold()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                release = true;
+            }
+            changed.notify_all();
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
+    std::unique_ptr<StageHold> stageHold;
+
     // A deferred stage load can become ready on the teardown thread after the renderer is gone, so
     // the stage's wake goes through this shared gate and clearing the callback waits out a call
     // in flight.
@@ -1105,6 +1128,35 @@ struct SceneViewportRenderer::Implementation {
     // first included, taking nothing in.
     std::atomic<U64> backgroundStops { 0 };
     std::atomic<U64> backgroundCancels { 0 };
+
+    // Not every holder of stageMutex tells the viewport when it lets go: readers that never look
+    // at exclusiveOwed, and writers whose only follow-up is a repaint, which a hidden or
+    // unexposed viewport never gets. Input deferred on the lock waits on this thread instead,
+    // which takes the lock as an edit would and calls readEnded once it has it.
+    struct StageFreeWake {
+        std::thread thread;
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool armed = false;
+        bool quit = false;
+
+        ~StageFreeWake()
+        {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                quit = true;
+            }
+            changed.notify_all();
+            if (thread.joinable()) {
+                thread.join();
+            }
+        }
+    };
+    std::unique_ptr<StageFreeWake> stageFreeWake;
+    // Set once the owner's members that readEnded reaches are about to go: no wake starts again.
+    std::atomic<bool> stageFreeWakeStopped { false };
+    // The wakes that took the lock and went on to call readEnded, for tests.
+    std::atomic<U64> stageFreeWakes { 0 };
 
     mutable std::mutex stageEditorMutex;
     std::shared_ptr<SceneStageEditor> stageEditor;
@@ -6918,6 +6970,9 @@ SceneViewportRenderer::~SceneViewportRenderer()
     _imp->volumeFiles.reset();
     _imp->standInBoxes.reset();
     _imp->boxes.reset();
+    // A test's hold first: the wake may be waiting for it to let go.
+    _imp->stageHold.reset();
+    _imp->stageFreeWake.reset();
     SceneWriteBarrier::unregisterParticipant(_imp->participant);
     // The engine owns GL objects: whoever owns this must have called releaseGL() in its context.
     if (_imp->refineTexture || _imp->refineDepthTexture) {
@@ -7398,6 +7453,91 @@ quint64
 SceneViewportRenderer::getLiveHostTexelsChangedAtNs() const
 {
     return _imp->liveHostTexelsChangedAtNs.load(std::memory_order_relaxed);
+}
+
+void
+SceneViewportRenderer::holdStageForTests(bool hold)
+{
+    if (!hold) {
+        _imp->stageHold.reset();
+
+        return;
+    }
+    if (_imp->stageHold) {
+        return;
+    }
+    _imp->stageHold.reset(new Implementation::StageHold);
+    Implementation::StageHold* state = _imp->stageHold.get();
+    Implementation* imp = _imp.get();
+    state->thread = std::thread([state, imp]() {
+        const std::unique_lock<std::shared_mutex> stage = imp->lockExclusive();
+        std::unique_lock<std::mutex> lock(state->mutex);
+        state->held = true;
+        state->changed.notify_all();
+        state->changed.wait(lock, [state]() { return state->release; });
+    });
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->changed.wait(lock, [state]() { return state->held; });
+}
+
+void
+SceneViewportRenderer::wakeWhenStageFree()
+{
+    if (_imp->stageFreeWakeStopped) {
+        return;
+    }
+    if (!_imp->stageFreeWake) {
+        _imp->stageFreeWake.reset(new Implementation::StageFreeWake);
+        Implementation::StageFreeWake* wake = _imp->stageFreeWake.get();
+        Implementation* imp = _imp.get();
+        wake->thread = std::thread([wake, imp]() {
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> lock(wake->mutex);
+                    wake->changed.wait(lock, [wake]() { return wake->armed || wake->quit; });
+                    if (wake->quit) {
+                        return;
+                    }
+                    wake->armed = false;
+                }
+                {
+                    const std::unique_lock<std::shared_mutex> stage = imp->lockExclusive();
+                }
+                // A stop that came while the lock was being taken wants no call: the owner's
+                // members that readEnded reaches go once this thread has ended.
+                {
+                    std::lock_guard<std::mutex> lock(wake->mutex);
+                    if (wake->quit) {
+                        return;
+                    }
+                }
+                ++imp->stageFreeWakes;
+                if (imp->readEnded) {
+                    imp->readEnded();
+                }
+            }
+        });
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->stageFreeWake->mutex);
+        _imp->stageFreeWake->armed = true;
+    }
+    _imp->stageFreeWake->changed.notify_one();
+}
+
+void
+SceneViewportRenderer::stopWakingWhenStageFree()
+{
+    _imp->stageFreeWakeStopped = true;
+    // A test's hold first: the wake may be waiting for it to let go.
+    _imp->stageHold.reset();
+    _imp->stageFreeWake.reset();
+}
+
+U64
+SceneViewportRenderer::getStageFreeWakeCount() const
+{
+    return _imp->stageFreeWakes;
 }
 
 void
@@ -10883,7 +11023,10 @@ SceneViewportRenderer::RetiredEngines::destroy()
 std::unique_ptr<SceneViewportRenderer::RetiredEngines>
 SceneViewportRenderer::releaseGLRetiringEngines()
 {
-    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+    // Not lockExclusive(): a sync can hold the viewer lock for longer than a pane takes to float.
+    // Without it the engines are handed back whole, since edits to the stage they listen to may be
+    // under way; the GL objects that go now are touched only by the thread render() runs on.
+    const std::unique_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
     std::unique_ptr<RetiredEngines> retired;
 
     if (_imp->engine) {
@@ -10891,7 +11034,7 @@ SceneViewportRenderer::releaseGLRetiringEngines()
     }
     if (!_imp->retiredEngines.empty()) {
         const StormGLSection section(std::try_to_lock);
-        if (!section.owns() || !_imp->destroyRetiredEngines(false)) {
+        if (!lock.owns_lock() || !section.owns() || !_imp->destroyRetiredEngines(false)) {
             retired.reset(new RetiredEngines);
             retired->_imp->engines = std::move(_imp->retiredEngines);
             retired->_imp->owner = _imp.get();
@@ -13098,8 +13241,13 @@ struct SceneViewport::Implementation {
         QPoint pos;
         QRect rect;
         bool marquee = false;
-        // A handle at pos would have taken the press, so the click selects nothing there.
+        // A handle at pos would have taken the press: it is dragged to releasePos with modifiers,
+        // as one edit, and nothing is selected.
         bool checkHandle = false;
+        QPoint releasePos;
+        Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+        // The press would have been a handle's or nothing, so missing every handle selects nothing.
+        bool handleOnly = false;
         // A drag that no binding gives a role leaves the selection alone if it hit nothing.
         bool emptySelects = true;
         // Picks components rather than prims.
@@ -15519,6 +15667,7 @@ struct SceneViewport::Implementation {
     void releaseGLResources(QOpenGLContext* context,
                             bool current)
     {
+        FloatPaneTrace::Scope trace("SceneViewport-releaseGLResources");
         {
             std::lock_guard<std::mutex> lock(rebuildShareMutex);
             rebuildShare = nullptr;
@@ -15627,6 +15776,10 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
         }
         if (loadThread.joinable()) {
             loadThread.join();
+        }
+        // Its readEnded posts to the view through members destroyed before the renderer.
+        if (imp) {
+            imp->renderer.stopWakingWhenStageFree();
         }
     }
     if (imp) {
@@ -17461,9 +17614,12 @@ SceneViewport::serviceDeferredInput()
             _imp->handleEndOwed = false;
             endHandleDrag();
         }
+        // Released, so no move comes to retry it.
+        if (_imp->handleEndOwed) {
+            _imp->renderer.wakeWhenStageFree();
+        }
     }
     const Implementation::PressView view = _imp->currentView(this);
-    const qreal dpr = devicePixelRatio();
     const auto publishDeferred = [this](const char* outcome) {
         setProperty("natronSceneDeferredClicks", int(_imp->deferredSelections.size()));
         if (outcome) {
@@ -17471,21 +17627,39 @@ SceneViewport::serviceDeferredInput()
         }
     };
     while (!_imp->deferredSelections.empty()) {
+        // A replayed drag's end is still to be written, and the clicks after it follow it.
+        if (_imp->handleEndOwed) {
+            _imp->renderer.wakeWhenStageFree();
+            publishDeferred(nullptr);
+
+            return;
+        }
         const Implementation::DeferredSelection deferred = _imp->deferredSelections.front();
         bool busy = false;
         if (deferred.view == view) {
             if (deferred.checkHandle) {
-                const GfVec2d pixel = Implementation::toPixel(this, deferred.pos);
-                if (_imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle) {
+                if (beginHandleDrag(deferred.pos, &busy)) {
                     _imp->deferredSelections.pop_front();
                     publishDeferred("handle");
+                    _imp->dragModifiers = deferred.modifiers;
+                    if (deferred.releasePos != deferred.pos) {
+                        dragHandle(deferred.releasePos);
+                    }
+                    endHandleDrag();
                     continue;
                 }
                 if (busy) {
+                    // Busy here is the viewer lock, whose holder may never say it let go.
                     _imp->retryIfEngineHeldUp();
+                    _imp->renderer.wakeWhenStageFree();
                     publishDeferred(nullptr);
 
                     return;
+                }
+                if (deferred.handleOnly) {
+                    _imp->deferredSelections.pop_front();
+                    publishDeferred("missed");
+                    continue;
                 }
             }
             if (deferred.drawn && _imp->pickAwaitsFill()) {
@@ -17553,6 +17727,8 @@ SceneViewport::serviceDeferredInput()
                 return;
             }
             if (busy) {
+                _imp->renderer.wakeWhenStageFree();
+
                 return;
             }
             _imp->pressOwedHandle = false;
@@ -17963,6 +18139,12 @@ SceneViewport::isDrawPolicyPending() const
         || (std::max(imp.appliedMatch, imp.droppedMatch) < imp.matchesIssued.load())
         || (imp.loadRoundsServiced < imp.loadRoundsTaken.load())
         || (imp.drawStates && (imp.drawStates->getOutstandingCount() > 0)) || !imp.policyEdits.empty();
+}
+
+bool
+SceneViewport::hasDeferredInput() const
+{
+    return !_imp->deferredSelections.empty() || _imp->handleEndOwed || _imp->pressOwedHandle || _imp->pressOwedPick;
 }
 
 void
@@ -21963,6 +22145,7 @@ SceneViewport::forwardPresentInput(QEvent* e)
 void
 SceneViewport::initializeView()
 {
+    FloatPaneTrace::Scope trace("SceneViewport-initializeView");
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     setProperty("natronGlSwapInterval", context()->format().swapInterval());
     setProperty("natronScenePresentThreaded", _imp->presentWindow->presentsOnItsThread());
@@ -22043,6 +22226,7 @@ SceneViewport::compose(bool forGrab)
 
         return;
     }
+    FloatPaneTrace::Scope trace("SceneViewport-compose");
     const qreal dpr = devicePixelRatio();
     const int w = int(width() * dpr);
     const int h = int(height() * dpr);
@@ -23793,6 +23977,12 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     }
     // Clicks still waiting go first, whichever way this one turns out.
     serviceDeferredInput();
+    // A drag they replayed may have been left to write.
+    if (_imp->handleEndOwed) {
+        e->accept();
+
+        return;
+    }
     const bool queued = !_imp->deferredSelections.empty();
     bool handleOwed = false;
     if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld && !queued && offerOverlayPen(SceneOverlayPenEvent::eKindPress, e->position().toPoint(), e->timestamp())) {
@@ -23872,6 +24062,9 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         }
     }
     _imp->pressOwedHandle = handleOwed;
+    if (handleOwed) {
+        _imp->renderer.wakeWhenStageFree();
+    }
     _imp->pressOwedPick = pickOwed;
     _imp->pressView = _imp->currentView(this);
     _imp->pressDrawn = !_imp->renderer.isDrawFilling();
@@ -23927,8 +24120,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     }
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
-        _imp->dragModifiers = e->modifiers();
+        // Once released, the owed end measures its last move with the release's modifiers.
         if (!_imp->handleEndOwed) {
+            _imp->dragModifiers = e->modifiers();
             dragHandle(pos);
         }
         e->accept();
@@ -24085,6 +24279,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     deferred.pos = _imp->pressPos;
     deferred.rect = marquee;
     deferred.checkHandle = _imp->pressOwedHandle;
+    deferred.releasePos = e->position().toPoint();
+    deferred.modifiers = e->modifiers();
     deferred.mode = mode;
     deferred.view = _imp->pressView;
     deferred.drawn = _imp->pressDrawn;
@@ -24096,22 +24292,20 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (componentsPickable() && (marqueeSelects || clickSelectsHere)) {
         deferred.components = true;
         deferred.marquee = marqueeSelects;
-        if (marqueeSelects) {
-            deferred.checkHandle = false;
-        } else {
+        if (!marqueeSelects) {
             deferred.emptySelects = !dragged;
         }
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (dragged && (role == Implementation::eDragRoleMarquee)) {
-        bool busy = !_imp->deferredSelections.empty() || (deferred.drawn && _imp->pickAwaitsFill());
+        // A drag from a press still to find its handle is that handle's if one is there.
+        bool busy = !_imp->deferredSelections.empty() || deferred.checkHandle || (deferred.drawn && _imp->pickAwaitsFill());
         QStringList paths;
         if (!busy) {
             paths = pickPrimsIn(marquee, &busy);
         }
         if (busy) {
             deferred.marquee = true;
-            deferred.checkHandle = false;
             _imp->deferredSelections.push_back(deferred);
             serviceDeferredInput();
         } else {
@@ -24119,6 +24313,10 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
         }
     } else if ((!dragged || (role == Implementation::eDragRoleNone)) && clickSelects && owed) {
         deferred.emptySelects = !dragged;
+        _imp->deferredSelections.push_back(deferred);
+        serviceDeferredInput();
+    } else if (dragged && (role == Implementation::eDragRoleNone) && deferred.checkHandle) {
+        deferred.handleOnly = true;
         _imp->deferredSelections.push_back(deferred);
         serviceDeferredInput();
     } else if (!dragged && clickSelects) {
@@ -25193,11 +25391,9 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
-    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
-        if (!_imp->handleEndOwed) {
-            dragHandle(_imp->handleLastPos);
-        }
+        dragHandle(_imp->handleLastPos);
     }
     NodePtr paintNode;
     if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
@@ -25453,11 +25649,9 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 void
 SceneViewport::keyReleaseEvent(QKeyEvent* e)
 {
-    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle)) {
+    if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() & ~Qt::ControlModifier;
-        if (!_imp->handleEndOwed) {
-            dragHandle(_imp->handleLastPos);
-        }
+        dragHandle(_imp->handleLastPos);
     }
     if ((e->key() == Qt::Key_Space) && _imp->spaceHeld) {
         if (!e->isAutoRepeat()) {

@@ -263,6 +263,10 @@ struct Request {
     // returns, when its engine is dropped. A request without one renders until its delegate
     // converges, however long that takes.
     std::function<bool()> aborted;
+    // The part of aborted that is safe to call from any thread, such as an atomic flag. render()
+    // reads it on the render thread before each pass, so a cancel stops the next pass at once
+    // instead of when aborted is next polled. Empty for none.
+    std::function<bool()> abortedAnyThread;
     // The threads a CPU delegate's engine may render on; any count when 0. Cycles and MoonRay take it
     // when an engine is made, so a count following the pool's load would remake them on each change:
     // callers pass one from the thread preferences (AppManager::getStableNCPUsForEffect()). Every

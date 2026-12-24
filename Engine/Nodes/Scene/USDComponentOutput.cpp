@@ -1852,6 +1852,9 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
     request.aborted = [this, job = tThumbnailJob]() {
         return aborted() || (job && job->isAborted());
     };
+    request.abortedAnyThread = [job = tThumbnailJob]() {
+        return job && job->isAborted();
+    };
     request.threads = appPTR->getStableNCPUsForEffect();
     request.interactive = false;
     request.planes = 1u << HydraRender::ePlaneColor;

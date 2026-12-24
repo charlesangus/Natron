@@ -328,6 +328,33 @@ public:
     void setReadEndedCallback(const std::function<void()>& callback);
 
     /**
+     * @brief For tests: true takes the viewer lock exclusively on a thread of its own, as an edit
+     * does, and returns once it is held; false lets it go without calling the read-ended callback,
+     * as a holder that announces no end does. Main thread.
+     **/
+    void holdStageForTests(bool hold);
+
+    /**
+     * @brief Main thread: calls the read-ended callback, from a thread of its own, once the viewer
+     * lock has been free to take exclusively since this call. For input a busy stage deferred,
+     * whatever holds the lock and whether or not that holder announces its end.
+     **/
+    void wakeWhenStageFree();
+
+    /**
+     * @brief Before what the read-ended callback reaches is destroyed: waits out a wake under way,
+     * and wakeWhenStageFree() does nothing after it. Lets a test's hold go first. Any thread, once
+     * the main thread no longer calls wakeWhenStageFree().
+     **/
+    void stopWakingWhenStageFree();
+
+    /**
+     * @brief For tests: how many times wakeWhenStageFree()'s thread has taken the free lock and
+     * gone on to call the read-ended callback.
+     **/
+    U64 getStageFreeWakeCount() const;
+
+    /**
      * @brief Called, on any thread, when stage loads held back for a scene being torn down can
      * run. Cleared by the owner before it is destroyed.
      **/
@@ -1461,10 +1488,10 @@ public:
     };
 
     /**
-     * @brief releaseGL() for a context about to go, never waiting for another thread's Storm work
-     * or engine build or destruction: an engine whose destruction would is handed back instead,
-     * for its caller to destroy later in a context sharing with this one. Null if none was.
-     * Needs the context of render() current.
+     * @brief releaseGL() for a context about to go, never waiting for the viewer lock or another
+     * thread's Storm work or engine build or destruction: an engine whose destruction would is
+     * handed back instead, for its caller to destroy later in a context sharing with this one.
+     * Null if none was. Needs the context of render() current, on the thread render() runs on.
      **/
     std::unique_ptr<RetiredEngines> releaseGLRetiringEngines();
 
@@ -2330,6 +2357,13 @@ public:
      * frames of a newly viewed node leave the stage out for it. Main thread.
      **/
     bool isDrawPolicyPending() const;
+
+    /**
+     * @brief Whether a press, click or drag the stage deferred still has to land: a click or a
+     * replayed drag queued, a press under way that has yet to find its handle or prim, or a
+     * handle drag's end still to be written. Main thread.
+     **/
+    bool hasDeferredInput() const;
 
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);

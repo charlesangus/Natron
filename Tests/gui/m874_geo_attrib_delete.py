@@ -40,7 +40,7 @@ KNOBS = [
 try:
     import NatronGui
     from PySide6.QtCore import QMetaObject, QPoint
-    from PySide6.QtWidgets import QApplication, QLabel, QMenu
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMenu
 
     import guitest as gt
     from guitest import check, report, require
@@ -68,9 +68,7 @@ try:
         for panel in gt.widgets_of("NodeSettingsPanel"):
             if not panel.isVisible():
                 continue
-            if label in (panel.windowTitle() or ""):
-                return hold(panel)
-            for w in panel.findChildren(QLabel):
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
                 try:
                     if w.text() == label:
                         return hold(panel)
@@ -143,6 +141,8 @@ try:
             gt.close_all_panels()
             yield ("sleep", 300)
             app.clearSelection()
+            for p in open_popups():
+                p.hide()
             gui.activateWindow()
             gui.raise_()
             app.selectNode(node, True)

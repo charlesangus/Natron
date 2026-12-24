@@ -241,6 +241,137 @@ Verbatim from the inbox; the non-MoonRay retries in them are also M1015 - Gate F
 - "flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)" — - from: natron-executor-5, 2026-12-23 Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.
 - "2026-12-23T02:10:00Z — info" — - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
 
+## Findings
+
+Commands (e311ba984a): `tools/ci/remote/build.sh release --tests --ctest-regex '^RenderProfileReportSelfTest$' --repeat-test '^Probe\.USDRenderMoonRayTest$:<N>' --repeat-parallel <P> [--repeat-no-load] --repeat-env NATRON_MOONRAY_PASS_TRACE=1 --repeat-env NATRON_TEST_HDM_LOG=1 --repeat-env NATRON_REPEAT_KEEP_GOING=1 --repeat-env NATRON_TEST_PROBE=1 --repeat-env NATRON_REPEAT_GTEST_EXCLUDE=USDRenderMoonRayTest.HeavySceneTimingProbe`. Loaded = run 51480953552 (P=4 with test.sh load, N=20). Idle = P=1 `--repeat-no-load`, N=10. Raw logs kept under the main checkout's .local/tmp/ne4-m908-run{A-loaded,B-idle}/.
+
+### M908 MoonRay abort test - run A (loaded, 4 parallel copies), 20 iterations
+
+Source: `.local/tmp/ne4-m908-runA-loaded/iter-*.log`, test `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (release, 4 cores, Xeon 6973P). All times in seconds, CLOCK_MONOTONIC stamps from the `t=` fields, sorted by t.
+
+Column notes: Sync = first SyncStart to last SyncEnd before the first `Arras connect` (first/aborted engine). Connect = `Arras connect` to `Arras endConnect`. sendUpdate pass = pass containing `Arras sendUpdate` (always pass 1; its HDMLOG stamp sits 0 to 3 ms from the pass end stamp, so a strict interval test misses it in some logs). Cancel@ = cancel-requested time minus pass 1 start. Cancel step = what was in progress. Denoise = effective denoise settings: none are logged (see below).
+
+| it | Sync | Connect | sendUpdate pass | sendUpdate->end | Pass 1 | Cancel@ | Cancel step | abort->return | Result | Next render | Next passes | Denoise |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.53 | 1.05 | 1 | 0.0000 | 1.58 | 0.32 | sync: RenderBuffer | 1.27 | FAIL | 93.8 | 7310 | none logged |
+| 2 | 0.52 | 0.96 | 1 | 0.0000 | 1.49 | 0.31 | sync: RenderBuffer | 1.22 | FAIL | 92.3 | 7162 | none logged |
+| 3 | 0.33 | 1.16 | 1 | 0.0000 | 1.50 | 0.32 | sync: Mesh | 1.22 | FAIL | 94.7 | 7479 | none logged |
+| 4 | 0.40 | 0.88 | 1 | 0.0003 | 1.29 | 0.31 | sync: RenderBuffer | 0.98 | PASS | 91.4 | 7049 | none logged |
+| 5 | 0.49 | 1.60 | 1 | 0.0003 | 2.10 | 0.31 | sync: RenderBuffer | 1.80 | FAIL | 94.8 | 7533 | none logged |
+| 6 | 0.67 | 1.29 | 1 | 0.0005 | 1.97 | 0.31 | sync: RenderBuffer | 1.67 | FAIL | 93.4 | 7276 | none logged |
+| 7 | 0.42 | 1.54 | 1 | 0.0001 | 1.97 | 0.32 | sync: RenderBuffer | 1.65 | FAIL | 95.8 | 7502 | none logged |
+| 8 | 0.62 | 1.88 | 1 | 0.0003 | 2.51 | 0.30 | sync: RenderBuffer | 2.21 | FAIL | 95.8 | 7478 | none logged |
+| 9 | 0.54 | 2.07 | 1 | 0.0007 | 2.61 | 0.31 | sync: RenderBuffer | 2.31 | FAIL | 92.9 | 7461 | none logged |
+| 10 | 0.68 | 2.13 | 1 | 0.0005 | 2.81 | 0.31 | sync: RenderBuffer | 2.50 | FAIL | 95.1 | 7511 | none logged |
+| 11 | 0.65 | 1.56 | 1 | 0.0000 | 2.22 | 0.30 | sync: RenderBuffer | 1.92 | FAIL | 98.1 | 7810 | none logged |
+| 12 | 0.49 | 1.85 | 1 | 0.0006 | 2.35 | 0.31 | sync: RenderBuffer | 2.05 | FAIL | 96.8 | 7534 | none logged |
+| 13 | 0.59 | 1.59 | 1 | 0.0003 | 2.19 | 0.31 | sync: RenderBuffer | 1.88 | FAIL | 90.1 | 7068 | none logged |
+| 14 | 0.29 | 1.64 | 1 | 0.0010 | 1.94 | 0.31 | Arras connect | 1.64 | FAIL | 93.6 | 7288 | none logged |
+| 15 | 0.33 | 1.40 | 1 | 0.0000 | 1.73 | 0.31 | sync: Mesh | 1.42 | FAIL | 96.7 | 7442 | none logged |
+| 16 | 0.66 | 2.88 | 1 | 0.0000 | 3.55 | 0.31 | sync: RenderBuffer | 3.25 | FAIL | 94.0 | 7298 | none logged |
+| 17 | 0.58 | 1.13 | 1 | 0.0003 | 1.72 | 0.32 | sync: RenderBuffer | 1.41 | FAIL | 93.0 | 7354 | none logged |
+| 18 | 0.77 | 1.63 | 1 | 0.0042 | 2.42 | 0.31 | sync: RenderBuffer | 2.11 | FAIL | 92.0 | 7095 | none logged |
+| 19 | 0.67 | 2.72 | 1 | 0.0003 | 3.41 | 0.31 | sync: RenderBuffer | 3.11 | FAIL | 92.0 | 7167 | none logged |
+| 20 | 0.60 | 2.59 | 1 | 0.0005 | 3.21 | 0.31 | sync: RenderBuffer | 2.91 | FAIL | 92.3 | 7019 | none logged |
+| min | 0.29 | 0.88 | 1 | 0.0000 | 1.29 | 0.30 | | 0.98 | | 90.1 | 7019 | |
+| median | 0.56 | 1.60 | 1 | 0.0003 | 2.15 | 0.31 | | 1.84 | 1 pass / 19 fail | 93.7 | 7332 | |
+| max | 0.77 | 2.88 | 1 | 0.0042 | 3.55 | 0.32 | | 3.25 | | 98.1 | 7810 | |
+
+### Blocking window breakdown (cancel -> pass 1 end)
+
+| it | sync remaining after cancel | gap sync-end -> connect | connect remaining | endConnect -> pass end | total | connect share |
+|---|---|---|---|---|---|---|
+| 1 | 0.21 | 0.00 | 1.05 | -0.001 | 1.26 | 83% |
+| 2 | 0.22 | 0.00 | 0.96 | 0.000 | 1.18 | 81% |
+| 3 | 0.02 | 0.00 | 1.16 | 0.000 | 1.18 | 98% |
+| 4 | 0.09 | 0.01 | 0.88 | 0.000 | 0.98 | 90% |
+| 5 | 0.19 | 0.00 | 1.60 | 0.000 | 1.79 | 89% |
+| 6 | 0.37 | 0.00 | 1.29 | 0.001 | 1.66 | 78% |
+| 7 | 0.11 | 0.00 | 1.54 | 0.000 | 1.65 | 93% |
+| 8 | 0.33 | 0.00 | 1.88 | 0.000 | 2.21 | 85% |
+| 9 | 0.23 | 0.00 | 2.07 | 0.001 | 2.30 | 90% |
+| 10 | 0.37 | 0.00 | 2.13 | 0.000 | 2.50 | 85% |
+| 11 | 0.35 | 0.00 | 1.56 | -0.002 | 1.91 | 81% |
+| 12 | 0.19 | 0.00 | 1.85 | 0.003 | 2.05 | 90% |
+| 13 | 0.28 | 0.00 | 1.59 | 0.001 | 1.88 | 85% |
+| 14 | 0.00 | 0.00 | 1.63 | 0.003 | 1.64 | 100% |
+| 15 | 0.02 | 0.00 | 1.40 | -0.001 | 1.42 | 99% |
+| 16 | 0.35 | 0.00 | 2.88 | 0.000 | 3.24 | 89% |
+| 17 | 0.27 | 0.00 | 1.13 | 0.001 | 1.40 | 81% |
+| 18 | 0.47 | 0.00 | 1.63 | 0.003 | 2.11 | 77% |
+| 19 | 0.37 | 0.01 | 2.72 | 0.000 | 3.10 | 88% |
+| 20 | 0.31 | 0.00 | 2.59 | 0.000 | 2.90 | 89% |
+
+Median connect share of the blocking window: 88% (min 77%, max 100%).
+
+### Summary
+
+The test requests the cancel at a nearly constant time after the render request (cancel requested 0.329 to 0.412 s after request, 0.30-0.32 s into pass 1). Pass 1 is a single blocking call containing the whole first-engine startup: Hydra sync (median 0.56 s), then `Arras connect` -> `endConnect` (MoonRay session start, 0.88 to 2.88 s, median 1.60 s), then `sendUpdate`/`endSendUpdate`, which takes under 5 ms. The cancel flag is only observed when pass 1 returns (`cancel 1` on pass 1, then `cancelled engine discarded ... took ~0.006 s`), so abort-to-return is essentially (pass 1 end - cancel time). That window is dominated by the Arras session start: connect alone is 88% of the median blocking window. The cancel lands in Hydra sync in 19 of 20 iterations (RenderBuffer AOV allocation in 17, Mesh sync in 2: it 3 and 15, ~0.02 s before `Arras connect`) and at the very start of `Arras connect` in it 14 (0.008 s after it began). Only it 4 passed (0.981 s vs the 1.0 s limit); the other 19 fail at USDRenderMoonRay_Test.cpp:803 with 1.17 to 3.25 s. Session start varies 0.88 to 2.88 s under load, which is what moves abort-to-return; sync varies only 0.29 to 0.77 s. Later iterations have slower connects (median 1.64 s for it 5-20 vs 1.00 s for it 1-4), consistent with load rising as the 4 copies overlap.
+
+### Denoise settings
+
+The only `engine setting` lines in every iteration are `moonray:sceneVariable:pixel_samples sent 4096 reported 4096` (aborted engine, request+0.04 s) and `... pixel_samples sent 2 reported 2` (next-render engine, request+0.14 s). No denoise setting is sent or reported in any of the 20 logs, so effective denoise settings cannot be derived from this trace (the "Denoise" grep hits are only OFX plugin names).
+
+### Anomalies
+
+- Next render takes 90.1 to 98.1 s (median 93.7 s) and 7019 to 7810 passes in every iteration, with pixel_samples = 2 at 2048x2048. Iteration 1 trace: pass 1 (blocking, 1.66 s, status "Loading scene") -> passes 2-8 "Loading scene" (~0.5 ms each) -> from request+1.89 s "Render Prep 0%" -> from request+1.97 s status "Shading" for passes 16-7308 (7293 passes) until request+93.19 s -> pass 7309 status "" converged 0 -> pass 7310 `converged 1`, status "". Every pass reports `ok 1`, `cancel 0`, `samples -1` (the sample count is never reported), and each took ~0.2 ms: the passes are poll iterations spaced ~12 ms (median gap 11.8 ms), not work, so pass count is just wall time / ~12.7 ms. The ~91 s is MoonRay status "Shading" with no sample or progress figures; the host only polls it. Nothing in the trace shows progress inside that phase.
+- Final-pass statuses across iterations: ~7000-7800 "Shading", 4-14 "Loading scene", 5-8 "Render Prep N%" (0/7/43/50%), and exactly 2 trailing passes with status "".
+- The next-render engine's own session start is also slow under load: connect 1.18-3.52 s, pass 1 1.66-4.29 s (first engine pass 1 is 1.29-3.55 s).
+- `reaper wait 0.000 s`, `1 engines made`, `newEngine ~0.04 s`; "first pass" equals the whole startup, so the stall is not a reaper or engine-creation wait.
+- Test stdout (gtest FAILED, "[ ABORT ]") interleaves with stderr; result was taken from the `Failure` line plus `[  FAILED  ]`, matching `iter-N.rc` (19 rc=1, 1 rc=0).
+
+### Raw excerpts (iter-1.log, line numbers)
+
+```
+132: [ HDMLOG   ] t=708.733026 SyncStart RenderBuffer /_UsdImaging_Moonray_0x1b928740/AOVs/elementId 1
+150: [ PASSTRACE ] cancel requested t=709.046483 request+0.362283 s
+189: [ HDMLOG   ] t=709.263722 Arras connect
+191: [ HDMLOG   ] t=710.309759 Arras endConnect
+192: [ HDMLOG   ] t=710.309759 Arras sendUpdate
+193: [ HDMLOG   ] t=710.309759 Arras endSendUpdate
+196: [ ABORT    ] MoonRay 2048x2048: render() returned 1.268 s after the abort, 1 engines made; reaper wait 0.000 s (cancelled 0), newEngine 0.037 s (cancelled 0), first pass 1.582 s (cancelled 1)
+197: ../../Tests/Scene/USDRenderMoonRay_Test.cpp:803: Failure
+118209: [ PASSTRACE ] pass 7310 HdMoonrayRendererPlugin t=803.526662 request+93.211668 s took 0.000241 s end t=803.526903 ok 1 converged 1 samples -1 cancel 0 status ""
+118288: [ ABORT    ] MoonRay 2048x2048: the next render took 93.827 s, 7310 passes, 1 engines made (0 remade), load -1.000 s, total -1.000 s
+```
+
+---
+
+### Idle (1 copy, no load)
+
+Source: `.local/tmp/ne4-m908-runB-idle/iter-*.log`, 10 iterations, one copy at a time. Same column definitions as above.
+
+| it | Sync | Connect | sendUpdate pass | sendUpdate->end | Pass 1 | Cancel@ | Cancel step | abort->return | Result | Next render | Next passes | Denoise |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.22 | 0.44 | 1 | 0.0015 | 0.67 | 0.30 | Arras connect | 0.37 | PASS | 20.9 | 1814 | none logged |
+| 2 | 0.21 | 0.43 | 1 | 0.0003 | 0.65 | 0.31 | Arras connect | 0.35 | PASS | 21.2 | 1829 | none logged |
+| 3 | 0.22 | 0.43 | 1 | 0.0003 | 0.65 | 0.31 | Arras connect | 0.34 | PASS | 21.0 | 1800 | none logged |
+| 4 | 0.22 | 0.46 | 1 | 0.0016 | 0.68 | 0.30 | Arras connect | 0.38 | PASS | 26.2 | 2244 | none logged |
+| 5 | 0.22 | 0.43 | 1 | 0.0000 | 0.65 | 0.30 | Arras connect | 0.35 | PASS | 26.8 | 2325 | none logged |
+| 6 | 0.21 | 0.43 | 1 | 0.0014 | 0.65 | 0.30 | Arras connect | 0.35 | PASS | 26.1 | 2258 | none logged |
+| 7 | 0.22 | 0.44 | 1 | 0.0003 | 0.66 | 0.31 | Arras connect | 0.35 | PASS | 26.6 | 2295 | none logged |
+| 8 | 0.22 | 0.43 | 1 | 0.0022 | 0.65 | 0.31 | Arras connect | 0.35 | PASS | 26.0 | 2244 | none logged |
+| 9 | 0.22 | 0.45 | 1 | 0.0002 | 0.67 | 0.30 | Arras connect | 0.37 | PASS | 26.9 | 2274 | none logged |
+| 10 | 0.22 | 0.43 | 1 | 0.0014 | 0.65 | 0.30 | Arras connect | 0.36 | PASS | 24.6 | 2074 | none logged |
+| min | 0.21 | 0.43 | 1 | 0.0000 | 0.65 | 0.30 | | 0.34 | | 20.9 | 1800 | |
+| median | 0.22 | 0.43 | 1 | 0.0009 | 0.65 | 0.30 | | 0.35 | 10 pass / 0 fail | 26.0 | 2244 | |
+| max | 0.22 | 0.46 | 1 | 0.0022 | 0.68 | 0.31 | | 0.38 | | 26.9 | 2325 | |
+
+Median connect share of the cancel -> pass 1 end window: 100% (min 100%, max 100%). Next-render engine: connect 0.42-0.46 s, pass 1 0.65-0.71 s.
+
+### Idle vs loaded comparison (medians; loaded = run A, 20 iterations)
+
+| metric | idle (1 copy) | loaded (4 copies) |
+|---|---|---|
+| Hydra sync | 0.22 s (0.21-0.22) | 0.56 s (0.29-0.77) |
+| Session start (connect -> endConnect) | 0.43 s (0.43-0.46) | 1.60 s (0.88-2.88) |
+| Pass 1 | 0.65 s (0.65-0.68) | 2.15 s (1.29-3.55) |
+| Abort-to-return | 0.35 s (0.34-0.38), 10/10 pass | 1.84 s (0.98-3.25), 1/20 pass |
+| Cancel lands in | `Arras connect` in 10/10 (sync already finished at about 0.22 s, cancel at about 0.30 s) | Hydra sync in 19/20, connect start in 1/20 |
+| Next render | 26.0 s (20.9-26.9), 1800-2325 passes | 93.7 s (90.1-98.1), 7019-7810 passes |
+
+Load slows every step, but session start grows most (about 3.7x, versus 2.5x for sync). That moves the cancel from the connect phase into sync and pushes the connect remainder past the 1 s limit. Idle, the cancel always arrives after sync, so the window is only the 0.35 s left of connect. Next-render time scales about 3.6x, with the same one-long-"Shading"-poll shape (pass spacing about 11.5-12.7 ms in both runs).
+
 ## Phase 908.1: Investigate immediate-abort options
 
 - [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time

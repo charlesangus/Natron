@@ -1,13 +1,14 @@
 """A GUI test of navigating a graph by anchor: Jump To Anchor from a link, Cycle Anchor Links, the
 Navigate Back/Forward history (a navigator click and Frame All add an entry, a manual pan does not),
-the Anchor Picker with a subsequence filter, Link To Anchor at the cursor, and Jump To Anchor Only.
+the Anchor Picker with a subsequence filter, Link To Anchor at the cursor, Jump To Anchor Only,
+and the Anchor, Link, Local Link and orphaned Link tiles beside a regular node.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
         NATRON_GUI_TEST_OUT=build/m902-nav/out GUI_TEST_TIMEOUT=300 \\
         Tests/gui/run-gui-test.sh Tests/gui/m902_anchor_navigation.py <AppImage or build/fast/App/Natron>'
 
-Shots: m902_1_jump.png, m902_4_picker_filter.png, m902_5_link_to_anchor.png.
+Shots: m902_1_jump.png, m902_4_picker_filter.png, m902_5_link_to_anchor.png, m902_tiles.png.
 """
 import os
 import sys
@@ -22,6 +23,7 @@ WATCHDOG_S = 280
 
 ANCHOR_ID = "fr.inria.built-in.Anchor"
 LINK_ID = "fr.inria.built-in.Link"
+LOCAL_LINK_ID = "fr.inria.built-in.LocalLink"
 
 BACKDROP_NAME = "Hero"
 BACKDROP_LABEL = "Hero Shot"
@@ -33,6 +35,8 @@ ROW_SKEW = 50
 PLACE_SLACK = 60.0
 CENTRE_SLACK = 30.0
 ZOOM_SLACK = 1e-3
+TILES_ORIGIN = (-4000, -3000)
+TILES_GAP = 60
 
 try:
     import NatronEngine
@@ -334,13 +338,13 @@ try:
         for index, (name, state) in enumerate((("the view before the jump", s2_panned),
                                                ("the view after the navigator click", s1),
                                                ("the view before the navigator click", s0))):
-            press(Qt.Key_Left, Qt.AltModifier)
+            press(Qt.Key_Z, Qt.AltModifier)
             yield ("sleep", 100)
             check(same_view(view_state(), state), "Back %d restores %s: %r against %r" % (index + 1, name, view_state(), state))
         for index, (name, state) in enumerate((("the view after the navigator click", s1),
                                                ("the view before the jump", s2_panned),
                                                ("the view after the jump", s3))):
-            press(Qt.Key_Right, Qt.AltModifier)
+            press(Qt.Key_Z, Qt.AltModifier | Qt.ShiftModifier)
             yield ("sleep", 100)
             check(same_view(view_state(), state), "Forward %d restores %s: %r against %r" % (index + 1, name, view_state(), state))
 
@@ -417,6 +421,68 @@ try:
         offset = view_rect().center() - node_centre(alpha)
         check(abs(offset.x()) <= CENTRE_SLACK and abs(offset.y()) <= CENTRE_SLACK,
               "the anchor is centred (view centre %r, anchor centre %r)" % (view_rect().center(), node_centre(alpha)))
+
+        gt.section("7 tiles")
+        tile_source = app.createNode("Constant", -1, None, props)
+        require(tile_source is not None, "create a Constant", gt.plugin_problem("Constant"))
+        tile_source.setPosition(TILES_ORIGIN[0], TILES_ORIGIN[1])
+        gone_source = app.createNode("Constant", -1, None, props)
+        require(gone_source is not None, "create a second Constant", gt.plugin_problem("Constant"))
+        gone_source.setPosition(TILES_ORIGIN[0], TILES_ORIGIN[1] + 800)
+        source_name = tile_source.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+
+        yield from create_anchor_on(app.getNode(source_name), "Tiles")
+        tile_links = links_of("Tiles")
+        require(len(tile_links) == 1, "the anchor Tiles has its link")
+        tile_link_name = tile_links[0].getScriptName()
+
+        locals_before = len(children(LOCAL_LINK_ID))
+        select(app.getNode(source_name))
+        yield from activate()
+        QMetaObject.invokeMethod(root_graph(), "createLocalLink")
+        ok = yield ("until", lambda: len(children(LOCAL_LINK_ID)) == locals_before + 1, 5.0)
+        require(ok, "Create Local Link made a Local Link")
+        local_name = children(LOCAL_LINK_ID)[-1].getScriptName()
+
+        yield from create_anchor_on(gone_source, "Gone")
+        gone_links = links_of("Gone")
+        require(len(gone_links) == 1, "the anchor Gone has its link")
+        orphan_name = gone_links[0].getScriptName()
+        select(app.getNode("Gone"))
+        yield from activate()
+        press(Qt.Key_Backspace)
+        ok = yield ("until", lambda: app.getNode("Gone") is None, 10.0)
+        require(ok, "Backspace deleted the anchor Gone")
+        ok = yield ("until", lambda: bool(app.getNode(orphan_name).getPersistentMessage()), 5.0)
+        check(ok, "the orphaned link warns about its anchor")
+
+        row = [("the regular node", source_name), ("the anchor", "Tiles"), ("the link", tile_link_name),
+               ("the local link", local_name), ("the orphaned link", orphan_name)]
+        x = TILES_ORIGIN[0]
+        for _, name in row:
+            node = app.getNode(name)
+            size = node.getSize()
+            node.setPosition(x, TILES_ORIGIN[1] - size[1] / 2.0)
+            x += size[0] + TILES_GAP
+        select()
+        yield ("sleep", SETTLE_MS)
+
+        glyphs = [item.sceneBoundingRect().center() for item in root_graph().scene().items()
+                  if item.data(0) == "nodeTileGlyph" and item.isVisible()]
+        for what, name in row:
+            rect = node_rect(app.getNode(name))
+            count = len([c for c in glyphs if rect.contains(c)])
+            expected = 0 if name == source_name else 1
+            check(count == expected, "%s shows %d tile glyph(s) (got %d)" % (what, expected, count))
+
+        graph.setTransform(QTransform())
+        centre_view_on(QPointF((TILES_ORIGIN[0] + x - TILES_GAP) / 2.0, TILES_ORIGIN[1]))
+        yield ("sleep", SETTLE_MS)
+        check(abs(view_zoom() - 1.0) <= ZOOM_SLACK, "the tiles are shown at zoom 1 (got %r)" % view_zoom())
+        check(all(view_rect().contains(node_rect(app.getNode(name))) for _, name in row), "all five tiles are in view")
+        gt.shot("m902_tiles.png")
 
     gt.run(steps())
 except Exception:

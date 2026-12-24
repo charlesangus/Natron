@@ -30,6 +30,7 @@
 #include <QObject>
 #include <QString>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 
 #include "Gui/NodeGraphTextItem.h"
@@ -85,8 +86,20 @@ LinkGui::refreshMissingLook()
     if (nameItem) {
         nameItem->setOpacity(_missing ? LINK_GUI_MISSING_OPACITY : 1.);
     }
+    NodeGuiTileGlyph* glyph = getTileGlyphItem();
+    if (glyph) {
+        glyph->setOpacity(_missing ? LINK_GUI_MISSING_OPACITY : 1.);
+    }
     // Repaints the body through applyBrush().
     setCurrentColor(getCurrentColor());
+}
+
+bool
+LinkGui::dotsTileOutline() const
+{
+    NodePtr node = getNode();
+
+    return node && (node->getPluginID() == PLUGINID_NATRON_LOCALLINK);
 }
 
 void

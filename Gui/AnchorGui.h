@@ -34,8 +34,8 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The tile of an Anchor: wide, with the anchor's name drawn at twice the default size over
- * the node's colour.
+ * @brief The tile of an Anchor: a wide pill in the node's colour, outlined in a tint of it, with an
+ * anchor glyph in its left end and the anchor's name drawn at twice the default size.
  **/
 class AnchorGui
     : public NodeGui {
@@ -52,6 +52,8 @@ private:
     virtual bool widensToUnwrappedLabel() const OVERRIDE FINAL { return true; }
     virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
     virtual double tileFontScale() const OVERRIDE FINAL { return 2.; }
+    virtual bool roundsBodyEnds() const OVERRIDE FINAL { return true; }
+    virtual NodeGuiTileGlyph::GlyphEnum tileGlyph() const OVERRIDE FINAL { return NodeGuiTileGlyph::eGlyphAnchor; }
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
 };
 

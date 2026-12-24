@@ -1123,8 +1123,8 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, kShortcutDescActionGraphCycleAnchorLinks, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_J);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, kShortcutDescActionGraphFindAnchor, Qt::AltModifier, Qt::Key_F);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, kShortcutDescActionGraphLinkToAnchor, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_A);
-    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, kShortcutDescActionGraphNavigateBack, Qt::AltModifier, Qt::Key_Left);
-    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, kShortcutDescActionGraphNavigateForward, Qt::AltModifier, Qt::Key_Right);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, kShortcutDescActionGraphNavigateBack, Qt::AltModifier, Qt::Key_Z);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, kShortcutDescActionGraphNavigateForward, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Z);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectSelectedToLast, kShortcutDescActionGraphConnectSelectedToLast, Qt::NoModifier, Qt::Key_Y);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectLastToSelected, kShortcutDescActionGraphConnectLastToSelected, Qt::ShiftModifier, Qt::Key_Y);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFeedFirstIntoLater, kShortcutDescActionGraphFeedFirstIntoLater, Qt::NoModifier, Qt::Key_U);

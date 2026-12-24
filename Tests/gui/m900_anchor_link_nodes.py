@@ -140,19 +140,27 @@ try:
     def hex_colour(rgb):
         return QColor.fromRgbF(*rgb[0:3]).name()
 
-    def label_fits_tile(node):
-        """(label width, tile width) in scene units for node's tile text, or None when no item shows it."""
+    def label_item_rect(node):
+        """The scene rect of the item showing node's tile text, or None when no item shows it."""
         label = value(node, "label") or node.getLabel()
-        tile_width = node.getSize()[0]
         for item in root_graph().scene().items():
             if isinstance(item, QGraphicsTextItem) and item.isVisible() and label and label in item.toPlainText():
-                return (item.sceneBoundingRect().width(), tile_width)
+                return item.sceneBoundingRect()
         return None
 
+    def glyph_rects():
+        return [item.sceneBoundingRect() for item in root_graph().scene().items()
+                if item.data(0) == "nodeTileGlyph" and item.isVisible()]
+
     def check_label_fits(node, what):
-        widths = label_fits_tile(node)
+        rect = label_item_rect(node)
+        widths = (rect.width(), node.getSize()[0]) if rect is not None else None
         check(widths is not None and widths[0] <= widths[1] + 1,
               "%s's label fits its tile (label, tile widths %r)" % (what, widths))
+        if rect is not None:
+            inner = rect.adjusted(1, 1, -1, -1)
+            check(not any(inner.intersects(g) for g in glyph_rects()),
+                  "%s's label clears the tile glyphs (label %r)" % (what, rect))
 
     def close_to(a, b):
         return a is not None and b is not None and all(abs(x - y) <= COLOUR_SLACK for x, y in zip(a, b))

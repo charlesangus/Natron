@@ -7,3 +7,4 @@ GeoPython.svg | prompt after Lucide square-terminal (commit 70562c1ee1c4fdcf736f
 GeoSolverBegin.svg, GeoSolverEnd.svg | circular arrow after Lucide rotate-cw (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 MetadataCompare.svg, MetadataContribute.svg, MetadataModify.svg, MetadataRemove.svg, MetadataTimeCode.svg, MetadataView.svg | tag outline after Lucide tag; MetadataModify and MetadataView marks after Lucide pencil and eye (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 MetadataCopy.svg | tag pair after Lucide tags (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+OCIOCDLTransform.svg, OCIOColorSpace.svg, OCIODisplay.svg, OCIOFileTransform.svg, OCIOLookTransform.svg | monitor, file and eye outlines after Lucide monitor, file and eye; OCIOCDLTransform sliders after Lucide sliders-vertical (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

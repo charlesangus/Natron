@@ -1,0 +1,5 @@
+# The GUI thread's native stacks during each stall over 60 ms, and every thread's at its first
+# sample, go to natron.log, for the renderer-switch and converge stalls.
+NATRON_STALL_LOG=stderr
+NATRON_STALL_THRESHOLD_MS=60
+NATRON_STALL_STACKS=all

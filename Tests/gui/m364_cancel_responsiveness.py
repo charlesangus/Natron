@@ -48,7 +48,11 @@ NATRON_TEST_MESHES for that machine.
 View properties read: natronSceneRenderer, natronSceneSynced, natronSceneShown, natronSceneError,
 natronSceneRendererError, natronSceneMaxSamples, natronSceneSamples, natronSceneDrawnSamples,
 natronSceneRefineConverged, natronSceneRefineFrames, natronSceneUploadMs, natronSceneEngineCount,
-natronSceneEngineHeld, natronSceneLastPaintMs, natronSceneStormFrames.
+natronSceneEngineHeld, natronSceneLastPaintMs, natronSceneStormFrames, natronSceneMainWaitMs,
+natronSceneMainWaitMaxMs.
+
+m364_cancel_responsiveness.environment has the stall monitor write every GUI-thread stall over 60 ms
+to natron.log with native stacks (NATRON_STALL_STACKS=all), on the clock of the phase NOTEs.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -334,7 +338,7 @@ try:
     # which the GUI thread waited for it on the GPU may have begun.
     beat = {"last": None, "last_wall_ms": None, "sched": None, "phase": "idle", "max": {}, "raw_max": {},
             "split": {}, "gaps": {}, "frames": {}, "view": None, "picked": None, "first_frame": None,
-            "upload_ms": 0.0, "paints_in_gap": 0, "phase_wall_ms": 0.0, "switch": {}}
+            "upload_ms": 0.0, "paints_in_gap": 0, "phase_wall_ms": 0.0, "switch": {}, "at": {}, "starts": []}
     timer = QTimer()
     timer.setInterval(HEARTBEAT_MS)
     schedstat = "/proc/self/task/%d/schedstat" % threading.get_native_id()
@@ -374,6 +378,7 @@ try:
                 beat["gaps"].setdefault(beat["phase"], []).append((beat["last_wall_ms"], now_wall_ms, gap, split))
             elif gap > beat["max"].get(beat["phase"], 0.0):
                 beat["max"][beat["phase"]] = gap
+                beat["at"][beat["phase"]] = (beat["last"] * 1000.0, now * 1000.0)
                 if split is not None:
                     beat["split"][beat["phase"]] = split
         beat["last"] = now
@@ -390,6 +395,7 @@ try:
         beat["phase"] = name
         beat["phase_wall_ms"] = time.time() * 1000.0
         beat["view"] = view()
+        beat["starts"].append((name, time.perf_counter() * 1000.0, view_prop("natronSceneMainWaitMs", None)))
 
     def settle():
         """Sets each kept gap's length without the time Storm frames ran inside it."""
@@ -599,6 +605,15 @@ try:
         report("NOTE of each longest gap, ms the GUI thread ran and waited for a CPU: %r"
                % ({k: (round(r, 1), round(w, 1)) for k, (r, w) in beat["split"].items()},))
         report("NOTE longest walk of the widgets for the view: %.1f ms" % scan["max_ms"])
+        # On the clock of the StallMonitor lines in natron.log, so each stall's native stacks can be
+        # matched to its phase; the view's own main-thread waits (stageMutex, render-thread calls)
+        # are given per phase.
+        report("NOTE phase starts (monotonic ms, view main-thread wait ms so far): %r"
+               % ([(n, round(t, 1), None if w is None else round(float(w), 1)) for n, t, w in beat["starts"]],))
+        report("NOTE longest gap per phase as (begin, end) monotonic ms: %r"
+               % ({k: (round(b, 1), round(e, 1)) for k, (b, e) in beat["at"].items()},))
+        report("NOTE view main-thread wait now %r ms, longest %r ms"
+               % (prop("natronSceneMainWaitMs"), prop("natronSceneMainWaitMaxMs")))
         check(not over_limit(), "the GUI thread never stalled over %d ms, the Storm frames aside on the switch to Storm "
               "(worst %.1f ms; over: %r)" % (STALL_LIMIT_MS, worst(), over_limit()))
         shot("m364-final-frame.png")

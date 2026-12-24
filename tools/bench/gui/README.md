@@ -348,7 +348,10 @@ exit non-zero with the attach error and the remedy when their first sample gets 
 
 A stall is any stretch where the main thread doesn't service a 10 ms heartbeat timer for over
 50 ms (`NATRON_STALL_THRESHOLD_MS`). The stall monitor runs only when `NATRON_STALL_LOG` names a
-file, and `run.sh` sets it.
+file (`stderr` writes to stderr), and `run.sh` sets it. `NATRON_STALL_STACKS=main` also samples
+the main thread's native stack every `NATRON_STALL_STACKS_INTERVAL_MS` (default 20) during a stall,
+and `all` adds every thread's stack at a stall's first sample. The samples go to stderr as
+`StallMonitor:` lines, each distinct stack printed once under a number.
 
 Each rep has its own timeout: 5 times the larger of the op's budget (16 ms per event for
 interaction ops, 100 ms for edits, `OP_BUDGET_MS`) and its baseline median, clamped to 2–30 s. It is

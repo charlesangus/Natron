@@ -190,7 +190,7 @@ NodeSettingsPanel::onSettingsButtonClicked()
     menu.addAction(exportAsPresets);
     menu.addSeparator();
 
-    QAction* editParams = new QAction(tr("Edit parameters"), &menu);
+    QAction* editParams = new QAction(tr("Knob Edit Mode"), &menu);
     editParams->setCheckable(true);
     editParams->setChecked(getKnobEditMode() && getKnobEditMode()->isActive());
     QObject::connect(editParams, SIGNAL(triggered()), this, SLOT(onEditParametersActionTriggered()));

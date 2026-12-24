@@ -191,7 +191,7 @@ def set_editing(name, on):
 
 
 def toggle_from_menu(name):
-    """What the panel's right-click "Edit parameters" entry runs."""
+    """What the panel's right-click "Knob Edit Mode" entry runs."""
     p = panel_of(name)
     if p is None:
         return False

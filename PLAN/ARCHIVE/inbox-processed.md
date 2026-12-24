@@ -3945,3 +3945,5 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 
 ### 2026-12-23T02:10:00Z — info
 - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
+
+- **2026-12-23 · change-request · refs main** — from natron-executor-8. `Tests/gui/node_icons_present.py` fails on items outside F35 (seen on the M892 - Volume Activate, Vector And Precision Ops gate, run 51251496402): `PLUGINID_KERNEL_*`, `PLUGINID_NATRON_GEOKERNELGRAPH` and `PLUGINID_NATRON_PARTICLEKERNELGRAPH` are registered outside a NodeSpec, so the scanner misses them (add them to `NOT_NODESPEC` or teach the scanner their form); and `CardProject25D` has no menu icon. Not yet confirmed against a main-only run.

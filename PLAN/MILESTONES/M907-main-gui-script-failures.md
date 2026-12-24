@@ -278,6 +278,7 @@ Reports filed against these scripts after the milestone was planned. (D3 L…) m
 **node_icons_present.py.**
 - M486 - Channel Network Core gate run 50882278035, on main 510484031a: the scan misses 16 `PLUGINID_KERNEL_*` ids and `PLUGINID_NATRON_GEOKERNELGRAPH`; CardProject25D and Cryptomatte have no menu icon and are not in the known-missing list (D3 L377).
 - M486 gate (run 50973..., branch based on main 799a9728ff): "[native plug-ins] every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id" misses `PLUGINID_KERNEL_CODE`, `KERNEL_CONTEXT`, `KERNEL_FORLOOPBEGIN`, `KERNEL_FORLOOPEND` and the rest; "[menu icons]" finds CardProject25D and Cryptomatte iconless (D3 L485).
+- M892 - Volume Activate, Vector And Precision Ops gate run 51251496402 (natron-executor-8): the scan misses `PLUGINID_KERNEL_*`, `PLUGINID_NATRON_GEOKERNELGRAPH` and also `PLUGINID_NATRON_PARTICLEKERNELGRAPH`; CardProject25D has no menu icon (inbox 2026-12-23). In M907.P2.T8.
 - Every gate that includes the script is red until it is fixed. In M907.P2.T7 and T8.
 
 **m92_linked_nodes.py.** 8 checks count or crop Linked Node badges and find none (`glyph: 0`): M524 builds, runs 50841613629 and 50890507995 (D3 L388). In M907.P2.T9.

@@ -1,4 +1,18 @@
 ## Pending
+
+### 2026-12-24 — test-failure: M294 4K GPU dispatch hang on RTX 3060
+- type: test-failure
+- refs: M294
+- from: natron-executor-6
+
+Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
+
+### 2026-12-24 — change-request: Storm viewport about 4x dimmer on main since mid-December
+- type: change-request
+- refs: none
+- from: natron-executor-6
+
+`Tests/gui/usd_editprim_relationships.py` [authoring] fails on F38 base (ab55f6956f) and recent main as well as M779: a USDLight sphere (exposure 5, normalize on) lighting a USDCube gives cube-face pixels ~63 against ~133 on builds from main around 2026-12-09..16. The dimming arrived on main between 2026-12-16 and the morning of 2026-12-22. Unconfirmed suspects from a grep: M363 - Geometry Display Extras (#688) and M367 - USD Camera Exposure (#747). Decide whether the dimmer viewport is intended (then retune the script's LIGHT_EXPOSURE/MIN_LIT_LEVEL) or a regression; repro kit in the main checkout's .local/tmp/m779-repro/.
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M869 - Node Graph Hover Click And Viewer Keys gate 2 (run 51564668967, 8e1fdb9ede): `LiveTextureUdimTest` and `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 
 ### 2026-12-24 — change-request: GeoLayers edit count per layer

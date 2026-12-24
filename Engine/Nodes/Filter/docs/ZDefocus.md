@@ -88,7 +88,12 @@ sets the bokeh's size; only its shape and the way it changes with depth come fro
   infinity, which is negative in front of the focus, where the stop's image is inverted, and at
   the field position of each cell (32 pixels, 16 at High Lens Quality), so the bokeh is cut and swirled towards the corners as
   the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades shape is the iris, with
-  its texture and the aperture knobs.
+  its texture and the aperture knobs. A wide slice's kernel changes little over a cell much
+  smaller than it, so its cells grow with its blur: from a blur radius of about one and a half cells, a
+  slice's cells are the power of two times the base cell nearest its radius (128 pixels for a
+  radius of 128 at Draft), which keeps the widest slices from building far more kernels than
+  narrow ones. Each cell's kernel is still the lens's true defocus at that cell's position, and
+  cells blend across their edges whatever their size.
 - An anamorphic lens, whose horizontal and vertical squeeze differ, is traced over a two-dimensional
   field: the table holds a grid of field positions over the frame's quadrant rather than a line out
   from the centre, and each cell's kernel and chief ray are looked up in both x and y. The image
@@ -453,7 +458,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `lensClipSoftness` | Lens Clip Softness | 0 | Traced lenses: feathers the edge where the lens's rims cut the bokeh, over this fraction of its radius, 0 to 1 |
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
-| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |
+| `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame; wide slices use coarser cells at either quality |
 | `anamorphicPlate` | Anamorphic Plate | Auto | Anamorphic lenses: Auto, Squeezed or Desqueezed; Auto takes a pixel aspect ratio of 1 as desqueezed and any other as squeezed |
 | `lensDistortion` | Lens Distortion | 0 | Traced lenses: how much of the lens's geometric distortion the image takes, 0 to 1 |
 | `lensBreathing` | Lens Breathing | 0, 0 | Traced lenses: the image's growth or shrink as the lens focuses, across and up, -1 to 2 |

@@ -419,6 +419,15 @@ public:
                            int* capY);
 
     /**
+     * @brief The side, in full-resolution pixels, of the cells slice's kernels are drawn and
+     * gathered over, which the CPU and the GPU share: for a traced lens, lensCellSizeFor() of the
+     * lens's cell side and the slice's radii; for any other, the lens's cell side.
+     **/
+    static double sliceCellSize(const ZDefocusParams& params,
+                                const PassContext& context,
+                                const ZDefocusSlice& slice) WARN_UNUSED_RETURN;
+
+    /**
      * @brief The runs of a traced lens's kernel for slice in cell (i, j) of lens and channel group
      * group, whose thin-lens radii are r: drawn at the slice's shapeCoc() and cut to its tracedCaps().
      * A capped slice is the true defocus's shape scaled to the cap.

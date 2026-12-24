@@ -151,6 +151,18 @@ tracedBits(bool traced,
 }
 } // anonymous namespace
 
+double
+lensCellSizeFor(double baseCell,
+                double radius)
+{
+    const double base = (std::isfinite(baseCell) && (baseCell >= 1.)) ? baseCell : kLensCellSize;
+    const double ratio = radius * kLensCellRadiusFraction / base;
+    // Past 2^16 base cells a side every format is one cell.
+    const int octaves = (std::isfinite(ratio) && (ratio > 1.)) ? std::clamp((int)std::lround(std::log2(ratio)), 0, 16) : 0;
+
+    return std::ldexp(base, octaves);
+}
+
 LensAberration::LensAberration(const LensAberrationParams& params,
                                const RectI& format,
                                double par,

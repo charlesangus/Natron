@@ -38,6 +38,7 @@
 #include <future>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -211,15 +212,18 @@ struct ZDefocusState {
     EdgeMode edgeMode = EdgeMode::Black;
 
     // With lens aberrations: whether slice k leaves channel group g sharp, groupSharp[k][g]; the runs
-    // of slice k's kernel for a group and cell (i, j); those of the band being composited; and a
-    // coverage per group, one after another, so that each channel is divided by its own.
+    // of slice k's kernel for a group and cell (i, j) of its lens, sliceLens[k]; those of the band
+    // being composited, in bands[sliceBand[k]], one per lens; and a coverage per group, one after
+    // another, so that each channel is divided by its own. lens has the slices' channel groups.
     std::shared_ptr<const LensAberration> lens;
+    std::vector<std::shared_ptr<const LensAberration>> sliceLens;
+    std::vector<int> sliceBand;
     std::vector<std::vector<unsigned char>> groupSharp;
     std::function<BokehRunCache::Runs(int, int, int, int, const std::function<bool()>&)> kernel;
     // With a traced lens, the halo slice k's kernels for a group are cropped to, which the
-    // gather keeps them within when it moves them: band.margin is then 1.
+    // gather keeps them within when it moves them: every band's margin is then 1.
     std::function<void(int, int, int*, int*)> caps;
-    LensBandRuns band;
+    std::vector<LensBandRuns> bands;
     int coverageGroups = 1;
     std::size_t lensTaps = 1;
 
@@ -917,22 +921,24 @@ lensBuildWorker(const ZDefocusStatePtr& state,
         const unsigned used = s->lens->groupsOf(scratch.channelBits.data(), scratch.nPlanes);
         const std::function<bool()> cancelled = passCancelled(scratch);
 
-        return [s, k, b, nLines, used, cancelled](int line) {
+        LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
+
+        return [s, k, b, nLines, used, cancelled, band](int line) {
             std::size_t first = 0;
             std::size_t end = 0;
-            spreadItems(line, nLines, s->band.size(b), &first, &end);
+            spreadItems(line, nLines, band->size(b), &first, &end);
             for (std::size_t item = first; item < end; ++item) {
                 int group = 0;
                 int i = 0;
                 int j = 0;
-                s->band.item(b, item, &group, &i, &j);
+                band->item(b, item, &group, &i, &j);
                 const bool skip = s->groupSharp[k][group] || !(used & (1u << group));
-                s->band.runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j, cancelled);
-                if ((s->band.margin > 0) && s->band.runs[item]) {
+                band->runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j, cancelled);
+                if ((band->margin > 0) && band->runs[item]) {
                     int capX = 0;
                     int capY = 0;
                     s->caps(k, group, &capX, &capY);
-                    s->band.centres[item] = lensCellCentre(*s->band.runs[item], capX, capY);
+                    band->centres[item] = lensCellCentre(*band->runs[item], capX, capY);
                 }
             }
         };
@@ -969,16 +975,17 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
         const std::size_t n = (std::size_t)std::max(1, x2 - x1);
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>(n);
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>((std::size_t)(groups + 1) * n + (std::size_t)scratch.width);
-        std::shared_ptr<LensBlendScratch> blend = (s->band.margin > 0) ? std::make_shared<LensBlendScratch>(n) : std::shared_ptr<LensBlendScratch>();
+        const LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
+        std::shared_ptr<LensBlendScratch> blend = (band->margin > 0) ? std::make_shared<LensBlendScratch>(n) : std::shared_ptr<LensBlendScratch>();
 
-        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend](int line) {
+        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend, band](int line) {
             if (x1 == x2) {
                 return;
             }
             const int width = buffers->width;
             const int height = buffers->height;
             const int nPlanes = buffers->nPlanes;
-            const LensAberration& lens = *s->lens;
+            const LensAberration& lens = *s->sliceLens[k];
             const std::vector<unsigned char>& sharp = s->groupSharp[k];
             const std::size_t stride = (std::size_t)width * (std::size_t)height;
             const int rx1 = buffers->rect.x1;
@@ -1007,11 +1014,11 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         continue;
                     }
                     if (blend) {
-                        lensBlendGatherRow(lens, s->band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), a);
+                        lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), a);
                         continue;
                     }
                     lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
-                        bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, s->band.at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), a + (xa - rx1 - x1));
+                        bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, band->at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), a + (xa - rx1 - x1));
                     });
                 }
                 for (int g = 0; g < groups; ++g) {
@@ -1030,10 +1037,10 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                             c[x] = (a[x] > 0.f && std::isfinite(src[x])) ? a[x] * src[x] : 0.f;
                         }
                     } else if (blend) {
-                        lensBlendGatherRow(lens, s->band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), c);
+                        lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), c);
                     } else {
                         lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
-                            bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, s->band.at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), c + (xa - rx1 - x1));
+                            bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, band->at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), c + (xa - rx1 - x1));
                         });
                     }
                     const float* const groupColour = addToGroup(c, group + (std::size_t)p * stride + row + x1, opens, closes, m);
@@ -1227,9 +1234,10 @@ appendLensComposite(const ZDefocusStatePtr& state,
                     int k,
                     PassList* list)
 {
-    const std::vector<LensBand> bands = state->lens->bands(state->window, kMinBandRows);
-    if (state->band.runs.empty()) {
-        state->band.reserve(bands);
+    const std::vector<LensBand> bands = state->sliceLens[k]->bands(state->window, kMinBandRows);
+    LensBandRuns& held = state->bands[(std::size_t)state->sliceBand[k]];
+    if (held.runs.empty()) {
+        held.reserve(bands);
     }
     for (const LensBand& b : bands) {
         Pass build = Pass::point(false, lensBuildWorker(state, k, b));
@@ -1673,10 +1681,9 @@ const uint32_t kGpuDefocusErrorOutput = 16384;
 // Bits 16 to 23 of the flags hold the depth image's component count, bits 24 to 31 the component read.
 const std::size_t kGpuMetaCocScale = 12;
 const std::size_t kGpuMetaGroups = 13;
-const std::size_t kGpuMetaCellColumns = 14;
-const std::size_t kGpuMetaCellRows = 15;
-const std::size_t kGpuMetaColumnMap = 16;
-const std::size_t kGpuMetaRowMap = 17;
+// With the lens aberrations, a slice's cell table follows a header of its grid: the held cell
+// columns and rows, and the word indices of its column and row maps. Words 14 to 17 are unused.
+const std::size_t kGpuGridHeaderWords = 4;
 const std::size_t kGpuMetaSharp = 18;
 const std::size_t kGpuMetaClasses = 19;
 const std::size_t kGpuMetaNearGain = 20;
@@ -3111,6 +3118,54 @@ BokehRunCache::Runs tracedRuns(const LensTrace::LensTable& table,
 
 } // anon namespace
 
+double
+ZDefocus::sliceCellSize(const ZDefocusParams& params,
+                        const PassContext& context,
+                        const ZDefocusSlice& slice)
+{
+    if (!params.traced.enabled) {
+        return params.lens.cellSize;
+    }
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const double radius = std::max(slice.radiusX / std::max(rs.x, 1e-9), slice.radiusY / std::max(rs.y, 1e-9));
+
+    return lensCellSizeFor(params.lens.cellSize, radius);
+}
+
+namespace {
+
+/**
+ * @brief Per slice of sliceList, the lens of aberrations its kernels are drawn and gathered with:
+ * one lens per cell side, which slices of that side share. Only a traced lens's kernels, those
+ * the render draws with traced true, grow their cells.
+ **/
+std::vector<std::shared_ptr<const LensAberration>>
+sliceLenses(const ZDefocusParams& params,
+            const PassContext& context,
+            const std::vector<ZDefocusSlice>& sliceList,
+            const RectI& format,
+            bool traced)
+{
+    const OfxPointD rs = context.scale.toOfxPointD();
+    std::map<double, std::shared_ptr<const LensAberration>> bySide;
+    std::vector<std::shared_ptr<const LensAberration>> lenses;
+    lenses.reserve(sliceList.size());
+    for (const ZDefocusSlice& slice : sliceList) {
+        const double side = traced ? ZDefocus::sliceCellSize(params, context, slice) : params.lens.cellSize;
+        std::shared_ptr<const LensAberration>& lens = bySide[side];
+        if (!lens) {
+            LensAberrationParams sliced = params.lens;
+            sliced.cellSize = side;
+            lens = std::make_shared<const LensAberration>(sliced, format, context.pixelAspectRatio, rs.x, rs.y);
+        }
+        lenses.push_back(lens);
+    }
+
+    return lenses;
+}
+
+} // anon namespace
+
 BokehRunCache::Runs
 ZDefocus::tracedSliceRuns(const ZDefocusParams& params,
                           const PassContext& context,
@@ -3241,8 +3296,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     for (int c = 0; c < std::min(nComps, 4); ++c) {
         meta[kGpuMetaGroups] |= (uint32_t)lens.groupOf(pixelKernelChannelBit(nComps, c)) << (2 * c);
     }
-    meta[kGpuMetaCellColumns] = 1;
-    meta[kGpuMetaCellRows] = 1;
     for (const ZDefocusSlice& slice : sliceList) {
         meta.push_back(floatBits(slice.shapeCoc()));
     }
@@ -3332,18 +3385,38 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         meta[kGpuMetaSharp] = (uint32_t)meta.size();
         meta.insert(meta.end(), groupSharp.begin(), groupSharp.end());
 
-        // Each slice's kernels per group and cell of the output, but for the groups it leaves sharp.
-        LensBandRuns cellKernels;
-        cellKernels.cells = lens.cells(io.output);
-        cellKernels.groups = groups;
-        cellKernels.margin = traced ? 1 : 0;
-        LensBand all;
-        all.j1 = cellKernels.cells.j1;
-        all.j2 = cellKernels.cells.j1 + cellKernels.cells.rows;
-        all.y1 = io.output.y1;
-        all.y2 = io.output.y2;
-        const std::size_t perSlice = cellKernels.size(all);
-        const std::size_t count = perSlice * sliceList.size();
+        // Each slice's kernels per group and cell of its lens's grid over the output, but for the
+        // groups it leaves sharp; slices of one cell side share a grid.
+        const std::vector<std::shared_ptr<const LensAberration>> lenses = sliceLenses(params, context, sliceList, format, traced);
+        std::vector<LensBandRuns> grids;
+        std::vector<const LensAberration*> gridLens;
+        std::vector<LensBand> gridBands;
+        std::vector<std::size_t> gridOf;
+        std::map<const LensAberration*, std::size_t> gridIndex;
+        for (const std::shared_ptr<const LensAberration>& sliceLens : lenses) {
+            const std::pair<std::map<const LensAberration*, std::size_t>::iterator, bool> added = gridIndex.emplace(sliceLens.get(), grids.size());
+            if (added.second) {
+                LensBandRuns grid;
+                grid.cells = sliceLens->cells(io.output);
+                grid.groups = groups;
+                grid.margin = traced ? 1 : 0;
+                LensBand all;
+                all.j1 = grid.cells.j1;
+                all.j2 = grid.cells.j1 + grid.cells.rows;
+                all.y1 = io.output.y1;
+                all.y2 = io.output.y2;
+                grids.push_back(grid);
+                gridLens.push_back(sliceLens.get());
+                gridBands.push_back(all);
+            }
+            gridOf.push_back(added.first->second);
+        }
+        // Slice k's kernels are items sliceStart[k] .. sliceStart[k + 1] - 1.
+        std::vector<std::size_t> sliceStart(1, 0);
+        for (std::size_t k = 0; k < sliceList.size(); ++k) {
+            sliceStart.push_back(sliceStart.back() + grids[gridOf[k]].size(gridBands[gridOf[k]]));
+        }
+        const std::size_t count = sliceStart.back();
         if (count > (std::size_t)INT_MAX) {
             return eStatusFailed;
         }
@@ -3355,12 +3428,14 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             channelBits[c] = pixelKernelChannelBit(nComps, c);
         }
         const unsigned used = lens.groupsOf(channelBits, nChannels);
-        // The metadata so far, every slice's cell table and the cell maps, then the runs as they
-        // are built, so that an upload that cannot fit stops the build rather than waiting for all
-        // of it.
+        // The metadata so far, every slice's grid header and cell table and every grid's cell maps,
+        // then the runs as they are built, so that an upload that cannot fit stops the build rather
+        // than waiting for all of it.
         const uint64_t limit = ctx.maxScratchBytes();
         const uint64_t mapWords = traced ? 3 : 1;
-        const uint64_t fixedWords = (uint64_t)meta.size() + (uint64_t)lensRunTableWords(cellKernels) * count + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height());
+        const uint64_t tableWords = traced ? 8 : 2;
+        const uint64_t fixedWords = (uint64_t)meta.size() + kGpuGridHeaderWords * (uint64_t)sliceList.size() + tableWords * (uint64_t)count
+            + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height()) * (uint64_t)grids.size();
         LensRunTally tally(fixedWords * sizeof(uint32_t), limit);
         const BokehShapeParams shape = params.shape;
         const uint64_t imageHash = image ? BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height) : 0;
@@ -3376,11 +3451,12 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             if (tally.over()) {
                 return;
             }
-            const std::size_t k = (std::size_t)item / perSlice;
+            const std::size_t k = (std::size_t)(std::upper_bound(sliceStart.begin(), sliceStart.end(), (std::size_t)item) - sliceStart.begin()) - 1;
+            const LensAberration& sliceLens = *lenses[k];
             int group = 0;
             int i = 0;
             int j = 0;
-            cellKernels.item(all, (std::size_t)item % perSlice, &group, &i, &j);
+            grids[gridOf[k]].item(gridBands[gridOf[k]], (std::size_t)item - sliceStart[k], &group, &i, &j);
             if ((groupSharp[k] & (1u << group)) || !(used & (1u << group))) {
                 return;
             }
@@ -3389,7 +3465,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             radii(params, context, sliceList[k].coc, lens.groupScale(group), &rx, &ry);
             if (traced) {
                 const std::pair<double, double> r(rx, ry);
-                built[(std::size_t)item] = tracedSliceRuns(params, context, *table, lens, *cache, sliceList[k], r, group, i, j, cancelled);
+                built[(std::size_t)item] = tracedSliceRuns(params, context, *table, sliceLens, *cache, sliceList[k], r, group, i, j, cancelled);
                 if (built[(std::size_t)item]) {
                     int capX = 0;
                     int capY = 0;
@@ -3397,9 +3473,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     centres[(std::size_t)item] = lensCellCentre(*built[(std::size_t)item], capX, capY);
                 }
             } else if (image) {
-                built[(std::size_t)item] = cache->imageRuns(kernelImage->values.data(), kernelImage->width, kernelImage->height, imageHash, rx, ry, lens.clip(i, j));
+                built[(std::size_t)item] = cache->imageRuns(kernelImage->values.data(), kernelImage->width, kernelImage->height, imageHash, rx, ry, sliceLens.clip(i, j));
             } else {
-                const BokehShapeParams clipped = lens.cellShape(shape, i, j, group);
+                const BokehShapeParams clipped = sliceLens.cellShape(shape, i, j, group);
                 built[(std::size_t)item] = cache ? cache->runs(clipped, rx, ry) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, rx, ry).runs());
             }
             tally.add(k, built[(std::size_t)item]);
@@ -3408,32 +3484,36 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         if (cancel.check() || tally.over()) {
             return eStatusFailed;
         }
+        std::vector<std::size_t> columnMaps(grids.size(), 0);
+        std::vector<std::size_t> rowMaps(grids.size(), 0);
+        for (std::size_t g = 0; g < grids.size(); ++g) {
+            if (traced) {
+                appendLensBlendMaps(*gridLens[g], grids[g].cells, io.output, &meta, &columnMaps[g], &rowMaps[g]);
+            } else {
+                appendLensCellMaps(*gridLens[g], grids[g].cells, io.output, &meta, &columnMaps[g], &rowMaps[g]);
+            }
+        }
         for (std::size_t k = 0; k < sliceList.size(); ++k) {
+            const std::size_t g = gridOf[k];
+            LensBandRuns& grid = grids[g];
             uint64_t most = 0;
-            for (std::size_t item = k * perSlice; item < (k + 1) * perSlice; ++item) {
+            for (std::size_t item = sliceStart[k]; item < sliceStart[k + 1]; ++item) {
                 most = std::max<uint64_t>(most, built[item] ? (uint64_t)built[item]->size() : 0);
             }
             sliceTaps[k] = 2 * (uint64_t)groups * (traced ? 4 : 1) * std::max<uint64_t>(1, most);
-            cellKernels.runs.assign(built.begin() + k * perSlice, built.begin() + (k + 1) * perSlice);
+            grid.runs.assign(built.begin() + sliceStart[k], built.begin() + sliceStart[k + 1]);
             if (traced) {
-                cellKernels.centres.assign(centres.begin() + k * perSlice, centres.begin() + (k + 1) * perSlice);
+                grid.centres.assign(centres.begin() + sliceStart[k], centres.begin() + sliceStart[k + 1]);
             }
-            std::size_t cellTable = 0;
-            appendLensRunTable(cellKernels, all, &meta, &cellTable);
-            runOffsets.push_back((uint32_t)cellTable);
+            runOffsets.push_back((uint32_t)meta.size());
             runCounts.push_back(0);
+            meta.push_back((uint32_t)grid.heldColumns());
+            meta.push_back((uint32_t)grid.heldRows(gridBands[g]));
+            meta.push_back((uint32_t)columnMaps[g]);
+            meta.push_back((uint32_t)rowMaps[g]);
+            std::size_t cellTable = 0;
+            appendLensRunTable(grid, gridBands[g], &meta, &cellTable);
         }
-        std::size_t columnMap = 0;
-        std::size_t rowMap = 0;
-        if (traced) {
-            appendLensBlendMaps(lens, cellKernels.cells, io.output, &meta, &columnMap, &rowMap);
-        } else {
-            appendLensCellMaps(lens, cellKernels.cells, io.output, &meta, &columnMap, &rowMap);
-        }
-        meta[kGpuMetaCellColumns] = (uint32_t)cellKernels.heldColumns();
-        meta[kGpuMetaCellRows] = (uint32_t)cellKernels.heldRows(all);
-        meta[kGpuMetaColumnMap] = (uint32_t)columnMap;
-        meta[kGpuMetaRowMap] = (uint32_t)rowMap;
         if ((uint64_t)meta.size() * sizeof(uint32_t) > ctx.maxScratchBytes()) {
             return eStatusFailed;
         }
@@ -4288,25 +4368,25 @@ setUpLens(const ZDefocusParams& params,
         return;
     }
 
+    const std::vector<std::shared_ptr<const LensAberration>> lenses = sliceLenses(params, context, sliceList, format, (bool)table);
     if (table) {
-        state->kernel = [table, lens, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
-            return ZDefocus::tracedSliceRuns(params, context, *table, *lens, *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
+        state->kernel = [table, lenses, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+            return ZDefocus::tracedSliceRuns(params, context, *table, *lenses[k], *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
         };
         state->caps = [table, params, context, sliceList, sliceRadii](int k, int group, int* capX, int* capY) {
             ZDefocus::tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), sliceRadii[k][group].first, sliceRadii[k][group].second, sliceList[k].shapeScale, capX, capY);
         };
-        state->band.margin = 1;
     } else if (image) {
         const uint64_t hash = BokehRunCache::imageHash(image->values.data(), image->width, image->height);
-        state->kernel = [cache, image, hash, lens, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
+        state->kernel = [cache, image, hash, lenses, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             const std::pair<double, double>& r = sliceRadii[k][group];
 
-            return cache->imageRuns(image->values.data(), image->width, image->height, hash, r.first, r.second, lens->clip(i, j));
+            return cache->imageRuns(image->values.data(), image->width, image->height, hash, r.first, r.second, lenses[k]->clip(i, j));
         };
     } else {
         const BokehShapeParams shape = params.shape;
-        state->kernel = [cache, shape, lens, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
-            const BokehShapeParams clipped = lens->cellShape(shape, i, j, group);
+        state->kernel = [cache, shape, lenses, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
+            const BokehShapeParams clipped = lenses[k]->cellShape(shape, i, j, group);
             const std::pair<double, double>& r = sliceRadii[k][group];
 
             return cache->runs(clipped, r.first, r.second);
@@ -4314,8 +4394,19 @@ setUpLens(const ZDefocusParams& params,
     }
     state->lens = lens;
     state->groupSharp = std::move(groupSharp);
-    state->band.cells = lens->cells(window);
-    state->band.groups = groups;
+    std::map<const LensAberration*, int> bandOf;
+    for (const std::shared_ptr<const LensAberration>& sliceLens : lenses) {
+        const std::pair<std::map<const LensAberration*, int>::iterator, bool> added = bandOf.emplace(sliceLens.get(), (int)state->bands.size());
+        if (added.second) {
+            LensBandRuns band;
+            band.cells = sliceLens->cells(window);
+            band.groups = groups;
+            band.margin = table ? 1 : 0;
+            state->bands.push_back(band);
+        }
+        state->sliceLens.push_back(sliceLens);
+        state->sliceBand.push_back(added.first->second);
+    }
     state->coverageGroups = groups;
     // Two table reads per kernel row, for the weights and for each plane, per group; a traced
     // lens's blend gathers about twice.

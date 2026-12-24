@@ -2539,6 +2539,49 @@ TEST_F(NativeZDefocusTest, TracedLensCellFollowsLensQuality)
     EXPECT_EQ(16., kLensFineCellSize);
 }
 
+// A traced slice's cells grow with its blur: a narrow slice keeps the lens's cell, a wide one gets
+// a coarser grid, the same at any render scale; no other lens's cells grow.
+TEST(NativeZDefocusCells, TracedSliceCellsGrowOnlyForWideBlur)
+{
+    ZDefocusParams params;
+    params.lens.perCell = true;
+    params.lens.cellSize = kLensCellSize;
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    ZDefocusSlice narrow;
+    narrow.radiusX = 8.;
+    narrow.radiusY = 8.;
+    ZDefocusSlice wide;
+    wide.radiusX = 128.;
+    wide.radiusY = 128.;
+
+    EXPECT_EQ(kLensCellSize, ZDefocus::sliceCellSize(params, context, wide)) << "a lens that is not traced keeps its cell";
+
+    params.traced.enabled = true;
+    EXPECT_EQ(kLensCellSize, ZDefocus::sliceCellSize(params, context, narrow));
+    EXPECT_EQ(lensCellSizeFor(kLensCellSize, 128.), ZDefocus::sliceCellSize(params, context, wide));
+    EXPECT_LT(kLensCellSize, ZDefocus::sliceCellSize(params, context, wide));
+
+    // An anamorphic slice's cells follow its wider radius.
+    ZDefocusSlice tall;
+    tall.radiusX = 8.;
+    tall.radiusY = 128.;
+    EXPECT_EQ(ZDefocus::sliceCellSize(params, context, wide), ZDefocus::sliceCellSize(params, context, tall));
+
+    // At half scale the same blur has half the radii, and the cells, in full-resolution pixels, stay.
+    PassContext half = context;
+    half.scale = RenderScale::fromMipmapLevel(1);
+    ZDefocusSlice halfWide;
+    halfWide.radiusX = 64.;
+    halfWide.radiusY = 64.;
+    EXPECT_EQ(ZDefocus::sliceCellSize(params, context, wide), ZDefocus::sliceCellSize(params, half, halfWide));
+
+    params.lens.cellSize = kLensFineCellSize;
+    EXPECT_EQ(kLensFineCellSize, ZDefocus::sliceCellSize(params, context, narrow));
+    EXPECT_EQ(lensCellSizeFor(kLensFineCellSize, 128.), ZDefocus::sliceCellSize(params, context, wide));
+}
+
 // Tiles asking for one traced kernel at once build it once, and all get that build.
 TEST(BokehRunCacheTraced, ConcurrentRequestsBuildEachKernelOnce)
 {

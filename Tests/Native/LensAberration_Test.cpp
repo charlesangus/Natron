@@ -271,6 +271,70 @@ TEST(LensAberration, CellSizeSetsTheGrid)
     EXPECT_FALSE(LensAberrationParams() == params);
 }
 
+TEST(LensAberration, SmallTracedKernelsKeepTheBaseCell)
+{
+    for (double radius : { 0., 0.5, 1., 8., 16., 32., 45. }) {
+        EXPECT_EQ(kLensCellSize, lensCellSizeFor(kLensCellSize, radius)) << radius;
+    }
+    for (double radius : { 0., 8., 16., 22. }) {
+        EXPECT_EQ(kLensFineCellSize, lensCellSizeFor(kLensFineCellSize, radius)) << radius;
+    }
+    EXPECT_EQ(kLensCellSize, lensCellSizeFor(kLensCellSize, std::nan("")));
+    EXPECT_EQ(kLensCellSize, lensCellSizeFor(kLensCellSize, -200.));
+    EXPECT_EQ(kLensCellSize, lensCellSizeFor(0., 10.)) << "a side below a pixel falls back to the default";
+}
+
+TEST(LensAberration, TracedCellsGrowWithTheRadius)
+{
+    EXPECT_EQ(128., lensCellSizeFor(kLensCellSize, 128.));
+    EXPECT_EQ(256., lensCellSizeFor(kLensCellSize, 256.));
+    EXPECT_EQ(128., lensCellSizeFor(kLensFineCellSize, 128.));
+    EXPECT_EQ(64., lensCellSizeFor(kLensFineCellSize, 64.));
+    for (double base : { kLensFineCellSize, kLensCellSize }) {
+        double last = base;
+        for (double radius = 1.; radius <= 4096.; radius *= 1.05) {
+            const double side = lensCellSizeFor(base, radius);
+            EXPECT_GE(side, last) << base << " " << radius;
+            last = side;
+            // A whole power of two times the base, as near the radius as such a side gets.
+            const double octaves = std::log2(side / base);
+            EXPECT_EQ(octaves, std::round(octaves)) << base << " " << radius;
+            if (side > base) {
+                EXPECT_LE(side, radius * kLensCellRadiusFraction * std::sqrt(2.) * (1. + 1e-12)) << base << " " << radius;
+                EXPECT_GE(side, radius * kLensCellRadiusFraction / std::sqrt(2.) * (1. - 1e-12)) << base << " " << radius;
+            }
+        }
+    }
+}
+
+// A traced slice's kernels, one per held cell and group, number the same for a frame and a radius
+// scaled together, so that a wide blur over a large frame builds no more kernels per slice than a
+// mid-sized one over a small frame.
+TEST(LensAberration, TracedKernelsPerSliceAreBounded)
+{
+    LensAberrationParams params;
+    params.perCell = true;
+    std::size_t first = 0;
+    for (int m = 1; m <= 8; m *= 2) {
+        const RectI format(0, 0, 3840 * m, 2160 * m);
+        params.cellSize = kLensCellSize;
+        const LensAberration base(params, format, 1., 1., 1.);
+        params.cellSize = lensCellSizeFor(kLensCellSize, 128. * m);
+        const LensAberration grown(params, format, 1., 1., 1.);
+        const LensCells baseCells = base.cells(format);
+        const LensCells grownCells = grown.cells(format);
+        // With the ring of cells a traced lens's blend holds around the window.
+        const std::size_t baseCount = (std::size_t)(baseCells.columns + 2) * (std::size_t)(baseCells.rows + 2);
+        const std::size_t grownCount = (std::size_t)(grownCells.columns + 2) * (std::size_t)(grownCells.rows + 2);
+        if (m == 1) {
+            first = grownCount;
+        }
+        EXPECT_EQ(first, grownCount) << m;
+        EXPECT_LE(grownCount, 700u) << m;
+        EXPECT_LE(12 * grownCount, baseCount) << m;
+    }
+}
+
 TEST(LensAberration, PositionIsCanonical)
 {
     // Pixels of aspect 2: 960 pixels span the canonical width of 1920.

@@ -58,6 +58,27 @@ enum class CatEyeOrientation {
 constexpr double kLensCellSize = 32.;
 constexpr double kLensFineCellSize = 16.;
 
+/**
+ * @brief The ratio of a traced lens's cell side to its kernels' radius that lensCellSizeFor()
+ * aims for, past the base side.
+ *
+ * A traced kernel radius pixels across changes little over a cell much smaller than radius, so
+ * a wide kernel is drawn at fewer field positions: its shape still comes from the true defocus
+ * at each cell's centre, only the positions are sparser. A side a fixed fraction of the radius
+ * makes a slice's kernel count fall as the square of the radius while each kernel's build grows
+ * as it, so that the widest slices cost no more to build than mid-sized ones.
+ **/
+constexpr double kLensCellRadiusFraction = 1.;
+
+/**
+ * @brief The side, in full-resolution pixels, of the cells of a traced lens's kernels of radius
+ * radius full-resolution pixels over a base grid baseCell a side: baseCell times the power of two
+ * nearest radius x kLensCellRadiusFraction / baseCell, and never less than baseCell. Whole powers
+ * of two put every cell's centre on a base cell's centre, the same field position bit for bit, so
+ * that grids of different sides read the lens at positions they share.
+ **/
+double lensCellSizeFor(double baseCell, double radius) WARN_UNUSED_RETURN;
+
 struct LensAberrationParams {
     // How far the second aperture is offset at the format's corners, in kernel radii, and
     // proportionally nearer the centre; 0 leaves every kernel whole.

@@ -26,11 +26,12 @@ import edgesample;
 // metaBuf holds, as uints, the depth image's valid bounds, the depth-of-field model, the channel
 // groups, the work buffer's offsets, the slices' circles of confusion and, from runOffset, every
 // slice's kernel runs, four uints each: dy, dx0, length and the weight's bits. With kLens,
-// runOffset is instead the slice's cell table, two uints per kernel by group, cell row and cell
-// column: the index of its first run's first uint and its run count; the cell column of each
-// output column and the cell row of each output row are from kMetaColumnMap and kMetaRowMap, when
-// there are more than one, and from kMetaSharp, per slice, a bit per group whose kernel leaves its
-// channels sharp. With kBlend as well, a traced lens's: eight uints per kernel, the two and its
+// runOffset is instead the slice's grid, whose cells grow with a traced lens's blur: its held cell
+// columns and rows, the indices of its column and row maps, then from kGridHeaderWords on its cell
+// table, two uints per kernel by group, cell row and cell column: the index of its first run's
+// first uint and its run count; the column map holds the cell column of each output column and
+// the row map the cell row of each output row, read when there are more than one; and from
+// kMetaSharp, per slice, a bit per group whose kernel leaves its channels sharp. With kBlend as well, a traced lens's: eight uints per kernel, the two and its
 // centre (x, y as float bits, loX, hiX, loY, hiY), the cell table holding a ring of cells around
 // the output's, and three uints per output column and row in the maps, appendLensBlendMaps()'s.
 // The model works in float where the CPU works in double, but for the edge split's and the fill's
@@ -123,10 +124,7 @@ static const uint kMetaSliceCount = 11;
 static const uint kMetaCocScale = 12;
 // Two bits per channel, its group; from bit 8, the number of groups.
 static const uint kMetaGroups = 13;
-static const uint kMetaCellColumns = 14;
-static const uint kMetaCellRows = 15;
-static const uint kMetaColumnMap = 16;
-static const uint kMetaRowMap = 17;
+static const uint kGridHeaderWords = 4;
 static const uint kMetaSharp = 18;
 // The offset of a debug output's ZDefocusDepthClasses: invalid, first, the slice in focus, the
 // number of steps, then their starts and their values.
@@ -1520,10 +1518,10 @@ int roundHalfAway(float v)
 // to where the cells' centres interpolate to, weighted by the bands across the cells' edges.
 void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout float4 colours, inout float weights)
 {
-    const uint columns = metaBuf[kMetaCellColumns];
-    const uint rows = metaBuf[kMetaCellRows];
-    const uint colMap = metaBuf[kMetaColumnMap] + 3 * ox;
-    const uint rowMap = metaBuf[kMetaRowMap] + 3 * oy;
+    const uint columns = metaBuf[params.runOffset];
+    const uint rows = metaBuf[params.runOffset + 1];
+    const uint colMap = metaBuf[params.runOffset + 2] + 3 * ox;
+    const uint rowMap = metaBuf[params.runOffset + 3] + 3 * oy;
     const uint i0 = metaBuf[colMap];
     const float tx = asfloat(metaBuf[colMap + 1]);
     const float bx = asfloat(metaBuf[colMap + 2]);
@@ -1537,7 +1535,7 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
     for (uint q = 0; q < 4; ++q) {
         const uint a = q & 1u;
         const uint b = q >> 1;
-        entries[q] = params.runOffset + 8 * ((g * rows + j0 + b) * columns + i0 + a);
+        entries[q] = params.runOffset + kGridHeaderWords + 8 * ((g * rows + j0 + b) * columns + i0 + a);
         const float w = (a != 0u ? tx : 1.0 - tx) * (b != 0u ? ty : 1.0 - ty);
         sx += w * asfloat(metaBuf[entries[q] + 2]);
         sy += w * asfloat(metaBuf[entries[q] + 3]);
@@ -1595,10 +1593,10 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
             colours = sharpColours;
             cover = float4(sharpWeight, sharpWeight, sharpWeight, sharpWeight);
         } else if ((params.flags & kLens) != 0u) {
-            const uint columns = metaBuf[kMetaCellColumns];
-            const uint rows = metaBuf[kMetaCellRows];
-            const uint col = (columns > 1u) ? metaBuf[metaBuf[kMetaColumnMap] + tid.x] : 0u;
-            const uint row = (rows > 1u) ? metaBuf[metaBuf[kMetaRowMap] + oy] : 0u;
+            const uint columns = metaBuf[params.runOffset];
+            const uint rows = metaBuf[params.runOffset + 1];
+            const uint col = (columns > 1u) ? metaBuf[metaBuf[params.runOffset + 2] + tid.x] : 0u;
+            const uint row = (rows > 1u) ? metaBuf[metaBuf[params.runOffset + 3] + oy] : 0u;
             for (uint g = 0; g < 4; ++g) {
                 uint mask = 0u;
                 [ForceUnroll]
@@ -1612,7 +1610,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 if (blurs && (params.flags & kBlend) != 0u) {
                     blendGatherRuns(g, mask | (1u << n), tid.x, oy, x, y, partColours, partWeights);
                 } else if (blurs) {
-                    const uint entry = params.runOffset + 2 * ((g * rows + row) * columns + col);
+                    const uint entry = params.runOffset + kGridHeaderWords + 2 * ((g * rows + row) * columns + col);
                     gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);
                 }
                 [ForceUnroll]

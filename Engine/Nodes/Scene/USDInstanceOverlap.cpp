@@ -55,6 +55,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#include <pxr/base/vt/typeHeaders.h>
 #include <pxr/base/vt/visitValue.h>
 
 NATRON_NAMESPACE_ENTER
@@ -63,7 +64,7 @@ namespace {
 typedef InstanceOverlap::Vec3 Vec3;
 
 // Everything the solve reads of the knobs.
-struct Settings {
+struct OverlapSettings {
     InstanceOverlap::Shape shape = InstanceOverlap::Shape::OrientedBox;
     double padding = 0.;
     InstanceOverlap::UpAxis upAxis = InstanceOverlap::UpAxis::Y;
@@ -251,7 +252,7 @@ prototypeOf(const PXR_NS::UsdPrim& prim,
 
 // What one instancer's solve needs besides its stage.
 struct SolveContext {
-    const Settings* settings = nullptr;
+    const OverlapSettings* settings = nullptr;
     PXR_NS::UsdTimeCode time;
     std::vector<double> frames;
     std::function<double(double)> frameToTime;
@@ -395,7 +396,7 @@ solveInstancer(const PXR_NS::UsdStageRefPtr& stage,
                std::vector<std::string>* readPaths,
                std::string* errorMessage)
 {
-    const Settings& settings = *context.settings;
+    const OverlapSettings& settings = *context.settings;
     const QString name = QString::fromStdString(pathText(path));
     const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(path));
     if (!instancer) {
@@ -1003,7 +1004,7 @@ USDInstanceOverlap::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    Settings settings;
+    OverlapSettings settings;
     settings.shape = choiceOf(_shape.lock(), settings.shape, (int)InstanceOverlap::Shape::ConvexHull);
     settings.upAxis = choiceOf(_upAxis.lock(), settings.upAxis, (int)InstanceOverlap::UpAxis::Z);
     settings.mode = choiceOf(_mode.lock(), settings.mode, (int)InstanceOverlap::Mode::Push);

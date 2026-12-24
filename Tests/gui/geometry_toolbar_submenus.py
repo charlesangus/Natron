@@ -23,7 +23,7 @@ PROP_GROUPING = "natronGrouping"
 SUBMENUS = [
     ("Create", ["GeoPrimitive", "GeoScatter", "GeoCurve"]),
     ("Modify", ["GeoTransform", "GeoEdit", "GeoDisplace", "GeoNormals", "GeoSubdivide", "GeoUVProject",
-                "GeoDelete", "GeoAttribBlur", "GeoAttribCreate", "GeoAttribNoise", "GeoAttribPromote",
+                "GeoDelete", "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribNoise", "GeoAttribPromote",
                 "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoCarve", "GeoClean", "GeoConnectivity",
                 "GeoConvert", "GeoDivide", "GeoFuse", "GeoLattice", "GeoMeasure", "GeoMountain", "GeoPeak",
                 "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoRay", "GeoRemesh",

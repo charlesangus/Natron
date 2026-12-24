@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <new>
@@ -43,6 +44,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 NATRON_NAMESPACE_ENTER
@@ -84,21 +86,27 @@ locOf(const KernelToken& t)
     return Loc { t.line, t.column };
 }
 
+constexpr std::pair<std::string_view, KernelBaseType> kTypeKeywords[] = {
+    { "void", B::eVoid },
+    { "int", B::eInt },
+    { "float", B::eFloat },
+    { "vector2", B::eVector2 },
+    { "vector", B::eVector },
+    { "vector4", B::eVector4 },
+    { "matrix3", B::eMatrix3 },
+    { "matrix", B::eMatrix },
+    { "string", B::eString },
+};
+
+constexpr std::string_view kUnsupportedTypeKeywords[] = { "matrix2", "dict", "bsdf" };
+
+constexpr std::string_view kStatementKeywords[] = { "if", "else", "for", "foreach", "while", "do",
+                                                    "return", "break", "continue", "function", "const", "export" };
+
 std::optional<KernelBaseType>
 typeKeyword(std::string_view s)
 {
-    static const std::pair<std::string_view, KernelBaseType> table[] = {
-        { "void", B::eVoid },
-        { "int", B::eInt },
-        { "float", B::eFloat },
-        { "vector2", B::eVector2 },
-        { "vector", B::eVector },
-        { "vector4", B::eVector4 },
-        { "matrix3", B::eMatrix3 },
-        { "matrix", B::eMatrix },
-        { "string", B::eString },
-    };
-    for (const auto& entry : table) {
+    for (const auto& entry : kTypeKeywords) {
         if (entry.first == s) {
             return entry.second;
         }
@@ -109,15 +117,15 @@ typeKeyword(std::string_view s)
 bool
 isUnsupportedTypeKeyword(std::string_view s)
 {
-    return s == "matrix2" || s == "dict" || s == "bsdf";
+    return std::find(std::begin(kUnsupportedTypeKeywords), std::end(kUnsupportedTypeKeywords), s)
+        != std::end(kUnsupportedTypeKeywords);
 }
 
 bool
 isReservedWord(std::string_view s)
 {
-    static const std::set<std::string_view> words = { "if", "else", "for", "foreach", "while", "do", "return", "break",
-                                                      "continue", "function", "const", "export" };
-    return words.count(s) || typeKeyword(s) || isUnsupportedTypeKeyword(s);
+    return std::find(std::begin(kStatementKeywords), std::end(kStatementKeywords), s) != std::end(kStatementKeywords)
+        || typeKeyword(s) || isUnsupportedTypeKeyword(s);
 }
 
 // Names the language reserves for functions it does not implement, so a snippet using one gets a
@@ -265,32 +273,33 @@ isUnsupportedFunction(std::string_view s)
     return names.count(s) != 0;
 }
 
+const std::map<std::string_view, KernelBaseType> kKnownAttributes = {
+    { "P", B::eVector },
+    { "N", B::eVector },
+    { "v", B::eVector },
+    { "Cd", B::eVector },
+    { "uv", B::eVector },
+    { "up", B::eVector },
+    { "accel", B::eVector },
+    { "rest", B::eVector },
+    { "force", B::eVector },
+    { "scale", B::eVector },
+    { "pivot", B::eVector },
+    { "trans", B::eVector },
+    { "center", B::eVector },
+    { "w", B::eVector },
+    { "orient", B::eVector4 },
+    { "rot", B::eVector4 },
+    { "id", B::eInt },
+    { "name", B::eString },
+    { "instance", B::eString },
+};
+
 KernelType
 knownAttributeType(std::string_view name)
 {
-    static const std::map<std::string_view, KernelBaseType> table = {
-        { "P", B::eVector },
-        { "N", B::eVector },
-        { "v", B::eVector },
-        { "Cd", B::eVector },
-        { "uv", B::eVector },
-        { "up", B::eVector },
-        { "accel", B::eVector },
-        { "rest", B::eVector },
-        { "force", B::eVector },
-        { "scale", B::eVector },
-        { "pivot", B::eVector },
-        { "trans", B::eVector },
-        { "center", B::eVector },
-        { "w", B::eVector },
-        { "orient", B::eVector4 },
-        { "rot", B::eVector4 },
-        { "id", B::eInt },
-        { "name", B::eString },
-        { "instance", B::eString },
-    };
-    auto it = table.find(name);
-    return KernelType(it == table.end() ? B::eFloat : it->second);
+    auto it = kKnownAttributes.find(name);
+    return KernelType(it == kKnownAttributes.end() ? B::eFloat : it->second);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3625,29 +3634,102 @@ private:
         return out;
     }
 
+public:
+    static inline const std::map<std::string, KernelOp> kUnaryMaths = {
+        { "sin", KernelOp::eFSin },
+        { "cos", KernelOp::eFCos },
+        { "tan", KernelOp::eFTan },
+        { "asin", KernelOp::eFAsin },
+        { "acos", KernelOp::eFAcos },
+        { "sqrt", KernelOp::eFSqrt },
+        { "exp", KernelOp::eFExp },
+        { "log", KernelOp::eFLog },
+        { "log10", KernelOp::eFLog10 },
+        { "floor", KernelOp::eFFloor },
+        { "ceil", KernelOp::eFCeil },
+        { "round", KernelOp::eFRound },
+        { "trunc", KernelOp::eFTrunc },
+        { "frac", KernelOp::eFFrac },
+        { "sign", KernelOp::eFSign },
+    };
+
+    // Every other name builtin() dispatches on, in the order of its chain. builtin() returns early for
+    // a name missing here, so a branch added without its name is unreachable and its own tests fail,
+    // and the catalogue coverage test, which reads both lists, sees every name the chain handles.
+    static constexpr std::string_view kCoreFunctionNames[] = {
+        "atan",
+        "atan2",
+        "abs",
+        "degrees",
+        "radians",
+        "min",
+        "max",
+        "pow",
+        "clamp",
+        "lerp",
+        "fit",
+        "efit",
+        "fit01",
+        "fit10",
+        "fit11",
+        "smooth",
+        "length",
+        "length2",
+        "distance",
+        "distance2",
+        "dot",
+        "normalize",
+        "cross",
+        "set",
+        "ident",
+        "transpose",
+        "invert",
+        "determinant",
+        "noise",
+        "rand",
+        "pnoise",
+        "xnoise",
+        "valuenoise",
+        "wnoise",
+        "onoise",
+        "anoise",
+        "curlnoise",
+        "fullnoise",
+        "strlen",
+        "itoa",
+        "atoi",
+        "atof",
+        "startswith",
+        "endswith",
+        "sprintf",
+        "concat",
+        "len",
+        "append",
+        "push",
+        "resize",
+        "array",
+        "quaternion",
+        "qmultiply",
+        "qrotate",
+        "getcomp",
+    };
+
+    static bool isCoreFunctionName(const std::string& n)
+    {
+        return kUnaryMaths.count(n) != 0
+            || std::find(std::begin(kCoreFunctionNames), std::end(kCoreFunctionNames), n) != std::end(kCoreFunctionNames);
+    }
+
+private:
     std::optional<Value> builtin(const Expr& e, KernelType expected)
     {
         const std::string& n = e.text;
+        if (!isCoreFunctionName(n)) {
+            return std::nullopt;
+        }
         const Loc at = e.loc;
         const std::vector<Loc> locs = argLocs(e);
-        static const std::map<std::string, KernelOp> unaryMaths = {
-            { "sin", KernelOp::eFSin },
-            { "cos", KernelOp::eFCos },
-            { "tan", KernelOp::eFTan },
-            { "asin", KernelOp::eFAsin },
-            { "acos", KernelOp::eFAcos },
-            { "sqrt", KernelOp::eFSqrt },
-            { "exp", KernelOp::eFExp },
-            { "log", KernelOp::eFLog },
-            { "log10", KernelOp::eFLog10 },
-            { "floor", KernelOp::eFFloor },
-            { "ceil", KernelOp::eFCeil },
-            { "round", KernelOp::eFRound },
-            { "trunc", KernelOp::eFTrunc },
-            { "frac", KernelOp::eFFrac },
-            { "sign", KernelOp::eFSign },
-        };
-        if (auto it = unaryMaths.find(n); it != unaryMaths.end()) {
+        if (auto it = kUnaryMaths.find(n); it != kUnaryMaths.end()) {
             arity(e, 1, 1);
             return unaryF(it->second, floatTuple(expr(*e.args[0]), locs[0], "'" + n + "'"));
         }
@@ -4558,6 +4640,53 @@ private:
 };
 
 } // namespace
+
+std::vector<std::string>
+kernelCoreFunctionNames()
+{
+    std::vector<std::string> names;
+    for (const auto& entry : Compiler::kUnaryMaths) {
+        names.push_back(entry.first);
+    }
+    for (std::string_view name : Compiler::kCoreFunctionNames) {
+        names.emplace_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+std::vector<std::string>
+kernelTypeKeywords()
+{
+    std::vector<std::string> names;
+    for (const auto& entry : kTypeKeywords) {
+        names.emplace_back(entry.first);
+    }
+    return names;
+}
+
+std::vector<std::string>
+kernelReservedKeywords()
+{
+    std::vector<std::string> names;
+    for (std::string_view name : kStatementKeywords) {
+        names.emplace_back(name);
+    }
+    for (std::string_view name : kUnsupportedTypeKeywords) {
+        names.emplace_back(name);
+    }
+    return names;
+}
+
+std::vector<std::pair<std::string, KernelType>>
+kernelStandardAttributes()
+{
+    std::vector<std::pair<std::string, KernelType>> attributes;
+    for (const auto& entry : kKnownAttributes) {
+        attributes.emplace_back(std::string(entry.first), KernelType(entry.second));
+    }
+    return attributes;
+}
 
 bool
 kernelCompile(std::string_view source, const KernelBinding& binding, KernelProgram& program, KernelCompileError& error)

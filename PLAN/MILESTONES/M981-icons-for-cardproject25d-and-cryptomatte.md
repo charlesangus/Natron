@@ -16,3 +16,4 @@ CardProject25D (F25) and Cryptomatte (M290) were added without a node icon, so t
 
 - F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed on iconless USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering).
 - F11 - Texture Painting release gate rerun 51363616289 (bbc58f4d8b): node_icons_present, same two nodes.
+- F11 - Texture Painting release gate 51318715457 (e1ff48da06): node_icons_present, same two nodes.

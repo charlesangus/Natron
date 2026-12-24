@@ -19,6 +19,7 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 STARTUP_TIMEOUT_S = 60.0
+POLL_TIMEOUT_S = 20.0
 WATCHDOG_S = 200
 SETTLE_MS = 400
 BLUR = "Blur"
@@ -125,17 +126,33 @@ try:
                     return p
         return None
 
+    def size_field(p):
+        """The visible, enabled first field of the panel's size parameter, told apart from the other
+        spin boxes by the script name its tooltip opens with."""
+        tip = "<b>%s</b>" % SIZE
+        for w in p.findChildren(QLineEdit):
+            try:
+                if (gt.class_name(w) == "SpinBox" and w.objectName() == "dim-0" and tip in w.toolTip()
+                        and w.isEnabled() and w.isVisible()):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
     def type_into_panel(name, value):
-        """Types value into the first visible, enabled spin box of the node's panel and presses
-        Return, which is how KnobGui pushes a value command."""
+        """Waits for the node's panel to show its size field, types value into it and presses
+        Return, which is how KnobGui pushes a value command. The caller yields from it."""
+        def shown():
+            p = panel_of(name)
+            return p is not None and size_field(p) is not None
+
+        ok = yield ("until", shown, POLL_TIMEOUT_S)
         p = panel_of(name)
         if not check(p is not None, "found the settings panel of " + name):
             return False
-        boxes = [w for w in p.findChildren(QLineEdit)
-                 if gt.class_name(w) == "SpinBox" and w.isEnabled() and w.isVisible()]
-        if not check(len(boxes) > 0, "the settings panel of %s has a visible, enabled spin box" % name):
+        box = size_field(p) if ok else None
+        if not check(box is not None, "the settings panel of %s shows a visible, enabled %s field" % (name, SIZE)):
             return False
-        box = boxes[0]
         box.setFocus()
         box.setText(str(value))
         send_key(box, Qt.Key_Return)
@@ -261,7 +278,7 @@ try:
 
         gt.section("user-example")
         blur_before = snapshot(blur)
-        type_into_panel(blur, 7)
+        yield from type_into_panel(blur, 7)
         yield ("sleep", SETTLE_MS)
         blur_after = snapshot(blur)
         gt.require(blur_after != blur_before, "typing into %s's panel changed a parameter" % blur)
@@ -344,7 +361,7 @@ try:
         crop_before = app.getNode(cb).getParam(CROP).get()
         gt.require(show_page(cb, "Controls"), "showed the Controls page of " + cb)
         yield ("sleep", SETTLE_MS)
-        type_into_panel(cb, 6)
+        yield from type_into_panel(cb, 6)
         yield ("sleep", SETTLE_MS)
         cb_after = snapshot(cb)
         gt.require(cb_after != cb_before, "typing into %s's panel changed a parameter" % cb)

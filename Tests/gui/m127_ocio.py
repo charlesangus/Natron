@@ -327,7 +327,7 @@ try:
         if default_name.startswith("Project default (") and default_name.endswith(")"):
             default_name = default_name[len("Project default ("):-1]
         others = [i for i in range(1, len(labels)) if labels[i] != default_name]
-        require(bool(others), "the view menu has a view other than the default %r" % default_name, repr(labels))
+        gt.require(bool(others), "the view menu has a view other than the default %r" % default_name, repr(labels))
         view.set(labels[others[0]])
         yield ("sleep", SETTLE_MS * 3)
         other = viewer_crop()

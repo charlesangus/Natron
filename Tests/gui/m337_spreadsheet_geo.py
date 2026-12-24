@@ -355,7 +355,7 @@ try:
         require(tree is not None, "the Scene Graph panel has its tree")
         def follows(node):
             sg = scene_graph()
-            return (str(sg.property("natronSceneGraphNode") or "") == node.getFullyQualifiedName()
+            return (str(sg.property("natronSceneGraphNode") or "") == node.getScriptName()
                     and not sg.property("natronSceneGraphSwitching"))
 
         ok = yield ("until", lambda: follows(grid), POLL_TIMEOUT_S)

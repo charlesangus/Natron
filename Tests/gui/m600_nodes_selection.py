@@ -290,7 +290,7 @@ try:
         section("scene graph")
         def follows(node):
             sg = panel("SceneGraphPanel")
-            return (str(sg.property("natronSceneGraphNode") or "") == node.getFullyQualifiedName()
+            return (str(sg.property("natronSceneGraphNode") or "") == node.getScriptName()
                     and not sg.property("natronSceneGraphSwitching"))
 
         ok = yield ("until", lambda: follows(grid), POLL_TIMEOUT_S)

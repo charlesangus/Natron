@@ -71,7 +71,7 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 
 ## Phase 902.3: GUI check
 
-- [ ] M902.P3.T1 — GUI script for navigation
+- [x] M902.P3.T1 — GUI script for navigation (aad641032d)
   - files: `Tests/gui/m902_anchor_navigation.py`
   - approach: Build a wide graph with three anchors (one in a labelled Backdrop), each with two links placed far apart. Then:
     1. Jump To Anchor from a link: the anchor is in view and selected.

@@ -26746,8 +26746,9 @@ SceneViewport::getUVTextureInputCount() const
     for (const QWidget* w = parentWidget(); w; w = w->parentWidget()) {
         if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
             const ViewerInstance* instance = tab->getInternalNode();
+            const NodePtr node = instance ? instance->getNode() : NodePtr();
 
-            return instance ? instance->getNInputs() : 0;
+            return node ? node->getNInputs() : 0;
         }
     }
 
@@ -26860,7 +26861,7 @@ SceneViewport::refreshUVTexture()
         }
     }
     NodePtr source;
-    if (viewer && !_imp->closing && _imp->uvMode && (_imp->uvTextureInput > 0) && (_imp->uvTextureInput <= viewer->getNInputs())) {
+    if (viewer && !_imp->closing && _imp->uvMode && (_imp->uvTextureInput > 0) && viewerNode && (_imp->uvTextureInput <= viewerNode->getNInputs())) {
         const EffectInstancePtr connected = viewer->getInput(_imp->uvTextureInput - 1);
         source = connected ? connected->getNode() : NodePtr();
     }

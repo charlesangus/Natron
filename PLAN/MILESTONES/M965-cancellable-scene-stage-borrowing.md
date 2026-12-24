@@ -31,13 +31,13 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 
 ## Phase 965.1: Abortable build in the pool
 
-- [ ] M965.P1.T1 — Make a stage stopped mid-build report what it holds
+- [x] M965.P1.T1 — Make a stage stopped mid-build report what it holds
   - files: `Engine/Nodes/Scene/SceneStage.{h,cpp}` (`sync` ~563, `applyLoadSet` ~1715), `Engine/Nodes/Scene/SceneOps.cpp` (`applyLoadSet` ~2675, `LoadAndUnload` loops ~2730-2790)
   - approach: add an optional `const std::function<bool()>& stop` argument. In `sync`, check it before the `SdfChangeBlock` and nowhere inside; return without touching `_payload`/`_subLayerPaths`. In `applyLoadSet`, check between `LoadAndUnload` calls. On a stop, set `_appliedLoadSet = getLoadSet()` and return a stopped flag.
   - verify: new `Tests/Scene/SceneQueryPool_Test.cpp` `SceneStageStop.*`: stop after the first batch, then `getAppliedLoadSet()` equals `getLoadSet()` and a re-borrow loads the rest. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`. Remote `build.sh fast --tests --ctest-regex SceneQueryPool`.
   - size: M
 
-- [ ] M965.P1.T2 — Build missing stages on a worker and let `borrow` wait abortably
+- [x] M965.P1.T2 — Build missing stages on a worker and let `borrow` wait abortably
   - files: `Engine/Nodes/Scene/SceneQueryPool.{h,cpp}` (h ~119-121, cpp ~156-221, `giveBack` ~223)
   - approach: keep in-flight builds in a list under `_mutex`, keyed by (`isSameStack`, `isSameLoadSet`). A borrower joins a matching in-flight build only if every waiter on it has aborted; otherwise it starts its own, as today (live concurrent borrowers keep parallel builds). The worker takes its own ReadScope, builds with `stop`, then hands the stage to the first live waiter, or to `giveBack` (pooled, complete) when no waiter is left; a build that was stopped early goes to `SceneTeardown` instead. The borrower waits on a condvar in ~10 ms slices that poll `aborted`, holding a `WaitScope`. On abort it returns an invalid lease with `Lease::wasAborted()` true and no error message. An empty `aborted` keeps today's synchronous path. Watch the worker + `WaitScope` interaction with `runExclusive`.
   - verify: `SceneQueryPoolAbort.*` with a payload of many payload arcs, timed with `steady_clock` against a `kCancelBound` of 500 ms (as `Tests/Scene/NatronUtilityCancel_Test.cpp` ~114-117): the abort returns within the bound; the next borrow of that key gets a complete stage; a later borrower of the key adopts an abandoned in-flight build (build counter 1). Same gtest constraints. `--ctest-regex SceneQueryPool`.
@@ -60,3 +60,4 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 - 2026-12-24 — P1.T1 ad122699f1 on milestone/m965-cancellable-scene-stage-borrowing (`sync`/`applyLoadSet` take `stop` + `bool* stopped`; tests SceneStageStop.*; syntax-checked). Its ctest runs in the same remote gate as P1.T2's to save a runner build.
 - 2026-12-24 — **Borrowers join only abandoned builds** (user): a lease is exclusive, so sharing one build between live borrowers would serialise parallel cold renders. A borrower adopts an in-flight build only when all its waiters aborted; builds per key ≤ peak live borrowers. Rejected: waiting for the winner's stage; queueing builds per key.
 - 2026-12-24: main merged into the F34 branch as a8a2fe67de (10 conflicts, opus-resolved, syntax-checked; touches LiveTextureStore, USDWriteFiles, SceneViewport, natronProject3D.glslfx). No gate of its own: merge the F34 branch into this lane before P1/P2 gates and add `LiveTexture|USDWrite` to the ctest regex so the merge rides this lane's gate.
+- 2026-12-24: P1 gate (run 51642705335, 953fee7a9a) green: 6 new SceneStageStop/SceneQueryPoolAbort tests pass (AbortReturnsWithinBound 6.7 s incl. calibration). P1.T1 ad122699f1, P1.T2 953fee7a9a checked off.

@@ -1224,7 +1224,7 @@ KnobGui::createDuplicateOnNode(EffectInstance* effect,
                                             true,
                                             true);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog( tr("Error while creating parameter").toStdString(), e.what() );
+        Notifications::error(tr("Error while creating parameter").toStdString(), e.what());
 
         return KnobIPtr();
     }

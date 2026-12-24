@@ -275,6 +275,16 @@ public:
      **/
     void setMinimumBoxWidth(double width);
 
+    /**
+     * @brief The numbers' pixel size, unscaled; the box's height follows it.
+     **/
+    void setValueFontPx(double px);
+
+    double getValueFontPx() const
+    {
+        return _valueFontPx;
+    }
+
     virtual QSize sizeHint() const OVERRIDE FINAL;
 
 protected:
@@ -283,6 +293,7 @@ protected:
 private:
     std::vector<ColorTrackballHudValue> _values;
     double _minimumBoxWidth;
+    double _valueFontPx;
     int _strokeWidth;
 };
 

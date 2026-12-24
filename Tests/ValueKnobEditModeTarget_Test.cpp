@@ -42,6 +42,7 @@
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
+#include "Gui/EditModeRulerWidget.h"
 #include "Gui/KnobGuiValue.h"
 #include "Gui/ValueKnobEditModeTarget.h"
 #include "Gui/ValueModeDiscWidget.h"
@@ -323,6 +324,42 @@ TEST_F(ValueKnobEditModeTargetTest, HudValueOfAFoldedRowIsOneNumber)
     EXPECT_EQ(QString::fromUtf8("Y"), unfolded.values[1].name);
     EXPECT_TRUE(unfolded.values[0].dimmed);
     EXPECT_FALSE(unfolded.values[1].dimmed);
+}
+
+TEST_F(ValueKnobEditModeTargetTest, RevealRulerFollowsTheLockedOrFirstDimension)
+{
+    ColorTrackballReveal reveal;
+
+    _size->setValue(12., ViewSpec::all(), 0);
+    _size->setValue(30., ViewSpec::all(), 1);
+    _target->syncReveal(&reveal, false);
+    ASSERT_TRUE(reveal.isShowingRuler());
+    EXPECT_TRUE(reveal.getModeWidget() == reveal.getRuler());
+    EXPECT_EQ(eEditModeKindSize, reveal.getRuler()->getKind());
+    EXPECT_EQ(0, reveal.getRuler()->getDimension());
+    EXPECT_DOUBLE_EQ(12., reveal.getRuler()->getInput().current);
+    EXPECT_FALSE(reveal.getRuler()->isStrokeActive());
+
+    EXPECT_TRUE(_target->handleKey(Qt::Key_W, Qt::NoModifier, false));
+    _target->syncReveal(&reveal, false);
+    EXPECT_EQ(1, reveal.getRuler()->getDimension());
+    EXPECT_DOUBLE_EQ(30., reveal.getRuler()->getInput().current);
+
+    EXPECT_TRUE(_target->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    ASSERT_TRUE(_target->beginStroke());
+    _target->moveStroke(10., -4., 1.);
+    _target->syncReveal(&reveal, true);
+    EXPECT_TRUE(reveal.getRuler()->isStrokeActive());
+    EXPECT_DOUBLE_EQ(12., reveal.getRuler()->getInput().start);
+    EXPECT_NEAR(_size->getValue(0), reveal.getRuler()->getInput().current, 1e-9);
+
+    // A finer gear rescales the tape about the needle: the value under it stays put.
+    _target->moveStroke(0., 0., 0.1);
+    reveal.setGear(0.1);
+    _target->syncReveal(&reveal, true);
+    EXPECT_NEAR(_size->getValue(0), reveal.getRuler()->getInput().current, 1e-9);
+    EXPECT_EQ(1, reveal.getRuler()->getLitGearSegment());
+    _target->abandonStroke();
 }
 
 } // namespace

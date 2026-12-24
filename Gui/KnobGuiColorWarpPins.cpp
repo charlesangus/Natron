@@ -482,6 +482,19 @@ public:
         reveal->setValueKind(eEditModeKindGeneric);
         reveal->setPillTexts(directionLabels());
         reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+
+        EditModeValueStrokeSpec spec;
+        ColorWarpPinData pin;
+        double start = 0.;
+
+        spec.kind = eEditModeKindGeneric;
+        spec.increments.assign(1, increment());
+        if (stroking && !_stroke.getStart().empty()) {
+            start = _stroke.getStart().front();
+        } else if (_owner && readPin(&pin)) {
+            start = channel(&pin)->valueAt(_owner->getEditTime());
+        }
+        reveal->setRulerSource(spec, EditModeValueRates(), 0, start, stroking ? _stroke.getTotalDx() - _stroke.getTotalDy() : 0., stroking);
     }
 
     virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL

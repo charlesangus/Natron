@@ -176,7 +176,8 @@ isAxisKind(EditModeKindEnum kind)
 } // namespace
 
 ColorTrackballRevealLabels
-valueModeRevealDirectionLabels(EditModeKindEnum kind)
+valueModeRevealDirectionLabels(EditModeKindEnum kind,
+                               bool turnClockwise)
 {
     ColorTrackballRevealLabels labels;
     const QString minus = minusSign();
@@ -189,12 +190,20 @@ valueModeRevealDirectionLabels(EditModeKindEnum kind)
         labels.top = QString::fromUtf8("+Y");
         labels.bottom = minus + QString::fromUtf8("Y");
         break;
-    case eEditModeKindRotate:
-        labels.right = discText("CCW");
-        labels.left = discText("CW");
-        labels.top = discText("CCW");
-        labels.bottom = discText("CW");
+    case eEditModeKindRotate: {
+        const QString cw = QString::fromUtf8("\xE2\x86\xBB");
+        const QString ccw = QString::fromUtf8("\xE2\x86\xBA");
+        const QString clockwise = discText("Clockwise") + QLatin1Char(' ') + cw;
+        const QString counterClockwise = ccw + QLatin1Char(' ') + discText("Counter-clockwise");
+        const QString clockwiseLeft = cw + QLatin1Char(' ') + discText("Clockwise");
+        const QString counterClockwiseRight = discText("Counter-clockwise") + QLatin1Char(' ') + ccw;
+
+        labels.right = turnClockwise ? clockwise : counterClockwiseRight;
+        labels.left = turnClockwise ? counterClockwise : clockwiseLeft;
+        labels.top = labels.right;
+        labels.bottom = labels.left;
         break;
+    }
     case eEditModeKindScale:
         labels.right = discText("Scale up");
         labels.left = discText("Scale down");

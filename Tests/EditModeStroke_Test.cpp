@@ -91,21 +91,36 @@ TEST(EditModeStroke, GenericSpatial2DDragsAsTranslate)
     EXPECT_NEAR(-6., v[1], kEps);
 }
 
-TEST(EditModeStroke, RotateRightOrUpTurnsCounterClockwise)
+TEST(EditModeStroke, RotateRightOrUpTurnsClockwiseByDefault)
 {
-    EXPECT_NEAR(2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 10., 0.)[0], kEps);
-    EXPECT_NEAR(2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 0., -10.)[0], kEps);
-    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), -10., 0.)[0], kEps);
-    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 0., 10.)[0], kEps);
+    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 10., 0.)[0], kEps);
+    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 0., -10.)[0], kEps);
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), -10., 0.)[0], kEps);
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, spec(eEditModeKindRotate, { 0.1 }), 0., 10.)[0], kEps);
 }
 
-TEST(EditModeStroke, ClockwisePositiveRotateStillTurnsCounterClockwise)
+TEST(EditModeStroke, RotateCounterClockwiseWhenTurnClockwiseIsOff)
+{
+    EditModeValueStrokeSpec ccw = spec(eEditModeKindRotate, { 0.1 });
+
+    ccw.turnClockwise = false;
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, ccw, 10., 0.)[0], kEps);
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, ccw, 0., -10.)[0], kEps);
+    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, ccw, -10., 0.)[0], kEps);
+    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, ccw, 0., 10.)[0], kEps);
+}
+
+TEST(EditModeStroke, ClockwisePositiveRotateTurnsTheSameWayOnScreen)
 {
     EditModeValueStrokeSpec clockwise = spec(eEditModeKindRotate, { 0.1 });
 
     clockwise.clockwisePositive = true;
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, clockwise, 10., 0.)[0], kEps);
+    EXPECT_NEAR(2.5, strokeOnce({ 0. }, clockwise, 0., -10.)[0], kEps);
+    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, clockwise, -10., 0.)[0], kEps);
+
+    clockwise.turnClockwise = false;
     EXPECT_NEAR(-2.5, strokeOnce({ 0. }, clockwise, 10., 0.)[0], kEps);
-    EXPECT_NEAR(-2.5, strokeOnce({ 0. }, clockwise, 0., -10.)[0], kEps);
     EXPECT_NEAR(2.5, strokeOnce({ 0. }, clockwise, -10., 0.)[0], kEps);
 }
 

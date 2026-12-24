@@ -120,7 +120,7 @@ EditModeValueStroke::evaluate(const EditModeValueStrokeSpec& spec,
             break;
         case eEditModeKindRotate:
             delta = travel * rates.rotateDegreesPerPixel;
-            if (spec.clockwisePositive) {
+            if (spec.clockwisePositive != spec.turnClockwise) {
                 delta = -delta;
             }
             break;

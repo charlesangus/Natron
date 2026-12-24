@@ -43,6 +43,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/ColorWheelMath.h"
 #include "Engine/EditModeKind.h"
+#include "Engine/EditModeStroke.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -51,6 +52,8 @@ class ColorTrackballHudBlock;
 class ColorTrackballReadoutBox;
 class ColorTrackballPill;
 class ColorWheelWidget;
+class EditModeGearArcWidget;
+class EditModeRulerWidget;
 class ValueModeDiscWidget;
 struct ColorTrackballHudState;
 
@@ -159,6 +162,37 @@ public:
      **/
     void setValueTravel(double dx, double dy);
 
+    /**
+     * @brief What the ruler shows for a kind that uses one (editModeKindUsesRuler()); see
+     * EditModeRulerWidget::setSource().
+     **/
+    void setRulerSource(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates, int dimension, double start, double travel, bool strokeActive);
+
+    /**
+     * @brief The small ruler drawn as the pointer's own graphic, without side pills.
+     **/
+    void setRulerCompact(bool compact);
+
+    /**
+     * @brief The held gear, lit on the ruler's gear bar or the arc round a disc.
+     **/
+    void setGear(double gear);
+
+    bool isShowingRuler() const
+    {
+        return _showingValue && _rulerShown;
+    }
+
+    EditModeRulerWidget* getRuler() const
+    {
+        return _ruler;
+    }
+
+    EditModeGearArcWidget* getGearArc() const
+    {
+        return _gearArc;
+    }
+
     bool isShowingValueKind() const
     {
         return _showingValue;
@@ -188,7 +222,8 @@ public:
     void centreOn(const QPoint& globalPos);
 
     /**
-     * @brief The disc's rect and centre in window coordinates.
+     * @brief The disc's rect and centre in window coordinates; for a ruler, its tape, whose
+     * centre is the needle.
      **/
     QRect getDiscRect() const
     {
@@ -240,12 +275,17 @@ private:
     // Lays the disc, pills, value box and block out for the mode and state, sizes and masks the
     // window, and keeps the disc's centre where it was on screen.
     void relayout();
+    void relayoutRuler();
     bool applyPillTexts();
+    void setRulerShown(bool shown);
 
     ColorWheelWidget* _wheel;
     ColorModeDiscWidget* _disc;
     ValueModeDiscWidget* _valueDisc;
+    EditModeRulerWidget* _ruler;
+    EditModeGearArcWidget* _gearArc;
     bool _showingValue;
+    bool _rulerShown;
     ColorEditModeEnum _mode;
     ColorKnobRoleEnum _role;
     LumaBasis _basis;

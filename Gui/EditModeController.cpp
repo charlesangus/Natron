@@ -1298,6 +1298,8 @@ EditModeController::syncReveal()
 
     ColorTrackballReveal* reveal = ensureReveal();
 
+    reveal->setGear(_gear);
+    reveal->setRulerCompact(colorEditModeFeedbackGraphicIsCursor(_feedback.getFeedback()));
     target->syncReveal(reveal, _strokeActive);
     reveal->getValueDisc()->setCompact(state.graphicFollowsPointer);
     reveal->setHudState(hudState());

@@ -16,7 +16,7 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
   (+30, -20) diagonal +5.0; Ctrl gears by 0.1, Shift by 4, Ctrl+Shift by 0.01.
 - locks: Q/W/E/R/A on a two-dimension knob (E and R are ignored), a lock changed mid-stroke
   applies from the current value, and the HUD chips change with the lock.
-- group: Transform engaged on rotate: 60 px right is +15 degrees; Q/W/E/R/T switch to
+- group: Transform engaged on rotate: 60 px right turns clockwise, -15 degrees; Q/W/E/R/T switch to
   translate/rotate/scale/skew/centre and 1/2/A lock x/y/both; scale is multiplicative
   (1.005^travel); skew edits skewX and skewY together.
 - undo: one stroke is one undo step (also for a long drag), skew's two knobs restore together.
@@ -387,6 +387,10 @@ try:
 
     def disc_centre():
         r = reveal_window()
+        ruler = r.findChild(QWidget, "EditModeRulerWidget") if r is not None else None
+        if ruler is not None and ruler.isVisible():
+            tape = ruler.property("editModeRulerTape")
+            return ruler.mapToGlobal(tape.center()) if tape is not None else None
         d = disc_widget(r) if r is not None else None
         return d.mapToGlobal(d.rect().center()) if d is not None else None
 
@@ -681,7 +685,7 @@ try:
             r0 = val(transform, "rotate")
             yield from stroke(60, 0)
             got = delta(val(transform, "rotate"), r0)
-            check(close_to(got, (15.0,)), "rotate: 60 px right is +15 degrees (%s)" % fmt(got))
+            check(close_to(got, (-15.0,)), "rotate: 60 px right turns clockwise, -15 degrees (%s)" % fmt(got))
             yield from stroke(-60, 0)
 
             send_key(Qt.Key_Q)
@@ -700,7 +704,7 @@ try:
             r0 = val(transform, "rotate")
             yield from stroke(60, 0)
             got = delta(val(transform, "rotate"), r0)
-            check(close_to(got, (15.0,)), "rotate with a y lock still turns, as it has one axis (%s)" % fmt(got))
+            check(close_to(got, (-15.0,)), "rotate with a y lock still turns, as it has one axis (%s)" % fmt(got))
 
             send_key(Qt.Key_E)
             check(hud_knob() == title_of(transform, "scale"), "E switches to scale (HUD %r)" % hud_knob())
@@ -781,7 +785,7 @@ try:
         # ---- reveal ---------------------------------------------------------------------------
         gt.section("reveal")
         set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
-        if engage_on(transform, "rotate"):
+        if engage_on(transform, "translate"):
             start = graph_point()
             QCursor.setPos(start)
             yield ("sleep", POINTER_SETTLE_MS)
@@ -796,16 +800,16 @@ try:
                 check(centre is not None and (centre - start).manhattanLength() <= 4,
                       "the disc is centred on the press point (%s vs %s)" % (centre, start))
                 img_a = disc_image()
-                shoot(reveal_window(), "reveal-group-rotate-press", "Transform group, rotate: disc at the press point, puck at rest, pills for the two directions")
+                shoot(reveal_window(), "reveal-group-translate-press", "Transform group, translate: disc at the press point, puck at rest, pills for the four directions")
                 for k in range(1, 9):
-                    gmouse(QEvent.MouseMove, QPoint(start.x() + 6 * k, start.y()), Qt.NoButton, Qt.LeftButton)
+                    gmouse(QEvent.MouseMove, QPoint(start.x() + 6 * k, start.y() - 3 * k), Qt.NoButton, Qt.LeftButton)
                 yield ("sleep", SETTLE_MS)
                 img_b = disc_image()
                 check(img_a is not None and img_b is not None and image_diff(img_a, img_b) > 0.001,
                       "the disc changes between the press and the middle of the stroke")
-                shoot(reveal_window(), "reveal-group-rotate-drag", "Transform group, rotate: the same disc 48 px into the stroke, puck displaced")
+                shoot(reveal_window(), "reveal-group-translate-drag", "Transform group, translate: the same disc 48 px into the stroke, puck displaced")
                 check(cursor_name() == "blank", "the pointer is hidden while the disc stands in for it (%s)" % cursor_name())
-            gmouse(QEvent.MouseButtonRelease, QPoint(start.x() + 48, start.y()), Qt.LeftButton, Qt.NoButton)
+            gmouse(QEvent.MouseButtonRelease, QPoint(start.x() + 48, start.y() - 24), Qt.LeftButton, Qt.NoButton)
             yield ("sleep", SETTLE_MS)
             check(not reveal_shown(), "the disc goes away on release")
         leave()
@@ -814,11 +818,21 @@ try:
         set_pref("editModeFeedback", FEEDBACK_WIDGET)
         glyphs = {}
 
+        # Size, scale, rotate and plain numbers show a ruler instead of a disc.
+        ruler_labels = {"group-rotate", "group-scale", "lone-size", "generic"}
+
         def capture(label):
-            img = disc_image()
-            if img is not None:
-                glyphs[label] = img
-            shoot(reveal_window(), "reveal-" + label, "Widget-cursor disc, %s" % label)
+            r = reveal_window()
+            ruler = r.findChild(QWidget, "EditModeRulerWidget") if r is not None else None
+            shows_ruler = ruler is not None and ruler.isVisible()
+            if label in ruler_labels:
+                check(shows_ruler, "%s: the reveal shows the ruler" % label)
+            else:
+                check(not shows_ruler, "%s: the reveal shows a disc, not the ruler" % label)
+                img = disc_image()
+                if img is not None:
+                    glyphs[label] = img
+            shoot(r, "reveal-" + label, "Widget-cursor graphic, %s" % label)
 
         if engage_on(transform, "rotate"):
             yield ("sleep", SETTLE_MS)
@@ -874,7 +888,7 @@ try:
                         c = disc_centre()
                         follows.append(c is not None and (c - (spot + offset)).manhattanLength() <= 40)
                     check(all(follows), "Widget cursor: the disc follows the pointer to three places (%s)" % follows)
-                    shoot(reveal_window(), "cursor-widget-follow", "Widget cursor: the compact disc stands in for the hidden pointer on Blur size")
+                    shoot(reveal_window(), "cursor-widget-follow", "Widget cursor: the compact ruler stands in for the hidden pointer on Blur size")
                     start = spot
                     QCursor.setPos(start)
                     yield ("sleep", 200)

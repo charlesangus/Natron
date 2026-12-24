@@ -60,9 +60,11 @@ struct EditModeValueStrokeSpec {
     std::vector<double> increments;
     bool isInt = false;
     int lockDimension = kEditModeLockAll;
-    // A rotate knob whose positive angles turn clockwise, so that the stroke still turns the
-    // image counter-clockwise on right-or-up travel.
+    // A rotate knob whose positive angles turn clockwise, so that right-or-up travel still turns
+    // the image the way turnClockwise asks.
     bool clockwisePositive = false;
+    // Right-or-up travel turns a rotate stroke clockwise; the Edit Mode Rotate Clockwise preference.
+    bool turnClockwise = true;
 };
 
 /**
@@ -74,8 +76,9 @@ struct EditModeValueStrokeSpec {
  *
  * dx and dy are screen pixels, y pointing down. Translate, skew and genericSpatial2D map x to
  * the first dimension and up to the second, and any later dimension to right-or-up travel. The
- * other kinds move with right-or-up travel on either axis: rotate turns counter-clockwise
- * (lowering a clockwisePositive angle), scale grows by scaleFractionPerPixel compounded per
+ * other kinds move with right-or-up travel on either axis: rotate turns clockwise, lowering the
+ * angle (counter-clockwise when turnClockwise is off; the other way for a clockwisePositive
+ * angle), scale grows by scaleFractionPerPixel compounded per
  * pixel, and size and generic add their increment per pixel. Colour and ineligible kinds leave the start untouched.
  **/
 class EditModeValueStroke {

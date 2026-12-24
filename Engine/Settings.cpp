@@ -819,6 +819,13 @@ Settings::initializeKnobsUserInterface()
                                             "graphic."));
     _uiPage->addKnob(_editModeHintDisplay);
 
+    _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
+    _editModeRotateClockwise->setName("editModeRotateClockwise");
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns a rotation clockwise, "
+                                                "which lowers the angle, and the ruler's angles fall to the right. \n"
+                                                "When unchecked, dragging right or up turns it counter-clockwise."));
+    _uiPage->addKnob(_editModeRotateClockwise);
+
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
     {
@@ -2210,6 +2217,7 @@ Settings::setDefaultValues()
     _useCursorPositionIncrements->setDefaultValue(true);
     _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
     _editModeHintDisplay->setDefaultValue((int)eEditModeHintDisplayBasic);
+    _editModeRotateClockwise->setDefaultValue(true);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -4356,6 +4364,12 @@ Settings::EditModeHintDisplayEnum
 Settings::getEditModeHintDisplay() const
 {
     return (EditModeHintDisplayEnum)_editModeHintDisplay->getValue();
+}
+
+bool
+Settings::getEditModeRotateClockwise() const
+{
+    return _editModeRotateClockwise->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum

@@ -29,12 +29,16 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/AppManager.h"
 #include "Engine/EditModeKind.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/Settings.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
+#include "Gui/EditModeRulerWidget.h"
 #include "Gui/TransformGroupEditModeTarget.h"
 #include "Gui/ValueModeDiscWidget.h"
 
@@ -310,6 +314,57 @@ TEST_F(TransformGroupEditModeTargetTest, HudValueNamesBothSkews)
     EXPECT_EQ(colorTrackballHudFormatValue(-0.5, colorTrackballHudValueDecimals(_skewY->getDecimals()[0], false, state.gear)),
               state.values[1].text);
     EXPECT_TRUE(state.values[1].text.startsWith(QChar(0x2212)));
+}
+
+TEST_F(TransformGroupEditModeTargetTest, RotateTurnsClockwiseByDefaultAndBackWhenThePreferenceIsOff)
+{
+    KnobBoolPtr clockwise = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("editModeRotateClockwise");
+    ASSERT_TRUE(bool(clockwise));
+    ASSERT_TRUE(appPTR->getCurrentSettings()->getEditModeRotateClockwise());
+
+    // Transform's angles grow counter-clockwise, so clockwise lowers them.
+    _rotate->setValue(0., ViewSpec::all(), 0);
+    stroke(20., 0.);
+    EXPECT_DOUBLE_EQ(-5., _rotate->getValue(0));
+    stroke(0., -20.);
+    EXPECT_DOUBLE_EQ(-10., _rotate->getValue(0));
+
+    ColorTrackballHudState state;
+
+    _target->fillHudState(&state);
+    EXPECT_TRUE(state.rateLine.contains(QString::fromUtf8("= clockwise"))) << state.rateLine.toStdString();
+    EXPECT_EQ(valueModeRevealDirectionLabels(eEditModeKindRotate, true).right, _target->directionLabels().right);
+
+    clockwise->setValue(false);
+    _rotate->setValue(0., ViewSpec::all(), 0);
+    stroke(20., 0.);
+    EXPECT_DOUBLE_EQ(5., _rotate->getValue(0));
+
+    ColorTrackballHudState off;
+
+    _target->fillHudState(&off);
+    EXPECT_TRUE(off.rateLine.contains(QString::fromUtf8("counter-clockwise"))) << off.rateLine.toStdString();
+    EXPECT_EQ(valueModeRevealDirectionLabels(eEditModeKindRotate, false).right, _target->directionLabels().right);
+    EXPECT_NE(valueModeRevealDirectionLabels(eEditModeKindRotate, true).right, _target->directionLabels().right);
+    clockwise->setValue(true);
+}
+
+TEST_F(TransformGroupEditModeTargetTest, RotateShowsTheRulerWithAnglesFallingToTheRight)
+{
+    ColorTrackballReveal reveal;
+
+    _rotate->setValue(30., ViewSpec::all(), 0);
+    _target->syncReveal(&reveal, false);
+    ASSERT_TRUE(reveal.isShowingRuler());
+    EXPECT_EQ(eEditModeKindRotate, reveal.getRuler()->getKind());
+    EXPECT_DOUBLE_EQ(30., reveal.getRuler()->getInput().current);
+    EXPECT_LT(reveal.getRuler()->getInput().valuePerPixel, 0.);
+
+    // Translate is a two-axis pad, so it keeps the disc.
+    EXPECT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
+    _target->syncReveal(&reveal, false);
+    EXPECT_FALSE(reveal.isShowingRuler());
+    EXPECT_TRUE(reveal.getModeWidget() == reveal.getValueDisc());
 }
 
 } // namespace

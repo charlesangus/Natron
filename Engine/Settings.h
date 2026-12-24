@@ -403,6 +403,8 @@ public:
 
     EditModeHintDisplayEnum getEditModeHintDisplay() const;
 
+    bool getEditModeRotateClockwise() const;
+
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
     /**
@@ -784,6 +786,7 @@ private:
     KnobBoolPtr _useCursorPositionIncrements;
     KnobChoicePtr _editModeFeedback;
     KnobChoicePtr _editModeHintDisplay;
+    KnobBoolPtr _editModeRotateClockwise;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
 #ifdef Q_OS_WIN

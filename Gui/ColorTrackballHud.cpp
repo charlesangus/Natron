@@ -216,14 +216,15 @@ paintPanel(QPainter& painter,
 
 double
 valuesWidth(const QFont& base,
-            const std::vector<ColorTrackballHudValue>& values)
+            const std::vector<ColorTrackballHudValue>& values,
+            double valueFontPx = kValueFontPx)
 {
     if (values.empty()) {
         return 0.;
     }
 
     const QFontMetricsF name(pixelFont(base, kValueNameFontPx, false));
-    const QFontMetricsF value(pixelFont(base, kValueFontPx, true));
+    const QFontMetricsF value(pixelFont(base, valueFontPx, true));
     double w = dpiY(kValueSpacing) * (values.size() - 1);
 
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -246,10 +247,11 @@ paintValues(QPainter& painter,
             double nameTop,
             double nameHeight,
             double valueTop,
-            double valueHeight)
+            double valueHeight,
+            double valueFontPx = kValueFontPx)
 {
     const QFont nameFont = pixelFont(base, kValueNameFontPx, false);
-    const QFont valueFont = pixelFont(base, kValueFontPx, true);
+    const QFont valueFont = pixelFont(base, valueFontPx, true);
     const QFontMetricsF name(nameFont);
     const QFontMetricsF value(valueFont);
 
@@ -610,6 +612,7 @@ ColorTrackballReadoutBox::ColorTrackballReadoutBox(QWidget* parent)
     : QWidget(parent)
     , _values()
     , _minimumBoxWidth(0.)
+    , _valueFontPx(kValueFontPx)
     , _strokeWidth(0)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -651,16 +654,26 @@ ColorTrackballReadoutBox::setMinimumBoxWidth(double width)
     setValues(_values, _strokeWidth > 0);
 }
 
+void
+ColorTrackballReadoutBox::setValueFontPx(double px)
+{
+    if (px != _valueFontPx) {
+        _valueFontPx = px;
+        _strokeWidth = 0;
+        setValues(_values, false);
+    }
+}
+
 QSize
 ColorTrackballReadoutBox::sizeHint() const
 {
-    const double content = valuesWidth(font(), _values);
+    const double content = valuesWidth(font(), _values, _valueFontPx);
     int w = (int)std::ceil(content + 2.0 * dpiY(kReadoutPadX));
 
     w = std::max(w, (int)std::ceil(dpiY(_minimumBoxWidth)));
     w = std::max(w, _strokeWidth);
 
-    return QSize(w, (int)std::ceil(dpiY(kValueFontPx + 2.0 * kReadoutPadY)));
+    return QSize(w, (int)std::ceil(dpiY(_valueFontPx + 2.0 * kReadoutPadY)));
 }
 
 void
@@ -670,9 +683,9 @@ ColorTrackballReadoutBox::paintEvent(QPaintEvent* /*e*/)
 
     paintPanel(painter, QRectF(rect()), dpiY(kBlockRadius));
 
-    const double content = valuesWidth(font(), _values);
+    const double content = valuesWidth(font(), _values, _valueFontPx);
 
-    paintValues(painter, font(), _values, 0.5 * (width() - content), 0.0, height(), 0.0, height());
+    paintValues(painter, font(), _values, 0.5 * (width() - content), 0.0, height(), 0.0, height(), _valueFontPx);
 }
 
 ColorTrackballHudBlock::ColorTrackballHudBlock(QWidget* parent)

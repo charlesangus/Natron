@@ -1,0 +1,629 @@
+"""Evidence for the Edit Mode readout box, the ruler and the gear feedback, in the real application.
+
+Run with:
+    docker exec natron-dev bash -c 'cd <tree> && \
+        NATRON_GUI_TEST_OUT=build/m1035-shots GUI_TEST_TIMEOUT=1200 \
+        Tests/gui/run-gui-test.sh Tests/gui/m1035_edit_mode_readout.py <Natron binary or AppImage>'
+
+Sections, each with numbers and captioned screenshots (a NOTE "caption" line precedes each SHOT):
+- graphics: in Crosshair + reveal, a press on Blur size, the Transform group's scale and rotate
+  and the Transform's transformAmount shows the ruler; the Transform group's translate (the pad)
+  and Grade gain show a disc with the gear arc under it. Each one's readout box shows the knob's
+  value, and the ruler's needle value is the knob's value.
+- gears: mid-stroke, with no modifier, Ctrl, Shift and Ctrl+Shift, the ruler's gear bar or the
+  disc's gear arc lights x1, x0.1, x4 and x0.01, one screenshot per gear per graphic.
+- rotate: with editModeRotateClockwise on, 40 px right turns the Transform's rotate by -10
+  degrees, the tape's values fall to the right and the right pill reads "Clockwise"; with it off,
+  the same drag gives +10, the tape's values rise to the right and the right pill reads
+  "Counter-clockwise".
+- hints: for each editModeHintDisplay level, the ruler (Blur size) and the disc (Grade gain):
+  Basic and Advanced show the pills and the gear captions, Expert hides both but keeps the
+  segments.
+- widget-cursor: the Widget cursor graphic is the compact ruler on Blur size, with the readout
+  under it and no pills, and the disc with its gear arc on Grade gain.
+
+Knob widgets carry no object name; KnobGui puts the knob's script name in bold at the start of its
+tooltip, so that is how a knob's widgets are found. Every stroke is undone with one Ctrl+Z.
+"""
+import os
+import re
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+WATCHDOG_S = 1150
+SETTLE_MS = 400
+PANEL_MS = 900
+STROKE_MS = 150
+# The X server delivers the move from QCursor.setPos() asynchronously. Arriving after a
+# synthetic press, that buttonless real move reads as a release Edit Mode never saw, which
+# ends the stroke before it starts.
+POINTER_SETTLE_MS = 300
+GEAR_STEP_PX = 6
+
+BLUR_ID = "Blur"
+TRANSFORM_ID = "Transform"
+GRADE_ID = "Grade"
+GAIN = "gain"
+
+FEEDBACK_CROSSHAIR = 0
+FEEDBACK_WIDGET = 1
+HINT_LEVELS = ((0, "basic"), (1, "advanced"), (2, "expert"))
+
+TIMES = u"×"
+GEARS = (
+    ("x1", "none", None),
+    ("x0.1", "ctrl", "ControlModifier"),
+    ("x4", "shift", "ShiftModifier"),
+    ("x0.01", "ctrl-shift", "ControlShift"),
+)
+CLOCKWISE = u"Clockwise ↻"
+COUNTER_CLOCKWISE = u"Counter-clockwise ↺"
+
+try:
+    import faulthandler
+    import gc
+
+    import NatronEngine
+    import shiboken6
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, QRect, Qt
+    from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QMouseEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QScrollArea, QWidget
+
+    import guitest as gt
+    from guitest import check, report, require
+
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    def dpi_scale():
+        return QGuiApplication.primaryScreen().logicalDotsPerInchX() / 96.0
+
+    def ptr(obj):
+        return shiboken6.getCppPointer(obj)[0]
+
+    def is_inside(widget, ancestor):
+        if widget is None or ancestor is None:
+            return False
+        target = ptr(ancestor)
+        w = widget
+        while w is not None:
+            if ptr(w) == target:
+                return True
+            w = w.parentWidget()
+        return False
+
+    def global_rect(w):
+        return QRect(w.mapToGlobal(QPoint(0, 0)), w.size())
+
+    def fmt_rect(r):
+        return "(%d,%d %dx%d)" % (r.x(), r.y(), r.width(), r.height())
+
+    def screen_rect():
+        return QGuiApplication.primaryScreen().geometry()
+
+    def gear_mods(name):
+        if name is None:
+            return Qt.NoModifier
+        if name == "ControlShift":
+            return Qt.ControlModifier | Qt.ShiftModifier
+        return getattr(Qt, name)
+
+    def gear_caption(label):
+        return TIMES + label[1:]
+
+    # ---- application widgets -------------------------------------------------------------------
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible():
+                return w
+        return None
+
+    def node_graph_view():
+        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
+        return views[0] if views else None
+
+    def named(name, visible_only=False):
+        found = []
+        for w in QApplication.allWidgets():
+            try:
+                if w.objectName() != name:
+                    continue
+                if visible_only and not w.isVisible():
+                    continue
+                found.append(w)
+            except RuntimeError:
+                continue
+        return found
+
+    def first_named(name, visible_only=False):
+        found = named(name, visible_only)
+        return found[0] if found else None
+
+    def create(plugin_id, x, y):
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        node = app.createNode(plugin_id, -1, None, props)
+        require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+        node.setPosition(x, y)
+        return node
+
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            try:
+                if not panel.isVisible():
+                    continue
+                for w in panel.findChildren(QWidget):
+                    if gt.class_name(w) == "LineEdit" and w.text() == label:
+                        return panel
+            except RuntimeError:
+                continue
+        return None
+
+    def raise_panel(node):
+        """Opens node's panel, or brings it to the top of the properties bin if it is open."""
+        view = node_graph_view()
+        app.clearSelection()
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
+        QApplication.processEvents()
+
+    def live_children(root):
+        out = []
+        try:
+            kids = root.findChildren(QWidget)
+        except RuntimeError:
+            return out
+        for w in kids:
+            try:
+                w.objectName()
+                out.append(w)
+            except RuntimeError:
+                continue
+        return out
+
+    def tagged(w, name):
+        try:
+            return ("<b>%s</b>" % name) in (w.toolTip() or "")[:200]
+        except RuntimeError:
+            return False
+
+    def knob_widget(panel, name):
+        """A visible, non-label widget of the knob, scrolled into view."""
+        for w in live_children(panel):
+            if not tagged(w, name) or isinstance(w, QLabel) or w.width() < 4 or w.height() < 4:
+                continue
+            a = w.parentWidget()
+            while a is not None:
+                if isinstance(a, QScrollArea):
+                    a.ensureWidgetVisible(w)
+                    break
+                a = a.parentWidget()
+            QApplication.processEvents()
+            if w.isVisible() and not w.visibleRegion().isEmpty():
+                return w
+        return None
+
+    def widget_centre(w):
+        return w.mapToGlobal(w.rect().center())
+
+    def hover_knob(panel, name):
+        """Moves the real pointer over the knob; true when the widget under it is in the panel."""
+        w = knob_widget(panel, name)
+        if w is None:
+            return False
+        g = widget_centre(w)
+        QCursor.setPos(g)
+        QApplication.processEvents()
+        return is_inside(QApplication.widgetAt(g), panel)
+
+    def set_pref(name, value):
+        NatronEngine.natron.getSettings().getParam(name).set(value)
+        QApplication.processEvents()
+
+    def get_pref(name):
+        return NatronEngine.natron.getSettings().getParam(name).get()
+
+    # ---- screenshots -------------------------------------------------------------------------
+
+    def shoot(w, name, caption, pad=30):
+        """A cropped screenshot of w, announced by its caption."""
+        if w is None or not w.isVisible():
+            report("NOTE %s: nothing visible to shoot (%s)" % (name, caption))
+            return
+        QApplication.processEvents()
+        r = global_rect(w)
+        r = QRect(r.x() - pad, r.y() - pad, r.width() + 2 * pad, r.height() + 2 * pad).intersected(screen_rect())
+        pix = QGuiApplication.primaryScreen().grabWindow(0, r.x(), r.y(), r.width(), r.height())
+        path = os.path.join(gt.OUT, name + ".png")
+        report("NOTE caption %s: %s" % (name, caption))
+        report(("SHOT " if pix.save(path) else "NOTE could not save ") + path)
+
+    def drop_stale_wrappers():
+        """Collects Python wrappers nothing refers to any more.
+
+        Shiboken maps C++ addresses to wrappers; a wrapper that outlives its widget can be handed
+        back for a new widget at the same address, already marked deleted."""
+        gc.collect()
+
+    # ---- input -------------------------------------------------------------------------------
+
+    def gmouse(kind, g, button, buttons, mods=Qt.NoModifier):
+        w = main_window()
+        local = QPointF(w.mapFromGlobal(g))
+        QApplication.sendEvent(w, QMouseEvent(kind, local, QPointF(w.mapToGlobal(local)), button, buttons, mods))
+        QApplication.processEvents()
+
+    def send_key(key, mods=Qt.NoModifier, target=None):
+        target = target or main_window()
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyPress, key, mods))
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyRelease, key, mods))
+        QApplication.processEvents()
+
+    def shortcut_action():
+        for a in main_window().actions():
+            if a.shortcut().toString() == "Ctrl+E" or "Hovered or Last-Touched" in a.text():
+                return a
+        return None
+
+    def engaged():
+        return QApplication.overrideCursor() is not None
+
+    def ctrl_e(via_shortcut=True):
+        """Ctrl+E through the window's shortcut map; falls back to the action itself."""
+        win = main_window()
+        win.activateWindow()
+        QApplication.processEvents()
+        if via_shortcut:
+            QTest.keyClick(win, Qt.Key_E, Qt.ControlModifier)
+            QApplication.processEvents()
+            return
+        a = shortcut_action()
+        if a is not None:
+            a.trigger()
+        QApplication.processEvents()
+
+    def engage_with_ctrl_e():
+        ctrl_e(True)
+        if not engaged():
+            ctrl_e(False)
+            report("NOTE the Ctrl+E shortcut did not engage; the action was triggered instead")
+        return engaged()
+
+    def leave():
+        if engaged():
+            send_key(Qt.Key_Escape)
+        QApplication.processEvents()
+
+    # ---- Edit Mode readouts ------------------------------------------------------------------
+
+    def hud_block():
+        return first_named("ColorTrackballHudBlock", True)
+
+    def hud_knob():
+        w = hud_block()
+        return w.property("trackballHudKnob") if w is not None else None
+
+    def reveal_window():
+        for w in QApplication.topLevelWidgets():
+            try:
+                if gt.class_name(w) != "QWidget":
+                    continue
+                if any(gt.class_name(c) == "ColorWheelWidget" for c in w.children() if isinstance(c, QWidget)):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def reveal_shown():
+        r = reveal_window()
+        return r is not None and r.isVisible()
+
+    def reveal_child(name):
+        r = reveal_window()
+        return r.findChild(QWidget, name) if r is not None else None
+
+    def visible_child(name):
+        w = reveal_child(name)
+        return w if w is not None and w.isVisible() else None
+
+    def ruler():
+        return visible_child("EditModeRulerWidget")
+
+    def gear_arc():
+        return visible_child("EditModeGearArc")
+
+    def gear_shown():
+        """The lit gear caption of whichever gear graphic is up, and whether captions are drawn."""
+        g = ruler() or gear_arc()
+        if g is None:
+            return None, None
+        return g.property("editModeGear"), bool(g.property("editModeGearCaptions"))
+
+    def readout_text():
+        w = visible_child("ColorTrackballReadoutBox")
+        return (w.property("trackballHudValue") or "") if w is not None else None
+
+    def reveal_pill_texts():
+        out = []
+        for side in ("Right", "Left", "Top", "Bottom"):
+            p = visible_child("ColorTrackballRevealPill" + side)
+            out.append((p.property("trackballPillText") or "") if p is not None else "")
+        return tuple(out)
+
+    def numbers_in(text):
+        return [float(m) for m in re.findall(r"[-+−]?\d+(?:\.\d+)?", (text or "").replace(u"−", "-"))]
+
+    def readout_shows(values):
+        """True when every value appears among the readout's numbers, to its displayed precision."""
+        nums = numbers_in(readout_text())
+        return bool(nums) and all(any(abs(n - v) <= max(0.051, abs(v) * 0.01) for n in nums) for v in values)
+
+    # ---- knob values ---------------------------------------------------------------------------
+
+    def val(node, name):
+        p = node.getParam(name)
+        return tuple(round(p.getValue(d), 4) for d in range(p.getNumDimensions()))
+
+    def setv(node, name, *values):
+        p = node.getParam(name)
+        if p.getNumDimensions() == 1:
+            p.setValue(values[0])
+        else:
+            p.set(*values)
+        QApplication.processEvents()
+
+    def fmt(t):
+        return "(" + ", ".join("%.4g" % v for v in t) + ")"
+
+    def graph_point():
+        """A point on the node graph, off every settings panel."""
+        return widget_centre(node_graph_view())
+
+    def title_of(node, knob_name):
+        return "%s: %s" % (node.getScriptName(), knob_name)
+
+    def engage_on(node, knob_name, colour=False):
+        """Hovers the knob in the node's panel, engages with Ctrl+E and checks the HUD title."""
+        raise_panel(node)
+        panel = panel_of(node)
+        if panel is None or not hover_knob(panel, knob_name):
+            report("NOTE could not hover %s.%s" % (node.getLabel(), knob_name))
+            return False
+        engage_with_ctrl_e()
+        title = hud_knob()
+        if colour:
+            return check(engaged() and bool(title) and ": " not in title,
+                         "Ctrl+E over %s.%s engages it (HUD title %r)" % (node.getLabel(), knob_name, title))
+        expect = title_of(node, knob_name)
+        return check(engaged() and title == expect,
+                     "Ctrl+E over %s.%s engages it (HUD title %r, expected %r)" % (node.getLabel(), knob_name, title, expect))
+
+    def press():
+        start = graph_point()
+        QCursor.setPos(start)
+        yield ("sleep", POINTER_SETTLE_MS)
+        gmouse(QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        yield ("sleep", SETTLE_MS)
+
+    def release_and_undo(tag, read, before):
+        g = QCursor.pos()
+        gmouse(QEvent.MouseButtonRelease, g, Qt.LeftButton, Qt.NoButton)
+        yield ("sleep", STROKE_MS)
+        if read() != before:
+            send_key(Qt.Key_Z, Qt.ControlModifier)
+            yield ("sleep", SETTLE_MS)
+        check(read() == before, "%s: the knob is back at %s after the stroke (%s)" % (tag, fmt(before), fmt(read())))
+
+    def graphic_and_gears(tag, name, read, want_ruler, values, dim=0):
+        """Presses, checks the graphic kind and the readout, then steps through the four gears."""
+        before = read()
+        start = graph_point()
+        yield from press()
+        check(reveal_shown(), "%s: the reveal comes up on the press" % tag)
+        shows_ruler = ruler() is not None
+        if want_ruler:
+            check(shows_ruler, "%s: the reveal shows the ruler" % tag)
+            r = ruler()
+            if r is not None:
+                needle = r.property("editModeRulerValue")
+                check(needle is not None and abs(needle - values[dim]) <= max(1e-3, abs(values[dim]) * 1e-3),
+                      "%s: the ruler's needle is at the knob's value (%r vs %r)" % (tag, needle, values[dim]))
+        else:
+            check(not shows_ruler, "%s: the reveal shows a disc, not the ruler" % tag)
+            check(gear_arc() is not None, "%s: the gear arc is drawn under the disc" % tag)
+        text = readout_text()
+        check(text is not None and readout_shows(values),
+              "%s: the readout box shows the value %s (%r)" % (tag, fmt(values), text))
+        shoot(reveal_window(), name + "-press", "%s: the reveal at the press, readout box under the graphic" % tag)
+
+        x = start.x()
+        for label, mod_name, mods in GEARS:
+            mods = gear_mods(mods)
+            x += GEAR_STEP_PX
+            gmouse(QEvent.MouseMove, QPoint(x, start.y()), Qt.NoButton, Qt.LeftButton, mods)
+            yield ("sleep", SETTLE_MS)
+            lit, _ = gear_shown()
+            check(lit == gear_caption(label), "%s, %s: the gear segment %s is lit (%r)" % (tag, mod_name, gear_caption(label), lit))
+            shoot(reveal_window(), "%s-gear-%s" % (name, mod_name),
+                  "%s mid-stroke with %s held: the %s segment lit" % (tag, mod_name, gear_caption(label)))
+        yield from release_and_undo(tag, read, before)
+
+    def steps():
+        gt.section("setup")
+        ok = yield ("until", lambda: node_graph_view() is not None and main_window() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the node graph is on screen")
+        win = main_window()
+        win.activateWindow()
+        win.raise_()
+        yield ("until", lambda: win.isActiveWindow(), 10.0)
+        report("NOTE binary %s, screen %s, DPI scale %.3f"
+               % (QApplication.applicationFilePath(), fmt_rect(screen_rect()), dpi_scale()))
+        gt.close_all_panels()
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeHintDisplay", 0)
+        check(get_pref("editModeRotateClockwise") is True, "editModeRotateClockwise is on by default")
+        set_pref("editModeRotateClockwise", True)
+
+        blur = create(BLUR_ID, 0, 0)
+        transform = create(TRANSFORM_ID, 200, 0)
+        grade = create(GRADE_ID, 400, 0)
+        yield ("until", lambda: all(panel_of(n) is not None for n in (blur, transform, grade)), 20.0)
+        yield ("sleep", PANEL_MS)
+        for n in (blur, transform, grade):
+            require(panel_of(n) is not None, "%s panel opened" % n.getLabel())
+
+        setv(blur, "size", 12.0, 12.0)
+        setv(transform, "rotate", 30.0)
+        setv(transform, "scale", 1.5, 1.5)
+        setv(transform, "translate", 20.0, -10.0)
+        setv(transform, "transformAmount", 0.75)
+
+        def read_gain():
+            return val(grade, GAIN)
+
+        # ---- graphics and gears ---------------------------------------------------------------
+        gt.section("graphics")
+        if engage_on(blur, "size"):
+            yield ("sleep", SETTLE_MS)
+            yield from graphic_and_gears("Blur size", "blur-size", lambda: val(blur, "size"), True, val(blur, "size"))
+        leave()
+        yield ("sleep", SETTLE_MS)
+
+        if engage_on(transform, "rotate"):
+            yield ("sleep", SETTLE_MS)
+            yield from graphic_and_gears("Transform rotate", "transform-rotate", lambda: val(transform, "rotate"),
+                                         True, val(transform, "rotate"))
+            send_key(Qt.Key_E)
+            yield ("sleep", SETTLE_MS)
+            check(hud_knob() == title_of(transform, "scale"), "E switches the Transform group to scale (%r)" % hud_knob())
+            yield from graphic_and_gears("Transform scale", "transform-scale", lambda: val(transform, "scale"),
+                                         True, val(transform, "scale"))
+            send_key(Qt.Key_Q)
+            yield ("sleep", SETTLE_MS)
+            check(hud_knob() == title_of(transform, "translate"), "Q switches the Transform group to translate (%r)" % hud_knob())
+            yield from graphic_and_gears("Transform translate (pad)", "transform-pad", lambda: val(transform, "translate"),
+                                         False, val(transform, "translate"))
+        leave()
+        yield ("sleep", SETTLE_MS)
+
+        if engage_on(transform, "transformAmount"):
+            yield ("sleep", SETTLE_MS)
+            yield from graphic_and_gears("Transform transformAmount", "generic", lambda: val(transform, "transformAmount"),
+                                         True, val(transform, "transformAmount"))
+        leave()
+        yield ("sleep", SETTLE_MS)
+
+        if engage_on(grade, GAIN, colour=True):
+            yield ("sleep", SETTLE_MS)
+            yield from graphic_and_gears("Grade gain", "grade-gain", read_gain, False, read_gain()[:3])
+        leave()
+        yield ("sleep", SETTLE_MS)
+
+        # ---- rotate direction -----------------------------------------------------------------
+        gt.section("rotate")
+        for clockwise, expect_delta, right_pill in ((True, -10.0, CLOCKWISE), (False, 10.0, COUNTER_CLOCKWISE)):
+            tag = "editModeRotateClockwise %s" % ("on" if clockwise else "off")
+            set_pref("editModeRotateClockwise", clockwise)
+            check(get_pref("editModeRotateClockwise") is clockwise, "%s: the preference reads back" % tag)
+            setv(transform, "rotate", 0.0)
+            if engage_on(transform, "rotate"):
+                yield ("sleep", SETTLE_MS)
+                start = graph_point()
+                yield from press()
+                r = ruler()
+                check(r is not None, "%s: the rotate reveal is the ruler" % tag)
+                if r is not None:
+                    reversed_tape = bool(r.property("editModeRulerReversed"))
+                    check(reversed_tape == clockwise,
+                          "%s: the tape's values %s to the right" % (tag, "fall" if clockwise else "rise"))
+                pills = reveal_pill_texts()
+                check(pills[0] == right_pill, "%s: the right pill reads %r (%r)" % (tag, right_pill, pills[0]))
+                for k in range(1, 9):
+                    gmouse(QEvent.MouseMove, QPoint(start.x() + 5 * k, start.y()), Qt.NoButton, Qt.LeftButton)
+                yield ("sleep", SETTLE_MS)
+                shoot(reveal_window(), "rotate-%s" % ("clockwise" if clockwise else "counter-clockwise"),
+                      "Transform rotate, %s, 40 px right into the stroke" % tag)
+                gmouse(QEvent.MouseButtonRelease, QPoint(start.x() + 40, start.y()), Qt.LeftButton, Qt.NoButton)
+                yield ("sleep", STROKE_MS)
+                got = val(transform, "rotate")[0]
+                check(abs(got - expect_delta) <= 0.02, "%s: 40 px right turns rotate by %+.1f (%.4g)" % (tag, expect_delta, got))
+                send_key(Qt.Key_Z, Qt.ControlModifier)
+                yield ("sleep", SETTLE_MS)
+            leave()
+            yield ("sleep", SETTLE_MS)
+        set_pref("editModeRotateClockwise", True)
+
+        # ---- hint levels ----------------------------------------------------------------------
+        gt.section("hints")
+        for level, level_name in HINT_LEVELS:
+            set_pref("editModeHintDisplay", level)
+            expert = level_name == "expert"
+            for tag, name, node, knob, colour, read in (
+                    ("Blur size", "blur-size", blur, "size", False, lambda: val(blur, "size")),
+                    ("Grade gain", "grade-gain", grade, GAIN, True, read_gain)):
+                full = "%s, %s" % (tag, level_name)
+                if engage_on(node, knob, colour):
+                    if colour:
+                        # C mode has no direction pills at any level, so S stands in for the disc.
+                        send_key(Qt.Key_S)
+                    yield ("sleep", SETTLE_MS)
+                    before = read()
+                    yield from press()
+                    pills = reveal_pill_texts()
+                    lit, captions = gear_shown()
+                    if expert:
+                        check(not any(pills), "%s: no direction pills (%r)" % (full, pills))
+                        check(captions is False, "%s: the gear captions are hidden" % full)
+                    else:
+                        check(any(pills), "%s: the direction pills show (%r)" % (full, pills))
+                        check(captions is True, "%s: the gear captions show" % full)
+                    check(lit == gear_caption("x1"), "%s: the segments stay, x1 lit (%r)" % (full, lit))
+                    check(readout_text(), "%s: the readout box still shows the value (%r)" % (full, readout_text()))
+                    shoot(reveal_window(), "hint-%s-%s" % (level_name, name), "%s: the reveal at the press" % full)
+                    yield from release_and_undo(full, read, before)
+                leave()
+                yield ("sleep", SETTLE_MS)
+                drop_stale_wrappers()
+        set_pref("editModeHintDisplay", 0)
+
+        # ---- widget cursor --------------------------------------------------------------------
+        gt.section("widget-cursor")
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
+        park = graph_point()
+        if engage_on(blur, "size"):
+            QCursor.setPos(park)
+            yield ("sleep", SETTLE_MS)
+            r = ruler()
+            check(r is not None and bool(r.property("editModeRulerCompact")),
+                  "Widget cursor, Blur size: the graphic is the compact ruler")
+            check(not any(reveal_pill_texts()), "Widget cursor, Blur size: no side pills (%r)" % (reveal_pill_texts(),))
+            check(readout_shows(val(blur, "size")), "Widget cursor, Blur size: the readout shows %s (%r)"
+                  % (fmt(val(blur, "size")), readout_text()))
+            shoot(reveal_window(), "widget-cursor-blur-size", "Widget cursor, Blur size: compact ruler with the readout under it")
+        leave()
+        yield ("sleep", SETTLE_MS)
+        if engage_on(grade, GAIN, colour=True):
+            QCursor.setPos(park)
+            yield ("sleep", SETTLE_MS)
+            check(ruler() is None and gear_arc() is not None, "Widget cursor, Grade gain: the disc with its gear arc")
+            shoot(reveal_window(), "widget-cursor-grade-gain", "Widget cursor, Grade gain: the disc with the gear arc")
+        leave()
+        yield ("sleep", SETTLE_MS)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
+        check(not engaged(), "the run ends with no override cursor")
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        with open(os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", "."), "results.txt"), "a") as f:
+            f.write("FAIL script error: " + traceback.format_exc() + "\n")
+        os._exit(1)

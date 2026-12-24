@@ -223,7 +223,6 @@ qt_add_resources(NatronEngine KernelManifest
         "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
         "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
 )
-# The kernel language catalogue Engine/Kernel/KernelCatalogue reads, as :/Kernel/KernelCatalogue.json.
 qt_add_resources(NatronEngine KernelCatalogue
     PREFIX "/Kernel"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Kernel"

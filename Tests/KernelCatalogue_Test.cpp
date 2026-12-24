@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -104,14 +105,15 @@ declarator(KernelType type, const std::string& name)
     return kernelBaseTypeName(type.base) + std::string(" ") + name + (type.array ? "[]" : "");
 }
 
-// One statement calling the overload with an argument of each declared type: a literal for a
-// constant parameter, a variable otherwise. The result is assigned so the overload is the one chosen.
+// One statement calling the overload with an argument of each declared type for its first count
+// parameters: a literal for a constant parameter, a variable otherwise. The result is assigned so the
+// overload is the one chosen.
 std::string
-callSnippet(const std::string& name, const KernelCatalogueOverload& overload)
+callSnippet(const std::string& name, const KernelCatalogueOverload& overload, std::size_t count)
 {
     std::string declarations;
     std::string args;
-    for (std::size_t i = 0; i < overload.params.size(); ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         const KernelCatalogueParameter& p = overload.params[i];
         std::string arg = "p" + std::to_string(i);
         if (p.constant && p.type.is(KernelBaseType::eInt)) {
@@ -168,10 +170,12 @@ TEST(KernelCatalogue, ClampOverloads)
 {
     const KernelCatalogueFunction* f = KernelCatalogue::instance().function("clamp");
     ASSERT_NE(f, nullptr);
-    ASSERT_EQ(f->overloads.size(), std::size_t(5));
     const KernelBaseType expected[] = { KernelBaseType::eInt, KernelBaseType::eFloat, KernelBaseType::eVector,
-                                        KernelBaseType::eVector2, KernelBaseType::eVector4 };
-    for (std::size_t i = 0; i < 5; ++i) {
+                                        KernelBaseType::eVector2, KernelBaseType::eVector4, KernelBaseType::eMatrix3,
+                                        KernelBaseType::eMatrix };
+    const std::size_t count = sizeof(expected) / sizeof(expected[0]);
+    ASSERT_EQ(f->overloads.size(), count);
+    for (std::size_t i = 0; i < count; ++i) {
         const KernelCatalogueOverload& o = f->overloads[i];
         EXPECT_EQ(o.result, KernelType(expected[i]));
         ASSERT_EQ(o.params.size(), std::size_t(3));
@@ -246,6 +250,40 @@ TEST(KernelCatalogue, ParsesTypeSpellings)
     EXPECT_TRUE(f->overloads[0].params[0].output);
 }
 
+TEST(KernelCatalogue, ParsesOptionalParameters)
+{
+    const QByteArray json = R"({"functions":[{"name":"f","contexts":["*"],"overloads":[
+        {"result":"float","params":[{"name":"a","type":"float"},{"name":"b","type":"int","default":"4"}]}]}]})";
+    const KernelCatalogue cat(json);
+    ASSERT_TRUE(cat.errors().empty());
+    const KernelCatalogueFunction* f = cat.function("f");
+    ASSERT_NE(f, nullptr);
+    EXPECT_FALSE(f->overloads[0].params[0].optional());
+    EXPECT_TRUE(f->overloads[0].params[1].optional());
+    EXPECT_EQ(f->overloads[0].params[1].defaultValue, "4");
+
+    const QByteArray misordered = R"({"functions":[{"name":"f","contexts":["*"],"overloads":[
+        {"result":"float","params":[{"name":"a","type":"float","default":"0"},{"name":"b","type":"int"}]}]}]})";
+    const KernelCatalogue bad(misordered);
+    EXPECT_EQ(bad.errors().size(), std::size_t(1));
+    EXPECT_EQ(bad.function("f"), nullptr);
+}
+
+TEST(KernelCatalogue, ReportsDuplicatesAndUnknownContexts)
+{
+    const QByteArray json = R"({"contexts":[{"id":"geometry","aliases":["particles"],"variables":[]}],
+      "functions":[
+        {"name":"f","contexts":["*"],"overloads":[{"result":"int","params":[]}]},
+        {"name":"f","contexts":["geometry"],"overloads":[{"result":"float","params":[]}]},
+        {"name":"g","contexts":["particles","geometery"],"overloads":[{"result":"int","params":[]}]},
+        {"name":"h","contexts":["*"],"overloads":[{"result":"int","contexts":["volume"],"params":[]}]}]})";
+    const KernelCatalogue cat(json);
+    ASSERT_EQ(cat.errors().size(), std::size_t(3));
+    EXPECT_NE(cat.errors()[0].find("'f'"), std::string::npos);
+    EXPECT_NE(cat.errors()[1].find("'geometery'"), std::string::npos);
+    EXPECT_NE(cat.errors()[2].find("'volume'"), std::string::npos);
+}
+
 TEST(KernelCatalogue, OverloadsNarrowedByContext)
 {
     const QByteArray json = R"({"contexts":[
@@ -285,18 +323,22 @@ TEST(KernelCatalogue, EveryEntryCompilesInEachContext)
     std::vector<std::string> failures;
     for (const KernelCatalogueContext& context : cat.contexts()) {
         for (const KernelCatalogueFunction* f : cat.functionsFor(context.id)) {
-            const std::vector<const KernelCatalogueOverload*> overloads = cat.overloadsFor(f->name, context.id);
-            if (overloads.empty()) {
-                continue;
-            }
-            const std::string source = callSnippet(f->name, *overloads.front());
-            const std::string error = compileIn(context.id, source);
-            if (!error.empty()) {
-                failures.push_back(context.id + ": " + f->name + ": " + error + "\n    " + source);
+            for (const KernelCatalogueOverload* o : cat.overloadsFor(f->name, context.id)) {
+                std::size_t required = 0;
+                while (required < o->params.size() && !o->params[required].optional()) {
+                    ++required;
+                }
+                for (std::size_t count = required; count <= o->params.size(); ++count) {
+                    const std::string source = callSnippet(f->name, *o, count);
+                    const std::string error = compileIn(context.id, source);
+                    if (!error.empty()) {
+                        failures.push_back(context.id + ": " + f->name + ": " + error + "\n    " + source);
+                    }
+                }
             }
         }
     }
-    EXPECT_TRUE(failures.empty()) << failures.size() << " catalogued function(s) do not compile:" << joinLines(failures);
+    EXPECT_TRUE(failures.empty()) << failures.size() << " catalogued call(s) do not compile:" << joinLines(failures);
 }
 
 namespace {
@@ -307,12 +349,28 @@ signatureText(const std::string& name, KernelType result, const std::vector<Kern
     std::string out = kernelTypeName(result) + " " + name + "(";
     for (std::size_t i = 0; i < params.size(); ++i) {
         out += (i ? ", " : "");
+        out += params[i].constant ? "const " : "";
         out += params[i].output ? "out " : "";
         out += kernelTypeName(params[i].type);
     }
     return out + (variadic ? ", ..." : "") + ")";
 }
 
+std::string
+signatureText(const std::string& name, const KernelCatalogueOverload& o)
+{
+    std::vector<KernelParameter> params;
+    for (const KernelCatalogueParameter& p : o.params) {
+        KernelParameter k;
+        k.type = p.type;
+        k.constant = p.constant;
+        k.output = p.output;
+        params.push_back(k);
+    }
+    return signatureText(name, o.result, params, o.variadic);
+}
+
+// A binding parameter has no default, so a catalogued default never matches one.
 bool
 sameSignature(const KernelFunctionSignature& sig, const KernelCatalogueOverload& o)
 {
@@ -320,7 +378,8 @@ sameSignature(const KernelFunctionSignature& sig, const KernelCatalogueOverload&
         return false;
     }
     for (std::size_t i = 0; i < sig.params.size(); ++i) {
-        if (sig.params[i].type != o.params[i].type || sig.params[i].output != o.params[i].output) {
+        if (sig.params[i].type != o.params[i].type || sig.params[i].output != o.params[i].output
+            || sig.params[i].constant != o.params[i].constant || o.params[i].optional()) {
             return false;
         }
     }
@@ -343,6 +402,53 @@ expectSignaturesCatalogued(const std::string& contextId, const std::vector<Kerne
     }
     EXPECT_TRUE(missing.empty()) << missing.size() << " of " << signatures.size() << " " << contextId
                                  << " overload(s) are not catalogued with the binding's signature:" << joinLines(missing);
+}
+
+// The reverse direction: every function catalogued for the context is a core builtin or one the
+// binding provides, and every catalogued overload of a binding function is one of its signatures.
+void
+expectNoStaleCatalogueEntries(const std::string& contextId, const std::vector<KernelFunctionSignature>& signatures)
+{
+    const KernelCatalogue& cat = KernelCatalogue::instance();
+    const std::vector<std::string> core = kernelCoreFunctionNames();
+    std::vector<std::string> stale;
+    for (const KernelCatalogueFunction* f : cat.functionsFor(contextId)) {
+        std::vector<KernelFunctionSignature> provided;
+        for (const KernelFunctionSignature& sig : signatures) {
+            if (sig.name == f->name) {
+                provided.push_back(sig);
+            }
+        }
+        if (provided.empty()) {
+            if (std::find(core.begin(), core.end(), f->name) == core.end()) {
+                stale.push_back(f->name + ": neither a core builtin nor provided by the binding");
+            }
+            continue;
+        }
+        for (const KernelCatalogueOverload* o : cat.overloadsFor(f->name, contextId)) {
+            const bool found = std::any_of(provided.begin(), provided.end(), [&](const KernelFunctionSignature& sig) {
+                return sameSignature(sig, *o);
+            });
+            if (!found) {
+                stale.push_back(signatureText(f->name, *o));
+            }
+        }
+    }
+    EXPECT_TRUE(stale.empty()) << stale.size() << " " << contextId
+                               << " catalogue overload(s) match no builtin:" << joinLines(stale);
+}
+
+void
+expectSameNames(const char* what, std::vector<std::string> code, std::vector<std::string> catalogued)
+{
+    std::sort(code.begin(), code.end());
+    std::sort(catalogued.begin(), catalogued.end());
+    std::vector<std::string> missing;
+    std::set_difference(code.begin(), code.end(), catalogued.begin(), catalogued.end(), std::back_inserter(missing));
+    std::vector<std::string> extra;
+    std::set_difference(catalogued.begin(), catalogued.end(), code.begin(), code.end(), std::back_inserter(extra));
+    EXPECT_TRUE(missing.empty()) << missing.size() << " " << what << " not catalogued:" << joinLines(missing);
+    EXPECT_TRUE(extra.empty()) << extra.size() << " catalogued " << what << " unknown to the parser:" << joinLines(extra);
 }
 
 void
@@ -374,6 +480,16 @@ TEST(KernelCatalogue, CoversVolumeBindingFunctions)
     expectSignaturesCatalogued("volume", GeoVolumeKernelBinding::functionSignatures());
 }
 
+TEST(KernelCatalogue, NoStaleGeometryEntries)
+{
+    expectNoStaleCatalogueEntries("geometry", GeoKernelBinding::functionSignatures());
+}
+
+TEST(KernelCatalogue, NoStaleVolumeEntries)
+{
+    expectNoStaleCatalogueEntries("volume", GeoVolumeKernelBinding::functionSignatures());
+}
+
 TEST(KernelCatalogue, CoversCoreFunctionsInEveryContext)
 {
     const KernelCatalogue& cat = KernelCatalogue::instance();
@@ -396,4 +512,35 @@ TEST(KernelCatalogue, CoversGeometryBindingVariables)
 TEST(KernelCatalogue, CoversVolumeBindingVariables)
 {
     expectVariablesCatalogued("volume", GeoVolumeKernelBinding::builtinVariables());
+}
+
+TEST(KernelCatalogue, CoversTypeKeywords)
+{
+    std::vector<std::string> catalogued;
+    for (const KernelCatalogueWord& w : KernelCatalogue::instance().types()) {
+        catalogued.push_back(w.name);
+    }
+    expectSameNames("type keyword(s)", kernelTypeKeywords(), catalogued);
+}
+
+TEST(KernelCatalogue, CoversReservedKeywords)
+{
+    std::vector<std::string> catalogued;
+    for (const KernelCatalogueWord& w : KernelCatalogue::instance().keywords()) {
+        catalogued.push_back(w.name);
+    }
+    expectSameNames("keyword(s)", kernelReservedKeywords(), catalogued);
+}
+
+TEST(KernelCatalogue, CoversStandardAttributes)
+{
+    std::vector<std::string> code;
+    for (const auto& attribute : kernelStandardAttributes()) {
+        code.push_back(kernelTypeName(attribute.second) + " " + attribute.first);
+    }
+    std::vector<std::string> catalogued;
+    for (const KernelCatalogueAttribute& a : KernelCatalogue::instance().attributes()) {
+        catalogued.push_back(kernelTypeName(a.type) + " " + a.name);
+    }
+    expectSameNames("standard attribute(s)", code, catalogued);
 }

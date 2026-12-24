@@ -30,6 +30,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -76,6 +77,16 @@ bool kernelCompile(std::string_view source, const KernelBinding& binding, Kernel
  * has, as opposed to the ones a binding supplies.
  **/
 std::vector<std::string> kernelCoreFunctionNames();
+
+/// The type keywords a declaration or cast may use.
+std::vector<std::string> kernelTypeKeywords();
+
+/// The reserved words that are not type keywords: statement keywords and the type names the language
+/// reserves without implementing.
+std::vector<std::string> kernelReservedKeywords();
+
+/// The attribute names an unprefixed @ binding gives a type of their own, with that type.
+std::vector<std::pair<std::string, KernelType>> kernelStandardAttributes();
 
 const char* kernelOpName(KernelOp op);
 

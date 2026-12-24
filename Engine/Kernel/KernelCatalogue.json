@@ -95,13 +95,13 @@
       "name": "removepoint",
       "contexts": ["geometry"],
       "category": "Geometry",
-      "summary": "Marks a point for removal when the run finishes. The removal is deferred: for the rest of the run the point keeps its number and stays visible to point(), nearpoint() and the like, and @ptnum, @numpt and every other element number are unchanged. The remaining points are renumbered after the run. Vertices that used the point are removed from their primitives, and a primitive left with too few vertices is removed too. Only input 0 can be edited.",
+      "summary": "Marks a point for removal when the run finishes. The removal is deferred: for the rest of the run the point keeps its number and stays visible to point(), nearpoint() and the like, and @ptnum, @numpt and every other element number are unchanged. The remaining points are renumbered after the run. Vertices that used the point are removed from their primitives, and a primitive left with too few vertices is removed too.",
       "overloads": [
         {
           "result": "int",
           "description": "Returns the index of the point that was queued for removal.",
           "params": [
-            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit." },
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
             { "name": "point", "type": "int", "description": "Index of the point to remove." }
           ]
         }
@@ -1283,7 +1283,7 @@
       "name": "sin",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the sine of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the sine of an angle. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1310,6 +1310,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix3", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix", "description": "Angle in radians." }
           ]
         }
       ]
@@ -1318,7 +1332,7 @@
       "name": "cos",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the cosine of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the cosine of an angle. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1345,6 +1359,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "angle", "type": "vector4", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix3", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix", "description": "Angle in radians." }
           ]
         }
       ]
@@ -1353,7 +1381,7 @@
       "name": "tan",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the tangent of an angle. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the tangent of an angle. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1381,6 +1409,20 @@
           "params": [
             { "name": "angle", "type": "vector4", "description": "Angle in radians." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix3", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "angle", "type": "matrix", "description": "Angle in radians." }
+          ]
         }
       ]
     },
@@ -1388,7 +1430,7 @@
       "name": "asin",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the angle in radians whose sine is the value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the angle in radians whose sine is the value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1416,6 +1458,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "Sine value between -1 and 1; anything outside that range gives NaN." }
+          ]
         }
       ]
     },
@@ -1423,7 +1479,7 @@
       "name": "acos",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the angle in radians whose cosine is the value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the angle in radians whose cosine is the value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1451,6 +1507,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "Cosine value between -1 and 1; anything outside that range gives NaN." }
+          ]
         }
       ]
     },
@@ -1458,7 +1528,7 @@
       "name": "sqrt",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the square root of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the square root of a value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1486,6 +1556,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to take the root of; a negative value gives NaN." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to take the root of; a negative value gives NaN." }
+          ]
         }
       ]
     },
@@ -1493,7 +1577,7 @@
       "name": "exp",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns e raised to the power of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns e raised to the power of a value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1521,6 +1605,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The exponent." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The exponent." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The exponent." }
+          ]
         }
       ]
     },
@@ -1528,7 +1626,7 @@
       "name": "log",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the natural logarithm of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the natural logarithm of a value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1555,6 +1653,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
           ]
         }
       ]
@@ -1563,7 +1675,7 @@
       "name": "log10",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns the base-10 logarithm of a value. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns the base-10 logarithm of a value. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1591,6 +1703,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to take the logarithm of; zero gives negative infinity and a negative value gives NaN." }
+          ]
         }
       ]
     },
@@ -1598,7 +1724,7 @@
       "name": "floor",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Rounds a value down to the nearest whole number. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Rounds a value down to the nearest whole number. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1625,6 +1751,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to round." }
           ]
         }
       ]
@@ -1633,7 +1773,7 @@
       "name": "ceil",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Rounds a value up to the nearest whole number. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Rounds a value up to the nearest whole number. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1660,6 +1800,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to round." }
           ]
         }
       ]
@@ -1668,7 +1822,7 @@
       "name": "round",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Rounds a value to the nearest whole number, with halves rounding away from zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Rounds a value to the nearest whole number, with halves rounding away from zero. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1695,6 +1849,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to round." }
           ]
         }
       ]
@@ -1703,7 +1871,7 @@
       "name": "trunc",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Drops the fractional part of a value, rounding towards zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Drops the fractional part of a value, rounding towards zero. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1731,6 +1899,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to round." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to round." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to round." }
+          ]
         }
       ]
     },
@@ -1738,7 +1920,7 @@
       "name": "frac",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns a value minus its floor, so the result is always from 0 up to 1, including for negative values. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns a value minus its floor, so the result is always from 0 up to 1, including for negative values. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1766,6 +1948,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to take the fractional part of." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to take the fractional part of." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to take the fractional part of." }
+          ]
         }
       ]
     },
@@ -1773,7 +1969,7 @@
       "name": "sign",
       "contexts": ["*"],
       "category": "Maths",
-      "summary": "Returns -1 for a negative value, 1 for a positive value and 0 for zero. An int argument is treated as a float, and a vector is processed one component at a time.",
+      "summary": "Returns -1 for a negative value, 1 for a positive value and 0 for zero. An int argument is treated as a float, and a vector or matrix is processed one component at a time.",
       "overloads": [
         {
           "result": "float",
@@ -1800,6 +1996,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to test." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to test." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to test." }
           ]
         }
       ]
@@ -1835,6 +2045,20 @@
           "description": "Applies the function to each component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to take the arctangent of." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to take the arctangent of." }
           ]
         },
         {
@@ -1900,6 +2124,20 @@
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to make positive." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to make positive." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the function to each element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to make positive." }
+          ]
         }
       ]
     },
@@ -1935,6 +2173,20 @@
           "params": [
             { "name": "angle", "type": "vector4", "description": "Angle in radians." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Converts each element.",
+          "params": [
+            { "name": "angle", "type": "matrix3", "description": "Angle in radians." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Converts each element.",
+          "params": [
+            { "name": "angle", "type": "matrix", "description": "Angle in radians." }
+          ]
         }
       ]
     },
@@ -1969,6 +2221,20 @@
           "description": "Converts each component.",
           "params": [
             { "name": "angle", "type": "vector4", "description": "Angle in degrees." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Converts each element.",
+          "params": [
+            { "name": "angle", "type": "matrix3", "description": "Angle in degrees." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Converts each element.",
+          "params": [
+            { "name": "angle", "type": "matrix", "description": "Angle in degrees." }
           ]
         }
       ]
@@ -2016,6 +2282,22 @@
             { "name": "a", "type": "vector4", "description": "First value." },
             { "name": "b", "type": "vector4", "description": "Second value." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Compares each element separately. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "a", "type": "matrix3", "description": "First value." },
+            { "name": "b", "type": "matrix3", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Compares each element separately. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "a", "type": "matrix", "description": "First value." },
+            { "name": "b", "type": "matrix", "description": "Second value." }
+          ]
         }
       ]
     },
@@ -2062,6 +2344,22 @@
             { "name": "a", "type": "vector4", "description": "First value." },
             { "name": "b", "type": "vector4", "description": "Second value." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Compares each element separately. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "a", "type": "matrix3", "description": "First value." },
+            { "name": "b", "type": "matrix3", "description": "Second value." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Compares each element separately. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "a", "type": "matrix", "description": "First value." },
+            { "name": "b", "type": "matrix", "description": "Second value." }
+          ]
         }
       ]
     },
@@ -2101,6 +2399,22 @@
             { "name": "value", "type": "vector4", "description": "The base." },
             { "name": "exponent", "type": "vector4", "description": "The power to raise the base to." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Applies the power to each element. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The base." },
+            { "name": "exponent", "type": "matrix3", "description": "The power to raise the base to." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Applies the power to each element. A float may stand in for either argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The base." },
+            { "name": "exponent", "type": "matrix", "description": "The power to raise the base to." }
+          ]
         }
       ]
     },
@@ -2128,7 +2442,7 @@
         },
         {
           "result": "vector",
-          "description": "Limits each component separately.",
+          "description": "Limits each component separately. A float may stand in for any argument and is used for every component.",
           "params": [
             { "name": "value", "type": "vector", "description": "The value to limit." },
             { "name": "min", "type": "vector", "description": "Lower bound of each component." },
@@ -2137,7 +2451,7 @@
         },
         {
           "result": "vector2",
-          "description": "Limits each component separately.",
+          "description": "Limits each component separately. A float may stand in for any argument and is used for every component.",
           "params": [
             { "name": "value", "type": "vector2", "description": "The value to limit." },
             { "name": "min", "type": "vector2", "description": "Lower bound of each component." },
@@ -2146,11 +2460,29 @@
         },
         {
           "result": "vector4",
-          "description": "Limits each component separately.",
+          "description": "Limits each component separately. A float may stand in for any argument and is used for every component.",
           "params": [
             { "name": "value", "type": "vector4", "description": "The value to limit." },
             { "name": "min", "type": "vector4", "description": "Lower bound of each component." },
             { "name": "max", "type": "vector4", "description": "Upper bound of each component." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Limits each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to limit." },
+            { "name": "min", "type": "matrix3", "description": "Lower bound of each element." },
+            { "name": "max", "type": "matrix3", "description": "Upper bound of each element." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Limits each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to limit." },
+            { "name": "min", "type": "matrix", "description": "Lower bound of each element." },
+            { "name": "max", "type": "matrix", "description": "Upper bound of each element." }
           ]
         }
       ]
@@ -2222,6 +2554,42 @@
             { "name": "b", "type": "vector4", "description": "Value returned when the amount is 1." },
             { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every component; 0 gives a and 1 gives b." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Blends each element separately.",
+          "params": [
+            { "name": "a", "type": "matrix3", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "matrix3", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "matrix3", "description": "How far to go from a towards b for each element." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Blends every element by the same amount.",
+          "params": [
+            { "name": "a", "type": "matrix3", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "matrix3", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every element; 0 gives a and 1 gives b." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Blends each element separately.",
+          "params": [
+            { "name": "a", "type": "matrix", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "matrix", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "matrix", "description": "How far to go from a towards b for each element." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Blends every element by the same amount.",
+          "params": [
+            { "name": "a", "type": "matrix", "description": "Value returned when the amount is 0." },
+            { "name": "b", "type": "matrix", "description": "Value returned when the amount is 1." },
+            { "name": "amount", "type": "float", "description": "How far to go from a towards b, used for every element; 0 gives a and 1 gives b." }
+          ]
         }
       ],
       "example": "vector c = lerp({1, 0, 0}, {0, 0, 1}, 0.25);"
@@ -2274,6 +2642,28 @@
             { "name": "sourceMax", "type": "vector4", "description": "End of the range the value is taken from." },
             { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
             { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "matrix3", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "matrix3", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "matrix3", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix3", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "matrix", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "matrix", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "matrix", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix", "description": "Result when the value is at the end of the source range." }
           ]
         }
       ],
@@ -2328,6 +2718,28 @@
             { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
             { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "matrix3", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "matrix3", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "matrix3", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix3", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to remap." },
+            { "name": "sourceMin", "type": "matrix", "description": "Start of the range the value is taken from." },
+            { "name": "sourceMax", "type": "matrix", "description": "End of the range the value is taken from." },
+            { "name": "targetMin", "type": "matrix", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix", "description": "Result when the value is at the end of the source range." }
+          ]
         }
       ]
     },
@@ -2370,6 +2782,24 @@
             { "name": "value", "type": "vector4", "description": "The value to remap." },
             { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
             { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix3", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix3", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix", "description": "Result when the value is at the end of the source range." }
           ]
         }
       ]
@@ -2414,6 +2844,24 @@
             { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
             { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
           ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix3", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix3", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix", "description": "Result when the value is at the end of the source range." }
+          ]
         }
       ]
     },
@@ -2456,6 +2904,24 @@
             { "name": "value", "type": "vector4", "description": "The value to remap." },
             { "name": "targetMin", "type": "vector4", "description": "Result when the value is at the start of the source range." },
             { "name": "targetMax", "type": "vector4", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix3", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix3", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix3", "description": "Result when the value is at the end of the source range." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "description": "Remaps each element separately. A float may stand in for any argument and is used for every element.",
+          "params": [
+            { "name": "value", "type": "matrix", "description": "The value to remap." },
+            { "name": "targetMin", "type": "matrix", "description": "Result when the value is at the start of the source range." },
+            { "name": "targetMax", "type": "matrix", "description": "Result when the value is at the end of the source range." }
           ]
         }
       ]
@@ -2769,19 +3235,19 @@
         },
         {
           "result": "float",
-          "description": "Matrices are stored row by row.",
+          "description": "Matrices are stored row by row, and the element read is the one at row * 3 + column in that order. A column past the end of its row therefore reads into the next row, and a position that falls outside the matrix gives the first element.",
           "params": [
             { "name": "matrix", "type": "matrix3", "description": "The matrix to read from." },
-            { "name": "row", "type": "int", "description": "Zero-based row. A position out of range gives the first element." },
+            { "name": "row", "type": "int", "description": "Zero-based row." },
             { "name": "column", "type": "int", "description": "Zero-based column." }
           ]
         },
         {
           "result": "float",
-          "description": "Matrices are stored row by row.",
+          "description": "Matrices are stored row by row, and the element read is the one at row * 4 + column in that order. A column past the end of its row therefore reads into the next row, and a position that falls outside the matrix gives the first element.",
           "params": [
             { "name": "matrix", "type": "matrix", "description": "The matrix to read from." },
-            { "name": "row", "type": "int", "description": "Zero-based row. A position out of range gives the first element." },
+            { "name": "row", "type": "int", "description": "Zero-based row." },
             { "name": "column", "type": "int", "description": "Zero-based column." }
           ]
         }
@@ -3146,54 +3612,12 @@
       "overloads": [
         {
           "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "float",
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3201,9 +3625,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3211,9 +3635,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3221,9 +3645,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3231,9 +3655,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3241,9 +3665,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         }
       ],
@@ -3257,54 +3681,12 @@
       "overloads": [
         {
           "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "float",
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3312,9 +3694,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3322,9 +3704,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3332,9 +3714,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3342,9 +3724,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3352,9 +3734,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         }
       ],
@@ -3368,33 +3750,12 @@
       "overloads": [
         {
           "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses 4 octaves, a lacunarity of 2 and a gain of 0.5.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "vector",
           "description": "Trailing arguments may be left out, and each one left out takes its default.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3402,9 +3763,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         },
         {
@@ -3412,9 +3773,9 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "octaves", "type": "int", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." }
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers of noise added together, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." }
           ]
         }
       ],
@@ -3428,65 +3789,23 @@
       "overloads": [
         {
           "result": "float",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "float",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." }
-          ]
-        },
-        {
-          "result": "vector",
-          "description": "Uses the defaults for every setting: Perlin noise with fractal Brownian motion over 4 octaves. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
-          "params": [
-            { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." }
-          ]
-        },
-        {
-          "result": "float",
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         },
         {
@@ -3494,20 +3813,20 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         },
         {
@@ -3515,20 +3834,20 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         },
         {
@@ -3536,20 +3855,20 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "float", "description": "Position along one axis. The other axes are 0." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         },
         {
@@ -3557,20 +3876,20 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector", "description": "Position to sample in space. The fourth axis is 0." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         },
         {
@@ -3578,20 +3897,20 @@
           "description": "Trailing arguments may be left out, and each one left out takes its default. Settings outside their range are limited to it, and a non-finite float setting takes its default. A non-finite position gives 0. The result is not remapped, so it runs from about -1 to 1. The context picks the result type: a vector variable gets three independent noise values and anything else gets one.",
           "params": [
             { "name": "position", "type": "vector4", "description": "Position to sample in space, with the fourth component as an extra axis such as time." },
-            { "name": "type", "type": "int", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
-            { "name": "seed", "type": "int", "description": "Changes the pattern. The default is 0." },
-            { "name": "fractal", "type": "int", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
-            { "name": "octaves", "type": "int", "description": "Number of layers, from 1 to 16. The default is 4." },
-            { "name": "lacunarity", "type": "float", "description": "How much the frequency grows with each layer. The default is 2." },
-            { "name": "gain", "type": "float", "description": "How much the strength changes with each layer. The default is 0.5." },
-            { "name": "weightedStrength", "type": "float", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
-            { "name": "metric", "type": "int", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
-            { "name": "cellularOutput", "type": "int", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
-            { "name": "jitter", "type": "float", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
-            { "name": "smoothness", "type": "float", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
-            { "name": "warp", "type": "int", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
-            { "name": "warpAmount", "type": "float", "description": "How far the warp moves the position. The default is 0.5." },
-            { "name": "warpFrequency", "type": "float", "description": "Frequency of the warp. The default is 1." }
+            { "name": "type", "type": "int", "default": "0", "description": "Basic noise: 0 Perlin, 1 simplex, 2 value, 3 cellular, 4 white. The default is 0." },
+            { "name": "seed", "type": "int", "default": "0", "description": "Changes the pattern. The default is 0." },
+            { "name": "fractal", "type": "int", "default": "1", "description": "How layers are combined: 0 none, 1 fractal Brownian motion, 2 turbulence, 3 ridged, 4 hybrid. The default is 1." },
+            { "name": "octaves", "type": "int", "default": "4", "description": "Number of layers, from 1 to 16. The default is 4." },
+            { "name": "lacunarity", "type": "float", "default": "2", "description": "How much the frequency grows with each layer. The default is 2." },
+            { "name": "gain", "type": "float", "default": "0.5", "description": "How much the strength changes with each layer. The default is 0.5." },
+            { "name": "weightedStrength", "type": "float", "default": "0", "description": "Weights each layer by the layer before it, from 0 to 1. The default is 0." },
+            { "name": "metric", "type": "int", "default": "0", "description": "Cellular distance: 0 Euclidean, 1 Manhattan, 2 Chebyshev. The default is 0." },
+            { "name": "cellularOutput", "type": "int", "default": "0", "description": "Cellular result: 0 nearest distance, 1 second nearest, 2 second minus nearest, 3 cell value, 4 distance to edge, 5 smooth nearest. The default is 0." },
+            { "name": "jitter", "type": "float", "default": "1", "description": "How far cellular points stray from the grid, from 0 to 1. The default is 1." },
+            { "name": "smoothness", "type": "float", "default": "0.1", "description": "Blend width for the smooth nearest output, 0 or more. The default is 0.1." },
+            { "name": "warp", "type": "int", "default": "0", "description": "Domain warp: 0 none, 1 Perlin, 2 simplex. The default is 0." },
+            { "name": "warpAmount", "type": "float", "default": "0.5", "description": "How far the warp moves the position. The default is 0.5." },
+            { "name": "warpFrequency", "type": "float", "default": "1", "description": "Frequency of the warp. The default is 1." }
           ]
         }
       ],
@@ -3778,35 +4097,35 @@
         },
         {
           "result": "int",
-          "description": "Returns 2, 3 or 4.",
+          "description": "Returns 2, the number of components.",
           "params": [
             { "name": "vector", "type": "vector2", "description": "The vector to measure." }
           ]
         },
         {
           "result": "int",
-          "description": "Returns 2, 3 or 4.",
+          "description": "Returns 3, the number of components.",
           "params": [
             { "name": "vector", "type": "vector", "description": "The vector to measure." }
           ]
         },
         {
           "result": "int",
-          "description": "Returns 2, 3 or 4.",
+          "description": "Returns 4, the number of components.",
           "params": [
             { "name": "vector", "type": "vector4", "description": "The vector to measure." }
           ]
         },
         {
           "result": "int",
-          "description": "Returns 9 or 16.",
+          "description": "Returns 9, the number of elements.",
           "params": [
             { "name": "matrix", "type": "matrix3", "description": "The matrix to measure." }
           ]
         },
         {
           "result": "int",
-          "description": "Returns 9 or 16.",
+          "description": "Returns 16, the number of elements.",
           "params": [
             { "name": "matrix", "type": "matrix", "description": "The matrix to measure." }
           ]

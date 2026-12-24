@@ -117,12 +117,18 @@ public:
             const QJsonObject po = pv.toObject();
             KernelCatalogueParameter p;
             p.name = str(po, "name");
-            if (!type(po, "type", where + " parameter '" + p.name + "'", &p.type)) {
+            const std::string at = where + " parameter '" + p.name + "'";
+            if (!type(po, "type", at, &p.type)) {
                 return false;
             }
             p.output = po.value(QLatin1String("output")).toBool(false);
             p.constant = po.value(QLatin1String("constant")).toBool(false);
+            p.defaultValue = str(po, "default");
             p.description = str(po, "description");
+            if (!p.optional() && !out->params.empty() && out->params.back().optional()) {
+                error(at, "a required parameter follows an optional one");
+                return false;
+            }
             out->params.push_back(std::move(p));
         }
         return true;
@@ -224,6 +230,30 @@ KernelCatalogue::KernelCatalogue(const QByteArray& json)
         a.description = str(ao, "description");
         if (reader.type(ao, "type", "attribute '" + a.name + "'", &a.type)) {
             _attributes.push_back(std::move(a));
+        }
+    }
+
+    // function() returns the first entry of a name and an unknown context id matches nothing, so
+    // either mistake would make an entry vanish without a trace.
+    const auto checkContexts = [&](const std::vector<std::string>& ids, const std::string& where) {
+        for (const std::string& id : ids) {
+            if (id != "*" && context(id) == nullptr) {
+                reader.error(where, "unknown context '" + id + "'");
+            }
+        }
+    };
+    for (std::size_t i = 0; i < _functions.size(); ++i) {
+        const KernelCatalogueFunction& f = _functions[i];
+        const std::string where = "function '" + f.name + "'";
+        for (std::size_t j = 0; j < i; ++j) {
+            if (_functions[j].name == f.name) {
+                reader.error(where, "catalogued more than once");
+                break;
+            }
+        }
+        checkContexts(f.contexts, where);
+        for (const KernelCatalogueOverload& o : f.overloads) {
+            checkContexts(o.contexts, where);
         }
     }
 }

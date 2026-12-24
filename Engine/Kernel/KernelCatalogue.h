@@ -47,7 +47,12 @@ struct KernelCatalogueParameter {
     bool output = false;
     // Matches KernelParameter::constant: the argument must be a literal.
     bool constant = false;
+    // The value used when the argument is left out, in kernel spelling; empty when it is required.
+    // Only trailing parameters have one.
+    std::string defaultValue;
     std::string description;
+
+    bool optional() const { return !defaultValue.empty(); }
 };
 
 struct KernelCatalogueOverload {
@@ -107,6 +112,7 @@ public:
     static const KernelCatalogue& instance();
 
     /// Parses a catalogue document. Problems are collected in errors() and the offending entry is skipped.
+    /// A repeated function name and a context id that names no context are reported too.
     explicit KernelCatalogue(const QByteArray& json);
 
     /// Empty when the document parsed cleanly.

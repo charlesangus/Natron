@@ -171,6 +171,23 @@ public:
     typedef std::shared_ptr<const TransformProcessor> TransformProcessorPtr;
 
     /**
+     * @brief The file OpenColorIO opens for the name a FileTransform has.
+     **/
+    struct TransformFile {
+        // Empty when there is no such file.
+        std::string path;
+        // Set when the file is inside the config's archive, where path is not one on disk.
+        OCIO_NAMESPACE::ConstConfigIOProxyRcPtr archive;
+        // Of the archived file's content.
+        std::string archiveHash;
+
+        /**
+         * @brief The content of a file inside the archive; empty for one on disk or on failure.
+         **/
+        std::vector<unsigned char> archivedBytes() const;
+    };
+
+    /**
      * @brief How many transform processors stay cached; past it the least recently used is dropped.
      * A caller holding a dropped processor keeps it alive until it lets go.
      **/
@@ -266,6 +283,15 @@ public:
     TransformProcessorPtr getTransformProcessor(const OCIO_NAMESPACE::ConstTransformRcPtr& transform,
                                                 const std::vector<std::pair<std::string, std::string>>& context,
                                                 std::string* error = 0) const;
+
+    /**
+     * @brief Finds the file a FileTransform named \p src opens in the loaded config, as
+     * getTransformProcessor() does with the same \p context: variables in the name are expanded,
+     * and a relative name is looked for along the config's search path. OpenColorIO remembers
+     * which files exist until reloadFile().
+     **/
+    TransformFile findTransformFile(const std::string& src,
+                                    const std::vector<std::pair<std::string, std::string>>& context) const;
 
     /**
      * @brief Makes the next processor of a transform naming the file \p path read it from disk

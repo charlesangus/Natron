@@ -25,12 +25,17 @@
 
 #include "OCIOFileTransform.h"
 
+#include <cstddef>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QDateTime>
+#include <QFile>
 #include <QFileInfo>
 #include <QString>
 
@@ -38,82 +43,110 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Icc/IccProfile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/ProjectColorManagement.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
 
 struct IccInspection {
-    qint64 size;
+    // Both unset for a file inside the config's archive, whose content hash is in the key.
+    qint64 size = 0;
     QDateTime modified;
-    bool readable;
-    IccProfile::Kind kind;
-    // The reason the file is not a profile, or the profile's unsupportedReason().
-    QString detail;
+    // Empty when OpenColorIO reads the file right.
+    std::string refusal;
 };
 
-// Shared by every node, so that Reload on one forgets the file for all.
+// Keyed by the resolved path, then the hash of an archived file. Shared by every node, so that
+// Reload on one forgets the file for all.
+typedef std::pair<std::string, std::string> InspectionKey;
 std::mutex iccInspectionsMutex;
-std::map<std::string, IccInspection> iccInspections;
+std::map<InspectionKey, IccInspection> iccInspections;
+
+const std::size_t kIccSignatureEnd = 40;
 
 bool
-isIccFileName(const QFileInfo& info)
+hasIccSignature(const unsigned char* data,
+                std::size_t size)
 {
-    const QString suffix = info.suffix().toLower();
+    return (size >= kIccSignatureEnd) && (std::memcmp(data + kIccSignatureEnd - 4, "acsp", 4) == 0);
+}
+
+bool
+isIccFileName(const QString& path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
 
     return (suffix == QLatin1String("icc")) || (suffix == QLatin1String("icm")) || (suffix == QLatin1String("pf"));
 }
 
-} // namespace
-
+// OpenColorIO tries its ICC reader on any file that no reader for the suffix can load, so the
+// signature tells a profile whatever its name. The suffix still tells a damaged one.
 std::string
-OCIOFileTransformOp::iccRefusal(const std::string& path)
+inspect(const ProjectColorManagement::TransformFile& file)
 {
-    const QString qpath = QString::fromStdString(path);
-    const QFileInfo info(qpath);
-
-    if (!isIccFileName(info) || !info.isFile()) {
-        return std::string();
-    }
-    const qint64 size = info.size();
-    const QDateTime modified = info.lastModified();
-    IccInspection found;
-    bool cached = false;
-    {
-        std::lock_guard<std::mutex> lock(iccInspectionsMutex);
-        const std::map<std::string, IccInspection>::const_iterator it = iccInspections.find(path);
-        if ((it != iccInspections.end()) && (it->second.size == size) && (it->second.modified == modified)) {
-            found = it->second;
-            cached = true;
+    const QString path = QString::fromStdString(file.path);
+    QString readError;
+    IccProfile::Ptr profile;
+    if (file.archive) {
+        const IccProfile::Bytes bytes = file.archivedBytes();
+        if (!hasIccSignature(bytes.data(), bytes.size()) && !isIccFileName(path)) {
+            return std::string();
         }
-    }
-    if (!cached) {
-        found.size = size;
-        found.modified = modified;
-        QString readError;
-        const IccProfile::Ptr profile = IccProfile::fromFile(qpath, &readError);
-        found.readable = profile != nullptr;
-        found.kind = profile ? profile->kind() : IccProfile::eKindUnsupported;
-        found.detail = profile ? profile->unsupportedReason() : readError;
-        std::lock_guard<std::mutex> lock(iccInspectionsMutex);
-        iccInspections[path] = found;
-    }
-    if (found.readable && (found.kind == IccProfile::eKindMatrix)) {
-        return std::string();
+        profile = IccProfile::fromBytes(bytes, path, &readError);
+    } else {
+        QFile onDisk(path);
+        const QByteArray start = onDisk.open(QIODevice::ReadOnly) ? onDisk.read(kIccSignatureEnd) : QByteArray();
+        if (!hasIccSignature(reinterpret_cast<const unsigned char*>(start.constData()), static_cast<std::size_t>(start.size())) && !isIccFileName(path)) {
+            return std::string();
+        }
+        profile = IccProfile::fromFile(path, &readError);
     }
     QString what;
-    if (!found.readable) {
-        what = EffectInstance::tr("not a profile that can be read (%1)").arg(found.detail);
-    } else if (found.kind == IccProfile::eKindHybrid) {
+    if (!profile) {
+        what = EffectInstance::tr("not a profile that can be read (%1)").arg(readError);
+    } else if (profile->kind() == IccProfile::eKindMatrix) {
+        return std::string();
+    } else if (profile->kind() == IccProfile::eKindHybrid) {
         what = EffectInstance::tr("a hybrid profile, with lookup tables as well as a matrix and curves");
-    } else if (found.kind == IccProfile::eKindLut) {
+    } else if (profile->kind() == IccProfile::eKindLut) {
         what = EffectInstance::tr("a lookup-table profile");
     } else {
-        what = EffectInstance::tr("an unsupported profile (%1)").arg(found.detail);
+        what = EffectInstance::tr("an unsupported profile (%1)").arg(profile->unsupportedReason());
     }
 
-    return EffectInstance::tr("%1 is %2. This node reads matrix profiles only.").arg(qpath, what).toStdString();
+    return EffectInstance::tr("%1 is %2. This node reads matrix profiles only.").arg(path, what).toStdString();
 }
+
+// The message for an ICC profile that OpenColorIO would misread, or empty.
+std::string
+iccRefusal(const ProjectColorManagement::TransformFile& file)
+{
+    IccInspection now;
+    if (!file.archive) {
+        const QFileInfo info(QString::fromStdString(file.path));
+        if (file.path.empty() || !info.isFile()) {
+            return std::string();
+        }
+        now.size = info.size();
+        now.modified = info.lastModified();
+    }
+    const InspectionKey key(file.path, file.archiveHash);
+    {
+        std::lock_guard<std::mutex> lock(iccInspectionsMutex);
+        const std::map<InspectionKey, IccInspection>::const_iterator it = iccInspections.find(key);
+        if ((it != iccInspections.end()) && (it->second.size == now.size) && (it->second.modified == now.modified)) {
+            return it->second.refusal;
+        }
+    }
+    now.refusal = inspect(file);
+    std::lock_guard<std::mutex> lock(iccInspectionsMutex);
+    iccInspections[key] = now;
+
+    return now.refusal;
+}
+
+} // namespace
 
 void
 OCIOFileTransformOp::clearIccInspections()
@@ -125,7 +158,8 @@ OCIOFileTransformOp::clearIccInspections()
 OCIOFileTransformOp::Params
 OCIOFileTransformOp::bake(const KnobReader& reader) const
 {
-    const std::string refusal = iccRefusal(files.path());
+    const ProjectColorManagementPtr manager = ocio.colorManagement();
+    const std::string refusal = manager ? iccRefusal(manager->findTransformFile(files.path(), ocio.contextVariables(reader.time()))) : std::string();
 
     if (!refusal.empty()) {
         Params refused;

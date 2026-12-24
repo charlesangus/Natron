@@ -87,6 +87,18 @@ setError(std::string* error,
     }
 }
 
+OCIO::ConstContextRcPtr
+contextWith(const OCIO::ConstConfigRcPtr& config,
+            const std::vector<std::pair<std::string, std::string>>& variables)
+{
+    const OCIO::ContextRcPtr context = config->getCurrentContext()->createEditableCopy();
+    for (std::size_t i = 0; i < variables.size(); ++i) {
+        context->setStringVar(variables[i].first.c_str(), variables[i].second.c_str());
+    }
+
+    return context;
+}
+
 struct RgbEncoding {
     double primaries[3][2];
     double gamma;
@@ -1215,11 +1227,7 @@ ProjectColorManagement::getConversionProcessor(const std::string& src,
         if (context.empty()) {
             processor = config->getProcessor(src.c_str(), dst.c_str());
         } else {
-            OCIO::ContextRcPtr editable = config->getCurrentContext()->createEditableCopy();
-            for (std::size_t i = 0; i < context.size(); ++i) {
-                editable->setStringVar(context[i].first.c_str(), context[i].second.c_str());
-            }
-            processor = config->getProcessor(editable, src.c_str(), dst.c_str());
+            processor = config->getProcessor(contextWith(config, context), src.c_str(), dst.c_str());
         }
         cpu = processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
     } catch (const std::exception&) {
@@ -1277,11 +1285,7 @@ ProjectColorManagement::getTransformProcessor(const OCIO::ConstTransformRcPtr& t
     std::shared_ptr<TransformProcessor> result = std::make_shared<TransformProcessor>();
     try {
         const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
-        OCIO::ContextRcPtr editable = config->getCurrentContext()->createEditableCopy();
-        for (std::size_t i = 0; i < context.size(); ++i) {
-            editable->setStringVar(context[i].first.c_str(), context[i].second.c_str());
-        }
-        result->processor = config->getProcessor(editable, transform, OCIO::TRANSFORM_DIR_FORWARD);
+        result->processor = config->getProcessor(contextWith(config, context), transform, OCIO::TRANSFORM_DIR_FORWARD);
         result->cpu = result->processor->getOptimizedCPUProcessor(OCIO::BIT_DEPTH_F32, OCIO::BIT_DEPTH_F32, OCIO::OPTIMIZATION_DEFAULT);
     } catch (const std::exception& e) {
         if (error) {
@@ -1311,6 +1315,45 @@ ProjectColorManagement::getTransformProcessor(const OCIO::ConstTransformRcPtr& t
     }
 
     return shared;
+}
+
+std::vector<unsigned char>
+ProjectColorManagement::TransformFile::archivedBytes() const
+{
+    if (!archive) {
+        return std::vector<unsigned char>();
+    }
+    try {
+        return archive->getLutData(path.c_str());
+    } catch (const std::exception&) {
+        return std::vector<unsigned char>();
+    }
+}
+
+ProjectColorManagement::TransformFile
+ProjectColorManagement::findTransformFile(const std::string& src,
+                                          const std::vector<std::pair<std::string, std::string>>& context) const
+{
+    TransformFile found;
+    const OCIO::ConstConfigRcPtr config = getConfig();
+    if (!config || src.empty()) {
+        return found;
+    }
+    try {
+        const OCIO::ConstContextRcPtr resolver = contextWith(config, context);
+        found.path = resolver->resolveFileLocation(src.c_str());
+        const OCIO::ConstConfigIOProxyRcPtr archive = resolver->getConfigIOProxy();
+        if (archive) {
+            found.archiveHash = archive->getFastLutFileHash(found.path.c_str());
+            if (!found.archiveHash.empty()) {
+                found.archive = archive;
+            }
+        }
+    } catch (const std::exception&) {
+        return TransformFile();
+    }
+
+    return found;
 }
 
 std::size_t

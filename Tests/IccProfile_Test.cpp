@@ -25,7 +25,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 #include <lcms2.h>
 
@@ -252,12 +254,114 @@ TEST(IccProfile, CorruptTagDirectoryNeverCrashes)
     }
 }
 
-TEST(IccProfile, OversizedDescriptionIsBounded)
+TEST(IccProfile, OversizedDescriptionIsLeftOut)
 {
-    Bytes bytes = IccTestProfiles::monitorRgb();
-    const IccProfile::Ptr p = load(bytes);
+    const IccProfile::Ptr fits = load(IccTestProfiles::monitorWithDescription(1000));
+    ASSERT_TRUE(fits.get() != nullptr);
+    EXPECT_EQ(1000, fits->description().size());
+    const std::size_t lengths[] = { 1025, 100000 };
+    for (const std::size_t length : lengths) {
+        const IccProfile::Ptr p = load(IccTestProfiles::monitorWithDescription(length));
+        ASSERT_TRUE(p.get() != nullptr) << length;
+        EXPECT_EQ(IccProfile::eKindMatrix, p->kind()) << length;
+        EXPECT_TRUE(p->description().isEmpty()) << length << ": " << p->description().size();
+    }
+}
+
+TEST(IccProfile, AnyTableBesideAMatrixIsHybrid)
+{
+    const IccProfile::Ptr inverse = load(IccTestProfiles::matrixWithPcsToDevice());
+    ASSERT_TRUE(inverse.get() != nullptr);
+    EXPECT_EQ(IccProfile::eKindHybrid, inverse->kind());
+    EXPECT_FALSE(inverse->hasTable(0, true));
+    EXPECT_TRUE(inverse->hasTable(0, false));
+
+    const IccProfile::Ptr floating = load(IccTestProfiles::matrixWithFloatTable());
+    ASSERT_TRUE(floating.get() != nullptr);
+    EXPECT_EQ(IccProfile::eKindHybrid, floating->kind());
+    EXPECT_TRUE(floating->hasTable(0, true));
+    EXPECT_FALSE(floating->hasTable(0, false));
+}
+
+TEST(IccProfile, ADamagedFloatTableFailsTheLoad)
+{
+    Bytes bytes = IccTestProfiles::matrixWithFloatTable();
+    const char element[] = "matf";
+    const Bytes::iterator at = std::search(bytes.begin(), bytes.end(), element, element + 4);
+    ASSERT_TRUE(at != bytes.end());
+    *at = 'x';
+    QString error;
+    EXPECT_TRUE(IccProfile::fromBytes(bytes, QStringLiteral("float.icc"), &error).get() == nullptr);
+    EXPECT_TRUE(error.contains(QLatin1String("float.icc"))) << error.toStdString();
+    EXPECT_TRUE(error.contains(QLatin1String("D2B0"))) << error.toStdString();
+}
+
+namespace {
+
+// How far the profile's white moves, in dE76, between relative and absolute colorimetric in lcms2.
+double
+absoluteShiftOfWhite(const IccProfile& profile)
+{
+    Handle h(profile);
+    cmsHPROFILE lab = cmsCreateLab4Profile(nullptr);
+    const double white[3] = { 1., 1., 1. };
+    double out[2][3] = { { 0., 0., 0. }, { 0., 0., 0. } };
+    const cmsUInt32Number intents[2] = { INTENT_RELATIVE_COLORIMETRIC, INTENT_ABSOLUTE_COLORIMETRIC };
+    for (int i = 0; i < 2; ++i) {
+        const cmsHTRANSFORM t = cmsCreateTransform(h.h, TYPE_RGB_DBL, lab, TYPE_Lab_DBL, intents[i], cmsFLAGS_NOOPTIMIZE);
+        EXPECT_TRUE(t != nullptr);
+        if (t != nullptr) {
+            cmsDoTransform(t, white, out[i], 1);
+            cmsDeleteTransform(t);
+        }
+    }
+    cmsCloseProfile(lab);
+    return std::sqrt((out[0][0] - out[1][0]) * (out[0][0] - out[1][0]) + (out[0][1] - out[1][1]) * (out[0][1] - out[1][1]) + (out[0][2] - out[1][2]) * (out[0][2] - out[1][2]));
+}
+
+} // namespace
+
+TEST(IccProfile, PaperSimulationIsVisibleWhenAbsoluteColorimetricMovesWhite)
+{
+    const struct {
+        const char* name;
+        Bytes bytes;
+        bool visible;
+    } cases[] = {
+        { "monitor", IccTestProfiles::monitorRgb(), false },
+        { "printer", IccTestProfiles::printerRgbLut(), true },
+        { "version 2 display tables", IccTestProfiles::displayLutVersion2(), false },
+        { "version 2 output matrix", IccTestProfiles::outputMatrixVersion2(), true },
+        { "perceptual only", IccTestProfiles::printerPerceptualOnly(), true },
+    };
+    for (const auto& c : cases) {
+        const IccProfile::Ptr p = load(c.bytes);
+        ASSERT_TRUE(p.get() != nullptr) << c.name;
+        EXPECT_EQ(c.visible, p->paperSimulationVisible()) << c.name;
+        EXPECT_EQ(!c.visible, p->whiteIsD50()) << c.name;
+        const double shift = absoluteShiftOfWhite(*p);
+        EXPECT_EQ(c.visible, shift > 0.5) << c.name << ": " << shift;
+    }
+}
+
+TEST(IccProfile, APrinterWithoutARelativeTableTakesThePerceptualBlack)
+{
+    const IccProfile::Ptr p = load(IccTestProfiles::printerPerceptualOnly());
     ASSERT_TRUE(p.get() != nullptr);
-    EXPECT_LE(p->description().size(), 1024);
+    EXPECT_EQ(IccProfile::eKindLut, p->kind());
+    EXPECT_FALSE(p->hasTable(1, true));
+    EXPECT_TRUE(p->hasBlack());
+    EXPECT_NEAR(3., p->black().L, 0.5);
+}
+
+TEST(IccProfile, CmykWithoutPcsToDeviceTablesIsUnsupported)
+{
+    const IccProfile::Ptr p = load(IccTestProfiles::cmykWithoutPcsToDevice());
+    ASSERT_TRUE(p.get() != nullptr);
+    EXPECT_EQ(IccProfile::eKindUnsupported, p->kind());
+    EXPECT_FALSE(p->isProofOnly());
+    EXPECT_FALSE(p->canProof());
+    EXPECT_TRUE(p->unsupportedReason().contains(QLatin1String("both directions"))) << p->unsupportedReason().toStdString();
 }
 
 namespace {

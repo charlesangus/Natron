@@ -818,6 +818,25 @@ TEST(IccBakeService, ShutdownDoesNotWaitForABusyPool)
     EXPECT_EQ(0, baker.bakes(keyOf(d, kCoarse)));
 }
 
+TEST(IccBakeService, ShutdownLetsGoOfTheCachedCubes)
+{
+    PoolSize pool(4);
+    Latch finished;
+    std::weak_ptr<const IccCube> fine;
+    IccBakeService service;
+    service.request(IccBakeService::newClient(), descriptionOf(1.), [&](const Result& r) {
+        if (r.isFinal) {
+            fine = r.cube;
+            finished.open();
+        }
+    });
+    ASSERT_TRUE(finished.wait());
+    drainPool();
+    EXPECT_FALSE(fine.expired());
+    service.shutdown();
+    EXPECT_TRUE(fine.expired());
+}
+
 TEST(IccBakeService, ShutdownDuringRealBakes)
 {
     PoolSize pool(4);

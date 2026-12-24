@@ -48,7 +48,7 @@ public:
 
     enum Kind {
         eKindMatrix, ///< matrix and tone curves only
-        eKindLut, ///< device-to-PCS tables only
+        eKindLut, ///< tables and no matrix
         eKindHybrid, ///< tables and matrix/tone curves: lcms2 only, OpenColorIO would use the matrix
         eKindUnsupported, ///< see unsupportedReason()
     };
@@ -86,7 +86,8 @@ public:
     };
 
     // Rendering intents as in ICC: 0 perceptual, 1 relative colorimetric, 2 saturation,
-    // 3 absolute colorimetric. Absolute colorimetric reads the relative tables.
+    // 3 absolute colorimetric. Absolute colorimetric reads the relative A2B and B2A tables, but has
+    // floating-point ones of its own.
     enum {
         kIntentCount = 4
     };
@@ -140,23 +141,24 @@ public:
     bool canProof() const { return _kind != eKindUnsupported && (_space == eSpaceRgb || _space == eSpaceCmyk); }
 
     /**
-     * @brief Whether the profile carries a table for @p intent (0 to 3). @p deviceToPcs selects the
-     * A2B tag over the B2A tag.
+     * @brief Whether the profile carries a table for @p intent (0 to 3), as integers or in floating
+     * point. @p deviceToPcs selects the A2B and D2B tags over the B2A and B2D tags.
      **/
     bool hasTable(int intent, bool deviceToPcs) const;
 
-    // Paper white and the darkest ink, in absolute colorimetric Lab (D50). A profile without a
-    // black reports hasBlack() false and L 0.
+    // Paper white and the darkest ink, in absolute colorimetric Lab (D50). The white is the one
+    // lcms2 scales absolute colorimetric by, so a version 2 display profile's is always D50. A
+    // profile without a black reports hasBlack() false and L 0.
     const Lab& paperWhite() const { return _paperWhite; }
     const Lab& black() const { return _black; }
     bool hasBlack() const { return _hasBlack; }
     bool whiteIsD50() const { return _whiteIsD50; }
 
     /**
-     * @brief False when paper simulation could not change what the profile shows: no black, or a
-     * D50 white.
+     * @brief False when simulating the paper could not change what the profile shows, because its
+     * white is D50. The tint of any other white shows with or without a black.
      **/
-    bool paperSimulationVisible() const { return _hasBlack && !_whiteIsD50; }
+    bool paperSimulationVisible() const { return !_whiteIsD50; }
 
 private:
     IccProfile();

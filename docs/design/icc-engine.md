@@ -21,6 +21,11 @@ tables and a matrix loads as its matrix, without a warning, and can then be wron
 So the Engine reads every profile's tags with lcms2 first, and a profile with tables is never
 given to OpenColorIO.
 
+A file's suffix does not decide whether OpenColorIO reads it as a profile. It tries the readers for
+the suffix first, and when none can load the file, every other reader it has, the ICC one included.
+That one needs only the `acsp` signature at byte 36 and does not look for tables, so a profile
+saved as `printer.profile`, or without a suffix, still loads as its matrix.
+
 ## Profiles
 
 `IccProfile` is immutable and holds the profile bytes, their SHA-256, the description, class,
@@ -33,18 +38,27 @@ truncated or damaged; nothing is substituted.
 `kind()` is one of:
 
 - **matrix**: matrix and tone curves only;
-- **LUT**: device-to-PCS tables only. A CMYK profile with tables is of this kind;
-- **hybrid**: tables and matrix with curves;
+- **LUT**: tables and no matrix. An RGB profile needs a device-to-PCS table; a CMYK profile needs
+  tables in both directions;
+- **hybrid**: a matrix with curves and any table, even in one direction only;
 - **unsupported**, with `unsupportedReason()`: device link, named colour, abstract, grey, Lab,
-  other colour or connection spaces, CMYK without tables, RGB with neither tables nor a matrix.
+  other colour or connection spaces, CMYK without tables in both directions, RGB with neither
+  device-to-PCS tables nor a matrix.
+
+Tables are the integer ones (`A2B0`-`A2B2`, `B2A0`-`B2A2`) and the floating-point ones
+(`D2B0`-`D2B3`, `B2D0`-`B2D3`), which lcms2 prefers. All of them are read when the profile is
+loaded, so a damaged one fails there and not when a transform is made.
 
 `builtin()` returns sRGB, an Adobe RGB (1998) compatible profile and Display P3, embedded in the
 library so tests and background threads need no resource path.
 
-`paperWhite()` and `black()` are in absolute colorimetric Lab. A matrix profile's media white is
-its display white, not paper, so its paper white is reported as D50, and a profile without a
-black has `hasBlack()` false. `paperSimulationVisible()` is false for both: paper simulation
-cannot change what they show, and a UI can say so.
+`paperWhite()` and `black()` are in absolute colorimetric Lab. The white follows lcms2's rule: D50
+for a version 2 display profile, whose tag is often the display's own white, and for a profile
+without the tag; the tag's value for any other, matrix profiles included. lcms2 finds no black for
+an RGB profile without a relative table, so the black is then that of the perceptual table, which
+is the one its conversions use. A profile without a black has `hasBlack()` false.
+`paperSimulationVisible()` is false when the white is D50, and a UI can then say that simulating
+the paper changes nothing. Any other white tints the picture, with or without a black.
 
 ## Which kind goes where
 
@@ -53,14 +67,18 @@ cannot change what they show, and a UI can say so.
 | Picture encoding | RGB: matrix, LUT or hybrid |
 | File profile (`toFile`) | RGB: matrix, LUT or hybrid |
 | Monitor profile (`toMonitor`) | RGB: matrix, LUT or hybrid |
-| Paper profile (`proof`) and distance target | RGB, or CMYK with tables |
+| Paper profile (`proof`) and distance target | RGB, or CMYK with tables in both directions |
 | `OCIOFileTransform` node | matrix only |
 
-`OCIOFileTransform` checks `.icc`, `.icm` and `.pf` files with `IccProfile` before OpenColorIO
-sees them. A hybrid, LUT, unsupported or unreadable profile sets a node error that says which it is
-and that the node reads matrix profiles only. The inspection is cached by path, size and
-modification time, and Reload clears it. A role that gets the wrong kind makes the maker return
-null with an error naming the profile and the role.
+`OCIOFileTransform` checks a profile with `IccProfile` before OpenColorIO sees it. The file checked
+is the one OpenColorIO will open: `ProjectColorManagement::findTransformFile` expands the context
+variables in the name and looks along the config's search path, and inside the config when that is
+an archive. Any file with the ICC signature is a profile, and so is any `.icc`, `.icm` or `.pf`
+file, which catches a damaged one. A hybrid, LUT, unsupported or unreadable profile sets a node
+error that says which it is and that the node reads matrix profiles only. The outcome is cached for
+every file, profile or not, by path, size and modification time (by path and content hash inside an
+archive), and Reload clears it. A role that gets the wrong kind makes the maker return null with an
+error naming the profile and the role.
 
 ## Transforms
 
@@ -178,8 +196,8 @@ ignored. The callback gets the 33-point cube and then the 65-point one. Each `Re
   A cached 65-point cube gives one callback; a cached 33-point cube is not baked again.
 - A failure is the last callback and is not remembered, so the next request tries again.
 - `shutdown()` cancels every bake, waits for those running (a slice at most) and for running
-  callbacks, not for work the pool has not started, and ignores later requests. `AppManager` shuts
-  the application's `global()` service down.
+  callbacks, not for work the pool has not started, lets the cached cubes go and ignores later
+  requests. `AppManager` shuts the application's `global()` service down.
 
 Callbacks should be short, must not throw, and must not wait for a lock a caller of `withdraw()` or
 `shutdown()` may hold.

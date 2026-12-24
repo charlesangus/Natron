@@ -445,6 +445,12 @@ IccBakeService::shutdown()
     for (const auto& entry : state->clients) {
         state->dropRequestLocked(entry.second, &after);
     }
+    // Every bake has lost its clients and is cancelled, so none adds a cube after this.
+    for (auto& entry : state->cache) {
+        after.droppedCubes.push_back(std::move(entry.second));
+    }
+    state->cache.clear();
+    state->cachedBytes = 0;
     const std::thread::id self = std::this_thread::get_id();
     state->idle.wait(lock, [&state, self]() {
         return std::all_of(state->busyThreads.begin(), state->busyThreads.end(), [self](std::thread::id id) { return id == self; });

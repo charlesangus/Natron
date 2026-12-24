@@ -70,20 +70,15 @@ struct OCIOFileTransformOp
     OCIO_NAMESPACE::ConstTransformRcPtr transform(const KnobReader& reader) const;
 
     /**
-     * @brief Params of OcioOp, except that an ICC profile (.icc, .icm, .pf) that is not a matrix
-     * profile gives an error and no processor, so the input passes through: OpenColorIO would
-     * apply only the matrix and curves of a hybrid profile and cannot read a table.
+     * @brief Params of OcioOp, except that an ICC profile that is not a matrix profile gives an
+     * error and no processor, so the input passes through: OpenColorIO would apply only the matrix
+     * and curves of a hybrid profile and cannot read a table. The file checked is the one
+     * OpenColorIO finds for the name, and it is a profile by its content, or by a .icc, .icm or
+     * .pf suffix. What is found is kept by path, size and modification time.
      **/
     Params bake(const KnobReader& reader) const;
 
-    /**
-     * @brief The message for an ICC profile at \p path that OpenColorIO would misread, or empty
-     * for any other file, a matrix profile or a file that does not exist. Cached by path, size
-     * and modification time.
-     **/
-    static std::string iccRefusal(const std::string& path);
-
-    // Forgets what iccRefusal() read of every file.
+    // Forgets what bake() found of every file.
     static void clearIccInspections();
 
     OcioFileKnobs files;

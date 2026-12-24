@@ -354,11 +354,16 @@ namespace {
         check(written != 0, "description write");
     }
 
-    void writePrinterTables(cmsHPROFILE profile, bool cmyk)
+    void writePaperWhite(cmsHPROFILE profile)
     {
         const PrinterModel& m = model();
         const cmsCIEXYZ paper = { m.white.v[0], m.white.v[1], m.white.v[2] };
         check(cmsWriteTag(profile, cmsSigMediaWhitePointTag, &paper) != 0, "media white write");
+    }
+
+    void writePrinterTables(cmsHPROFILE profile, bool cmyk)
+    {
+        writePaperWhite(profile);
         for (int intent = 0; intent < 2; ++intent) {
             const cmsTagSignature a2b = intent == 0 ? cmsSigAToB0Tag : cmsSigAToB1Tag;
             const cmsTagSignature b2a = intent == 0 ? cmsSigBToA0Tag : cmsSigBToA1Tag;
@@ -408,21 +413,26 @@ namespace {
         return p;
     }
 
+    cmsHPROFILE newMonitorProfile(const char* description)
+    {
+        const cmsCIExyY d65 = { 0.3127, 0.3290, 1.0 };
+        const cmsCIExyYTRIPLE primaries = { { 0.680, 0.320, 1.0 }, { 0.265, 0.690, 1.0 }, { 0.150, 0.060, 1.0 } };
+        const cmsFloat64Number srgbCurve[5] = { 2.4, 1. / 1.055, 0.055 / 1.055, 1. / 12.92, 0.04045 };
+        cmsToneCurve* curve = cmsBuildParametricToneCurve(nullptr, 4, srgbCurve);
+        check(curve != nullptr, "tone curve");
+        cmsHPROFILE p = newMatrixProfile(d65, primaries, curve);
+        cmsFreeToneCurve(curve);
+        cmsSetDeviceClass(p, cmsSigDisplayClass);
+        writeDescription(p, description);
+        return p;
+    }
+
 } // namespace
 
 Bytes
 monitorRgb()
 {
-    const cmsCIExyY d65 = { 0.3127, 0.3290, 1.0 };
-    const cmsCIExyYTRIPLE primaries = { { 0.680, 0.320, 1.0 }, { 0.265, 0.690, 1.0 }, { 0.150, 0.060, 1.0 } };
-    const cmsFloat64Number srgbCurve[5] = { 2.4, 1. / 1.055, 0.055 / 1.055, 1. / 12.92, 0.04045 };
-    cmsToneCurve* curve = cmsBuildParametricToneCurve(nullptr, 4, srgbCurve);
-    check(curve != nullptr, "tone curve");
-    cmsHPROFILE p = newMatrixProfile(d65, primaries, curve);
-    cmsFreeToneCurve(curve);
-    cmsSetDeviceClass(p, cmsSigDisplayClass);
-    writeDescription(p, "Test monitor RGB");
-    return save(p);
+    return save(newMonitorProfile("Test monitor RGB"));
 }
 
 Bytes
@@ -454,6 +464,85 @@ cmykOutput()
 {
     cmsHPROFILE p = newPrinterProfile(cmsSigCmykData, "Test printer CMYK");
     writePrinterTables(p, true);
+    return save(p);
+}
+
+Bytes
+monitorWithDescription(std::size_t length)
+{
+    return save(newMonitorProfile(std::string(length, 'x').c_str()));
+}
+
+Bytes
+matrixWithPcsToDevice()
+{
+    cmsHPROFILE p = newMonitorProfile("Test matrix with B2A0");
+    cmsSetPCS(p, cmsSigLabData);
+    writeTable(p, cmsSigBToA0Tag, 3, 3, kCmykGridA2B, pcsToRgbSampler, 0);
+    return save(p);
+}
+
+Bytes
+matrixWithFloatTable()
+{
+    cmsHPROFILE p = newMonitorProfile("Test matrix with D2B0");
+    const cmsFloat64Number swap[9] = { 0., 1., 0., 1., 0., 0., 0., 0., 1. };
+    cmsPipeline* pipeline = cmsPipelineAlloc(nullptr, 3, 3);
+    check(pipeline != nullptr, "pipeline allocation");
+    cmsStage* matrix = cmsStageAllocMatrix(nullptr, 3, 3, swap, nullptr);
+    check(matrix != nullptr, "matrix allocation");
+    check(cmsPipelineInsertStage(pipeline, cmsAT_END, matrix) != 0, "matrix insert");
+    const cmsBool written = cmsWriteTag(p, cmsSigDToB0Tag, pipeline);
+    cmsPipelineFree(pipeline);
+    check(written != 0, "floating-point table write");
+    return save(p);
+}
+
+Bytes
+displayLutVersion2()
+{
+    cmsHPROFILE p = newPrinterProfile(cmsSigRgbData, "Test display LUT");
+    cmsSetProfileVersion(p, 2.4);
+    cmsSetDeviceClass(p, cmsSigDisplayClass);
+    writePrinterTables(p, false);
+    const cmsCIEXYZ d65 = { 0.9505, 1., 1.0891 };
+    check(cmsWriteTag(p, cmsSigMediaWhitePointTag, &d65) != 0, "media white write");
+    return save(p);
+}
+
+Bytes
+outputMatrixVersion2()
+{
+    const cmsCIExyY d50 = { 0.3457, 0.3585, 1.0 };
+    const cmsCIExyYTRIPLE primaries = { { 0.64, 0.33, 1.0 }, { 0.21, 0.71, 1.0 }, { 0.15, 0.06, 1.0 } };
+    cmsToneCurve* curve = cmsBuildGamma(nullptr, kGamma);
+    check(curve != nullptr, "tone curve");
+    cmsHPROFILE p = newMatrixProfile(d50, primaries, curve);
+    cmsFreeToneCurve(curve);
+    cmsSetProfileVersion(p, 2.4);
+    cmsSetDeviceClass(p, cmsSigOutputClass);
+    writeDescription(p, "Test output matrix");
+    writePaperWhite(p);
+    return save(p);
+}
+
+Bytes
+printerPerceptualOnly()
+{
+    cmsHPROFILE p = newPrinterProfile(cmsSigRgbData, "Test printer perceptual");
+    writePaperWhite(p);
+    writeTable(p, cmsSigAToB0Tag, 3, 3, kRgbGridA2B, rgbToPcsSampler, 0);
+    writeTable(p, cmsSigBToA0Tag, 3, 3, kRgbGridB2A, pcsToRgbSampler, 0);
+    return save(p);
+}
+
+Bytes
+cmykWithoutPcsToDevice()
+{
+    cmsHPROFILE p = newPrinterProfile(cmsSigCmykData, "Test CMYK one way");
+    writePaperWhite(p);
+    writeTable(p, cmsSigAToB0Tag, 4, 3, kCmykGridA2B, cmykToPcsSampler, 0);
+    writeTable(p, cmsSigAToB1Tag, 4, 3, kCmykGridA2B, cmykToPcsSampler, 1);
     return save(p);
 }
 

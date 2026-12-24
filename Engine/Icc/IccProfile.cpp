@@ -187,8 +187,32 @@ sanitized(const QString& in)
     return out.trimmed();
 }
 
-const cmsTagSignature kDeviceToPcs[IccProfile::kIntentCount] = { cmsSigAToB0Tag, cmsSigAToB1Tag, cmsSigAToB2Tag, cmsSigAToB1Tag };
-const cmsTagSignature kPcsToDevice[IccProfile::kIntentCount] = { cmsSigBToA0Tag, cmsSigBToA1Tag, cmsSigBToA2Tag, cmsSigBToA1Tag };
+struct TableTag {
+    cmsTagSignature tag;
+    // Bits of IccProfile::_tables.
+    unsigned bits;
+};
+
+// Absolute colorimetric shares the relative integer tables. lcms2 takes a floating-point table of
+// the intent before any integer one.
+const TableTag kTableTags[] = {
+    { cmsSigAToB0Tag, 0x01u },
+    { cmsSigBToA0Tag, 0x02u },
+    { cmsSigAToB1Tag, 0x44u },
+    { cmsSigBToA1Tag, 0x88u },
+    { cmsSigAToB2Tag, 0x10u },
+    { cmsSigBToA2Tag, 0x20u },
+    { cmsSigDToB0Tag, 0x01u },
+    { cmsSigBToD0Tag, 0x02u },
+    { cmsSigDToB1Tag, 0x04u },
+    { cmsSigBToD1Tag, 0x08u },
+    { cmsSigDToB2Tag, 0x10u },
+    { cmsSigBToD2Tag, 0x20u },
+    { cmsSigDToB3Tag, 0x40u },
+    { cmsSigBToD3Tag, 0x80u },
+};
+const unsigned kDeviceToPcsBits = 0x55u;
+const unsigned kPcsToDeviceBits = 0xaau;
 
 bool
 isUsableXyz(const cmsCIEXYZ* xyz)
@@ -305,21 +329,16 @@ IccProfile::create(const Bytes& bytes, const QString& name, QString* error)
 
         // Every tag that classification or a later transform depends on is parsed here, so a
         // damaged table fails the load instead of a later transform.
-        for (int intent = 0; intent < 3; ++intent) {
-            const cmsTagSignature tags[2] = { kDeviceToPcs[intent], kPcsToDevice[intent] };
-            for (int dir = 0; dir < 2; ++dir) {
-                if (!cmsIsTag(h, tags[dir])) {
-                    continue;
-                }
-                if (cmsReadTag(h, tags[dir]) == nullptr) {
-                    err = failure(name, QStringLiteral("the profile is damaged"), QStringLiteral("unreadable colour table %1").arg(fourCC(tags[dir])));
-                    return Ptr();
-                }
-                p->_tables |= 1u << (intent * 2 + dir);
+        for (const TableTag& table : kTableTags) {
+            if (!cmsIsTag(h, table.tag)) {
+                continue;
             }
+            if (cmsReadTag(h, table.tag) == nullptr) {
+                err = failure(name, QStringLiteral("the profile is damaged"), QStringLiteral("unreadable colour table %1").arg(fourCC(table.tag)));
+                return Ptr();
+            }
+            p->_tables |= table.bits;
         }
-        // Absolute colorimetric uses the relative tables.
-        p->_tables |= ((p->_tables >> 2) & 3u) << 6;
 
         const cmsTagSignature matrixTags[6] = { cmsSigRedColorantTag, cmsSigGreenColorantTag, cmsSigBlueColorantTag, cmsSigRedTRCTag, cmsSigGreenTRCTag, cmsSigBlueTRCTag };
         int matrixPresent = 0;
@@ -334,7 +353,8 @@ IccProfile::create(const Bytes& bytes, const QString& name, QString* error)
             ++matrixPresent;
         }
         const bool hasMatrix = matrixPresent == 6;
-        const bool hasLut = (p->_tables & 0x15u) != 0;
+        const bool hasDeviceToPcs = (p->_tables & kDeviceToPcsBits) != 0;
+        const bool hasPcsToDevice = (p->_tables & kPcsToDeviceBits) != 0;
 
         if (p->_class == eClassDeviceLink) {
             p->_unsupportedReason = QStringLiteral("device link profile");
@@ -351,25 +371,26 @@ IccProfile::create(const Bytes& bytes, const QString& name, QString* error)
         } else if (p->_pcs == ePcsOther) {
             p->_unsupportedReason = QStringLiteral("unsupported connection space %1").arg(fourCC(pcsSig));
         } else if (p->_space == eSpaceCmyk) {
-            if (hasLut) {
+            if (hasDeviceToPcs && hasPcsToDevice) {
                 p->_kind = eKindLut;
             } else {
-                p->_unsupportedReason = QStringLiteral("CMYK profile without colour tables");
+                p->_unsupportedReason = QStringLiteral("CMYK profile without colour tables in both directions");
             }
-        } else if (hasLut && hasMatrix) {
+        } else if (hasMatrix && p->_tables != 0) {
             p->_kind = eKindHybrid;
-        } else if (hasLut) {
+        } else if (hasDeviceToPcs) {
             p->_kind = eKindLut;
         } else if (hasMatrix) {
             p->_kind = eKindMatrix;
         } else {
-            p->_unsupportedReason = QStringLiteral("RGB profile with neither colour tables nor matrix and tone curves");
+            p->_unsupportedReason = QStringLiteral("RGB profile with neither device-to-PCS colour tables nor matrix and tone curves");
         }
 
-        // A matrix profile's media white tag is its display white (D65 in the compact sRGB
-        // profiles), not paper; absolute colorimetric only scales table profiles by it.
+        // lcms2 ignores the media white of a version 2 display profile, which is often the
+        // display's own (D65) and not that of a paper.
+        const bool ignoresWhite = p->_class == eClassDisplay && cmsGetEncodedICCversion(h) < 0x4000000;
         cmsCIEXYZ white = *cmsD50_XYZ();
-        if (hasLut && cmsIsTag(h, cmsSigMediaWhitePointTag)) {
+        if (!ignoresWhite && cmsIsTag(h, cmsSigMediaWhitePointTag)) {
             const cmsCIEXYZ* tag = static_cast<const cmsCIEXYZ*>(cmsReadTag(h, cmsSigMediaWhitePointTag));
             if (!isUsableXyz(tag)) {
                 err = failure(name, QStringLiteral("the profile is damaged"), QStringLiteral("invalid media white point"));
@@ -384,7 +405,13 @@ IccProfile::create(const Bytes& bytes, const QString& name, QString* error)
 
         if (p->_kind != eKindUnsupported) {
             cmsCIEXYZ blackRel = { 0., 0., 0. };
-            if (cmsDetectBlackPoint(&blackRel, h, INTENT_RELATIVE_COLORIMETRIC, 0) && std::isfinite(blackRel.X) && std::isfinite(blackRel.Y) && std::isfinite(blackRel.Z) && blackRel.Y > 0.) {
+            bool detected = cmsDetectBlackPoint(&blackRel, h, INTENT_RELATIVE_COLORIMETRIC, 0) != 0;
+            // Without a relative table lcms2 converts through the perceptual one, but detects
+            // no black.
+            if (!detected && !p->hasTable(INTENT_RELATIVE_COLORIMETRIC, true)) {
+                detected = cmsDetectBlackPoint(&blackRel, h, INTENT_PERCEPTUAL, 0) != 0;
+            }
+            if (detected && std::isfinite(blackRel.X) && std::isfinite(blackRel.Y) && std::isfinite(blackRel.Z) && blackRel.Y > 0.) {
                 const cmsCIEXYZ* d50 = cmsD50_XYZ();
                 const cmsCIEXYZ blackAbs = { blackRel.X * white.X / d50->X, blackRel.Y * white.Y / d50->Y, blackRel.Z * white.Z / d50->Z };
                 cmsXYZ2Lab(cmsD50_XYZ(), &lab, &blackAbs);

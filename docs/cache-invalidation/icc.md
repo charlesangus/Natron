@@ -10,7 +10,7 @@ Paths are relative to `Engine/` unless stated. The design is in
 | Finished cubes | `IccBakeService::State::cache`, Icc/IccBakeService.cpp | In memory, least recently used, 64 MiB (`kDefaultCacheBytes`); gone at `shutdown()` |
 | Bakes in flight | `IccBakeService::State::jobs`, same file | One per key until it ends or its last waiting client leaves |
 | Display processors with a tail | `ProjectColorManagement::_displayTailLru`, ProjectColorManagement.cpp | `kDisplayTailCacheCapacity` (8) entries; cleared by a config load and by `reloadFile()` |
-| Inspected profiles of `OCIOFileTransform` | `iccInspections`, Nodes/OCIO/OCIOFileTransform.cpp | Process; cleared by the node's Reload |
+| Files inspected for `OCIOFileTransform` | `iccInspections`, Nodes/OCIO/OCIOFileTransform.cpp | Process; cleared by the node's Reload |
 
 ## Key
 
@@ -18,7 +18,7 @@ Paths are relative to `Engine/` unless stated. The design is in
 | --- | --- | --- | --- |
 | Finished cubes, bakes in flight | `IccCube::key()`: SHA-256 of format version, content, input profile hash, grid size, and per content the profiles' hashes, intents, effective black point compensation, simulation or distance scale (Icc/IccCube.cpp) | yes | yes: profiles enter by content hash, not path |
 | Display processors with a tail | plain key (source, display, view, look), the unit separator, and `DisplayTail::key()`, a SHA-256 of the input encoding and the stages' keys | yes | yes |
-| Inspected profiles | path, with size and modification time compared on a hit | path | a replaced file is read again when its size or time differs; Reload clears all |
+| Inspected files | the path OpenColorIO finds for the name, and the content hash of a file inside a config archive; for a file on disk, size and modification time are compared on a hit | path | a replaced file is read again when its size or time differs; Reload clears all |
 
 Two things keep OpenColorIO's own caches out of these keys:
 
@@ -33,6 +33,9 @@ Two things keep OpenColorIO's own caches out of these keys:
 
 ## Known limits
 
+- **The render hash follows the file knob's own path.** It holds the size and time of the file at
+  that path. A name that only the config's search path or a context variable turns into a file is
+  hashed as a missing file, so replacing the file that is found does not change the hash.
 - **Pipelines of the GPU path are not evicted when a tail changes.** A processor with a tail
   gives a new shader description, which compiles to a new entry of the pipeline cache described in
   [gpu.md](gpu.md). The entries of tails no longer in use stay until the cache is cleared. They are

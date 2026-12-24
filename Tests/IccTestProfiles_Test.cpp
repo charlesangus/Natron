@@ -137,6 +137,12 @@ TEST(IccTestProfiles, EveryProfileIsDeterministic)
     EXPECT_TRUE(IccTestProfiles::hybridRgb() == IccTestProfiles::hybridRgb());
     EXPECT_TRUE(IccTestProfiles::cmykOutput() == IccTestProfiles::cmykOutput());
     EXPECT_TRUE(IccTestProfiles::grey() == IccTestProfiles::grey());
+    EXPECT_TRUE(IccTestProfiles::matrixWithPcsToDevice() == IccTestProfiles::matrixWithPcsToDevice());
+    EXPECT_TRUE(IccTestProfiles::matrixWithFloatTable() == IccTestProfiles::matrixWithFloatTable());
+    EXPECT_TRUE(IccTestProfiles::displayLutVersion2() == IccTestProfiles::displayLutVersion2());
+    EXPECT_TRUE(IccTestProfiles::outputMatrixVersion2() == IccTestProfiles::outputMatrixVersion2());
+    EXPECT_TRUE(IccTestProfiles::printerPerceptualOnly() == IccTestProfiles::printerPerceptualOnly());
+    EXPECT_TRUE(IccTestProfiles::cmykWithoutPcsToDevice() == IccTestProfiles::cmykWithoutPcsToDevice());
 
     const IccTestProfiles::Bytes bytes = IccTestProfiles::printerRgbLut();
     ASSERT_GE(bytes.size(), static_cast<size_t>(128));

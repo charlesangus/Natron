@@ -20,6 +20,7 @@
 #ifndef NATRON_TESTS_ICCTESTPROFILES_H
 #define NATRON_TESTS_ICCTESTPROFILES_H
 
+#include <cstddef>
 #include <vector>
 
 // Synthetic ICC profiles built in memory with lcms2, byte-identical on every call. The printer
@@ -47,6 +48,25 @@ Bytes hybridRgb();
 
 // Output-class CMYK profile with A2B0/B2A0/A2B1/B2A1 over the same paper as the RGB printer.
 Bytes cmykOutput();
+
+// The monitor profile with a description of the given number of characters.
+Bytes monitorWithDescription(std::size_t length);
+
+// The monitor's matrix/TRC tags plus one table: a B2A0 alone, or a floating-point D2B0.
+Bytes matrixWithPcsToDevice();
+Bytes matrixWithFloatTable();
+
+// Version 2 display-class RGB profile with the printer's tables and a D65 media white.
+Bytes displayLutVersion2();
+
+// Version 2 output-class matrix/TRC profile with the printer's paper as its media white.
+Bytes outputMatrixVersion2();
+
+// The RGB printer with its A2B0/B2A0 tables only.
+Bytes printerPerceptualOnly();
+
+// The CMYK printer without its B2A tables.
+Bytes cmykWithoutPcsToDevice();
 
 // Display-class grey profile with a gamma 2.2 curve.
 Bytes grey();

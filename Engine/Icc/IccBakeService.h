@@ -137,7 +137,8 @@ public:
     /**
      * @brief Drops every request, cancels the bakes and waits for those running, which takes a
      * slice of a cube at most, and for running callbacks. It does not wait for work the pool has
-     * not started, so a busy pool cannot hold it up. Later requests are ignored.
+     * not started, so a busy pool cannot hold it up. The cached cubes are let go. Later requests
+     * are ignored.
      **/
     void shutdown();
 

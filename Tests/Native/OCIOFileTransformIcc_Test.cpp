@@ -46,6 +46,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/OCIO/OCIOFileTransform.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
@@ -122,6 +123,42 @@ protected:
     {
         return referenceProcessor(config(getApp()), fileTransform(path));
     }
+
+    // Saves a config that looks for files in the luts directory beside it, and loads it from
+    // there, or from an archive of the config and those files.
+    void loadConfigWithSearchPath(const QDir& root,
+                                  bool archive)
+    {
+        const std::string path = root.filePath(QString::fromUtf8(archive ? "config.ocioz" : "config.ocio")).toStdString();
+        {
+            const OCIO_NAMESPACE::ConfigRcPtr config = OCIO_NAMESPACE::Config::CreateRaw()->createEditableCopy();
+            config->setSearchPath("luts");
+            config->setWorkingDir(root.path().toStdString().c_str());
+            std::ofstream out(path.c_str(), std::ios::binary);
+            if (archive) {
+                config->archive(out);
+            } else {
+                config->serialize(out);
+            }
+            ASSERT_TRUE(out.good());
+        }
+        ProjectPtr project = getApp()->getProject();
+        KnobChoicePtr choice = project->getKnobByNameAndType<KnobChoice>("ocioConfig");
+        KnobStringBasePtr file = project->getKnobByNameAndType<KnobStringBase>("ocioConfigFile");
+        ASSERT_TRUE(bool(choice));
+        ASSERT_TRUE(bool(file));
+        choice->setValueFromID("Custom config", 0);
+        file->setValue(path);
+        ASSERT_EQ(path, project->getColorManagement()->getConfigSource());
+    }
+
+    void expectRefused(const ParityPair& pair,
+                       const std::string& what)
+    {
+        const QString message = persistentMessage(pair.native);
+        EXPECT_TRUE(message.contains(QString::fromUtf8("matrix profiles only"))) << what << ": " << message.toStdString();
+        expectProcessed(pair.native, pair.source, OCIO_NAMESPACE::ConstCPUProcessorRcPtr(), what);
+    }
 };
 
 TEST_F(OCIOFileTransformIccTest, AMatrixProfileGoesToOpenColorIO)
@@ -182,14 +219,97 @@ TEST_F(OCIOFileTransformIccTest, ReloadSwitchesBetweenTheOutcomesWhenTheFileIsRe
     ASSERT_TRUE(setKnobValue(pair.native, kOcioFileParamFile, path));
     EXPECT_FALSE(persistentMessage(pair.native).isEmpty());
     expectProcessed(pair.native, pair.source, OCIO_NAMESPACE::ConstCPUProcessorRcPtr(), "hybrid first");
+    ParityPair other = makePair();
+    ASSERT_TRUE(bool(other.native));
+    ASSERT_TRUE(setKnobValue(other.native, kOcioFileParamFile, path));
+    EXPECT_FALSE(persistentMessage(other.native).isEmpty());
+
+    // The file is the same, so each node must still say why it does nothing.
+    ASSERT_TRUE(pressReload(pair.native));
+    EXPECT_FALSE(persistentMessage(pair.native).isEmpty());
+    EXPECT_FALSE(persistentMessage(other.native).isEmpty());
 
     ASSERT_TRUE(writeBytes(path, IccTestProfiles::monitorRgb()));
     ASSERT_TRUE(pressReload(pair.native));
     EXPECT_TRUE(persistentMessage(pair.native).isEmpty()) << persistentMessage(pair.native).toStdString();
     expectProcessed(pair.native, pair.source, reference(path), "matrix after reload");
+    EXPECT_TRUE(persistentMessage(other.native).isEmpty()) << persistentMessage(other.native).toStdString();
+    expectProcessed(other.native, other.source, reference(path), "other node, matrix after reload");
 
     ASSERT_TRUE(writeBytes(path, IccTestProfiles::hybridRgb()));
     ASSERT_TRUE(pressReload(pair.native));
     EXPECT_FALSE(persistentMessage(pair.native).isEmpty());
     expectProcessed(pair.native, pair.source, OCIO_NAMESPACE::ConstCPUProcessorRcPtr(), "hybrid again");
+    EXPECT_FALSE(persistentMessage(other.native).isEmpty());
+    expectProcessed(other.native, other.source, OCIO_NAMESPACE::ConstCPUProcessorRcPtr(), "other node, hybrid again");
+}
+
+TEST_F(OCIOFileTransformIccTest, AHybridProfileIsAnErrorWhateverItsSuffix)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const char* const names[] = { "printer", "printer.icc.bak", "printer.profile", "printer.cube" };
+    for (const char* name : names) {
+        const std::string path = QDir(tmp.path()).filePath(QString::fromUtf8(name)).toStdString();
+        ASSERT_TRUE(writeBytes(path, IccTestProfiles::hybridRgb()));
+        ParityPair pair = makePair();
+        ASSERT_TRUE(bool(pair.native));
+        ASSERT_TRUE(setKnobValue(pair.native, kOcioFileParamFile, path));
+        expectRefused(pair, name);
+    }
+
+    const std::string matrix = QDir(tmp.path()).filePath(QString::fromUtf8("monitor.profile")).toStdString();
+    ASSERT_TRUE(writeBytes(matrix, IccTestProfiles::monitorRgb()));
+    ParityPair pair = makePair();
+    ASSERT_TRUE(bool(pair.native));
+    ASSERT_TRUE(setKnobValue(pair.native, kOcioFileParamFile, matrix));
+    EXPECT_TRUE(persistentMessage(pair.native).isEmpty()) << persistentMessage(pair.native).toStdString();
+    expectProcessed(pair.native, pair.source, reference(matrix), "matrix under another suffix");
+}
+
+TEST_F(OCIOFileTransformIccTest, AFileThatIsNoProfileGoesToOpenColorIO)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = QDir(tmp.path()).filePath(QString::fromUtf8("half.cube")).toStdString();
+    {
+        std::ofstream lut(path.c_str());
+        lut << "LUT_1D_SIZE 2\n0 0 0\n0.5 0.5 0.5\n";
+        ASSERT_TRUE(lut.good());
+    }
+    ParityPair pair = makePair();
+    ASSERT_TRUE(bool(pair.native));
+    ASSERT_TRUE(setKnobValue(pair.native, kOcioFileParamFile, path));
+    EXPECT_TRUE(persistentMessage(pair.native).isEmpty()) << persistentMessage(pair.native).toStdString();
+    expectProcessed(pair.native, pair.source, reference(path), "lut");
+}
+
+TEST_F(OCIOFileTransformIccTest, TheFileOpenColorIOFindsForTheNameIsChecked)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QDir root(tmp.path());
+    ASSERT_TRUE(root.mkdir(QString::fromUtf8("luts")));
+    ASSERT_TRUE(writeBytes(root.filePath(QString::fromUtf8("luts/printer.icc")).toStdString(), IccTestProfiles::hybridRgb()));
+    ASSERT_TRUE(writeBytes(root.filePath(QString::fromUtf8("luts/monitor.icc")).toStdString(), IccTestProfiles::monitorRgb()));
+
+    for (int archive = 0; archive < 2; ++archive) {
+        const std::string from = archive ? "archive: " : "directory: ";
+        ASSERT_NO_FATAL_FAILURE(loadConfigWithSearchPath(root, archive != 0));
+        ParityPair searched = makePair();
+        ASSERT_TRUE(bool(searched.native));
+        ASSERT_TRUE(setKnobValue(searched.native, kOcioFileParamFile, std::string("printer.icc")));
+        expectRefused(searched, from + "search path");
+
+        ParityPair variable = makePair();
+        ASSERT_TRUE(bool(variable.native));
+        ASSERT_TRUE(setKnobValue(variable.native, "contextKey1", "LOOK"));
+        ASSERT_TRUE(setKnobValue(variable.native, "contextValue1", "monitor"));
+        ASSERT_TRUE(setKnobValue(variable.native, kOcioFileParamFile, std::string("$LOOK.icc")));
+        EXPECT_TRUE(persistentMessage(variable.native).isEmpty()) << from << persistentMessage(variable.native).toStdString();
+        expectProcessed(variable.native, variable.source, reference("monitor.icc"), from + "variable naming a matrix profile");
+
+        ASSERT_TRUE(setKnobValue(variable.native, "contextValue1", "printer"));
+        expectRefused(variable, from + "variable naming a hybrid profile");
+    }
 }

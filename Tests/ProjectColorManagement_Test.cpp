@@ -119,6 +119,59 @@ TEST(ProjectColorManagement, CustomConfigResolvesByAbsoluteAndRelativePath)
     EXPECT_EQ(absolute.getConfigSource(), relative.getConfigSource());
 }
 
+TEST(ProjectColorManagement, ATransformFileIsFoundAsOpenColorIOFindsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QDir root(QFileInfo(dir.path()).canonicalFilePath());
+    ASSERT_TRUE(root.mkdir(QString::fromUtf8("luts")));
+    const std::string profile = root.filePath(QString::fromUtf8("luts/printer.icc")).toStdString();
+    const IccTestProfiles::Bytes bytes = IccTestProfiles::hybridRgb();
+    {
+        std::ofstream out(profile, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        ASSERT_TRUE(out.good());
+    }
+    const std::string configPath = root.filePath(QString::fromUtf8("config.ocio")).toStdString();
+    const std::string archivePath = root.filePath(QString::fromUtf8("config.ocioz")).toStdString();
+    {
+        const OCIO_NAMESPACE::ConfigRcPtr config = OCIO_NAMESPACE::Config::CreateRaw()->createEditableCopy();
+        config->setSearchPath("luts");
+        config->setWorkingDir(root.path().toStdString().c_str());
+        std::ofstream out(configPath);
+        config->serialize(out);
+        std::ofstream archived(archivePath, std::ios::binary);
+        config->archive(archived);
+        ASSERT_TRUE(out.good());
+        ASSERT_TRUE(archived.good());
+    }
+    const std::vector<std::pair<std::string, std::string>> none;
+    const std::vector<std::pair<std::string, std::string>> look(1, std::make_pair(std::string("LOOK"), std::string("printer")));
+
+    ProjectColorManagement cm;
+    EXPECT_TRUE(cm.findTransformFile(profile, none).path.empty());
+    std::string error;
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(configPath, std::string(), &error)) << error;
+    EXPECT_EQ(profile, cm.findTransformFile(profile, none).path);
+    EXPECT_EQ(profile, cm.findTransformFile("printer.icc", none).path);
+    EXPECT_EQ(profile, cm.findTransformFile("$LOOK.icc", look).path);
+    EXPECT_FALSE(bool(cm.findTransformFile("printer.icc", none).archive));
+    EXPECT_TRUE(cm.findTransformFile("$LOOK.icc", none).path.empty());
+    EXPECT_TRUE(cm.findTransformFile("missing.icc", none).path.empty());
+    EXPECT_TRUE(cm.findTransformFile(std::string(), none).path.empty());
+
+    // The archive holds a copy, so the profile is found without the one on disk.
+    ASSERT_TRUE(QFile::remove(QString::fromStdString(profile)));
+    OCIO_NAMESPACE::ClearAllCaches();
+    ASSERT_EQ(ProjectColorManagement::eLoadErrorNone, cm.load(archivePath, std::string(), &error)) << error;
+    const ProjectColorManagement::TransformFile archived = cm.findTransformFile("$LOOK.icc", look);
+    EXPECT_TRUE(bool(archived.archive));
+    EXPECT_FALSE(archived.archiveHash.empty());
+    EXPECT_TRUE(bytes == archived.archivedBytes());
+    EXPECT_TRUE(cm.findTransformFile("missing.icc", none).path.empty());
+    OCIO_NAMESPACE::ClearAllCaches();
+}
+
 TEST(ProjectColorManagement, BadPathReturnsAnErrorAndKeepsThePreviousConfig)
 {
     ProjectColorManagement cm;

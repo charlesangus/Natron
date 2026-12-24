@@ -14,6 +14,7 @@ Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which close
 - `USDRenderMoonRayLooksTest` — timed out, passed on retry: M779 - USD Light Filters gate (run 51425533803, 409a1382ed). MoonRay, so it may belong to M908 - MoonRay First Pass Blocks Cancel per the note below.
 - `NatronUtilityGoldenTest`, `ParticleGpuBirthTest`, `ParticleSolverGpuGraphTest`: retry-only, M893 PR CI (run 51475635536, 079ef3430b).
 - `NatronUtilityRasterPart4`: retry-only, M894 gate 2 (run 51489629412, 907fb0ead8).
+- GUI script `m404_geo_solver.py`, `[seek]` timing checks on a loaded runner: "kept frame 3 shows within 1 s" took 1.03 s and "GUI thread never stalls for 100 ms" saw 106.0 ms (M873 repro gate, run 51482684504, d95817a128). Its `[edit]` failure was a test race, fixed in the M873 lane.
 - MoonRay retries (`USDRenderMoonRayTest`) belong to M908 - MoonRay First Pass Blocks Cancel, not here.
 
 - More non-MoonRay retries (NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderNodeTest.FreeGpuMemory…, NatronUtilityRasterPart4): see M908's "Inbox sightings folded in at claim".

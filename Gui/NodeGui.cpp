@@ -3420,6 +3420,50 @@ NodeGui::moveAbovePositionRecursively(const QRectF & r)
     }
 }
 
+void
+NodeGui::moveRightOfPositionRecursively(const QRectF& r)
+{
+    QRectF sceneRect = sceneFootprint();
+    NodePtr node = getNode();
+
+    if (!node) {
+        return;
+    }
+    if (r.intersects(sceneRect)) {
+        changePosition(r.right() - sceneRect.left() + NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES, 0);
+        const NodesWList& outputs = node->getGuiOutputs();
+        for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            NodePtr output = it->lock();
+            if (!output) {
+                continue;
+            }
+            NodeGuiIPtr outputGuiI = output->getNodeGui();
+            NodeGui* gui = dynamic_cast<NodeGui*>(outputGuiI.get());
+            if (!gui) {
+                continue;
+            }
+            sceneRect = sceneFootprint();
+            gui->moveRightOfPositionRecursively(sceneRect);
+        }
+    }
+}
+
+void
+NodeGui::moveLeftOfPositionRecursively(const QRectF& r)
+{
+    QRectF sceneRect = sceneFootprint();
+
+    if (r.intersects(sceneRect)) {
+        changePosition(r.left() - sceneRect.right() - NodeGui::DEFAULT_OFFSET_BETWEEN_PORT_NODES, 0);
+        for (U32 i = 0; i < _inputEdges.size(); ++i) {
+            if (_inputEdges[i]->hasSource()) {
+                sceneRect = sceneFootprint();
+                _inputEdges[i]->getSource()->moveLeftOfPositionRecursively(sceneRect);
+            }
+        }
+    }
+}
+
 QPointF
 NodeGui::getPos_mt_safe() const
 {

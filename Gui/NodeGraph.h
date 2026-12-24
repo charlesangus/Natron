@@ -278,6 +278,9 @@ public:
 
     void unlockViewerInput(int inputNB);
 
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
+
     /**
      * @brief Given the node, it tries to move it to the ideal position
      * according to the position of the selected node and its inputs/outputs.
@@ -630,9 +633,6 @@ private:
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);
-
-    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
-    bool isPortGraph() const;
 
     /**
      * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an

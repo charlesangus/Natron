@@ -344,7 +344,9 @@ pasteOntoNode(NodeGraph* graph,
         for (std::map<NodePtr, int>::const_iterator it = targetOutputs.begin(); it != targetOutputs.end(); ++it) {
             NodeGuiIPtr outputGuiI = it->first->getNodeGui();
             NodeGui* outputGui = dynamic_cast<NodeGui*>(outputGuiI.get());
-            if (outputGui) {
+            if (outputGui && graph->isPortGraph()) {
+                outputGui->moveRightOfPositionRecursively(pastedRect);
+            } else if (outputGui) {
                 outputGui->moveBelowPositionRecursively(pastedRect);
             }
         }

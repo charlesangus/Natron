@@ -3,7 +3,9 @@ only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels
 icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input;
 no button is a Viewers one and none lists the Curve Viewer the network makes for itself; the Tab menu lists
 the same node types and no shader, image or kernel_* node, nor the Curve Viewer; and the main graph's toolbar has its
-groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+groupings again. A node created with one node selected lands right of it on its row inside the
+network, a node spliced in after it pushes the downstream node further right, and in the main graph
+it lands below the selected node. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -45,6 +47,7 @@ MAX_ICON_COVERAGE = 0.6
 try:
     import faulthandler
 
+    import NatronEngine
     import NatronGui
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -136,6 +139,66 @@ try:
         offered = sorted(pid for pid in UNLISTED if pid in every_id)
         check(not offered, "%s offers neither the Output nor the Curve Viewer (%r)" % (label, offered))
 
+    def create_after_selected(plugin_id, selected, group=None):
+        """Creates plugin_id auto-connected to selected, the one selected node, as the toolbar and
+        the Tab menu do."""
+        app.selectNode(selected, True)
+        QApplication.processEvents()
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False),
+                 "CreateNodeArgsPropAutoConnect": NatronEngine.BoolNodeCreationProperty(True)}
+        node = app.createNode(plugin_id, -1, group, props)
+        require(node is not None, "created a %s after the selected %s" % (plugin_id, selected.getScriptName()))
+        QApplication.processEvents()
+        return node
+
+    def reads(node, source):
+        for i in range(node.getMaxInputCount()):
+            fed = node.getInput(i)
+            if fed is not None and fed.getScriptName() == source.getScriptName():
+                return True
+        return False
+
+    def rect_of(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return x, y, w, h
+
+    def check_network_placement(network, graph):
+        gt.section("placement in the network")
+        ok = yield from sg.focus_graph(graph)
+        require(ok, "the network's graph is focused in an active window")
+        wave = sg.create(app, "curve_Wave", -900, 600, network)
+        limit = create_after_selected("curve_Limit", wave, network)
+        check(reads(limit, wave), "the Limit reads the selected Wave")
+        wx, wy, ww, wh = rect_of(wave)
+        lx, ly, _lw, _lh = rect_of(limit)
+        check(lx > wx + ww, "a Limit created with the Wave selected lands right of it (Wave %r, Limit %r)"
+              % ((wx, wy, ww), (lx, ly)))
+        check(abs(ly - wy) <= wh / 2.0, "the Limit is on the Wave's row (Wave y %r, Limit y %r)" % (wy, ly))
+
+        slope = create_after_selected("curve_Slope", wave, network)
+        check(reads(slope, wave) and reads(limit, slope), "the Slope is spliced between the Wave and the Limit")
+        sx, sy, sw, _sh = rect_of(slope)
+        lx, ly, _lw, _lh = rect_of(limit)
+        check(wx + ww < sx and sx + sw < lx,
+              "the Slope lands right of the Wave and pushes the Limit right (Wave %r, Slope %r, Limit %r)"
+              % ((wx, ww), (sx, sw), lx))
+        check(abs(sy - wy) <= wh / 2.0 and abs(ly - wy) <= wh / 2.0,
+              "the three nodes share the Wave's row (y %r, %r, %r)" % (wy, sy, ly))
+
+    def check_main_placement(main_graph):
+        gt.section("placement in the main graph")
+        ok = yield from sg.focus_graph(main_graph)
+        require(ok, "the main graph is focused in an active window")
+        first = sg.create(app, "Blur", -900, 600)
+        second = create_after_selected("Blur", first)
+        fx, fy, fw, fh = rect_of(first)
+        sx, sy, sw, _sh = rect_of(second)
+        check(sy > fy + fh, "in the main graph a Blur created with a Blur selected lands below it (%r, %r)"
+              % ((fx, fy, fh), (sx, sy)))
+        check(abs((sx + sw / 2.0) - (fx + fw / 2.0)) <= fw / 2.0,
+              "the new Blur is centred under the selected one (x %r, %r)" % (fx, sx))
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -176,13 +239,16 @@ try:
         check("Input" not in ids, "the Tab menu does not list Input")
         check("curve_Viewer" not in ids, "the Tab menu does not list the Curve Viewer")
         sg.close_tab_menu(popup)
+        yield from check_network_placement(network, sg.graph_of(network))
 
         gt.section("back on the main graph")
-        require(sg.show_root_graph(app) is not None, "the main graph is shown")
+        main_graph = sg.show_root_graph(app)
+        require(main_graph is not None, "the main graph is shown")
         yield ("until", sg.toolbox_settled(lambda n: n == expected), 20.0)
         check(button_groupings() == main_groupings(),
               "the main graph's toolbar has one button per nodes-menu grouping again (%r)" % button_groupings())
         gt.shot("curve_network_toolbar_main.png")
+        yield from check_main_placement(main_graph)
 
         faulthandler.cancel_dump_traceback_later()
 

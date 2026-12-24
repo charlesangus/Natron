@@ -22,7 +22,7 @@ Checks:
     no line of the code failing to compile; a syntax error in a Code node puts the error line among
     that node's highlighted lines;
   - the Tab menu lists For Loop and While Loop as pairs, with no separate Begin or End entry;
-    each pair is created together, named, the End reading the Begin and placed below it, and the
+    each pair is created together, named, the End reading the Begin and placed right of it, and the
     node graph draws the loop's outline round both, with the Begin's wedge on its right and the
     End's on its left; each Begin shows an iteration output, the For Loop Begin has Iterations,
     Start and Step and an iterations port, the For Loop End a stopCondition port, and both While

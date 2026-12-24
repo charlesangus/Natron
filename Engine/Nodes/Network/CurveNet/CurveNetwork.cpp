@@ -45,8 +45,10 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// Beside the Output it views, so that a new network's two nodes do not overlap.
-const double kViewerOffsetX = 200.;
+// The viewer sits right of the Output it views, as the network flows left to right; without a GUI
+// the nodes have no size, so a typical width keeps them apart.
+const double kFallbackNodeWidth = 120.;
+const double kViewerGapX = 80.;
 }
 
 CurveNetwork::CurveNetwork(const NodePtr& node)
@@ -117,9 +119,13 @@ CurveNetwork::populateNewGraph()
     if (!viewer) {
         viewer = createInside(PLUGINID_CURVE_VIEWER);
         if (viewer && output) {
-            double x, y;
+            double x, y, width, height;
             output->getPosition(&x, &y);
-            viewer->setPosition(x + kViewerOffsetX, y);
+            output->getSize(&width, &height);
+            if (width <= 0.) {
+                width = kFallbackNodeWidth;
+            }
+            viewer->setPosition(x + width + kViewerGapX, y);
         }
     }
     CurveNetViewer* const effect = viewer ? dynamic_cast<CurveNetViewer*>(viewer->getEffectInstance().get()) : nullptr;

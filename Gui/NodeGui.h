@@ -448,7 +448,9 @@ public:
 
     const std::list<std::pair<KnobIWPtr, KnobGuiPtr> > & getKnobs() const;
     static const int DEFAULT_OFFSET_BETWEEN_NODES = 30;
-
+    // Wider than the vertical gap: the pipes between port nodes run across it, and the port
+    // names on facing sides need room to stay readable.
+    static const int DEFAULT_OFFSET_BETWEEN_PORT_NODES = 80;
 
     QSize getSize() const;
 
@@ -479,6 +481,20 @@ public:
      * recursively on its inputs.
      **/
     void moveAbovePositionRecursively(const QRectF & r);
+
+    /**
+     * @brief Given the rectangle r, move the node right so it doesn't belong
+     * to this rectangle and call the same function with the new bounding box of this node
+     * recursively on its outputs.
+     **/
+    void moveRightOfPositionRecursively(const QRectF& r);
+
+    /**
+     * @brief Given the rectangle r, move the node left so it doesn't belong
+     * to this rectangle and call the same function with the new bounding box of this node
+     * recursively on its inputs.
+     **/
+    void moveLeftOfPositionRecursively(const QRectF& r);
 
     QPointF getPos_mt_safe() const;
 

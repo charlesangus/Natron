@@ -128,7 +128,7 @@ TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
     std::string error;
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
-    EXPECT_GE(checkedPatentLensIds().size(), 82u);
+    EXPECT_GE(checkedPatentLensIds().size(), 95u);
 }
 
 TEST(OpticsPatentLenses, TheBakeShardsHoldEveryCheckedLensOnce)

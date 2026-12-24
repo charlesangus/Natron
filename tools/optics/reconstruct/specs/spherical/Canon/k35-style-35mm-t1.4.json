@@ -66,11 +66,11 @@
   ],
   "meta": {
     "product": "Canon-style K35 35mm T1.4",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "US 4,806,003 Example 2 (Minolta AF 35mm f/1.4), scaled to the published focal length and T-stop and re-optimised",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 43.0,
     "frame": "36x24",
-    "notes": "43 mm image circle, 10 elements in 9 groups; the seed's count stands.",
+    "notes": "43 mm image circle, 10 elements in 9 groups; the element count here is the starting design's.",
     "blades": 15
   }
 }

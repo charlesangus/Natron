@@ -207,12 +207,42 @@ Feasibility: high = a diagram plus full specs; medium = specs and element counts
 | NS-R20, R21, R23-R28, R35 | Kinoptik Apochromat, Baltar/Super Baltar, S5/i, S7/i, Supreme, Signature, Primo, Ultra/Super Speed, Yakovlev V2 extras | optimised | various | f, T only | various | low | Defer (decisions 3 and 7). |
 
 Shipped reconstructions, by row:
-- NA1-R1: 50mm. NA1-R2: not shipped (the 35mm fails to trace inside its image circle).
-- NA1-R19: 50mm (the 32mm fails to trace inside its image circle). NA1-R11: C40, C50, C75, C100. NA1-R23: 40, 50, 75, 100mm.
-- NB26: 72, 138mm. NB25: 40, 50, 65, 80mm. NB33: 45, 65mm. NB37: 50, 75, 100mm. NB15: 100mm. NB30: 45, 60mm. NB31: 35mm.
-- NS-R2, NS-R3, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R5: 40, 75mm. NS-R6: 25, 50, 85mm. NS-R31: 28, 75, 100mm.
-- NS-R14: 25, 32, 50, 75mm. NS-R15: 24, 32, 50, 85mm. NS-R19: 50, 75mm. NS-R18: 24, 32, 50, 85mm. NS-R16: 85mm.
+- NA1-R1: 50mm. NA1-R2: 35mm. NA1-R5: 75mm.
+- NA1-R19: 50mm. NA1-R11: C40, C50, C75, C100. NA1-R23: 40, 50, 75, 100mm.
+- NB26: 72, 138mm. NB25: 40, 50, 65, 80mm. NB33: 45, 65, 100mm. NB37: 50, 75, 100mm. NB15: 32, 50, 100mm. NB17: 40, 50mm. NB30: 45, 60mm. NB31: 35mm.
+- NS-R2, NS-R3, NS-R8, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R5: 32, 40, 75mm. NS-R6: 25, 35, 50, 85mm. NS-R31: 28, 75, 100mm.
+- NS-R14: 25, 32, 50, 75mm. NS-R15: 24, 32, 50, 85mm. NS-R19: 32, 50, 75mm. NS-R18: 24, 32, 50, 85mm. NS-R16: 35, 55, 85mm.
 - Every other row in this section: not shipped.
+
+Dropped reconstructions. Each was optimised and its best result still misses the limits in `tools/optics/reconstruct/README.md`. Spots are RMS, at a fraction of the frame's half width (x) or half height (y).
+
+| Row | Lens | Reason |
+|---|---|---|
+| NA1-R3 | LOMO-style BAS 36-35-2 35mm f/1.4 | Spot 0.118 mm at 0.7 x; the limit is 0.06. |
+| NA1-R4 | LOMO-style BAS 13-1 300mm T4.7 | Astigmatism 1.84 mm; the limit is 0.25. |
+| NA1-R19 | Technovision-style 32mm 2x | The image ends 2.8 mm short of the image circle's edge along x. |
+| NB11 | Master Anamorphic-style 35mm T1.9 | Spot 0.189 mm at 0.7 y; the limit is 0.06. |
+| NB11 | Master Anamorphic-style 60mm T1.9 | Spot 0.068 mm at 0.7 x; the limit is 0.06. |
+| NB11 | Master Anamorphic-style 75mm T1.9 | Spot 0.119 mm at the x edge; the limit is 0.075. |
+| NB11 | Master Anamorphic-style 100mm T1.9 | Spot 0.410 mm at the x edge; the limit is 0.075. |
+| NB15 | Cooke Anamorphic/i-style 75mm T2.3 | Spot 0.132 mm at the y edge; the limit is 0.075. |
+| NB17 | Cooke Anamorphic/i FF-style 75mm T2.3 | Spot 0.193 mm at the y edge; the limit is 0.075. |
+| NB17 | Cooke Anamorphic/i FF-style 100mm T2.3 | Astigmatism 4.24 mm; the limit is 0.25. |
+| NB26 | Atlas Mercury-style 36mm T2.2 | Spot 0.171 mm at 0.7 x; the limit is 0.06. |
+| NB26 | Atlas Mercury-style 95mm T2.2 | Spot 0.065 mm at 0.7 x; the limit is 0.06. |
+| NB30 | Laowa-style Proteus 35mm T2 | Spot 0.154 mm at 0.7 x; the limit is 0.06. |
+| NB31 | Nanomorph-style 50mm T2.4 | Spot 0.106 mm at the x edge; the limit is 0.075. |
+| NB31 | Nanomorph-style 65mm T2.4 | Spot 0.223 mm at the x edge; the limit is 0.075. |
+| NB34 | Great Joy-style 50mm T2.9 | Spot 0.093 mm at 0.7 x; the limit is 0.06. |
+| NB37 | Sirui-style Venus 35mm T2.9 | The image ends 2.4 mm short of the image circle's edge. |
+| NB38 | Sirui-style Saturn 35mm T2.9 | The image ends 2.8 mm short of the image circle's edge along x. |
+| NS-R7 | Tair-11-style 133mm f/2.8 | Spot 0.271 mm at the x edge; the limit is 0.06. |
+| NS-R16 | Canon K35-style 18mm T1.5 | Astigmatism 5.15 mm; the limit is 0.25. |
+| NS-R17 | Zeiss Super Speed-style Mk II 18mm T1.3 | Focal length 17.66 mm instead of 18, and spot 0.079 mm at the y edge; the limit is 0.06. |
+| NS-R19 | Cooke Panchro/i Classic-style 25mm T2.2 | Spot 0.222 mm at 0.7 y; the limit is 0.06. |
+| NS-R32 | LOMO Tair-style 150mm f/2.8 | Spot 0.151 mm at the x edge; the limit is 0.06. |
+| NS-R32 | LOMO Tair-style 200mm f/2.8 | Spot 0.157 mm at the x edge; the limit is 0.06. |
+| NS-R32 | LOMO Tair-style 300mm f/3.5 | Spot 0.103 mm at the x edge; the limit is 0.06. |
 
 ## 4. Excluded
 

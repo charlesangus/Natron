@@ -1,0 +1,87 @@
+#META product: Helios-40-style 85mm f/1.5
+#META confidence: reconstructed
+#META basis: Yakovlev catalogue first-order data on a Biotar design (US 1,786,916 Example 2)
+#META method: optimised
+#META source: https://www.lallement.com/pictures/files.htm
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 85
+#META fnum: 1.5
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from F#; Traced: fY 85 mm, fX 85 mm, squeeze 1, F# 1.5 in y, BFD 51.89 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.; Catalogue vertex length 81.53, back focus 44.52, front clear 55.9, stop 33.81, 6/4 Biotar. The GOST glasses are not in the glass catalogue, so the starting design's glasses are kept.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: Yakovlev catalogue first-order data on a Biotar design (US 1,786,916 Example 2)
+UNIT MM X W X CM MR CPMM
+FNUM 1.5 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01344881381 0 0 0 0 ""
+  DISZ 8.8075
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 30.438 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.003216675244 0 0 0 0 ""
+  DISZ 0.98545
+  DIAM 29.147 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.0269048644 0 0 0 0 ""
+  DISZ 12.101
+  GLAS ___BLANK 1 0 1.62306 56.9 0 0 0 0 0 0
+  DIAM 26.132 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.003229765519 0 0 0 0 ""
+  DISZ 3.9618
+  GLAS ___BLANK 1 0 1.57566 41.2 0 0 0 0 0 0
+  DIAM 25.748 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.04008658703 0 0 0 0 ""
+  DISZ 10.475
+  DIAM 19.19 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 8.0974
+  DIAM 18.676 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.02854125639 0 0 0 0 ""
+  DISZ 4.3075
+  GLAS ___BLANK 1 0 1.6727 32.2 0 0 0 0 0 0
+  DIAM 18.277 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02395439084 0 0 0 0 ""
+  DISZ 16.971
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 20.242 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.02137939881 0 0 0 0 ""
+  DISZ 2.0796
+  DIAM 21.349 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.0124017164 0 0 0 0 ""
+  DISZ 13.5
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 24.665 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.00775073632 0 0 0 0 ""
+  DISZ 51.893
+  DIAM 24.995 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

@@ -55,7 +55,7 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 
 ## Phase 902.2: Picker
 
-- [ ] M902.P2.T1 — Anchor Picker popup
+- [x] M902.P2.T1 — Anchor Picker popup (03326139fd)
   - files: `Gui/AnchorPicker.h`, `Gui/AnchorPicker.cpp`, `Gui/CMakeLists.txt`, `Gui/NodeGraph45.cpp`, `Gui/ActionShortcuts.h`, `Gui/ActionShortcuts.cpp`
   - approach:
     - A frameless popup at the cursor, modelled on how `FindNodeDialog` is owned and opened, with a filter `QLineEdit` and a `QListWidget`.
@@ -94,3 +94,4 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-18 — The picker lists anchors and labelled Backdrops at the current graph level only (user).
 - 2026-12-24 — Back and Forward are Alt+Left and Alt+Right in the node graph group, which has no clash. The scene breadcrumb push was dropped: "Show In Scene Graph" opens the Scene Graph panel and never moves the node graph view, so it has nothing to record. Every `centerOnItem` and `centerOnAllNodes` call pushes, including the load-time frame-all and Find Node steps.
 - 2026-12-24 — Jump To Anchor is Alt+J and Cycle Anchor Links is Alt+Shift+J, both also in the Edit menu. The cycle position comes from the selected node's index in [anchor, links sorted by y then x], so no cursor lives in NodeGraphPrivate. A jump to an anchor with Jump To Anchor Only off fits its upstream tree, clamped to zoom 1. Links and other nodes centre at zoom 1. Only regular Links in the same group are cycled.
+- 2026-12-24 — Find Anchor is Alt+F and Link To Anchor is Alt+Shift+A. Neither clashes, and the menus have no Alt mnemonics. The picker lists the current graph level only. Link mode lists anchors only, while Find also lists backdrops. Matching is a case-insensitive subsequence match, ranked contiguous, then prefix, then fewer gaps.

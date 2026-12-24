@@ -14749,6 +14749,8 @@ struct SceneViewport::Implementation {
     GeoComponentEnum geoPickMode = eGeoComponentObjects;
     // UV mode leaves the renderer's view as it was, so that leaving it shows the scene as before.
     bool uvMode = false;
+    // Whether the refinement was running when UV mode paused it, so that leaving does not undo a pause the user chose.
+    bool uvPausedRefinement = false;
     SceneUVView uvView;
     std::string uvAttribute;
     // What the uv layouts shown, or being read, were read from: a read for other ones is owed.
@@ -17387,7 +17389,9 @@ publishStormFrame(QObject* view,
         frames.removeFirst();
     }
     view->setProperty("natronSceneStormFrames", frames);
-    view->setProperty("natronSceneStormPaints", QVariant::fromValue<qulonglong>(view->property("natronSceneStormPaints").toULongLong() + 1));
+    const qulonglong storm = view->property("natronSceneStormPaints").toULongLong() + 1;
+    view->setProperty("natronSceneStormPaints", QVariant::fromValue<qulonglong>(storm));
+    view->setProperty("natronSceneRenderCount", QVariant::fromValue<qulonglong>(storm + view->property("natronSceneRefineFrames").toULongLong()));
 }
 
 // The clock and precision a script's own wall time has, so a frame starting in the same
@@ -17410,7 +17414,7 @@ SceneViewport::startBackgroundFrame()
      * blank later.
      */
     const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
-    if (!_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+    if (_imp->uvMode || !_imp->usesRenderThread || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
         return;
     }
     const int target = _imp->presentPacer.backTarget();
@@ -19347,6 +19351,7 @@ SceneViewport::publishRefineState()
     setProperty("natronSceneMaxSamples", _imp->renderer.getMaxSamples());
     setProperty("natronSceneRestartCount", QVariant::fromValue<qulonglong>(status.restarts));
     setProperty("natronSceneRefineFrames", QVariant::fromValue<qulonglong>(status.frames));
+    setProperty("natronSceneRenderCount", QVariant::fromValue<qulonglong>(property("natronSceneStormPaints").toULongLong() + status.frames));
     setProperty("natronSceneUploadMs", _imp->renderer.getLastUploadMs());
     setProperty("natronSceneUploadPixels", _imp->renderer.getLastUploadPixels());
     // The lighting the view renders with, "scene" or "headlight": natronSceneLighting is the mode
@@ -26473,7 +26478,19 @@ SceneViewport::setUVMode(bool on)
     _imp->uvMode = on;
     _imp->uvPanning = false;
     if (on) {
+        _imp->uvPausedRefinement = !_imp->renderer.getRefineStatus().stopped;
+        if (_imp->uvPausedRefinement) {
+            _imp->renderer.setRefinementPaused(true);
+        }
+        _imp->renderer.stopBackgroundFrame();
         refreshUVSource();
+    } else {
+        if (_imp->uvPausedRefinement) {
+            _imp->renderer.setRefinementPaused(false);
+            _imp->uvPausedRefinement = false;
+        }
+        publishRefineState();
+        onFrameHoldCleared();
     }
     publishState();
     publishUVState();

@@ -37,9 +37,13 @@ Code (2026-12-03):
 **Assumptions:**
 - Unconfirmed: the plate fits the camera's film back like a render.
 
+## Decisions
+
+- 2026-12-23 — A node interact's plate override shows the plate even with Plate Enabled off: the override exists so GeoPin can show its own plate without touching the viewer's knobs; it clears when the owner's panel closes or either node goes away.
+
 ## Phase 739.1: Plate
 
-- [ ] M739.P1.T1 — Plate settings and texture source
+- [x] M739.P1.T1 — Plate settings and texture source
   - files: `Engine/ViewerInstance.{h,cpp}`, `Gui/SceneViewport.{h,cpp}`
   - approach: add viewer knobs `plateEnabled`, `plateInput` (choice over viewer inputs), `plateOpacity`;
     fetch the chosen input's image at the current frame as a GL texture through the live-texture path

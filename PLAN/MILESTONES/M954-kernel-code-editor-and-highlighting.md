@@ -47,7 +47,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: gtest creates each node and checks the knob reports `isKernelCode()` with the right context.
   - size: M
 
-- [ ] M954.P1.T2 — KernelCodeEdit widget in the panel
+- [x] M954.P1.T2 — KernelCodeEdit widget in the panel (4161368523)
   - files: new `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`, `Gui/ScriptTextEdit.h`, `Gui/ScriptTextEdit.cpp` (generalise `LineNumberWidget` to any `QPlainTextEdit` host), `Gui/KnobGuiString.cpp`, `Gui/KnobGuiString.h`, `Gui/CMakeLists.txt`
   - approach: `KernelCodeEdit : QPlainTextEdit` with the gutter, monospace font from the script-editor settings, 4-space tabs, auto-indent, and the dirty/animation/read-only behaviour `AnimatingTextEdit` has today. `KnobGuiString` builds it when `isKernelCode()`, connecting the same commit signal and value-refresh path; non-kernel multi-line knobs keep `AnimatingTextEdit`.
   - verify: GUI script `Tests/gui/m954_kernel_editor.py` (new) creates a GeoWrangle, types a snippet into the editor, presses Ctrl+Enter, and checks the knob value and that the node cooks; undo restores the previous value. One Xvfb screenshot.

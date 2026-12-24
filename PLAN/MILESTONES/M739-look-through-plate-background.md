@@ -40,6 +40,8 @@ Code (2026-12-03):
 ## Decisions
 
 - 2026-12-23 — A node interact's plate override shows the plate even with Plate Enabled off: the override exists so GeoPin can show its own plate without touching the viewer's knobs; it clears when the owner's panel closes or either node goes away.
+- 2026-12-23 — Film offset moves the scene within a fixed, centred film window rather than moving the plate: the look-through conform keeps the offset window centred, matching a render of that camera; the GUI check tests the cube's position relative to the plate.
+- 2026-12-23 — The plate goes through the viewer's gain and display transform but not the camera's exposure, so an opaque plate at full opacity matches the 2D viewer.
 
 ## Phase 739.1: Plate
 
@@ -52,7 +54,7 @@ Code (2026-12-03):
   - verify: build passes; a gtest or GUI probe confirms the texture is fetched for the chosen input.
   - size: L
 
-- [ ] M739.P1.T2 — Draw the plate behind the scene
+- [x] M739.P1.T2 — Draw the plate behind the scene
   - files: `Gui/SceneViewport.{h,cpp}`
   - approach: in look-through, before the Hydra pass, draw a quad covering the camera's film window
     (from the camera's horizontal/vertical aperture and offsets and the viewport fit), textured with the
@@ -71,7 +73,8 @@ Code (2026-12-03):
   - files: `Tests/gui/m739_plate_background.py`
   - approach: viewer input 1 = a Constant red at 1920x1080, a scene with a camera and a small cube; look
     through, enable the plate: a corner pixel is red and a pixel at the cube's centre is not; change the
-    camera's film offset and check the red region moves; leave look-through and the plate disappears.
+    camera's film offset and check the cube moves relative to the red region (the film window stays
+    centred in the viewport, as in a render of that camera); leave look-through and the plate disappears.
   - verify: passes under Xvfb.
   - size: M
 

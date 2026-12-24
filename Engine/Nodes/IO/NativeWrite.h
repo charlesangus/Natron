@@ -380,6 +380,7 @@ private:
 
     // A finished sequence wrote files that the cached images, layers and headers do not reflect.
     void onSequenceRenderFinished();
+    void markNodeHashDirty();
 
     // Menus and visibility follow the format of the file name and the chosen compression.
     void refreshOptions();
@@ -424,6 +425,10 @@ private:
     KnobButtonWPtr _reload;
     KnobStringWPtr _readBackStatusKnob;
     std::atomic<bool> _readBackStatusPending { false };
+    // Part of the node hash but not of getOutputContentHash(): a Reload or a finished render moves
+    // the hash so that images cached under the old one are not served, while a file written
+    // before it still matches.
+    std::atomic<U64> _reloadGeneration { 0 };
     // The files read back, kept until purgeCaches() (Reload, a finished render) so that rendering
     // a frame does not look at the disk again.
     mutable std::mutex _readBackFilesMutex;

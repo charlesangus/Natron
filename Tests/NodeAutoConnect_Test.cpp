@@ -216,3 +216,24 @@ TEST_F(NodeAutoConnectTest, TheReadBackStatusFollowsTheFile)
     EXPECT_EQ(NativeWrite::eReadBackStatusFileMissing, effect->readBackStatus(1., ViewIdx(0), &path));
     EXPECT_NE(std::string::npos, effect->readBackStatusText().find("Needs render"));
 }
+
+TEST_F(NodeAutoConnectTest, ReloadMovesTheNodeHashButNotTheOutputHash)
+{
+    const NodePtr write = createWrite(getApp(), "autoconnect-reload.exr", true);
+    ASSERT_TRUE(write != nullptr);
+    NativeWrite* effect = dynamic_cast<NativeWrite*>(write->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    KnobButton* reload = dynamic_cast<KnobButton*>(write->getKnobByName(kNatronWriteParamReload).get());
+    ASSERT_TRUE(reload != nullptr);
+
+    const U64 nodeHashBefore = write->getHashValue();
+    const U64 outputHashBefore = effect->getOutputContentHash();
+    std::string path;
+    const NativeWrite::ReadBackStatusEnum statusBefore = effect->readBackStatus(1., ViewIdx(0), &path);
+
+    reload->trigger();
+
+    EXPECT_NE(nodeHashBefore, write->getHashValue());
+    EXPECT_EQ(outputHashBefore, effect->getOutputContentHash());
+    EXPECT_EQ(statusBefore, effect->readBackStatus(1., ViewIdx(0), &path));
+}

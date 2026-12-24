@@ -1850,6 +1850,7 @@ NativeWrite::appendNodeContentHash(ContentHasher& h) const
         h.appendString(view);
         h.appendString(look);
     }
+    h.appendU64(_reloadGeneration.load());
 }
 
 std::string
@@ -2054,10 +2055,21 @@ NativeWrite::purgeCaches()
 }
 
 void
+NativeWrite::markNodeHashDirty()
+{
+    const NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+}
+
+void
 NativeWrite::onSequenceRenderFinished()
 {
     // Also while read back is off: what was cached while it was on no longer matches the files.
+    ++_reloadGeneration;
     purgeCaches();
+    markNodeHashDirty();
     scheduleReadBackStatusRefresh();
 }
 
@@ -2187,7 +2199,9 @@ NativeWrite::knobChanged(KnobI* k,
     }
     const KnobButtonPtr reload = _reload.lock();
     if (reload && (k == reload.get())) {
+        ++_reloadGeneration;
         purgeCaches();
+        markNodeHashDirty();
         scheduleReadBackStatusRefresh();
         clearPersistentMessage(false);
 

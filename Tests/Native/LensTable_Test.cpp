@@ -254,6 +254,71 @@ TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)
     EXPECT_NEAR(yExtent / xExtent, 2., 0.06);
 }
 
+// A mesh vertex just outside the rim holds its edge's crossing extrapolated over the whole mesh step.
+// Where the rim passes very close to the inside vertex, a crossing ray aimed no better than that gap
+// is the inside vertex's own, and the outside vertex lands on top of it, denting the spot's edge.
+TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 10000.;
+    p.fieldRadiusMm = 20.;
+    std::shared_ptr<const LensTable> table = build(load(kAnamorphic), p);
+    ASSERT_TRUE(table != nullptr);
+    ASSERT_TRUE(table->fieldGrid());
+    const double u = -4.;
+    ASSERT_EQ(std::count(table->uAxis().begin(), table->uAxis().end(), u), 1);
+
+    const int n = table->meshSize();
+    const double step = 2. / (n - 1);
+    const int around[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+    for (double y : table->fieldAxis()) {
+        for (double x : table->fieldAxis()) {
+            TracedKernel k;
+            table->kernel(u, x, y, 1, &k);
+            ASSERT_EQ(k.mesh.size(), (size_t)2 * n * n) << "field " << x << ", " << y;
+            const auto inside = [&](int i, int j) {
+                if ((i < 0) || (j < 0) || (i >= n) || (j >= n)) {
+                    return false;
+                }
+                const double sx = -1. + i * step, sy = -1. + j * step;
+
+                return (sx * sx + sy * sy <= 1.) && (k.rim.edge(sx, sy) >= 0.);
+            };
+            int pairs = 0;
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    if (inside(i, j)) {
+                        continue;
+                    }
+                    for (const auto& d : around) {
+                        const int a = i + d[0], b = j + d[1];
+                        if (!inside(a, b)) {
+                            continue;
+                        }
+                        const float* out = &k.mesh[2 * ((size_t)j * n + i)];
+                        const float* in = &k.mesh[2 * ((size_t)b * n + a)];
+                        // The closest true pair in this row is 0.004 mm apart, at a fold of the spot.
+                        EXPECT_GT(std::hypot(out[0] - in[0], out[1] - in[1]), 1e-3)
+                            << "vertex (" << i << ", " << j << ") on (" << a << ", " << b << ") at field " << x << ", " << y;
+                        ++pairs;
+                    }
+                }
+            }
+            EXPECT_GT(pairs, 0) << "field " << x << ", " << y;
+        }
+    }
+
+    // The same extrapolation of the rim crossing traced independently, in extended precision.
+    ASSERT_EQ(n, 25);
+    TracedKernel k;
+    table->kernel(u, 0.125, 0.125, 1, &k);
+    const float* v = &k.mesh[2 * (16 * n + 15)];
+    EXPECT_NEAR(v[0], 0.1963, 0.002);
+    EXPECT_NEAR(v[1], 0.1234, 0.002);
+}
+
 TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
 {
     const Prescription lens = load(kAnamorphic);

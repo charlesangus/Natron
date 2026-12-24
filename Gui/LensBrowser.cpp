@@ -482,7 +482,6 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     _imp->table->sortByColumn(eColumnName, Qt::AscendingOrder);
     _imp->table->verticalHeader()->hide();
     _imp->table->horizontalHeader()->setSectionResizeMode(eColumnName, QHeaderView::Stretch);
-    _imp->table->setAlternatingRowColors(true);
     centreLayout->addWidget(_imp->table, 1);
 
     QWidget* right = new QWidget(splitter);

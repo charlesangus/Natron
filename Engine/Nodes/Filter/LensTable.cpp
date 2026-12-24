@@ -310,8 +310,8 @@ namespace LensTrace {
         // Broyden on the front-plane point f until its ray crosses the stop at (tx, ty); h is where that
         // ray lands. J0, d(stop)/d(front) row by row, is the grid's local estimate, so most aims take
         // one or two rays; without one, and wherever it stops converging, J is by finite differences.
-        // A step whose ray fails is halved. *blocked gets the rims the final ray misses and q the
-        // first-surface crossing of the final ray.
+        // A step whose ray fails is halved. *blocked gets the rims the returned ray misses and q the
+        // first-surface crossing of the returned ray.
         bool
         aimAtStop(const PointRays& pr,
                   double tx,
@@ -322,8 +322,12 @@ namespace LensTrace {
                   std::uint64_t* blocked = nullptr,
                   double q[2] = nullptr)
         {
-            // A thousandth of a stop radius: a fiftieth of the finest mesh's step.
-            const double tol = 1e-3;
+            // In stop radii. A rim crossing can lie 1e-3 of a mesh step from the ray it is aimed from,
+            // and its landing is extrapolated over the whole step, so tol is far below that distance.
+            const double tol = 1e-6;
+            // Where the stop crossing turns back near the edge of the glass, a target can be just out
+            // of reach; the nearest ray found stands in for it when it is this close.
+            const double nearTol = 1e-3;
             double s[2];
             std::uint64_t blk = 0;
             double front[2] = { 0., 0. };
@@ -355,31 +359,47 @@ namespace LensTrace {
             } else if (!differences()) {
                 return false;
             }
+            struct AimedRay {
+                double f[2], h[2], front[2];
+                std::uint64_t blocked;
+                double res;
+            };
+            AimedRay best = { { f[0], f[1] }, { h[0], h[1] }, { front[0], front[1] }, blk, 1e30 };
+            const auto finish = [&]() {
+                if (!(best.res < nearTol)) {
+                    return false;
+                }
+                std::copy(best.f, best.f + 2, f);
+                std::copy(best.h, best.h + 2, h);
+                if (blocked) {
+                    *blocked = best.blocked;
+                }
+                if (q) {
+                    std::copy(best.front, best.front + 2, q);
+                }
+
+                return true;
+            };
             double lastRes = 1e30;
             for (int it = 0; it < 12; ++it) {
                 const double rx = tx - s[0], ry = ty - s[1];
                 const double res = std::fabs(rx) + std::fabs(ry);
+                if (res < best.res) {
+                    best = { { f[0], f[1] }, { h[0], h[1] }, { front[0], front[1] }, blk, res };
+                }
                 if (res < tol) {
-                    if (blocked) {
-                        *blocked = blk;
-                    }
-                    if (q) {
-                        q[0] = front[0];
-                        q[1] = front[1];
-                    }
-
-                    return true;
+                    return finish();
                 }
                 if (res > 0.5 * lastRes) {
                     if (fresh || !differences()) {
-                        return false;
+                        return finish();
                     }
                     fresh = true;
                 }
                 lastRes = res;
                 const double det = J[0] * J[3] - J[1] * J[2];
                 if (!(std::fabs(det) > 1e-300)) {
-                    return false;
+                    return finish();
                 }
                 double dx = (J[3] * rx - J[1] * ry) / det, dy = (-J[2] * rx + J[0] * ry) / det;
                 bool moved = false;
@@ -413,11 +433,11 @@ namespace LensTrace {
                     }
                 }
                 if (!moved) {
-                    return false;
+                    return finish();
                 }
             }
 
-            return false;
+            return finish();
         }
 
         // Bilinear between the vertices of an n x n mesh over the stop, two values a vertex; false

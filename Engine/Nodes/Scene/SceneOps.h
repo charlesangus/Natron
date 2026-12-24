@@ -766,9 +766,14 @@ bool loadChangeReaches(const SceneLoadSet* from,
  * LoadAndUnload(), which recomposes only the prims whose inclusion changes. Rules on paths the
  * stage cannot load yet, with no prim at or above them but the root, are left out. Returns
  * whether anything was loaded or unloaded.
+ *
+ * stop is asked before each LoadAndUnload() call; when it answers true the remaining calls are
+ * skipped and *stopped (when given) is set.
  **/
 bool applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
-                  const SceneLoadSet* loadSet);
+                  const SceneLoadSet* loadSet,
+                  const std::function<bool()>& stop = std::function<bool()>(),
+                  bool* stopped = nullptr);
 
 /**
  * @brief How many payloads stage leaves unloaded at or below the prims of paths, counting a

@@ -560,8 +560,13 @@ SceneStage::isSyncedTo(const ScenePayload& payload) const
 }
 
 bool
-SceneStage::sync(const ScenePayload& payload)
+SceneStage::sync(const ScenePayload& payload,
+                 const std::function<bool()>& stop,
+                 bool* stopped)
 {
+    if (stopped) {
+        *stopped = false;
+    }
     const utilityProfile::Scope timed(utilityProfile::Stage::SceneStageSync);
     if (!_stage) {
         return false;
@@ -629,6 +634,16 @@ SceneStage::sync(const ScenePayload& payload)
             }
             lineageLayers.push_back(composed);
         }
+    }
+
+    // Not inside the change block: stopping partway through the transfers would leave lineage
+    // layers shared with other stages half-filled.
+    if (stop && stop()) {
+        if (stopped) {
+            *stopped = true;
+        }
+
+        return false;
     }
 
     {
@@ -1712,10 +1727,21 @@ SceneStage::getLoadSet() const
 }
 
 bool
-SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet)
+SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet,
+                         const std::function<bool()>& stop,
+                         bool* stopped)
 {
     _appliedLoadSet = loadSet;
-    if (!SceneOps::applyLoadSet(_stage, loadSet.get())) {
+    bool wasStopped = false;
+    const bool edited = SceneOps::applyLoadSet(_stage, loadSet.get(), stop, &wasStopped);
+    if (wasStopped) {
+        // Some of the load edits are in and some are not: the stage holds neither set.
+        _appliedLoadSet = getLoadSet();
+    }
+    if (stopped) {
+        *stopped = wasStopped;
+    }
+    if (!edited) {
         return false;
     }
     ++_loadSetApplyCount;

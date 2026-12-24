@@ -47,6 +47,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -492,4 +493,46 @@ TEST(SceneQueryPoolLoadSets, AnOnlyRuleUnderEverythingKeepsItsSiblingsUnloaded)
         }
         pool.releaseIdle();
     }
+}
+
+TEST(SceneStageStop, AStopBetweenLoadBatchesLeavesTheAppliedSetAsTheStageHolds)
+{
+    PoolCity city(2, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    stage.sync(city.payload());
+    const SceneLoadSetPtr target = loading({ "/World/Block_0", "/World/Block_1/B_0" });
+
+    int asked = 0;
+    bool stopped = false;
+    stage.applyLoadSet(target, [&asked]() { return ++asked > 1; }, &stopped);
+
+    EXPECT_TRUE(stopped);
+    ASSERT_TRUE(stage.getAppliedLoadSet() != nullptr);
+    ASSERT_TRUE(stage.getLoadSet() != nullptr);
+    EXPECT_TRUE(*stage.getAppliedLoadSet() == *stage.getLoadSet());
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda" }));
+
+    stopped = true;
+    EXPECT_TRUE(stage.applyLoadSet(target, std::function<bool()>(), &stopped));
+    EXPECT_FALSE(stopped);
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda", "b1_0.usda" }));
+}
+
+TEST(SceneStageStop, AStopBeforeSyncLeavesThePayloadUnchanged)
+{
+    PoolCity first(1, 1);
+    PoolCity second(1, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    stage.sync(first.payload());
+    const std::vector<std::string> before = SceneOps::getSubLayerPaths(stage.getPayload());
+
+    bool stopped = false;
+    const ScenePayload other = second.payload();
+    EXPECT_FALSE(stage.sync(other, []() { return true; }, &stopped));
+
+    EXPECT_TRUE(stopped);
+    EXPECT_EQ(SceneOps::getSubLayerPaths(stage.getPayload()), before);
+    EXPECT_FALSE(stage.isSyncedTo(other));
+    EXPECT_TRUE(stage.sync(other));
+    EXPECT_TRUE(stage.isSyncedTo(other));
 }

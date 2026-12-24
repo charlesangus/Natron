@@ -97,8 +97,13 @@ public:
      * @brief Makes the stage compose payload's layers and metadata. Returns true if anything was
      * edited; syncing the stack already applied edits nothing and sends no notice, unless maps of
      * getPendingLensMaps() have been loaded since, or a lens's failure forgotten.
+     *
+     * stop is asked once, before the stage is edited; when it answers true nothing is edited, the
+     * payload stays the one last synced, and *stopped (when given) is set.
      **/
-    bool sync(const ScenePayload& payload);
+    bool sync(const ScenePayload& payload,
+              const std::function<bool()>& stop = std::function<bool()>(),
+              bool* stopped = nullptr);
 
     /**
      * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
@@ -302,10 +307,15 @@ public:
      * @brief Makes the stage include the payloads of loadSet, every one for a null set, with no
      * load request involved. Returns whether anything was loaded or unloaded. For stages nothing
      * requests loads on, such as query stages.
+     *
+     * stop is asked between the load edits; when it answers true the rest is left unapplied,
+     * *stopped (when given) is set, and getAppliedLoadSet() is the load set the stage holds.
      **/
-    bool applyLoadSet(const SceneLoadSetPtr& loadSet);
+    bool applyLoadSet(const SceneLoadSetPtr& loadSet,
+                      const std::function<bool()>& stop = std::function<bool()>(),
+                      bool* stopped = nullptr);
 
-    // The set the last applyLoadSet() applied, null before any.
+    // The set the last applyLoadSet() applied, or held when it was stopped; null before any.
     const SceneLoadSetPtr& getAppliedLoadSet() const;
 
     struct LoadFailure {

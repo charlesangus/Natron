@@ -68,7 +68,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
 
 ## Phase 825.2: Make the check strict
 
-- [ ] M825.P2.T1 — Empty KNOWN_MISSING and fail on any missing icon
+- [x] M825.P2.T1 — Empty KNOWN_MISSING and fail on any missing icon (9bd07a946b)
   - files: `Tests/gui/node_icons_present.py` (the `KNOWN_MISSING` set and its three uses: the unexpected/known split, the `KNOWN_MISSING <= native` check, the stale check, and the docstring that describes the list)
   - approach: delete the set and the checks that exist only for it, so `iconless` must be empty: `check(not iconless, "every native node's menu entry has an icon (iconless %r)" % iconless)`. Rewrite the docstring sentence about `KNOWN_MISSING` to say that a native node without an icon fails. Do not add an allowlist for nodes with no menu entry: the script already reports those and only checks entries that exist.
   - verify: the script run on an AppImage built with phase 1 passes with no iconless entry; run against the pre-phase build it fails and names the missing nodes (done once, as a control, from the previous gate's AppImage, not a separate build).

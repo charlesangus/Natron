@@ -63,7 +63,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
   - verify: ctest IccProfile_Test: each synthetic profile gets the right kind; the hash follows content and not path; the built-ins' primaries and curves match their standards; truncated and empty files give an error.
   - size: M
 
-- [ ] M1028.P1.T3 — IccTransform: direct conversion and proof chains
+- [x] M1028.P1.T3 — IccTransform: direct conversion and proof chains
   - files: new Engine/Icc/IccTransform.{h,cpp}, Tests/IccTransform_Test.cpp
   - approach:
     - Float RGB rows in, float rows out, thread safe (`cmsFLAGS_NOCACHE`, one shared transform), with intent and BPC per step.
@@ -130,3 +130,4 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
 
 - 2026-12-23 — lcms2 as a direct Engine dependency (user; `DECISIONS/2026-12-23-photo-print-colour-management-report.md`).
 - 2026-12-23 — Split from the report's "ICC Engine And Monitor Profiles": the engine is testable by ctest alone, unblocks four milestones, and touches no viewer file that another PM is editing; finding and applying a monitor profile needs an X11 desktop and the viewers (planner).
+- 2026-12-23 — **Gamut distance and blacks (PM):** the relative round trip without BPC marks every black deeper than the ink as out of gamut, which would paint shadows on matte papers. `distance` gets an optional BPC in M1028.P2.T1 so M1026 - Print Preview And Soft Proof can follow the proof setting.

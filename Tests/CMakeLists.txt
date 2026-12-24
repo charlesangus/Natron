@@ -54,6 +54,7 @@ set(Tests_SOURCES
     ColorWheelMath_Test.cpp
     IccTestProfiles.cpp
     IccTestProfiles_Test.cpp
+    IccProfile_Test.cpp
     ContentHasher_Test.cpp
     Curve_Test.cpp
     CurveHost_Test.cpp

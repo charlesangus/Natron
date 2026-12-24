@@ -263,7 +263,8 @@ try:
         require(nc.main_window() is not None, "the main window has its notification button")
         nc.set_timeouts(TOAST_TIMEOUT_MS, TOAST_TIMEOUT_MS)
         yield from show(1, connected_ms)
-        check("none on disk" in status_text(), "Checkpoint Status starts with none on disk (%r)" % status_text())
+        ok = yield ("until", lambda: "none on disk" in status_text(), POLL_TIMEOUT_S)
+        check(ok, "Checkpoint Status starts with none on disk (%r)" % status_text())
 
         section("write")
         yield from show(WRITTEN_FRAME)

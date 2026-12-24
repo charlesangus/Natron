@@ -369,25 +369,61 @@ PyroSolver::PyroSolver(NodePtr node)
 
 PyroSolver::~PyroSolver()
 {
-    cancelRangeJobs();
+    cancelBackgroundJobs();
 }
 
 void
-PyroSolver::cancelRangeJobs()
+PyroSolver::cancelBackgroundJobs()
 {
-    for (const auto& job : _rangeJobs) {
+    for (const auto& job : _backgroundJobs) {
         if (job.second) {
             job.second->store(true);
         }
     }
-    _rangeJobs.clear();
+    _backgroundJobs.clear();
+}
+
+void
+PyroSolver::cancelBackgroundJob(const KnobI* key)
+{
+    const auto superseded = _backgroundJobs.find(key);
+    if (superseded == _backgroundJobs.end()) {
+        return;
+    }
+    if (superseded->second) {
+        superseded->second->store(true);
+    }
+    _backgroundJobs.erase(superseded);
+}
+
+std::shared_ptr<std::atomic<bool>>
+PyroSolver::startBackgroundJob(const KnobI* key)
+{
+    cancelBackgroundJob(key);
+    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
+    _backgroundJobs[key] = job;
+
+    return job;
+}
+
+bool
+PyroSolver::endBackgroundJob(const KnobI* key,
+                             const std::shared_ptr<std::atomic<bool>>& job)
+{
+    const auto it = _backgroundJobs.find(key);
+    if ((it == _backgroundJobs.end()) || (it->second != job)) {
+        return false;
+    }
+    _backgroundJobs.erase(it);
+
+    return true;
 }
 
 void
 PyroSolver::quitBackgroundWork(bool blocking)
 {
     NativeEffectBase::quitBackgroundWork(blocking);
-    cancelRangeJobs();
+    cancelBackgroundJobs();
 }
 
 const NodeSpec*
@@ -635,7 +671,6 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     status->setAsLabel();
     status->setEvaluateOnChange(false);
     status->setIsPersistent(false);
-    status->setHashExempt(true);
     (void)group->addKnob(status);
     _checkpointStatus = status;
 
@@ -2688,10 +2723,35 @@ PyroSolver::refreshCheckpointStatus()
         std::lock_guard<std::mutex> lock(_checkpointStatusMutex);
         last = _lastCheckpoint;
     }
-    const std::string text = pyroCheckpointStatus(readSettings().checkpoints, last);
-    if (status->getValue() != text) {
-        (void)status->setValue(text);
+    const PyroCheckpointSettings settings = readSettings().checkpoints;
+    if (!QCoreApplication::instance()) {
+        const std::string text = pyroCheckpointStatus(settings, last);
+        if (status->getValue() != text) {
+            (void)status->setValue(text);
+        }
+
+        return;
     }
+    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(status.get());
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    const KnobI* key = status.get();
+    // The folder can be slow or remote.
+    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, last]() {
+        const std::string text = pyroCheckpointStatus(settings, last);
+        if (job->load() || !QCoreApplication::instance()) {
+            return;
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, text]() {
+            const EffectInstancePtr self = weakSelf.lock();
+            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
+            if (!solver || job->load() || !solver->endBackgroundJob(key, job)) {
+                return;
+            }
+            const KnobStringPtr knob = solver->_checkpointStatus.lock();
+            if (knob && (knob->getValue() != text)) {
+                (void)knob->setValue(text);
+            } }, Qt::QueuedConnection);
+    });
 }
 
 void
@@ -2724,14 +2784,12 @@ U64
 PyroSolver::currentCheckpointIdentity() const
 {
     const U64 hash = solveHash();
-    {
-        std::lock_guard<std::mutex> lock(_outputMutex);
-        if (_hasOutput && (_outputSeries.hash == hash)) {
-            return pyroCheckpointIdentity(_outputSeries.hash, _outputSeries.contextKey, _outputSeries.view);
-        }
+    std::lock_guard<std::mutex> lock(_outputMutex);
+    if (_hasOutput && (_outputSeries.hash == hash)) {
+        return pyroCheckpointIdentity(hash, _outputSeries.contextKey, _outputSeries.view);
     }
 
-    return pyroCheckpointIdentity(hash, getCurrentRenderContextKey(), 0);
+    return pyroCheckpointIdentity(hash, _renderedContextKey, _renderedView);
 }
 
 void
@@ -2741,13 +2799,7 @@ PyroSolver::showCheckpoints()
     if (!button) {
         return;
     }
-    const auto superseded = _rangeJobs.find(button.get());
-    if (superseded != _rangeJobs.end()) {
-        if (superseded->second) {
-            superseded->second->store(true);
-        }
-        _rangeJobs.erase(superseded);
-    }
+    cancelBackgroundJob(button.get());
     const PyroCheckpointSettings settings = readSettings().checkpoints;
     const U64 identity = currentCheckpointIdentity();
     const NodePtr thisNode = getNode();
@@ -2757,8 +2809,7 @@ PyroSolver::showCheckpoints()
 
         return;
     }
-    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
-    _rangeJobs[button.get()] = job;
+    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(button.get());
     const EffectInstanceWPtr weakSelf = shared_from_this();
     const KnobI* key = button.get();
     // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
@@ -2773,14 +2824,9 @@ PyroSolver::showCheckpoints()
         QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, title, listing]() {
             const EffectInstancePtr self = weakSelf.lock();
             PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (!solver || job->load()) {
+            if (!solver || job->load() || !solver->endBackgroundJob(key, job)) {
                 return;
             }
-            const auto it = solver->_rangeJobs.find(key);
-            if ((it == solver->_rangeJobs.end()) || (it->second != job)) {
-                return;
-            }
-            solver->_rangeJobs.erase(it);
             const NodePtr node = solver->getNode();
             if (node && !node->isBeingDestroyed() && node->isActivated()) {
                 Notifications::info(title, listing);
@@ -2968,13 +3014,7 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
     if (!button || !rangeKnob.lock()) {
         return;
     }
-    const auto superseded = _rangeJobs.find(button.get());
-    if (superseded != _rangeJobs.end()) {
-        if (superseded->second) {
-            superseded->second->store(true);
-        }
-        _rangeJobs.erase(superseded);
-    }
+    cancelBackgroundJob(button.get());
     GeoDetailConstPtr output;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -2987,8 +3027,7 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
 
         return;
     }
-    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
-    _rangeJobs[button.get()] = job;
+    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(button.get());
     const std::string computing = getScriptName_mt_safe() + ": " + tr("%1: computing the range from the solved frame held in memory.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
     // A warning or error showing outlasts the job rather than being replaced by its progress.
     QString shown;
@@ -3027,11 +3066,9 @@ PyroSolver::finishRangeJob(const KnobI* button,
                            const std::string& computing,
                            const std::string& missing)
 {
-    const auto it = _rangeJobs.find(button);
-    if ((it == _rangeJobs.end()) || (it->second != job)) {
+    if (!endBackgroundJob(button, job)) {
         return;
     }
-    _rangeJobs.erase(it);
     const NodePtr node = getNode();
     if (!node || node->isBeingDestroyed() || !node->isActivated()) {
         return;
@@ -3240,6 +3277,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     series.hash = solveHash();
     series.contextKey = getCurrentRenderContextKey();
     series.view = (int)args.view;
+    {
+        std::lock_guard<std::mutex> lock(_outputMutex);
+        _renderedContextKey = series.contextKey;
+        _renderedView = series.view;
+    }
     // An edit anywhere above makes a new series; what the old one solved is of no further use. A
     // render started before the edit would forget the new one's instead.
     const NodePtr node = getNode();
@@ -3347,7 +3389,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             state->frame = search.checkpoint.frame;
             state->output = search.checkpoint.solved;
             resumeTiles = search.checkpoint.tiles;
-            const QString resumedFrom = QString::fromUtf8(pyroCheckpointPath(s.checkpoints, state->frame).c_str());
+            const QString resumedFrom = QString::fromUtf8(search.checkpoint.path.c_str());
             const std::string resumed = (state->frame < frame)
                 ? tr("Resumed from checkpoint frame %1 (%2); solving %3\u2026%4").arg(state->frame).arg(resumedFrom).arg(state->frame + 1).arg(frame).toStdString()
                 : tr("Resumed from checkpoint frame %1 (%2)").arg(state->frame).arg(resumedFrom).toStdString();

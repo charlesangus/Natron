@@ -75,6 +75,8 @@ struct PyroCheckpointSettings {
 };
 
 struct PyroCheckpoint {
+    // The file read, which may be spelled otherwise than pyroCheckpointPath() of its frame.
+    std::string path;
     int frame = 0;
     U64 solveHash = 0;
     // The solved frame without the checkpoint's own attributes.
@@ -182,14 +184,16 @@ struct PyroCheckpointFile {
     std::string path;
     std::uintmax_t bytes = 0;
     PyroCheckpointFileState state = PyroCheckpointFileState::eUnreadable;
-    // Why the file is unreadable.
+    // Empty unless state is eUnreadable.
     std::string error;
 };
 
 /**
  * @brief The checkpoint files of @p settings, ascending by frame, each matched against @p identity
- * (see pyroCheckpointIdentity()). Only the stamps of each file are read, not its fields. Stops,
- * returning those listed so far, once @p aborted returns true.
+ * (see pyroCheckpointIdentity()). Only the stamps of each file are read, not its fields, so the
+ * file's content hash is not verified: a file damaged past its stamps is listed by its stamps and
+ * reported unreadable when a resume reads it. Stops, returning those listed so far, once
+ * @p aborted returns true.
  **/
 std::vector<PyroCheckpointFile> pyroListCheckpoints(const PyroCheckpointSettings& settings,
                                                     U64 identity,

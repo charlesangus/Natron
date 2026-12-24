@@ -377,7 +377,12 @@ public:
      **/
     virtual bool getResumedFrame(int* frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    /** @brief The identity checkpoints of the simulation as it is set up now are saved under. */
+    /**
+     * @brief The identity checkpoints of the simulation as it is set up now are saved under: the
+     * current solve hash under the render context and view of its series output, or else of the
+     * series last rendered whatever its hash; under the empty context and the main view before any
+     * render.
+     **/
     U64 currentCheckpointIdentity() const WARN_UNUSED_RETURN;
 
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
@@ -465,10 +470,16 @@ private:
                                             const Settings& settings,
                                             const std::atomic<bool>* cancelled,
                                             std::array<double, 2>& range)>;
+    // Background jobs, keyed by the knob that started them, main thread only: starting one cancels
+    // the job of its key still running, and only the latest job of a key may end.
+    void cancelBackgroundJobs();
+    void cancelBackgroundJob(const KnobI* key);
+    std::shared_ptr<std::atomic<bool>> startBackgroundJob(const KnobI* key) WARN_UNUSED_RETURN;
+    bool endBackgroundJob(const KnobI* key,
+                          const std::shared_ptr<std::atomic<bool>>& job) WARN_UNUSED_RETURN;
     // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
     // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
     // and keeps the range when no frame is held or @p compute finds nothing.
-    void cancelRangeJobs();
     void startRangeJob(const KnobButtonPtr& button,
                        const KnobDoubleWPtr& rangeKnob,
                        const RangeCompute& compute,
@@ -488,7 +499,8 @@ private:
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
 
-    // Sets Checkpoint Status from the last checkpoint written and the files on disk. Main thread only.
+    // Sets Checkpoint Status from the last checkpoint written and the files on disk, listing the
+    // folder on a worker. Main thread only.
     void refreshCheckpointStatus();
     // Records the checkpoint just written and has the main thread refresh Checkpoint Status. MT-safe.
     void noteCheckpointWritten(int frame,
@@ -718,6 +730,10 @@ private:
     // Set once another frame is shown after _outputFrame was output: the engine's geometry cache
     // can show _outputFrame again without asking this node, and it is then a kept frame.
     mutable bool _outputShownAway = false;
+    // The render context key and view of the series last rendered, which checkpoints of a new
+    // solve hash are listed under before a series of that hash is output.
+    U64 _renderedContextKey = 0;
+    int _renderedView = 0;
     // The checkpoint frame _resumeSeries last went on from; shown only while it is the series output.
     GeoSimSeries _resumeSeries;
     int _resumeFrame = 0;
@@ -739,8 +755,8 @@ private:
     mutable std::mutex _frameNotesMutex;
     std::map<GeoSimSeries, std::map<int, FrameNotes>> _frameNotes;
 
-    // The cancel flag of the range job running for each Compute Range button; main thread only.
-    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;
+    // The cancel flag of the background job running for each key; main thread only.
+    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _backgroundJobs;
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.

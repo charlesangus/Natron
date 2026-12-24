@@ -1167,6 +1167,7 @@ TEST_F(GeoDisplayMarkersTest, IsosurfaceReadsStayPairedWhileItsMeshIsSwapped)
     std::mutex overlayMutex;
     std::atomic<bool> done { false };
     std::atomic<int> reads { 0 };
+    std::atomic<int> lookups { 0 };
     std::atomic<int> unpaired { 0 };
     std::thread reader([&]() {
         while (!done) {
@@ -1174,6 +1175,7 @@ TEST_F(GeoDisplayMarkersTest, IsosurfaceReadsStayPairedWhileItsMeshIsSwapped)
             {
                 std::lock_guard<std::mutex> lock(overlayMutex);
                 source = index->overlay()->GetPrim(path).dataSource;
+                ++lookups;
             }
             const SurfaceRead read = readSurface(source, []() { std::this_thread::yield(); });
             if (!read.served) {
@@ -1187,12 +1189,19 @@ TEST_F(GeoDisplayMarkersTest, IsosurfaceReadsStayPairedWhileItsMeshIsSwapped)
     });
     const int swaps = 200;
     for (int i = 0; (i < swaps) || ((reads < 50) && (i < 20 * swaps)); ++i) {
+        int seen = 0;
         {
             std::lock_guard<std::mutex> lock(overlayMutex);
             serve(((i % 2) == 0) ? small : large);
             sync();
+            seen = lookups;
         }
-        std::this_thread::yield();
+        // std::mutex is not fair: a yield alone lets this loop take the lock straight back, so the
+        // reader can go whole runs without a lookup. Waiting for one hands each swap's prim over.
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        while ((lookups == seen) && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::yield();
+        }
     }
     done = true;
     reader.join();

@@ -28,12 +28,16 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
@@ -50,6 +54,7 @@
 #include "CacheMemoryPressureGuard.h"
 #include "NativePluginIdentity.h"
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -359,6 +364,178 @@ protected:
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &result, &error)) << error;
 
         return result ? result->contentHash() : 0;
+    }
+
+    // The error node shows, or "" for none.
+    static std::string errorOf(const NodePtr& node)
+    {
+        QString message;
+        int type = -1;
+        node->getPersistentMessage(&message, &type, false);
+
+        return (type == (int)eMessageTypeError) ? message.toStdString() : std::string();
+    }
+
+    // _cube -> GeoSolverBegin -> first (y up 2 a frame) -> second (y up 1 a frame) -> GeoSolverEnd,
+    // each frame in substeps steps.
+    struct TwoNodeBody {
+        NodePtr previous;
+        NodePtr first;
+        NodePtr second;
+        NodePtr sim;
+    };
+
+    TwoNodeBody twoNodeBody(int substeps)
+    {
+        TwoNodeBody body;
+        body.previous = begin(_cube);
+        body.first = transform(body.previous);
+        drive(body.first, kGeoTransformParamTranslate, 1, "loop.dt", 0., 2.);
+        body.second = transform(body.first);
+        drive(body.second, kGeoTransformParamTranslate, 1, "loop.dt", 0., 1.);
+        body.sim = end(body.second);
+        setInt(body.sim, kGeoSolverEndParamSubsteps, substeps);
+
+        return body;
+    }
+
+    // What deleting the node alone from the node graph does: the viewers to refresh are found
+    // before the edges go, its outputs are reconnected to its input, and they hear of the deletion.
+    void removeAsTheGraphDoes(const NodePtr& node,
+                              NodesList* outputs,
+                              std::list<ViewerInstance*>* viewers)
+    {
+        const NodesWList& guiOutputs = node->getGuiOutputs();
+        for (NodesWList::const_iterator it = guiOutputs.begin(); it != guiOutputs.end(); ++it) {
+            NodePtr output = it->lock();
+            if (output) {
+                outputs->push_back(output);
+            }
+        }
+        Node::getViewersDownstreamOf(NodesList(1, node), viewers);
+        Node::InputEditBatch batch(getApp());
+        node->deactivate(*outputs, false, true, true, false);
+        node->notifyOutputsOfDeletion();
+    }
+
+    // What undoing that deletion does, returning the viewers it refreshes.
+    std::list<ViewerInstance*> restoreAsTheGraphDoes(const NodePtr& node,
+                                                     const NodesList& outputs)
+    {
+        {
+            Node::InputEditBatch batch(getApp());
+            node->activate(outputs, false, false);
+        }
+        std::list<ViewerInstance*> viewers;
+        Node::getViewersDownstreamOf(NodesList(1, node), &viewers);
+
+        return viewers;
+    }
+
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+
+    struct AbortPollHookScope {
+        explicit AbortPollHookScope(const AbortPollHook::Callback& callback) { AbortPollHook::setForTesting(callback); }
+        ~AbortPollHookScope() { AbortPollHook::setForTesting(AbortPollHook::Callback()); }
+    };
+
+    struct InterruptedSolve {
+        EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+        std::string error;
+        bool walking = false;
+        bool finishedFirst = false;
+        bool aborted = false;
+        double stoppedAfterMs = -1.;
+        std::string errorAfterEdit;
+    };
+
+    // Solves sim to time on another thread with sim marked rendering and knob writes queued, as a
+    // viewer render does, and makes the edit once a few frames are solved. The solve is held at a
+    // substep's abort poll for as long as the edit takes, so it is still running when the edit
+    // lands however fast the body cooks, and the poll it is let go at is the first to see the edit.
+    InterruptedSolve interruptSolve(const NodePtr& sim,
+                                    double time,
+                                    const std::function<void()>& edit)
+    {
+        // Shared with the hook, which a render on another thread may still be in when this returns.
+        struct Hold {
+            std::shared_ptr<GeoSolverEnd> effect;
+            std::uint64_t holdFrom = 0;
+            std::mutex mutex;
+            std::condition_variable changed;
+            std::thread::id cookThread;
+            bool held = false;
+            bool released = false;
+            bool returned = false;
+        };
+        const std::shared_ptr<Hold> hold = std::make_shared<Hold>();
+        hold->effect = solver(sim);
+        hold->holdFrom = hold->effect->getSolvedFrameCount() + 3;
+        InterruptedSolve out;
+        const QueueWritesScope queueWrites;
+        const AbortPollHookScope hook([hold](const char* loop) {
+            if (std::strcmp(loop, kGeoSolverEndAbortPollLoop) != 0) {
+                return;
+            }
+            std::unique_lock<std::mutex> lock(hold->mutex);
+            if (hold->held || (std::this_thread::get_id() != hold->cookThread) || (hold->effect->getSolvedFrameCount() < hold->holdFrom)) {
+                return;
+            }
+            hold->held = true;
+            hold->changed.notify_all();
+            hold->changed.wait_for(lock, std::chrono::seconds(60), [&hold]() { return hold->released; });
+        });
+        std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(sim));
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        std::chrono::steady_clock::time_point returnedAt;
+        std::thread cook([&]() {
+            {
+                std::lock_guard<std::mutex> lock(hold->mutex);
+                hold->cookThread = std::this_thread::get_id();
+            }
+            GeoDetailConstPtr result;
+            out.code = pull(sim, time, &result, &out.error, true, abortInfo);
+            returnedAt = std::chrono::steady_clock::now();
+            std::lock_guard<std::mutex> lock(hold->mutex);
+            hold->returned = true;
+            hold->changed.notify_all();
+        });
+        {
+            std::unique_lock<std::mutex> lock(hold->mutex);
+            hold->changed.wait_for(lock, std::chrono::seconds(60), [&hold]() { return hold->held || hold->returned; });
+            out.walking = hold->held;
+            out.finishedFirst = hold->returned;
+        }
+        edit();
+        std::chrono::steady_clock::time_point releasedAt;
+        {
+            std::lock_guard<std::mutex> lock(hold->mutex);
+            hold->released = true;
+            releasedAt = std::chrono::steady_clock::now();
+            hold->changed.notify_all();
+        }
+        cook.join();
+        rendering.reset();
+        out.aborted = abortInfo->isAborted();
+        out.stoppedAfterMs = std::chrono::duration<double, std::milli>(returnedAt - releasedAt).count();
+        out.errorAfterEdit = errorOf(sim);
+
+        return out;
+    }
+
+    // Checks that the solve stopped soon after it was let go past the edit: the solver tests for
+    // an abort after every substep, and a substep of two transforms of a cube is short even on a
+    // loaded debug runner.
+    static void expectStoppedByTheEdit(const InterruptedSolve& solve)
+    {
+        ASSERT_TRUE(solve.walking) << "the solve never got going";
+        ASSERT_FALSE(solve.finishedFirst) << "the solve finished before the edit";
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, solve.code) << solve.error;
+        EXPECT_TRUE(solve.aborted);
+        EXPECT_LT(solve.stoppedAfterMs, 500.) << "the solve went on for " << solve.stoppedAfterMs << " ms after the edit";
     }
 
     NodePtr _cube;
@@ -1007,6 +1184,153 @@ TEST_F(GeoSolverTest, AnEditHeldBackByALongSolveAbortsIt)
         const double ms = std::chrono::duration<double, std::milli>(returnedAt - editedAt).count();
         EXPECT_LT(ms, 2000.) << "the solve went on for " << ms << " ms after the edit";
     }
+}
+
+TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveStopsItAndSolvesTheEditedBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.sim, viewer, 0, true);
+
+    NodesList outputs;
+    std::list<ViewerInstance*> refreshed;
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        removeAsTheGraphDoes(body.first, &outputs, &refreshed);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+    ASSERT_TRUE(body.second->getInput(0) == body.previous);
+
+    // Only second is left in the body.
+    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
+}
+
+// The viewer shows a body node above the one deleted: it is found as one of the solver's, and
+// shows the solve of the edited body.
+TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveReachesAViewerOfTheBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.first, viewer, 0, true);
+
+    NodesList outputs;
+    std::list<ViewerInstance*> refreshed;
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        removeAsTheGraphDoes(body.second, &outputs, &refreshed);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+    ASSERT_TRUE(body.sim->getInput(0) == body.first);
+
+    // Only first is left in the body.
+    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
+    // The viewer shows frame 40's first substep through first, from the kept frame 39 of the
+    // edited body: one substep of first's rise of 2 a frame.
+    EXPECT_NEAR(rise(body.sim, 39.) + 2. / 200., viewed(body.first, 40.), 1e-1);
+}
+
+// Effect.destroy() from a script with no undo to record destroys the node outright.
+TEST_F(GeoSolverTest, DestroyingABodyNodeDuringASolveStopsItAndSolvesTheEditedBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.sim, viewer, 0, true);
+
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        body.first->destroyNode(false, true);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_FALSE(body.first->isActivated());
+    ASSERT_TRUE(body.second->getInput(0) == body.previous);
+
+    // Only second is left in the body.
+    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
+}
+
+TEST_F(GeoSolverTest, UndoingTheDeletionOfABodyNodeDuringASolveStopsItAndSolvesTheWholeBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.sim, viewer, 0, true);
+
+    NodesList outputs;
+    std::list<ViewerInstance*> refreshed;
+    removeAsTheGraphDoes(body.first, &outputs, &refreshed);
+    ASSERT_TRUE(body.second->getInput(0) == body.previous);
+
+    std::list<ViewerInstance*> restored;
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        restored = restoreAsTheGraphDoes(body.first, outputs);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_TRUE(std::find(restored.begin(), restored.end(), viewer->isEffectViewer()) != restored.end());
+    ASSERT_TRUE(body.second->getInput(0) == body.first);
+
+    EXPECT_NEAR(3. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the undo it showed: " << solve.errorAfterEdit;
+}
+
+// The viewer shows the body node deleted: it goes on to that node's input, and shows the solve of
+// the edited body there.
+TEST_F(GeoSolverTest, DeletingTheBodyNodeTheViewerShowsDuringASolveSolvesTheEditedBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.second, viewer, 0, true);
+
+    NodesList outputs;
+    std::list<ViewerInstance*> refreshed;
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        removeAsTheGraphDoes(body.second, &outputs, &refreshed);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+    ASSERT_TRUE(body.sim->getInput(0) == body.first);
+    ASSERT_TRUE(viewer->getInput(0) == body.first);
+
+    // Only first is left in the body.
+    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
+    EXPECT_NEAR(rise(body.sim, 39.) + 2. / 200., viewed(body.first, 40.), 1e-1);
+}
+
+// The begin is not on an edge into the end, so only the walk down from it finds the solver to stop
+// and, once it is back, to solve again.
+TEST_F(GeoSolverTest, DeletingTheBeginDuringASolveStopsItAndUndoingTheDeletionSolvesAgain)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.sim, viewer, 0, true);
+
+    NodesList outputs;
+    std::list<ViewerInstance*> refreshed;
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        removeAsTheGraphDoes(body.previous, &outputs, &refreshed);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
+    ASSERT_TRUE(body.first->getInput(0) == _cube);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(body.sim, 40., &result, &error));
+    EXPECT_NE(std::string::npos, errorOf(body.sim).find("no begin node")) << "it showed: " << errorOf(body.sim);
+
+    const std::list<ViewerInstance*> restored = restoreAsTheGraphDoes(body.previous, outputs);
+    EXPECT_TRUE(std::find(restored.begin(), restored.end(), viewer->isEffectViewer()) != restored.end());
+    ASSERT_TRUE(body.first->getInput(0) == body.previous);
+
+    EXPECT_NEAR(3. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim));
 }
 
 TEST_F(GeoSolverTest, ASourceFailureAtTheStartFrameIsAnError)

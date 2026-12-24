@@ -4445,7 +4445,8 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
 
     hideInputs->setName("hideInputs");
     hideInputs->setHashExempt(true);
-    hideInputs->setDefaultValue(false);
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
+    hideInputs->setDefaultValue(network && network->hidesInputsByDefault());
     hideInputs->setAnimationEnabled(false);
     hideInputs->setAddNewLine(false);
     hideInputs->setIsPersistent(true);

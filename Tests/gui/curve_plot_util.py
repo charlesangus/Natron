@@ -92,7 +92,9 @@ def hue_at(image, x, y):
     if not (0 <= x < image.width() and 0 <= y < image.height()):
         return None
     colour = QColor(image.pixel(int(x), int(y)))
-    if colour.saturation() < 90 or colour.value() < 45:
+    # Curve colours share one OKLCH lightness, so the palest hues have an HSV saturation
+    # near 85, less where antialiased or dimmed; the grid and background are grey.
+    if colour.saturation() < 60 or colour.value() < 45:
         return None
     return colour.hue()
 

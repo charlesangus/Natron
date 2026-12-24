@@ -45,7 +45,6 @@ NATRON_NAMESPACE_ENTER
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kViewerPage = "Controls";
-const char* const kCurveNetViewerNodeParamHideInputs = "hideInputs";
 
 std::string
 lockedInputName(int number)
@@ -135,15 +134,6 @@ CurveNetViewer::CurveNetViewer(NodePtr node)
 {
     if (node) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int) { notifyNetwork(); });
-        // The Node page is made after the plug-in's own knobs, so its Hide Inputs default is set
-        // once it exists, before a saved value is read.
-        QObject::connect(node.get(), &Node::knobsInitialized, this, [this]() {
-            const NodePtr self = getNode();
-            const KnobBoolPtr hideInputs = self ? std::dynamic_pointer_cast<KnobBool>(self->getKnobByName(kCurveNetViewerNodeParamHideInputs)) : KnobBoolPtr();
-            if (hideInputs) {
-                hideInputs->setDefaultValue(true);
-            }
-        });
     }
 }
 

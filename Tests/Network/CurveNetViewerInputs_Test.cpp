@@ -163,8 +163,10 @@ protected:
 
 TEST_F(CurveNetViewerInputsTest, EveryViewerInputReadsAWholeNode)
 {
-    for (int i = 0; i < CurveNetViewer::kInputCount; ++i) {
-        EXPECT_TRUE(viewer()->isWholeNodeInput(viewerNode->getInputLabel(i))) << i;
+    for (int number = 1; number <= CurveNetViewer::kInputCount; ++number) {
+        const int slot = viewer()->revealInput(number);
+        ASSERT_TRUE(slot >= 0) << number;
+        EXPECT_TRUE(viewer()->isWholeNodeInput(viewerNode->getInputLabel(slot))) << number;
     }
     EXPECT_FALSE(networkPortsOf(output)->isWholeNodeInput("in"));
 }
@@ -195,7 +197,7 @@ TEST_F(CurveNetViewerInputsTest, AnOutputNameIsRefused)
 TEST_F(CurveNetViewerInputsTest, DisconnectAndReconnectRestoreTheConnection)
 {
     ASSERT_TRUE(viewerNode->connectInput(output, 0));
-    ASSERT_TRUE(viewerNode->connectInput(wave, 0));
+    ASSERT_TRUE(viewerNode->replaceInput(wave, 0));
     EXPECT_TRUE(viewerNode->getInput(0) == wave);
     EXPECT_EQ(std::string(), namedOutput(0));
 

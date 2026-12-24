@@ -929,11 +929,24 @@ TEST_F(CurveNetEditorContextTest, ANetworkShowsItsOutput)
     EXPECT_TRUE(drawn.empty());
     _curves->setVisible(true);
 
+    // Like any removed node, a removed Output hands its outputs, the Curve Viewer here, its input.
     output->deactivate();
+    EXPECT_TRUE(pumpUntil([&]() { return network->getEditorNode() == wave; }));
+    EXPECT_EQ(namesOf({ "wave" }), rowNames());
+    EXPECT_TRUE(_curves->isSubscribed());
+
+    output->activate();
+    EXPECT_TRUE(pumpUntil([&]() { return network->getEditorNode() == output; }));
+    EXPECT_EQ(namesOf({ "wave" }), rowNames());
+    EXPECT_TRUE(_curves->isSubscribed());
+
+    const NodePtr viewer = network->getCurveViewerNode();
+    ASSERT_TRUE(bool(viewer));
+    viewer->disconnectInput(0);
     EXPECT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 0; }));
     EXPECT_FALSE(_curves->isSubscribed());
 
-    output->activate();
+    ASSERT_TRUE(viewer->connectInput(output, 0));
     EXPECT_TRUE(pumpUntil([&]() { return curvesItem()->childCount() == 1; }));
     EXPECT_TRUE(_curves->isSubscribed());
 

@@ -90,6 +90,14 @@ public:
     virtual bool hasVaryingOutputs() const = 0;
 
     /**
+     * @brief The default of the node's Hide Inputs knob.
+     **/
+    virtual bool hidesInputsByDefault() const
+    {
+        return false;
+    }
+
+    /**
      * @brief Whether the port inputLabel, one of getPorts(), may read output of a node built for
      * outputTargets, which shares a target with this node. *reason, if given, receives why not
      * for eConnectionTypeMismatch.

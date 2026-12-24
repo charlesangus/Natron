@@ -439,7 +439,9 @@ try:
 
         graph = sgu.graph_of(S.network)
         require(graph is not None, "the network's graph is open")
-        popup, _line_edit, _view = yield from sgu.open_tab_menu(graph)
+        # The graph shares its pane with the curve editor, and Tab only reaches a graph on screen.
+        require(sgu.show_view(app, graph), "the network's graph is at the front")
+        popup, _line_edit, _view = yield from sgu.open_tab_menu(sgu.graph_of(S.network))
         require(popup is not None, "Tab opens the menu in the network's graph")
         ids = [i for i in sgu.listed_plugin_ids(tabtabtab_natron) if i]
         check(bool(ids), "the Tab menu lists curve nodes")

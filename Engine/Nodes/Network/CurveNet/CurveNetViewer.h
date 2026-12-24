@@ -92,6 +92,14 @@ public:
                              bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
 
     /**
+     * @brief True: a viewer's pipes show only while it is selected.
+     **/
+    virtual bool hidesInputsByDefault() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    /**
      * @brief kInputCount: slot N - 1 is input N, whichever port index it has.
      **/
     virtual int getLockableInputCount() const OVERRIDE FINAL;

@@ -104,7 +104,9 @@ try:
         if not (0 <= x < image.width() and 0 <= y < image.height()):
             return None
         colour = QColor(image.pixel(int(x), int(y)))
-        if colour.saturation() < 90 or colour.value() < 45:
+        # Curve colours share one OKLCH lightness, so the palest hues have an HSV saturation
+        # near 85, less where antialiased or dimmed; the grid and background are grey.
+        if colour.saturation() < 60 or colour.value() < 45:
             return None
         return colour.hue()
 
@@ -293,9 +295,11 @@ try:
         lone.getParam("period").setValue(0.0)
         ok = yield ("until", lambda: "period" in curves_text(lone), WAIT_S)
         check(ok, "the Curves row says what is wrong (%r)" % curves_text(lone))
-        ok = yield ("until", lambda: brightness(grab_plot(), unit, sine(1.0)) < 0.8 * bright, WAIT_S)
-        dimmed = brightness(grab_plot(), unit, sine(1.0))
-        check(ok, "the last good plot is dimmed (%d, was %d)" % (dimmed, bright))
+        # A plot dims only while its node cooks; after a failed cook the last good one shows as it was.
+        yield ("sleep", 300)
+        ok = yield ("until", lambda: brightness(grab_plot(), unit, sine(1.0)) >= 0.95 * bright, WAIT_S)
+        shown = brightness(grab_plot(), unit, sine(1.0))
+        check(ok, "the last good plot is not dimmed (%d, was %d)" % (shown, bright))
         check(draws(unit, sine(1.0)), "the last good plot stays drawn")
         gt.shot("curve_net_view_error.png")
 

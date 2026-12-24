@@ -122,7 +122,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m364_cancel_responsiveness.py` passes with zero FAIL lines in two consecutive runs.
   - size: L
 
-- [ ] M907.P1.T5 — m114 viewer key and panel spin box
+- [x] M907.P1.T5 — m114 viewer key and panel spin box
   - files:
     - `Tests/gui/m114_global_undo.py`: `send_key(main_window(), Qt.Key_1)` ~448, the check ~450-451, header note ~13.
     - `Tests/gui/m114_python_undo.py`: `panel_of` and `type_into_panel` ~120-145, the "callback-merge" section ~332-350.
@@ -193,7 +193,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui` over every changed script passes with zero FAIL lines. A temporary run of one changed script with the new wait removed and the viewer step delayed by a 200 ms timer in `runPanelViewerStep` fails, and with the wait present passes (run ids in the commit message).
   - size: M
 
-- [ ] M907.P2.T5 — Confirm m376's wrap fix on main
+- [x] M907.P2.T5 — Confirm m376's wrap fix on main
   - files: `Tests/gui/m376_geo_playback.py` (`at_end` ~170-173, the off check ~212-214)
   - approach:
     - The fix the inbox asked for is on main: M363 - Geometry Display Extras (7ae33de55f) changed the off check to `shown not in (frame, LAST if frame == FIRST else frame - 1)`. That counts a wrap from LAST to FIRST as one behind.
@@ -210,7 +210,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: one remote GUI gate over `connection_cycle.py` and every script that imports the two helpers, with zero FAIL lines and no DeprecationWarning in the log.
   - size: M
 
-- [ ] M907.P2.T7 — node_icons_present: list Cryptomatte until it has an icon
+- [x] M907.P2.T7 — node_icons_present: list Cryptomatte until it has an icon
   - files: `Tests/gui/node_icons_present.py` (`KNOWN_MISSING` ~34)
   - approach: M290 - Native Cryptomatte Keyer (#694) added a native Cryptomatte node with no menu icon, and it is not in `KNOWN_MISSING`, so the script fails on main. Add its id to the set, in the style of the other entries. M825 - Icons For Remaining Native Nodes draws its icon and empties the set. The other two causes of the same script's failures on main (the kernel ids and CardProject25D) are M907.P2.T8's.
   - verify: a remote GUI gate over `node_icons_present.py`, zero FAIL lines.
@@ -228,7 +228,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/node_icons_present.py` passes with zero FAIL lines, and a temporary extra `#define PLUGINID_TEST_X "X"` under `Engine/Nodes/` still makes the "[native plug-ins]" check fail (run id in the commit message).
   - size: M
 
-- [ ] M907.P2.T9 — m92: read the Linked Node badges through the decoration hook
+- [x] M907.P2.T9 — m92: read the Linked Node badges through the decoration hook
   - files: `Tests/gui/m92_linked_nodes.py` (`lines()` ~134-153, `line_items` ~155-161, the badge crop ~120-131, and the 8 checks that read `c["glyph"]`, ~367-479), `Tests/gui/vertical_node_style.py` (`decoration_rects` ~100-110, the `nodeDecorationRects` hook), `Gui/NodeGraph.cpp` (`NodeGraph::nodeDecorationRects` ~920, to read what it lists for a Linked Node)
   - approach:
     - Eight checks count or crop the Linked Node badges and find none (`glyph: 0`), though the badges are drawn. The script looks for one graphics item per badge by tooltip ("is a Linked Node"); since M118 - Large Graph GUI Responsiveness one layer item per node draws the badges, so no item carries that tooltip.
@@ -293,3 +293,4 @@ Reports filed against these scripts after the milestone was planned. (D3 L…) m
 - 2026-12-18 — **Already fixed on main:** m376's wrap (7ae33de55f) and scene_viewer_budget's band check (#612, through 372ad5babe) are fixed. Their tasks only confirm them. Planner, from `git log` on origin/main.
 - 2026-12-24 — Claimed by natron-executor-4 (user: pick up another milestone in parallel). Overlap check: `Tests/gui/node_icons_present.py` is also named by M487, M488 and M490, which only add icons or ids to it; disjoint regions, permitted. First step: a baseline fast GUI gate on main 15c739c11a over every script in scope, so tasks whose scripts already pass close with no change. P2.T6, P2.T7 and P2.T12 dispatched in parallel, since their causes are known.
 - 2026-12-24 — P2.T12 a82fc0e3fa and P2.T6 d22e673dcc on milestone/m907-main-gui-script-failures (unverified; GUI-only re-gate on the baseline AppImage next). T6 touched 59 scripts: every 5-argument QMouseEvent in Tests/gui, not only the two helpers. P2.T7 needed no edit: Cryptomatte and CardProject25D are already in KNOWN_MISSING on main, so node_icons_present's remaining failures are P2.T8's scan.
+- 2026-12-24 — Baseline fast GUI gate on main 15c739c11a (run 51501130140; results copied to the main checkout's .local/tmp/ne4-m907-baseline-gui/). Pass on main, closed with no change: m114_global_undo, m114_python_undo, m114_rebuild_undo (P1.T5); m376_geo_playback (P2.T5); m92_linked_nodes 128/128 (P2.T9); scene_viewer_budget (P2.T3's half); classic_graph_shift_drop. P2.T7 already in KNOWN_MISSING. node_icons_present's "[native plug-ins]" scan check now passes; its only failure is "[menu icons]": EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear (F39 - Edge Extend Family) and USDMaterialSettings, USDRenderGeometrySettings iconless. Still failing: m337 + m600_nodes_selection (scene graph lists nothing), m381 (row state None), m286 (3 opacity checks, same pixels as filed), m364 (first Storm frame 602.5 vs 474.9 ms; back to Cycles 182.7 ms; converge 313.0 ms), m177 (10 of 10), m127 ([chain] 0 pixels differ, and a new [cdl-file] "viewer on OCIOCDLTransform differs from the source (144 sampled pixels differ)"), m600_viewer_playback (frames 6/11/16/21 skipped; mean 52.0 ms vs 46), m452 (19 pixels), scene_viewer_guides, scene_viewer_select (fixed on the branch, a82fc0e3fa).

@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-1. M736 - GeoUVEdit Select And Transform gate 3 (run 51674906489, ec43e60b34): `LiveTextureUdimTest` and `USDRenderMoonRayTest` each failed once in shard 2 and passed on retry.
 
 - **2026-12-24 · change-request · refs M1064, F13** — from natron-executor-networked-1. New follow-up row M1064 - Sub-Pixel Traced Lens Kernel Placement: suggest Epic E24, Deps M294 (same kernel code) and, if its owner agrees, Feature F13 - ZDefocus Rework.
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51655356538, 9d4b0c7ab7): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (58382 ms), passed on retry.

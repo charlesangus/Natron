@@ -126,7 +126,7 @@ Acceptance sketch:
   - approach: Edge Split shows front coverage; `defocusError` holds R = filled fraction, G = clamped by Max Size; both ignore Mask and Mix like M293's outputs. Surface Edges is dropped (it only shows P/N decisions, which are not ported).
   - verify: CPU/GPU parity tests; a remote `--gui` run of the script; screenshots approved by the user.
   - size: M
-- [ ] M294.P6.T2 — Update the node docs (fa80ac496a; reviewer check in the PR review)
+- [x] M294.P6.T2 — Update the node docs (fa80ac496a; re-checked 2026-12-24 against the coarser-cell and VRAM-budget code, no changes needed; reviewer check in the PR review)
   - files: `Engine/Nodes/Filter/docs/ZDefocus.md`, knob tooltips
   - approach: document Edge Split, Fill Behind, Auto layers and the new outputs; labels match script names; no other applications named.
   - verify: a reviewer checks the docs against the knobs.

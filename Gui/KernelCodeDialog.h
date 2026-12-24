@@ -40,12 +40,12 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A read-only code view with a line-number gutter.
  **/
-class KernelCodeEdit
+class KernelCodeView
     : public QPlainTextEdit {
     Q_OBJECT
 
 public:
-    explicit KernelCodeEdit(QWidget* parent);
+    explicit KernelCodeView(QWidget* parent);
 
     int gutterWidth() const;
     void paintGutter(QPaintEvent* event);
@@ -89,7 +89,7 @@ private:
 
     NodeWPtr _graphNode;
     QPointer<NodeGraph> _graph;
-    KernelCodeEdit* _edit;
+    KernelCodeView* _edit;
     QString _shownCode;
 };
 

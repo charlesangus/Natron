@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 
 #include "Gui/Gui.h"
+#include "Gui/KernelSyntaxHighlighter.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 
@@ -54,7 +55,7 @@ const char* const kDialogObjectName = "kernelCodeDialog";
 class KernelCodeGutter
     : public QWidget {
 public:
-    explicit KernelCodeGutter(KernelCodeEdit* edit)
+    explicit KernelCodeGutter(KernelCodeView* edit)
         : QWidget(edit)
         , _edit(edit)
     {
@@ -72,7 +73,7 @@ protected:
     }
 
 private:
-    KernelCodeEdit* _edit;
+    KernelCodeView* _edit;
 };
 
 NodeGraph*
@@ -99,7 +100,7 @@ findInnerGraph(const NodePtr& graphNode)
 
 } // namespace
 
-KernelCodeEdit::KernelCodeEdit(QWidget* parent)
+KernelCodeView::KernelCodeView(QWidget* parent)
     : QPlainTextEdit(parent)
     , _gutter(new KernelCodeGutter(this))
 {
@@ -109,13 +110,14 @@ KernelCodeEdit::KernelCodeEdit(QWidget* parent)
     mono.setFamily(QString::fromUtf8("monospace"));
     mono.setStyleHint(QFont::Monospace);
     setFont(mono);
-    connect(this, &QPlainTextEdit::blockCountChanged, this, &KernelCodeEdit::updateGutterWidth);
-    connect(this, &QPlainTextEdit::updateRequest, this, &KernelCodeEdit::updateGutter);
+    new KernelSyntaxHighlighter(document(), "geometry");
+    connect(this, &QPlainTextEdit::blockCountChanged, this, &KernelCodeView::updateGutterWidth);
+    connect(this, &QPlainTextEdit::updateRequest, this, &KernelCodeView::updateGutter);
     updateGutterWidth();
 }
 
 int
-KernelCodeEdit::gutterWidth() const
+KernelCodeView::gutterWidth() const
 {
     int digits = 1;
     for (int n = std::max(1, blockCount()); n >= 10; n /= 10) {
@@ -126,13 +128,13 @@ KernelCodeEdit::gutterWidth() const
 }
 
 void
-KernelCodeEdit::updateGutterWidth()
+KernelCodeView::updateGutterWidth()
 {
     setViewportMargins(gutterWidth(), 0, 0, 0);
 }
 
 void
-KernelCodeEdit::updateGutter(const QRect& rect,
+KernelCodeView::updateGutter(const QRect& rect,
                              int dy)
 {
     if (dy) {
@@ -146,7 +148,7 @@ KernelCodeEdit::updateGutter(const QRect& rect,
 }
 
 void
-KernelCodeEdit::resizeEvent(QResizeEvent* event)
+KernelCodeView::resizeEvent(QResizeEvent* event)
 {
     QPlainTextEdit::resizeEvent(event);
     const QRect cr = contentsRect();
@@ -154,7 +156,7 @@ KernelCodeEdit::resizeEvent(QResizeEvent* event)
 }
 
 void
-KernelCodeEdit::paintGutter(QPaintEvent* event)
+KernelCodeView::paintGutter(QPaintEvent* event)
 {
     QPainter painter(_gutter);
     painter.fillRect(event->rect(), palette().alternateBase());
@@ -177,7 +179,7 @@ KernelCodeDialog::KernelCodeDialog(const NodePtr& graphNode,
     : QDialog(gui)
     , _graphNode(graphNode)
     , _graph(findInnerGraph(graphNode))
-    , _edit(new KernelCodeEdit(this))
+    , _edit(new KernelCodeView(this))
 {
     setObjectName(QString::fromUtf8(kDialogObjectName));
     setWindowTitle(tr("Generated Code - %1").arg(QString::fromUtf8(graphNode->getLabel_mt_safe().c_str())));

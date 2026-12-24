@@ -38,10 +38,13 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
 
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/KernelSyntaxHighlighter.h"
+#include "Gui/KnobGui.h"
 #include "Gui/KnobWidgetDnD.h"
 
 NATRON_NAMESPACE_ENTER
@@ -74,6 +77,8 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
     applyEditorFont();
+    const KnobStringPtr stringKnob = std::dynamic_pointer_cast<KnobString>(knob->getKnob());
+    new KernelSyntaxHighlighter(document(), stringKnob ? stringKnob->getKernelContext() : std::string());
     QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
         if (!_settingText) {
             _hasChanged = true;

@@ -25,12 +25,21 @@ SCREEN_H = 1080
 GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "}"]
 GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    }"]
 BROKEN_LINES = ["@P += ;"]
+HIGHLIGHT_LINES = [
+    "/* tint by height,",
+    "   across three lines */",
+    "vector c = v@Cd;",
+    "float h = fit(@P.y, 0, 10, 0.0, 1.5e0);",
+    "if (@ptnum > 0) { @Cd = c * h + noise(@P); } // done",
+    "s@name = \"point\";",
+]
 
 try:
     from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
                          widgets_of)
     from PySide6.QtCore import QMetaObject, QPoint, Qt
     from PySide6.QtTest import QTest
+    from PySide6.QtGui import QSyntaxHighlighter
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit
 
     held = []
@@ -173,6 +182,13 @@ try:
         redo.click()
         ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
         check(ok, "redo returns to the committed snippet (%r)" % snippet_value())
+
+        highlighters = editor.document().findChildren(QSyntaxHighlighter)
+        check(len(highlighters) == 1, "the editor's document has one syntax highlighter (%d)" % len(highlighters))
+        type_lines(editor, HIGHLIGHT_LINES)
+        yield ("sleep", SETTLE_MS)
+        check(snippet_value() == good, "uncommitted highlighting text does not reach the knob (%r)" % snippet_value())
+        shot("m954-highlighting.png")
 
     run(steps())
 except Exception:

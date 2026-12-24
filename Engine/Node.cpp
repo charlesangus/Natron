@@ -8033,12 +8033,6 @@ Node::postPersistentMessage(MessageTypeEnum type,
             }
         }
 
-        if (type == eMessageTypeInfo) {
-            message(type, content);
-
-            return;
-        }
-
         if (storePersistentMessage(type, content, fromChannelSelector, renderSequence, render)) {
             Q_EMIT persistentMessageChanged();
         }

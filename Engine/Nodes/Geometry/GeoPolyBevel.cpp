@@ -45,6 +45,7 @@
 #include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
@@ -1765,7 +1766,9 @@ GeoPolyBevel::renderGeometry(const GeoRenderActionArgs& args,
         if (info.empty()) {
             clearPersistentMessage(false);
         } else {
-            setPersistentMessage(eMessageTypeInfo, info);
+            if (const NodePtr infoNode = getNode()) {
+                infoNode->setQuietInfoMessage(info);
+            }
         }
     }
 

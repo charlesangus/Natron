@@ -49,6 +49,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoWindingLabels.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
@@ -1945,7 +1946,9 @@ GeoBoolean::renderGeometry(const GeoRenderActionArgs& args,
         all.insert(all.end(), notes.begin(), notes.end());
         setPersistentMessage(eMessageTypeWarning, join(all));
     } else if (!notes.empty()) {
-        setPersistentMessage(eMessageTypeInfo, join(notes));
+        if (const NodePtr infoNode = getNode()) {
+            infoNode->setQuietInfoMessage(join(notes));
+        }
     } else {
         clearPersistentMessage(false);
     }

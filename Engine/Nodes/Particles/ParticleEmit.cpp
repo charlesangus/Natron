@@ -1639,7 +1639,9 @@ ParticleEmit::postMessage(bool born,
         }
         setPersistentMessage(eMessageTypeWarning, warning);
     } else if (!info.empty()) {
-        setPersistentMessage(eMessageTypeInfo, info);
+        if (const NodePtr infoNode = getNode()) {
+            infoNode->setQuietInfoMessage(info);
+        }
     } else {
         clearPersistentMessage(false);
     }

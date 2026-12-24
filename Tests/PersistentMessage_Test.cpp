@@ -534,3 +534,22 @@ TEST_F(PersistentMessageTest, OwnerListFollowsTheChannelSelectorError)
     node->clearPersistentMessage(false);
     EXPECT_FALSE(isListedAsChannelSelectorOwner(node));
 }
+
+TEST_F(PersistentMessageTest, InfoPostedAfterAWarningIsStoredAndReplacesIt)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(node));
+
+    node->setPersistentMessage(eMessageTypeWarning, "careful");
+    QString message;
+    int type = -1;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(type, int(eMessageTypeWarning));
+    EXPECT_EQ(message.toStdString(), std::string("careful"));
+
+    node->setPersistentMessage(eMessageTypeInfo, "all fine");
+    EXPECT_TRUE(node->hasPersistentMessage());
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(type, int(eMessageTypeInfo));
+    EXPECT_EQ(message.toStdString(), std::string("all fine"));
+}

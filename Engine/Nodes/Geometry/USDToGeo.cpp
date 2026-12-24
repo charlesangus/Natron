@@ -57,6 +57,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -1496,7 +1497,9 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         }
         message += QString::fromStdString(warning);
     }
-    setPersistentMessage(eMessageTypeInfo, message.toStdString());
+    if (const NodePtr infoNode = getNode()) {
+        infoNode->setQuietInfoMessage(message.toStdString());
+    }
 
     return eStatusOK;
 } // USDToGeo::renderGeometry

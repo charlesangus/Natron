@@ -42,6 +42,7 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
@@ -700,7 +701,9 @@ GeoGroup::renderGeometry(const GeoRenderActionArgs& args,
         if (info.empty()) {
             clearPersistentMessage(false);
         } else {
-            setPersistentMessage(eMessageTypeInfo, info);
+            if (const NodePtr infoNode = getNode()) {
+                infoNode->setQuietInfoMessage(info);
+            }
         }
     }
 

@@ -44,7 +44,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
 
 ## Phase 1028.1: Profiles and transforms
 
-- [ ] M1028.P1.T1 — Link lcms2 and add synthetic test profiles
+- [x] M1028.P1.T1 — Link lcms2 and add synthetic test profiles
   - files: new cmake/FindLCMS2.cmake; Engine/CMakeLists.txt; Tests/CMakeLists.txt; new Tests/IccTestProfiles.{h,cpp}, Tests/IccTestProfiles_Test.cpp; tools/release/stage-bundle.sh only if the library closure misses it
   - approach:
     - Find lcms2 with `find_path`/`find_library` (at least 2.16) and an imported target `LCMS2::LCMS2`. Do not edit the image or `fetch-assets.sh`.

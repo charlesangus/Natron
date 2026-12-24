@@ -949,7 +949,7 @@ future core work has solid ground to build on.
 | M867 | GeoScatter Pscale Cache | done | - | natron-executor-6 | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | done | - | natron-executor-6 | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
 | M869 | Node Graph Hover Click And Viewer Keys | doing | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
-| M870 | Point Normals Icon | todo | - | | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
+| M870 | Point Normals Icon | doing | - | natron-executor-2 | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
 | M871 | Panels Shrink To Their Pane | todo | - | | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
 | M872 | User Knob Sliders And Folding | todo | - | | E10 | F51 | | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
 | M873 | Solver Re-Solve On Node Delete | doing | - | natron-executor-6 | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
@@ -960,7 +960,7 @@ future core work has solid ground to build on.
 | M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 | uat | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
 | M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
-| M899 | Collapsible Viewer Warning Banner | todo | - |  | E10 | F51 |  | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
+| M899 | Collapsible Viewer Warning Banner | doing | - | natron-executor-2 | E10 | F51 |  | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
 | M900 | Anchor And Link Nodes | doing | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
 | M901 | Anchor-Aware Copy And Paste | todo | M900 |  | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |
 | M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |

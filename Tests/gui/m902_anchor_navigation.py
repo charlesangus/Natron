@@ -218,11 +218,17 @@ try:
                 continue
         return None
 
+    picker_keepalive = []
+
     def picker_filter():
-        return picker().findChild(QLineEdit, "anchorPickerFilter")
+        dialog = picker()
+        picker_keepalive[:] = [dialog]
+        return dialog.findChild(QLineEdit, "anchorPickerFilter")
 
     def picker_items():
-        lst = picker().findChild(QListWidget, "anchorPickerList")
+        # A child wrapper dies with the parent wrapper, so the dialog wrapper must outlive the list.
+        dialog = picker()
+        lst = dialog.findChild(QListWidget, "anchorPickerList")
         return [lst.item(i).text() for i in range(lst.count())]
 
     def type_filter(text):

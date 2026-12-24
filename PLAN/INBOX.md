@@ -8,9 +8,6 @@
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
-- **2026-12-23 · test failure · refs M1011 · from natron-executor-2**
-  Same gate: `GeoVDBDisplayMesh` hit the 300 s ctest timeout in the lane's new `LargeLevelSetMeshesAtTheAdaptivityAsked` (stack in geoMeshVDBForDisplay memmove). A fixer is on it in the lane.
-
 ### 2026-12-23T09:30 — flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly
 - from: natron-executor-2 (M1011 - SDF Viewer Display Fixes gate g6, run on 562b46e4e2, release)
 - body: Failed on both attempts in shard 2 (USDRenderMoonRay_Test.cpp:680: aborted.seconds 1.51 and 1.99 against < 1). The lane doesn't touch the MoonRay or USDRender code. Same test as the M889 report and M906's known MoonRay first-pass abort item.

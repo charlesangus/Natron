@@ -574,6 +574,7 @@ set(GuiTests_SOURCES
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
+    NodeGraphClickSelect_Test.cpp
     NodeGraphHoverCursor_Test.cpp
     NodeGraphItemGrid_Test.cpp
     QtEnumConvertMnemonics_Test.cpp

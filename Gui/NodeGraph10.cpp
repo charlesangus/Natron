@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "NodeGraph.h"
+#include "NodeGraphClickSelect.h"
 #include "NodeGraphPrivate.h"
 
 #include <algorithm>
@@ -949,6 +950,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
 
     _imp->_dragGesture.begin();
     _imp->_hasMovedOnce = false;
+    _imp->_clickCollapseItem.reset();
     _imp->_pressPos = e->pos();
     _imp->_spliceCancelled = false;
     _imp->_kissCancelled = false;
@@ -1072,7 +1074,9 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         if (buttonDownIsLeft(e)) {
             if ( !selectedNode->getIsSelected() ) {
                 selectNode( selectedNode, modCASIsShift(e) );
-            } else if ( modCASIsShift(e) ) {
+            } else if (pressRemembersClickedItem(true, modCASIsNone(e), _imp->_selection.size())) {
+                _imp->_clickCollapseItem = selectedNode;
+            } else if (modCASIsShift(e)) {
                 if (_imp->_selection.remove(selectedNode.get())) {
                     selectedNode->setUserSelected(false);
                 }

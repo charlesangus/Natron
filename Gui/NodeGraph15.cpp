@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "NodeGraph.h"
+#include "NodeGraphClickSelect.h"
 #include "NodeGraphPrivate.h"
 
 #include <algorithm>
@@ -1980,6 +1981,8 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
                 if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
                     showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
                 }
+            } else if (releaseCollapsesSelection(_imp->_clickCollapseItem != nullptr, _imp->_hasMovedOnce)) {
+                selectNode(_imp->_clickCollapseItem, false);
             }
         } else if (!_imp->_selection.empty()) {
             NodesGuiList kissTouched;
@@ -2037,6 +2040,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
     resetSplicePlan();
     _imp->_nodesWithinBDAtPenDown.clear();
     _imp->_dragPickupPositions.clear();
+    _imp->_clickCollapseItem.reset();
 
     // The viewport's default cursor is the arrow, so a release over the canvas must restore the crosshair.
     NodeGroup* releasedGroup = dynamic_cast<NodeGroup*>(getGroup().get());

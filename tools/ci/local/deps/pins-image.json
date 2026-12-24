@@ -1,11 +1,11 @@
 [
   {
     "name": "cycles",
-    "version": "624bebc41026",
+    "version": "9d7eccb94ea5",
     "kind": "archive",
-    "url": "https://github.com/charlesangus/cycles/archive/624bebc410261bc9b19ed81536f2663eb9fdc805.tar.gz",
-    "asset": "cycles-624bebc41026.tar.gz",
-    "sha256": "a02c7ffa026c94fe72b442d7763564e643bfab203945fc7737452b132e999229",
+    "url": "https://github.com/charlesangus/cycles/archive/9d7eccb94ea5ddeae0e81a7c7b3b59589828cb13.tar.gz",
+    "asset": "cycles-9d7eccb94ea5.tar.gz",
+    "sha256": "835438072753f6b76327ba2d489d3c660d4c8d9f129d3d3bde0ab39254b9d13b",
     "extract": {
       "strip": 1
     }
@@ -31,13 +31,14 @@
   },
   {
     "name": "openmoonray",
-    "version": "5575d19627fb",
+    "version": "ab7c4c7e9b96",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "5575d19627fb6415016a2a91a70a91a442083cc5",
+    "commit": "ab7c4c7e9b9637d33c415feeba1bf7fa16765938",
     "allowed_origins": [
       "https://github.com/charlesangus/",
-      "https://github.com/dreamworksanimation/"
+      "https://github.com/dreamworksanimation/",
+      "https://github.com/OpenMoonRay/"
     ],
     "submodules": [
       "cmake_modules",
@@ -49,7 +50,9 @@
       "moonray/moonray_arras/mcrt_messages",
       "moonray/moonray_arras/mcrt_dataio",
       "moonray/moonray_arras/mcrt_computation",
-      "moonray/hydra/hdMoonray"
+      "moonray/hydra/hdMoonray",
+      "moonray/materialx_shaders",
+      "rats"
     ],
     "submodule_commits": {
       "cmake_modules": "6e4c94b4d1376962f631284378ea859e66199e1b",
@@ -61,10 +64,12 @@
       "moonray/moonray_arras/mcrt_messages": "930c1381e15935e94475b62ca76f70ac1fe99307",
       "moonray/moonray_arras/mcrt_dataio": "fe9dc636443901506cea5323b29c2a6c30b2de52",
       "moonray/moonray_arras/mcrt_computation": "c87e479b7011162066f9b1a12f0020e1c664bb52",
-      "moonray/hydra/hdMoonray": "be5fefb707c76aef3172427a2d58370e4bdd995d"
+      "moonray/hydra/hdMoonray": "0c331e5a2c12e88fa7367557c6fe0e46f11ba7e2",
+      "moonray/materialx_shaders": "9b83c0051418e09869c14e2a86abe788a7ab7dca",
+      "rats": "f1278e08878edc6081ca119c03df5d34f0b4b4d5"
     },
-    "asset": "openmoonray-5575d19627fb.tar.gz",
-    "sha256": "e249118dd0968ca12ff284bb93c59d966f7d846024aa17a2fcb25597bd61d477"
+    "asset": "openmoonray-ab7c4c7e9b96.tar.gz",
+    "sha256": "17a3966c39b4ddea2fa9248a37fd3504953ca76198f5e227ea2cc52add17615f"
   },
   {
     "name": "ccache-storage-http",

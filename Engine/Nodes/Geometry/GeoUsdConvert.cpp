@@ -816,9 +816,17 @@ ensureVolumeFile(const GeoDetail& d,
                  const GeoVDBAbortFunc& aborted)
 {
     std::vector<GeoVDBStoredGrid> grids;
-    grids.reserve(primitives.size());
+    grids.reserve(primitives.size() + 1);
+    std::vector<const openvdb::GridBase*> bases;
+    bases.reserve(primitives.size());
     for (std::size_t i = 0; i < primitives.size(); ++i) {
         grids.push_back(GeoVDBStoredGrid { primGrids[i].get(), volumeStoredName(d, recorded, GeoOffset(primitives[i])) });
+        bases.push_back(primGrids[i] ? primGrids[i]->grid().get() : nullptr);
+    }
+    // The helper only serves MoonRay's emission binding; it is not a field of any primitive.
+    const GeoVDBGridConstPtr ones = geoVDBOnesGrid(bases);
+    if (ones) {
+        grids.push_back(GeoVDBStoredGrid { ones.get(), kGeoVDBOnesGridName });
     }
 
     return geoEnsureVDBFile(grids, directory, file, error, aborted);
@@ -6695,10 +6703,12 @@ readVolume(const UsdPrim& prim,
         GeoVDBGridBaseConstPtr grid;
         bool read = false;
         if (gridName.IsEmpty()) {
-            // A field with no name takes the file's first grid; only that one is read, not the
-            // whole file.
+            // A field with no name takes the file's first grid, never the helper grid; only that
+            // one is read, not the whole file.
             std::vector<std::string> names;
-            read = geoVDBFileGridNames(resolved, &names, &error) && !names.empty();
+            read = geoVDBFileGridNames(resolved, &names, &error);
+            names.erase(std::remove(names.begin(), names.end(), std::string(kGeoVDBOnesGridName)), names.end());
+            read = read && !names.empty();
             if (read) {
                 read = geoReadVDBGrid(resolved, names.front(), &grid, &error, 0, aborted);
             } else if (error.empty()) {

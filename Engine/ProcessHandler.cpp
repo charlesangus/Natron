@@ -276,7 +276,7 @@ void
 ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
-        Dialogs::errorDialog( _writer->getScriptName(), tr("The render process failed to start.").toStdString() );
+        Notifications::error(_writer->getScriptName(), tr("The render process failed to start.").toStdString());
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace
     }

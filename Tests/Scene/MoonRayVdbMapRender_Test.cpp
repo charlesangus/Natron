@@ -33,8 +33,10 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -42,7 +44,9 @@
 #include <OpenImageIO/imageio.h>
 
 #include <QDir>
+#include <QFileInfo>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include "Engine/Geo/GeoOpenVDB.h"
@@ -57,6 +61,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/VdbMapStore.h"
 
 #include "Scene/MoonRayShaderTestUtils.h"
@@ -72,14 +77,16 @@ using namespace MoonRayShaderTestUtils;
  * volume's diffuse colour is black, so the colour channels hold its emission alone and alpha its
  * density.
  *
- * The volume file, written here: a sphere of radius kRadius at the origin with density 1, an
- * emission grid of (1, 1, 1) over it, which MoonRay multiplies the emission colour by (BaseVolume
- * emits nothing on a volume without one), and a temperature rising from 0 at x = 0 to 1 at
- * x = kRadius, absent where x < 0. Emission therefore sits on the +x half of the density, which is
+ * The volume file, written here: a sphere of radius kRadius at the origin with density 1 and a
+ * temperature rising from 0 at x = 0 to 1 at x = kRadius, absent where x < 0. The builder's network
+ * also needs an emission grid of (1, 1, 1) over it, which MoonRay multiplies the emission colour by
+ * (BaseVolume emits nothing on a volume without one); a Blackbody USDVolumeMaterial needs none, as
+ * the render brings its own. Emission therefore sits on the +x half of the density, which is
  * what the map sampling the volume in the volume's own space gives wherever the volume is moved.
  */
 namespace {
 const char* const kVolume = "/geo/volume_0";
+const char* const kFileVolume = "/World/Smoke";
 const int kFrame = 64;
 const double kRadius = 0.5;
 const double kVoxelSize = 0.05;
@@ -169,7 +176,8 @@ emissionIn(const RenderedPlane& plane,
 }
 
 void
-writeVolume(const std::string& path)
+writeVolume(const std::string& path,
+            bool withEmission)
 {
     geoInitializeOpenVDB();
     const openvdb::math::Transform::Ptr transform = openvdb::math::Transform::createLinearTransform(kVoxelSize);
@@ -206,14 +214,21 @@ writeVolume(const std::string& path)
             }
         }
     }
-    openvdb::GridPtrVec grids { density, temperature, glow };
+    openvdb::GridPtrVec grids { density, temperature };
+    if (withEmission) {
+        grids.push_back(glow);
+    }
     openvdb::io::File file(path);
     file.write(grids);
     file.close();
 }
 
+// With a volume file, the scene also holds a Volume at kFileVolume whose density and temperature
+// fields read it, and with an emission grid a field bound as emission reading that grid.
 void
-writeCamera(const std::string& path)
+writeCamera(const std::string& path,
+            const std::string& volumeFile = std::string(),
+            const std::string& emissionGrid = std::string())
 {
     std::ofstream out(path.c_str());
     out << "#usda 1.0\n";
@@ -225,7 +240,25 @@ writeCamera(const std::string& path)
     out << "        float2 clippingRange = (0.1, 100)\n";
     out << "        double3 xformOp:translate = (0, 0, " << kDistance << ")\n";
     out << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n";
-    out << "    }\n}\n";
+    out << "    }\n";
+    if (!volumeFile.empty()) {
+        out << "    def Volume \"Smoke\"\n    {\n";
+        out << "        rel field:density = </World/Smoke/density>\n";
+        out << "        rel field:temperature = </World/Smoke/temperature>\n";
+        std::vector<std::pair<std::string, std::string>> fields { { "density", "density" }, { "temperature", "temperature" } };
+        if (!emissionGrid.empty()) {
+            out << "        rel field:emission = </World/Smoke/emission>\n";
+            fields.emplace_back("emission", emissionGrid);
+        }
+        for (const std::pair<std::string, std::string>& field : fields) {
+            out << "        def OpenVDBAsset \"" << field.first << "\"\n        {\n";
+            out << "            asset filePath = @" << volumeFile << "@\n";
+            out << "            token fieldName = \"" << field.second << "\"\n";
+            out << "        }\n";
+        }
+        out << "    }\n";
+    }
+    out << "}\n";
 }
 
 // When the gate records goldens, the render goes next to them for review, as EXR and as an sRGB
@@ -274,9 +307,10 @@ saveForReview(const RenderedPlane& plane,
 // GeoToUSD binds every grid of the file as a field and MoonRay renders no temperature field, so the
 // render reports that one skipped even though the map samples it; any other warning is a failure.
 void
-expectOnlyTheTemperatureSkip(const std::string& warning)
+expectOnlyTheTemperatureSkip(const std::string& warning,
+                             const char* volume = kVolume)
 {
-    const std::string skipped = std::string(kVolume) + " (temperature)";
+    const std::string skipped = std::string(volume) + " (temperature)";
     std::istringstream lines(warning);
     std::string line;
     while (std::getline(lines, line)) {
@@ -306,12 +340,20 @@ expectEmissionOnTheHotHalf(const RenderedPlane& plane,
     const Footprint glow = footprint(plane, emission, 0.02f * brightest);
     ASSERT_GT(glow.weight, 0.);
 
-    // Outside the density's bounds, past one pixel of filter spread, nothing glows.
+    // Where no density covers a pixel or its neighbours, nothing glows: the bounds alone would pass
+    // an emission that fills the corners of the volume's box around the sphere.
     int glowingOutside = 0;
     float brightestOutside = 0.f;
     for (int y = 0; y < kFrame; ++y) {
         for (int x = 0; x < kFrame; ++x) {
-            const bool outside = (x < density.x0 - 1) || (x > density.x1 + 1) || (y < density.y0 - 1) || (y > density.y1 + 1);
+            bool outside = true;
+            for (int ny = std::max(0, y - 1); outside && (ny <= std::min(kFrame - 1, y + 1)); ++ny) {
+                for (int nx = std::max(0, x - 1); nx <= std::min(kFrame - 1, x + 1); ++nx) {
+                    if (!(pixel(plane, nx, ny)[3] < kAlphaCovered)) {
+                        outside = false;
+                    }
+                }
+            }
             if (outside && !(emission(pixel(plane, x, y)) < 0.01f)) {
                 ++glowingOutside;
                 brightestOutside = std::max(brightestOutside, emission(pixel(plane, x, y)));
@@ -349,6 +391,7 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        _volumeMaterial.reset();
         _map.reset();
         _transform.reset();
         _toUSD.reset();
@@ -359,12 +402,12 @@ protected:
 
     // VDBRead -> GeoToUSD over the camera's USDRead -> USDEditTransform of the volume -> the
     // builder's material assigned to the volume -> USDRenderSettings -> USDRender.
-    void buildScene()
+    void buildScene(bool withEmission = true)
     {
         ASSERT_TRUE(_tmp.isValid());
         const std::string volumeFile = _tmp.filePath(QString::fromUtf8("sphere.vdb")).toStdString();
         const std::string cameraFile = _tmp.filePath(QString::fromUtf8("camera.usda")).toStdString();
-        writeVolume(volumeFile);
+        writeVolume(volumeFile, withEmission);
         writeCamera(cameraFile);
 
         _vdbRead = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBREAD));
@@ -392,6 +435,18 @@ protected:
         ASSERT_TRUE(_toUSD->connectInput(_read, kGeoToUSDInputScene));
         ASSERT_TRUE(_transform->connectInput(_toUSD, 0));
         ASSERT_TRUE(assign->replaceInput(_transform, kUSDAssignMaterialInputScene));
+    }
+
+    // The scene's USDRead holds the camera and a Volume reading the file, with no emission grid, and
+    // the builder's material is assigned to that volume.
+    void buildFileScene(const std::string& emissionGrid = std::string())
+    {
+        ASSERT_TRUE(_tmp.isValid());
+        const std::string volumeFile = _tmp.filePath(QString::fromUtf8("sphere.vdb")).toStdString();
+        const std::string sceneFile = _tmp.filePath(QString::fromUtf8("scene.usda")).toStdString();
+        writeVolume(volumeFile, false);
+        writeCamera(sceneFile, volumeFile, emissionGrid);
+        ASSERT_TRUE(buildGraph(sceneFile.c_str(), kFileVolume));
     }
 
     // OpenVdbMap(temperature) -> RgbToFloatMap(r) -> RampMap(input) -> BaseVolume.emission_color on
@@ -428,6 +483,41 @@ protected:
         ASSERT_TRUE(_builder->connectInput(_vdbRead, 0));
     }
 
+    // A USDVolumeMaterial in its Blackbody mode takes the builder's place on the assign, reading the
+    // fixture's temperature grid, which runs 0 to 1, normalized. Its Color is black so the colour
+    // channels hold the emission alone.
+    void useTheBlackbody()
+    {
+        const NodePtr settings = _render->getInput(0);
+        const NodePtr assign = settings ? settings->getInput(0) : NodePtr();
+        ASSERT_TRUE(assign != nullptr);
+        _volumeMaterial = createNode(QString::fromUtf8(PLUGINID_NATRON_USDVOLUMEMATERIAL));
+        ASSERT_TRUE(_volumeMaterial != nullptr);
+        ASSERT_TRUE(assign->replaceInput(_volumeMaterial, kUSDAssignMaterialInputMaterial));
+        const KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionMode));
+        const KnobStringBasePtr field = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamTemperatureField));
+        const KnobBoolPtr normalize = std::dynamic_pointer_cast<KnobBool>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamNormalize));
+        const KnobColorPtr color = std::dynamic_pointer_cast<KnobColor>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamColor));
+        ASSERT_TRUE(mode != nullptr);
+        ASSERT_TRUE(field != nullptr);
+        ASSERT_TRUE(normalize != nullptr);
+        ASSERT_TRUE(color != nullptr);
+        mode->setValue((int)eUSDVolumeMaterialEmissionModeBlackbody);
+        field->setValue(std::string("temperature"));
+        normalize->setValue(true);
+        for (int c = 0; c < 3; ++c) {
+            color->setValue(0., ViewSpec::all(), c);
+        }
+    }
+
+    void setBlackbody(const char* name,
+                      double value)
+    {
+        const KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(_volumeMaterial->getKnobByName(name));
+        ASSERT_TRUE(knob != nullptr) << name;
+        knob->setValue(value);
+    }
+
     void moveVolume(double x,
                     double y,
                     double scale)
@@ -446,6 +536,7 @@ protected:
     NodePtr _toUSD;
     NodePtr _transform;
     NodePtr _map;
+    NodePtr _volumeMaterial;
 };
 
 // The bound-volume map follows a moved and scaled volume: the glow lands on the hot half of where
@@ -519,5 +610,215 @@ TEST_F(MoonRayVdbMapRenderTest, GoldenAGraphVdbThroughABuilderInputGlows)
     ASSERT_TRUE(render(&rendered));
     saveForReview(rendered.rgba, "graph-vdb");
     expectOnlyTheTemperatureSkip(rendered.warning);
+    expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
+}
+
+namespace {
+// The names of the .vdb files of the VDB cache directory.
+std::set<std::string>
+vdbCacheFiles()
+{
+    std::set<std::string> files;
+    const QDir dir(QString::fromStdString(geoVDBCacheDirectory()));
+    for (const QFileInfo& info : dir.entryInfoList(QStringList() << QString::fromUtf8("*.vdb"), QDir::Files)) {
+        files.insert(info.fileName().toStdString());
+    }
+
+    return files;
+}
+
+struct Glow {
+    double r = 0.;
+    double g = 0.;
+    double b = 0.;
+
+    double luminance() const
+    {
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+};
+
+// The emission summed over columns x0 to x1.
+Glow
+glowIn(const RenderedPlane& plane,
+       int x0,
+       int x1)
+{
+    Glow sum;
+    for (int y = 0; y < kFrame; ++y) {
+        for (int x = std::max(0, x0); x <= std::min(kFrame - 1, x1); ++x) {
+            const float* p = pixel(plane, x, y);
+            sum.r += p[0];
+            sum.g += p[1];
+            sum.b += p[2];
+        }
+    }
+
+    return sum;
+}
+} // anon namespace
+
+// With Kelvin Min and Kelvin Max equal the whole volume is at one temperature, and its glow grows
+// brighter and bluer with it, in step with the Planck luminance the ramp is tabulated from. Without a
+// temperature field it gives off nothing.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyBrightensAndWhitensWithTemperature)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildScene(false);
+    useTheBlackbody();
+    if (HasFatalFailure()) {
+        return;
+    }
+    const double temperatures[] = { 1500., 2000., 3000., 4500. };
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(temperatures[2]));
+    double firstLuminance = 0.;
+    double previousLuminance = 0.;
+    double previousBlue = -1.;
+    double firstBlue = 0.;
+    for (std::size_t i = 0; i < sizeof(temperatures) / sizeof(temperatures[0]); ++i) {
+        const double t = temperatures[i];
+        setBlackbody(kUSDVolumeMaterialParamKelvinMin, t);
+        setBlackbody(kUSDVolumeMaterialParamKelvinMax, t);
+        MoonRayRender rendered;
+        ASSERT_TRUE(render(&rendered));
+        if (i + 1 == sizeof(temperatures) / sizeof(temperatures[0])) {
+            saveForReview(rendered.rgba, "blackbody-hot");
+        }
+        expectOnlyTheTemperatureSkip(rendered.warning);
+        const Glow glow = glowIn(rendered.rgba, 0, kFrame - 1);
+        ASSERT_GT(glow.r, 0.) << t << " K";
+        EXPECT_GT(glow.luminance(), previousLuminance) << t << " K";
+        EXPECT_GE(glow.b / glow.r, previousBlue) << t << " K";
+        if (i == 0) {
+            firstLuminance = glow.luminance();
+        } else {
+            const double expected = USDVolumeMaterial::getBlackbodyLuminance(t) / USDVolumeMaterial::getBlackbodyLuminance(temperatures[0]);
+            EXPECT_NEAR(1., (glow.luminance() / firstLuminance) / expected, 0.1) << t << " K";
+        }
+        if (i == 0) {
+            firstBlue = glow.b / glow.r;
+        }
+        previousLuminance = glow.luminance();
+        previousBlue = glow.b / glow.r;
+    }
+    EXPECT_GT(previousBlue, firstBlue + 0.1) << "the glow does not whiten";
+
+    const KnobStringBasePtr field = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamTemperatureField));
+    ASSERT_TRUE(field != nullptr);
+    field->setValue(std::string());
+    MoonRayRender dark;
+    ASSERT_TRUE(render(&dark));
+    const Glow none = glowIn(dark.rgba, 0, kFrame - 1);
+    EXPECT_LT(none.luminance(), 1e-3 * previousLuminance) << "the volume glows without a temperature field";
+}
+
+// Across the fixture's temperature ramp, 0 on the -x half rising to 1 at the +x edge, normalized
+// to 2000 K to 6500 K, the glow brightens and whitens from the cold left third to the hot right one.
+// Kelvin Min is not lower as a 1000 K blackbody has about 1e-8 of the light of a 4000 K one, which
+// the render gives as no light at all.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyFollowsTheTemperatureRamp)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildScene(false);
+    useTheBlackbody();
+    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 2000.);
+    setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(4000.));
+    if (HasFatalFailure()) {
+        return;
+    }
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    saveForReview(rendered.rgba, "blackbody-ramp");
+    expectOnlyTheTemperatureSkip(rendered.warning);
+
+    const Footprint density = footprint(rendered.rgba, [](const float* p) { return p[3]; }, kAlphaCovered);
+    ASSERT_GT(density.weight, 0.) << "the volume is not in the render";
+    const int third = (int)std::floor((density.x1 - density.x0 + 1) / 3.);
+    ASSERT_GT(third, 0);
+    const Glow cold = glowIn(rendered.rgba, density.x0, density.x0 + third - 1);
+    const Glow warm = glowIn(rendered.rgba, density.x0 + third, density.x1 - third);
+    const Glow hot = glowIn(rendered.rgba, density.x1 - third + 1, density.x1);
+    ASSERT_GT(cold.r, 0.) << "the cold third gives off nothing at 2000 K";
+    EXPECT_GT(warm.luminance(), cold.luminance());
+    EXPECT_GT(hot.luminance(), warm.luminance());
+    EXPECT_GT(hot.b / hot.r, cold.b / cold.r + 0.1) << "the hot third is no whiter than the cold one";
+}
+
+// A volume read from a file of the scene, whose file holds no emission grid, glows on its hot half
+// under the Blackbody, and a second render reuses the file the first one wrote.
+TEST_F(MoonRayVdbMapRenderTest, TheBlackbodyGlowsOnAVolumeReadFromAFile)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildFileScene();
+    useTheBlackbody();
+    setBlackbody(kUSDVolumeMaterialParamKelvinMin, 1000.);
+    setBlackbody(kUSDVolumeMaterialParamKelvinMax, 6500.);
+    setBlackbody(kUSDVolumeMaterialParamIntensity, 1. / USDVolumeMaterial::getBlackbodyLuminance(4000.));
+    if (HasFatalFailure()) {
+        return;
+    }
+    // render() empties the VDB cache directory on both sides of a render, so a second render that
+    // syncs the fields again writes the combined file anew, under the same name as it is named by
+    // its content.
+    std::set<std::string> written;
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered, nullptr, 1., [&]() { written = vdbCacheFiles(); }));
+    saveForReview(rendered.rgba, "blackbody-file");
+    expectOnlyTheTemperatureSkip(rendered.warning, kFileVolume);
+    expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
+    ASSERT_FALSE(written.empty()) << "the render wrote no combined file to " << geoVDBCacheDirectory();
+
+    std::set<std::string> rewritten;
+    MoonRayRender again;
+    ASSERT_TRUE(render(&again, nullptr, 1., [&]() { rewritten = vdbCacheFiles(); }));
+    expectOnlyTheTemperatureSkip(again.warning, kFileVolume);
+    for (const std::string& name : rewritten) {
+        EXPECT_EQ(1u, written.count(name)) << "the second render wrote another file: " << name;
+    }
+    const Glow first = glowIn(rendered.rgba, 0, kFrame - 1);
+    const Glow second = glowIn(again.rgba, 0, kFrame - 1);
+    ASSERT_GT(first.luminance(), 0.);
+    EXPECT_NEAR(1., second.luminance() / first.luminance(), 0.05);
+}
+
+// A volume read from a file whose field bound as emission is a float grid, which MoonRay renders
+// the volume without, still glows on its hot half in the Ramp mode with that binding as Emission
+// Grid: the material's map reads it by name from the combined file.
+TEST_F(MoonRayVdbMapRenderTest, TheRampReadsTheEmissionBindingOfAVolumeReadFromAFile)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    buildFileScene("temperature");
+    useTheBlackbody();
+    if (HasFatalFailure()) {
+        return;
+    }
+    const KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionMode));
+    const KnobStringBasePtr grid = std::dynamic_pointer_cast<KnobStringBase>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionGrid));
+    const KnobDoublePtr strength = std::dynamic_pointer_cast<KnobDouble>(_volumeMaterial->getKnobByName(kUSDVolumeMaterialParamEmissionStrength));
+    ASSERT_TRUE(mode != nullptr);
+    ASSERT_TRUE(grid != nullptr);
+    ASSERT_TRUE(strength != nullptr);
+    mode->setValue((int)eUSDVolumeMaterialEmissionModeRamp);
+    grid->setValue(std::string("emission"));
+    strength->setValue(1.);
+
+    MoonRayRender rendered;
+    ASSERT_TRUE(render(&rendered));
+    saveForReview(rendered.rgba, "ramp-file-emission");
+    const std::string skipped = std::string(kFileVolume) + " (";
+    std::istringstream lines(rendered.warning);
+    std::string line;
+    while (std::getline(lines, line)) {
+        EXPECT_NE(std::string::npos, line.find(skipped)) << rendered.warning;
+    }
     expectEmissionOnTheHotHalf(rendered.rgba, 0.5 * kFrame, 0.5 * kFrame);
 }

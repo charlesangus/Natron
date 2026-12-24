@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -123,8 +124,8 @@ public:
     std::string checkLiteralArgument(const KernelFunctionSignature& function,
                                      std::size_t argument,
                                      const KernelLiteral& value) const override;
-    std::string checkLiteralArguments(const KernelFunctionSignature& function,
-                                      const std::vector<std::optional<KernelLiteral>>& arguments) const override;
+    std::string checkCall(const KernelFunctionSignature& function,
+                          std::span<const KernelLiteral> arguments) const override;
 
 private:
     const PyroFieldKernelLayout& _layout;

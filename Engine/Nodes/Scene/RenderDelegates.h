@@ -121,6 +121,13 @@ void registerPluginDirectory(const std::string& path);
 void setRenderFaultHook(std::function<void()> hook);
 
 /**
+ * @brief Tests only. The hook runs on the calling thread right before the engine's Render() call
+ * that follows the fault hook and a last check for a cancel, so it never runs for a render
+ * cancelled while the fault hook ran. Pass an empty function to remove it.
+ **/
+void setRenderStartHook(std::function<void()> hook);
+
+/**
  * @brief Tests only. While set, sceneDefaultFallback() treats Natron Utility as unavailable.
  **/
 void setUtilityUnavailableForFallback(bool unavailable);
@@ -133,6 +140,9 @@ std::uint64_t availabilityGeneration();
 
 // Runs the hook if one is set.
 void runRenderFaultHook();
+
+// Runs the start hook if one is set.
+void runRenderStartHook();
 } // namespace RenderDelegates
 
 NATRON_NAMESPACE_EXIT

@@ -47,8 +47,9 @@ NATRON_NAMESPACE_ENTER
  *   types           int float vector2 vector vector4 matrix3 matrix string, and arrays of each (T name[])
  *   bindings        @name, with an optional type prefix f@ i@ u@ v@ p@ s@ 3@ 4@ (and f[]@ ... for
  *                   arrays); unprefixed well-known names (P N v Cd uv up orient id pscale name ...)
- *                   take their usual type, other unprefixed names are float. @opinputN_name reads
- *                   input N. Builtin variables (element numbers, counts, time) come from the binding.
+ *                   take their usual type, other unprefixed names are float, unless the binding gives
+ *                   the name a type. @opinputN_name reads input N. Builtin variables (element numbers,
+ *                   counts, time) come from the binding.
  *   statements      declarations, = and compound assignment, ++ and --, if/else, for, foreach,
  *                   while, do/while, break, continue, return, blocks
  *   functions       [function] type name(type a, b; type c) { ... } at the top level. Parameters

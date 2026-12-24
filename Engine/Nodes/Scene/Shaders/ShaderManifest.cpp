@@ -43,6 +43,8 @@
 
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1022,7 +1024,9 @@ shaderLabelFromScriptName(const std::string& scriptName)
             const bool lowerToUpper = std::islower(prev) && std::isupper(c);
             // The last capital of a run starts the next word: "IORLevel" is "IOR Level".
             const bool runEnds = std::isupper(prev) && std::isupper(c) && next;
-            const bool digitChange = (std::isdigit(prev) != 0) != (std::isdigit(c) != 0);
+            // A dimension suffix stays whole: "texture3d" is "Texture 3D", "combine2" is "Combine 2".
+            const bool dimensionD = ((c == 'd') || (c == 'D')) && std::isdigit(prev) && ((i + 1 == n) || !std::isalnum((unsigned char)scriptName[i + 1]) || std::isupper((unsigned char)scriptName[i + 1]));
+            const bool digitChange = !dimensionD && ((std::isdigit(prev) != 0) != (std::isdigit(c) != 0));
             if (lowerToUpper || runEnds || digitChange) {
                 words.push_back(word);
                 word.clear();
@@ -1042,6 +1046,9 @@ shaderLabelFromScriptName(const std::string& scriptName)
         std::string out = (acronym == acronyms().end()) ? w : acronym->second;
         if (acronym == acronyms().end()) {
             out[0] = (char)std::toupper((unsigned char)out[0]);
+            if (std::isdigit((unsigned char)out[0])) {
+                out.back() = (char)std::toupper((unsigned char)out.back());
+            }
         }
         if (!ret.empty()) {
             ret += ' ';
@@ -1203,6 +1210,14 @@ registerShaderPortTypeTables()
     preview.b = 96;
     registerNetworkTargetColor(kRendererPreview, preview);
     registerNetworkTargetLabel(kRendererPreview, rendererLabel(kRendererPreview));
+    // No conversions for MaterialX: its nodes connect equal types only.
+    registerPortTypeTable(kShaderTargetMaterialX, mtlxPortTypeTable());
+    PortColor materialX;
+    materialX.r = 168;
+    materialX.g = 104;
+    materialX.b = 216;
+    registerNetworkTargetColor(kShaderTargetMaterialX, materialX);
+    registerNetworkTargetLabel(kShaderTargetMaterialX, "MaterialX");
 
     PortConversions conversions;
     conversions.classes = numericPortConversions();
@@ -1258,6 +1273,7 @@ registerBuiltinShaderPlugins()
             }
         }
     }
+    registered += registerMtlxShaderPlugins(MtlxLibrary::standard());
 
     return registered;
 }

@@ -166,6 +166,33 @@ TEST(VDBRead, GridPatternSelectsByName)
     EXPECT_EQ(primNames(one.finish()), (std::vector<std::string> { "density" }));
 }
 
+TEST(VDBRead, TheMoonRayOnesGridIsNeverRead)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr density = openvdb::FloatGrid::create(0.f);
+    density->setName("density");
+    density->tree().setValue(openvdb::Coord(1, 2, 3), 0.5f);
+    openvdb::Vec3SGrid::Ptr ones = openvdb::Vec3SGrid::create();
+    ones->setName(kGeoVDBOnesGridName);
+    ones->tree().setValue(openvdb::Coord(1, 2, 3), openvdb::Vec3s(1.f));
+    const std::string path = dir.filePath(QString::fromUtf8("served.vdb")).toStdString();
+    openvdb::GridPtrVec grids { density, ones };
+    openvdb::io::File file(path);
+    file.write(grids);
+    file.close();
+
+    GeoDetailBuilder every;
+    std::string err;
+    ASSERT_TRUE(VDBRead::readFile(path, "*", every, &err)) << err;
+    EXPECT_EQ(primNames(every.finish()), (std::vector<std::string> { "density" }));
+
+    GeoDetailBuilder named;
+    ASSERT_TRUE(VDBRead::readFile(path, kGeoVDBOnesGridName, named, &err)) << err;
+    EXPECT_EQ(named.finish().primitiveCount(), GeoIndex(0));
+}
+
 TEST(VDBRead, ReadsTheSameContentHashTwice)
 {
     QTemporaryDir dir;

@@ -42,12 +42,14 @@
 
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontPhase.h"
 
 namespace gpu {
 class GpuBuffer;
 class GpuBufferPool;
 class GpuKernel;
 class GpuKernelRegistry;
+class GpuPipelineCache;
 class GpuRecordContext;
 }
 
@@ -75,9 +77,15 @@ NATRON_NAMESPACE_ENTER
  **/
 class GpuTracer : public Tracer {
 public:
+    // pipelines, when given, shares the tracer's kernels with every other user of it, and must be for the registry's
+    // device and outlive the tracer.
     GpuTracer(gpu::GpuKernelRegistry& registry,
-              gpu::GpuBufferPool& pool);
+              gpu::GpuBufferPool& pool,
+              gpu::GpuPipelineCache* pipelines = nullptr);
     virtual ~GpuTracer();
+
+    // Counts each submission of its updates waited for as a step of phase, null for none; phase must outlive the tracer.
+    void reportStepsTo(WavefrontPhase* phase);
 
     // Empty when the device can trace, else the Vulkan extensions and features it lacks.
     static std::string missingRayQuerySupport(const gpu::GpuDevice& device);

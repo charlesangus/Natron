@@ -139,7 +139,9 @@ def label_from_script_name(name):
             following_lower = i + 1 < len(name) and name[i + 1].islower()
             lower_to_upper = prev.islower() and c.isupper()
             run_ends = prev.isupper() and c.isupper() and following_lower
-            digit_change = prev.isdigit() != c.isdigit()
+            dimension_d = (c in "dD" and prev.isdigit()
+                           and (i + 1 == len(name) or not name[i + 1].isalnum() or name[i + 1].isupper()))
+            digit_change = not dimension_d and prev.isdigit() != c.isdigit()
             if lower_to_upper or run_ends or digit_change:
                 words.append(word)
                 word = ""
@@ -149,7 +151,7 @@ def label_from_script_name(name):
     out = []
     for w in words:
         acronym = ACRONYMS.get(w.lower())
-        out.append(acronym if acronym else w[0].upper() + w[1:])
+        out.append(acronym if acronym else (w.upper() if w[0].isdigit() else w[0].upper() + w[1:]))
     return " ".join(out)
 
 

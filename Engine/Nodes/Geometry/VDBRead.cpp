@@ -56,7 +56,11 @@ VDBRead::readFile(const std::string& path,
         return false;
     }
     for (const GeoVDBGridBaseConstPtr& grid : read) {
-        geoAppendVDB(builder, grid, grid->getName());
+        // An exported layer may reference a served volume's cache file, which holds MoonRay's
+        // helper grid beside the volume's own.
+        if (grid->getName() != kGeoVDBOnesGridName) {
+            geoAppendVDB(builder, grid, grid->getName());
+        }
     }
 
     return true;

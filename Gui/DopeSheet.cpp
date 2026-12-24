@@ -1233,7 +1233,7 @@ DopeSheet::renameSelectedNode()
 
     _imp->selectionModel->getCurrentSelection(&keys, &selectedNodes);
     if ( selectedNodes.empty() || (selectedNodes.size() > 1) ) {
-        Dialogs::errorDialog( tr("Rename node").toStdString(), tr("You must select exactly 1 node to rename.").toStdString() );
+        Notifications::error(tr("Rename node").toStdString(), tr("You must select exactly 1 node to rename.").toStdString());
 
         return;
     }
@@ -1261,7 +1261,7 @@ DopeSheet::onNodeNameEditDialogFinished()
         if (code == QDialog::Accepted) {
             QString newName = dialog->getTypedName();
             if ( NATRON_PYTHON_NAMESPACE::isKeyword(newName.toStdString()) ) {
-                Dialogs::errorDialog(dialog->getNode()->getNode()->getLabel(), newName.toStdString() + " is a Python keyword");
+                Notifications::error(dialog->getNode()->getNode()->getLabel(), newName.toStdString() + " is a Python keyword");
             } else {
                 QString oldName = QString::fromUtf8( dialog->getNode()->getNode()->getLabel().c_str() );
                 _imp->pushUndoCommand(new RenameNodeUndoRedoCommand(dialog->getNode(), oldName, newName), scopeForNode(dialog->getNode()->getNode()));
@@ -1301,7 +1301,7 @@ DopeSheet::pasteKeys(const std::vector<DopeSheetKey>& keys, bool relative)
     }
     removeDriverRows(&dstKnobs);
     if (dstKnobs.empty()) {
-        Dialogs::warningDialog(tr("Paste").toStdString(), tr("You must select at least one parameter dimension on the left to perform this action").toStdString());
+        Notifications::warning(tr("Paste").toStdString(), tr("You must select at least one parameter dimension on the left to perform this action").toStdString());
         return;
     }
     UndoScope scope;
@@ -1406,8 +1406,8 @@ DSNodePtr DopeSheet::createDSNode(const NodeGuiPtr &nodeGui,
 
     DSNodePtr dsNode( new DSNode(this, itemType, nodeGui, nameItem) );
 
-    connect( node.get(), SIGNAL(labelChanged(QString)),
-             this, SLOT(onNodeNameChanged(QString)) );
+    connect(node.get(), SIGNAL(scriptNameChanged(QString)),
+            this, SLOT(onNodeNameChanged(QString)));
 
     RotoCurveContextPtr curveContext = node->getCurveContext();
     if (curveContext) {

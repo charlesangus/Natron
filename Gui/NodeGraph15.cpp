@@ -73,6 +73,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/PortNodeGui.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/VerticalLayout.h"
 
 #include "Global/QtCompat.h"
 
@@ -105,8 +106,8 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(outputPAR)
                                 .arg(inputPAR);
-            Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Different pixel aspect").toStdString(),
-                                    error.toStdString() );
+            Notifications::warning(QCoreApplication::translate("NodeGraph", "Different pixel aspect").toStdString(),
+                                   error.toStdString());
 
             return true;
         } else if (linkRetCode == Node::eCanConnectInput_differentFPS) {
@@ -117,30 +118,30 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(outputFPS)
                                 .arg(inputFPS);
-            Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
-                                    error.toStdString() );
+            Notifications::warning(QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
+                                   error.toStdString());
 
             return true;
         } else if (linkRetCode == Node::eCanConnectInput_groupHasNoOutput) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2, because it is a group which does not have an Output node.")
                             .arg( QString::fromUtf8( outputNode->getNode()->getLabel().c_str() ) )
                             .arg( QString::fromUtf8( inputNode->getNode()->getLabel().c_str() ) );
-            Dialogs::errorDialog( QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
-                                  error.toStdString() );
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Different frame rate").toStdString(),
+                                 error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_multiResNotSupported) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2 because multi-resolution is not supported on %1, "
                                                         "which means that it cannot receive images with a lower left corner different than (0,0) and cannot have "
                                                         "multiple inputs/outputs with different image sizes.\n"
                                                         "To overcome this, use a Resize or Crop node upstream to change the image size. In some cases you might also need to make sure the input image size is the project size.").arg( QString::fromUtf8( outputNode->getNode()->getLabel().c_str() ) )
                             .arg( QString::fromUtf8( inputNode->getNode()->getLabel().c_str() ) );
-            Dialogs::errorDialog( QCoreApplication::translate("NodeGraph", "Multi-resolution not supported").toStdString(),
-                                  error.toStdString() );;
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Multi-resolution not supported").toStdString(),
+                                 error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatibleDataKind) {
             QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2 because the data produced is incompatible with %3.")
                                 .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(conflictingNode ? QString::fromUtf8(conflictingNode->getLabel().c_str()) : QString::fromUtf8(outputNode->getNode()->getLabel().c_str()));
-            Dialogs::errorDialog(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
                                  error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_refusedNode) {
             std::string reason;
@@ -158,7 +159,7 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(reason.c_str()));
-            Dialogs::errorDialog(QCoreApplication::translate("NodeGraph", "Incompatible ports").toStdString(),
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible ports").toStdString(),
                                  error.toStdString());
         }
 
@@ -168,12 +169,13 @@ handleConnectionError(const NodeGuiPtr& outputNode,
     if ( (linkRetCode == Node::eCanConnectInput_ok) && outputNode->getNode()->getEffectInstance()->isReader() &&
          ( inputNode->getNode()->getPluginID() != PLUGINID_OFX_RUNSCRIPT) &&
          !inputNode->getNode()->getEffectInstance()->isWriter() ) {
-        Dialogs::warningDialog( QCoreApplication::translate("NodeGraph", "Reader input").toStdString(),
-                                QCoreApplication::translate("NodeGraph", "Connecting an input to a Reader node "
-                                                            "is only useful when connecting to the output of a Writer "
-                                                            "or RunScript node "
-                                                            "so that the Reader automatically reads an image "
-                                                            "when the render of the Writer or RunScript is done.").toStdString() );
+        Notifications::warning(QCoreApplication::translate("NodeGraph", "Reader input").toStdString(),
+                               QCoreApplication::translate("NodeGraph", "Connecting an input to a Reader node "
+                                                                        "is only useful when connecting to the output of a Writer "
+                                                                        "or RunScript node "
+                                                                        "so that the Reader automatically reads an image "
+                                                                        "when the render of the Writer or RunScript is done.")
+                                   .toStdString());
     }
 
     return true;
@@ -194,6 +196,64 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
     }
 
     return ok;
+}
+
+bool
+NodeGraph::dropArrowOnConnector(Edge* arrow,
+                                const QPoint& viewportPos,
+                                bool* connected)
+{
+    NodeGuiPtr target;
+    ConnectorHit hit;
+    const bool taken = connectorTakingDrop(arrow, viewportPos, &target, &hit);
+    *connected = taken && connectArrowToConnector(arrow, target, hit);
+
+    return taken;
+}
+
+bool
+NodeGraph::connectorTakingDrop(Edge* arrow,
+                               const QPoint& viewportPos,
+                               NodeGuiPtr* target,
+                               ConnectorHit* hit)
+{
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double reach = std::max(Edge::grabRadiusPixels(false) / zoomFactor, VerticalLayout::connectorHitRadius());
+    NodeGuiPtr holder = arrow->isOutputEdge() ? arrow->getSource() : arrow->getDest();
+    if (!holder) {
+        return false;
+    }
+    if (!bodyConnectorAt(viewportPos, reach, target, hit)) {
+        return false;
+    }
+    if (*target == holder) {
+        return false;
+    }
+    if (!arrow->isOutputEdge()) {
+        return hit->kind == eConnectorKindOutput;
+    }
+
+    return (hit->kind == eConnectorKindInput) && (*target)->getInputArrow(hit->inputNb);
+}
+
+bool
+NodeGraph::connectArrowToConnector(Edge* arrow,
+                                   const NodeGuiPtr& target,
+                                   const ConnectorHit& hit)
+{
+    if (!arrow->isOutputEdge()) {
+        return connectInputArrowToNode(arrow, target);
+    }
+    NodeGuiPtr holder = arrow->getSource();
+    Edge* input = target->getInputArrow(hit.inputNb);
+    if (!handleConnectionError(target, holder, hit.inputNb)) {
+        return false;
+    }
+    pushUndoCommand(new ConnectCommand(this, input, input->getSource(), holder),
+                    NodesGuiList { target, input->getSource(), holder });
+
+    return true;
 }
 
 // Connects the node owning an output stub to the target's preferred input, as one undo step.
@@ -680,16 +740,47 @@ NodeGraph::pickUpArrow(Edge* arrow,
     _imp->_pickedUpArrowInput = isOutput ? -1 : arrow->getInputNumber();
     _imp->_pickedUpArrowIsOutput = isOutput;
     _imp->_pickedUpArrowEnd = carriedPickUpEnd(end, isOutput, arrow->hasSource());
+    showCarriedEdge(arrow);
     dragPickedUpArrowToCursor();
 }
 
 void
 NodeGraph::forgetPickedUpArrow()
 {
+    // Escape also comes here in the middle of a pipe drag, which must keep its edge drawn.
+    const bool held = hasPickedUpArrow();
     _imp->_pickedUpArrowNode.reset();
     _imp->_pickedUpArrowInput = -1;
     _imp->_pickedUpArrowIsOutput = false;
     _imp->_pickedUpArrowEnd = ePickUpEndSource;
+    if (held) {
+        hideCarriedEdge();
+    }
+}
+
+void
+NodeGraph::showCarriedEdge(Edge* arrow)
+{
+    const bool isOutput = arrow->isOutputEdge();
+    NodeGuiPtr holder = isOutput ? arrow->getSource() : arrow->getDest();
+    if (_imp->_carriedEdgeNode.lock() != holder) {
+        hideCarriedEdge();
+    }
+    if (!holder || holder->getConnectorLayout()->drawsDanglingEdges()) {
+        return;
+    }
+    _imp->_carriedEdgeNode = holder;
+    holder->setCarriedConnector(isOutput ? -1 : arrow->getInputNumber());
+}
+
+void
+NodeGraph::hideCarriedEdge()
+{
+    NodeGuiPtr holder = _imp->_carriedEdgeNode.lock();
+    _imp->_carriedEdgeNode.reset();
+    if (holder) {
+        holder->setCarriedConnector(std::nullopt);
+    }
 }
 
 // _lastMousePos rather than QCursor::pos(): every mouse and wheel handler keeps it current, and it
@@ -706,13 +797,32 @@ NodeGraph::dragPickedUpArrowToCursor()
     if (!arrow) {
         return;
     }
-    QPointF cursorScene = mapToScene(_imp->_lastMousePos.x(), _imp->_lastMousePos.y());
-    if (_imp->_pickedUpArrowEnd == ePickUpEndDestination) {
-        arrow->dragDest(arrow->mapFromScene(cursorScene));
-    } else {
-        arrow->dragSource(arrow->mapFromScene(cursorScene));
-    }
+    dragArrowEnd(arrow, _imp->_pickedUpArrowEnd == ePickUpEndDestination, _imp->_lastMousePos);
     update();
+}
+
+void
+NodeGraph::dragArrowEnd(Edge* arrow,
+                        bool movesDest,
+                        const QPoint& viewportPos)
+{
+    const QPointF freeEnd = arrow->mapFromScene(mapToScene(viewportPos));
+    NodeGuiPtr target;
+    ConnectorHit hit;
+    ConnectorAnchor targetAnchor;
+    const ConnectorAnchor* towards = NULL;
+    // connectorTakingDrop() expects an input's edge carried by its source end and an output's stub
+    // by its destination end; a picked-up pipe carried by its other end has no target.
+    if ((movesDest == arrow->isOutputEdge()) && connectorTakingDrop(arrow, viewportPos, &target, &hit)) {
+        const ConnectorLayout* layout = target->getConnectorLayout();
+        targetAnchor = (hit.kind == eConnectorKindInput) ? layout->inputAnchor(hit.inputNb, arrow) : layout->outputAnchor(hit.outputName, arrow);
+        towards = &targetAnchor;
+    }
+    if (movesDest) {
+        arrow->dragDest(freeEnd, towards);
+    } else {
+        arrow->dragSource(freeEnd, towards);
+    }
 }
 
 // The arrow's connection is never changed while it is held, whichever end is carried, only its
@@ -764,6 +874,22 @@ NodeGraph::handlePickUpPress(QMouseEvent* e)
     if (isNearbyNavigator(e->pos(), navigatorScenePos)) {
         target = ePickUpClickTargetNavigator;
     } else {
+        NodeGuiPtr connectorNode;
+        ConnectorHit connector;
+        // The connector's reach extends past its node's body, where the search below finds none.
+        if ((button == ePickUpButtonLeft) && (carriesOutputStub || !carriesDestination) && connectorTakingDrop(arrow, e->pos(), &connectorNode, &connector)) {
+            forgetPickedUpArrow();
+            connectArrowToConnector(arrow, connectorNode, connector);
+            connectorNode->refreshEdges();
+            if (nodeHoldingEdge) {
+                nodeHoldingEdge->refreshEdges();
+            }
+            arrow->initLine();
+            scene()->update();
+            update();
+
+            return true;
+        }
         nearbyCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
         if ((nearbyCode == eNearbyItemNode) && nearbyNode) {
             // With the arrowhead carried, the pipe hangs from its source: clicking either node it
@@ -947,9 +1073,9 @@ layoutTakesPipe(const NetworkNodeLayout& layout,
         if (!output) {
             return false;
         }
+        // An untyped node takes what any of its variants takes on a port of the same name.
         for (const NetworkAttribute* attribute : initialPortsOf(layout)) {
-            const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout.targets : attribute->targets;
-            if (canConnectPorts(fixedTargets, *output, inputTargets, attribute->port)) {
+            if (!NetworkNode::layoutsTakingOutput(layout, attribute->name, fixedTargets, *output).empty()) {
                 return true;
             }
         }
@@ -1619,9 +1745,13 @@ NodeGraph::updatePortPipePreview()
     const QPointF anchorPoint = preview->mapFromScene(anchorPos);
     const QPointF start = fromOutput ? anchorPoint : cursor;
     const QPointF end = fromOutput ? cursor : anchorPoint;
-    const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
     QPainterPath path(start);
-    path.cubicTo(start + QPointF(reach, 0.), end - QPointF(reach, 0.), end);
+    if (appPTR->getCurrentSettings()->getPipeShape() == Settings::ePipeShapeBezier) {
+        const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
+        path.cubicTo(start + QPointF(reach, 0.), end - QPointF(reach, 0.), end);
+    } else {
+        path.lineTo(end);
+    }
     QPen pen(QColor(color.r, color.g, color.b));
     // As wide as the pipe it becomes. A Python script can store a Pipe Width under the knob minimum.
     pen.setWidthF(std::max(1, appPTR->getCurrentSettings()->getPipeWidth()));
@@ -1790,12 +1920,12 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
                                      _imp->_arrowSelected->getSource() : _imp->_arrowSelected->getDest();
         assert(nodeHoldingEdge);
 
-
-        NodeGui* nearbyNode;
-        Edge* nearbyEdge;
-        NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        const bool onConnector = dropArrowOnConnector(_imp->_arrowSelected, e->pos(), &foundSrc);
+        NodeGui* nearbyNode = NULL;
+        Edge* nearbyEdge = NULL;
+        NearbyItemEnum nearbyItemCode = onConnector ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
         // The dragged pipe's free end sits under the cursor, so it is always found near the drop.
-        const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
+        const bool dropOnEmptySpace = !onConnector && ((nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected)));
 
         if (dropOnEmptySpace && modCASIsShift(e)) {
             if (launchClassicShiftDropMenu(_imp->_arrowSelected, mapToScene(e->pos()))) {
@@ -1829,6 +1959,10 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
 
 
         nodeHoldingEdge->refreshEdges();
+        if (_imp->_carriedEdgeNode.lock()) {
+            hideCarriedEdge();
+            _imp->_arrowSelected->initLine();
+        }
         scene()->update();
     } else if (state == eEventStateDraggingPortPipe) {
         releasePortPipe(e, arrowDragged);
@@ -1841,6 +1975,8 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             QPointF pressScene = mapToScene(_imp->_pressPos);
             PickUpEndEnum end = pickedUpEnd(pressScene, arrow->mapToScene(arrow->line().p1()), arrow->mapToScene(arrow->line().p2()));
             pickUpArrow(arrow, end);
+        } else {
+            hideCarriedEdge();
         }
     } else if (state == eEventStateDraggingNode) {
         if ( !_imp->_hasMovedOnce ) {

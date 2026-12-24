@@ -222,6 +222,8 @@ registerPluginDirectory(const std::string& path)
 namespace {
     std::mutex gRenderFaultHookMutex;
     std::function<void()> gRenderFaultHook;
+    std::mutex gRenderStartHookMutex;
+    std::function<void()> gRenderStartHook;
 } // namespace
 
 void
@@ -230,6 +232,27 @@ setRenderFaultHook(std::function<void()> hook)
     std::lock_guard<std::mutex> lock(gRenderFaultHookMutex);
 
     gRenderFaultHook = std::move(hook);
+}
+
+void
+setRenderStartHook(std::function<void()> hook)
+{
+    std::lock_guard<std::mutex> lock(gRenderStartHookMutex);
+
+    gRenderStartHook = std::move(hook);
+}
+
+void
+runRenderStartHook()
+{
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(gRenderStartHookMutex);
+        hook = gRenderStartHook;
+    }
+    if (hook) {
+        hook();
+    }
 }
 
 void

@@ -35,6 +35,7 @@
 #include <openvdb/openvdb.h>
 
 #include "Engine/FileStampRegistry.h"
+#include "Engine/Geo/GeoVDB.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -191,7 +192,9 @@ boundGrids(const std::vector<Grid>& grids,
 
     for (const Grid& grid : grids) {
         if (name.empty()) {
-            bound.push_back(&grid);
+            if (grid.name != kGeoVDBOnesGridName) {
+                bound.push_back(&grid);
+            }
         } else if (grid.name == name) {
             if ((index < 0) || (sameName == index)) {
                 bound.push_back(&grid);

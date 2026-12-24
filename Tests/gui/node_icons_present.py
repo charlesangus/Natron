@@ -32,20 +32,26 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
-    "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
-    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBakeVolume", "PyroBuoyancy", "PyroDiffuse", "PyroDissipate",
-    "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSolver", "PyroSource",
-    "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read", "RemoveLayers", "Shuffle", "ShuffleCopy",
-    "TypedPassthrough", "VDBActivate", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead",
-    "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur",
-    "VolumeRasterizeAttributes", "VolumeSharpen",
-    "VolumeVisualize", "VolumeWrangle",
+    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte", "LoopBegin", "LoopEnd", "MetadataCompare",
+    "MetadataContribute", "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView",
+    "OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBuoyancy",
+    "PyroDiffuse", "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen",
+    "PyroShred", "PyroSolver", "PyroSource", "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read",
+    "RemoveLayers", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBActivate",
+    "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
+    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur",
+    "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeVisualize", "VolumeWrangle",
 })
 
-# These register through a shader layout or a getPluginID() override, not a NodeSpec.
+# These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.
 NOT_NODESPEC = frozenset({
     "PLUGINID_NATRON_SHADEROUTPUT", "PLUGINID_NATRON_SHADERPARAMETER", "PLUGINID_NATRON_USDMATERIALBUILDER",
+    "PLUGINID_NATRON_GEOKERNELGRAPH", "PLUGINID_NATRON_PARTICLEKERNELGRAPH",
+    "PLUGINID_KERNEL_CODE", "PLUGINID_KERNEL_CONTEXT", "PLUGINID_KERNEL_FORLOOPBEGIN",
+    "PLUGINID_KERNEL_FORLOOPEND", "PLUGINID_KERNEL_GRAPHINPUT", "PLUGINID_KERNEL_GROUP", "PLUGINID_KERNEL_GROUPINPUT",
+    "PLUGINID_KERNEL_GROUPOUTPUT", "PLUGINID_KERNEL_OUTPUT", "PLUGINID_KERNEL_PARAMETER", "PLUGINID_KERNEL_RAMP",
+    "PLUGINID_KERNEL_READATTRIBUTE", "PLUGINID_KERNEL_READFROMINPUT", "PLUGINID_KERNEL_WHILELOOPBEGIN",
+    "PLUGINID_KERNEL_WHILELOOPEND", "PLUGINID_KERNEL_WRITEATTRIBUTE",
 })
 SHOT_SUBMENU = "Modify"
 

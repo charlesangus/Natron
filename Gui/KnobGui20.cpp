@@ -196,13 +196,13 @@ KnobGui::pasteClipBoard(int targetDimension)
     }
 
     if ( !knob->isAnimationEnabled() && (type == eKnobClipBoardTypeCopyAnim) ) {
-        Dialogs::errorDialog( tr("Paste").toStdString(), tr("This parameter does not support animation").toStdString() );
+        Notifications::error(tr("Paste").toStdString(), tr("This parameter does not support animation").toStdString());
 
         return;
     }
 
     if ( !KnobI::areTypesCompatibleForSlave( fromKnob.get(), knob.get() ) ) {
-        Dialogs::errorDialog( tr("Paste").toStdString(), tr("You can only copy/paste between parameters of the same type. To overcome this, use an expression instead.").toStdString() );
+        Notifications::error(tr("Paste").toStdString(), tr("You can only copy/paste between parameters of the same type. To overcome this, use an expression instead.").toStdString());
 
         return;
     }

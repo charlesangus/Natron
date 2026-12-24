@@ -151,6 +151,14 @@ std::string getAnchoredFilePath(const KnobFilePtr& knob);
  * the project's frame range. False when nothing is connected. A node keys its layer on these (appendLiveTextureSource) and
  * authors them through recordLiveTexture().
  *
+ * With udimError not null, the source's tiles are read from the connected image's
+ * kNatronMetadataKeyUdimTiles metadata: a static image's at the consumer's current time held to
+ * the frame range, a varying image's at every frame of the range. A varying image is a UDIM set
+ * when any frame declares tiles; its frameTiles then hold each frame's, and its
+ * missingTilesWarning names the frames without. With no tiles, a declaration that does not parse
+ * leaves the source a single texture and sets udimError to the reason, empty otherwise. With
+ * udimError null, tiles are not read and the source is always a single texture.
+ *
  * An empty input whose source was deleted (recordDeletedTextureSource) has a source too, with a null
  * node and content hash 0, which no rendered image's URI has: it fails to render as any texture whose
  * node is gone does, so every renderer shows it as missing and the consumer warns, naming the node.
@@ -158,7 +166,19 @@ std::string getAnchoredFilePath(const KnobFilePtr& knob);
 bool getLiveTextureSource(const EffectInstance& consumer,
                           int inputNb,
                           const std::string& layer,
-                          LiveTextureSource* source);
+                          LiveTextureSource* source,
+                          std::string* udimError = nullptr);
+
+/**
+ * @brief The live texture of layer of the image sourceEffect renders itself, read as
+ * getLiveTextureSource() reads the node connected to an input, for consumer: its frame range,
+ * time variation, content hash and UDIM tiles. False when sourceEffect has no node.
+ **/
+bool getOwnLiveTextureSource(const EffectInstance& sourceEffect,
+                             const EffectInstance& consumer,
+                             const std::string& layer,
+                             LiveTextureSource* source,
+                             std::string* udimError = nullptr);
 
 /**
  * @brief Why source, from getLiveTextureSource(), shows kLiveTextureMissingColour at time, or empty
@@ -191,6 +211,15 @@ void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
 
 /**
+ * @brief Whether the image source reads is a texture paint's output, in either output mode, whose
+ * colour is already multiplied by its alpha: Paint Only by the stroke coverage, Over Base by the
+ * composite's alpha, which with no base is the stroke coverage too. A consumer whose shader does
+ * not multiply the colour by the alpha itself sets LiveTextureSource::premultiplied from it, so
+ * that the store serves the colour as rendered.
+ **/
+bool isPremultipliedPaintSource(const LiveTextureSource& source);
+
+/**
  * @brief Names on the texture prim the consumer and input source comes through: one image fed to
  * several nodes gives their textures the same URI, and layers composed into one stage are copies,
  * so nothing else tells which node's texture a prim is.
@@ -206,10 +235,21 @@ bool readLiveTextureMark(const PXR_NS::UsdPrim& texture,
 /**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as
  * recorded: its getUri(frame) is what the layer authors at frame, and its getWindow(frame) where
- * that texture lies over the image, found without rendering.
+ * that texture lies over the image, found without rendering. A varying UDIM source's
+ * getTiles(frame) is the set its image declares at frame, which can differ between frames.
  **/
 LiveTextureSource recordLiveTexture(const SceneLayerEdit& edit,
                                     const LiveTextureSource& source);
+
+/**
+ * @brief What a consumer of source says of its live texture at time, on every evaluation: the
+ * store's reason it could not be rendered, a UDIM set's failed tiles showing magenta, the tiles
+ * above what USD reads and the frames without tiles. time is held to the source's frames, as its
+ * URIs are. A consumer's LiveTextureStore::prepare() warns once, and an
+ * evaluation clears its messages, so the consumer repeats these.
+ **/
+std::vector<std::string> getLiveTextureWarnings(const LiveTextureSource& source,
+                                                double time);
 
 // True when the window of recorded changes over the frames it was recorded for.
 bool liveTextureWindowVaries(const LiveTextureSource& recorded);
@@ -661,6 +701,38 @@ bool matchPattern(PrimPatternCache* cache,
 std::string describeNoMatch(const std::string& pattern,
                             const PatternMatches& matches,
                             const std::string& consequence);
+
+/**
+ * @brief The materials a shared-material graft (graftSharedMaterial()) moved under /<scope> that
+ * pattern names by the path they had in their own node: for each plain path of a pattern that is
+ * a union of plain paths, the material at /<scope><path>, or when there is none, the materials
+ * under /<scope> named like the path's last element. Empty when pattern is anything else, when
+ * scope is empty or names no prim, or when stage is null.
+ **/
+std::vector<PXR_NS::SdfPath> findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
+                                                  const std::string& pattern,
+                                                  const std::string& scope);
+
+/**
+ * @brief A sentence naming grafted (findGraftedMaterials()) as what the user may have meant,
+ * starting with a space so it can follow another warning; empty when grafted is.
+ **/
+std::string describeGraftedMaterials(const std::vector<PXR_NS::SdfPath>& grafted,
+                                     const std::string& scope);
+
+/**
+ * @brief describeNoMatch() for a node whose pattern selects materials, followed by
+ * describeGraftedMaterials() of the materials on upstream that pattern names by their path before
+ * a graft into effect's project materials scope. Borrows the stage into *lease, with context's
+ * load set, when that is needed and *lease is still empty.
+ **/
+std::string describeNoMaterialMatch(const EffectInstance* effect,
+                                    const ScenePayload& upstream,
+                                    const SceneEvaluationContext& context,
+                                    SceneQueryPool::Lease* lease,
+                                    const std::string& pattern,
+                                    const PatternMatches& matches,
+                                    const std::string& consequence);
 
 } // namespace SceneNodeAuthoring
 

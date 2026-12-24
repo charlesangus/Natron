@@ -16,6 +16,11 @@ follows its own edge mode: under Stretch it repeats its nearest edge pixel, UV A
 Black it reads 0. A non-finite coordinate reads black, except under Clamp wrap, where an infinity clamps
 to the edge. With UV or Source disconnected, the output is black.
 
+UV Alpha (on by default) blacks out output pixels where the alpha of the layer Channel U reads
+(Channel V when U is None) is 0 or less. That alpha is the colour layer's A, or the fourth channel
+of any other 4-channel layer, such as SplineWarp's `SplineWarpUV`; a layer without one counts as
+opaque.
+
 Filtering uses the Jacobian of the map, taken from central differences of UV between neighbouring
 pixels. The rows are one pixel wider than the window so that the result does not depend on where
 a tile ends. The impulse filter skips the Jacobian and takes the nearest pixel. There is no alpha

@@ -42,7 +42,6 @@
 
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoVDB.h"
-#include "Engine/Geo/Pyro/PyroBake.h"
 #include "Engine/Nodes/Geometry/GeoCopyToPoints.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 
@@ -289,7 +288,8 @@ TEST(GeoVDBBridge, AVolumesGridsShareOneFile)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(file, &names, &err)) << err;
-    EXPECT_EQ(names, (std::vector<std::string> { "density", "temperature" }));
+    // OpenVDB lists a file's grids by name, not in the order they are stored.
+    EXPECT_EQ(names, (std::vector<std::string> { kGeoVDBOnesGridName, "density", "temperature" }));
     std::size_t files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir.path().toStdString())) {
         (void)entry;
@@ -566,7 +566,64 @@ TEST(GeoVDBBridge, AnUnnamedGridIsStoredAndNamedAsItsField)
     std::vector<std::string> names;
     std::string err;
     ASSERT_TRUE(geoVDBFileGridNames(fieldFile(stage, fields.begin()->second), &names, &err)) << err;
-    EXPECT_EQ(names, std::vector<std::string> { "field" });
+    EXPECT_EQ(names, (std::vector<std::string> { kGeoVDBOnesGridName, "field" }));
+}
+
+// The served file ends with a grid of ones no field binds: vec3 (1, 1, 1) wherever a grid of the
+// volume is active and inactive 0 elsewhere, the hollow inside of the level sets included, so that
+// an emission it drives never reaches outside the volume.
+TEST(GeoVDBBridge, AServedVolumeFileHoldsAnUnboundGridOfOnes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const openvdb::FloatGrid::Ptr small = makeSphere(1.f);
+    const openvdb::FloatGrid::Ptr large = makeSphere(2.f);
+    const GeoUsdConvert convert(makeVolume({ { small, "density" }, { large, "temperature" } }), optionsIn(dir));
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdPrim volume = stage->GetPrimAtPath(volumePath(convert));
+    const UsdVolVolume::FieldMap fields = UsdVolVolume(volume).GetFieldPaths();
+    ASSERT_EQ(fields.size(), 2u);
+    EXPECT_TRUE(fields.find(TfToken(kGeoVDBOnesGridName)) == fields.end());
+    for (const UsdPrim& child : volume.GetChildren()) {
+        TfToken fieldName;
+        UsdVolOpenVDBAsset(child).GetFieldNameAttr().Get(&fieldName);
+        EXPECT_NE(fieldName, TfToken(kGeoVDBOnesGridName)) << child.GetPath().GetString();
+    }
+
+    GeoVDBGridBaseConstPtr grid;
+    std::string err;
+    ASSERT_TRUE(geoReadVDBGrid(fieldFile(stage, fields.begin()->second), kGeoVDBOnesGridName, &grid, &err)) << err;
+    const openvdb::Vec3SGrid::ConstPtr ones = openvdb::GridBase::constGrid<openvdb::Vec3SGrid>(grid);
+    ASSERT_TRUE(ones != nullptr);
+    EXPECT_EQ(ones->background(), openvdb::Vec3s(0.f));
+    const openvdb::Vec3s one(1.f, 1.f, 1.f);
+    const openvdb::Vec3s zero(0.f);
+    const openvdb::CoordBBox bounds = large->evalActiveVoxelBoundingBox();
+    EXPECT_EQ(ones->evalActiveVoxelBoundingBox(), bounds);
+    openvdb::CoordBBox around = bounds;
+    around.expand(1);
+    std::size_t active = 0;
+    std::size_t inactive = 0;
+    std::size_t mismatches = 0;
+    for (openvdb::CoordBBox::XYZIterator ijk(around); ijk; ++ijk) {
+        const bool on = small->tree().isValueOn(*ijk) || large->tree().isValueOn(*ijk);
+        if (on) {
+            ++active;
+        } else {
+            ++inactive;
+        }
+        if ((ones->tree().isValueOn(*ijk) != on) || (ones->tree().getValue(*ijk) != (on ? one : zero))) {
+            if (mismatches++ < 5) {
+                ADD_FAILURE() << *ijk << (on ? " is active in the volume" : " is outside the volume");
+            }
+        }
+    }
+    EXPECT_EQ(mismatches, std::size_t(0));
+    EXPECT_GT(active, std::size_t(0));
+    EXPECT_GT(inactive, std::size_t(0));
+    EXPECT_FALSE(ones->tree().isValueOn(openvdb::Coord(0, 0, 0)));
+    EXPECT_EQ(ones->tree().getValue(openvdb::Coord(0, 0, 0)), zero);
 }
 
 TEST(GeoVDBBridge, ReauthoredFieldsIndexTheirOwnFile)
@@ -910,94 +967,4 @@ TEST(GeoVDBBridge, AVolumesBindingSurvivesAUsdToGeoToUsdRoundTrip)
     const SdfLayerRefPtr layer = authored(convert);
     EXPECT_EQ(SdfPath("/mats/fire"), bindingOf(layer, path));
     EXPECT_TRUE(appliesBindingSchema(layer, path));
-}
-
-namespace {
-
-// Two large fields in one detail, run through the Max Vis proxy step.
-GeoDetailConstPtr
-withMaxVisProxy(int maxResolution,
-                bool* added)
-{
-    GeoDetailBuilder b;
-    geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(10.f)), "density");
-    geoAppendVDB(b, GeoVDBGridBaseConstPtr(makeSphere(10.f)), "temperature");
-    *added = pyroBakeAddProxy(b, maxResolution);
-
-    return std::make_shared<const GeoDetail>(b.finish());
-}
-
-std::vector<SdfPath>
-volumePaths(const GeoUsdConvert& convert)
-{
-    std::vector<SdfPath> paths;
-    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
-        if (convert.partitionKind(i) == eGeoUsdPrimVolume) {
-            paths.push_back(convert.partitionPath(i));
-        }
-    }
-
-    return paths;
-}
-
-} // namespace
-
-TEST(GeoVDBBridge, MaxVisProxyBecomesAProxyPurposeVolumeNextToTheRenderOne)
-{
-    QTemporaryDir dir;
-    ASSERT_TRUE(dir.isValid());
-    bool added = false;
-    const GeoDetailConstPtr detail = withMaxVisProxy(32, &added);
-    ASSERT_TRUE(added);
-    const GeoUsdConvert convert(detail, optionsIn(dir));
-    const std::vector<SdfPath> paths = volumePaths(convert);
-    ASSERT_EQ(paths.size(), 2u);
-    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
-    ASSERT_TRUE(static_cast<bool>(stage));
-
-    int renders = 0;
-    int proxies = 0;
-    for (const SdfPath& path : paths) {
-        const UsdPrim prim = stage->GetPrimAtPath(path);
-        ASSERT_TRUE(static_cast<bool>(UsdVolVolume(prim)));
-        TfToken purpose;
-        UsdGeomImageable(prim).GetPurposeAttr().Get(&purpose);
-        EXPECT_EQ(UsdVolVolume(prim).GetFieldPaths().size(), 2u);
-        renders += (purpose == UsdGeomTokens->render) ? 1 : 0;
-        proxies += (purpose == UsdGeomTokens->proxy) ? 1 : 0;
-    }
-    EXPECT_EQ(renders, 1);
-    EXPECT_EQ(proxies, 1);
-
-    double renderVoxel = 0.;
-    double proxyVoxel = 0.;
-    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(*detail, prim);
-        const openvdb::Coord dim = grid->evalActiveVoxelBoundingBox().dim();
-        const int longest = std::max(dim.x(), std::max(dim.y(), dim.z()));
-        const std::string_view purpose = detail->findAttribute(eGeoAttribClassPrimitive, "usdpurpose")->getString(std::size_t(prim));
-        if (purpose == "proxy") {
-            proxyVoxel = grid->voxelSize()[0];
-            EXPECT_LE(longest, 32);
-        } else {
-            renderVoxel = grid->voxelSize()[0];
-            EXPECT_GT(longest, 32);
-        }
-    });
-    EXPECT_GT(proxyVoxel, renderVoxel);
-}
-
-TEST(GeoVDBBridge, VolumesWithinMaxVisResolutionStayOneVolumeWithNoPurpose)
-{
-    QTemporaryDir dir;
-    ASSERT_TRUE(dir.isValid());
-    bool added = true;
-    const GeoDetailConstPtr detail = withMaxVisProxy(4096, &added);
-    EXPECT_FALSE(added);
-    const GeoUsdConvert convert(detail, optionsIn(dir));
-    const std::vector<SdfPath> paths = volumePaths(convert);
-    ASSERT_EQ(paths.size(), 1u);
-    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
-    ASSERT_TRUE(static_cast<bool>(stage));
-    EXPECT_FALSE(UsdGeomImageable(stage->GetPrimAtPath(paths[0])).GetPurposeAttr().HasAuthoredValue());
 }

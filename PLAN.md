@@ -27,6 +27,8 @@ future core work has solid ground to build on.
 
 - **Features save rebase churn, CI and UAT time (user, 2026-11-05):** a milestone joins a Feature when that cuts rebases, waits on CI and builds, or calls on limited UAT time; it need not be unacceptable alone. A member's gate lines asking for the user (UAT AppImage, screenshots to approve, manual hardware checks) are collected once at the Feature's UAT (§9b step 5), and its automated checks still run at the member's gate. Decisions a member needs in order to continue, such as a spike's mechanism choice, still go to the user as `response`. See `DECISIONS/2026-11-05-feature-grouping.md`.
 
+- **Fewer, fuller CI gates (user, 2026-12-24):** the 20 runner slots are the bottleneck, so consolidate work before dispatching a remote gate. Finish the known fixes, review findings and the main merge first, then gate once; do not gate each fix. Gate stacked or same-Feature members together where one build can cover them. Keep at most two remote gates in flight per PM (planner's number). Use `fast` unless the change needs `release`; request `--appimage`/`--gui` only when used, and `--from-run` for script-only fixes. Cancel superseded runs at once, and keep PRs draft until the final CI run. See M1058 - Leaner CI.
+
 - **Stop Docker containers gracefully (user, 2026-10-27):** never `docker kill`, `docker rm -f` or SIGKILL a running natron-dev (or any Natron) container; `docker stop` (SIGTERM, a timeout of 30 s or more) and then `docker rm`. Killed containers left GPU/driver memory held on the host, which looked like M225's "memory not released" bug.
 
 - **Kernel builtins need catalogue entries (user, 2026-12-20):** from M952 - Kernel Function Catalogue on, every kernel-language builtin, builtin variable and context is described in `Engine/Kernel/KernelCatalogue.json`, and ctest fails without it; a new kernel-code knob calls `setAsKernelCode(<context>)` (from M954 - Kernel Code Editor And Highlighting). See `DECISIONS/2026-12-20-kernel-catalogue-single-source.md`.
@@ -1117,6 +1119,7 @@ future core work has solid ground to build on.
 | M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 | M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
 | M1057 | Anamorphic Chief Ray Search On The GPU | todo | M478 | natron-executor-networked-1 | E24 |  |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
+| M1058 | Leaner CI | doing | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
 
 # Epics
 

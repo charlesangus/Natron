@@ -90,7 +90,6 @@ namespace Optics {
             if (dot(hit->normal, direction) > 0.) {
                 hit->normal = hit->normal * -1.;
             }
-            hit->incidence = std::acos(std::clamp(-dot(direction, hit->normal), -1., 1.));
         }
 
         // A virtual plane takes the ray's crossing on either side of its position: it does not
@@ -598,9 +597,10 @@ namespace Optics {
             const double n2 = forward ? ior(i, wavelengthIndex) : ior(i - 1, wavelengthIndex);
             const bool bounce = (step == 0 && i == bounce1) || (step == 1 && i == bounce2);
             if (bounce) {
+                const double incidence = std::acos(std::clamp(-dot(ray.direction, hit.normal), -1., 1.));
                 ray.direction = reflect(ray.direction, hit.normal);
                 const Coating coating = (size_t)i < _coatings.size() ? _coatings[i] : Coating();
-                result.reflectance *= surfaceReflectance(coating, hit.incidence, wavelength, n1, n2);
+                result.reflectance *= surfaceReflectance(coating, incidence, wavelength, n1, n2);
                 ++step;
                 delta = -delta;
             } else if (n1 != n2 && !refract(ray.direction, hit.normal, n1 / n2, &ray.direction)) {

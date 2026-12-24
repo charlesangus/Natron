@@ -57,8 +57,6 @@ namespace Optics {
         Vec3 position;
         // Unit length, facing the incoming ray.
         Vec3 normal;
-        // Angle of incidence in radians.
-        double incidence = 0.;
     };
 
     struct TraceResult {

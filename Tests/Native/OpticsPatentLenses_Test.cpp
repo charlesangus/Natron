@@ -22,6 +22,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -82,6 +83,27 @@ checkedPatentLensIds()
     return ids;
 }
 
+// Baking the tables takes minutes of every core over the whole archive, nearly all of it on the
+// anamorphic lenses, whose tables span a 2D field. Each shard is a ctest entry of its own and gets
+// an even share of them.
+const int kBakeShards = 8;
+
+std::vector<std::string>
+bakeShardLensIds(int shard)
+{
+    std::vector<std::string> ids;
+    int counts[2] = { 0, 0 };
+    for (const std::string& id : checkedPatentLensIds()) {
+        const bool anamorphic = database().find(id)->statedSqueeze > 0.;
+        const int index = counts[anamorphic]++;
+        if (index % kBakeShards == shard) {
+            ids.push_back(id);
+        }
+    }
+
+    return ids;
+}
+
 class OpticsPatentLens : public ::testing::TestWithParam<std::string> {
 protected:
     const LensInfo* info() { return database().find(GetParam()); }
@@ -96,6 +118,9 @@ protected:
     }
 };
 
+class OpticsPatentLensBake : public OpticsPatentLens {
+};
+
 } // namespace
 
 TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
@@ -104,6 +129,19 @@ TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
     EXPECT_GE(checkedPatentLensIds().size(), 72u);
+}
+
+TEST(OpticsPatentLenses, TheBakeShardsHoldEveryCheckedLensOnce)
+{
+    std::vector<std::string> sharded;
+    for (int shard = 0; shard < kBakeShards; ++shard) {
+        const std::vector<std::string> ids = bakeShardLensIds(shard);
+        sharded.insert(sharded.end(), ids.begin(), ids.end());
+    }
+    std::sort(sharded.begin(), sharded.end());
+    std::vector<std::string> checked = checkedPatentLensIds();
+    std::sort(checked.begin(), checked.end());
+    EXPECT_EQ(checked, sharded);
 }
 
 TEST_P(OpticsPatentLens, Parses)
@@ -160,7 +198,7 @@ TEST_P(OpticsPatentLens, FocusesAtFiveMetres)
 
 // Every field position within the image circle the lens is rated for traces and gets light; the
 // field grid's corners past it may not.
-TEST_P(OpticsPatentLens, BakesABokehTable)
+TEST_P(OpticsPatentLensBake, BakesABokehTable)
 {
     const LensInfo* lens = info();
     ASSERT_NE(nullptr, lens);
@@ -187,3 +225,11 @@ TEST_P(OpticsPatentLens, BakesABokehTable)
 }
 
 INSTANTIATE_TEST_CASE_P(Bundled, OpticsPatentLens, ::testing::ValuesIn(checkedPatentLensIds()));
+INSTANTIATE_TEST_CASE_P(Bundled0, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(0)));
+INSTANTIATE_TEST_CASE_P(Bundled1, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(1)));
+INSTANTIATE_TEST_CASE_P(Bundled2, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(2)));
+INSTANTIATE_TEST_CASE_P(Bundled3, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(3)));
+INSTANTIATE_TEST_CASE_P(Bundled4, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(4)));
+INSTANTIATE_TEST_CASE_P(Bundled5, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(5)));
+INSTANTIATE_TEST_CASE_P(Bundled6, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(6)));
+INSTANTIATE_TEST_CASE_P(Bundled7, OpticsPatentLensBake, ::testing::ValuesIn(bakeShardLensIds(7)));

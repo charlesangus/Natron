@@ -61,6 +61,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 
+#include "Gui/AnchorGui.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/DotGui.h"
 #include "Gui/Edge.h"
@@ -68,6 +69,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/LinkGui.h"
 #include "Gui/LoopBlockOverlay.h"
 #include "Gui/Menu.h"
 #include "Gui/MergeConflictPreview.h"
@@ -776,6 +778,10 @@ makeNodeItem(NodeGui::StyleEnum style,
         return NodeGuiPtr(new DotGui(root));
     case NodeGui::eStyleBackdrop:
         return NodeGuiPtr(new BackdropGui(root));
+    case NodeGui::eStyleAnchor:
+        return NodeGuiPtr(new AnchorGui(root));
+    case NodeGui::eStyleLink:
+        return NodeGuiPtr(new LinkGui(root));
     case NodeGui::eStylePorts:
         return NodeGuiPtr(new PortNodeGui(root));
     case NodeGui::eStyleVertical:
@@ -810,6 +816,10 @@ styleName(NodeGui::StyleEnum style)
         return "dot";
     case NodeGui::eStyleBackdrop:
         return "backdrop";
+    case NodeGui::eStyleAnchor:
+        return "anchor";
+    case NodeGui::eStyleLink:
+        return "link";
     case NodeGui::eStyleClassic:
     default:
         return "classic";

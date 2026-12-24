@@ -457,6 +457,9 @@ public:
     // the undo, Alt's snap-back and Escape all work from these rather than from one delta.
     std::map<NodeGuiPtr, QPointF> _dragPickupPositions;
     bool _hasMovedOnce;
+    // Set by a plain press on an already-selected item of a multi-selection; a release without a drag
+    // collapses the selection to it.
+    NodeGuiWPtr _clickCollapseItem;
     // Weak because a Viewer destroyed outright has already dropped its node when its tab goes,
     // so neither the tab removal nor the tab's destructor can tell which group's graph to clear.
     QPointer<ViewerTab> lastSelectedViewer;

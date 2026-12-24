@@ -64,8 +64,8 @@ elif [[ -n "${NATRON_STAGE_SYMBOLS_DIR:-}" ]]; then
 fi
 
 # GCC 14 emits DWARF 5, whose split units GNU dwp (binutils) cannot package; it crashes or
-# rejects them. llvm-dwp handles DWARF 5, and ships beside clang and ld.lld when it is not
-# on PATH.
+# rejects them. llvm-dwp handles DWARF 5 and compressed .dwo sections, and ships beside
+# clang and ld.lld when it is not on PATH.
 DWP=""
 if [[ -n "$SYMBOLS_DIR" ]]; then
     DWP="$(command -v llvm-dwp || true)"
@@ -210,72 +210,6 @@ SYMBOLS_COUNT=0
 STRIP_BYTES_BEFORE=0
 STRIP_BYTES_AFTER=0
 
-# The .dwo path of each split unit: DW_AT_dwo_name, joined to DW_AT_comp_dir when relative.
-# readelf prints a string attribute as "DW_AT_x : value" or "DW_AT_x : (form) (form): value".
-DWO_PATHS_AWK='
-function value(line) {
-    sub(/^[^:]*: */, "", line)
-    while (match(line, /^\([^)]*\):? */)) line = substr(line, RLENGTH + 1)
-    return line
-}
-function flush() {
-    if (name != "") print (name ~ /^\// ? name : dir "/" name)
-    name = ""; dir = ""
-}
-/Compilation Unit @ offset/ || /^ *<0><[0-9a-f]+>: Abbrev Number:/ { flush(); next }
-/^ *<[0-9a-f]+> +DW_AT_(GNU_)?dwo_name *:/ { name = value($0); next }
-/^ *<[0-9a-f]+> +DW_AT_comp_dir *:/ { dir = value($0); next }
-END { flush() }
-'
-
-# pack_dwp <target> <output.dwp> <newline-separated .dwo paths>
-pack_dwp() {
-    local target="$1" out="$2" list="$3" rel work dwo err rc=0 total=0 missing=0 first_missing=""
-    local -a inputs=()
-    rel="${target#"$STAGE_DIR"/}"
-    work="$(mktemp -d "${TMPDIR:-/tmp}/natron-dwp.XXXXXX")"
-    while IFS= read -r dwo; do
-        [[ -n "$dwo" ]] || continue
-        total=$((total + 1))
-        if [[ ! -f "$dwo" ]]; then
-            missing=$((missing + 1))
-            [[ -n "$first_missing" ]] || first_missing="$dwo"
-            continue
-        fi
-        # The image's llvm-dwp is built without zlib and cannot read the -gz sections, so it
-        # gets decompressed copies.
-        if ! err="$(objcopy --decompress-debug-sections "$dwo" "$work/${#inputs[@]}.dwo" 2>&1)"; then
-            echo "  warning: no dwp for $rel (objcopy --decompress-debug-sections $dwo failed):" >&2
-            head -20 <<< "$err" | sed 's/^/    /' >&2
-            rm -rf -- "$work"
-            return 0
-        fi
-        inputs+=("$work/${#inputs[@]}.dwo")
-    done <<< "$list"
-    if [[ "$missing" -gt 0 ]]; then
-        echo "  warning: $rel: $missing of $total .dwo files are not on disk (first: $first_missing)" >&2
-    fi
-    if [[ ${#inputs[@]} -eq 0 ]]; then
-        echo "  warning: no dwp for $rel (none of its $total .dwo files are on disk)" >&2
-        rm -rf -- "$work"
-        return 0
-    fi
-    err="$("$DWP" -o "$out" "${inputs[@]}" 2>&1)" || rc=$?
-    rm -rf -- "$work"
-    # llvm-dwp can exit 0 having written nothing, with only a warning on stderr.
-    if [[ "$rc" -ne 0 || ! -s "$out" ]]; then
-        rm -f -- "$out"
-        [[ "$rc" -ne 0 ]] || rc="0 but wrote no file"
-        echo "  warning: no dwp for $rel ($DWP exited $rc):" >&2
-        head -20 <<< "${err:-(no output)}" | sed 's/^/    /' >&2
-        return 0
-    fi
-    echo "  dwp: $rel <- ${#inputs[@]} .dwo files ($(du -h "$out" | cut -f1))"
-    if [[ -n "$err" ]]; then
-        head -5 <<< "$err" | sed 's/^/    /' >&2
-    fi
-}
-
 # The bundle is what gets shipped, so it carries no debug info whatever the
 # build type was; developers debug the build tree, which is never touched here.
 # --strip-unneeded drops .symtab and the debug sections but keeps .dynsym, so
@@ -292,13 +226,12 @@ pack_dwp() {
 # the old address, and the executable segfaults in the loader. A stripped file
 # fed to patchelf is just a smaller ELF, which every patchelf handles.
 # A symtab-only file under SYMBOLS_DIR/.build-id, where eu-stack --debuginfo-path
-# finds it; a -gsplit-dwarf binary's file also keeps its skeleton debug sections and
-# gets a .dwp beside it. That lookup fails for a non-PIE executable once patchelf has
-# mapped the page below its base (see strip_elf), so a top-level executable in bin/
+# finds it. That lookup fails for a non-PIE executable once patchelf has mapped
+# the page below its base (see strip_elf), so a top-level executable in bin/
 # also gets SYMBOLS_DIR/<name>.bin.syms, nm's address-sorted listing, which
 # heavy_scene_stack_window.py --symbols applies to frames by absolute address.
 keep_symbols() {
-    local target="$1" build_id name notes header debug_file dwos
+    local target="$1" build_id name notes header dwp_file dwp_err dwp_rc
 
     # Each reader gets the whole output before it looks at it: an awk that
     # exits, or a grep -q that stops, on the first match closes the pipe while
@@ -308,24 +241,21 @@ keep_symbols() {
     build_id="$(awk '/Build ID:/ { print $3; exit }' <<< "$notes")"
     if [[ ${#build_id} -gt 2 ]]; then
         mkdir -p "$SYMBOLS_DIR/.build-id/${build_id:0:2}"
-        debug_file="$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug"
-        # -wN stops readelf from following each skeleton into its .dwo and dumping that too.
-        dwos="$(LC_ALL=C readelf --debug-dump=info -wN --dwarf-depth=1 "$target" 2>/dev/null \
-            | awk "$DWO_PATHS_AWK" | sort -u || true)"
-        # A -gsplit-dwarf binary keeps its line tables, address tables and skeleton units in its
-        # own debug sections, and the .dwo units resolve to source lines only through them.
-        # They are small next to the .dwo files, so its symbol file keeps them.
-        if [[ -n "$dwos" ]]; then
-            objcopy --only-keep-debug "$target" "$debug_file" \
-                || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
-        else
-            objcopy --only-keep-debug --strip-debug "$target" "$debug_file" \
-                || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
-        fi
-        # The .dwo files hold the types and per-unit DWARF, and a tarball of the symbols dir
-        # would not otherwise carry them. gdb reads <debug file>.dwp next to the debug file.
-        if [[ -n "$dwos" && -n "$DWP" ]]; then
-            pack_dwp "$target" "$debug_file.dwp" "$dwos"
+        objcopy --only-keep-debug --strip-debug "$target" "$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug" \
+            || echo "  warning: no symbol file for ${target#"$STAGE_DIR"/}" >&2
+        # -gsplit-dwarf leaves only skeleton units in the binary; the line tables and types sit in
+        # .dwo files that a tarball of the symbols dir would not otherwise carry. gdb reads the
+        # package next to the debug file.
+        if [[ -n "$DWP" ]] \
+            && [[ "$(LC_ALL=C readelf --debug-dump=info "$target" 2>/dev/null | grep -c 'DW_AT_GNU_dwo_name\|DW_AT_dwo_name' || true)" -gt 0 ]]; then
+            dwp_file="$SYMBOLS_DIR/.build-id/${build_id:0:2}/${build_id:2}.debug.dwp"
+            dwp_rc=0
+            dwp_err="$("$DWP" -e "$target" -o "$dwp_file" 2>&1)" || dwp_rc=$?
+            if [[ "$dwp_rc" -ne 0 ]]; then
+                rm -f -- "$dwp_file"
+                echo "  warning: no dwp for ${target#"$STAGE_DIR"/} ($DWP exited $dwp_rc):" >&2
+                head -20 <<< "$dwp_err" | sed 's/^/    /' >&2
+            fi
         fi
     fi
     if [[ "$(dirname "$target")" == "$STAGE_DIR/bin" && "$target" != *.bin ]] \

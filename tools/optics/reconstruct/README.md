@@ -22,6 +22,14 @@ front clear diameter. `--check` loads the written file with `trace_lens` and fai
 either focal length, the squeeze or the f-number differs from the Python figures by more than 0.5%,
 or if the lens fails a plausibility criterion (see [Plausibility checks](#plausibility-checks)).
 
+With `--out`, the best lens so far is written to that path about every two minutes, and again when
+the tool gets SIGTERM (as `timeout` sends), which then exits with 143. A partial file is a valid
+lens, with glass snapped and rims sized, but its `NAME` starts with `PARTIAL` and its notes with
+`PARTIAL:`, followed by the evaluations done, the phase, the constraint stage and the cost. To go on from
+one, use it as the `seed` of an `optimise` spec. Every write replaces the file in one step, so a kill
+never leaves half a file. Without `--out` nothing partial is written, as the default path is a
+shipped lens. Saving does not change the final result.
+
 The output is deterministic. Geometry is written to 5 significant figures, nd to 6 and Vd to 4.
 Rerunning a spec reproduces its file.
 
@@ -134,13 +142,41 @@ thickness at its height), or how far past the critical angle it is. That cost sh
 the ray comes back, so the optimiser can follow it. A flat cost per lost ray left it nothing to
 follow, and a whole lost bundle stalled it.
 
+#### Coverage
+
+The merit asks for an image out to the edge of the image circle the lens ships with, along x, along y
+and between, and out to the corner of the frame. A lens table is baked over that whole circle, and a
+gate field tangent does not show whether it can be: under barrel distortion the ray at the gate's
+paraxial tangent lands short of the gate's edge. An image position bakes when a ray through the centre
+of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
+these positions, 1% further out for safety. Where there is none, it solves for it at fractions of the
+way out and charges the shortfall in mm of image (`coverage` weight × shortfall / 0.1 mm). Past the
+last fraction that images, each further one counts by how far its extrapolated ray is from getting
+through, so the shortfall falls smoothly as the lens opens up and is zero only when it covers. Like
+`bfdMin` and the bands, its weight grows when a solve ends with a shortfall.
+
+The rims are sized for a bundle around the ray that lands in the frame corner as well as for the
+gate's own bundles, so that they do not leave the corner dark.
+
+The term adds about 20% to an evaluation of a lens that covers, and makes one that does not take two
+to five times as long.
+
+The image circle a lens ships with is the spec's `meta.imageCircle` if that is no larger than its
+frame's diagonal (`meta.frame`, else `gate`; 0.5% is allowed for rounding). A larger one is replaced
+by the diagonal, rounded up to 0.1 mm, and the notes record both. A published circle often belongs to
+a larger format than the frame the spec is fitted to, and every other term and check looks at the
+lens over that frame only, so the larger figure would promise an image nothing has checked. Without a
+stated circle, the diagonal is used for the merit and the check, and none is written.
+
+#### Aiming
+
 Every bundle is aimed with real rays so that its chief ray crosses the centre of the stop. When the
 paraxial guess misses the stop, as it does at the edge of a wide anamorphic field, the aim walks out
 from a small field.
 
 `weights` scale the terms: `efl`, `squeeze`, `fnum`, `focus`, `bfd`, `length`, `front`, `spot`,
-`astig`, `edge`, `rays`, `glass`, `sag` (default 10), `distortion` (default 1) and `curvature`
-(default 10).
+`astig`, `edge`, `rays`, `glass`, `sag` (default 10), `distortion` (default 1), `curvature`
+(default 10) and `coverage` (default 10).
 
 #### Distortion
 
@@ -245,6 +281,8 @@ It also prints the traced distortion (see [Distortion](#distortion)).
 | `efl`, `squeeze`, `fnum` | 0.005, 0.01, 0.01 | fY, the squeeze or F# (y) is off its target by more than this fraction |
 | `focusSplit` | 0.02 | the X/Y focus split at infinity exceeds this (mm) |
 | `length`, `front` | 0.15, 0.1 | length less `flange`, or the front clear diameter, is off its target by more than this fraction |
+| `coverage` | 0 | the image ends more than this (mm) short of the image circle or the frame corner (see [Coverage](#coverage)) |
+| `cornerLight` | 0.02 | the rims pass less than this share of the on-axis light at the frame corner |
 | `spotRatio` | 2.5 | an RMS spot at field 0, 0.7 or 1.0 of the gate, either meridian, exceeds this multiple of the seed's at the same efl and F# |
 | `spotMax` | 0.06 | an RMS spot exceeds this (mm) |
 | `curvatureSlack` | 0.03 | the tangential or sagittal focus-against-field curve turns back by more than this (mm) |
@@ -253,6 +291,11 @@ It also prints the traced distortion (see [Distortion](#distortion)).
 | `catsEyeOnset` | 0.2 | the bokeh loses 5% of its light before this field fraction |
 | `rimDelta` | off | the on-axis bokeh rim index differs from the seed's by more than this, or sits on the other side of 1 |
 | `distortion` | off | the traced distortion misses the spec's `distortion` target by more than this (percent), on a meridian it has a target for |
+
+`calibrate.py --coverage <lens.zmx>...` runs the two coverage checks on finished lenses, over the
+image circle and frame their `#META` lines state, and exits with 1 if any fails. Every lens in
+`tools/optics/patent-lenses/` passes except the Leica Summilux-C 18mm, whose asphere, kept as its
+patent prints it, turns chief rays away near the image circle's edge.
 
 The bokeh is that of a point at infinity with the lens focused at 5 m. Its rim index is the share
 of its light past 0.8 of its radius over that of a uniform disc: above 1 is a bright rim
@@ -346,7 +389,7 @@ stops the tool when the spec loads. Its `character:` text must start with:
 > Plausible design matching published specs; not the manufacturer's prescription.
 
 The `notes` record how the stop was derived, the traced first-order facts, the seed character, any
-glass given by index, and the spec's own `notes`.
+glass given by index, an image circle cut to the frame's diagonal, and the spec's own `notes`.
 
 **Front anamorphics focus by image-plane shift only.** Natron focuses a lens by moving the image
 plane. It does not move a focus group inside the attachment. A front anamorphic set afocal at

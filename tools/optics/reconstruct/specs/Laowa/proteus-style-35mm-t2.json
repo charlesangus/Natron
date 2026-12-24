@@ -56,7 +56,7 @@
     "minRadius": 8.75
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 3000,
+  "maxEvaluations": 1150,
   "sources": [
     "https://www.laowacine.com",
     "https://patents.google.com/patent/US8858099B2/en"

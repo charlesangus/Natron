@@ -59,7 +59,7 @@
   "bounds": {
     "minRadius": 7.41
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 1000,
   "sources": [
     "https://www.scheimpflug.com/post/a-history-of-technovision",
     "https://cinelenswiki.com/mfg:technovision",

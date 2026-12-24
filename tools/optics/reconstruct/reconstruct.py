@@ -4,17 +4,21 @@
 usage: reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet]
 
 The spec format and the two modes (compose, optimise) are described in README.md next to this file.
-The output goes to tools/optics/patent-lenses/<vendor>/<name>.zmx unless --out is given. --check
+The output goes to tools/optics/patent-lenses/<vendor>/<name>.zmx unless --out is given. With --out
+the best lens so far is also written there every couple of minutes and on SIGTERM, marked PARTIAL. --check
 then traces it with trace_lens and fails when the engine and this tracer disagree by more than
 0.5% on a focal length, the squeeze or the f-number, or when the lens misses a plausibility
-criterion (spec targets, spot size, field curvature, bokeh; see quality() and README.md).
+criterion (spec targets, coverage, spot size, field curvature, bokeh; see quality() and README.md).
 """
 
 import argparse
 import copy
 import json
 import math
+import os
+import signal
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -51,9 +55,10 @@ DEFAULT_CRITERIA = {
     "spotRatio": 2.5, "spotMax": 0.06, "curvatureSlack": 0.03, "astigmatism": 0.25,
     "edgeLight": 0.5, "catsEyeOnset": 0.2, "rimDelta": None,
     "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15, "distortion": None,
+    "coverage": 0.0, "cornerLight": C.MIN_CORNER_LIGHT,
 }
 
-DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1, "curvature": 10}
+DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1, "curvature": 10, "coverage": 10}
 # Length and front diameter are free within these bands (fractions of their targets), inside
 # --check's 15% and 10%, and cost only outside them.
 LENGTH_BAND = 0.1
@@ -74,6 +79,13 @@ ASPHERE_DEPARTURE = 1.0
 HOLD_SAMPLES = 8
 # A chief ray that does not get through counts as this much distortion (percent).
 DISTORTION_LOST = 50.0
+# A stated image circle up to this many times the frame diagonal is the diagonal, rounded.
+CIRCLE_ROUNDING = 1.005
+# The rims' corner bundle follows the solved corner ray out to this many times the paraxial field
+# tangent: past it the ray is an extrapolation that would size the rims for nothing real.
+CORNER_REACH = 1.6
+# Seconds between saves of the best lens so far.
+SAVE_INTERVAL = 120.0
 
 # The #META keys tools/optics/patent-lenses accepts, in the order its converter writes them.
 META_KEYS = ("product", "patent", "example", "confidence", "basis", "method", "source", "blades", "character", "efl", "fnum", "squeeze", "imageCircle", "frame", "notes")
@@ -236,6 +248,8 @@ class Spec:
         self.front = t.get("frontDiameter")
         self.gate = [float(v) for v in t.get("gate", [24.89, 18.66])]
         self.close_focus = float(t.get("closeFocus", 5000.0))
+        self.frame = [float(v) for v in str(data["meta"]["frame"]).split("x")] if "frame" in data["meta"] else self.gate
+        self.stated_circle = data["meta"].get("imageCircle")
         # Off-axis bundles fill this fraction of the pupil diameter: the vignetting the rims allow.
         self.pupil = float(t.get("offAxisPupil", 0.7))
         self.weights = dict(DEFAULT_WEIGHTS, **data.get("weights", {}))
@@ -244,6 +258,8 @@ class Spec:
         self.bounds = data.get("bounds", {})
         self.max_nfev = int(data.get("maxEvaluations", 200))
         self.verbose = False
+        # Where optimise() reports each lens it evaluates, when the run saves its progress.
+        self.progress = None
         self.frozen = set()
         self.distortion = data.get("distortion")
         holds = data.get("holdSag", [])
@@ -256,6 +272,18 @@ class Spec:
 
     def meridians(self):
         return "yx" if self.squeeze != 1.0 else "y"
+
+    def image_circle(self):
+        """The image circle (mm) the lens ships with: the stated one, or the frame's diagonal when
+        the stated one is larger. The merit and --check see the lens over its frame only, so a
+        larger circle would promise an image nothing has looked at."""
+        diagonal = math.hypot(*self.frame)
+        if self.stated_circle and self.stated_circle <= CIRCLE_ROUNDING * diagonal:
+            return float(self.stated_circle)
+        return math.ceil(10 * diagonal - 1e-9) / 10
+
+    def coverage_targets(self):
+        return C.coverage_targets(self.frame, self.image_circle(), self.squeeze == 1.0)
 
     def distortion_target(self, meridian):
         target = self.distortion["target"]
@@ -293,15 +321,40 @@ def aimed(tracer, bundles, tag):
     return P
 
 
-def rims(lens, tracer, spec, py, px):
+def covered(lens, tracer, spec, py, px):
+    """How far (mm) the image falls short of each of the spec's coverage targets with the lens
+    focused as the lens table bakes it, and the chief ray to the corner, as C.solve_chief() has it."""
+    targets = spec.coverage_targets() * C.COVERAGE_MARGIN
+    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
+    if image_z is None:
+        return np.hypot(*targets.T), None
+    gap, rays = C.coverage(tracer, targets, image_z, py, px, guess=_aims.get("coverage"))
+    # NaN sends a target that was out of reach straight to the solve in steps.
+    _aims["coverage"] = np.where(gap[:, None] > 0, np.nan, rays)
+    if len(targets) == 1:
+        x, y = np.array(spec.frame) / math.hypot(*spec.frame)
+        ray = rays[0, [1, 1, 3, 3]] * (x, y, x, y)
+    else:
+        ray = rays[2]
+    paraxial = math.hypot(spec.frame[0] / 2 / px["efl"], spec.frame[1] / 2 / py["efl"])
+    return gap, ray * min(1.0, CORNER_REACH * paraxial / max(math.hypot(*ray[2:]), 1e-9))
+
+
+def rims(lens, tracer, spec, py, px, corner=None):
     """Per-surface clear semi-diameter for the full aperture on axis and the vignetted bundles out to
-    the corners of the gate, at every wavelength, and the RMS overshoot (mm) of the rays lost."""
+    the corners of the gate, at every wavelength, and the RMS overshoot (mm) of the rays lost.
+    corner adds a bundle around the chief ray that lands in the frame's corner: under barrel
+    distortion the gate's paraxial tangents land short of it, and rims sized for those alone can
+    leave the corner dark."""
     grid = T.pupil_grid(3)
     ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
     fields = ((0, 0), (0, 1), (1, 0), (1, 1), (0, -1), (-1, 0))
-    bundles = [T.field_rays(lens, fx * tx, fy * ty, grid * (1 if fx == fy == 0 else spec.pupil), py, px, start_z=start_z(lens)) for fx, fy in fields]
+    bundles = [T.field_rays(lens, fx * tx, fy * ty, grid * (1 if fx == fy == 0 else spec.pupil), py, px, start_z=T.start_z(lens)) for fx, fy in fields]
+    beams = [(P, D) for P, (_, D) in zip(aimed(tracer, bundles, "rims"), bundles)]
+    if corner is not None:
+        beams.append(C.chief_bundle(corner, grid * spec.pupil, lens, py, px))
     Ps, Ds, Ws = [], [], []
-    for P, (_, D) in zip(aimed(tracer, bundles, "rims"), bundles):
+    for P, D in beams:
         for w in range(len(tracer.wavelengths)):
             Ps.append(P)
             Ds.append(D)
@@ -310,14 +363,6 @@ def rims(lens, tracer, spec, py, px):
     if not valid.any():
         return None, float(np.sqrt((over ** 2).mean()))
     return np.maximum(heights.max(axis=1), 0.5), float(np.sqrt((over ** 2).mean()))
-
-
-def start_z(lens):
-    """A start plane in front of every point of the first surface that the beam can reach, so that a
-    rim larger than the seed's does not start rays behind a concave front."""
-    s = lens.surfaces[0]
-    c = max(abs(T.paraxial_curvature(s, "x")), abs(T.paraxial_curvature(s, "y")))
-    return -(1 / c if c else 0.0) - max(s.sd, 1.0) - 1.0
 
 
 def spots(lens, tracer, spec, py, px, image_z, rim):
@@ -334,7 +379,7 @@ def spots(lens, tracer, spec, py, px, image_z, rim):
     grid = np.vstack([[0.0, 0.0], C.square_grid(SPOT_GRID)])
     ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
     fields = [(0, 0), (0, 0.7 * ty), (0, ty), (0.7 * tx, 0), (tx, 0)]
-    bundles = [T.field_rays(lens, fx, fy, grid, py, px, start_z=start_z(lens)) for fx, fy in fields]
+    bundles = [T.field_rays(lens, fx, fy, grid, py, px, start_z=T.start_z(lens)) for fx, fy in fields]
     nw, n = len(tracer.wavelengths), len(grid)
     P = np.concatenate([np.tile(P, (nw, 1)) for P in aimed(tracer, bundles, "spots")])
     D = np.concatenate([np.tile(D, (nw, 1)) for _, D in bundles])
@@ -378,7 +423,7 @@ def foci(lens, tracer, spec, py, px):
         grid[1, t_axis], grid[2, t_axis] = p0, -p0
         grid[3, 1 - t_axis], grid[4, 1 - t_axis] = p0, -p0
         for f in C.CURVE_FIELDS:
-            bundles.append(T.field_rays(lens, f * tx if m == "x" else 0.0, f * ty if m == "y" else 0.0, grid, py, px, start_z=start_z(lens)))
+            bundles.append(T.field_rays(lens, f * tx if m == "x" else 0.0, f * ty if m == "y" else 0.0, grid, py, px, start_z=T.start_z(lens)))
             axes.append(t_axis)
     P = np.concatenate(aimed(tracer, bundles, "foci"))
     D = np.concatenate([D for _, D in bundles])
@@ -427,7 +472,7 @@ def distortions(lens, tracer, spec, py, px, tag=None):
     f = spec.distortion_field()
     ty, tx = f * spec.gate[1] / 2 / py["efl"], f * spec.gate[0] / 2 / px["efl"]
     meridians = spec.meridians()
-    bundles = [T.field_rays(lens, tx if m == "x" else 0.0, ty if m == "y" else 0.0, np.zeros((1, 2)), py, px, start_z=start_z(lens)) for m in meridians]
+    bundles = [T.field_rays(lens, tx if m == "x" else 0.0, ty if m == "y" else 0.0, np.zeros((1, 2)), py, px, start_z=T.start_z(lens)) for m in meridians]
     P = aimed(tracer, bundles, tag) if tag else T.aim(tracer, bundles)
     w = len(tracer.wavelengths) // 2
     out = {}
@@ -511,7 +556,7 @@ def evaluate(lens, spec, cauchy=()):
     """Residuals and a report of the lens against the spec's targets."""
     w = spec.weights
     terms = spec.distortion_terms()
-    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 4 + 2 * len(lens.surfaces) - 1 + len(cauchy) + 2 * HOLD_SAMPLES * len(spec.holds) + len(terms)
+    n_res = 8 + len(spec.coverage_targets()) + 5 + 5 + 2 * len(ASTIG_FIELDS) + 4 + 2 * len(lens.surfaces) - 1 + len(cauchy) + 2 * HOLD_SAMPLES * len(spec.holds) + len(terms)
     with np.errstate(all="ignore"):
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         if py is None or px is None or py["efl"] <= 0 or px["efl"] <= 0 or lens.stop < 0:
@@ -519,7 +564,8 @@ def evaluate(lens, spec, cauchy=()):
         solve_stop(lens, spec.fnum)
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         tracer = T.Tracer(lens, spec.wavelengths, spec.vendor, cauchy)
-        rim, lost_rim = rims(lens, tracer, spec, py, px)
+        gap, corner = covered(lens, tracer, spec, py, px)
+        rim, lost_rim = rims(lens, tracer, spec, py, px, corner)
         if rim is None:
             return np.full(n_res, FAIL), None
         spot, lost = spots(lens, tracer, spec, py, px, py["backFocusZ"], rim)
@@ -541,6 +587,7 @@ def evaluate(lens, spec, cauchy=()):
         w["front"] * (_hinge(abs(front - spec.front) - FRONT_BAND * spec.front) / (0.01 * spec.front) if spec.front else 0.0),
         w["rays"] * lost_rim / 0.01,
     ]
+    r += [w["coverage"] * x / 0.1 for x in gap]
     r += [w["rays"] * x / 0.01 for x in lost]
     r += [w["spot"] * x / 0.01 for x in spot]
     r += [w["astig"] * x / 0.02 for x in astig]
@@ -557,6 +604,7 @@ def evaluate(lens, spec, cauchy=()):
         "efl": py["efl"], "eflX": px["efl"], "squeeze": squeeze, "fnum": py["fNumber"], "bfd": py["bfd"],
         "focusSplit": px["backFocusZ"] - py["backFocusZ"], "length": length, "frontDiameter": front,
         "spots": spot, "astigmatism": astig, "curvatureTurnBack": turn, "rim": rim, "lostRays": max(lost + [lost_rim]),
+        "coverageShortfall": [float(x) for x in gap],
         "distortion": distortion, "sagDeparture": [float(np.abs(d).max()) for d in departures],
     }
     return np.nan_to_num(np.array(r), nan=FAIL, posinf=FAIL, neginf=-FAIL), report
@@ -564,8 +612,8 @@ def evaluate(lens, spec, cauchy=()):
 
 def violations(report, spec):
     """The hard constraints a solution misses, by weight name: BFD under bfdMin, length and front
-    diameter outside their bands, held sags off the seed's and field curvature turning back past
-    --check's curvatureSlack."""
+    diameter outside their bands, held sags off the seed's, field curvature turning back past
+    --check's curvatureSlack and an image that ends short of the image circle or the frame corner."""
     out = []
     if report is None:
         return out
@@ -579,6 +627,8 @@ def violations(report, spec):
         out.append("sag")
     if any(x > 0 for m in "yx" for x in report["curvatureTurnBack"][m]):
         out.append("curvature")
+    if any(x > 0 for x in report["coverageShortfall"]):
+        out.append("coverage")
     return out
 
 
@@ -665,12 +715,17 @@ def optimise(lens, spec, variables, cauchy=()):
     def residuals(x):
         for v, value in zip(variables, x):
             put(work, v, value)
-        return evaluate(work, spec, cauchy)[0]
+        r, report = evaluate(work, spec, cauchy)
+        if spec.progress and report is not None:
+            spec.progress.record(work, 0.5 * float((r ** 2).sum()), cauchy)
+        return r
 
     weights = dict(spec.weights)
     budget = spec.max_nfev
     try:
         for stage in range(CONSTRAINT_STAGES + 1):
+            if spec.progress:
+                spec.progress.begin("glass phase" if cauchy else "shape phase", stage)
             start = 0.5 * (residuals(x) ** 2).sum()
             result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[scale_for(lens, v, spec) for v in variables], max_nfev=budget, xtol=1e-12, ftol=1e-12)
             x = result.x
@@ -814,8 +869,8 @@ def coverage(lens, spec):
         grid = T.pupil_grid(3) * spec.pupil
         fractions = np.arange(1, COVERAGE_STEPS + 1) / COVERAGE_STEPS
         ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
-        bundles = [T.field_rays(lens, f * tx, 0.0, grid, py, px, start_z=start_z(lens)) for f in fractions]
-        bundles += [T.field_rays(lens, 0.0, f * ty, grid, py, px, start_z=start_z(lens)) for f in fractions]
+        bundles = [T.field_rays(lens, f * tx, 0.0, grid, py, px, start_z=T.start_z(lens)) for f in fractions]
+        bundles += [T.field_rays(lens, 0.0, f * ty, grid, py, px, start_z=T.start_z(lens)) for f in fractions]
         P = np.concatenate(T.aim(tracer, bundles))
         D = np.concatenate([D for _, D in bundles])
         valid = tracer.trace(P, D, np.full(len(P), len(tracer.wavelengths) // 2))[2]
@@ -956,7 +1011,11 @@ def output_meta(lens, spec, summary):
         values["squeeze"] = "%g" % spec.squeeze
     for key, value in m.items():
         values[key] = value if isinstance(value, str) else "%g" % value
-    values["notes"] = "; ".join(x for x in (stop_note, summary, seed_note, glass_note, m.get("notes", "")) if x)
+    circle_note = ""
+    if spec.stated_circle and spec.image_circle() != spec.stated_circle:
+        values["imageCircle"] = "%g" % spec.image_circle()
+        circle_note = "imageCircle: the diagonal of the %gx%g mm frame the lens is checked over, not the published %g mm" % (*spec.frame, spec.stated_circle)
+    values["notes"] = "; ".join(x for x in (stop_note, summary, seed_note, glass_note, circle_note, m.get("notes", "")) if x)
     return [(key, values[key]) for key in META_KEYS if key in values]
 
 
@@ -1013,6 +1072,9 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
         need(abs(length / spec.length - 1) <= c["length"], "length %.4g mm is not within %g%% of %g" % (length, 100 * c["length"], spec.length))
     if spec.front:
         need(abs(m["frontDiameter"] / spec.front - 1) <= c["front"], "front clear diameter %.4g mm is not within %g%% of %g" % (m["frontDiameter"], 100 * c["front"], spec.front))
+    reach = measure_coverage(lens, spec)
+    need(reach["shortfall"] <= c["coverage"], "the image ends %.3g mm short of (%.4g, %.4g) mm, inside the image circle or the frame" % (reach["shortfall"], *reach["at"]))
+    need(reach["cornerLight"] >= c["cornerLight"], "the rims pass %.3f of the on-axis light at the frame corner, under %g" % (reach["cornerLight"], c["cornerLight"]))
     for k in "yx":
         for f, a, b in zip(C.SPOT_FIELDS, m["spot"][k], s["spot"][k]):
             need(math.isfinite(a), "no %s spot at field %g: the bundle does not get through" % (k, f))
@@ -1046,11 +1108,97 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
     return problems
 
 
+def measure_coverage(lens, spec):
+    return C.measure_coverage(lens, spec.frame, spec.image_circle(), spec.vendor)
+
+
 def measure_distortion(lens, spec):
     """distortions() of a finished lens, whose stop is already sized."""
     with np.errstate(all="ignore"):
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         return distortions(lens, T.Tracer(lens, spec.wavelengths, spec.vendor), spec, py, px)
+
+
+class Terminated(BaseException):
+    """SIGTERM arrived. Not an Exception, so nothing between the handler and main() swallows it."""
+
+
+def write_atomic(path, text):
+    """Replaces path in one step, so a kill in the middle of a write leaves the last whole file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+class Progress:
+    """Keeps the best lens of the solve in hand and writes it to path every SAVE_INTERVAL seconds."""
+
+    def __init__(self, spec, path):
+        self.spec, self.path = spec, path
+        self.best = None
+        self.evaluations = 0
+        self.phase, self.stage, self.cost = "", 0, math.inf
+        self.saved, self.changed = time.monotonic(), False
+
+    def begin(self, phase, stage):
+        """Costs compare only within a stage, as its weights differ from the last one's. The last
+        stage's best stays until this one's first lens, which starts from it."""
+        self.phase, self.stage, self.cost = phase, stage, math.inf
+
+    def record(self, lens, cost, cauchy):
+        self.evaluations += 1
+        if cost < self.cost:
+            self.cost = cost
+            self.best = (lens.copy(), sorted(cauchy), "%s, stage %d, cost %.4g" % (self.phase, self.stage, cost))
+            self.changed = True
+        if self.changed and time.monotonic() - self.saved >= SAVE_INTERVAL:
+            self.save()
+
+    def save(self):
+        """Writes the best lens; returns False when there is none that still traces once its glass
+        is snapped to the catalogue."""
+        if self.best is None:
+            return False
+        lens, glasses, where = self.best
+        lens = lens.copy()
+        # finish() evaluates, and would leave its warm starts behind for the solve: results would
+        # then depend on when the clock called for a save.
+        aims = dict(_aims)
+        try:
+            snap_glass(lens, self.spec, glasses)
+            if evaluate(lens, self.spec)[1] is None:
+                return False
+            lens = finish(lens, self.spec)
+            lens.name = "PARTIAL reconstruction: %s" % self.spec.data["meta"]["basis"]
+            state = "PARTIAL: an unfinished run's best lens after %d evaluations (%s)" % (self.evaluations, where)
+            meta = [(k, "%s; %s" % (state, v) if k == "notes" else v) for k, v in output_meta(lens, self.spec, describe(lens, self.spec)[1])]
+            write_atomic(self.path, T.write_zmx(lens, meta))
+        finally:
+            _aims.clear()
+            _aims.update(aims)
+        self.saved, self.changed = time.monotonic(), False
+        return True
+
+
+def reconstruct_saving(spec, path):
+    """reconstruct(), saving its best lens so far to path as it goes and when SIGTERM ends it."""
+    def terminate(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise Terminated
+
+    spec.progress = Progress(spec, path)
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        return reconstruct(spec)
+    except Terminated:
+        saved = spec.progress.save()
+        print("reconstruct.py: terminated; %s" % ("the best lens so far is in %s, marked PARTIAL" % path if saved else "nothing to save yet"), file=sys.stderr)
+        raise SystemExit(128 + signal.SIGTERM) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        spec.progress = None
 
 
 def reconstruct(spec):
@@ -1078,10 +1226,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec = Spec(json.loads(Path(args.spec).read_text()), args.spec)
     spec.verbose = args.verbose
-    lens, meta, summary = reconstruct(spec)
+    # Only an explicit --out takes partial results: the default path is a shipped lens.
+    lens, meta, summary = reconstruct_saving(spec, Path(args.out)) if args.out else reconstruct(spec)
     out = Path(args.out) if args.out else T.REPO / "tools" / "optics" / "patent-lenses" / spec.data["vendor"] / (spec.data["name"] + ".zmx")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(T.write_zmx(lens, meta))
+    write_atomic(out, T.write_zmx(lens, meta))
     if not args.quiet:
         _, report = evaluate(lens.copy(), spec)
         print("%s\n%s" % (out, summary))
@@ -1096,6 +1244,8 @@ def main(argv=None):
         problems = check(out, written, spec)
         problems += quality(written, spec)
         if not args.quiet:
+            reach = measure_coverage(written, spec)
+            print("coverage: %.3g mm short of the %g mm image circle and the %gx%g mm frame; corner light %.2f of the axis" % (reach["shortfall"], spec.image_circle(), *spec.frame, reach["cornerLight"]))
             d = measure_distortion(written, spec)
             targets = dict(spec.distortion_terms())
             print("distortion at %g of the gate: %s" % (spec.distortion_field(), ", ".join("%s %+.3f%%%s" % (k, d[k], " (target %+g%%)" % targets[k] if k in targets else "") for k in spec.meridians())))

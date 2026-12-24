@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import signal
 import sys
 from pathlib import Path
 
@@ -173,7 +175,7 @@ def test_curvature_residual_hinges_at_the_check_slack(slack):
     spec = R.Spec(data)
     lens = _seed_lens(spec)
     r, report = R.evaluate(lens.copy(), spec)
-    start = 8 + 5 + 5 + 2 * len(R.ASTIG_FIELDS)
+    start = 8 + len(spec.coverage_targets()) + 5 + 5 + 2 * len(R.ASTIG_FIELDS)
     turn = report["curvatureTurnBack"]
     assert list(r[start:start + 4]) == pytest.approx([spec.weights["curvature"] * x / 0.01 for m in "yx" for x in turn[m]])
     probe = C.Probe(lens, spec.gate)
@@ -189,3 +191,84 @@ def test_curvature_residual_hinges_at_the_check_slack(slack):
     else:
         assert r[start:start + 4].max() > 0
         assert "curvature" in R.violations(report, spec)
+
+
+def _coverage(path):
+    lens = T.load(path)
+    return lens, C.measure_coverage(lens, *C.stated_coverage(lens))
+
+
+def test_coverage_fails_a_lens_whose_table_has_no_light_at_the_image_circle():
+    lens, reach = _coverage(DATA / "short-coverage-c40-40mm.zmx")
+    assert 0.5 < reach["shortfall"] < 2.0
+    assert reach["at"] == pytest.approx((14.4, 0.0), abs=0.05)
+    frame, circle = C.stated_coverage(lens)
+    inside = C.measure_coverage(lens, [0.6 * v for v in frame], 0.6 * circle)
+    assert inside["shortfall"] == 0
+    assert inside["cornerLight"] > R.DEFAULT_CRITERIA["cornerLight"]
+
+
+@pytest.mark.parametrize("name", ["Technovision/technovision-50mm-f2", "Zeiss/digiprime-7mm-t1.6", "Leitz/prime-50mm-t1.8"])
+def test_coverage_passes_lenses_whose_tables_bake_in_full(name):
+    """The last two need a pupil that grows off axis and a stop plane printed inside an element."""
+    _, reach = _coverage(HERE.parent.parent / "patent-lenses" / (name + ".zmx"))
+    assert reach["shortfall"] == 0
+    assert reach["cornerLight"] > R.DEFAULT_CRITERIA["cornerLight"]
+
+
+def test_coverage_shortfall_grows_steadily_with_the_image_asked_for():
+    lens = T.load(DATA / "short-coverage-c40-40mm.zmx")
+    frame, circle = C.stated_coverage(lens)
+    gaps = [C.measure_coverage(lens, [k * v for v in frame], k * circle)["shortfall"] for k in np.linspace(0.9, 1.1, 9)]
+    assert gaps[0] == 0 and gaps[-1] > 2
+    steps = np.diff(gaps)
+    assert (steps >= 0).all()
+    assert steps.max() < 0.6
+
+
+@pytest.mark.parametrize("stated, want", [(31.1, 28.8), (28.8, 28.8), (28.0, 28.0), (None, 28.8)])
+def test_image_circle_is_no_larger_than_the_frame_needs(stated, want):
+    data = json.loads((DATA / "optimise-speed-panchro-40mm.json").read_text())
+    data["meta"]["frame"] = "21.95x18.6"
+    if stated:
+        data["meta"]["imageCircle"] = stated
+    spec = R.Spec(data)
+    assert spec.image_circle() == want
+    meta = dict(R.output_meta(None, spec, "facts"))
+    assert meta.get("imageCircle") == (None if stated is None else "%g" % want)
+    assert ("published 31.1 mm" in meta["notes"]) == (stated == 31.1)
+
+
+def test_sigterm_saves_the_best_lens_marked_partial(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "killed.zmx"
+    record = R.Progress.record
+
+    def record_then_kill(self, *args):
+        record(self, *args)
+        if self.evaluations == 5:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(R.Progress, "record", record_then_kill)
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as stopped:
+        R.main([str(DATA / "optimise-speed-panchro-40mm.json"), "--out", str(out), "--quiet"])
+    assert stopped.value.code == 143
+    assert signal.getsignal(signal.SIGTERM) == before
+    assert "NAME PARTIAL" in out.read_text()
+    assert "#META notes: PARTIAL: " in out.read_text()
+    assert T.paraxial(T.load(out), "y")["efl"] > 0
+    assert [p.name for p in tmp_path.iterdir()] == ["killed.zmx"]
+
+
+def test_saving_does_not_change_the_result(tmp_path, monkeypatch):
+    data = json.loads((DATA / "optimise-speed-panchro-40mm.json").read_text())
+    data["maxEvaluations"] = 3
+    data["variables"] = {"curv": [1, 2], "thick": [1]}
+    want = R.reconstruct(R.Spec(data))[0]
+    saves = []
+    save = R.Progress.save
+    monkeypatch.setattr(R, "SAVE_INTERVAL", 0.0)
+    monkeypatch.setattr(R.Progress, "save", lambda self: saves.append(save(self)))
+    got = R.reconstruct_saving(R.Spec(data), tmp_path / "saved.zmx")[0]
+    assert saves and all(saves)
+    assert T.write_zmx(got) == T.write_zmx(want)

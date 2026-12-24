@@ -77,7 +77,7 @@
     "minRadius": 5.93
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 1600,
+  "maxEvaluations": 600,
   "sources": [
     "https://www.laowacine.com",
     "https://www.adorama.com/venus-laowa-nanomorph-1-5x-s35-anamorphic-cinema-lens/p/ve3524lb",

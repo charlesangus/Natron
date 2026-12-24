@@ -55,7 +55,7 @@
     "minRadius": 16.25
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 3000,
+  "maxEvaluations": 1000,
   "sources": [
     "https://www.newsshooter.com/2023/12/05/blazar-remus-1-5x-full-frame-anamorphic-lens-review/",
     "https://patents.google.com/patent/US12379576B2/en"

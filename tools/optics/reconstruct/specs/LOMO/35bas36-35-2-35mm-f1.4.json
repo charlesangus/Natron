@@ -51,7 +51,7 @@
   "bounds": {
     "minRadius": 8.88
   },
-  "maxEvaluations": 3000,
+  "maxEvaluations": 1550,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses",
     "https://patents.google.com/patent/US1962892A/en"

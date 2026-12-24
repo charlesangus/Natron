@@ -2,12 +2,15 @@
 """Measures a lens the way a reconstruction is judged and compares two lenses.
 
 usage: calibrate.py <lens.zmx> [<reference.zmx>] --gate W H [--json <out>]
+       calibrate.py --coverage <lens.zmx>...
 
 measure() gives, per meridian, the paraxial facts, the RMS spot at 0, 0.7 and 1.0 of the gate, the
 sagittal and tangential focus against field, and the out-of-focus bokeh of a point at infinity with
 the lens focused at 5 m: its size, aspect, the light its rims pass (cat's eye) and how bright its
 rim is against its centre. Every bundle is clipped by the lens's own rims, as Natron renders it.
 compare() reports a lens against a reference in the terms reconstruct.py --check thresholds use.
+--coverage reports whether each lens images out to the edge of the image circle and the frame corner
+its #META lines state (see coverage()), and exits 1 if one does not.
 """
 
 import argparse
@@ -29,6 +32,22 @@ CATS_EYE_ONSET = 0.95
 # Rays past this share of the bokeh's elliptical radius count as its rim; a uniform disc puts
 # 1 - 0.8^2 of its light there.
 RIM_RADIUS = 0.8
+
+# The lens table is baked focused at this distance (mm).
+BAKE_FOCUS = 5000.0
+# Coverage is asked for this far past the image circle and the frame corner, for what separates the
+# table's sampling from these chief rays: its green wavelength and its best-focus sensor plane.
+COVERAGE_MARGIN = 1.01
+# Fractions of a target the chief ray is solved at when it does not reach the target itself.
+COVERAGE_STEPS = (0.25, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0)
+# A chief ray this far (mm) from getting through halves the credit for the field step it is on.
+COVERAGE_SOFTNESS = 1.0
+# The least share of the on-axis light the rims may pass at the frame corner.
+MIN_CORNER_LIGHT = 0.02
+LANDING_CONVERGED = 1e-9
+LANDING_TOLERANCE = 1e-5
+# A Newton step cut to this fraction without getting closer is at the edge of what images.
+SMALLEST_STEP = 0.05
 
 
 def square_grid(n):
@@ -116,6 +135,153 @@ class Probe:
         w = np.full(len(P), len(self.tracer.wavelengths) // 2)
         p, _, v = clipped(self.tracer, P, D, w, z)
         return p[v, 0], p[v, 1], int(v.sum())
+
+
+def coverage_targets(frame, circle, spherical):
+    """Image positions (mm) a lens has to reach: the edge of its image circle along x, along y and
+    between, and the corner of its frame, which a circle stated a little short of the diagonal
+    leaves outside. The corner is the third of five, or for a spherical lens the only one."""
+    half = np.array(frame, dtype=float) / 2
+    diagonal = float(np.hypot(*half))
+    radius = circle / 2 if circle else diagonal
+    far = max(radius, diagonal)
+    if spherical:
+        return np.array([[0.0, far]])
+    corner = math.atan2(half[1], half[0])
+    angles = np.array([0.0, corner / 2, corner, (corner + math.pi / 2) / 2, math.pi / 2])
+    out = np.stack([np.cos(angles), np.sin(angles)], 1) * radius
+    out[2] *= far / radius
+    out[4, 0] = 0.0
+    return out
+
+
+def solve_chief(tracer, targets, image_z, start, iterations=12):
+    """Newton on each chief ray's position and field tangents (see chief_miss) until it crosses
+    the stop centre and lands on its target. A step that loses the ray or misses by more is halved. Returns
+    the best rays found and which of them converged."""
+    step = np.array([1e-3, 1e-3, 1e-5, 1e-5])
+    n = len(targets)
+    q = np.array(start, dtype=float)
+    best, error = q.copy(), np.full(n, np.inf)
+    move, scale = np.zeros((n, 4)), np.ones(n)
+    for _ in range(iterations):
+        probe = np.repeat(q[:, None], 5, axis=1)
+        probe[:, 1:] += np.diag(step)
+        F, valid, _ = chief_miss(tracer, probe.reshape(-1, 4), np.repeat(targets, 5, axis=0), image_z)
+        F = F.reshape(n, 5, 4)
+        miss = np.where(valid.reshape(n, 5).all(axis=1), np.abs(F[:, 0]).max(axis=1), np.inf)
+        better = miss < error
+        best[better], error[better] = q[better], miss[better]
+        scale = np.where(better, 1.0, 0.5 * scale)
+        J = np.transpose(F[better, 1:] - F[better, :1], (0, 2, 1)) / step
+        sound = np.isfinite(J).all(axis=(1, 2)) & (np.abs(np.linalg.det(np.where(np.isfinite(J), J, 0.0))) > 1e-12)
+        J[~sound] = np.eye(4)
+        move[better] = np.where(sound[:, None], -np.linalg.solve(J, F[better, 0][..., None])[..., 0], 0.0)
+        if not ((error > LANDING_CONVERGED) & np.isfinite(error) & (scale > SMALLEST_STEP)).any():
+            break
+        q = best + scale[:, None] * move
+    return best, error < LANDING_TOLERANCE
+
+
+def chief_miss(tracer, q, targets, image_z):
+    """Each ray's stop crossing and its landing less its target (mm), whether it gets through, and
+    its overshoot when it does not. q holds the ray's crossing of the z = 0 plane and its tangents."""
+    z = T.start_z(tracer.lens)
+    P = np.column_stack([q[:, 0] + q[:, 2] * z, q[:, 1] + q[:, 3] * z, np.full(len(q), z)])
+    D = np.column_stack([q[:, 2], q[:, 3], np.ones(len(q))])
+    stop = np.zeros((len(q), 2))
+    p, _, valid, _, over = tracer.trace(P, D, np.full(len(q), len(tracer.wavelengths) // 2), image_z, overshoot=True, stop_xy=stop)
+    return np.column_stack([stop, p[:, :2] - targets]), valid, over
+
+
+def chief_bundle(ray, grid, lens, py, px):
+    """Parallel rays filling `grid` (in units of each meridian's entrance pupil semi-diameter)
+    around one of solve_chief()'s rays."""
+    z = T.start_z(lens)
+    ox, oy, tx, ty = ray
+    P = np.column_stack([ox + tx * z + grid[:, 0] * px["entrancePupilSemiDiameter"], oy + ty * z + grid[:, 1] * py["entrancePupilSemiDiameter"], np.full(len(grid), z)])
+    return P, np.tile([tx, ty, 1.0], (len(grid), 1))
+
+
+def paraxial_chief(targets, py, px):
+    tx, ty = targets[:, 0] / px["efl"], targets[:, 1] / py["efl"]
+    return np.column_stack([-tx * px["entrancePupilZ"], -ty * py["entrancePupilZ"], tx, ty])
+
+
+def coverage(tracer, targets, image_z, py, px, guess=None):
+    """How far short (mm of image) of each target the lens's image ends, and the chief ray to each,
+    extrapolated from the last field position that images when the target does not.
+
+    The table's rays from any object distance share one chief ray per image position: the ray through
+    the stop centre that lands there. So a position bakes exactly when that ray exists, which a gate
+    field tangent does not show, as barrel distortion lands it short of the gate's edge.
+
+    When a target has no such ray, the ray is solved for at fractions of the target, and each
+    fraction past the last solved counts by how far its extrapolated ray is from getting through.
+    The shortfall then falls smoothly as the lens opens up, rather than in steps of the fractions,
+    and is zero only when the target images."""
+    n = len(targets)
+    gap = np.zeros(n)
+    start = paraxial_chief(targets, py, px)
+    if guess is not None and len(guess) == n:
+        start = guess
+    rays, ok = solve_chief(tracer, targets, image_z, start)
+    lost = np.flatnonzero(~ok)
+    if not len(lost):
+        return gap, rays
+    goal = targets[lost]
+    m = len(lost)
+    f1, q1 = np.zeros(m), np.zeros((m, 4))
+    f0, q0 = np.zeros(m), np.zeros((m, 4))
+    alive, credit, short, before = np.ones(m, bool), np.ones(m), np.zeros(m), 0.0
+    for f in COVERAGE_STEPS:
+        ahead = np.where((f1 > 0)[:, None], q1 + (q1 - q0) * ((f - f1) / np.maximum(f1 - f0, 1e-9))[:, None], paraxial_chief(f * goal, py, px))
+        solved, ok = ahead.copy(), alive.copy()
+        if alive.any():
+            solved[alive], ok[alive] = solve_chief(tracer, f * goal[alive], image_z, ahead[alive])
+        f0, q0 = np.where(ok, f1, f0), np.where(ok[:, None], q1, q0)
+        f1, q1 = np.where(ok, f, f1), np.where(ok[:, None], solved, q1)
+        alive = ok
+        F, valid, over = chief_miss(tracer, ahead, f * goal, image_z)
+        over = np.where(valid, np.hypot(F[:, 2], F[:, 3]), over)
+        credit = np.where(ok, 1.0, credit / (1 + np.nan_to_num(over, nan=1e3) / COVERAGE_SOFTNESS))
+        short += (f - before) * (1 - credit)
+        before = f
+        rays[lost] = np.where(ok[:, None], solved, ahead)
+    gap[lost] = short * np.hypot(goal[:, 0], goal[:, 1])
+    return gap, rays
+
+
+def measure_coverage(lens, frame, circle, vendor="Schott"):
+    """The largest coverage shortfall (mm) of a finished lens, the image position it is at, and the
+    share of the on-axis light its rims pass at the frame corner."""
+    with np.errstate(all="ignore"):
+        probe = Probe(lens, frame, vendor=vendor)
+        image_z = T.focus_to(lens, BAKE_FOCUS, "y")
+        spherical = abs(probe.py["efl"] / probe.px["efl"] - 1) < 1e-6
+        targets = coverage_targets(frame, circle, spherical)
+        gap, _ = coverage(probe.tracer, targets * COVERAGE_MARGIN, image_z, probe.py, probe.px)
+        corner = np.array(frame, dtype=float)[None] / 2
+        corner_gap, rays = coverage(probe.tracer, corner, image_z, probe.py, probe.px)
+        # A wide-angle lens's pupil grows off axis, and the part its rims leave open at the corner can
+        # lie wholly outside the paraxial pupil; the stop's own rim bounds the bundle instead.
+        grid = 2 * square_grid(61)
+        passed = []
+        for ray in (np.zeros(4), rays[0]):
+            P, D = chief_bundle(ray, grid, lens, probe.py, probe.px)
+            passed.append(int(clipped(probe.tracer, P, D, np.full(len(P), len(probe.tracer.wavelengths) // 2), image_z)[2].sum()))
+    worst = int(np.argmax(gap))
+    return {"shortfall": float(gap[worst]), "at": tuple(float(v) for v in targets[worst]), "cornerLight": passed[1] / max(passed[0], 1) if corner_gap[0] == 0 else 0.0}
+
+
+def stated_coverage(lens):
+    """The frame and image circle (mm) a lens's #META lines state, the frame as the square inside
+    the circle when only the circle is given."""
+    meta = dict(lens.meta)
+    circle = float(meta["imageCircle"]) if "imageCircle" in meta else None
+    if "frame" in meta:
+        return [float(v) for v in meta["frame"].split("x")], circle
+    return ([circle / math.sqrt(2)] * 2 if circle else None), circle
 
 
 def shape(hx, hy, count, axis_count):
@@ -221,13 +387,33 @@ def table(m, name):
     return "\n".join(rows)
 
 
+def report_coverage(paths):
+    failed = 0
+    for path in paths:
+        lens = T.load(path)
+        frame, circle = stated_coverage(lens)
+        if frame is None:
+            print("%s: no imageCircle or frame stated" % path)
+            continue
+        c = measure_coverage(lens, frame, circle)
+        ok = c["shortfall"] == 0 and c["cornerLight"] >= MIN_CORNER_LIGHT
+        failed += not ok
+        print("%s: %s shortfall %.3f mm at (%.2f, %.2f), corner light %.3f" % (path, "ok" if ok else "FAILS", c["shortfall"], *c["at"], c["cornerLight"]))
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("lens")
-    parser.add_argument("reference", nargs="?")
-    parser.add_argument("--gate", type=float, nargs=2, required=True)
+    parser.add_argument("lenses", nargs="+", metavar="lens")
+    parser.add_argument("--gate", type=float, nargs=2)
+    parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--json")
     args = parser.parse_args(argv)
+    if args.coverage:
+        return report_coverage(args.lenses)
+    if args.gate is None or len(args.lenses) > 2:
+        parser.error("a comparison takes --gate and one or two lenses")
+    args.lens, args.reference = (args.lenses + [None])[:2]
     result = {"lens": measure(T.load(args.lens), args.gate)}
     print(table(result["lens"], args.lens))
     if args.reference:

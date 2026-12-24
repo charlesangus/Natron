@@ -447,10 +447,11 @@ def _face(n, d):
     return np.where((_dot(n, d) > 0)[:, None], -n, n)
 
 
-def _plane(P, D, z):
+def _plane(P, D, z, virtual=False):
     ok = D[:, 2] != 0
     t = (z - P[:, 2]) / np.where(ok, D[:, 2], 1)
-    ok &= ~(t < -BEHIND_TOLERANCE)
+    if not virtual:
+        ok &= ~(t < -BEHIND_TOLERANCE)
     n = np.tile([0.0, 0.0, 1.0], (len(P), 1))
     return P + D * t[:, None], _face(n, D), ok
 
@@ -664,17 +665,25 @@ class Tracer:
         self.wavelengths = np.asarray(wavelengths, dtype=float)
         self.vertices = lens.vertices()
         self.ior = np.array([medium_ior(s.nd, s.vd, self.wavelengths, vendor, i in cauchy) for i, s in enumerate(lens.surfaces)])
+        # A plane that does not refract may sit behind the surface before it, as a stop printed inside
+        # an element's sag does; a ray crosses it wherever it is.
+        self.virtual = [
+            i > 0 and s.kind in ("STANDARD", "STOP", "EVENASPH") and s.c == 0 and not any(s.coef) and self.vertices[i] < self.vertices[i - 1]
+            and (s.kind == "STOP" or np.array_equal(self.ior[i - 1], self.ior[i]))
+            for i, s in enumerate(lens.surfaces)
+        ]
         if lens.image_distance is not None:
             self.image_z = float(self.vertices[-1] + lens.image_distance)
         else:
             f = paraxial(lens, "y", [s.nd if s.nd > 1 else 1.0 for s in lens.surfaces])
             self.image_z = f["backFocusZ"] if f else float(self.vertices[-1])
 
-    def trace(self, P, D, w, image_z=None, upto=None, overshoot=False):
+    def trace(self, P, D, w, image_z=None, upto=None, overshoot=False, stop_xy=None):
         """Rays from P along D at wavelength indices w. Returns image-plane positions, directions,
         validity and the |xy| at each surface (surfaces x rays, 0 once a ray is lost); with upto, the positions are where
         the rays meet surface upto. With overshoot, a fifth array gives each lost ray's distance
-        (mm) from getting through, from miss_overshoot and tir_overshoot, and 0 for the others."""
+        (mm) from getting through, from miss_overshoot and tir_overshoot, and 0 for the others.
+        stop_xy, a (rays, 2) array, is filled with where the rays cross the stop surface."""
         P = np.array(P, dtype=float)
         D = _normalised(np.array(D, dtype=float))
         w = np.asarray(w, dtype=int)
@@ -683,7 +692,10 @@ class Tracer:
         over = np.zeros(len(P))
         with np.errstate(all="ignore"):
             for i, s in enumerate(self.lens.surfaces):
-                p, n, ok = intersect(s, self.vertices[i], P, D)
+                if self.virtual[i]:
+                    p, n, ok = _plane(P, D, self.vertices[i], virtual=True)
+                else:
+                    p, n, ok = intersect(s, self.vertices[i], P, D)
                 missed = valid & ~ok
                 if overshoot and missed.any():
                     over = np.where(missed, miss_overshoot(s, self.vertices[i], P, D), over)
@@ -691,6 +703,8 @@ class Tracer:
                 P = np.where(valid[:, None], p, P)
                 if i == upto:
                     return P, D, valid, heights
+                if stop_xy is not None and i == self.lens.stop:
+                    stop_xy[:] = P[:, :2]
                 # A ray that misses a steep surface counts at its height on the vertex plane, so a
                 # rim that grows past the curvature shows up as a growing height, not a lost ray.
                 beyond = np.hypot(*_plane(P, D, self.vertices[i])[0][:, :2].T)
@@ -721,6 +735,14 @@ def pupil_grid(rings=4):
             a = 2 * math.pi * j / (6 * k)
             pts.append((r * math.cos(a), r * math.sin(a)))
     return np.array(pts)
+
+
+def start_z(lens):
+    """A start plane in front of every point of the first surface that the beam can reach, so that a
+    rim larger than the seed's does not start rays behind a concave front."""
+    s = lens.surfaces[0]
+    c = max(abs(paraxial_curvature(s, "x")), abs(paraxial_curvature(s, "y")))
+    return -(1 / c if c else 0.0) - max(s.sd, 1.0) - 1.0
 
 
 def field_rays(lens, tan_x, tan_y, grid, py_=None, px_=None, start_z=None):

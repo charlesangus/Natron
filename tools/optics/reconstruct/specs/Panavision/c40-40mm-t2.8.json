@@ -63,7 +63,7 @@
   "bounds": {
     "minRadius": 9.32
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 800,
   "sources": [
     "https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf",
     "http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf",

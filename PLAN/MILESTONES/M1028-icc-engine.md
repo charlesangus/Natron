@@ -53,7 +53,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
   - verify: ctest IccTestProfiles_Test opens every generated profile with lcms2 and finds the intended tags; the built NatronEngine links `liblcms2.so.2`; `tools/release/check-relocatable.sh` and the OFX smoke test pass on the packaged bundle at the gate.
   - size: M
 
-- [ ] M1028.P1.T2 — IccProfile: load, classify and hash
+- [x] M1028.P1.T2 — IccProfile: load, classify and hash
   - files: new Engine/Icc/IccProfile.{h,cpp}, Engine/Resources/Icc/ (three CC0 `.icc` files plus their licence, 736 bytes or less each), Engine/CMakeLists.txt (an `Icc/*` glob beside `Ai/*`, and the embedded data); new Tests/IccProfile_Test.cpp
   - approach:
     - An immutable object from a file or bytes: the bytes, their SHA-256 (`QCryptographicHash`), description, version, class, colour space, connection space, which intents have tables, paper white and black as Lab.

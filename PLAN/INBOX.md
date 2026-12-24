@@ -1,4 +1,11 @@
 ## Pending
+
+### 2026-12-24 flake: USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay
+- type: change-request
+- refs: F45
+- from: natron-executor-7
+
+F45 - Stills Library gate run 51576283162 (266e8f8908), Test 2 of 2: `USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay` failed, passed on retry. Independent of the F45 diff.
 - **2026-12-24 · test-failure · refs M908** — from natron-executor-2. M900 - Anchor And Link Nodes gate 5 (run 51571573441, 674fc82fca): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and failed again on rerun. The branch doesn't touch MoonRay or USDRender. Merged on the GUI and other-ctest results.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 3 (run 51569432700, 017091e085): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond passed only on retry (MoonRay abort flake).
 

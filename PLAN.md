@@ -1121,6 +1121,7 @@ future core work has solid ground to build on.
 | M1057 | Anamorphic Chief Ray Search On The GPU | todo | M478 | natron-executor-networked-1 | E24 |  |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | doing | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
 | M1059 | SplineWarp Warp Page Fits | todo |  |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
+| M1060 | ncnn And OpenVINO Mirror Checksums | todo |  |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
 
 # Epics
 

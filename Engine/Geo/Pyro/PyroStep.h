@@ -127,6 +127,9 @@ struct PyroSubstep {
     // Counted over the whole frame.
     int index = 0;
     double dt = 0.;
+    // PyroStepHooks::aborted and abortedOnAnyThread, for a step that polls while it runs.
+    std::function<bool()> aborted;
+    std::function<bool()> abortedOnAnyThread;
 };
 
 struct PyroStepHooks {
@@ -143,7 +146,10 @@ struct PyroStepHooks {
     // std::exception to fail the frame.
     std::function<std::vector<PyroMicrosolverStepConstPtr>(const SparseTileField&, const PyroSubstep&)> makeMicrosolvers;
     // Polled between substeps and between the phases, microsolvers and solver iterations inside one; true stops the frame.
+    // Called only on the thread running step().
     std::function<bool()> aborted;
+    // Some of the stops aborted sees, safe to call from any thread, for work a microsolver splits over threads.
+    std::function<bool()> abortedOnAnyThread;
 };
 
 struct PyroStepStats {

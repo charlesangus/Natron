@@ -39,3 +39,6 @@ Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
   - size: M
 
 **Verification gate:** full ctest green including `PyroCheckpoint_Test`; `Tests/gui/m894_pyro_checkpoints.py` passes under Xvfb; screenshots approved.
+
+## Decisions
+- P1.T1 and P1.T2 implemented in e43571ed4c (not yet compiled); Show Checkpoints posts the listing as an info note on the node; the status line prefixes "Save Checkpoints is off; " when saving is off. Gate 1 running (tests + GUI m894, m884_pyro_cache).

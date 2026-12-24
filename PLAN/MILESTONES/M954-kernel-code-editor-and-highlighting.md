@@ -96,7 +96,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: GUI script case: open the pop-out, type, Ctrl+Enter, check the knob value and the inline editor text; close the panel, check the window is gone. Screenshot of the window at 1920x1080.
   - size: M
 
-- [ ] M954.P2.T4 — Find and replace bar
+- [x] M954.P2.T4 — Find and replace bar (1e1c9cd010)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`, new `Gui/KernelFindBar.{h,cpp}`
   - approach: Ctrl+F shows a slim bar under the editor (find field, case toggle, next/previous, match count); Ctrl+H adds a replace field with Replace and Replace All (one undoable edit, committed like any other edit); Esc hides it. Present in both the inline editor and the pop-out.
   - verify: gtest drives the bar: find counts three matches of `@P`, next cycles them, Replace All with `@N` changes all three as one undo step.

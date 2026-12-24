@@ -8,4 +8,7 @@ The user chose to ship F11 with this check failing and fix it afterwards (2026-1
 
 Approach: bisect by running m709 alone (`--from-run <gate run> --gui`) against gate AppImages from that window, or profile `floatPane` (top-level window creation, the reparent of the native present container) locally from a gate AppImage. Fix the cause and keep the 100 ms limit.
 
+Sightings against the 100 ms limit (inbox, 2026-12-22/23):
+- F11 - Texture Painting release gate rerun 51363616289 (bbc58f4d8b): floatPane 123.7 ms.
+
 Blocked on: F11 - Texture Painting landing (Deps M879), and the bisect or profile above naming the cause.

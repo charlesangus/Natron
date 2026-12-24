@@ -3914,3 +3914,5 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 
 - [ ] 2026-12-23 change-request (natron-executor-3) refs: M981
   F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed again — USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering) have no menu icons. Other 35 GUI scripts passed (m709 floatPane passed this run).
+
+- 2026-12-23 — flake: F11 - Texture Painting release gate rerun (run 51363616289, at bbc58f4d8b): `m709_unthreaded_viewer_close` floatPane 123.7 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). Also `f11_texture_painting_example` failed for real: F33 - Graph Diff And Merge removed `Effect.setLabel`; fixed on the F11 branch. refs: M983, M981

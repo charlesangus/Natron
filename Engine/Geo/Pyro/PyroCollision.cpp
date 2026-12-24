@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -577,6 +578,64 @@ disjoint(const SparseTileVec3d& lo,
     return false;
 }
 
+// Velocity voxels a plane leaves less fluid than this fraction of are closed whole, so a plane on
+// a face closes that face despite the rounding of its index.
+constexpr double kPlaneSliver = 1e-6;
+
+// The scalar tile layers along one axis that velocity voxel layer @p g overlaps, with the
+// tolerance the pressure solve's domain uses.
+void
+velocityLayerTiles(double scale,
+                   std::int64_t g,
+                   std::int64_t* first,
+                   std::int64_t* last)
+{
+    const double from = (double)g * scale;
+    const double to = ((double)g + 1.) * scale;
+    const double tol = 1e-12 * std::max(1., std::max(std::abs(from), std::abs(to)));
+    const double lo = std::floor(from + tol);
+    const double hi = std::max(lo, std::ceil(to - tol) - 1.);
+    *first = (std::int64_t)lo >> kSparseTileLog2;
+    *last = (std::int64_t)hi >> kSparseTileLog2;
+}
+
+// Whether every column of active scalar tiles that velocity voxel layer @p inner overlaps along
+// @p axis also overlaps layer @p cut, the next layer towards the plane: the pressure solve then
+// holds a voxel of @p cut wherever it holds one of @p inner beside it.
+bool
+cutLayerHeldBeside(const SparseTileField& field,
+                   std::size_t axis,
+                   std::int64_t cut,
+                   std::int64_t inner)
+{
+    std::int64_t cutFirst = 0;
+    std::int64_t cutLast = 0;
+    std::int64_t innerFirst = 0;
+    std::int64_t innerLast = 0;
+    velocityLayerTiles(field.velocityVoxelScale(), cut, &cutFirst, &cutLast);
+    velocityLayerTiles(field.velocityVoxelScale(), inner, &innerFirst, &innerLast);
+    if ((innerFirst >= cutFirst) && (innerLast <= cutLast)) {
+        return true;
+    }
+    const std::int64_t nearest = (cut < inner) ? cutLast : cutFirst;
+    for (const SparseTileCoord& t : field.topology().coords()) {
+        std::array<std::int64_t, 3> c = { t.x, t.y, t.z };
+        const std::int64_t layer = c[axis];
+        if ((layer < innerFirst) || (layer > innerLast) || ((layer >= cutFirst) && (layer <= cutLast))) {
+            continue;
+        }
+        if (!sparseTileCoordRepresentable(nearest)) {
+            return false;
+        }
+        c[axis] = nearest;
+        if (!field.isTileActive({ (std::int32_t)c[0], (std::int32_t)c[1], (std::int32_t)c[2] })) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // anonymous namespace
 
 void
@@ -912,14 +971,26 @@ pyroGroundPlaneWalls(const SparseTileField& field,
         }
         const double c = plane.coordinate;
         const double index = std::clamp(field.worldToVelocityIndex({ c, c, c })[a], -(double)kUnbounded, (double)kUnbounded);
+        // Only the cells wholly past the plane close; the solid distance cuts the cell the plane
+        // crosses, as the walls hold whole cells only. Where the solve holds the cell beside the
+        // cut one but not the cut one, the face between them would border vacuum and leak, so the
+        // wall then closes at that face, the one nearest the plane.
         if (plane.mode == PyroGroundPlaneMode::eClosedBelow) {
-            const int lo = (int)std::floor(index) + 1;
+            int lo = (int)std::floor(index + 0.5 + kPlaneSliver);
+            const int snapped = (int)std::floor(index) + 1;
+            if ((lo < snapped) && !cutLayerHeldBeside(field, a, lo, lo + 1)) {
+                lo = snapped;
+            }
             if (lo > walls.min[a]) {
                 walls.min[a] = lo;
                 walls.closed[2 * a] = true;
             }
         } else {
-            const int hi = (int)std::ceil(index);
+            int hi = (int)std::ceil(index + 0.5 - kPlaneSliver);
+            const int snapped = (int)std::ceil(index);
+            if ((hi > snapped) && !cutLayerHeldBeside(field, a, hi - 1, hi - 2)) {
+                hi = snapped;
+            }
             if (hi < walls.max[a]) {
                 walls.max[a] = hi;
                 walls.closed[2 * a + 1] = true;

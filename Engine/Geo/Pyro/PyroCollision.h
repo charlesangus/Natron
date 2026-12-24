@@ -225,8 +225,10 @@ void pyroApplyGroundPlanes(SparseTileField& field,
 /**
  * @brief Closes @p walls at the closed ground planes, in the velocity voxel indices of @p field, so
  * the pressure solve keeps flow out of a plane's solid side even where no scalar tile holds its
- * collision distance. Each plane closes the velocity face nearest it; axes without one stay open
- * and unbounded. A side of @p walls nearer the domain than a plane is kept.
+ * collision distance. Each plane closes the faces of the velocity voxels wholly past it, leaving
+ * the voxel it cuts to the collision distance; where the field holds no scalar voxel of that cut
+ * voxel beside one it holds, the plane closes the face nearest it instead. Axes without a plane
+ * stay open and unbounded. A side of @p walls nearer the domain than a plane is kept.
  **/
 void pyroGroundPlaneWalls(const SparseTileField& field,
                           const PyroGroundPlanes& planes,

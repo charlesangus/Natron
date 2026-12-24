@@ -1619,6 +1619,11 @@ PyroPressureSolver::project(SparseTileField& field,
                         const std::uint8_t tm = below >= 0 ? cellTypes[below] : kVacuum;
                         const std::uint8_t tc = cellTypes[self];
                         if (tc == kVacuum && tm == kVacuum) {
+                            // Between vacuum cells only a closed wall gives a face weight 0. Its
+                            // velocity is the wall's, so advection never reads flow from past it.
+                            if (wa[self] == 0.f) {
+                                u[self] = fa[self];
+                            }
                             continue;
                         }
                         const float pc = tc == kFluid ? phi[self] : 0.f;

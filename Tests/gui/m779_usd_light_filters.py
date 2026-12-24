@@ -18,7 +18,9 @@ Checks:
   - both of the USDLight's tabs fit its panel without scrolling, with Filters set;
   - with two USDLightFilters connected to the USDLight's Filter1 and Filter2, the light shows those two
     connectors and a spare Filter3 after them, carries the renderers warning with Filters blank and no
-    left-out warning, and loses the warning again once both are disconnected.
+    left-out warning, and loses the warning again once both are disconnected;
+  - the m779_light_filter_inputs shot frames the light and both filters wholly inside the node graph,
+    clear of its navigator.
 
 Screenshots for sign-off, each a full screen plus the panel crop (_panel): m779_panel_light_filter,
 m779_panel_decay, m779_panel_barn_door, m779_panel_cookie, m779_panel_combine (the filter's panel
@@ -52,6 +54,9 @@ IGNORING_RENDERERS = ("Storm", "Natron Utility", "Cycles")
 TABS = ("Controls", "Shaping And Shadow")
 SKIPPED_ATTRIBUTES = ("node_xform",)
 FILTER_INPUTS = 16
+FILTER_GAP = 60.0
+FILTER_RISE = 150.0
+GRAPH_ZOOM = 1.5
 
 try:
     import NatronEngine
@@ -59,6 +64,7 @@ try:
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QScrollArea, QTabBar, QTabWidget
 
+    import graph_frame_util as gf
     import guitest as gt
     from guitest import check, plugin_problem, report, require, run
 
@@ -427,9 +433,15 @@ try:
         check(ok, "clearing Filters removes the filter warning from the USDLight (%r)" % message(light))
 
         gt.section("filter_inputs")
-        inputs = [make("USDLightFilter", 100 + 200 * i, -250) for i in range(2)]
+        light_filter.setPosition(700, 150)
+        inputs = [make("USDLightFilter", 0, 0) for _ in range(2)]
+        light_x, light_y = light.getPosition()[0:2]
+        light_w = light.getSize()[0]
+        filter_w = inputs[0].getSize()[0]
+        left = light_x + light_w / 2.0 - filter_w - FILTER_GAP / 2.0
         for i, node in enumerate(inputs):
             node.setScriptName("input_filter%d" % (i + 1))
+            node.setPosition(left + i * (filter_w + FILTER_GAP), light_y - FILTER_RISE)
         check(light.getMaxInputCount() == FILTER_INPUTS,
               "the USDLight has %d Filter inputs (%d)" % (FILTER_INPUTS, light.getMaxInputCount()))
         check(str(light.getInputLabel(2)) == "Filter3", "the third input is Filter3 (%r)" % str(light.getInputLabel(2)))
@@ -448,17 +460,16 @@ try:
         require(ok, "open the USDLight's panel")
         panel = panel_of(light)
         require(show_tab(panel, "Shaping And Shadow"), "switch to the tab holding the Filters knob")
-        light_filter.setPosition(700, 150)
         framed = inputs + [light]
         graph = graph_view()
-        if graph is not None:
-            xs = [n.getPosition()[0] for n in framed] + [n.getPosition()[0] + n.getSize()[0] for n in framed]
-            ys = [n.getPosition()[1] for n in framed] + [n.getPosition()[1] + n.getSize()[1] for n in framed]
-            graph.resetTransform()
-            graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
-            QApplication.processEvents()
+        require(graph is not None, "the node graph is shown for the Filter inputs shot")
+        # The graph's pane is too short at the default layout to hold a light and the filters above it.
+        gf.enlarge_graph_pane(graph)
         yield ("sleep", SETTLE_MS)
-        panel_shot(light, "m779_light_filter_inputs")
+        gf.frame(graph, framed, GRAPH_ZOOM)
+        yield ("sleep", SETTLE_MS)
+        if gf.check_in_view(graph, framed, "m779_light_filter_inputs"):
+            panel_shot(light, "m779_light_filter_inputs")
         gt.close_all_panels()
 
         for i in range(len(inputs)):

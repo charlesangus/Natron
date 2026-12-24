@@ -427,6 +427,8 @@ NodeGraphPrivate::copyNodesInternal(const NodesGuiList& selection,
     clipboard.nodes.clear();
     clipboard.sourceNodes.clear();
     clipboard.sourceProject = _publicInterface->getGui()->getApp()->getProject()->getProjectId();
+    clipboard.sourceGroup = groupPath();
+    clipboard.cut = false;
 
     NodesGuiList nodesToCopy = selection;
     for (NodesGuiList::iterator it = nodesToCopy.begin(); it != nodesToCopy.end(); ++it) {

@@ -285,22 +285,56 @@ Link::reconnectToAnchor(const NodePtr& link)
     }
     const NodeCollectionPtr group = link->getGroup();
     KnobStringPtr id = std::dynamic_pointer_cast<KnobString>(link->getKnobByName(kAnchorParamAnchorId));
+    KnobStringPtr name = std::dynamic_pointer_cast<KnobString>(link->getKnobByName(kLinkParamAnchorName));
+    const std::string wantedId = id ? id->getValue() : std::string();
+    const std::string wantedName = name ? name->getValue() : std::string();
 
-    if (!group || !id || id->getValue().empty()) {
+    if (!group || (wantedId.empty() && wantedName.empty())) {
         return false;
     }
+    NodePtr byName;
     const NodesList nodes = group->getNodes();
     for (const NodePtr& candidate : nodes) {
         if (!candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
             continue;
         }
         KnobStringPtr anchorId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
-        if (anchorId && (anchorId->getValue() == id->getValue())) {
+        if (!wantedId.empty() && anchorId && (anchorId->getValue() == wantedId)) {
             return NodeCollection::connectNodes(0, candidate, link);
+        }
+        if (!byName && !wantedName.empty() && (candidate->getLabel_mt_safe() == wantedName)) {
+            byName = candidate;
         }
     }
 
-    return false;
+    return byName && NodeCollection::connectNodes(0, byName, link);
+}
+
+void
+Link::warnSourceMissing(const std::string& sourceName)
+{
+    if (!_local || sourceName.empty() || getNode()->getRealInput(0)) {
+        return;
+    }
+    _sourceName = sourceName;
+    warnLostSource(sourceKind() + sourceName + " no longer exists");
+}
+
+bool
+Link::reconnectToSource(const NodePtr& localLink,
+                        const std::string& sourceName)
+{
+    if (!localLink || (localLink->getPluginID() != PLUGINID_NATRON_LOCALLINK) || localLink->getRealInput(0) || sourceName.empty()) {
+        return false;
+    }
+    const NodeCollectionPtr group = localLink->getGroup();
+    const NodePtr source = group ? group->getNodeByName(sourceName) : NodePtr();
+
+    if (!source || (source == localLink) || !source->isActivated()) {
+        return false;
+    }
+
+    return NodeCollection::connectNodes(0, source, localLink);
 }
 
 NATRON_NAMESPACE_EXIT

@@ -31,6 +31,8 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/NoOpBase.h"
 
+#include "Serialization/SerializationFwd.h"
+
 #define kAnchorParamAnchorId "anchorId"
 #define kLinkParamAnchorName "anchorName"
 
@@ -88,6 +90,11 @@ public:
      * @brief The smallest activated Backdrop of source's group that contains it, or null.
      **/
     static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The anchor ID saved in serialization, or empty when it holds none.
+     **/
+    static std::string serializedId(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;

@@ -187,6 +187,13 @@
  **/
 #define kCreateNodeArgsPropMultiInstanceParentName "CreateNodeArgsPropMultiInstanceParentName"
 
+/**
+ * @brief optional x1 bool property
+ * Default value - false
+ * If true, an Anchor created from a serialization takes a new anchor ID instead of the saved one.
+ **/
+#define kCreateNodeArgsPropFreshAnchorId "CreateNodeArgsPropFreshAnchorId"
+
 NATRON_NAMESPACE_ENTER
 
 struct CreateNodeArgsPrivate;
@@ -324,8 +331,7 @@ class CreateNodeArgs
         createProperty<bool>(kCreateNodeArgsPropTrustPluginID, false);
         createProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, NodeCollectionPtr());
         createProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, std::string());
-
-
+        createProperty<bool>(kCreateNodeArgsPropFreshAnchorId, false);
     }
 
 public:

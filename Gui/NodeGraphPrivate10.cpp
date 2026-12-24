@@ -35,6 +35,7 @@
 
 #include <QDebug>
 
+#include "Engine/Anchor.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Link.h"
@@ -120,7 +121,7 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
                         ++itSource;
                     }
                     const std::string& oldScriptName = (*itOther)->scriptName;
-                    NodeGuiPtr node = pasteNode(*itOther, sourceNode, offset, group.lock(), std::string(), 0, &oldNewScriptNamesMapping);
+                    NodeGuiPtr node = pasteNode(*itOther, sourceNode, offset, group.lock(), std::string(), 0, &oldNewScriptNamesMapping, !clipboard.cut);
 
                     if (!node) {
                         missingNodePlugins.insert((*itOther)->pluginID);
@@ -152,6 +153,28 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             ///Now that all nodes have been duplicated, try to restore nodes connections
             restoreConnections(internalNodesClipBoard, *newNodes, oldNewScriptNamesMapping);
 
+            const bool sameProject = _publicInterface->getGui()->getApp()->getProject()->isProjectId(clipboard.sourceProject);
+            // A script name names another node in another project or group, so a Local Link copied
+            // without its source finds it only where it was copied from.
+            const bool sameLevel = sameProject && (clipboard.sourceGroup == groupPath());
+            std::list<Serialization::NodeSerializationPtr>::const_iterator itSer = internalNodesClipBoard.begin();
+            for (std::list<std::pair<std::string, NodeGuiPtr>>::const_iterator it = newNodes->begin(); it != newNodes->end(); ++it, ++itSer) {
+                const NodePtr pasted = it->second->getNode();
+                if ((pasted->getPluginID() != PLUGINID_NATRON_LOCALLINK) || pasted->getRealInput(0) || (*itSer)->inputs.empty()) {
+                    continue;
+                }
+                const std::string& sourceName = (*itSer)->inputs.begin()->second;
+                if (sourceName.empty() || oldNewScriptNamesMapping.count(sourceName)) {
+                    continue;
+                }
+                if (sameLevel && Link::reconnectToSource(pasted, sourceName)) {
+                    continue;
+                }
+                if (Link* localLink = dynamic_cast<Link*>(pasted->getEffectInstance().get())) {
+                    localLink->warnSourceMissing(sourceName);
+                }
+            }
+
             NodesList allNodes;
             _publicInterface->getGui()->getApp()->getProject()->getActiveNodesExpandGroups(&allNodes);
 
@@ -165,7 +188,6 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             // In the project they were copied from, the pasted copies of linked knobs join the groups of the
             // knobs they were copied from, or link to each other when those are gone. In another project a
             // node of the same name is another node, so there they link only to each other.
-            const bool sameProject = _publicInterface->getGui()->getApp()->getProject()->isProjectId(clipboard.sourceProject);
             KnobHelper::restoreLinkGroups(pastedNodes, sameProject);
             _publicInterface->getGui()->getApp()->getProject()->adoptPastedTemplateNodes(newNodesMap);
         }
@@ -210,9 +232,11 @@ NodeGraphPrivate::pasteNode(const Serialization::NodeSerializationPtr& internalS
                             const NodeCollectionPtr& grp,
                             const std::string& parentName,
                             std::list<std::pair<NodePtr, NodePtr>>* linkedNodes,
-                            std::map<std::string, std::string>* oldNewScriptNamesMapping)
+                            std::map<std::string, std::string>* oldNewScriptNamesMapping,
+                            bool freshAnchorIds)
 {
     CreateNodeArgs args(internalSerialization->pluginID, grp);
+    args.setProperty<bool>(kCreateNodeArgsPropFreshAnchorId, freshAnchorIds);
     args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, internalSerialization);
     if (!parentName.empty()) {
         args.setProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, parentName);
@@ -291,7 +315,7 @@ NodeGraphPrivate::pasteNode(const Serialization::NodeSerializationPtr& internalS
             if (sourceCollection) {
                 childSourceNode = sourceCollection->getNodeByName((*it)->scriptName);
             }
-            NodeGuiPtr newChild = pasteNode(*it, childSourceNode, QPointF(0, 0), collection, parentName, linkedNodes, oldNewScriptNamesMapping);
+            NodeGuiPtr newChild = pasteNode(*it, childSourceNode, QPointF(0, 0), collection, parentName, linkedNodes, oldNewScriptNamesMapping, freshAnchorIds);
             if (newChild) {
                 newNodes.push_back(std::make_pair((*it)->scriptName, newChild));
                 if ((*it)->scriptName != newChild->getNode()->getScriptName()) {
@@ -360,10 +384,78 @@ NodeGraphPrivate::restoreConnections(const std::list<Serialization::NodeSerializ
         }
     }
 
-    // A Link copied without its anchor still names it by ID, and reconnects to it when it is live
-    // at the level the link lands in.
+    // A Link copied without its anchor still names it by ID and name, and reconnects to it when it
+    // is live at the level the link lands in.
     for (std::list<std::pair<std::string, NodeGuiPtr>>::const_iterator it = newNodes.begin(); it != newNodes.end(); ++it) {
         ignore_result(Link::reconnectToAnchor(it->second->getNode()));
+    }
+}
+
+std::string
+NodeGraphPrivate::groupPath() const
+{
+    NodeGroupPtr isGroup = std::dynamic_pointer_cast<NodeGroup>(group.lock());
+
+    return isGroup ? isGroup->getNode()->getFullyQualifiedName() : std::string();
+}
+
+void
+NodeGraphPrivate::pasteAnchorsAsLinks(const NodeClipBoard& clipboard,
+                                      const QPointF& scenePos,
+                                      NodesGuiList* links)
+{
+    const NodeCollectionPtr destination = group.lock();
+
+    if (!destination) {
+        return;
+    }
+    std::vector<NodePtr> created;
+    {
+        const NodeStackingBatch stackingBatch(_publicInterface);
+        for (std::list<Serialization::NodeSerializationPtr>::const_iterator it = clipboard.nodes.begin(); it != clipboard.nodes.end(); ++it) {
+            CreateNodeArgs args(PLUGINID_NATRON_LINK, destination);
+            args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+            args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+            args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+            const NodePtr node = _publicInterface->getGui()->getApp()->createNode(args);
+            if (!node) {
+                continue;
+            }
+            const NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+            Link* link = dynamic_cast<Link*>(node->getEffectInstance().get());
+            if (!gui || !link) {
+                node->destroyNode(false, false);
+                continue;
+            }
+            Link::OrphanState state;
+            state.anchorId = Anchor::serializedId(**it);
+            state.anchorName = (*it)->scriptName;
+            state.hasColor = (*it)->layout.hasColor;
+            state.r = (*it)->layout.colorR;
+            state.g = (*it)->layout.colorG;
+            state.b = (*it)->layout.colorB;
+            link->restoreOrphan(state);
+            ignore_result(Link::reconnectToAnchor(node));
+            links->push_back(gui);
+            created.push_back(node);
+        }
+    }
+
+    const double spacing = 20.;
+    double totalWidth = 0.;
+    for (const NodePtr& node : created) {
+        double w, h;
+        node->getSize(&w, &h);
+        totalWidth += w;
+    }
+    totalWidth += spacing * (created.empty() ? 0. : (double)(created.size() - 1));
+    double x = scenePos.x() - (totalWidth / 2.);
+    for (const NodePtr& node : created) {
+        double w, h;
+        node->getSize(&w, &h);
+        node->setPosition(x, scenePos.y() - (h / 2.));
+        x += w + spacing;
     }
 }
 

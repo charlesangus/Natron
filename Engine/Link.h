@@ -104,10 +104,23 @@ public:
     void restoreOrphan(const OrphanState& state);
 
     /**
-     * @brief Connects a disconnected Link to the live Anchor of its group holding its anchor ID.
-     * Returns false, changing nothing, when link is not such a Link or no anchor holds the ID.
+     * @brief Connects a disconnected Link to the live Anchor of its group holding its anchor ID, else
+     * to the live Anchor there named after its anchor name. Returns false, changing nothing, when
+     * link is not such a Link or neither anchor exists.
      **/
     static bool reconnectToAnchor(const NodePtr& link);
+
+    /**
+     * @brief Connects a disconnected Local Link to the live node of its group named sourceName.
+     * Returns false, changing nothing, when localLink is not such a Local Link or there is no such node.
+     **/
+    static bool reconnectToSource(const NodePtr& localLink, const std::string& sourceName);
+
+    /**
+     * @brief Warns that the source sourceName of a disconnected Local Link no longer exists. Does
+     * nothing on a connected link, or on a Link, which warns from its stored anchor name.
+     **/
+    void warnSourceMissing(const std::string& sourceName);
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;

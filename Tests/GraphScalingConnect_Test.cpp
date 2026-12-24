@@ -131,6 +131,64 @@ buildDiamondChain(const AppInstancePtr& app,
     }
 }
 
+// A source, then groups in series, each an Input, a Grade and an Output, then a consumer Grade.
+// Every group's Output has no output inside its group, so each one is the root of its own tree.
+void
+buildGroupChain(const AppInstancePtr& app,
+                int groups,
+                std::vector<NodePtr>* nodes)
+{
+    NodePtr upstream = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "GroupChainSource");
+    ASSERT_TRUE(bool(upstream));
+    nodes->push_back(upstream);
+    for (int i = 0; i < groups; ++i) {
+        CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, app->getProject());
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr container = app->createNode(groupArgs);
+        ASSERT_TRUE(bool(container));
+        NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(container->getEffectInstance());
+        ASSERT_TRUE(bool(group));
+        CreateNodeArgs inputArgs(PLUGINID_NATRON_INPUT, group);
+        inputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr groupInput = app->createNode(inputArgs);
+        CreateNodeArgs innerArgs(PLUGINID_NATRON_GRADE, group);
+        innerArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr inner = app->createNode(innerArgs);
+        CreateNodeArgs outputArgs(PLUGINID_NATRON_OUTPUT, group);
+        outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr groupOutput = app->createNode(outputArgs);
+        ASSERT_TRUE(groupInput && inner && groupOutput);
+        ASSERT_TRUE(inner->connectInput(groupInput, 0));
+        ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+        ASSERT_GE(container->getNInputs(), 1);
+        ASSERT_TRUE(container->connectInput(upstream, 0));
+        nodes->push_back(container);
+        nodes->push_back(groupInput);
+        nodes->push_back(inner);
+        nodes->push_back(groupOutput);
+        upstream = container;
+    }
+    NodePtr consumer = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupChainConsumer");
+    ASSERT_TRUE(bool(consumer));
+    ASSERT_TRUE(consumer->connectInput(upstream, 0));
+    nodes->push_back(consumer);
+}
+
+// A pass-through container has no data of its own to refresh: its consumers read the nodes inside it.
+std::vector<NodePtr>
+withoutContainers(const std::vector<NodePtr>& nodes)
+{
+    std::vector<NodePtr> refreshed;
+    for (const NodePtr& node : nodes) {
+        if (!node->isPassThroughGroup()) {
+            refreshed.push_back(node);
+        }
+    }
+
+    return refreshed;
+}
+
 // The refreshes a whole-project refresh runs, which leaves every node clean.
 U64
 refreshesOfAWholeProjectRefresh(const AppInstancePtr& app,
@@ -150,7 +208,7 @@ double
 fastestWholeProjectRefreshSeconds(const AppInstancePtr& app)
 {
     double fastest = std::numeric_limits<double>::max();
-    for (int run = 0; run < 5; ++run) {
+    for (int run = 0; run < 9; ++run) {
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         app->getProject()->forceComputeInputDependentDataOnAllTrees();
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
@@ -176,6 +234,10 @@ protected:
         BaseTest::TearDown();
     }
 };
+
+// These cases assert ratios between wall-clock timings, so they form their own suite and run alone
+// while the rest of the fixture's cases run in parallel.
+class GraphScalingConnectTiming : public GraphScalingConnectTest { };
 
 TEST_F(GraphScalingConnectTest, ConnectingANewLeafWalksNeitherUpNorDownTheGraph)
 {
@@ -710,32 +772,51 @@ TEST_F(GraphScalingConnectTest, RefreshingABuilderRefreshesItsDirtyResultNodesFi
     }
 
     // The builder alone is listed: its result nodes are reached only as what it reads.
-    Node::refreshInputRelatedDataOf(NodesList(1, graph));
+    Node::refreshInputRelatedDataOf(std::vector<NodePtr>(1, graph));
     EXPECT_FALSE(graph->isInputRelatedDataDirty());
     for (const NodePtr& result : results) {
         EXPECT_FALSE(result->isInputRelatedDataDirty()) << result->getScriptName_mt_safe();
     }
 }
 
-TEST_F(GraphScalingConnectTest, AWholeProjectRefreshTakesTimeInProportionToTheChain)
+TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesEachNodeOfAChainOfGroupsOnce)
 {
     const AppInstancePtr app = getApp();
-    std::vector<NodePtr> chain;
-    buildGradeChain(app, 70, &chain);
+    std::vector<NodePtr> all;
+    buildGroupChain(app, 12, &all);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodesList nodes;
+    app->getProject()->getNodes_recursive(nodes, true);
+    ASSERT_EQ(all.size(), nodes.size());
+
+    // Every group's Output is a tree root whose consumers are below every later group, so a
+    // refresh per tree would refresh what is below each group once per group above it.
+    const std::vector<NodePtr> refreshed = withoutContainers(all);
+    EXPECT_EQ((U64)refreshed.size(), refreshesOfAWholeProjectRefresh(app, refreshed));
+}
+
+TEST_F(GraphScalingConnectTiming, AWholeProjectRefreshTakesTimeInProportionToAChainOfGroups)
+{
+    const AppInstancePtr app = getApp();
+    std::vector<NodePtr> nodes;
+    buildGroupChain(app, 30, &nodes);
     if (HasFatalFailure()) {
         return;
     }
     const double shortChain = fastestWholeProjectRefreshSeconds(app);
 
     app->getProject()->reset(false, true);
-    chain.clear();
-    buildGradeChain(app, 140, &chain);
+    nodes.clear();
+    buildGroupChain(app, 60, &nodes);
     if (HasFatalFailure()) {
         return;
     }
     const double longChain = fastestWholeProjectRefreshSeconds(app);
 
-    // A loose bound against a refresh growing faster than the graph, not a benchmark; the
+    // A loose bound against a refresh growing faster than the graph, not a benchmark: a refresh
+    // per group's tree grows with the square of the chain, four times over when it doubles. The
     // millisecond absorbs timer and scheduler noise at these sizes.
-    EXPECT_LT(longChain, 2.5 * shortChain + 0.001) << "70 nodes: " << shortChain << " s, 140 nodes: " << longChain << " s";
+    EXPECT_LT(longChain, 2.5 * shortChain + 0.001) << "30 groups: " << shortChain << " s, 60 groups: " << longChain << " s";
 }

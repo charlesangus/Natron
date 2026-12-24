@@ -2563,7 +2563,13 @@ public:
      * @brief Refreshes the input-related data of the dirty nodes among nodes and of their dirty
      * inputs, each once and after all of its inputs. Main thread only.
      **/
-    static void refreshInputRelatedDataOf(const NodesList& nodes);
+    static void refreshInputRelatedDataOf(const std::vector<NodePtr>& nodes);
+
+    /**
+     * @brief Appends to nodes, once each, every node downstream of the nodes already in it,
+     * following group, precomp and builder redirections.
+     **/
+    static void appendNodesDownstream(std::vector<NodePtr>* nodes);
 
     /**
      * @brief While one lives on this thread, the walks finding the outputs whose renders to abort
@@ -2939,8 +2945,6 @@ private:
     void refreshCreatedViews(KnobI* knob, bool silent);
 
     void refreshAllInputRelatedData(bool canChangeValues);
-
-    void markInputRelatedDataDirtyRecursive();
 
     bool refreshAllInputRelatedData(bool hasSerializationData, const std::vector<NodeWPtr>& inputs);
 

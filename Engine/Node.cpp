@@ -11450,11 +11450,17 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
 void
 Node::forceRefreshAllInputRelatedData()
 {
-    markInputRelatedDataDirtyRecursive();
+    std::vector<NodePtr> below(1, shared_from_this());
+    appendNodesDownstream(&below);
+    for (const NodePtr& node : below) {
+        node->markAllInputRelatedDataDirty();
+    }
 
-    std::vector<NodePtr> below;
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( _imp->effect.get() );
     if (isGroup) {
+        // What is downstream of the container is not what is inside it, which its input nodes
+        // lead to.
+        below.clear();
         NodesList inputs;
         isGroup->getInputsOutputs(&inputs, false);
         for (NodesList::iterator it = inputs.begin(); it != inputs.end(); ++it) {
@@ -11462,23 +11468,9 @@ Node::forceRefreshAllInputRelatedData()
                 below.push_back(*it);
             }
         }
-    } else {
-        below.push_back(shared_from_this());
+        appendNodesDownstream(&below);
     }
     if (!getApp()->isCreatingNodeTree()) {
-        std::set<const Node*> seen;
-        for (const NodePtr& node : below) {
-            seen.insert(node.get());
-        }
-        for (std::size_t next = 0; next < below.size(); ++next) {
-            NodesList outputs;
-            below[next]->getOutputsWithGroupRedirection(outputs);
-            for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-                if (seen.insert(it->get()).second) {
-                    below.push_back(*it);
-                }
-            }
-        }
         std::set<const Node*> done;
         refreshInputRelatedDataInOrder(below, true, true, &done);
     }
@@ -11517,20 +11509,19 @@ Node::markRotoPaintTreeInputRelatedDataDirty()
 }
 
 void
-Node::markInputRelatedDataDirtyRecursive()
+Node::appendNodesDownstream(std::vector<NodePtr>* nodes)
 {
-    std::set<const Node*> marked;
-    std::vector<NodePtr> pending(1, shared_from_this());
-    marked.insert(this);
-    while (!pending.empty()) {
-        NodePtr node = std::move(pending.back());
-        pending.pop_back();
-        node->markAllInputRelatedDataDirty();
-        NodesList outputs;
-        node->getOutputsWithGroupRedirection(outputs);
-        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-            if (marked.insert(it->get()).second) {
-                pending.push_back(*it);
+    std::set<const Node*> seen;
+    for (const NodePtr& node : *nodes) {
+        seen.insert(node.get());
+    }
+    std::vector<NodePtr> outputs;
+    for (std::size_t next = 0; next < nodes->size(); ++next) {
+        outputs.clear();
+        (*nodes)[next]->appendOutputsWithGroupRedirection(&outputs);
+        for (NodePtr& output : outputs) {
+            if (seen.insert(output.get()).second) {
+                nodes->push_back(std::move(output));
             }
         }
     }
@@ -11543,13 +11534,13 @@ Node::getInputRelatedDataRefreshCount()
 }
 
 void
-Node::refreshInputRelatedDataOf(const NodesList& nodes)
+Node::refreshInputRelatedDataOf(const std::vector<NodePtr>& nodes)
 {
     if (nodes.empty() || nodes.front()->getApp()->isCreatingNodeTree()) {
         return;
     }
     std::set<const Node*> done;
-    refreshInputRelatedDataInOrder(std::vector<NodePtr>(nodes.begin(), nodes.end()), true, true, &done);
+    refreshInputRelatedDataInOrder(nodes, true, true, &done);
 }
 
 void
@@ -11628,7 +11619,9 @@ Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
             if (node->isRotoPaintingNode() && node->isInputRelatedDataDirty()) {
                 RotoContextPtr roto = node->getRotoContext();
                 NodesList tree;
-                if (roto) {
+                // Without a bottom Merge the RotoPaint's refresh reaches none of its tree, whose
+                // spare global Merges are then refreshed here like any other node.
+                if (roto && roto->getRotoPaintBottomMergeNode()) {
                     roto->getRotoPaintTreeNodes(&tree);
                 }
                 for (NodesList::const_iterator it = tree.begin(); it != tree.end(); ++it) {
@@ -11689,18 +11682,8 @@ Node::refreshRotoPaintTreeInputRelatedData(bool wholeTree,
         roto->getRotoPaintTreeNodes(&tree);
         roots.assign(tree.begin(), tree.end());
     }
-    std::set<const Node*> seen;
     std::vector<NodePtr> below(1, bottomMerge);
-    seen.insert(bottomMerge.get());
-    for (std::size_t next = 0; next < below.size(); ++next) {
-        NodesList outputs;
-        below[next]->getOutputsWithGroupRedirection(outputs);
-        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-            if (seen.insert(it->get()).second) {
-                below.push_back(*it);
-            }
-        }
-    }
+    appendNodesDownstream(&below);
     roots.insert(roots.end(), below.begin(), below.end());
     refreshInputRelatedDataInOrder(roots, wholeTree, false, done);
 }

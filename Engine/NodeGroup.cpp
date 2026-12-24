@@ -1352,39 +1352,21 @@ NodeCollection::recomputeFrameRangeForAllReaders(int* firstFrame,
 void
 NodeCollection::forceComputeInputDependentDataOnAllTrees()
 {
-    NodesList nodes;
-
-    getNodes_recursive(nodes, true);
+    NodesList list;
+    getNodes_recursive(list, true);
+    std::vector<NodePtr> nodes(list.begin(), list.end());
     // A group's consumers outside it read its output, so they are refreshed with it.
     if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(this)) {
         NodePtr container = isGroup->getNode();
         if (container) {
-            std::set<const Node*> seen;
-            std::vector<NodePtr> below;
-            for (const NodePtr& node : nodes) {
-                seen.insert(node.get());
-                below.push_back(node);
-            }
-            if (seen.insert(container.get()).second) {
-                below.push_back(container);
-                nodes.push_back(container);
-            }
-            for (std::size_t next = 0; next < below.size(); ++next) {
-                NodesList outputs;
-                below[next]->getOutputsWithGroupRedirection(outputs);
-                for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-                    if (seen.insert(it->get()).second) {
-                        below.push_back(*it);
-                        nodes.push_back(*it);
-                    }
-                }
-            }
+            nodes.push_back(container);
+            Node::appendNodesDownstream(&nodes);
         }
     }
-    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        (*it)->markAllInputRelatedDataDirty();
+    for (const NodePtr& node : nodes) {
+        node->markAllInputRelatedDataDirty();
     }
-    // One pass over every node rather than one per tree: trees share their upstream nodes.
+    // Trees share their upstream nodes, so all of them are refreshed in one pass.
     Node::refreshInputRelatedDataOf(nodes);
 }
 

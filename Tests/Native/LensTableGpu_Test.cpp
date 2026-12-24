@@ -12,6 +12,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -22,6 +23,7 @@
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -58,6 +60,8 @@ const double kShiftTolerance = 0.01;
 const double kFrontTolerance = 0.02;
 // Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
 const double kLobeMeshTolerance = 0.02;
+// Of a field map's scale, which divides an object height by its image height.
+const double kMapTolerance = 1e-4;
 const int kIoUGrid = 160;
 // Rays a side of the bake's grid (LensTable.cpp kCoarseGrid).
 const int kBakeGrid = 56;
@@ -171,6 +175,39 @@ meshDifference(const KernelLookup& a,
     return worst / extent;
 }
 
+void
+expectSameMap(const std::vector<double>& cpu,
+              const std::vector<double>& gpu,
+              const std::string& where)
+{
+    ASSERT_EQ(cpu.size(), gpu.size()) << where;
+    for (size_t i = 0; i < cpu.size(); ++i) {
+        EXPECT_NEAR(cpu[i], gpu[i], kMapTolerance * std::max(1., std::fabs(cpu[i]))) << where << " at sample " << i;
+    }
+}
+
+// Lands on the sensor the ray from (objectX, 0) in job's object plane at objectZ through frontX on the
+// front vertex plane, in the lens's x-z meridian; false when it does not get through the lens.
+bool
+traceMeridian(const TraceSystem& system,
+              const LensGridJob& job,
+              double objectX,
+              double objectZ,
+              double frontX,
+              double* stopX,
+              double* sensorX)
+{
+    const double dx = frontX - objectX, dz = -objectZ, length = std::hypot(dx, dz);
+    const TraceResult r = system.traceSequential(Ray { Vec3 { objectX, 0., objectZ }, Vec3 { dx / length, 0., dz / length } }, 0);
+    if (!r.valid || r.ray.direction.z <= 1e-12) {
+        return false;
+    }
+    *stopX = r.stopX;
+    *sensorX = r.ray.position.x + (job.sensorZ - r.ray.position.z) / r.ray.direction.z * r.ray.direction.x;
+
+    return true;
+}
+
 } // namespace
 
 TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
@@ -220,6 +257,10 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         ASSERT_TRUE(gpu->gridsFromTracer()) << info.id;
         EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << info.id;
         EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << info.id;
+        for (int c = 0; c < 3; ++c) {
+            expectSameMap(cpu->mapScale(c), gpu->mapScale(c), info.id + " scale of channel " + std::to_string(c));
+        }
+        expectSameMap(cpu->mapIllum(), gpu->mapIllum(), info.id + " illumination");
 
         double worstIoU = 1., worstRing = 0., worstShift = 0.;
         for (double u : cpu->uAxis()) {
@@ -262,6 +303,109 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                   << " of the radius" << std::endl;
     }
     EXPECT_EQ(9, classics);
+#endif
+}
+
+// At the edge of this lens's image circle the kernel's chief-ray search has to walk the object point
+// out to reach the ray at all. Both 2D bakes of the lens would take minutes, so only the edge's object
+// points are traced on the device, and the object height each gives is checked by finding its chief ray
+// with the CPU's trace.
+TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const LensInfo* info = database().find("Kowa/prominar-40mm-t2.3");
+    ASSERT_TRUE(info != nullptr);
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database().prescription(info->id, &lens, &error)) << error;
+    LensTableParams p;
+    p.colour = false;
+    p.quality = LensTableQuality::Draft;
+    p.spotMeshes = false;
+    p.focalLengthMm = info->statedFocalLength;
+    p.fNumber = info->statedFNumber;
+    p.fieldRadiusMm = 0.5 * info->imageCircle;
+
+    LensGridJob job;
+    std::vector<LensGridPoint> points;
+    const Natron::LensTrace::LensGridTracer edgeOnly
+        = [&](const LensGridJob& whole, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+              job = whole;
+              job.tasks.clear();
+              for (const LensGridJob::Task& t : whole.tasks) {
+                  if (t.grid && t.sine == 0. && std::fabs(t.heightMm - p.fieldRadiusMm) < 1e-9) {
+                      job.tasks.push_back(t);
+                  }
+              }
+              std::string traceError;
+              EXPECT_TRUE(gpu::traceLensGrids(vk, job, &points, &traceError, {})) << traceError;
+
+              return false;
+          };
+    // The build polls this from its worker threads, which so stop at once, and from this thread only
+    // to ask whether to call the tracer.
+    const std::thread::id here = std::this_thread::get_id();
+    const auto workersCancelled = [here]() { return std::this_thread::get_id() != here; };
+    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, workersCancelled, edgeOnly) == nullptr);
+
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    ASSERT_NEAR(focus.sensorZ, job.sensorZ, 1e-9);
+    TraceSystem system(focus.lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    system.setImagePlaneZ(job.imagePlaneZ);
+    ASSERT_NEAR(system.ior(0, 0), job.ior[0], 1e-12);
+
+    ASSERT_GE(job.tasks.size(), 10u);
+    ASSERT_EQ(job.tasks.size(), points.size());
+    double worst = 0.;
+    for (size_t t = 0; t < points.size(); ++t) {
+        const LensGridPoint& pt = points[t];
+        const std::string where = "u " + std::to_string(job.tasks[t].u);
+        EXPECT_EQ(0, pt.status) << where;
+        if (pt.status != 0) {
+            continue;
+        }
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm / (1. - job.tasks[t].u);
+        const int steps = 400;
+        double below = 0., above = 0., before = 0., sensorX = 0.;
+        bool hadRay = false, bracketed = false;
+        for (int i = 0; i <= steps && !bracketed; ++i) {
+            const double frontX = pt.centreX + pt.halfX * (2. * i / steps - 1.);
+            double stopX = 0.;
+            const bool through = traceMeridian(system, job, pt.objectX, objectZ, frontX, &stopX, &sensorX);
+            bracketed = through && hadRay && (stopX > 0.) != (before > 0.);
+            (bracketed ? above : below) = frontX;
+            if (!bracketed) {
+                before = stopX;
+            }
+            hadRay = through;
+        }
+        EXPECT_TRUE(bracketed) << where;
+        for (int i = 0; i < 60 && bracketed; ++i) {
+            const double middle = 0.5 * (below + above);
+            double stopX = 0.;
+            ASSERT_TRUE(traceMeridian(system, job, pt.objectX, objectZ, middle, &stopX, &sensorX)) << where;
+            ((stopX > 0.) == (before > 0.) ? below : above) = middle;
+        }
+        if (bracketed) {
+            worst = std::max(worst, std::fabs(sensorX - job.tasks[t].heightMm));
+            EXPECT_NEAR(job.tasks[t].heightMm, sensorX, 1e-5) << where;
+        }
+    }
+    std::cout << "edge of the image circle: " << points.size() << " object points, worst image height off by " << worst << " mm"
+              << std::endl;
 #endif
 }
 

@@ -154,6 +154,11 @@ namespace LensTrace {
         // rays to aim from.
         constexpr double kBakeReach = RimOutline::kReach;
 
+        // How near its image height a chief ray has to land. Two searches that stop at different
+        // points inside this must still draw the same kernel, and at the edge of a wide lens's
+        // image circle 1e-4 is too coarse for that.
+        constexpr double kImageHeightToleranceMm = 1e-6;
+
         // The rays traced from one object point (see LensTable::build).
         struct PointRays {
             int grid = 0;
@@ -2084,7 +2089,7 @@ namespace LensTrace {
                 }
                 const double e = std::max(1e-6, 1e-3 * hTarget * d / focal);
                 double det0 = 0.;
-                for (int it = 0; it < 30 && std::hypot(h[0] - hTarget, h[1]) > 1e-4; ++it) {
+                for (int it = 0; it < 30 && std::hypot(h[0] - hTarget, h[1]) > kImageHeightToleranceMm; ++it) {
                     double J[4], hd[2];
                     Vec3 fd;
                     for (int v = 0; v < 2; ++v) {
@@ -2144,7 +2149,7 @@ namespace LensTrace {
                     return 1;
                 }
                 const double dir0 = (h1c - h0c) / (X1 - X0);
-                for (int it = 0; it < 20 && std::fabs(h1c - hTarget) > 1e-4; ++it) {
+                for (int it = 0; it < 20 && std::fabs(h1c - hTarget) > kImageHeightToleranceMm; ++it) {
                     if (h1c == h0c) {
                         break;
                     }
@@ -2308,8 +2313,8 @@ namespace LensTrace {
             PointRays pr;
             int r;
             r = gridPoints.empty() ? 1 : fromTracer(task, c, u, true, &pr);
-            // The grid tracer has neither the sampler's fallback aims nor its narrowing coarse grid:
-            // what it fails the sampler retries.
+            // The grid tracer gives up on a long search for the chief ray and has no narrowing coarse
+            // grid: what it fails the sampler retries.
             if (r != 0) {
                 pr = PointRays();
                 if (tab->_fieldGrid) {
@@ -2444,6 +2449,11 @@ namespace LensTrace {
             } else {
                 m.result = gridPoints.empty() ? tab->_sampler(c, 0., mapHeight(i), 0., c == 1 ? grid : 0, kBakeReach, &pr)
                                               : fromTracer(task, c, 0., c == 1, &pr);
+            }
+            if (m.result != 0 && !gridPoints.empty()) {
+                pr = PointRays();
+                pr.plain = true;
+                m.result = tab->_sampler(c, 0., alongY ? 0. : mapHeight(i), alongY ? mapHeight(i) : 0., c == 1 && !alongY ? grid : 0, kBakeReach, &pr);
             }
             m.objX = pr.objX;
             m.objD = pr.objD;

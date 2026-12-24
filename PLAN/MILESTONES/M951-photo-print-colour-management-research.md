@@ -60,7 +60,7 @@ The deliverable is a report with a recommended design for the display config, th
 
 ## Phase 951.3: Report
 
-- [ ] M951.P3.T1 — Write the report and put it to the user
+- [x] M951.P3.T1 — Write the report and put it to the user
   - files: new .plan/PLAN/DECISIONS/<date>-photo-print-colour-management-report.md
   - approach:
     - Summarise the survey and the OCIO check. Recommend a design for: the display config, the print preview and soft proof in the viewer, and the export path (including print sharpening and lab output).
@@ -89,3 +89,10 @@ The deliverable is a report with a recommended design for the display config, th
   - Per-output edits are separate output nodes inside one Take, not separate Takes.
   - Named recipes are good if the user can edit them and keep their own store of them.
   - No app's soft proofing to copy or avoid.
+- 2026-12-23 — **Report accepted (user):** every recommendation in `DECISIONS/2026-12-23-photo-print-colour-management-report.md` section 5.
+  - Library exports use the Take's own saved view, with the active viewer as an option.
+  - An output's recipe beats the export preset, with an explicit override.
+  - sRGB is the standard finishing width; P3 with Adobe RGB files is the wide option.
+  - lcms2 becomes a direct Engine dependency.
+  - Output sharpening ships after the first version, tuned on test prints from the user.
+  - The implementation milestones are drafted with /cat-plan inside F64 - Display Rendering And Print, and this PM then picks up the first one.

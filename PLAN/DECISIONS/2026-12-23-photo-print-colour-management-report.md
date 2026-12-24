@@ -1,5 +1,7 @@
 # M951 - Photo Print Colour Management Research: report
 
+**Accepted by the user on 2026-12-23: every recommendation in section 5 is a decision.**
+
 Date: 2026-12-23. Code read at origin/main 15c739c11a and origin/feature/f45-photo-library 2802262df9 (F45 - Photo Library, not merged). Measurements are in `ocio.md`, the application surveys in `survey-open.md` and `survey-commercial.md`. Statements marked *(inference)* are judgement, not something tested or read. For a ten-minute read, take the recommendation, section 1 and section 5; the rest is reference. dE00 is a colour difference; about 1 is just visible side by side.
 
 ## Recommendation

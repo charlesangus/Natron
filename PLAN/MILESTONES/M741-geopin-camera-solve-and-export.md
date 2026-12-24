@@ -72,7 +72,7 @@ Code (2026-12-03):
     two keyed frames.
   - size: M
 
-- [ ] M741.P2.T2 — Camera mode GUI script
+- [x] M741.P2.T2 — Camera mode GUI script (6d4476761f, milestone/m741-geopin-camera-solve-and-export; runs in the milestone gate)
   - files: `Tests/gui/m741_geopin_camera.py`
   - approach: plate rendered from a known camera; pin six cube corners in Camera mode with Solve Focal
     Length; check the solved camera within tolerance; press Export Camera and check a USDCamera node

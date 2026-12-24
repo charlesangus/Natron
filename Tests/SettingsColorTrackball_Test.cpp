@@ -50,7 +50,7 @@ struct ChangeCounter {
 TEST_F(BaseTest, ColorTrackballSettingsDefaultToCrosshairRevealAndAThird)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
 
     ASSERT_TRUE(bool(feedback));
@@ -82,7 +82,7 @@ TEST_F(BaseTest, ColorTrackballWheelWidthMapsToItsFraction)
 TEST_F(BaseTest, ColorTrackballSettingsEmitSettingChangedOncePerChange)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
     ASSERT_TRUE(bool(feedback));
     ASSERT_TRUE(bool(size));
@@ -116,7 +116,7 @@ TEST_F(BaseTest, ColorTrackballSettingsEmitSettingChangedOncePerChange)
 TEST_F(BaseTest, ColorTrackballSettingsRoundTripThroughSaveAndRestore)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
     KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
     ASSERT_TRUE(bool(feedback));
@@ -148,7 +148,7 @@ TEST_F(BaseTest, ColorTrackballSettingsRoundTripThroughSaveAndRestore)
 TEST_F(BaseTest, ColorTrackballCrosshairOnlyIsOffByDefaultAndPersists)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
     ASSERT_TRUE(bool(feedback));
     ASSERT_TRUE(bool(saveEnabled));

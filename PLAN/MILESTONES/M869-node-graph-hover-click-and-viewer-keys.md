@@ -19,9 +19,13 @@ Three node graph interaction fixes from user feedback (2026-12-09): the cursor s
 - Viewer keys: viewers and nodes that `!canOthersConnectToThisNode()` are dropped from the selection before picking; if none remain, the keys behave as with an empty selection today.
 - Picking: among the remaining selected nodes, the candidates are those with no other selected node downstream of them (reachable through outputs, across groups the way the graph shows them). One candidate is picked. Several candidates (a tie, or unconnected nodes) are broken by the vertically lowest position on the graph (greatest scene y), then by the leftmost.
 
+## Decisions
+
+- 2026-12-24 — The hover-cursor choice is a pure helper (`Gui/NodeGraphHoverCursor.h`) tested by gtest; the repo has no QTest harness for a live `NodeGraph`, so the real cursor over a node, a pipe and after a drag is checked by the gate's Xvfb GUI script instead (execution deviation from P1.T1's verify).
+
 ## Phase 869.1: Crosshair on hover
 
-- [ ] M869.P1.T1 — Keep the crosshair when hovering nodes, backdrops, bend points and pipes
+- [x] M869.P1.T1 — Keep the crosshair when hovering nodes, backdrops, bend points and pipes
   - files: `Gui/NodeGraph20.cpp` (`NodeGraph::mouseMoveEvent`, the `eEventStateNone` case ~1205-1230: `eNearbyItemNode`/`eNearbyItemBackdropFrame`/`eNearbyItemEdgeBendPoint` set `Qt::OpenHandCursor` ~1209, `eNearbyItemNodeEdge` calls `unsetCursor()` ~1222), `Gui/NodeGraph15.cpp` (end of `mouseReleaseEvent` ~1597, `cursorSet = false; unsetCursor()`), a new `Tests/NodeGraphHoverCursor_Test.cpp` modelled on `Tests/NodeGraphPickUp_Test.cpp`
   - approach: set `Qt::CrossCursor` for the node, backdrop, bend point and edge hover cases, the same as `eNearbyItemNone`. Keep the backdrop resize handle's `SizeFDiagCursor`, the navigator's hand and every drag-state cursor. Check that the release reset (`unsetCursor()`) does not leave the arrow showing over a node after a drag ends: if the viewport's default cursor is not the crosshair, set the crosshair there instead of unsetting.
   - verify: the new gtest moves the mouse (QTest) over a node, a pipe, a bend point and empty canvas and checks `viewport()->cursor().shape() == Qt::CrossCursor` for each, and over a backdrop resize handle checks `Qt::SizeFDiagCursor`; after a node drag and release over the node it is the crosshair again.

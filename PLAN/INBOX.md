@@ -1,5 +1,8 @@
 ## Pending
 
+- 2026-12-24 · test-failure · refs M916, M632 · natron-executor-3
+  M632 - Linear Input Data Refresh gate 51539044575: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM; no GUI script ran. Rerunning failed jobs.
+
 ### 2026-12-24 — test-failure: runner link OOM on M873 gate2
 - type: test-failure
 - refs: M916

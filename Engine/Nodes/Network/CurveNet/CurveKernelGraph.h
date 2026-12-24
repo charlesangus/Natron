@@ -48,8 +48,6 @@
 #include "Engine/Nodes/Network/NetworkPorts.h"
 
 #define PLUGINID_CURVE_KERNELGRAPH "curve_KernelGraph"
-// The Output inside a curve kernel graph: one input, V, the sample's new value.
-#define PLUGINID_KERNEL_CURVEOUTPUT "kernel_CurveOutput"
 
 #define kCurveKernelGraphParamScope "scope"
 // The names the View Code dialog finds the button and the code knobs by, shared with every kernel graph.
@@ -90,12 +88,6 @@ public:
 
     // The targets of the graphs it sits in: curve networks.
     static std::vector<std::string> hostTargets();
-
-    /**
-     * @brief Registers the Output plug-in its graph ends in, PLUGINID_KERNEL_CURVEOUTPUT. Main
-     * thread, after registerKernelPortTypes(); once, later calls do nothing.
-     **/
-    static void registerOutputPlugin();
 
     virtual int getMajorVersion() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {

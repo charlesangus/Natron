@@ -88,31 +88,49 @@ std::string kernelAttributePrefix(const std::string& type);
 /** @brief Whether name can be written after '@': a letter or '_' followed by letters, digits and '_'. */
 bool isKernelAttributeName(const std::string& name);
 
+// The plug-ins whose ports or choices a kernel context shapes, registered once per context.
+enum class KernelContextPlugin {
+    Context,
+    GraphInput,
+    Output,
+    ReadFromInput,
+};
+
 /**
- * @brief Registers the Context, Output, Read Attribute, Write Attribute and Read From Input
- * plug-ins for the kernel target, with ports taken from context: Context outputs its builtins
- * and standard attributes, Output has an input for each standard attribute, and Read From Input
- * offers the context's inputs. A Context or Input node inside a builder of another context outputs
- * that context's builtins and standard attributes instead. Main thread, after
- * registerKernelPortTypes(); once, later calls do nothing.
+ * @brief The plug-in ID of kind for context: PLUGINID_KERNEL_CONTEXT and its siblings for the
+ * geometry context, "kernel_<id>_Context", "kernel_<id>_GraphInput", "kernel_<id>_Output" and
+ * "kernel_<id>_ReadFromInput" for any other.
+ **/
+std::string kernelContextPluginId(const KernelContext& context,
+                                  KernelContextPlugin kind);
+
+/**
+ * @brief The id of the context registerKernelContextPlugins() registered pluginId for; empty for
+ * a plug-in no context owns, such as Read Attribute and Write Attribute. Any thread.
+ **/
+std::string kernelContextIdOfPlugin(const std::string& pluginId);
+
+/**
+ * @brief Whether a graph of context may hold a node of pluginId: false only for a plug-in another
+ * context owns. A null context, outside any kernel graph, holds any. Any thread.
+ **/
+bool kernelContextHostsPlugin(const KernelContext* context,
+                              const std::string& pluginId);
+
+/**
+ * @brief Registers the Context, Input, Output and Read From Input plug-ins of context (see
+ * kernelContextPluginId()), and Read Attribute and Write Attribute, which every context shares,
+ * for the kernel target. Context and Input output the context's builtins and standard attributes,
+ * Output has an input for each standard attribute, and Read From Input offers the context's
+ * inputs. Main thread, after registerKernelPortTypes(); once per context id, later calls with the
+ * same id do nothing. A Context or Input node outputs the builtins its read input offers (see
+ * KernelContext::hasInputBuiltin()).
  **/
 void registerKernelContextPlugins(const KernelContext& context);
 
 /**
- * @brief Registers pluginId as an Output plug-in of its own, for a builder whose context is
- * another than registerKernelContextPlugins()'s: labelled Output, a KernelOutputNode with an input
- * for each standard attribute of context, portHint giving each input's hint. The builder creates
- * it as its result and refuses the other Outputs (NetworkBuilder::acceptsResultPlugin()). Main
- * thread, after registerKernelPortTypes(); once per plug-in ID, later calls do nothing.
- **/
-void registerKernelOutputPlugin(const char* pluginId,
-                                const char* description,
-                                const KernelContext& context,
-                                const std::function<std::string(const KernelContextAttribute&)>& portHint);
-
-/**
  * @brief The Context node: an output for every builtin and every standard attribute of the
- * kernel context it sits in, so one inside a curve kernel graph outputs the curve builtins and V.
+ * kernel context it sits in.
  **/
 class KernelContextNode
     : public KernelNode {
@@ -133,7 +151,7 @@ public:
     virtual std::string expandCode(const std::function<std::string(const std::string&)>& input,
                                    const std::function<std::string(const std::string&)>& output) const OVERRIDE;
 
-    // The builtins and standard attributes of the context it sits in; its layout's outside a kernel builder.
+    // The builtins its read input offers and the standard attributes of the context it sits in; its layout's outside a kernel builder.
     virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE;
 
 protected:

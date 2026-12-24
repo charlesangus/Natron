@@ -141,7 +141,7 @@ Gui::exportLayout()
             toSerialization(&layoutSerialization);
             text = Serialization::encodeGuiLayoutYaml(layoutSerialization);
         } catch (const std::exception& e) {
-            Dialogs::errorDialog(tr("Error").toStdString(), tr("Failed to save the layout: %1").arg(QString::fromUtf8(e.what())).toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), tr("Failed to save the layout: %1").arg(QString::fromUtf8(e.what())).toStdString(), false);
 
             return;
         }
@@ -149,15 +149,14 @@ Gui::exportLayout()
         FStreamsSupport::ofstream ofile;
         FStreamsSupport::open(&ofile, filename);
         if (!ofile) {
-            Dialogs::errorDialog( tr("Error").toStdString()
-                                  , tr("Failed to open file ").toStdString() + filename, false );
+            Notifications::error(tr("Error").toStdString(), tr("Failed to open file ").toStdString() + filename, false);
 
             return;
         }
         ofile << text;
         ofile.close();
         if (ofile.fail()) {
-            Dialogs::errorDialog(tr("Error").toStdString(), tr("Failed to save the layout").toStdString(), false);
+            Notifications::error(tr("Error").toStdString(), tr("Failed to save the layout").toStdString(), false);
         }
     }
 }

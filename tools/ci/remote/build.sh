@@ -6,7 +6,7 @@
 #
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
-#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
+#                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
 #                            [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 #   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
@@ -67,11 +67,18 @@
 #   --repeat-timeout <S> -> with --repeat-test: seconds each copy may run before its
 #                        stacks are dumped and it is killed (test.sh repeat --timeout;
 #                        default 900). The repeat step itself stops after 90 minutes.
+#   --repeat-no-load  -> with --repeat-test: skip the background ctest load, so
+#                        timings are not skewed by it (test.sh repeat --no-load).
 #   --repeat-env <NAME=VALUE> -> with --repeat-test: set NAME in the repeat step's
-#                        environment, which every iteration and the background load
-#                        inherit (a test's own ENVIRONMENT property still wins).
+#                        environment, which every iteration inherits but the
+#                        background load does not (a test's own ENVIRONMENT
+#                        property still wins).
 #                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
-#                        contain whitespace.
+#                        contain whitespace. Two are read by the repeat step itself:
+#                        NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]> drops
+#                        those gtest cases from every iteration, and
+#                        NATRON_REPEAT_KEEP_GOING=1 runs all N iterations and reports,
+#                        per case, how many of them FAILED.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run
@@ -84,16 +91,17 @@
 #                        --debuginfo-path and <exe>.bin.syms listings for
 #                        heavy_scene_stack_window.py --symbols. The AppImage is the
 #                        same one a run without it ships.
-#   --measure-link-memory -> debug only; after the build (even a failed one), re-link
-#                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
-#                        lld and mold on a plain -g tree it builds itself with the
-#                        low-memory option off, plus one row for the tree as
-#                        configured (tools/ci/local/measure-link-memory.sh), and
-#                        download the peak-memory table and link logs into
-#                        build/remote/debug/link-memory/. The table is printed at the end.
+#   --measure-link-memory -> debug or release only; after the build (even a failed one),
+#                        re-link Tests under GNU ld, --no-keep-memory,
+#                        --reduce-memory-overheads, lld and mold. Both presets build a
+#                        plain -g tree with the low-memory option off (a full ccache-off
+#                        build, so the run takes much longer), plus one row for the tree
+#                        as configured (tools/ci/local/measure-link-memory.sh). The peak-memory table
+#                        and link logs are downloaded into
+#                        build/remote/<preset>/link-memory/. The table is printed at the end.
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
-#                        -gsplit-dwarf debug tree remotely and measures its Tests
-#                        link, adding a full build to the run time.
+#                        -gsplit-dwarf tree of the same preset remotely and measures its
+#                        Tests link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
@@ -168,7 +176,7 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>] [--repeat-no-load] [--repeat-env <NAME=VALUE>]...] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]] [--deps-mirror-only]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -215,6 +223,7 @@ REPEAT_TEST=""
 REPEAT_PARALLEL=""
 REPEAT_TIMEOUT=""
 REPEAT_ENV=""
+REPEAT_NO_LOAD=false
 CTEST_REGEX=""
 # The remote Test job's matrix; a ctest_regex run uses shard 1 alone.
 CTEST_SHARDS=2
@@ -305,6 +314,10 @@ while [[ $# -gt 0 ]]; do
                 REPEAT_TIMEOUT="$1"
             fi
             shift
+            BUILD_OPTION=true
+            ;;
+        --repeat-no-load)
+            REPEAT_NO_LOAD=true
             BUILD_OPTION=true
             ;;
         --repeat-env)
@@ -422,8 +435,8 @@ if [[ -z "${PRESET}" ]]; then
     exit 1
 fi
 
-if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" || -n "${REPEAT_ENV}" ) && -z "${REPEAT_TEST}" ]]; then
-    echo "build.sh: --repeat-parallel, --repeat-timeout and --repeat-env need --repeat-test" >&2
+if [[ ( -n "${REPEAT_PARALLEL}" || -n "${REPEAT_TIMEOUT}" || -n "${REPEAT_ENV}" || "${REPEAT_NO_LOAD}" == "true" ) && -z "${REPEAT_TEST}" ]]; then
+    echo "build.sh: --repeat-parallel, --repeat-timeout, --repeat-no-load and --repeat-env need --repeat-test" >&2
     usage
     exit 1
 fi
@@ -486,8 +499,8 @@ if [[ -z "${ATTACH}" && -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_AP
     exit 1
 fi
 
-if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" != "debug" ]]; then
-    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug Tests link, so they need the debug preset" >&2
+if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" == "fast" ]]; then
+    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug or release Tests link, so they need the debug or release preset" >&2
     usage
     exit 1
 fi
@@ -622,6 +635,9 @@ else
     fi
     if [[ -n "${REPEAT_TIMEOUT}" ]]; then
         REPEAT_ARGS+=(-f "repeat_timeout=${REPEAT_TIMEOUT}")
+    fi
+    if [[ "${REPEAT_NO_LOAD}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "repeat_no_load=true")
     fi
     if [[ -n "${REPEAT_ENV}" ]]; then
         REPEAT_ARGS+=(-f "repeat_env=${REPEAT_ENV}")

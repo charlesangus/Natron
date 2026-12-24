@@ -94,6 +94,8 @@ struct BezierCPSerialization {
         , trackFrozenY(0.)
     {
     }
+
+    bool operator==(const BezierCPSerialization&) const = default;
 };
 
 /**
@@ -164,6 +166,8 @@ struct RotoStrokeCurvesSerialization {
     CurveSerialization xCurve;
     CurveSerialization yCurve;
     CurveSerialization pressureCurve;
+
+    bool operator==(const RotoStrokeCurvesSerialization&) const = default;
 };
 
 /**
@@ -195,7 +199,8 @@ enum RotoLayerChildTypeEnum {
 struct RotoLayerChildSerialization;
 
 /**
- * @brief The saved state of a layer and, in order, of the items it holds.
+ * @brief The saved state of a layer and, in order, of the items it holds. knobs are those the
+ * hosting effect adds to the layer (RotoLayer::addHostKnob()), empty for most hosts.
  **/
 struct RotoLayerSerialization
     : public RotoItemSerialization {
@@ -227,6 +232,7 @@ struct RotoLayerChildSerialization {
 // Defined once RotoLayerChildSerialization is complete, which the children list needs.
 inline RotoLayerSerialization::RotoLayerSerialization()
     : RotoItemSerialization()
+    , knobs()
     , children()
 {
 }

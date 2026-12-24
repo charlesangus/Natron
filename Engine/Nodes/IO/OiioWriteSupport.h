@@ -36,6 +36,7 @@
 #include <OpenImageIO/imageio.h>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 
 NATRON_NAMESPACE_ENTER
@@ -250,8 +251,8 @@ const std::size_t kDefaultBandBytes = (std::size_t)16 << 20;
  * one write at a time.
  **/
 struct WriteScratch {
-    std::vector<float> band;
-    std::vector<unsigned char> halfBand;
+    LargeBuffer::Vector<float> band;
+    LargeBuffer::Vector<unsigned char> halfBand;
 };
 
 /**

@@ -66,7 +66,7 @@ SCRIM_NAME = "gpuFadeScrim"
 LINE_ITEM_TYPE = 6
 ACTION_TEXT = "Show GPU Regions"
 REASONS = ("region split", "graph has a cycle", "no GPU path", "no downscale", "cached", "identity",
-           "raw run on the CPU", "would form a cycle", "cost model")
+           "raw run on the CPU", "would form a cycle", "cost model", "forced CPU")
 
 try:
     import NatronEngine

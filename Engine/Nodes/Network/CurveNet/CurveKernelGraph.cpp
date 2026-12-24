@@ -150,18 +150,6 @@ CurveKernelGraph::hostTargets()
     return { kCurveNetTarget };
 }
 
-void
-CurveKernelGraph::registerOutputPlugin()
-{
-    registerKernelOutputPlugin(PLUGINID_KERNEL_CURVEOUTPUT,
-                               "The result of the curve kernel: the value connected to V becomes the value of the sample "
-                               "the kernel runs on. With nothing connected the sample keeps its value.",
-                               CurveKernelContext::instance(),
-                               [](const KernelContextAttribute& attribute) {
-                                   return "The sample's new " + attribute.name + " when connected; with nothing connected the sample keeps its value.";
-                               });
-}
-
 std::string
 CurveKernelGraph::getPluginDescription() const
 {
@@ -348,7 +336,7 @@ CurveKernelGraph::populateNewGraph()
         return;
     }
     const CurveKernelContext& context = CurveKernelContext::instance();
-    const auto create = [this, &graph](const char* pluginId, const std::string& name) {
+    const auto create = [this, &graph](const std::string& pluginId, const std::string& name) {
         CreateNodeArgs args(pluginId, graph);
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
@@ -362,13 +350,13 @@ CurveKernelGraph::populateNewGraph()
     };
     std::vector<NodePtr> inputs;
     for (int i = 0; i < context.getInputCount(); ++i) {
-        const NodePtr input = create(PLUGINID_KERNEL_GRAPHINPUT, "Input" + std::to_string(i));
+        const NodePtr input = create(kernelContextPluginId(context, KernelContextPlugin::GraphInput), "Input" + std::to_string(i));
         if (input) {
             input->setLabel(context.getInputLabel(i));
             inputs.push_back(input);
         }
     }
-    const NodePtr output = create(PLUGINID_KERNEL_CURVEOUTPUT, std::string());
+    const NodePtr output = create(kernelContextPluginId(context, KernelContextPlugin::Output), std::string());
 
     // Without a GUI the nodes have no size, so a typical one keeps them apart.
     const double fallbackWidth = 120.;
@@ -402,7 +390,7 @@ CurveKernelGraph::getGraphInputCount() const
 bool
 CurveKernelGraph::acceptsResultPlugin(const std::string& pluginId) const
 {
-    return pluginId == PLUGINID_KERNEL_CURVEOUTPUT;
+    return pluginId == kernelContextPluginId(CurveKernelContext::instance(), KernelContextPlugin::Output);
 }
 
 std::string

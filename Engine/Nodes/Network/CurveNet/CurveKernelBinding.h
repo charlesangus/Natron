@@ -38,6 +38,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoKernelBinding.h"
@@ -47,6 +48,8 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
+
+#define kKernelContextIdCurve "curve"
 
 NATRON_NAMESPACE_ENTER
 
@@ -106,6 +109,11 @@ public:
     std::optional<KernelVariable> builtinVariable(std::string_view name) const override;
     KernelBindResult bindAttribute(const KernelAttributeRequest& request) const override;
     void functions(std::string_view name, std::vector<KernelFunctionSignature>& overloads) const override;
+
+    /// Every function signature the binding provides, in table order.
+    static std::vector<KernelFunctionSignature> functionSignatures();
+    /// Every builtin variable the binding provides, with its type, in name order.
+    static std::vector<std::pair<std::string, KernelType>> builtinVariables();
     std::string checkLiteralArgument(const KernelFunctionSignature& function,
                                      std::size_t argument,
                                      const KernelLiteral& value) const override;
@@ -121,6 +129,12 @@ public:
     static const CurveKernelContext& instance();
 
     virtual std::string getName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::string getId() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return kKernelContextIdCurve;
+    }
+
     virtual std::unique_ptr<KernelBinding> createBinding(int domain) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextBuiltin>& getBuiltins() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const std::vector<KernelContextAttribute>& getStandardAttributes() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -134,6 +148,9 @@ public:
 
     // The counts of input 1 are not readable in the language, so its Input node only offers Frame and Time.
     virtual bool hasInputBuiltin(int inputNb, const std::string& name) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::string getOutputDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual std::string getOutputPortHint(const KernelContextAttribute& attribute) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 };
 
 /** @brief One curve of a run: its index in input 0 and the description the run writes. */

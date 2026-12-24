@@ -1187,7 +1187,7 @@ Node::connectInput(const NodePtr & input,
     }
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1278,7 +1278,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     }
     if (curIn) {
         if (!feedsAnyInput(_imp->guiInputs, curIn.get())) {
-            QObject::disconnect(curIn.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+            QObject::disconnect(curIn.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
         }
         curIn->disconnectOutput(useGuiInputs, this);
     }
@@ -1286,7 +1286,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     stampDownstreamViewersOfEdit(this);
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1511,7 +1511,7 @@ Node::disconnectInput(int inputNumber)
     }
 
     if (!feedsAnyInput(_imp->guiInputs, inputShared.get())) {
-        QObject::disconnect(inputShared.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+        QObject::disconnect(inputShared.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
     }
     inputShared->disconnectOutput(useGuiValues, this);
 
@@ -2669,7 +2669,7 @@ Node::appendOwnContextReads(RenderContextReadSet* reads) const
 RenderContextReadSetConstPtr
 Node::getMemoizedContextReads(U64 generation) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::shared_lock<std::shared_mutex> l(_imp->contextReadsMutex);
 
     if (_imp->contextReadsGeneration != generation) {
         return RenderContextReadSetConstPtr();
@@ -2682,7 +2682,7 @@ void
 Node::setMemoizedContextReads(U64 generation,
                               const RenderContextReadSetConstPtr& reads) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::lock_guard<std::shared_mutex> l(_imp->contextReadsMutex);
 
     _imp->contextReadsGeneration = generation;
     _imp->contextReads = reads;

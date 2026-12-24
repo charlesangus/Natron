@@ -80,6 +80,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ActionShortcuts.h" // kShortcutGroupViewer ...
 #include "Gui/ColorSpaceView.h"
 #include "Gui/CurveWidget.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // isMouseShortcut
@@ -1523,6 +1524,7 @@ ViewerGL::drawPersistentMessage()
 void
 ViewerGL::initializeGL()
 {
+    FloatPaneTrace::Scope trace("ViewerGL-initializeGL");
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     // always running in the main thread

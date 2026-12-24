@@ -675,6 +675,28 @@ CurveKernelBinding::functions(std::string_view name,
     }
 }
 
+std::vector<KernelFunctionSignature>
+CurveKernelBinding::functionSignatures()
+{
+    std::vector<KernelFunctionSignature> out;
+    for (const FnEntry& e : functionTable()) {
+        out.push_back(e.signature);
+    }
+
+    return out;
+}
+
+std::vector<std::pair<std::string, KernelType>>
+CurveKernelBinding::builtinVariables()
+{
+    std::vector<std::pair<std::string, KernelType>> out;
+    for (const auto& entry : builtinTable()) {
+        out.emplace_back(std::string(entry.first), KernelType(entry.second.second));
+    }
+
+    return out;
+}
+
 std::string
 CurveKernelBinding::checkLiteralArgument(const KernelFunctionSignature& function,
                                          std::size_t argument,
@@ -751,6 +773,19 @@ CurveKernelContext::hasInputBuiltin(int inputNb,
                                     const std::string& name) const
 {
     return (inputNb <= 0) || (name == "Frame") || (name == "Time");
+}
+
+std::string
+CurveKernelContext::getOutputDescription() const
+{
+    return "The result of the curve kernel: the value connected to V becomes the value of the sample "
+           "the kernel runs on. With nothing connected the sample keeps its value.";
+}
+
+std::string
+CurveKernelContext::getOutputPortHint(const KernelContextAttribute& attribute) const
+{
+    return "The sample's new " + attribute.name + " when connected; with nothing connected the sample keeps its value.";
 }
 
 KernelRunResult

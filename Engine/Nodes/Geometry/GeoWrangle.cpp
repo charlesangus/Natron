@@ -161,6 +161,8 @@ geoWrangleCreateParameters(EffectInstance& effect,
             } else if (call.function == "chramp") {
                 KnobParametricPtr ramp = effect.createParametricKnob(call.name, label, 1);
                 if (ramp) {
+                    // The curve list shows no knob label, only the name of each curve.
+                    ramp->setDimensionName(0, label);
                     StatusEnum first = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 0., 0., eKeyframeTypeLinear);
                     StatusEnum second = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 1., 1., eKeyframeTypeLinear);
                     Q_UNUSED(first);

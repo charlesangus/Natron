@@ -1,0 +1,5 @@
+slang_add_kernel(edgepushvector_init Kernels/edgepushvector.slang ENTRY edgepushvector_init REGISTRY NatronGpu)
+slang_add_kernel(edgepushvector_blur Kernels/edgepushvector.slang ENTRY edgepushvector_blur REGISTRY NatronGpu)
+slang_add_kernel(edgepushvector_gradient Kernels/edgepushvector.slang ENTRY edgepushvector_gradient REGISTRY NatronGpu)
+slang_add_kernel(edgepushvector_push Kernels/edgepushvector.slang ENTRY edgepushvector_push REGISTRY NatronGpu)
+slang_add_kernel(edgepushvector_resolve Kernels/edgepushvector.slang ENTRY edgepushvector_resolve REGISTRY NatronGpu)

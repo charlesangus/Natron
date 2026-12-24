@@ -117,7 +117,7 @@ Node::load(const CreateNodeArgs& args)
          */
         {
             NodeCreationStageLog::Scope stage("pluginInstance");
-            _imp->effect.reset(func.second(thisShared));
+            _imp->publishEffect(EffectInstancePtr(func.second(thisShared)));
         }
         assert(_imp->effect);
         _imp->effect->adoptKnobLifetimes();
@@ -143,7 +143,7 @@ Node::load(const CreateNodeArgs& args)
     } else {
         // ofx plugin
         NodeCreationStageLog::Scope stage("pluginInstanceOfx");
-        _imp->effect = appPTR->createOFXEffect(thisShared, args);
+        _imp->publishEffect(appPTR->createOFXEffect(thisShared, args));
         assert(_imp->effect);
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
     }
@@ -179,7 +179,6 @@ Node::load(const CreateNodeArgs& args)
        Set modifiable props
      */
     refreshDynamicProperties();
-    onOpenGLEnabledKnobChangedOnProject(getApp()->getProject()->isGPURenderingEnabledInProject());
 
     if ( isTrackerNodePlugin() ) {
         _imp->isMultiInstance = true;

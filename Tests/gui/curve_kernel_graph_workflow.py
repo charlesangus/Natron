@@ -168,10 +168,10 @@ try:
         check(cp.connect(S.wave, S.kernel, "in"), "the Curve Kernel Graph reads Wave")
         gt.close_all_panels()
         graph = yield from pg.show_builder(app, S.kernel)
-        inputs = children_of(S.kernel, "kernel_GraphInput")
+        inputs = children_of(S.kernel, "kernel_curve_GraphInput")
         check(len(inputs) == 2, "the kernel graph holds two Input nodes (got %d)" % len(inputs))
         check(not children_of(S.kernel, "kernel_Output"), "the kernel graph holds no geometry Output")
-        outputs = children_of(S.kernel, "kernel_CurveOutput")
+        outputs = children_of(S.kernel, "kernel_curve_Output")
         require(len(outputs) == 1, "the kernel graph holds a curve Output (got %d)" % len(outputs))
         output = outputs[0]
         yield ("sleep", SETTLE_MS)

@@ -718,12 +718,21 @@ setChannelSelect(const NodePtr& node,
     return true;
 }
 
+// A vector is the averaged source coordinate minus the pixel centre, so float rounding follows the
+// coordinate's magnitude (up to the frame width in pixels), not the vector's, which can be near zero.
+ParityTolerance
+vectorLayerTolerance()
+{
+    return ParityTolerance::make(5e-5, 1e-6);
+}
+
 void
 expectFramesMatch(const EndToEndResult& result,
-                  const std::string& what)
+                  const std::string& what,
+                  const ParityTolerance& tolerance = ParityTolerance::resampling())
 {
     ASSERT_EQ(result.cpu.size(), result.gpu.size()) << what;
-    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
     EXPECT_EQ(0u, diff.mismatches) << what << ": worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
 }
 
@@ -849,6 +858,63 @@ protected:
         EXPECT_TRUE(result.ranInRegion(warp)) << what;
         EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the region fell back to the CPU";
         expectFramesMatch(result, what);
+    }
+
+    // Turns warp's Output UV or Output Vector on, writing to its default layer.
+    void enableDataLayer(const NodePtr& warp,
+                         SplineWarp::DataPlaneEnum kind)
+    {
+        ASSERT_TRUE(setKnobValues(warp, (kind == SplineWarp::eDataPlaneUV) ? kSplineWarpParamOutputUV : kSplineWarpParamOutputVector, { 1. }));
+    }
+
+    // Renders warp's data layer of kind, copied into the colour channels by a Shuffle that reads
+    // nothing else of warp, expecting the warp on the GPU and the frame matching the CPU's. The
+    // vector layer's two channels go to R and G.
+    void expectDataLayerRunsOnTheGpu(const NodePtr& source,
+                                     const NodePtr& warp,
+                                     SplineWarp::DataPlaneEnum kind,
+                                     const std::string& what,
+                                     unsigned mipmapLevel = 0)
+    {
+        const ImageLayerDesc layer = SplineWarp::defaultOutputDataLayer(kind);
+        NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+        ASSERT_TRUE(shuffle != nullptr) << what;
+        connectNodes(warp, shuffle, Shuffle::eInputMain, true);
+        const std::pair<const char*, std::string> layers[] = {
+            { kShuffleParamIn1, layer.getLayerID() },
+            { kShuffleParamIn2, layer.getLayerID() },
+            { kShuffleParamOut1, kNatronColorViewRGBA },
+            { kShuffleParamOut2, std::string() },
+        };
+        for (const std::pair<const char*, std::string>& entry : layers) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(entry.first));
+            ASSERT_TRUE(bool(knob)) << what << ": " << entry.first;
+            knob->setLayer(entry.second);
+        }
+        KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+        ASSERT_TRUE(bool(mapping)) << what;
+        for (int c = 0; c < 4; ++c) {
+            mapping->setSource(1, c, (c < layer.getNumComponents()) ? ShuffleSource::makeInput(1, c) : ShuffleSource::makeZero());
+        }
+
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ warp, shuffle }), shuffle, paritySourceWindow(source, kTime, mipmapLevel), kTime,
+                                                     GpuContextReady(), GpuFrameDone(), mipmapLevel);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << what << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(warp)) << what;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(warp->getScriptName_mt_safe())) << what << ": the data layer fell back to the CPU";
+        // The vectors are non-zero where the warp moves a pixel; the UVs are non-zero everywhere.
+        float largest = 0.f;
+        for (std::size_t i = 0; i < result.cpu.size(); ++i) {
+            if ((i % 4) < 2) {
+                largest = std::max(largest, std::abs(result.cpu[i]));
+            }
+        }
+        EXPECT_GT(largest, (kind == SplineWarp::eDataPlaneUV) ? 0.5f : 0.25f) << what << ": the layer is empty";
+        expectFramesMatch(result, what, (kind == SplineWarp::eDataPlaneVector) ? vectorLayerTolerance() : ParityTolerance::resampling());
+        disconnectNodes(warp, shuffle, true);
     }
 };
 
@@ -1422,5 +1488,229 @@ TEST_F(NativeSplineWarpGpuTest, OutputMaskWithAMapFrameMatchesTheCpu)
         }
         EXPECT_GT(largest, 0.5f) << what << ": the mask is empty";
         expectFramesMatch(result, what);
+    }
+}
+
+// A data layer reads neither the Source nor the mask and is never masked or mixed, so it stays on
+// the GPU under a mix, over concatenated warps, and with a Map; a layer of more than four channels
+// stays on the CPU.
+TEST_F(NativeSplineWarpGpuTest, DataPlanesAreEligibleForTheGpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    StagedImageEffect* effect = effectOf(warp);
+    ASSERT_TRUE(effect != NULL);
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 0.4 }));
+
+    for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+        const ImageLayerDesc layer = SplineWarp::defaultOutputDataLayer(kind);
+        const std::string what = layer.getLayerID();
+        GpuQuery q;
+        q.time = kTime;
+        q.plane = layer;
+        q.nComps = layer.getNumComponents();
+        q.bitDepth = eImageBitDepthFloat;
+        q.mix = 0.4;
+        EXPECT_TRUE(effect->canRenderOnGpu(q)) << what << " under a mix";
+        GpuQuery concatenated = q;
+        concatenated.hasConcatenatedInput = true;
+        concatenated.concatenatedSteps = { InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp };
+        EXPECT_TRUE(effect->canRenderOnGpu(concatenated)) << what << " over concatenated warps under a mix";
+        GpuQuery half = q;
+        half.bitDepth = eImageBitDepthHalf;
+        EXPECT_FALSE(effect->canRenderOnGpu(half)) << what << " in half floats";
+        GpuQuery wide = q;
+        wide.nComps = 5;
+        EXPECT_FALSE(effect->canRenderOnGpu(wide)) << what << " with five channels";
+        EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputSource, layer, kTime, ViewIdx(0))) << what;
+        EXPECT_FALSE(effect->readsGpuInput(kSplineWarpInputMask, layer, kTime, ViewIdx(0))) << what;
+    }
+    EXPECT_TRUE(effect->readsGpuInput(kSplineWarpInputSource, ImageLayerDesc::getRGBAComponents(), kTime, ViewIdx(0)));
+
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    const ImageLayerDesc uv = SplineWarp::defaultOutputDataLayer(SplineWarp::eDataPlaneUV);
+    EXPECT_TRUE(effect->readsGpuInput(kSplineWarpInputMap, uv, kTime, ViewIdx(0))) << "a connected Map scales the data layers";
+    GpuQuery q;
+    q.time = kTime;
+    q.plane = uv;
+    q.nComps = 4;
+    q.bitDepth = eImageBitDepthFloat;
+    EXPECT_TRUE(effect->canRenderOnGpu(q)) << "the UV layer with a Map";
+#endif
+}
+
+// Both layers under each solver and filter, the filter leaving them untouched, and at mipmap 1,
+// where the vectors stay in full-resolution pixels.
+TEST_F(NativeSplineWarpGpuTest, DataLayersMatchTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+        enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+        for (Resampler::FilterEnum filter : { Resampler::eFilterImpulse, Resampler::eFilterCubic }) {
+            ASSERT_TRUE(setKnobValues(warp, kResamplerParamFilterType, { (double)filter }));
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << (mesh ? "mesh" : "TPS") << ", filter " << (int)filter << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+        for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+            std::ostringstream what;
+            what << (mesh ? "mesh" : "TPS") << ", mipmap 1, " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+            expectDataLayerRunsOnTheGpu(source, warp, kind, what.str(), 1);
+        }
+    }
+}
+
+// The Map scales the coordinates the layers carry, plain and inverted; the mask and mix, which
+// the colour planes honour, leave the layers as they are on either device.
+TEST_F(NativeSplineWarpGpuTest, DataLayersWithAMapMatchTheCpu)
+{
+    for (bool mesh : { false, true }) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr warp = makeWarp(source, mesh);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(connectMap(warp) != nullptr);
+        enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+        enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+        for (bool invert : { false, true }) {
+            ASSERT_TRUE(setKnobValues(warp, kMapInputParamInvert, { invert ? 1. : 0. }));
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << (mesh ? "mesh" : "TPS") << " with a Map, invert " << invert << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+    }
+
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr warp = makeWarp(source, false);
+    ASSERT_TRUE(source && warp);
+    ASSERT_TRUE(connectMap(warp) != nullptr);
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    NodePtr mask = makeSource();
+    ASSERT_TRUE(mask != nullptr);
+    setParitySourceOrigin(mask, 16, 8);
+    connectNodes(mask, warp, kSplineWarpInputMask, true);
+    ASSERT_TRUE(setChannelSelect(warp, "maskChannel_Mask", "rgba.A"));
+    ASSERT_TRUE(setKnobValues(warp, "enableMask_Mask", { 1. }));
+    ASSERT_TRUE(setKnobValues(warp, kOfxMixParamName, { 0.4 }));
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneUV, "UV layer with a Map, mask and mix");
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneVector, "vector layer with a Map, mask and mix");
+}
+
+// With motion blur both layers average the coordinates of every sub-frame, each scaled by the one
+// Map.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurDataLayersMatchTheCpu)
+{
+    for (bool mapped : { false, true }) {
+        for (bool mesh : { false, true }) {
+            resetProject();
+            NodePtr source = makeSource();
+            NodePtr warp = makeWarp(source, mesh);
+            ASSERT_TRUE(source && warp);
+            if (mapped) {
+                ASSERT_TRUE(connectMap(warp) != nullptr);
+            }
+            enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+            enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+            KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+            ASSERT_TRUE(amount != NULL);
+            amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+            amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+            ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+            ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+            SplineWarp* effect = dynamic_cast<SplineWarp*>(warp->getEffectInstance().get());
+            ASSERT_TRUE(effect != NULL);
+            ASSERT_GT(effect->getRenderTimes(kTime, ViewIdx(0)).size(), 1u);
+            for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+                std::ostringstream what;
+                what << "motion blur, " << (mesh ? "mesh" : "TPS") << (mapped ? " with a Map, " : ", ") << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+                expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+            }
+        }
+    }
+}
+
+// A Source reaching past its format, cropped to it: under Black a coordinate outside the format
+// keeps its place and the UVs' alpha is 0 there, under Stretch it is clamped into the format.
+TEST_F(NativeSplineWarpGpuTest, CroppedDataLayersMatchTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, -8, -8);
+    NodePtr warp = makeNode(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source);
+    ASSERT_TRUE(bool(warp));
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    // A translation by 3 pixels, so pixels near the format's left edge sample from outside it.
+    BezierPtr from = makeQuad(ctx, 20., 15., 16.);
+    BezierPtr to = makeQuad(ctx, 20., 15., 16., 3., 0.);
+    ASSERT_TRUE(from && to);
+    ASSERT_TRUE(bool(ctx->linkWithAlignment(from, to, 0., false)));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    for (bool blackOutside : { true, false }) {
+        ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string(blackOutside ? "black" : "stretch")));
+        for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+            std::ostringstream what;
+            what << "crop, black outside " << blackOutside << ", " << SplineWarp::defaultOutputDataLayer(kind).getLayerID();
+            expectDataLayerRunsOnTheGpu(source, warp, kind, what.str());
+        }
+    }
+    // With the Map scaling the coordinates before the crop.
+    ASSERT_TRUE(connectMap(warp, -8, -8) != nullptr);
+    ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
+    expectDataLayerRunsOnTheGpu(source, warp, SplineWarp::eDataPlaneUV, "crop with a Map, UV layer");
+}
+
+// With motion blur across the Black crop the UVs' alpha follows the averaged coordinate, 0 or 1,
+// on either device. The translation is not a whole number of pixels, so no averaged coordinate
+// falls on the format's edge, where float rounding could decide the two devices differently.
+TEST_F(NativeSplineWarpGpuTest, MotionBlurAcrossTheBlackCropMatchesTheCpu)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, -8, -8);
+    NodePtr warp = makeNode(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source);
+    ASSERT_TRUE(bool(warp));
+    SplineWarpContextPtr ctx = contextOf(warp);
+    ASSERT_TRUE(bool(ctx));
+    BezierPtr from = makeQuad(ctx, 20., 15., 16.);
+    BezierPtr to = makeQuad(ctx, 20., 15., 16., 5.3, 0.);
+    ASSERT_TRUE(from && to);
+    ASSERT_TRUE(bool(ctx->linkWithAlignment(from, to, 0., false)));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamCropToFormat, { 1. }));
+    ASSERT_TRUE(setKnobValue(warp, kEdgeModeParam, std::string("black")));
+    enableDataLayer(warp, SplineWarp::eDataPlaneUV);
+    enableDataLayer(warp, SplineWarp::eDataPlaneVector);
+    KnobDouble* amount = dynamic_cast<KnobDouble*>(warp->getKnobByName(kSplineWarpParamAmount).get());
+    ASSERT_TRUE(amount != NULL);
+    amount->setValueAtTime(kTime, 0., ViewSpec::all(), 0);
+    amount->setValueAtTime(kTime + 1., 1., ViewSpec::all(), 0);
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamMotionBlur, { 1. }));
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamShutter, { 1. }));
+    SplineWarp* effect = dynamic_cast<SplineWarp*>(warp->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_GT(effect->getRenderTimes(kTime, ViewIdx(0)).size(), 1u);
+    for (SplineWarp::DataPlaneEnum kind : { SplineWarp::eDataPlaneUV, SplineWarp::eDataPlaneVector }) {
+        expectDataLayerRunsOnTheGpu(source, warp, kind, std::string("motion blur across the Black crop, ") + SplineWarp::defaultOutputDataLayer(kind).getLayerID());
     }
 }

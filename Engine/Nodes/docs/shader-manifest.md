@@ -126,6 +126,10 @@ Optional renderer metadata, kept so later milestones need not regenerate:
   or volume shader (lights, light filters, cameras, geometry, sets, render outputs). The `Test*`
   classes MoonRay builds for its own unit tests (`TestInputsMap`, `TestColorOutputMap`, ...) are
   not user shaders and are left out too.
+- MoonRay `ND_*` classes (materialx_shaders) are MaterialX translation backends, reached through
+  the MaterialX translation rather than as shader nodes.
+- Cycles `mx_*` nodes are MaterialX translation backends, reached through the MaterialX
+  translation rather than as shader nodes.
 
 ## Layout tables
 

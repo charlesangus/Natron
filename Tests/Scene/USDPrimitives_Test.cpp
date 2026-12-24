@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -252,6 +253,62 @@ TEST_F(USDPrimitivesTest, ANewCardInA2To1ProjectIsTwoByOneInTheWorld)
     EXPECT_NEAR(1., extent.GetSize()[1], 1e-6);
     EXPECT_NEAR(0., extent.GetSize()[2], 1e-6);
     EXPECT_NEAR(0., extent.GetMidpoint().GetLength(), 1e-6);
+}
+
+TEST_F(USDPrimitivesTest, CubeFacesEachOwnACellOfAThreeByTwoStAtlas)
+{
+    const int segmentSets[2][3] = { { 2, 2, 2 }, { 2, 3, 4 } };
+    for (const auto& segments : segmentSets) {
+        const PrimitiveMesh cube = PrimitiveMeshes::buildCube(PXR_NS::GfVec3d(1., 2., 3.), segments, SceneMetadata::eUpAxisY);
+        const std::size_t faceCount = cube.faceVertexCounts.size();
+        const std::size_t expectedFaces = (std::size_t)(2 * (segments[0] * segments[1] + segments[1] * segments[2] + segments[0] * segments[2]));
+        ASSERT_EQ(expectedFaces, faceCount);
+
+        // Faces are authored face by face in the order +X, -X, +Y, -Y, +Z, -Z, three to a row.
+        const int faceSegments[6] = { segments[2] * segments[1], segments[2] * segments[1], segments[0] * segments[2],
+                                      segments[0] * segments[2], segments[0] * segments[1], segments[0] * segments[1] };
+        std::size_t corner = 0;
+        std::size_t face = 0;
+        float cells[6][4];
+        for (int f = 0; f < 6; ++f) {
+            const float u0 = (float)(f % 3) / 3.f;
+            const float v0 = (float)(f / 3) / 2.f;
+            float minU = 2.f, minV = 2.f, maxU = -1.f, maxV = -1.f;
+            for (int q = 0; q < faceSegments[f]; ++q, ++face) {
+                for (int c = 0; c < cube.faceVertexCounts[face]; ++c, ++corner) {
+                    const PXR_NS::GfVec2f uv = cube.st[cube.stIndices[corner]];
+                    EXPECT_GE(uv[0], u0 - 1e-6f) << f;
+                    EXPECT_LE(uv[0], u0 + 1.f / 3.f + 1e-6f) << f;
+                    EXPECT_GE(uv[1], v0 - 1e-6f) << f;
+                    EXPECT_LE(uv[1], v0 + 0.5f + 1e-6f) << f;
+                    minU = std::min(minU, uv[0]);
+                    maxU = std::max(maxU, uv[0]);
+                    minV = std::min(minV, uv[1]);
+                    maxV = std::max(maxV, uv[1]);
+                }
+            }
+            // The face's st spans its whole cell.
+            EXPECT_NEAR(u0, minU, 1e-6f) << f;
+            EXPECT_NEAR(u0 + 1.f / 3.f, maxU, 1e-6f) << f;
+            EXPECT_NEAR(v0, minV, 1e-6f) << f;
+            EXPECT_NEAR(v0 + 0.5f, maxV, 1e-6f) << f;
+            cells[f][0] = minU;
+            cells[f][1] = maxU;
+            cells[f][2] = minV;
+            cells[f][3] = maxV;
+        }
+        EXPECT_EQ(faceCount, face);
+        EXPECT_EQ((std::size_t)cube.faceVertexIndices.size(), corner);
+
+        // No two faces' extents overlap in the interior.
+        for (int a = 0; a < 6; ++a) {
+            for (int b = a + 1; b < 6; ++b) {
+                const bool apartU = (cells[a][1] <= cells[b][0] + 1e-6f) || (cells[b][1] <= cells[a][0] + 1e-6f);
+                const bool apartV = (cells[a][3] <= cells[b][2] + 1e-6f) || (cells[b][3] <= cells[a][2] + 1e-6f);
+                EXPECT_TRUE(apartU || apartV) << a << " overlaps " << b;
+            }
+        }
+    }
 }
 
 TEST_F(USDPrimitivesTest, RenamingTheNodeMovesThePrim)

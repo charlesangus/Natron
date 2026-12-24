@@ -70,6 +70,16 @@ using CurveNetOperatorTest::makeCurve;
 using CurveNetOperatorTest::makeSet;
 using CurveNetOperatorTest::namesOf;
 
+namespace {
+
+std::string
+curvePluginId(KernelContextPlugin kind)
+{
+    return kernelContextPluginId(CurveKernelContext::instance(), kind);
+}
+
+} // namespace
+
 class CurveKernelGraphTest
     : public BaseTest {
 protected:
@@ -281,10 +291,10 @@ TEST_F(CurveKernelGraphTest, Shell)
 {
     EXPECT_EQ(2, _graph->getNInputs());
     EXPECT_EQ(std::vector<std::string>({ "in", "in1" }), graph()->getPorts());
-    EXPECT_TRUE(bool(innerOf(PLUGINID_KERNEL_GRAPHINPUT)));
-    EXPECT_TRUE(bool(innerOf(PLUGINID_KERNEL_CURVEOUTPUT)));
+    EXPECT_TRUE(bool(innerOf(curvePluginId(KernelContextPlugin::GraphInput))));
+    EXPECT_TRUE(bool(innerOf(curvePluginId(KernelContextPlugin::Output))));
     EXPECT_FALSE(bool(innerOf(PLUGINID_KERNEL_OUTPUT)));
-    EXPECT_EQ(innerOf(PLUGINID_KERNEL_CURVEOUTPUT), graph()->getResultNode());
+    EXPECT_EQ(innerOf(curvePluginId(KernelContextPlugin::Output)), graph()->getResultNode());
     EXPECT_EQ(&CurveKernelContext::instance(), &graph()->getKernelContext());
 
     const KnobStringPtr scope = std::dynamic_pointer_cast<KnobString>(_graph->getKnobByName(kCurveKernelGraphParamScope));
@@ -297,7 +307,7 @@ TEST_F(CurveKernelGraphTest, InnerContextNodesOfferTheCurveBuiltins)
 {
     const std::vector<std::string> expected = { "I", "C", "NumSamples", "NumCurves", "Frame", "Time", "V" };
     const std::vector<std::string> expectedInput1 = { "Frame", "Time", "V" };
-    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
+    const NodePtr contextNode = createInner(curvePluginId(KernelContextPlugin::Context));
     ASSERT_TRUE(bool(contextNode));
     const std::vector<NodePtr> nodes = { contextNode, graph()->getGroupInputNode(0), graph()->getGroupInputNode(1) };
     for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -366,7 +376,7 @@ TEST_F(CurveKernelGraphTest, InputVFeedsTheKernel)
 TEST_F(CurveKernelGraphTest, ContextFrameFeedsTheKernel)
 {
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 0., 0., 0., 0. }, 24., 3.) });
-    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
+    const NodePtr contextNode = createInner(curvePluginId(KernelContextPlugin::Context));
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "V");
     ASSERT_TRUE(bool(contextNode) && bool(write));
     ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, contextNode, "Frame"));
@@ -546,7 +556,7 @@ TEST_F(CurveKernelGraphTest, SaveLoadRoundTrip)
 
 TEST_F(CurveKernelGraphTest, OutputHasOnlyV)
 {
-    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    const NodePtr output = innerOf(curvePluginId(KernelContextPlugin::Output));
     ASSERT_TRUE(bool(output));
     const NetworkNode* const effect = networkOf(output);
     ASSERT_TRUE(effect != nullptr);
@@ -559,7 +569,7 @@ TEST_F(CurveKernelGraphTest, OutputHasOnlyV)
     EXPECT_TRUE(effect->getOutputPorts().empty());
 
     std::string reason;
-    EXPECT_TRUE(graph()->refusesNewNode(PLUGINID_KERNEL_CURVEOUTPUT, &reason));
+    EXPECT_TRUE(graph()->refusesNewNode(curvePluginId(KernelContextPlugin::Output), &reason));
     EXPECT_FALSE(reason.empty());
     reason.clear();
     EXPECT_TRUE(graph()->refusesNewNode(PLUGINID_KERNEL_OUTPUT, &reason));
@@ -576,7 +586,7 @@ TEST_F(CurveKernelGraphTest, GeometryKernelGraphOutputUnchanged)
     ASSERT_TRUE(inner && builder);
     NodePtr output;
     for (const NodePtr& node : inner->getNodes()) {
-        EXPECT_NE(std::string(PLUGINID_KERNEL_CURVEOUTPUT), node->getPluginID());
+        EXPECT_NE(curvePluginId(KernelContextPlugin::Output), node->getPluginID());
         if (node->getPluginID() == PLUGINID_KERNEL_OUTPUT) {
             output = node;
         }
@@ -586,9 +596,9 @@ TEST_F(CurveKernelGraphTest, GeometryKernelGraphOutputUnchanged)
     EXPECT_EQ(std::vector<std::string>({ "P", "N", "Cd", "v", "force", "id" }), outputPortsOf(output));
 
     std::string reason;
-    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_KERNEL_CURVEOUTPUT, &reason));
+    EXPECT_TRUE(builder->refusesNewNode(curvePluginId(KernelContextPlugin::Output), &reason));
     EXPECT_FALSE(reason.empty());
-    EXPECT_FALSE(bool(create(PLUGINID_KERNEL_CURVEOUTPUT, inner)));
+    EXPECT_FALSE(bool(create(curvePluginId(KernelContextPlugin::Output), inner)));
 }
 
 TEST_F(CurveKernelGraphTest, OutputVDoublesEachSample)
@@ -596,7 +606,7 @@ TEST_F(CurveKernelGraphTest, OutputVDoublesEachSample)
     const std::vector<double> samples = { 0.15625, -3.75, 65536.5, -7., 0. };
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples) });
     const NodePtr multiply = createInner("kernel_Multiply");
-    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    const NodePtr output = innerOf(curvePluginId(KernelContextPlugin::Output));
     ASSERT_TRUE(bool(multiply) && bool(output));
     choose(multiply, kKernelNodeParamSignature, "float");
     ASSERT_TRUE(connect(multiply, "input1", graph()->getGroupInputNode(0), "V"));
@@ -622,7 +632,7 @@ TEST_F(CurveKernelGraphTest, UnconnectedOutputLeavesV)
     // Values a float cannot hold, so that a sample sent through the kernel would come back changed.
     const std::vector<double> samples = { 0.1, -3.3, 123.456, 2. / 3. };
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", samples, 48., 3.), makeCurve("ty", { 7. }) });
-    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    const NodePtr output = innerOf(curvePluginId(KernelContextPlugin::Output));
     ASSERT_TRUE(bool(output));
     ASSERT_EQ(std::vector<std::string>({ "V" }), outputPortsOf(output));
     ASSERT_FALSE(bool(networkInputOf(*output, 0)));
@@ -638,8 +648,8 @@ TEST_F(CurveKernelGraphTest, OutputWinsOverWriteAttributeV)
     const CurveNetSampleSetConstPtr input = makeSet({ makeCurve("tx", { 1., 2., 4., 8. }, 24., 3.) });
     const NodePtr multiply = createInner("kernel_Multiply");
     const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "V");
-    const NodePtr contextNode = createInner(PLUGINID_KERNEL_CONTEXT);
-    const NodePtr output = innerOf(PLUGINID_KERNEL_CURVEOUTPUT);
+    const NodePtr contextNode = createInner(curvePluginId(KernelContextPlugin::Context));
+    const NodePtr output = innerOf(curvePluginId(KernelContextPlugin::Output));
     ASSERT_TRUE(multiply && write && contextNode && output);
     choose(multiply, kKernelNodeParamSignature, "float");
     ASSERT_TRUE(connect(multiply, "input1", graph()->getGroupInputNode(0), "V"));

@@ -34,6 +34,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -98,11 +100,24 @@ NetworkBuilder::supportsTarget(const std::string& target) const
 }
 
 bool
+NetworkBuilder::hostsKernelContextOf(const std::string& pluginId) const
+{
+    const KernelContextProvider* provider = dynamic_cast<const KernelContextProvider*>(this);
+    const NodePtr node = getNode();
+    const KernelContext* context = provider ? &provider->getKernelContext() : (node ? findKernelContext(node->getGroup()) : nullptr);
+
+    return kernelContextHostsPlugin(context, pluginId);
+}
+
+bool
 NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 {
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first != pluginId) {
             continue;
+        }
+        if (!hostsKernelContextOf(pluginId)) {
+            return false;
         }
         for (const std::string& target : registered.second) {
             if (supportsTarget(target)) {
@@ -323,7 +338,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "A curve network takes no image input.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)) {
+        if (!hostsKernelContextOf(pluginId)) {
+            why = layout->label + " nodes of another kind of kernel graph cannot be created in this one.";
+        } else if (supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)) {
             why = "A curve network holds curve nodes only, not " + layout->label + " nodes.";
         } else if (!supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)
                    && std::find(layout->targets.begin(), layout->targets.end(), std::string(kCurveNetTarget)) != layout->targets.end()) {

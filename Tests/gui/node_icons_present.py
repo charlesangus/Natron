@@ -34,15 +34,16 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
+    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte",
+    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
+    "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
     "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
     "VDBWrite", "VolumeWrangle",
 })
 
-# These register through a shader layout or a getPluginID() override, not a NodeSpec.
+# These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.
 NOT_NODESPEC = frozenset({
     "PLUGINID_NATRON_SHADEROUTPUT", "PLUGINID_NATRON_SHADERPARAMETER", "PLUGINID_NATRON_USDMATERIALBUILDER",
     "PLUGINID_NATRON_CURVENETWORK", "PLUGINID_CURVE_OUTPUT", "PLUGINID_CURVE_CONSTANT",
@@ -53,7 +54,12 @@ NOT_NODESPEC = frozenset({
     "PLUGINID_CURVE_SWITCH", "PLUGINID_CURVE_MERGE", "PLUGINID_CURVE_MATH", "PLUGINID_CURVE_BLEND",
     "PLUGINID_CURVE_LAYERMIX", "PLUGINID_CURVE_WRANGLE", "PLUGINID_CURVE_EXPRESSION", "PLUGINID_CURVE_KERNELGRAPH",
     "PLUGINID_CURVE_VIEWER",
-    "PLUGINID_KERNEL_CURVEOUTPUT",
+    "PLUGINID_NATRON_GEOKERNELGRAPH", "PLUGINID_NATRON_PARTICLEKERNELGRAPH",
+    "PLUGINID_KERNEL_CODE", "PLUGINID_KERNEL_CONTEXT", "PLUGINID_KERNEL_FORLOOPBEGIN",
+    "PLUGINID_KERNEL_FORLOOPEND", "PLUGINID_KERNEL_GRAPHINPUT", "PLUGINID_KERNEL_GROUP", "PLUGINID_KERNEL_GROUPINPUT",
+    "PLUGINID_KERNEL_GROUPOUTPUT", "PLUGINID_KERNEL_OUTPUT", "PLUGINID_KERNEL_PARAMETER", "PLUGINID_KERNEL_RAMP",
+    "PLUGINID_KERNEL_READATTRIBUTE", "PLUGINID_KERNEL_READFROMINPUT", "PLUGINID_KERNEL_WHILELOOPBEGIN",
+    "PLUGINID_KERNEL_WHILELOOPEND", "PLUGINID_KERNEL_WRITEATTRIBUTE",
 })
 CURVE_PREFIX = "curve_"
 # The Output and the Curve Viewer every curve network makes for itself are not offered in its menus.

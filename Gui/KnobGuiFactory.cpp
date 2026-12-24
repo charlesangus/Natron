@@ -121,6 +121,7 @@ KnobGuiFactory::loadBultinKnobs()
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobParametric, KnobGuiParametric>() );
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobPath, KnobGuiPath>() );
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobLayers, KnobGuiLayers>() );
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobRowTable, KnobGuiRowTable>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobRenderVars, KnobGuiRenderVars>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobAttributeRules, KnobGuiAttributeRules>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobChannelSet, KnobGuiChannelSet>());

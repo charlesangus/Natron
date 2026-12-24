@@ -113,6 +113,11 @@ public:
         return false;
     }
 
+    virtual bool drawsDanglingEdges() const OVERRIDE
+    {
+        return false;
+    }
+
     virtual ConnectorHit hitTest(const QPointF& scenePos,
                                  double grabRadius,
                                  double danglingGrabRadius) const OVERRIDE;

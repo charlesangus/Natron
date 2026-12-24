@@ -499,6 +499,46 @@ TEST(GeoWrangleGpuTest, FullNoiseMatchesTheCpu)
     }
 }
 
+// curlnoise() differentiates the same Perlin basis as the CPU by the same central difference, so it
+// matches to fullnoise()'s tolerance over every position type and argument count.
+TEST(GeoWrangleGpuTest, CurlNoiseMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoKernelParameters parameters = testParameters();
+    const GeoDetail input = makePoints(kPointCount);
+    const GeoDetail* inputs[] = { &input };
+    const GeoKernelRunOptions options = runOptions(parameters);
+    const Snippet cases[] = {
+        { "v@a = curlnoise(@P * 0.37); v@b = curlnoise(@P.x * 0.61); v@c = curlnoise(set(@P.x * 0.3, @P.y * 0.5));", { "a", "b", "c" } },
+        { "vector4 q = set(@P.x * 0.37, @P.y * 0.61, @P.z * 0.29, @Time); v@d = curlnoise(q, 2); v@e = curlnoise(q, 3, 2.5); "
+          "v@f = curlnoise(q, 6, 1.9, 0.4);",
+          { "d", "e", "f" } },
+        { "vector p = @P * 0.43; v@g = curlnoise(p, 1 + @ptnum % 5, 2.07, 0.55); v@h = curlnoise(p, 99, 2, -0.5); "
+          "v@k = curlnoise(p, -3, 2, 0.5);",
+          { "g", "h", "k" } },
+        { "float z = @ptnum * 0; v@nan = curlnoise(@P / z); v@big = curlnoise(@P * 0.2, 16, 1e6, 2);", { "nan", "big" } },
+    };
+    for (const Snippet& s : cases) {
+        KernelProgram program;
+        if (!compileSnippet(s.source, parameters, program)) {
+            continue;
+        }
+        const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelGpuTarget());
+        ASSERT_TRUE(plan.runsOnGpu()) << s.source << ": " << plan.cpuOnlyReason;
+        const GeoKernelRunResult cpu = geoKernelRun(program, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+        ASSERT_EQ(KernelRunStatus::eDone, cpu.status) << s.source << ": " << cpu.error;
+        const GeoKernelGpuRunResult gpu = geoKernelRunGpu(program, plan, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs),
+                                                          options, &runtime->runtime());
+        ASSERT_EQ(KernelRunStatus::eDone, gpu.result.status) << s.source << ": " << gpu.result.error;
+        EXPECT_TRUE(gpu.ranOnGpu) << s.source << ": " << gpu.fallback;
+        EXPECT_TRUE(gpu.fallback.empty()) << s.source << ": " << gpu.fallback;
+        expectSame(cpu.detail, gpu.result.detail, s);
+    }
+}
+
 TEST(GeoWrangleGpuTest, APlanThatStoresNothingReturnsTheInput)
 {
     std::unique_ptr<GpuParityRuntime> runtime;

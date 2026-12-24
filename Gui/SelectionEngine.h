@@ -106,6 +106,14 @@ public:
     // Highlighted by the engine's own highlight, which the render params' highlight turns on.
     void setComponentSelection(const PXR_NS::HdSelectionSharedPtr& selection);
 
+    /**
+     * @brief Sends Hydra the stage edits made since the last Render(), as Render() would first, so
+     * that the scene can be read before it. Until then the prims an edit recomposed or removed stay
+     * cached downstream of the stage, and reading one dereferences an expired UsdPrim, which
+     * throws. Nothing before the first Render(), which takes the stage in whole.
+     **/
+    void applyStageEdits(const PXR_NS::UsdImagingGLRenderParams& params);
+
 private:
     SelectionEngine(SceneSelectionTasks::Arming&& arming,
                     const Parameters& parameters);

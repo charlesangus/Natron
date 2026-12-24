@@ -759,6 +759,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphCycleAnchorLinks "cycleAnchorLinks"
 #define kShortcutDescActionGraphCycleAnchorLinks "Cycle Anchor Links"
 
+#define kShortcutIDActionGraphFindAnchor "findAnchor"
+#define kShortcutDescActionGraphFindAnchor "Find Anchor"
+
+#define kShortcutIDActionGraphLinkToAnchor "linkToAnchor"
+#define kShortcutDescActionGraphLinkToAnchor "Link To Anchor"
+
 #define kShortcutIDActionGraphNavigateBack "navigateBack"
 #define kShortcutDescActionGraphNavigateBack "Navigate Back"
 

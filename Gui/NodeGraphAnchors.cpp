@@ -438,6 +438,30 @@ NodeGraph::createAnchorLink()
 }
 
 void
+NodeGraph::createLinkToAnchor(const NodeGuiPtr& anchor,
+                              const QPointF& scenePos)
+{
+    const QString title = tr("Link To Anchor");
+
+    if (!isAnchorNode(anchor)) {
+        return;
+    }
+    const NodeGuiPtr link = createConnectedNode(this, PLUGINID_NATRON_LINK, std::string(), anchor);
+
+    if (!link) {
+        Notifications::error(title.toStdString(), tr("The link could not be created.").toStdString());
+
+        return;
+    }
+    const QSize size = link->getSize();
+
+    link->refreshPosition(scenePos.x() - size.width() / 2., scenePos.y() - size.height() / 2., true);
+    pushUndoCommand(new AddMultipleNodesCommand(this, link), NodesGuiList(1, link));
+    clearSelection();
+    selectNode(link, false);
+}
+
+void
 NodeGraph::createLocalLink()
 {
     const QString title = tr("Create Local Link");

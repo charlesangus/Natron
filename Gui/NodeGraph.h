@@ -588,6 +588,9 @@ public Q_SLOTS:
 
     void popFindDialog( const QPoint& pos = QPoint(0, 0) );
 
+    // mode is an AnchorPicker::Mode.
+    void popAnchorPicker(int mode);
+
     void renameNode();
 
     void createAnchor();
@@ -606,6 +609,15 @@ public Q_SLOTS:
     // With an anchor or one of its links selected, jumps to the next of the anchor's links, in
     // graph order, then back to the anchor.
     void cycleAnchorLinks();
+
+    // Opens the anchor picker at the cursor to jump to its pick.
+    void findAnchor();
+
+    // Opens the anchor picker at the cursor to create a Link to its pick there.
+    void linkToAnchor();
+
+    // Creates a Link to the anchor centred on scenePos, as one undo step, and selects it.
+    void createLinkToAnchor(const NodeGuiPtr& anchor, const QPointF& scenePos);
 
     void onFindNodeDialogFinished();
 

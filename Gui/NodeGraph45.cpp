@@ -52,6 +52,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
+#include "Gui/AnchorPicker.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/DialogButtonBox.h"
 #include "Gui/Gui.h"
@@ -204,6 +205,31 @@ NodeGraph::popFindDialog(const QPoint& p)
     dialog->move( realPos.x(), realPos.y() );
     dialog->raise();
     dialog->show();
+}
+
+void
+NodeGraph::findAnchor()
+{
+    popAnchorPicker(AnchorPicker::eModeFind);
+}
+
+void
+NodeGraph::linkToAnchor()
+{
+    popAnchorPicker(AnchorPicker::eModeLink);
+}
+
+void
+NodeGraph::popAnchorPicker(int mode)
+{
+    const QPoint cursor = QCursor::pos();
+    const QPointF scenePos = mapToScene(mapFromGlobal(cursor));
+    AnchorPicker* picker = new AnchorPicker(this, static_cast<AnchorPicker::Mode>(mode), scenePos, this);
+    const QSize size = picker->sizeHint();
+
+    picker->move(cursor.x() - size.width() / 2, cursor.y() - size.height() / 2);
+    picker->raise();
+    picker->show();
 }
 
 void

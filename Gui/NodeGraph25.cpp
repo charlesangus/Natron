@@ -699,6 +699,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         jumpToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, modifiers, key)) {
         cycleAnchorLinks();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, modifiers, key)) {
+        findAnchor();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, modifiers, key)) {
+        linkToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
         pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {

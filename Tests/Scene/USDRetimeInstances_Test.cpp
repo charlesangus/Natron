@@ -54,6 +54,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoFile.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRetimeInstances.h"
@@ -833,4 +834,60 @@ TEST_F(USDRetimeInstancesTest, UnchangedInputsAreNotReadAgain)
     ASSERT_TRUE(bool(changed));
     EXPECT_EQ(first + 1, effect->getReadCount());
     EXPECT_NEAR(-3., prototypeXOf(changed, 0, 1.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, AnOutputStaysAsItWasAfterACookAtAnotherFrame)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(sceneOf(6, true));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamRetimeUsing, "randomValues");
+    setInt(node, kUSDRetimeInstancesParamFrameOffsetVariations, 24);
+    setDouble(node, kUSDRetimeInstancesParamFrameOffsetMin, 0.);
+    setDouble(node, kUSDRetimeInstancesParamFrameOffsetMax, 23.);
+
+    const auto cook = [&node](double frame,
+                              ScenePayload* payload) {
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0), SceneEvaluationContext()), payload, &error))
+            << error;
+    };
+    ScenePayload first;
+    cook(1., &first);
+    ASSERT_TRUE(first.getImpl());
+    const PXR_NS::SdfLayerRefPtr firstLayer = first.getImpl()->top.layer;
+    ASSERT_TRUE(bool(firstLayer));
+    std::string firstText;
+    ASSERT_TRUE(firstLayer->ExportToString(&firstText));
+    const PXR_NS::UsdStageRefPtr firstStage = SceneOps::compose(first);
+    ASSERT_TRUE(bool(firstStage));
+    const PXR_NS::VtIntArray firstIndices = protoIndicesOf(firstStage, 1.);
+    ASSERT_EQ(6u, firstIndices.size());
+    const std::vector<PXR_NS::SdfPath> firstPrototypes = prototypesOf(firstStage);
+    ASSERT_GT(firstPrototypes.size(), 1u);
+    std::vector<double> firstX;
+    for (std::size_t i = 0; i < firstIndices.size(); ++i) {
+        firstX.push_back(prototypeXOf(firstStage, i, 13.));
+    }
+
+    ScenePayload second;
+    cook(13., &second);
+    ASSERT_TRUE(second.getImpl());
+    // The output does not depend on the frame, so the second cook hands back the same layer.
+    EXPECT_EQ(PXR_NS::get_pointer(firstLayer), PXR_NS::get_pointer(second.getImpl()->top.layer));
+    EXPECT_TRUE(first.isSameStack(second));
+
+    std::string afterText;
+    ASSERT_TRUE(firstLayer->ExportToString(&afterText));
+    EXPECT_EQ(firstText, afterText);
+    EXPECT_FALSE(firstLayer->PermissionToEdit());
+    const PXR_NS::UsdPrim container = firstStage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst/RetimedPrototypes"));
+    ASSERT_TRUE(container.IsValid());
+    EXPECT_EQ(firstIndices, protoIndicesOf(firstStage, 1.));
+    EXPECT_EQ(firstPrototypes, prototypesOf(firstStage));
+    for (std::size_t i = 0; i < firstIndices.size(); ++i) {
+        EXPECT_DOUBLE_EQ(firstX[i], prototypeXOf(firstStage, i, 13.));
+    }
 }

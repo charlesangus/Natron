@@ -85,7 +85,7 @@ jobs:
       CCACHE_MAXSIZE: 3G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
+      # Split DWARF and mold (NATRON_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
       # link from ~14 GB peak to ~6.5 GB; one link at a time keeps it clear of the compiles running beside it.
       NATRON_LINK_JOBS: 1
 
@@ -304,6 +304,7 @@ jobs:
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      # Split DWARF and mold (NATRON_LINK_LOW_MEMORY) also apply to this RelWithDebInfo link.
       NATRON_LINK_JOBS: 1
 
     steps:

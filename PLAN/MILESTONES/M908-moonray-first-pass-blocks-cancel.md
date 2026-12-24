@@ -247,6 +247,7 @@ Verbatim from the inbox; the non-MoonRay retries in them are also M1015 - Gate F
 - **51469072339:** M785 gate 5 (bf2f223a59). Large 42 s, failed again on rerun: both.
 - **51472111798:** M779 gate 2 (ee1d2760b8). Large 1.119 s against 1 s: both. Under investigation on that lane.
 - **51481208742:** F52 main-sync gate (a76449ca6b). `USDRenderMoonRayTest` retry, case not named.
+- **51503333554:** M952 gate, shard 2 (1fd3bb32bd). `USDRenderMoonRayTest` retry, case not named.
 ## Findings
 
 Commands (e311ba984a): `tools/ci/remote/build.sh release --tests --ctest-regex '^RenderProfileReportSelfTest$' --repeat-test '^Probe\.USDRenderMoonRayTest$:<N>' --repeat-parallel <P> [--repeat-no-load] --repeat-env NATRON_MOONRAY_PASS_TRACE=1 --repeat-env NATRON_TEST_HDM_LOG=1 --repeat-env NATRON_REPEAT_KEEP_GOING=1 --repeat-env NATRON_TEST_PROBE=1 --repeat-env NATRON_REPEAT_GTEST_EXCLUDE=USDRenderMoonRayTest.HeavySceneTimingProbe`. Loaded = run 51480953552 (P=4 with test.sh load, N=20). Idle = P=1 `--repeat-no-load`, N=10. Raw logs kept under the main checkout's .local/tmp/ne4-m908-run{A-loaded,B-idle}/.

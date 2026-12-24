@@ -106,3 +106,4 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-24 — (user) Back and Forward are Alt+Z and Alt+Shift+Z, replacing Alt+Left and Alt+Right.
 - 2026-12-24 — (user) Anchor and Link tiles should look more distinct from regular nodes. This is done in this milestone as task P4.T1, since M900 has merged.
 - 2026-12-24 — Tile look: Anchor, Link and Local Link are pill-shaped, with a 2 px outline in a tint of the anchor colour (dotted for Local Link) and a dark disc on the left holding an anchor or chain symbol. Edges end on the rounded outline. Orphaned links stay grey, with the symbol dimmed.
+- 2026-12-24 — PM reading of "Backdrops with a non-empty label": the picker shows the Backdrop's body text (`Label` knob, rich text converted to plain, first non-empty line). It falls back to the header Name label (`label`, `kUserLabelKnobName`), and Backdrops with both empty are skipped. Fix in faf43c03ee.

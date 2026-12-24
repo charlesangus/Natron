@@ -32,7 +32,7 @@ References (2026-12-05):
   - approach: Every knob above. Rewrite `protoIndices` for the selected instances (time samples at `getSampleFrames()` when the input varies) and append the new prototype targets. For native instances, author the new reference with `instanceable` kept. Layer offsets come from Frame Offset and Time Scale.
   - verify: gtests. By Instance `/inst[2 4]` to a referenced file makes those two use the new prototype index while the rest are unchanged. By Prototype switches all of prototype 0. Frame Offset 10 authors the offset on the new prototype's reference. Native Instances retarget.
   - size: L
-- [ ] M790.P1.T2 — GUI check and parameter audit
+- [x] M790.P1.T2 — GUI check and parameter audit (dceb6a10aa; audit in .local/tmp/m790-param-audit.md for the PR body)
   - files: `Tests/gui/m790_assign_prototypes.py` (new); audit in the PR body
   - approach: A GUI script that picks instances in the viewer into the node and renders. Tabulate every Solaris parameter against its knob.
   - verify: In the Xvfb script, picked instances change shape in the viewer render. The audit covers every heading in the doc.

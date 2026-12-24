@@ -119,8 +119,8 @@ if(NATRON_LINK_LOW_MEMORY AND CMAKE_BUILD_TYPE MATCHES "^(debug|Debug|DEBUG|relw
         list(APPEND _natron_lowmem_link_flags ${_natron_lowmem_gz})
     endif()
 
-    add_compile_options("$<$<AND:$<CONFIG:Debug,RelWithDebInfo>,$<COMPILE_LANGUAGE:C,CXX>>:${_natron_lowmem_compile_flags}>")
-    add_link_options("$<$<CONFIG:Debug,RelWithDebInfo>:${_natron_lowmem_link_flags}>")
+    add_compile_options("$<$<AND:$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>,$<COMPILE_LANGUAGE:C,CXX>>:${_natron_lowmem_compile_flags}>")
+    add_link_options("$<$<OR:$<CONFIG:Debug>,$<CONFIG:RelWithDebInfo>>:${_natron_lowmem_link_flags}>")
     string(REPLACE ";" " " _natron_lowmem_compile_text "${_natron_lowmem_compile_flags}")
     string(REPLACE ";" " " _natron_lowmem_link_text "${_natron_lowmem_link_flags}")
     message(STATUS "Low-memory link: ${_natron_lowmem_linker}; compile ${_natron_lowmem_compile_text}; link ${_natron_lowmem_link_text}")

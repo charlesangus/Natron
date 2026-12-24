@@ -31,7 +31,6 @@
 # scratch tree (build.sh with the option OFF, ccache off), and --build-dir itself
 # is measured as a single "as configured" row, labelled with the linker CMake chose.
 # A --build-dir configured with the option OFF is used as the baseline directly.
-# The option applies to debug and release trees alike.
 #
 # Options measured on the baseline tree: GNU ld; -Wl,--no-keep-memory; that plus
 # -Wl,--reduce-memory-overheads; -fuse-ld=lld; -fuse-ld=mold. lld and mold come
@@ -221,8 +220,7 @@ BAD_ROWS=0
 SYMBOLS_LINE=""
 
 # Resolve a code address of the freshly linked binary back to a source line. With
-# -gsplit-dwarf the line tables live in the .dwo files, so this fails when they are
-# missing or the linked binary cannot find them.
+# -gsplit-dwarf the check needs a tool that reads DWARF 5 split units.
 fetch_llvm_symbolizer() {
     python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm-symbolizer" --extract --only bin/llvm-symbolizer
     ln -sfn ../llvm-symbolizer/bin/llvm-symbolizer "${TOOLS}/bin/llvm-symbolizer"
@@ -351,7 +349,7 @@ measure_tree() {
 }
 
 # Build a full tree of ${BUILD_TYPE} through build.sh with the given cmake args and print its directory.
-# ccache off: these objects would evict the normal debug entries from a size-capped cache.
+# ccache off: these objects would evict the normal entries of this preset from a size-capped cache.
 # A failed build here is usually its own Tests link running out of memory, which is
 # what gets measured next, so it does not stop the script.
 build_scratch_tree() {

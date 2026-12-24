@@ -113,7 +113,7 @@ on:
         type: boolean
         default: false
       measure_link_memory:
-        description: 'Debug or release preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-<preset>-<sha>); debug builds a plain -g baseline tree first, which adds a full build'
+        description: 'Debug or release preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-<preset>-<sha>); a tree configured with the low-memory option builds a plain -g baseline tree first, which adds a full build'
         required: false
         type: boolean
         default: false

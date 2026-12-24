@@ -93,10 +93,10 @@
 #                        same one a run without it ships.
 #   --measure-link-memory -> debug or release only; after the build (even a failed one),
 #                        re-link Tests under GNU ld, --no-keep-memory,
-#                        --reduce-memory-overheads, lld and mold. Debug uses a plain -g
-#                        tree it builds itself with the low-memory option off, plus one
-#                        row for the tree as configured; release measures its own tree
-#                        (tools/ci/local/measure-link-memory.sh). The peak-memory table
+#                        --reduce-memory-overheads, lld and mold. Both presets build a
+#                        plain -g tree with the low-memory option off (a full ccache-off
+#                        build, so the run takes much longer), plus one row for the tree
+#                        as configured (tools/ci/local/measure-link-memory.sh). The peak-memory table
 #                        and link logs are downloaded into
 #                        build/remote/<preset>/link-memory/. The table is printed at the end.
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,

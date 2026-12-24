@@ -137,10 +137,25 @@ try:
         event = QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, modifiers)
         QApplication.sendEvent(v, event)
 
+    def free_camera():
+        v = view()
+        value = v.property("natronSceneFreeCamera") if v is not None else None
+        return [round(float(x), 6) for x in value] if value else None
+
+    def deferred_clicks(v):
+        return int(v.property("natronSceneDeferredClicks") or 0)
+
     def click(v, pos, modifiers=Qt.NoModifier):
+        """Clicks pos and returns the selection once the click is picked. A click the stage could
+        not pick at once (stage busy, or a draw still filling) waits in natronSceneDeferredClicks
+        and selects later, so reading the selection straight away returns an earlier click's."""
         mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, modifiers)
         mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
+        if deferred_clicks(v):
+            ok = yield ("until", lambda: deferred_clicks(v) == 0, POLL_TIMEOUT_S)
+            require(ok, "the click at (%d, %d) is picked within %ds (%d click(s) still waiting)"
+                    % (pos.x(), pos.y(), POLL_TIMEOUT_S, deferred_clicks(v)))
         return selection()
 
     def key(v, k, modifiers=Qt.NoModifier):
@@ -265,13 +280,17 @@ try:
         # nothing is written.
         sx = max(1, v.width() // GRID_COLUMNS)
         sy = max(1, v.height() // GRID_ROWS)
+        framed = free_camera()
         hits = {}
         for row in range(GRID_ROWS):
             for column in range(GRID_COLUMNS):
                 p = QPoint(sx // 2 + column * sx, sy // 2 + row * sy)
-                picked = click(v, p)
+                picked = yield from click(v, p)
                 hits.setdefault(picked[0] if len(picked) == 1 else "", []).append(p)
             yield ("sleep", 0)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok and free_camera() == framed, "the grid's clicks leave the camera where it was (%r, then %r)"
+              % (framed, free_camera()))
         expected = ["%s<%d>" % (INSTANCER, i) for i in range(9)]
         check(sorted(k for k in hits if k) == sorted(expected + [BALL]), "the grid finds the nine instances and the ball, nothing else (%r)"
               % sorted(k for k in hits if k))
@@ -281,9 +300,10 @@ try:
               "instance row * 3 + column runs left to right and top to bottom (%r)"
               % dict((i, (p.x(), p.y())) for i, p in centres.items()))
         empty = nearest(hits[""], QPoint(0, 0))
-        click(v, empty)
-        before = crop()
-        check(all(mostly(before, centres[i], red) for i in range(9)), "every instance is drawn as a red cube before the node")
+        cleared = yield from click(v, empty)
+        check(cleared == [], "a click on empty space clears the selection (got %r)" % (cleared,))
+        ok = yield ("until", lambda: scene_drawn() and all(mostly(crop(), centres[i], red) for i in range(9)), POLL_TIMEOUT_S)
+        check(ok, "every instance is drawn as a red cube before the node")
 
         section("pick")
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
@@ -306,16 +326,16 @@ try:
         check(ok, "with an empty selection the view draws every instance as a red cube")
         v = view()
 
-        click(v, centres[PICKED[0]])
-        both = click(v, centres[PICKED[1]], SHIFT)
+        first = yield from click(v, centres[PICKED[0]])
+        both = yield from click(v, centres[PICKED[1]], SHIFT)
         check(both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "a click on instance %d and a Shift+click on "
-              "instance %d select both (got %r)" % (PICKED[0], PICKED[1], both))
+              "instance %d select both (got %r, then %r)" % (PICKED[0], PICKED[1], first, both))
         ok = yield ("until", lambda: instances.getValue() == PATTERN, POLL_TIMEOUT_S)
         check(ok, "the picks write %s into Instances (%r)" % (PATTERN, instances.getValue()))
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", lambda: knob_field_text(assign, "instances") == PATTERN, POLL_TIMEOUT_S)
         check(ok, "the Instances field of the settings panel shows %s (%r)" % (PATTERN, knob_field_text(assign, "instances")))
-        click(v, empty)
+        yield from click(v, empty)
         check(instances.getValue() == PATTERN, "a click on empty space leaves Instances %s (%r)" % (PATTERN, instances.getValue()))
 
         section("replace with a new prototype")

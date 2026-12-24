@@ -27,6 +27,10 @@ Code (2026-12-03, F11 - Texture Painting):
 - Pins on several islands: each island solves with its own pins.
 - Long solves: a drag cancels the previous solve and only the last one lands (UI stays responsive).
 
+## Decisions
+
+- 2026-12-24: claimed by natron-executor-1 ahead of M736 - GeoUVEdit Select And Transform merging (user's work-ahead rule); branch milestone/m737-uv-pins-and-interactive-flatten stacks on milestone/m736-geouvedit-select-and-transform and is rebased onto F46 once M736 lands.
+
 ## Phase 737.1: Solver and node
 
 - [ ] M737.P1.T1 — Pinned constraints in the flatten solver

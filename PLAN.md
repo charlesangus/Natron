@@ -834,7 +834,7 @@ future core work has solid ground to build on.
 | M734 | Viewer Camera Controls | done | M602 | natron-executor-2 | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
 | M735 | UV View Display | done | M734, M428, M430 | natron-executor-1 | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | doing | M735, M605 | natron-executor-1 | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
-| M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
+| M737 | UV Pins And Interactive Flatten | doing | M736 | natron-executor-1 | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
 | M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
 | M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
 | M740 | GeoPin Object Solve | doing | M739, M605, M726 | natron-executor-1 | E28 | F47 | response | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |

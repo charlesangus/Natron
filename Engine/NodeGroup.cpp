@@ -1355,17 +1355,11 @@ NodeCollection::forceComputeInputDependentDataOnAllTrees()
     NodesList nodes;
 
     getNodes_recursive(nodes, true);
-    std::list<Project::NodesTree> trees;
-    Project::extractTreesFromNodes(nodes, trees);
-
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
         (*it)->markAllInputRelatedDataDirty();
     }
-
-    std::list<Node*> markedNodes;
-    for (std::list<Project::NodesTree>::iterator it = trees.begin(); it != trees.end(); ++it) {
-        it->output.node->forceRefreshAllInputRelatedData();
-    }
+    // One pass over every node rather than one per tree: trees share their upstream nodes.
+    Node::refreshInputRelatedDataOf(nodes);
 }
 
 struct NodeGroupPrivate

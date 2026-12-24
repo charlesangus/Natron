@@ -13,9 +13,6 @@ set(_natron_serial_suites
     BezierEditScalingTiming
     AiAbortTiming
     MtlxTranslationScale
-    # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
-    # so beside other suites under `ctest -j` it passes the default timeout.
-    RotoPaintDirectCompositeTest
     # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
@@ -60,7 +57,7 @@ set(_natron_long_suite_timeouts
     Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
-    # About 147 s alone; see the serial list above.
+    # About 147 s alone, as every render clears the whole cache and refreshes the paint tree.
     RotoPaintDirectCompositeTest 600
     # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
     USDTexturePaintTest 600

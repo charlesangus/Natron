@@ -248,6 +248,8 @@ bool upstreamStampsReadAPrecompOutput = false;
 
 std::atomic<U64> upstreamStampWalkVisits { 0 };
 
+std::atomic<U64> inputRelatedDataRefreshes { 0 };
+
 bool
 isOnMainThread()
 {
@@ -11178,6 +11180,7 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
                                  const std::vector<NodeWPtr>& inputs)
 {
     assert( QThread::currentThread() == qApp->thread() );
+    inputRelatedDataRefreshes.fetch_add(1, std::memory_order_relaxed);
     RefreshingInputData_RAII _refreshingflag( _imp.get() );
     InputRelatedDataRefreshScope refreshing;
     {
@@ -11236,52 +11239,6 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
 
     return hasChanged;
 } // Node::refreshAllInputRelatedData
-
-bool
-Node::refreshInputRelatedDataInternal(bool domarking, std::set<Node*>& markedNodes)
-{
-    if (!isInputRelatedDataDirty()) {
-        return false;
-    }
-
-    if (domarking) {
-        std::set<Node*>::iterator found = markedNodes.find(this);
-
-        if ( found != markedNodes.end() ) {
-            return false;
-        }
-    }
-
-    ///Check if inputs must be refreshed first
-
-    int maxInputs = getNInputs();
-    std::vector<NodeWPtr> inputsCopy(maxInputs);
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr input = getInput(i);
-        inputsCopy[i] = input;
-        if ( input && input->isInputRelatedDataDirty() ) {
-            input->refreshInputRelatedDataInternal(true, markedNodes);
-        }
-    }
-
-    if (domarking) {
-        markedNodes.insert(this);
-    }
-
-    bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
-
-    if ( isRotoPaintingNode() ) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(markedNodes);
-        }
-    }
-
-    return hasChanged;
-}
 
 bool
 Node::isInputRelatedDataDirty() const
@@ -11495,23 +11452,43 @@ Node::forceRefreshAllInputRelatedData()
 {
     markInputRelatedDataDirtyRecursive();
 
+    std::vector<NodePtr> below;
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( _imp->effect.get() );
     if (isGroup) {
         NodesList inputs;
         isGroup->getInputsOutputs(&inputs, false);
         for (NodesList::iterator it = inputs.begin(); it != inputs.end(); ++it) {
             if ( (*it) ) {
-                (*it)->refreshInputRelatedDataRecursive();
+                below.push_back(*it);
             }
         }
-        // The traversal above visits the nodes inside the group and never the container, whose
+    } else {
+        below.push_back(shared_from_this());
+    }
+    if (!getApp()->isCreatingNodeTree()) {
+        std::set<const Node*> seen;
+        for (const NodePtr& node : below) {
+            seen.insert(node.get());
+        }
+        for (std::size_t next = 0; next < below.size(); ++next) {
+            NodesList outputs;
+            below[next]->getOutputsWithGroupRedirection(outputs);
+            for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+                if (seen.insert(it->get()).second) {
+                    below.push_back(*it);
+                }
+            }
+        }
+        std::set<const Node*> done;
+        refreshInputRelatedDataInOrder(below, true, true, &done);
+    }
+    if (isGroup) {
+        // The pass above refreshes the nodes inside the group and never the container, whose
         // metadata is its output node's; a container with a host layer knob (Write) lists its
         // own inputs' layers on it, so its selectors need refreshing here like a plain node's.
         if (_imp->layerKnob.lock()) {
             refreshChannelSelectors();
         }
-    } else {
-        refreshInputRelatedDataRecursive();
     }
 }
 
@@ -11540,62 +11517,182 @@ Node::markRotoPaintTreeInputRelatedDataDirty()
 }
 
 void
-Node::markInputRelatedDataDirtyRecursiveInternal(std::list<Node*>& markedNodes,
-                                                 bool recurse)
+Node::markInputRelatedDataDirtyRecursive()
 {
-    std::list<Node*>::iterator found = std::find(markedNodes.begin(), markedNodes.end(), this);
+    std::set<const Node*> marked;
+    std::vector<NodePtr> pending(1, shared_from_this());
+    marked.insert(this);
+    while (!pending.empty()) {
+        NodePtr node = std::move(pending.back());
+        pending.pop_back();
+        node->markAllInputRelatedDataDirty();
+        NodesList outputs;
+        node->getOutputsWithGroupRedirection(outputs);
+        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            if (marked.insert(it->get()).second) {
+                pending.push_back(*it);
+            }
+        }
+    }
+}
 
-    if ( found != markedNodes.end() ) {
+U64
+Node::getInputRelatedDataRefreshCount()
+{
+    return inputRelatedDataRefreshes.load();
+}
+
+void
+Node::refreshInputRelatedDataOf(const NodesList& nodes)
+{
+    if (nodes.empty() || nodes.front()->getApp()->isCreatingNodeTree()) {
         return;
     }
-    markAllInputRelatedDataDirty();
-    markedNodes.push_back(this);
-    if (recurse) {
-        NodesList outputs;
-        getOutputsWithGroupRedirection(outputs);
-        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-            (*it)->markInputRelatedDataDirtyRecursiveInternal( markedNodes, true );
+    std::set<const Node*> done;
+    refreshInputRelatedDataInOrder(std::vector<NodePtr>(nodes.begin(), nodes.end()), true, true, &done);
+}
+
+void
+Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
+                                     bool wholeRotoTrees,
+                                     bool deferRotoTrees,
+                                     std::set<const Node*>* done)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    LayerTableRefreshHold holdLayerTable;
+
+    // One depth-first walk up the inputs, iterative as a long chain would overflow the stack,
+    // gives every node after all of its inputs; a node below several paths is placed once. A clean
+    // input outside roots is left as it is, with everything above it.
+    std::set<const Node*> roster;
+    for (const NodePtr& root : roots) {
+        roster.insert(root.get());
+    }
+    struct Frame {
+        NodePtr node;
+        std::vector<NodePtr> inputs;
+        std::size_t next;
+    };
+    auto inputsOf = [](const NodePtr& node) {
+        std::vector<NodePtr> inputs;
+        const int maxInputs = node->getNInputs();
+        for (int i = 0; i < maxInputs; ++i) {
+            NodePtr input = node->getInput(i);
+            if (input) {
+                inputs.push_back(std::move(input));
+            }
+        }
+        // A container's selectors are refreshed after the nodes inside it.
+        if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(node->_imp->effect.get())) {
+            NodePtr output = isGroup->getOutputNode(false);
+            if (output) {
+                inputs.push_back(std::move(output));
+            }
+        }
+
+        return inputs;
+    };
+    std::vector<NodePtr> order;
+    std::set<const Node*> placed;
+    std::vector<Frame> stack;
+    for (const NodePtr& root : roots) {
+        if (!root || !placed.insert(root.get()).second) {
+            continue;
+        }
+        stack.push_back(Frame { root, inputsOf(root), 0 });
+        while (!stack.empty()) {
+            Frame& frame = stack.back();
+            if (frame.next < frame.inputs.size()) {
+                const NodePtr& input = frame.inputs[frame.next++];
+                if (!placed.count(input.get()) && (roster.count(input.get()) || input->isInputRelatedDataDirty())) {
+                    placed.insert(input.get());
+                    NodePtr pushed = input;
+                    stack.push_back(Frame { pushed, inputsOf(pushed), 0 });
+                }
+                continue;
+            }
+            order.push_back(std::move(frame.node));
+            stack.pop_back();
+        }
+    }
+
+    std::set<const Node*> deferred;
+    if (deferRotoTrees) {
+        for (const NodePtr& node : order) {
+            if (node->isRotoPaintingNode() && node->isInputRelatedDataDirty()) {
+                RotoContextPtr roto = node->getRotoContext();
+                NodesList tree;
+                if (roto) {
+                    roto->getRotoPaintTreeNodes(&tree);
+                }
+                for (NodesList::const_iterator it = tree.begin(); it != tree.end(); ++it) {
+                    deferred.insert(it->get());
+                }
+            }
+        }
+    }
+
+    for (const NodePtr& node : order) {
+        if (done->count(node.get()) || deferred.count(node.get())) {
+            continue;
+        }
+        if (node->isPassThroughGroup()) {
+            // Its consumers read the nodes inside it, whose refresh is its own; as
+            // forceRefreshAllInputRelatedData() does for a container.
+            done->insert(node.get());
+            if (node->_imp->layerKnob.lock()) {
+                node->refreshChannelSelectors();
+            }
+            continue;
+        }
+        if (!node->isInputRelatedDataDirty()) {
+            continue;
+        }
+        done->insert(node.get());
+        const int maxInputs = node->getNInputs();
+        std::vector<NodeWPtr> inputsCopy(maxInputs);
+        for (int i = 0; i < maxInputs; ++i) {
+            inputsCopy[i] = node->getInput(i);
+        }
+        node->refreshAllInputRelatedData(false, inputsCopy);
+        if (node->isRotoPaintingNode()) {
+            node->refreshRotoPaintTreeInputRelatedData(wholeRotoTrees, done);
         }
     }
 }
 
 void
-Node::markInputRelatedDataDirtyRecursive()
+Node::refreshRotoPaintTreeInputRelatedData(bool wholeTree,
+                                           std::set<const Node*>* done)
 {
-    std::list<Node*> marked;
-
-    markInputRelatedDataDirtyRecursiveInternal(marked, true);
-}
-
-void
-Node::refreshInputRelatedDataRecursiveInternal(std::set<Node*>& markedNodes)
-{
-    if ( getApp()->isCreatingNodeTree() ) {
+    RotoContextPtr roto = getRotoContext();
+    assert(roto);
+    NodePtr bottomMerge = roto ? roto->getRotoPaintBottomMergeNode() : NodePtr();
+    if (!bottomMerge) {
         return;
     }
-    std::set<Node*>::iterator found = markedNodes.find(this);
+    markRotoPaintTreeInputRelatedDataDirty();
 
-    if ( found != markedNodes.end() ) {
-        return;
+    std::vector<NodePtr> roots;
+    if (wholeTree) {
+        NodesList tree;
+        roto->getRotoPaintTreeNodes(&tree);
+        roots.assign(tree.begin(), tree.end());
     }
-
-    markedNodes.insert(this);
-    refreshInputRelatedDataInternal(false, markedNodes);
-
-    ///Now notify outputs we have changed
-    NodesList outputs;
-    getOutputsWithGroupRedirection(outputs);
-    for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-        (*it)->refreshInputRelatedDataRecursiveInternal( markedNodes );
+    std::set<const Node*> seen;
+    std::vector<NodePtr> below(1, bottomMerge);
+    seen.insert(bottomMerge.get());
+    for (std::size_t next = 0; next < below.size(); ++next) {
+        NodesList outputs;
+        below[next]->getOutputsWithGroupRedirection(outputs);
+        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            if (seen.insert(it->get()).second) {
+                below.push_back(*it);
+            }
+        }
     }
-}
-
-void
-Node::refreshInputRelatedDataRecursive()
-{
-    std::set<Node*> markedNodes;
-
-    refreshInputRelatedDataRecursiveInternal(markedNodes);
+    roots.insert(roots.end(), below.begin(), below.end());
+    refreshInputRelatedDataInOrder(roots, wholeTree, false, done);
 }
 
 bool
@@ -11627,13 +11724,9 @@ Node::refreshShownInputRelatedData(std::set<Node*>& visited)
     bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
 
     if (isRotoPaintingNode()) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(visited);
-        }
+        std::set<const Node*> done;
+        done.insert(this);
+        refreshRotoPaintTreeInputRelatedData(false, &done);
     }
 
     return hasChanged;

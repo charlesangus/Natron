@@ -502,9 +502,9 @@ TEST_F(CurveNetDemandTest, HistoryUnderAFarPerFrameViewIsExactAtEveryFrame)
     // the project start; a coarser read there would show other values than the exact cook.
     const double viewStart = 20000.;
     const double viewEnd = 20064.;
-    const auto check = [&](const char* pluginId, const std::function<void(const NodePtr&)>& configure) {
+    const auto check = [&](const char* pluginId, double referenceEnd, const std::function<void(const NodePtr&)>& configure) {
         const NodePtr op = operatorOn(pluginId, unboundedWave(), configure);
-        const NodePtr reference = operatorOn(pluginId, customWave(kFirstFrame, viewEnd + 36.), configure);
+        const NodePtr reference = operatorOn(pluginId, customWave(kFirstFrame, referenceEnd), configure);
         CurveNetCookScheduler::Subscription* const subscription = subscribe(op);
         subscribe(reference);
         const CurveNetSampleSetConstPtr expected = cooked(reference);
@@ -520,7 +520,16 @@ TEST_F(CurveNetDemandTest, HistoryUnderAFarPerFrameViewIsExactAtEveryFrame)
             EXPECT_NEAR(expected->curve(0).sample(frame), view->curve(0).sample(frame), 1e-9) << pluginId << " at frame " << frame;
         }
     };
-    check(PLUGINID_CURVE_LAG, [](const NodePtr& node) { set(node, kCurveNetLagParamLag, 0.3); });
-    check(PLUGINID_CURVE_SPRING, nullptr);
-    check(PLUGINID_CURVE_AREA, nullptr);
+    check(PLUGINID_CURVE_LAG, viewEnd + 36., [](const NodePtr& node) { set(node, kCurveNetLagParamLag, 0.3); });
+    check(PLUGINID_CURVE_SPRING, viewEnd + 36., nullptr);
+    // A relative End stops an unbounded curve's area at the project's last frame, so the view
+    // holds the value there.
+    check(PLUGINID_CURVE_AREA, kLastFrame, nullptr);
+    // An absolute End past the view keeps summing through it, every frame read from the start.
+    check(PLUGINID_CURVE_AREA, viewEnd + 36., [&](const NodePtr& node) {
+        set(node, kCurveNetAreaParamUnitValues, (double)CurveNetAreaUnitValues::Absolute);
+        set(node, kCurveNetOperatorParamUnits, (double)CurveNetUnits::Frames);
+        set(node, kCurveNetAreaParamStart, kFirstFrame);
+        set(node, kCurveNetAreaParamEnd, viewEnd + 36.);
+    });
 }

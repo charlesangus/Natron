@@ -93,7 +93,7 @@ Existing pieces:
     - Undoing the delete reconnects the link and clears the warning.
   - size: M
 
-- [ ] M900.P1.T3 — Unique anchor names and re-adoption by name
+- [x] M900.P1.T3 — Unique anchor names and re-adoption by name
   - files: `Engine/Anchor.cpp`, `Engine/Anchor.h`, `Engine/NodeName.cpp` (rename validation hook, if renames are validated there), `Tests/Engine/AnchorLink_Test.cpp`
   - approach:
     - Refuse an Anchor label already used by another Anchor in the same group, through the same path that refuses invalid names, with a message.
@@ -181,3 +181,4 @@ Existing pieces:
 - 2026-12-18 — Create Anchor adds one Link by default, behind the `createLinkWithAnchor` preference (user).
 - 2026-12-18 — Link edges show only while the link or its source is selected, drawn dashed (user).
 - 2026-12-23 — Links follow `Node::scriptNameChanged` (Node has no `labelChanged`; a node label is its script name) and a new `Node::userColorChanged`; the tile text is written to the node's Label knob for now, and a deliberate disconnect warns "is disconnected", distinct from a deleted source.
+- 2026-12-23 — Duplicate anchor names are refused by the existing per-group script-name check; re-adoption runs in `Anchor::onEffectCreated` and `onScriptNameChanged`. The engine has no undo grouping, so "same undo step" is the GUI command's job (P2.T3) and the engine test checks deactivation instead.

@@ -25,10 +25,12 @@
 
 #include "SceneTopBar.h"
 
+#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QSlider>
 #include <QToolButton>
 
 #include "Engine/AppManager.h"
@@ -46,6 +48,7 @@ NATRON_NAMESPACE_ENTER
 
 SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
+    , _active(false)
 {
     setObjectName(QString::fromUtf8("sceneTopBar"));
     // At least the buttons' height whatever is shown, so hiding controls never moves the view.
@@ -83,6 +86,30 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         _menus[i] = button;
         layout->addWidget(button);
     }
+
+    _plate = new Button(tr("Plate"), this);
+    _plate->setObjectName(QString::fromUtf8("scenePlate"));
+    _plate->setFocusPolicy(Qt::NoFocus);
+    _plate->setCheckable(true);
+    _plate->setChecked(false);
+    _plate->setDown(false);
+    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Plate: show the plate input behind the scene while looking through a camera"),
+                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+    layout->addWidget(_plate);
+
+    _plateInput = new QComboBox(this);
+    _plateInput->setObjectName(QString::fromUtf8("scenePlateInput"));
+    _plateInput->setFocusPolicy(Qt::NoFocus);
+    _plateInput->setToolTip(tr("Plate Input: the viewer input whose image is the plate."));
+    layout->addWidget(_plateInput);
+
+    _plateOpacity = new QSlider(Qt::Horizontal, this);
+    _plateOpacity->setObjectName(QString::fromUtf8("scenePlateOpacity"));
+    _plateOpacity->setRange(0, 100);
+    _plateOpacity->setValue(100);
+    _plateOpacity->setFixedWidth(TO_DPIX(70));
+    _plateOpacity->setToolTip(tr("Plate Opacity: how opaque the plate is behind the scene, from 0 to 1."));
+    layout->addWidget(_plateOpacity);
 
     layout->addWidget(SceneBar::makeSeparator(this, false));
 
@@ -172,19 +199,49 @@ SceneTopBar::refreshView()
     }
     SceneBar::setIcon(_menus[1], icon);
     _menus[1]->setToolTip(tr("View: %1").arg(view));
+    refreshPlateEnabled();
+}
+
+void
+SceneTopBar::refreshPlateEnabled()
+{
+    const bool enabled = _active && _viewport && !_viewport->getRenderer().getLookThroughCamera().empty();
+    _plate->setEnabled(enabled);
+    _plateInput->setEnabled(enabled);
+    _plateOpacity->setEnabled(enabled);
 }
 
 void
 SceneTopBar::setActive(bool shown,
                        bool progressive)
 {
+    _active = shown;
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
+    refreshPlateEnabled();
     _maxSamplesLabel->setVisible(progressive);
     _maxSamples->setVisible(progressive);
     _refinementPaused->setVisible(progressive);
     _refineSamples->setVisible(progressive);
+}
+
+Button*
+SceneTopBar::getPlateButton() const
+{
+    return _plate;
+}
+
+QComboBox*
+SceneTopBar::getPlateInputBox() const
+{
+    return _plateInput;
+}
+
+QSlider*
+SceneTopBar::getPlateOpacitySlider() const
+{
+    return _plateOpacity;
 }
 
 SpinBox*

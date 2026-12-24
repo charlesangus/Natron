@@ -35,8 +35,10 @@
 
 #include "Engine/EngineFwd.h"
 
+class QComboBox;
 class QFrame;
 class QHBoxLayout;
+class QSlider;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
@@ -70,6 +72,11 @@ public:
     Button* getRenderEverythingButton() const;
     Label* getRefineSamplesLabel() const;
 
+    // The plate controls, enabled only while the view looks through a camera.
+    Button* getPlateButton() const;
+    QComboBox* getPlateInputBox() const;
+    QSlider* getPlateOpacitySlider() const;
+
     /**
      * @brief Adds the viewer controls of node to the tool options, after a divider and node's
      * label, which follows renames. The divider and label show while container does; the area
@@ -94,9 +101,14 @@ private:
 
     void refreshToolOptions();
     void refreshView();
+    void refreshPlateEnabled();
 
     QPointer<SceneViewport> _viewport;
     QToolButton* _menus[3];
+    Button* _plate;
+    QComboBox* _plateInput;
+    QSlider* _plateOpacity;
+    bool _active;
     Label* _maxSamplesLabel;
     SpinBox* _maxSamples;
     Button* _refinementPaused;

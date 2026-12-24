@@ -380,6 +380,9 @@ try:
 
     calibration = make("Constant", 300, 300)
     param(calibration, "color").set(0.5, 0.5, 0.5, 1.0)
+    # The project format is not the fluid's, and the grey must cover the rectangle the fluid renders into.
+    choose(calibration, "extent", "format")
+    choose(calibration, "NatronParamFormatChoice", FORMAT_NAME)
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

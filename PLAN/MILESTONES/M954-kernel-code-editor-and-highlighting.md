@@ -41,6 +41,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-24 — The View Code dialog's own read-only `KernelCodeEdit` class was renamed `KernelCodeView` to free the name. The highlighter colours `v@Cd`/`v[]@Cd` as attribute tokens; a trailing `[]` after the name is not a lexer form and stays plain. Colours are read when an editor is built, with no live theme reload.
 - 2026-12-24 — Explicit editor heights are stored in the node's layout (`NodeLayoutSerialization::knobHeights`, keyed by knob script name, YAML `knobHeights`), beside panel size and colour. They are GUI state, so three-way merge, snapshot diff and ApplyOps don't track them; only the ProjectMerge appearance copy carries them.
 - 2026-12-24 — Typing a closer over an identical next character steps over it, whether or not it was auto-inserted. The kernel editor font size is its own QSettings value (`KernelCodeEdit/fontSize`), shared by every kernel editor and separate from the script editor's size.
+- 2026-12-24 — The diagnostic API is the interface `KernelSourceDiagnoser` in `Engine/Kernel/KernelDiagnostics.h`, reached by dynamic_cast, so `EffectInstance.h` is untouched. The Code node diagnoses its own code wrapped in the scope `expandCode()` builds, not the whole generated graph, so a clash with names in the surrounding generated code is not marked. VolumeWrangle compiles against the grid layouts of its last cook. Unknown `ch` parameters are marked, as the cook reports them.
 
 ## Phase 954.1: Editor widget and highlighting
 
@@ -76,7 +77,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 
 ## Phase 954.2: Pop-out and live errors
 
-- [ ] M954.P2.T1 — Diagnostic compile API on kernel nodes
+- [x] M954.P2.T1 — Diagnostic compile API on kernel nodes (ece4f26203)
   - files: `Engine/EffectInstance.h` (or a small `Engine/Kernel/KernelDiagnostics.h` interface), the four kernel nodes' effect classes
   - approach: a thread-safe `bool diagnoseKernelSource(const std::string& source, KernelCompileError& error) const` that builds the node's binding against its last cooked input (or an empty one) and calls `kernelCompile`, never touching render state or caches. Default returns true (no diagnosis).
   - verify: gtest: GeoWrangle diagnoses `@P += ;` with line 1 and the parser's column, `@P.y += 1;` as clean; VolumeWrangle and ParticleWrangle likewise; calling it from a second thread while the node cooks is safe (run under the test's concurrent cook helper if one exists, else a cook in a std::thread).

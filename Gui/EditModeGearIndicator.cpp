@@ -295,6 +295,9 @@ EditModeGearArcWidget::EditModeGearArcWidget(QWidget* parent)
     , _captions(true)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // The widget overlaps the disc's lower half; without this the application style sheet's
+    // QWidget background is painted over the disc.
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
     setObjectName(QString::fromUtf8("EditModeGearArc"));
     setProperty("editModeGear", editModeGearCaption(getLitSegment()));

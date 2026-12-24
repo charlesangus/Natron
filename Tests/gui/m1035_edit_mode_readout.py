@@ -323,19 +323,57 @@ try:
         r = reveal_window()
         return r is not None and r.isVisible()
 
-    def reveal_child(name):
-        r = reveal_window()
-        return r.findChild(QWidget, name) if r is not None else None
+    class ChildSnapshot(object):
+        """The properties of a reveal child, read while the reveal's wrapper is still referenced:
+        PySide marks a child wrapper deleted once its parent's wrapper is collected."""
+
+        def __init__(self, values):
+            self._values = values
+
+        def property(self, name):
+            return self._values.get(name)
+
+    CHILD_PROPERTIES = ("editModeRulerValue", "editModeRulerReversed", "editModeRulerCompact",
+                        "editModeGear", "editModeGearCaptions", "trackballHudValue", "trackballPillText")
 
     def visible_child(name):
-        w = reveal_child(name)
-        return w if w is not None and w.isVisible() else None
+        r = reveal_window()
+        if r is None:
+            return None
+        w = r.findChild(QWidget, name)
+        if w is None or not w.isVisible():
+            return None
+        return ChildSnapshot(dict((p, w.property(p)) for p in CHILD_PROPERTIES))
 
     def ruler():
         return visible_child("EditModeRulerWidget")
 
     def gear_arc():
         return visible_child("EditModeGearArc")
+
+    def disc_lower_half_on_screen():
+        """(on-screen pixel, the disc's own render) at a point inside the disc's lower half, where the
+        gear arc overlaps it: they match only when nothing is painted over the disc there."""
+        r = reveal_window()
+        if r is None:
+            return None
+        disc = None
+        for c in r.children():
+            if isinstance(c, QWidget) and c.isVisible() and c.width() == c.height():
+                if disc is None or c.width() > disc.width():
+                    disc = c
+        if disc is None:
+            return None
+        local = QPoint(disc.width() // 2, disc.height() // 2 + int(0.3 * disc.height()))
+        own = disc.grab()
+        dpr = own.devicePixelRatio() or 1.0
+        own_px = own.toImage().pixel(int(local.x() * dpr), int(local.y() * dpr))
+        g = disc.mapToGlobal(local)
+        screen_px = QGuiApplication.primaryScreen().grabWindow(0, g.x(), g.y(), 1, 1).toImage().pixel(0, 0)
+        return screen_px, own_px
+
+    def same_rgb(a, b, tolerance=12):
+        return all(abs(((a >> s) & 255) - ((b >> s) & 255)) <= tolerance for s in (16, 8, 0))
 
     def gear_shown():
         """The lit gear caption of whichever gear graphic is up, and whether captions are drawn."""
@@ -436,6 +474,10 @@ try:
         else:
             check(not shows_ruler, "%s: the reveal shows a disc, not the ruler" % tag)
             check(gear_arc() is not None, "%s: the gear arc is drawn under the disc" % tag)
+            pair = disc_lower_half_on_screen()
+            check(pair is not None and same_rgb(*pair),
+                  "%s: the disc's lower half is on screen as the disc draws it (screen %s, disc %s)"
+                  % (tag, "#%06x" % (pair[0] & 0xffffff) if pair else None, "#%06x" % (pair[1] & 0xffffff) if pair else None))
         text = readout_text()
         check(text is not None and readout_shows(values),
               "%s: the readout box shows the value %s (%r)" % (tag, fmt(values), text))

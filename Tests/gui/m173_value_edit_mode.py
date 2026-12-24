@@ -432,6 +432,12 @@ try:
         view = node_graph_view()
         return widget_centre(view)
 
+    def roomy_graph_point():
+        """A point on the node graph's upper part: the reveal reaches far below its disc, and a press
+        near the screen's bottom pushes the whole window back on screen, off the press point."""
+        view = node_graph_view()
+        return view.mapToGlobal(QPoint(view.width() // 2, view.height() // 4))
+
     def park_pointer():
         QCursor.setPos(graph_point())
         QApplication.processEvents()
@@ -639,6 +645,12 @@ try:
                 ("A", Qt.Key_A, (1.0, 1.0)),
             )
             for label, key, expected in plan:
+                if label == "E":
+                    # The hint block shows the live value, which W's stroke just changed: E is
+                    # compared with the block as W left it, at the same value.
+                    block = hud_block()
+                    if block is not None:
+                        chip_images["W after"] = to_image(block)
                 send_key(key)
                 yield ("sleep", 100)
                 block = hud_block()
@@ -649,8 +661,8 @@ try:
                 got = delta(val(blur, "size"), start)
                 note = " (a lock at or beyond the dimension count is ignored, so W stays)" if label == "E" else ""
                 check(close_to(got, expected), "%s then 10 px: size moves %s, expected %s%s" % (label, fmt(got), fmt(expected), note))
-            if len(chip_images) == 4:
-                ia, iq, iw, ie = (chip_images[k] for k in ("A", "Q", "W", "E"))
+            if len(chip_images) == 5:
+                ia, iq, iw, iw_after, ie = (chip_images[k] for k in ("A", "Q", "W", "W after", "E"))
                 check(image_diff(ia, iq) > 0.0005 and image_diff(iq, iw) > 0.0005,
                       "the HUD chips differ for A, Q and W (the lit chip moves)")
                 # The chip row is centred and a lit caption is bold, so the whole row shifts with
@@ -659,7 +671,7 @@ try:
                 accent = selection_rgb()
                 xq, xw = first_colour_x(iq, accent), first_colour_x(iw, accent)
                 check(0 <= xq < xw, "the lit Q chip sits left of the lit W chip (leftmost accent column %d < %d)" % (xq, xw))
-                check(image_diff(iw, ie) < 0.0005, "E (ignored) leaves the HUD as W had it")
+                check(image_diff(iw_after, ie) < 0.0005, "E (ignored) leaves the HUD as W had it")
             send_key(Qt.Key_Q)
             send_key(Qt.Key_A)
             start = val(blur, "size")
@@ -786,7 +798,7 @@ try:
         gt.section("reveal")
         set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         if engage_on(transform, "translate"):
-            start = graph_point()
+            start = roomy_graph_point()
             QCursor.setPos(start)
             yield ("sleep", POINTER_SETTLE_MS)
             check(not reveal_shown(), "Crosshair feedback: no disc before the press")

@@ -1438,9 +1438,9 @@ try:
                 send_key(Qt.Key_Escape)
                 continue
             rect = r.frameGeometry()
-            w = rect.width()
-            probes = [QPoint(rect.center().x() + dx, rect.center().y() + dy)
-                      for dx, dy in ((int(-0.18 * w), int(-0.18 * w)), (int(0.18 * w), int(0.18 * w)))]
+            c = disc_centre(r)
+            reach = int(0.26 * px(REVEAL_DIAMETER))
+            probes = [QPoint(c.x() + dx, c.y() + dy) for dx, dy in ((-reach, -reach), (reach, reach))]
             before = grab_screen(rect)
             crop(rect, "reveal-S-%s-drag-start" % axis, 10)
             for k in range(1, 9):

@@ -105,7 +105,7 @@ Code (2026-12-03):
   - verify: GUI script extended: stretch toggle changes a face probe colour on a stretched mesh.
   - size: M
 
-- [ ] M735.P2.T5 — Stretch colours on the meshes in 3D
+- [x] M735.P2.T5 — Stretch colours on the meshes in 3D
   - files: `Gui/SceneViewport.{h,cpp}` (`SceneViewportRenderer::serviceDisplayOverrides`), `Gui/SceneUVView.{h,cpp}`, `Gui/SceneToolBar.cpp`, `Engine/Nodes/Scene/SceneDisplayOverrides.{h,cpp}` if the merge needs it
   - approach: run the UV read in 3D while Stretch is on; build per-face colours (USD meshes per face; native geometry per primitive via `partitionElementValues` / `index->indexPath`) and merge them into the viewer's `displayColor` overrides in `serviceDisplayOverrides`, beside the editor's overrides and the Colour visualiser's `GeoDisplay::displayOverrides()` (Stretch wins while on). Viewer-only, never in scene output. Enable `sceneUVStretch` in 3D too.
   - verify: `m735_uv_view.py`: in 3D, Stretch Area changes a mesh pixel's colour vs Off; Off restores it.

@@ -1052,6 +1052,28 @@ secondsSince(const std::chrono::steady_clock::time_point& start)
 {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
+
+// NATRON_MOONRAY_PASS_TRACE=1 prints a stderr line per CPU delegate pass, cancel request and render()
+// return. Each carries the raw steady clock (CLOCK_MONOTONIC), which is the one clock a test can
+// also stamp hdMoonray's unstamped HDM_LOG_FILE lines with, so the two logs can be ordered.
+bool
+passTraceEnabled()
+{
+    static const bool enabled = []() {
+        const char* env = std::getenv("NATRON_MOONRAY_PASS_TRACE");
+
+        return env && *env && (std::strcmp(env, "0") != 0);
+    }();
+
+    return enabled;
+}
+
+double
+monotonicSeconds(const std::chrono::steady_clock::time_point& at)
+{
+    return std::chrono::duration<double>(at.time_since_epoch()).count();
+}
+
 // How many threads waitForReaperIdle() keeps waiting for a busy reaper.
 std::atomic<int> gReaperWaiters(0);
 
@@ -1062,7 +1084,11 @@ class RenderCancel {
 public:
     void request()
     {
-        _requested.store(true);
+        if (!_requested.exchange(true) && passTraceEnabled()) {
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            _requestedAt.store(now.time_since_epoch().count());
+            std::fprintf(stderr, "[ PASSTRACE ] cancel requested t=%.6f request+%.6f s\n", monotonicSeconds(now), std::chrono::duration<double>(now - _createdAt).count());
+        }
         // A render thread waiting for Natron Utility to converge sees the cancel now, not at the wait's bound.
         UtilityRenderBuffer::wakeConvergedWaiters();
         const std::lock_guard<std::mutex> l(_mutex);
@@ -1091,6 +1117,17 @@ public:
         const std::lock_guard<std::mutex> l(_mutex);
 
         return _stopped;
+    }
+
+    // Both are left at the clock's epoch unless passTraceEnabled().
+    std::chrono::steady_clock::time_point createdAt() const
+    {
+        return _createdAt;
+    }
+
+    std::chrono::steady_clock::time_point requestedAt() const
+    {
+        return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(_requestedAt.load()));
     }
 
     // A LiveTextureStore::ExportAbortScope's callback: whether a cancel was asked for, which cuts
@@ -1152,11 +1189,37 @@ private:
     std::function<bool()> _source;
     std::atomic<bool> _requested { false };
     std::atomic<bool> _exportCut { false };
+    const std::chrono::steady_clock::time_point _createdAt = passTraceEnabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    std::atomic<std::chrono::steady_clock::rep> _requestedAt { 0 };
     mutable std::mutex _mutex;
     UsdImagingGLEngine* _engine = nullptr;
     bool _stopTried = false;
     bool _stopped = false;
 };
+
+double
+traceSecondsSinceRequest(const RenderCancel* cancel,
+                         const std::chrono::steady_clock::time_point& at)
+{
+    return cancel ? std::chrono::duration<double>(at - cancel->createdAt()).count() : -1.;
+}
+
+void
+tracePass(const std::string& renderer,
+          int pass,
+          const RenderCancel* cancel,
+          const std::chrono::steady_clock::time_point& start,
+          const std::chrono::steady_clock::time_point& end,
+          bool ok,
+          int converged,
+          long long samples,
+          const std::string& status)
+{
+    std::fprintf(stderr, "[ PASSTRACE ] pass %d %s t=%.6f request+%.6f s took %.6f s end t=%.6f ok %d converged %d samples %lld cancel %d status \"%s\"\n",
+                 pass, renderer.c_str(), monotonicSeconds(start), traceSecondsSinceRequest(cancel, start),
+                 std::chrono::duration<double>(end - start).count(), monotonicSeconds(end), (int)ok, converged, samples,
+                 (int)(cancel && cancel->requested()), status.c_str());
+}
 
 // How long a render may show no progress before it is stopped and failed, when nothing set it:
 // NATRON_RENDER_NO_PROGRESS_S overrides it, in seconds. Progress is anything new the delegate
@@ -3856,6 +3919,15 @@ RenderThread::makeEngine(EngineEntry& entry,
     for (RendererSettings::const_iterator it = settings.begin(); it != settings.end(); ++it) {
         entry.engine->SetRendererSetting(TfToken(it->first), it->second);
     }
+    if (passTraceEnabled()) {
+        for (RendererSettings::const_iterator it = settings.begin(); it != settings.end(); ++it) {
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            std::fprintf(stderr, "[ PASSTRACE ] engine setting %s t=%.6f request+%.6f s %s sent %s reported %s\n", renderer.c_str(),
+                         monotonicSeconds(now), traceSecondsSinceRequest(cancel, now), it->first.c_str(),
+                         RenderSettingsKnobs::valueText(it->second).c_str(),
+                         RenderSettingsKnobs::valueText(entry.engine->GetRendererSetting(TfToken(it->first))).c_str());
+        }
+    }
     // Last: a prim's settings must not override these.
     if (CyclesAovs::isCycles(renderer)) {
         CyclesAovs::configureEngine(entry.engine.get());
@@ -4428,6 +4500,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             for (;;) {
                 // A cancel during the idle settle or the poll must not cost a sync of the stage.
                 if (cancel && cancel->requested()) {
+                    if (passTraceEnabled()) {
+                        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                        std::fprintf(stderr, "[ PASSTRACE ] cancel seen before pass %d t=%.6f request+%.6f s\n", entry.trace.passes + 1, monotonicSeconds(now), traceSecondsSinceRequest(cancel, now));
+                    }
                     cancelled = true;
                     break;
                 }
@@ -4438,6 +4514,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 const bool firstPass = entry.trace.passes == 1;
                 const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
                 const bool passOk = renderGuarded(engine, stage->GetPseudoRoot(), params, &renderFailure, [cancel]() { return cancel && cancel->requested(); }, "cpu");
+                const std::chrono::steady_clock::time_point passEnd = passTraceEnabled() ? std::chrono::steady_clock::now() : passStart;
                 if (firstPass) {
                     gStartupFirstPassSeconds.store(secondsSince(passStart), std::memory_order_relaxed);
                     if (cancel && cancel->requested()) {
@@ -4445,6 +4522,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 if (!passOk) {
+                    if (passTraceEnabled()) {
+                        tracePass(renderer, entry.trace.passes, cancel, passStart, passEnd, false, -1, -1, renderFailure);
+                    }
                     cancelled = renderFailure.empty();
                     break;
                 }
@@ -4467,6 +4547,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.loadSeconds = secondsOf(stats, "loadClockTime");
                 entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
                 entry.trace.status = annotationOf(stats);
+                if (passTraceEnabled()) {
+                    tracePass(renderer, entry.trace.passes, cancel, passStart, passEnd, true, (int)converged, entry.trace.samples, entry.trace.status);
+                }
                 recordTimeline(&entry.trace, traceBegan, restartSeen);
                 if (entry.moonRayProbe.pending) {
                     MoonRayProbe& probe = entry.moonRayProbe;
@@ -4684,7 +4767,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (!entry.stopped && engine->IsStopRendererSupported()) {
                     (void)engine->StopRenderer();
                 }
+                const std::chrono::steady_clock::time_point discardStart = passTraceEnabled() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
                 discardEngine(entry);
+                if (passTraceEnabled()) {
+                    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+                    std::fprintf(stderr, "[ PASSTRACE ] cancelled engine discarded t=%.6f request+%.6f s took %.6f s\n", monotonicSeconds(now), traceSecondsSinceRequest(cancel, now), std::chrono::duration<double>(now - discardStart).count());
+                }
                 entry.stopped = false;
             }
 
@@ -6050,6 +6138,14 @@ render(const Request& request,
         }
     },
                                        error, whileWaiting);
+    if (passTraceEnabled()) {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point requestedAt = cancel.requestedAt();
+        const bool requested = requestedAt.time_since_epoch().count() != 0;
+        std::fprintf(stderr, "[ PASSTRACE ] render() returned %s t=%.6f request+%.6f s ok %d cancel requested %d abort-to-return %.6f s\n",
+                     request.renderer.c_str(), monotonicSeconds(now), traceSecondsSinceRequest(&cancel, now), (int)(ran && ok), (int)requested,
+                     requested ? std::chrono::duration<double>(now - requestedAt).count() : -1.);
+    }
 
     return ran && ok;
 }

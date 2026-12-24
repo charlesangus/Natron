@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -53,7 +54,9 @@
 #include <vector>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <gtest/gtest.h>
@@ -69,7 +72,12 @@
 
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/diagnosticMgr.h>
+#include <pxr/base/vt/array.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/tokens.h>
 
 #include "BaseTest.h"
 #include "CancelLatencyTestUtils.h"
@@ -253,6 +261,80 @@ private:
 
 ::testing::Environment* const probeMachine = ::testing::AddGlobalTestEnvironment(new ProbeMachine);
 
+// With NATRON_TEST_HDM_LOG=1, points hdMoonray's HDM_LOG_FILE at a FIFO this process reads, and
+// prints each line it logs to stderr as "[ HDMLOG   ] t=<s> <line>". hdMoonray's lines carry no
+// time, and t is the same raw steady clock as NATRON_MOONRAY_PASS_TRACE's lines, so its
+// connect, endConnect, sendUpdate and endSendUpdate can be placed within the passes. hdMoonray
+// reads HDM_LOG_FILE once, at its first log line, so this must run before any MoonRay sync.
+class HdmLogStamper : public ::testing::Environment {
+public:
+    virtual void SetUp() override
+    {
+        const char* env = std::getenv("NATRON_TEST_HDM_LOG");
+        if (!env || !*env || (std::strcmp(env, "0") == 0) || !_path.empty()) {
+            return;
+        }
+        if (std::getenv("HDM_LOG_FILE")) {
+            std::fprintf(stderr, "[ HDMLOG   ] HDM_LOG_FILE is already set; its lines are not stamped\n");
+
+            return;
+        }
+        const std::string path = QDir::tempPath().toStdString() + "/natron-hdm-log-" + std::to_string((long long)::getpid()) + ".fifo";
+        ::unlink(path.c_str());
+        if (::mkfifo(path.c_str(), 0600) != 0) {
+            std::fprintf(stderr, "[ HDMLOG   ] cannot make %s: %s\n", path.c_str(), std::strerror(errno));
+
+            return;
+        }
+        // Read and write, so the open neither waits for hdMoonray's writer nor ever reads an end of file.
+        const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            std::fprintf(stderr, "[ HDMLOG   ] cannot open %s: %s\n", path.c_str(), std::strerror(errno));
+            ::unlink(path.c_str());
+
+            return;
+        }
+        _path = path;
+        ::setenv("HDM_LOG_FILE", path.c_str(), 1);
+        // Detached: it blocks in read() until the process exits.
+        std::thread([fd]() {
+            std::string pending;
+            char buffer[4096];
+            for (;;) {
+                const ssize_t got = ::read(fd, buffer, sizeof(buffer));
+                if (got < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+
+                    return;
+                }
+                const double at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                pending.append(buffer, (std::size_t)got);
+                std::size_t begin = 0;
+                for (std::size_t end = pending.find('\n'); end != std::string::npos; end = pending.find('\n', begin)) {
+                    std::fprintf(stderr, "[ HDMLOG   ] t=%.6f %s\n", at, pending.substr(begin, end - begin).c_str());
+                    begin = end + 1;
+                }
+                pending.erase(0, begin);
+            }
+        }).detach();
+        std::fprintf(stderr, "[ HDMLOG   ] HDM_LOG_FILE=%s\n", path.c_str());
+    }
+
+    virtual void TearDown() override
+    {
+        if (!_path.empty()) {
+            ::unlink(_path.c_str());
+        }
+    }
+
+private:
+    std::string _path;
+};
+
+::testing::Environment* const hdmLogStamper = ::testing::AddGlobalTestEnvironment(new HdmLogStamper);
+
 std::uint32_t
 bitsOf(float value)
 {
@@ -307,6 +389,47 @@ pixelSamples(int samples)
     settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(samples);
 
     return settings;
+}
+
+// NATRON_TEST_MOONRAY_DENOISE=off|denoise|oidn|both adds enableDenoise and enableOIDN to settings,
+// both even when off, so NATRON_MOONRAY_PASS_TRACE's engine setting lines show what each engine was
+// made with. Unset leaves both at the delegate's own default.
+std::map<std::string, PXR_NS::VtValue>
+withDenoiseFromEnv(std::map<std::string, PXR_NS::VtValue> settings)
+{
+    const char* env = std::getenv("NATRON_TEST_MOONRAY_DENOISE");
+    if (!env || !*env) {
+        return settings;
+    }
+    const std::string mode(env);
+    if ((mode != "off") && (mode != "denoise") && (mode != "oidn") && (mode != "both")) {
+        ADD_FAILURE() << "NATRON_TEST_MOONRAY_DENOISE is '" << mode << "', not off, denoise, oidn or both";
+
+        return settings;
+    }
+    const bool denoise = (mode == "denoise") || (mode == "both");
+    const bool oidn = (mode == "oidn") || (mode == "both");
+    settings["enableDenoise"] = PXR_NS::VtValue(denoise);
+    settings["enableOIDN"] = PXR_NS::VtValue(oidn);
+    std::printf("[ DENOISE  ] %s: enableDenoise %d, enableOIDN %d sent\n", mode.c_str(), (int)denoise, (int)oidn);
+
+    return settings;
+}
+
+// What owner's engine reports for the denoise settings, when NATRON_TEST_MOONRAY_DENOISE is set.
+void
+printEngineDenoise(const void* owner)
+{
+    const char* env = std::getenv("NATRON_TEST_MOONRAY_DENOISE");
+    if (!env || !*env) {
+        return;
+    }
+    PXR_NS::VtValue denoise;
+    PXR_NS::VtValue oidn;
+    const bool hasEngine = HydraRender::engineSetting(owner, "enableDenoise", &denoise) && HydraRender::engineSetting(owner, "enableOIDN", &oidn);
+    std::printf("[ DENOISE  ] %s: the engine reports enableDenoise %s, enableOIDN %s%s\n", env,
+                RenderSettingsKnobs::valueText(denoise).c_str(), RenderSettingsKnobs::valueText(oidn).c_str(),
+                hasEngine ? "" : " (no engine)");
 }
 
 int
@@ -656,7 +779,7 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
         return;
     }
     const int kLargeSize = 2048;
-    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    HydraRender::setRendererSettings(kMoonRayRendererId, withDenoiseFromEnv(pixelSamples(4096)));
     NodePtr reader;
     NodePtr node = createGraph(kFixture, &reader);
     ASSERT_TRUE(bool(node));
@@ -684,12 +807,13 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
     TestWatchdog::setPhase("render after abort");
     typedef std::chrono::steady_clock Clock;
     const std::uint64_t builds = HydraRender::getEngineBuildCount();
-    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(2));
+    HydraRender::setRendererSettings(kMoonRayRendererId, withDenoiseFromEnv(pixelSamples(2)));
     HydraRender::Result result;
     std::string error;
     const Clock::time_point renderStart = Clock::now();
     EXPECT_TRUE(HydraRender::render(request, &result, &error)) << error;
     const double renderSeconds = std::chrono::duration<double>(Clock::now() - renderStart).count();
+    printEngineDenoise(&owner);
     const std::uint64_t madeAfter = HydraRender::getEngineBuildCount() - builds;
     std::printf("[ ABORT    ] MoonRay %dx%d: the next render took %.3f s, %d passes, %llu engines made (%d remade), load %.3f s, total %.3f s\n",
                 kLargeSize,
@@ -728,6 +852,129 @@ TEST_F(USDRenderMoonRayTest, AbortOfALargeFrameReturnsPromptly)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     EXPECT_TRUE(execCompChildren().empty());
+}
+
+// A timing probe, not a check: a render at 2 samples of the fixture plus a grid of many plain meshes
+// written in the test, as no heavy production scene is on the CI runners, so that Hydra's sync and
+// hdMoonray's scene send take long enough to time apart from the session start. It runs only with
+// NATRON_TEST_MOONRAY_HEAVY_PROBE set: to 1 for a whole render, to abort to abort it 300 ms into
+// its first pass. NATRON_TEST_MOONRAY_HEAVY_MESHES (400) and NATRON_TEST_MOONRAY_HEAVY_GRID (64
+// quads a side) size it.
+TEST_F(USDRenderMoonRayTest, HeavySceneTimingProbe)
+{
+    const char* mode = std::getenv("NATRON_TEST_MOONRAY_HEAVY_PROBE");
+    if (!mode || !*mode || (std::strcmp(mode, "0") == 0)) {
+        std::printf("[ HEAVY    ] NATRON_TEST_MOONRAY_HEAVY_PROBE is not set: nothing to time\n");
+
+        return;
+    }
+    const bool abortIt = std::strcmp(mode, "abort") == 0;
+    if (!abortIt && (std::strcmp(mode, "1") != 0)) {
+        ADD_FAILURE() << "NATRON_TEST_MOONRAY_HEAVY_PROBE is '" << mode << "', not 1 or abort";
+
+        return;
+    }
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const auto positiveEnv = [](const char* name,
+                                int fallback) {
+        const char* env = std::getenv(name);
+        const int value = env ? std::atoi(env) : 0;
+
+        return (value > 0) ? value : fallback;
+    };
+    const int meshes = positiveEnv("NATRON_TEST_MOONRAY_HEAVY_MESHES", 400);
+    const int grid = positiveEnv("NATRON_TEST_MOONRAY_HEAVY_GRID", 64);
+
+    typedef std::chrono::steady_clock Clock;
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = tmp.path().toStdString() + "/heavy.usdc";
+    const Clock::time_point writeStart = Clock::now();
+    {
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateNew(path);
+        ASSERT_TRUE(bool(stage));
+        stage->GetRootLayer()->InsertSubLayerPath(kFixture);
+        stage->SetDefaultPrim(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")));
+        // A wall of tiles behind the cubes, square in the camera's view down -X.
+        const int columns = (int)std::ceil(std::sqrt((double)meshes));
+        const float wall = 8.f;
+        const float tile = wall / (float)columns;
+        const float step = tile / (float)grid;
+        PXR_NS::VtIntArray counts((std::size_t)grid * (std::size_t)grid, 4);
+        PXR_NS::VtIntArray indices;
+        indices.reserve(counts.size() * 4);
+        for (int v = 0; v < grid; ++v) {
+            for (int u = 0; u < grid; ++u) {
+                const int corner = v * (grid + 1) + u;
+                indices.push_back(corner);
+                indices.push_back(corner + 1);
+                indices.push_back(corner + grid + 2);
+                indices.push_back(corner + grid + 1);
+            }
+        }
+        for (int m = 0; m < meshes; ++m) {
+            const float x = -2.f - 0.001f * (float)m;
+            const float y0 = -wall / 2.f + tile * (float)(m / columns);
+            const float z0 = -wall / 2.f + tile * (float)(m % columns);
+            PXR_NS::VtVec3fArray points;
+            points.reserve((std::size_t)(grid + 1) * (std::size_t)(grid + 1));
+            for (int v = 0; v <= grid; ++v) {
+                for (int u = 0; u <= grid; ++u) {
+                    points.push_back(PXR_NS::GfVec3f(x, y0 + step * (float)v, z0 + step * (float)u));
+                }
+            }
+            PXR_NS::VtVec3fArray extent(2);
+            extent[0] = PXR_NS::GfVec3f(x, y0, z0);
+            extent[1] = PXR_NS::GfVec3f(x, y0 + tile, z0 + tile);
+            PXR_NS::UsdGeomMesh mesh = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath("/World/Heavy/m" + std::to_string(m)));
+            mesh.CreatePointsAttr(PXR_NS::VtValue(points));
+            mesh.CreateExtentAttr(PXR_NS::VtValue(extent));
+            mesh.CreateFaceVertexCountsAttr(PXR_NS::VtValue(counts));
+            mesh.CreateFaceVertexIndicesAttr(PXR_NS::VtValue(indices));
+            // Force Polygon is on by default and would subdivide USD's default Catmull-Clark.
+            mesh.CreateSubdivisionSchemeAttr(PXR_NS::VtValue(PXR_NS::UsdGeomTokens->none));
+        }
+        ASSERT_TRUE(stage->GetRootLayer()->Save());
+    }
+    const double writeSeconds = std::chrono::duration<double>(Clock::now() - writeStart).count();
+
+    HydraRender::setRendererSettings(kMoonRayRendererId, withDenoiseFromEnv(pixelSamples(2)));
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    const Clock::time_point requestStart = Clock::now();
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    const double requestSeconds = std::chrono::duration<double>(Clock::now() - requestStart).count();
+    std::printf("[ HEAVY    ] %d meshes of %d quads (%lld quads), written in %.3f s, scene evaluated and staged in %.3f s\n",
+                meshes, grid * grid, (long long)meshes * grid * grid, writeSeconds, requestSeconds);
+
+    TestWatchdog::setPhase("render");
+    if (abortIt) {
+        const CancelLatencyTestUtils::Aborted aborted = CancelLatencyTestUtils::renderAbortedIntoFirstPass(request, 300);
+        const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+        std::printf("[ HEAVY    ] aborted: render() returned %.3f s after the abort (abort seen %d, rendered %d); reaper wait %.3f s, newEngine %.3f s, first pass %.3f s (cancel requested %d); %s\n",
+                    aborted.seconds, (int)aborted.abortSeen, (int)aborted.rendered, startup.reaperSeconds, startup.engineSeconds,
+                    startup.firstPassSeconds, (int)startup.cancelRequestedByFirstPassEnd, aborted.error.c_str());
+    } else {
+        HydraRender::Result result;
+        std::string error;
+        const Clock::time_point renderStart = Clock::now();
+        const bool rendered = HydraRender::render(request, &result, &error);
+        const double renderSeconds = std::chrono::duration<double>(Clock::now() - renderStart).count();
+        const HydraRender::StartupTiming startup = HydraRender::getStartupTiming();
+        std::printf("[ HEAVY    ] rendered %d in %.3f s, %d passes; reaper wait %.3f s, newEngine %.3f s, first pass %.3f s; MoonRay load %.3f s, total %.3f s\n",
+                    (int)rendered, renderSeconds, result.trace.passes, startup.reaperSeconds, startup.engineSeconds, startup.firstPassSeconds,
+                    result.trace.loadSeconds, result.trace.totalSeconds);
+        EXPECT_TRUE(rendered) << error;
+        printEngineDenoise(&owner);
+    }
+
+    TestWatchdog::setPhase("release");
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(30000));
 }
 
 // A refining request gets MoonRay's frame back at each new image its session sends, not only once
@@ -4187,7 +4434,7 @@ TEST_F(USDRenderMoonRayDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     if (!moonRayOrSkip()) {
         return;
     }
-    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    HydraRender::setRendererSettings(kMoonRayRendererId, withDenoiseFromEnv(pixelSamples(4096)));
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
     const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));

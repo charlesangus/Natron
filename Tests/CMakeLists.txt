@@ -703,6 +703,18 @@ natron_add_gtest_suites(Tests
     TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
     PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
 )
+# The MoonRay abort cases and the heavy-scene timing probe alone, for timing runs through
+# `test.sh repeat` (build.sh --repeat-test '^Probe\.<suite>$:<N>'), which would otherwise run
+# every case of their suites. Disabled for the same reason as the Repeat. entries.
+set(NATRON_PROBE_PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE)
+if(NATRON_MOONRAY_BUNDLED)
+    list(APPEND NATRON_PROBE_PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
+endif()
+natron_add_gtest_suites(Tests
+    TEST_PREFIX Probe.
+    TEST_FILTER "USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly:USDRenderMoonRayTest.HeavySceneTimingProbe:USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond"
+    PROPERTIES ${NATRON_PROBE_PROPERTIES}
+)
 if(NATRON_GPU)
     set(NATRON_GPU_BUILT ON)
 else()

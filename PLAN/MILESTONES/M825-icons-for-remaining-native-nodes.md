@@ -60,6 +60,12 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: the PNG exists, is 128x128 and passes `recentre_icons.py --check`; the 24 px montage is looked at; the spec compiles.
   - size: M
 
+- [ ] M825.P1.T6 — CardProject25D and texture-paint icons
+  - files: new `tools/icons/src/{CardProject25D,USDTexturePaint,USDLayerTexturePaint}.svg`; matching PNGs in `Gui/Resources/Images/NativeNodes/`; each node's `kNodeSpec` (`git grep -ln '"CardProject25D"\|"USDTexturePaint"\|"USDLayerTexturePaint"' Engine` for the spec headers); `tools/icons/src/SOURCES.txt`
+  - approach: these three joined `KNOWN_MISSING` after planning: CardProject25D from F25, and the two texture-paint nodes from F11 - Texture Painting. CardProject25D is a card or plane with a projection frustum. USDTexturePaint is a brush over a UV-checker square. USDLayerTexturePaint is the same brush over stacked layers, so the pair reads as related. Match the style of the existing Scene/USD node icons. Spec edit and render as in M825.P1.T1.
+  - verify: three PNGs exist, 128x128, and pass the centring check; the 24 px montage is looked at; the specs compile.
+  - size: M
+
 ## Phase 825.2: Make the check strict
 
 - [ ] M825.P2.T1 — Empty KNOWN_MISSING and fail on any missing icon
@@ -69,3 +75,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - size: M
 
 **Verification gate:** a remote `build.sh --gui` run with `Tests/gui/node_icons_present.py` green with an empty `KNOWN_MISSING`, the `NodeIconCentring` ctest green, and the full ctest suite green. The 24 px and 64 px montages of the 33 new icons (one file per family) go to the user for approval before sign-off.
+
+## Decisions
+
+- 2026-12-24 — Freshness check at claim: `KNOWN_MISSING` on the F51 branch holds 37 nodes: the 33 planned, plus Cryptomatte (P1.T5), CardProject25D, USDTexturePaint and USDLayerTexturePaint. P2.T1's strict check needs every one, so P1.T6 covers the last three. M981 - Icons For CardProject25D And Cryptomatte is then fully covered: its two USD settings nodes already have icons, since they are not in `KNOWN_MISSING`. A change-request to cancel it is filed.

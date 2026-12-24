@@ -176,6 +176,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - In M791 - Retime Instances' render check (gate run 51623393785, `Tests/gui/m791_retime_instances.py`), blades with a yellow UsdPreviewSurface lit only by an untextured DomeLight render solid black in Storm through USDRender, with and without the node, while Cycles renders them yellow. Check whether Storm (HdStorm dome light without a texture file) lights the scene at all, and whether Natron should supply a constant-colour dome texture so Storm matches Cycles.
 
+- **2026-12-24 · change-request · refs M981, M825** — from natron-executor-2. Cancel M981 - Icons For CardProject25D And Cryptomatte as covered by M825 - Icons For Remaining Native Nodes (claimed by natron-executor-2, F51). M825 draws Cryptomatte (P1.T5) and CardProject25D (new P1.T6), then makes `node_icons_present.py` strict. M981's other two nodes, USDMaterialSettings and USDRenderGeometrySettings, already have icons on the F51 branch: they are absent from `KNOWN_MISSING` and the check passes. Running both would collide on the same SVGs and `KNOWN_MISSING`.
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

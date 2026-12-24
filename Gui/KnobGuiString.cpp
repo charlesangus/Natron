@@ -428,6 +428,7 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _mainLayout(0)
     , _textEdit(0)
     , _kernelEdit(0)
+    , _kernelHandle(0)
     , _richTextOptions(0)
     , _richTextOptionsLayout(0)
     , _fontCombo(0)
@@ -458,10 +459,13 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
             _kernelEdit = new KernelCodeEdit(shared_from_this(), _container);
             _mainLayout->addWidget(_kernelEdit);
             QObject::connect(_kernelEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()));
-            _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            if (knob->getPreferredRows() > 0) {
-                _kernelEdit->setMinimumHeight(_kernelEdit->fontMetrics().lineSpacing() * knob->getPreferredRows() + 2 * _kernelEdit->frameWidth());
+            _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            _kernelHandle = new KernelCodeResizeHandle(_kernelEdit, _container);
+            _mainLayout->addWidget(_kernelHandle);
+            if (NodePtr node = getNode()) {
+                _kernelEdit->setExplicitHeight(node->getKnobGuiHeight(knob->getName()));
             }
+            QObject::connect(_kernelEdit, SIGNAL(explicitHeightChanged(int)), this, SLOT(onKernelEditHeightChanged(int)));
             enableRightClickMenu(_kernelEdit, 0);
             // The right-click handler reads the dimension from the object name and takes a
             // non-numeric one as 0, the only dimension a string knob has.
@@ -635,6 +639,26 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
 
 KnobGuiString::~KnobGuiString()
 {
+}
+
+NodePtr
+KnobGuiString::getNode() const
+{
+    KnobIPtr knob = getKnob();
+    EffectInstance* effect = knob ? dynamic_cast<EffectInstance*>(knob->getHolder()) : 0;
+
+    return effect ? effect->getNode() : NodePtr();
+}
+
+void
+KnobGuiString::onKernelEditHeightChanged(int height)
+{
+    KnobIPtr knob = getKnob();
+    NodePtr node = getNode();
+
+    if (knob && node) {
+        node->setKnobGuiHeight(knob->getName(), height);
+    }
 }
 
 bool
@@ -1618,6 +1642,7 @@ KnobGuiString::_hide()
 
     if (_kernelEdit) {
         _kernelEdit->hide();
+        _kernelHandle->hide();
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->hide();
@@ -1650,6 +1675,7 @@ KnobGuiString::_show()
 
     if (_kernelEdit) {
         KnobGui::showWidget(_kernelEdit);
+        KnobGui::showWidget(_kernelHandle);
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         KnobGui::showWidget(_textEdit);

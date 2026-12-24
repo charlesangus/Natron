@@ -31,6 +31,8 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QFont>
 #include <QFontDatabase>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QScrollBar>
 #include <QStyle>
 #include <QTextBlock>
@@ -51,6 +53,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const int kIndentWidth = 4;
+const int kMinAutoLines = 8;
+const int kMaxAutoLines = 25;
+const int kMinDraggedLines = 3;
+const int kHandleHeight = 8;
 
 QString
 leadingWhitespace(const QString& s)
@@ -72,6 +78,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _dirty(false)
     , _hasChanged(false)
     , _settingText(false)
+    , _explicitHeight(0)
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
@@ -84,6 +91,10 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
             _hasChanged = true;
         }
     });
+    QObject::connect(this, &QPlainTextEdit::blockCountChanged, this, [this]() {
+        updateHeight();
+    });
+    updateHeight();
 }
 
 KernelCodeEdit::~KernelCodeEdit()
@@ -102,6 +113,61 @@ KernelCodeEdit::applyEditorFont()
     }
     setFont(font);
     setTabStopDistance(kIndentWidth * fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+    updateHeight();
+}
+
+int
+KernelCodeEdit::minimumAutoLines()
+{
+    return kMinAutoLines;
+}
+
+int
+KernelCodeEdit::maximumAutoLines()
+{
+    return kMaxAutoLines;
+}
+
+int
+KernelCodeEdit::autoHeight() const
+{
+    const int lines = qBound(kMinAutoLines, blockCount(), kMaxAutoLines);
+
+    // The scroll bar extent is always counted so the height does not jump when a long line makes
+    // the horizontal bar appear.
+    return lines * fontMetrics().lineSpacing() + qRound(2 * document()->documentMargin()) + 2 * frameWidth() + style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+}
+
+void
+KernelCodeEdit::updateHeight()
+{
+    int height = autoHeight();
+
+    if (_explicitHeight > 0) {
+        height = qMax(_explicitHeight, kMinDraggedLines * fontMetrics().lineSpacing() + 2 * frameWidth());
+    }
+    setFixedHeight(height);
+}
+
+void
+KernelCodeEdit::setExplicitHeight(int height)
+{
+    height = qMax(height, 0);
+    if (height == _explicitHeight) {
+        return;
+    }
+    _explicitHeight = height;
+    updateHeight();
+    Q_EMIT explicitHeightChanged(_explicitHeight);
+}
+
+void
+KernelCodeEdit::changeEvent(QEvent* e)
+{
+    LineNumberedPlainTextEdit::changeEvent(e);
+    if (e->type() == QEvent::FontChange) {
+        updateHeight();
+    }
 }
 
 void
@@ -313,6 +379,95 @@ KernelCodeEdit::dropEvent(QDropEvent* e)
     if (!_dnd->drop(e)) {
         QPlainTextEdit::dropEvent(e);
     }
+}
+
+KernelCodeResizeHandle::KernelCodeResizeHandle(KernelCodeEdit* editor,
+                                               QWidget* parent)
+    : QFrame(parent)
+    , _editor(editor)
+    , _dragging(false)
+    , _pressGlobalY(0)
+    , _pressHeight(0)
+{
+    setObjectName(QString::fromUtf8("kernelCodeResizeHandle"));
+    setCursor(Qt::SizeVerCursor);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setToolTip(tr("Drag to resize the editor. Double-click to size it to its code."));
+}
+
+KernelCodeResizeHandle::~KernelCodeResizeHandle()
+{
+}
+
+int
+KernelCodeResizeHandle::editorHeight() const
+{
+    return _editor->height();
+}
+
+void
+KernelCodeResizeHandle::setEditorHeight(int height)
+{
+    _editor->setExplicitHeight(height);
+}
+
+QSize
+KernelCodeResizeHandle::sizeHint() const
+{
+    return QSize(0, kHandleHeight);
+}
+
+void
+KernelCodeResizeHandle::paintEvent(QPaintEvent* /*e*/)
+{
+    QPainter p(this);
+    const QColor grip = palette().color(QPalette::Mid);
+    const int cx = width() / 2;
+    const int cy = height() / 2;
+
+    p.setPen(grip);
+    p.drawLine(cx - 12, cy - 1, cx + 12, cy - 1);
+    p.drawLine(cx - 12, cy + 1, cx + 12, cy + 1);
+}
+
+void
+KernelCodeResizeHandle::mousePressEvent(QMouseEvent* e)
+{
+    if (e->button() != Qt::LeftButton) {
+        QFrame::mousePressEvent(e);
+
+        return;
+    }
+    _dragging = true;
+    _pressGlobalY = e->globalPosition().toPoint().y();
+    _pressHeight = _editor->height();
+    e->accept();
+}
+
+void
+KernelCodeResizeHandle::mouseMoveEvent(QMouseEvent* e)
+{
+    if (!_dragging) {
+        QFrame::mouseMoveEvent(e);
+
+        return;
+    }
+    _editor->setExplicitHeight(_pressHeight + e->globalPosition().toPoint().y() - _pressGlobalY);
+    e->accept();
+}
+
+void
+KernelCodeResizeHandle::mouseReleaseEvent(QMouseEvent* e)
+{
+    _dragging = false;
+    QFrame::mouseReleaseEvent(e);
+}
+
+void
+KernelCodeResizeHandle::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    _editor->setExplicitHeight(0);
+    e->accept();
 }
 
 NATRON_NAMESPACE_EXIT

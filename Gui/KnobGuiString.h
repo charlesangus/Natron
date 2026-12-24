@@ -58,6 +58,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class KernelCodeEdit;
+class KernelCodeResizeHandle;
 
 class AnimatingTextEdit
     : public QTextEdit
@@ -229,6 +230,9 @@ public Q_SLOTS:
     ///if the knob is multiline
     void onTextChanged();
 
+    /// if the knob is kernel code
+    void onKernelEditHeightChanged(int height);
+
     ///if the knob is multiline
     void onCurrentFontChanged(const QFont & font);
 
@@ -303,6 +307,8 @@ private:
      **/
     static QString stripWhitespaces(const QString & str);
 
+    NodePtr getNode() const;
+
 private:
     KnobLineEdit *_lineEdit; //< if single line
     Button* _pickPrimsButton; //< if single line with a prim path hint
@@ -316,6 +322,7 @@ private:
     QVBoxLayout* _mainLayout; //< only used when multiline is on
     AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
     KernelCodeEdit* _kernelEdit; //< if kernel code
+    KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;
     QFontComboBox* _fontCombo;

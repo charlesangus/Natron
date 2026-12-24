@@ -69,6 +69,9 @@ struct NodeLayoutSerialization {
     float overlayG;
     float overlayB;
 
+    // Panel height in pixels the user set on a knob's editor, by knob script name.
+    std::map<std::string, int> knobHeights;
+
     NodeLayoutSerialization()
         : hasPosition(false)
         , x(0.)
@@ -84,6 +87,7 @@ struct NodeLayoutSerialization {
         , overlayR(0.f)
         , overlayG(0.f)
         , overlayB(0.f)
+        , knobHeights()
     {
     }
 };

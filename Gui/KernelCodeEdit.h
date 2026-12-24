@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <QFrame>
+
 #include "Gui/GuiFwd.h"
 #include "Gui/ScriptTextEdit.h"
 
@@ -83,11 +85,37 @@ public:
      **/
     void setCodeText(const QString& text);
 
+    /**
+     * @brief The height in pixels the user dragged the editor to, or 0 while it sizes itself to its
+     * code. Setting it overrides the automatic height; 0 gives the automatic height back.
+     **/
+    int explicitHeight() const
+    {
+        return _explicitHeight;
+    }
+
+    void setExplicitHeight(int height);
+
+    /**
+     * @brief The height the editor takes without an explicit one: its line count held between the
+     * minimum and the maximum, with the frame, margins and a horizontal scroll bar included.
+     **/
+    int autoHeight() const;
+
+    static int minimumAutoLines();
+    static int maximumAutoLines();
+
 Q_SIGNALS:
 
     void editingFinished();
 
+    void explicitHeightChanged(int height);
+
+protected:
+    virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
+
 private:
+    void updateHeight();
     void applyEditorFont();
     void commitIfChanged();
     bool autoIndentOnReturn();
@@ -111,7 +139,46 @@ private:
     bool _dirty;
     bool _hasChanged;
     bool _settingText;
+    int _explicitHeight;
     KnobWidgetDnDPtr _dnd;
+};
+
+/**
+ * @brief The strip under a KernelCodeEdit that drags its height. A double-click gives the
+ * automatic height back. The editorHeight property reads and sets the editor's current height, so
+ * a script can resize without a pixel-exact drag.
+ **/
+class KernelCodeResizeHandle
+    : public QFrame {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+    Q_PROPERTY(int editorHeight READ editorHeight WRITE setEditorHeight)
+
+public:
+    KernelCodeResizeHandle(KernelCodeEdit* editor,
+                           QWidget* parent = 0);
+
+    virtual ~KernelCodeResizeHandle();
+
+    int editorHeight() const;
+
+    void setEditorHeight(int height);
+
+    virtual QSize sizeHint() const OVERRIDE FINAL;
+
+private:
+    virtual void paintEvent(QPaintEvent* e) OVERRIDE FINAL;
+    virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseDoubleClickEvent(QMouseEvent* e) OVERRIDE FINAL;
+
+private:
+    KernelCodeEdit* _editor;
+    bool _dragging;
+    int _pressGlobalY;
+    int _pressHeight;
 };
 
 NATRON_NAMESPACE_EXIT

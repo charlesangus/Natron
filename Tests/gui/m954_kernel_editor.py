@@ -4,7 +4,9 @@ Graph: GeoPrimitive -> GeoWrangle -> Viewer1.
 
 Checks that typing never reaches the knob, that Ctrl+Enter commits one undoable edit, that the node
 cooks the committed code (a broken snippet reports its error, the repaired one clears it), and that
-undo and redo walk the snippet back and forward.
+undo and redo walk the snippet back and forward. The editor's height follows its line count between
+a minimum and a cap, a height set through the resize handle overrides that, and the explicit height
+survives saving and reopening the project.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -21,6 +23,11 @@ SETTLE_MS = 700
 STARTUP_TIMEOUT_S = 60.0
 SCREEN_W = 1920
 SCREEN_H = 1080
+MIN_AUTO_LINES = 8
+MAX_AUTO_LINES = 25
+EXPLICIT_HEIGHT = 330
+PROJECT_NAME = "m954_kernel_editor.ntp"
+DIALOG_POLL_MS = 100
 
 GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "}"]
 GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    }"]
@@ -37,10 +44,10 @@ HIGHLIGHT_LINES = [
 try:
     from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
                          widgets_of)
-    from PySide6.QtCore import QMetaObject, QPoint, Qt
+    from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtGui import QSyntaxHighlighter
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit
+    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit
 
     held = []
 
@@ -113,7 +120,39 @@ try:
         return (origin.x() >= 0 and origin.y() >= 0 and origin.x() + panel.width() <= SCREEN_W
                 and origin.y() + panel.height() <= SCREEN_H)
 
+    def handle_of(panel):
+        found = [hold(f) for f in panel.findChildren(QFrame) if f.isVisible() and f.objectName() == "kernelCodeResizeHandle"]
+        return found[0] if len(found) == 1 else None
+
+    def dismissing_dialogs(call):
+        seen = []
+
+        def answer():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox):
+                seen.append(box.text())
+                button = box.button(QMessageBox.StandardButton.Discard)
+                if button is not None:
+                    button.click()
+                else:
+                    box.done(0)
+
+        timer = QTimer()
+        timer.timeout.connect(answer)
+        timer.start(DIALOG_POLL_MS)
+        try:
+            result = call()
+        finally:
+            timer.stop()
+            timer = None
+        return result, seen
+
+    def open_wrangle_panel(graph):
+        app.selectNode(wrangle, True)
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+
     def steps():
+        global wrangle
         require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
@@ -189,6 +228,73 @@ try:
         yield ("sleep", SETTLE_MS)
         check(snippet_value() == good, "uncommitted highlighting text does not reach the knob (%r)" % snippet_value())
         shot("m954-highlighting.png")
+
+        ls = editor.fontMetrics().lineSpacing()
+        handle = handle_of(panel)
+        require(handle is not None, "the panel has exactly one visible resize handle")
+        check(handle.y() >= editor.y() + editor.height(), "the handle sits under the editor")
+
+        editor.setPlainText("a;\nb;\nc;")
+        yield ("sleep", SETTLE_MS)
+        short_height = editor.height()
+        check(MIN_AUTO_LINES * ls <= short_height < (MIN_AUTO_LINES + 2) * ls + 40,
+              "3 lines give the ~%d-line minimum height (%d px, line %d px)" % (MIN_AUTO_LINES, short_height, ls))
+        editor.setPlainText("\n".join("float v%d = %d;" % (i, i) for i in range(12)))
+        yield ("sleep", SETTLE_MS)
+        check(editor.height() > short_height, "12 lines grow the editor past the minimum (%d px)" % editor.height())
+        editor.setPlainText("\n".join("float v%d = %d;" % (i, i) for i in range(30)))
+        yield ("sleep", SETTLE_MS)
+        capped_height = editor.height()
+        editor.setPlainText("\n".join("float v%d = %d;" % (i, i) for i in range(40)))
+        yield ("sleep", SETTLE_MS)
+        check(editor.height() == capped_height, "40 lines stop at the cap (%d px, 30 lines gave %d)" % (editor.height(), capped_height))
+        check(capped_height < (MAX_AUTO_LINES + 2) * ls + 40 and capped_height >= MAX_AUTO_LINES * ls,
+              "the cap is about %d lines (%d px, line %d px)" % (MAX_AUTO_LINES, capped_height, ls))
+        check(editor.verticalScrollBar().maximum() > 0, "past the cap the editor scrolls")
+        shot("m954-capped.png")
+
+        editor.setPlainText(good)
+        yield ("sleep", SETTLE_MS)
+        handle.setProperty("editorHeight", EXPLICIT_HEIGHT)
+        yield ("sleep", SETTLE_MS)
+        check(editor.height() == EXPLICIT_HEIGHT, "the handle sets an explicit height (%d)" % editor.height())
+        editor.setPlainText("\n".join("float v%d = %d;" % (i, i) for i in range(40)))
+        yield ("sleep", SETTLE_MS)
+        check(editor.height() == EXPLICIT_HEIGHT, "the explicit height overrides the line count (%d)" % editor.height())
+        check(wrangle.getParam("snippet").getValue() == good, "resizing and pasting leave the knob value alone")
+        editor.setPlainText(good)
+        yield ("sleep", SETTLE_MS)
+
+        project = os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", os.getcwd()), PROJECT_NAME)
+        script_name = wrangle.getScriptName()
+        require(app.saveProjectAs(project), "save the project to " + project)
+        reset, asked = dismissing_dialogs(app.resetProject)
+        require(reset, "reset the project (dialogs: %r)" % (asked,))
+        yield ("sleep", SETTLE_MS)
+        reloaded, asked = dismissing_dialogs(lambda: app.loadProject(project))
+        require(reloaded is not None and not asked, "reopen %s (dialogs: %r)" % (project, asked))
+        wrangle = reloaded.getNode(script_name)
+        require(wrangle is not None, "the GeoWrangle is back after reopening")
+        yield ("sleep", SETTLE_MS)
+        graph = node_graph_view()
+        require(graph is not None, "the node graph is on screen after reopening")
+        close_all_panels()
+        open_wrangle_panel(graph)
+        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
+        require(ok, "reopen the GeoWrangle's settings panel")
+        yield ("sleep", SETTLE_MS)
+        panel = panel_of_wrangle()
+        editor = editor_of(panel)
+        require(editor is not None, "the reopened panel has one visible kernel code editor")
+        check(editor.height() == EXPLICIT_HEIGHT, "the explicit height is restored from the project (%d)" % editor.height())
+        shot("m954-height-restored.png")
+
+        handle = handle_of(panel)
+        require(handle is not None, "the reopened panel has one visible resize handle")
+        handle.setProperty("editorHeight", 0)
+        yield ("sleep", SETTLE_MS)
+        check(editor.height() != EXPLICIT_HEIGHT and editor.height() >= MIN_AUTO_LINES * ls,
+              "clearing the explicit height gives the automatic one back (%d)" % editor.height())
 
     run(steps())
 except Exception:

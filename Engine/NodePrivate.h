@@ -283,6 +283,7 @@ public:
         , userColor { 0., 0., 0. }
         , overlayColorSet(false)
         , overlayColor { 0., 0., 0. }
+        , knobGuiHeights()
         , nativeOverlays()
         , transformInteracts()
         , nodeCreated(false)
@@ -658,6 +659,7 @@ public:
     double userColor[3];
     bool overlayColorSet;
     double overlayColor[3];
+    std::map<std::string, int> knobGuiHeights;
     std::list<HostOverlayKnobsPtr> nativeOverlays;
     std::list<TransformInteractWeakKnobs> transformInteracts;
     bool nodeCreated;

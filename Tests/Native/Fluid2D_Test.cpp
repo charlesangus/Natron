@@ -37,6 +37,7 @@
 #include "RenderBothWays.h"
 #include "Tests/MultiTimeTestEffect.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"

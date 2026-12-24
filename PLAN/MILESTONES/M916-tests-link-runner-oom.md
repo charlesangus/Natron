@@ -57,6 +57,7 @@ Release `Tests/Tests` link OOMs (`ld terminated with signal 9`) reported after t
 - 2026-12-23, F38 main-sync gate run 51183181666 (F38 + F26 MaterialX) (D3 L3).
 - 2026-12-23, M906 - Gate Flakes Round 2 repeat run 51242098389 (release, 1f31cd8e3e): Build · release died with exit 137 and "runner has received a shutdown signal" at 04:40, during the Tests/GuiTests compiles at the end of the build; rerun --failed.
 - 2026-12-23, F52 - Geometry Groups And Cleanup main-sync gate run 51481208742 (a76449ca6b): `collect2: ld terminated with signal 9`, rerun --failed.
+- 2026-12-23, M874 - GeoAttribDelete Node gate 1 run 51482722432 (5d653fdc29), rerun --failed.
 
 Remedies proposed in the inbox (D3 L3, L397, L470, L478, L515): a Ninja link job pool of depth 1 so the big link runs alone; `-Wl,--no-keep-memory`; mold or lld; splitting `Tests` into several executables; making the link wait for the compiles; `build.sh --measure-link-memory` / `tools/ci/local/measure-link-memory.sh` for sizing. Phase 916.1's tasks T1 and T2 cover measuring and choosing among the linker options and the remote pool; T4, T5 and T6 below cover the rest.
 

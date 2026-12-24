@@ -55,7 +55,7 @@ One machine-readable catalogue of the kernel language: every builtin function (c
   - verify: with `-DKERNEL_CATALOGUE_COMPLETE` built locally, coverage case (c) passes and case (d) passes for every core entry.
   - size: M
 
-- [ ] M952.P2.T2 — Catalogue the geometry, particle and parameter functions
+- [x] M952.P2.T2 — Catalogue the geometry, particle and parameter functions
   - files: `Engine/Kernel/KernelCatalogue.json`
   - approach: using the naming and depth rules in Scope, one entry per `GeoKernelBinding::buildFunctionTable()` row (topology: `addpoint`, `removepoint`, `addprim`, `addvertex`, `setpointattrib`, `point`, `prim`, `nearpoint(s)`, groups, `ch*` and `chramp`, …), written from `GeoKernelBinding.cpp`/`GeoKernelTopology.cpp`, including the deferred-topology behaviour (what a removal does to `@ptnum` within the same run) and the input-number parameter. Builtin variables (`ptnum`, `numpt`, `Frame`, `Time`, `TimeInc`, …) and the standard attributes (`P`, `N`, `v`, `Cd`, `uv`, `orient`, `id`, `name`, …) with types and meanings. The `particles` context is an alias of `geometry`.
   - verify: coverage cases (a) and (e) for geometry pass with `-DKERNEL_CATALOGUE_COMPLETE`; case (d) passes for every geometry entry.

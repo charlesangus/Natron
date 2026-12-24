@@ -39,6 +39,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-20 — Inline editor grows with its code between ~8 and ~25 lines, with a drag handle whose height is saved per knob in the project (user, grill).
 - 2026-12-24 — Catalogue context ids differ from the kernel graphs' own (`geo`→`geometry`, `particle`→`particles`, an alias in the catalogue). `kernelCatalogueContextId()` in `KernelContext.{h,cpp}` maps them, and GUI code resolves the id through `KernelCatalogue::context()`. A Code node keeps the context of the graph it was created in. `setAsKernelCode` is not exposed to Python, because `setAsMultiLine` isn't either.
 - 2026-12-24 — The View Code dialog's own read-only `KernelCodeEdit` class was renamed `KernelCodeView` to free the name. The highlighter colours `v@Cd`/`v[]@Cd` as attribute tokens; a trailing `[]` after the name is not a lexer form and stays plain. Colours are read when an editor is built, with no live theme reload.
+- 2026-12-24 — Explicit editor heights are stored in the node's layout (`NodeLayoutSerialization::knobHeights`, keyed by knob script name, YAML `knobHeights`), beside panel size and colour. They are GUI state, so three-way merge, snapshot diff and ApplyOps don't track them; only the ProjectMerge appearance copy carries them.
 
 ## Phase 954.1: Editor widget and highlighting
 
@@ -60,7 +61,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: gtest on a `QTextDocument` (no window needed; follow an existing Gui-linked test) checks the format at sample positions for each token class, including a `/* */` comment spanning three lines and `v@Cd[]`. The GUI script from P1.T2 takes a screenshot showing highlighting.
   - size: M
 
-- [ ] M954.P1.T4 — Auto-height, resize handle and saved height
+- [x] M954.P1.T4 — Auto-height, resize handle and saved height (ee1573cce8)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`, `Gui/KnobGuiString.cpp`, the node GUI serialization the height is stored in (find it from where panel/colour GUI state is saved, e.g. `Gui/NodeGui*.cpp`, `Serialization/`)
   - approach: size hint follows the document's line count between ~8 and ~25 lines (font-metric based), then scrolls; a small drag handle under the editor sets an explicit height that overrides the automatic one; the explicit height is saved with the node per knob script name and restored on load. No backward-compat handling (the fork keeps none).
   - verify: GUI script case in `Tests/gui/m954_kernel_editor.py`: paste 40 lines and check the editor height stops at the cap; drag the handle (or set the height via the test hook), save, reload, check the height is restored.

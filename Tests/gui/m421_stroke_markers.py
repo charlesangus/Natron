@@ -924,9 +924,9 @@ try:
         inner_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
         inner = app.createNode("RotoPaint", -1, group, inner_props)
         require(inner is not None, "create a RotoPaint inside the Group")
-        # The Group has its own namespace, so the inner node would also be labelled RotoPaint1 and
-        # panels are found by label.
-        inner.setLabel("GroupedRotoPaint")
+        # The Group has its own namespace, so the inner node would also be named RotoPaint1 and
+        # panels are found by name.
+        require(inner.setScriptName("GroupedRotoPaint"), "rename the grouped RotoPaint")
         require(inner.getRotoContext() is not None, "the grouped RotoPaint has a roto context")
         require(show_in_viewer(inner, viewer, group), "showed the grouped RotoPaint in a viewer")
         ok = yield ("until", lambda: rg.viewer_gl() is not None, POLL_TIMEOUT_S)

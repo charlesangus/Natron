@@ -232,10 +232,9 @@ GeoAttribRandomize::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoAttribRandomizeParamGroup,
-                                 tr("The elements that receive values: a group pattern read over the Attribute Class (group names, globs, "
-                                    "element numbers, @attr comparisons, ! and ^). Empty is every element."),
-                                 std::string());
+    _group.declare(this, page, kGeoAttribRandomizeParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                   tr("The elements that receive values, read in the Attribute Class."));
+    _group.setClassKnob(kGeoAttribRandomizeParamAttributeClass);
     _attributeClass = geoOpsAddChoiceKnob(this, page, tr("Attribute Class"), kGeoAttribRandomizeParamAttributeClass,
                                           tr("The kind of element the attribute belongs to."), attributeClassOptions(), 0);
     _attribute = geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoAttribRandomizeParamAttribute,
@@ -297,7 +296,7 @@ GeoAttribRandomize::updateEnabled()
         }
     }
     if (const KnobChoicePtr cls = _attributeClass.lock()) {
-        if (const KnobStringPtr group = _group.lock()) {
+        if (const KnobStringPtr group = _group.groupKnob()) {
             group->setAllDimensionsEnabled(GeoAttribOps::attributeClassFromIndex(cls->getValue()) != eGeoAttribClassDetail);
         }
         if (const KnobStringPtr id = _idAttribute.lock()) {
@@ -336,7 +335,7 @@ GeoAttribRandomize::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoAttribRandomizeParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.attributeClass = GeoAttribOps::attributeClassFromIndex(valueAt<KnobChoice, int>(_attributeClass, 0, time, view));
     p.attribute = valueAt<KnobString, std::string>(_attribute, p.attribute, time, view);
     p.dimensions = valueAt<KnobInt, int>(_dimensions, p.dimensions, time, view);

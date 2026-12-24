@@ -229,6 +229,19 @@ struct Layout {
 };
 } // namespace UsdExportLayout
 
+// Where Bake To Texture writes, given to bakeProjections() when it is on.
+struct TextureBakeSettings {
+    bool enabled = false;
+    // Absolute, holding <UDIM>: the files of a bake that does not change over the frame range, and
+    // those of each of its times, which differ by frame, for one that does.
+    std::string path;
+    std::vector<std::string> framePaths;
+    // Whether the meshes bound to one material share its files, rather than each having its own.
+    bool perMaterial = false;
+    // The width and height of each UDIM tile, in texels.
+    int resolution = 1024;
+};
+
 // What USDWrite reads from its knobs and the project to lay a scene out into files.
 struct ExportSettings {
     // File, made absolute.
@@ -245,6 +258,7 @@ struct ExportSettings {
     double fps = 24.;
     std::vector<std::string> views;
     std::map<std::string, std::string> env;
+    TextureBakeSettings textureBake;
     /**
      * @brief By identifier, the anonymous layers whose stacks a layered write puts in files of
      * their own, a path relative to File's directory or absolute, in place of the name_layerN
@@ -255,7 +269,7 @@ struct ExportSettings {
     std::map<std::string, QString> stackPaths;
     /**
      * @brief Where the live textures are exported to, a path relative to File's directory or
-     * absolute. Empty, the name_textures folder beside the file.
+     * absolute. Empty, the <file name>_textures folder beside the file.
      **/
     QString texturesDirectory;
 };

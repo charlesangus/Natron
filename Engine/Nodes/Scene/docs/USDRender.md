@@ -107,6 +107,48 @@ frame that shows it starts.
 
 The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
+Storm, Cycles and MoonRay renders are exposed by the render camera's exposure
+attributes: `exposure`, in stops, and the `exposure:time`, `exposure:iso`,
+`exposure:fStop` and `exposure:responsivity` terms. The light is multiplied by
+`responsivity * time * (iso / 100) * 2^exposure / fStop^2`, read at each frame,
+so an `exposure` of -1 halves it. A camera that authors none of them leaves the
+render as it is.
+
+- Exposed: the colour of `rgba`, a visible dome included, the layers of
+  `lpe:` expressions, light groups and light passes (such as
+  `cycles:emission`, `cycles:diffuse_direct` or MoonRay's `beauty_aux`), and the
+  colour of deep samples.
+- Not exposed: alpha, depth, normals, ids, Cryptomatte, primvars, albedo and the
+  Cycles `_color` passes, ambient occlusion, shadow, and any layer whose AOV the
+  node does not know by name.
+- Natron Utility ignores the camera's exposure.
+
+The depth of field `fStop` and the shutter do not change the exposure.
+
+Viewing a USDRender shows the overlays of the nodes whose images are projected or
+textured onto its geometry (see USDProject3D) where the render camera sees them, with
+the same fit mode and at the same time as the render. A part that other geometry hides
+from the camera is drawn at 30% opacity; every mesh of the scene can hide it, as it hides
+the image in the render. The placement comes from the scene, not the renderer, so it is
+the same for every delegate. A drag on a handle follows the camera ray under the pen onto
+the surface and back to the node's image.
+
+## Viewing in 3D
+
+With USDRender in the Viewer, the 3D button at the left of the Viewer's first toolbar row
+(the Viewer's View 3D setting) switches from the rendered image to the 3D view
+of the scene on its Scene input. The view keeps its own camera and renderer, not
+the render's, and the setting stays on while the Viewer shows other nodes: a
+node with no 3D view shows its image, and the button is disabled for it.
+
+The Look Through menu of the 3D view lists Render Camera (<camera path>) first,
+the camera the render looks through: the Settings Prim's camera, else, with no
+render settings prim, the first camera of the scene. The view never looks through it unless it is picked. It is
+found on the scene the Viewer shows, so it follows edits made in 3D without a
+render. The Viewer loads no payload to find it: when the first camera may be
+inside a payload the Viewer has not loaded, the entry appears once that payload
+is loaded in the Viewer.
+
 ## Controls
 
 - Output (`outputKind`): Image, the default, or Deep.

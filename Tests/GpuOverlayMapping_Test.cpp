@@ -27,6 +27,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <QThreadPool>
 
@@ -278,5 +280,64 @@ TEST_F(GpuOverlayMappingTest, LabelsNameTheReasonDetailAndDisagreement)
     region.fallbackMixed = true;
     EXPECT_EQ(QString::fromUtf8("CPU fallback: out of device memory, device lost, 2 retries (mixed)"),
               GpuRegionOverlay::fallbackLabel(region));
+}
+
+TEST_F(GpuOverlayMappingTest, DeviceBadgeLabelNamesTheDevicesUsed)
+{
+    EXPECT_EQ(QString::fromUtf8("GPU"), GpuRegionOverlay::deviceBadgeLabel(false, true));
+    EXPECT_EQ(QString::fromUtf8("CPU"), GpuRegionOverlay::deviceBadgeLabel(true, false));
+    EXPECT_EQ(QString::fromUtf8("CPU+GPU"), GpuRegionOverlay::deviceBadgeLabel(true, true));
+    EXPECT_TRUE(GpuRegionOverlay::deviceBadgeLabel(false, false).isEmpty());
+}
+
+TEST_F(GpuOverlayMappingTest, DeviceBadgesNameTheDeviceAndColourTheState)
+{
+    typedef std::vector<GpuRegionOverlay::DeviceBadge> Badges;
+    const QString c = QString::fromUtf8("C");
+    const QString g = QString::fromUtf8("G");
+
+    EXPECT_TRUE(GpuRegionOverlay::deviceBadges(false, false, Node::eExecutionAuto).empty());
+
+    const Badges autoCpu = GpuRegionOverlay::deviceBadges(true, false, Node::eExecutionAuto);
+    ASSERT_EQ(1u, autoCpu.size());
+    EXPECT_EQ(c, autoCpu[0].letter);
+    EXPECT_EQ((int)ePlacementBadgeAuto, (int)autoCpu[0].state);
+
+    const Badges forcedCpu = GpuRegionOverlay::deviceBadges(true, false, Node::eExecutionCpu);
+    ASSERT_EQ(1u, forcedCpu.size());
+    EXPECT_EQ(c, forcedCpu[0].letter);
+    EXPECT_EQ((int)ePlacementBadgeForced, (int)forcedCpu[0].state);
+
+    const Badges forcedGpu = GpuRegionOverlay::deviceBadges(false, true, Node::eExecutionGpu);
+    ASSERT_EQ(1u, forcedGpu.size());
+    EXPECT_EQ(g, forcedGpu[0].letter);
+    EXPECT_EQ((int)ePlacementBadgeForced, (int)forcedGpu[0].state);
+
+    const Badges mixed = GpuRegionOverlay::deviceBadges(true, true, Node::eExecutionGpu);
+    ASSERT_EQ(2u, mixed.size());
+    EXPECT_EQ(c, mixed[0].letter);
+    EXPECT_EQ((int)ePlacementBadgeAuto, (int)mixed[0].state);
+    EXPECT_EQ(g, mixed[1].letter);
+    EXPECT_EQ((int)ePlacementBadgeForced, (int)mixed[1].state);
+
+    // Forced to the GPU and passed through: on the CPU, but nothing fell back.
+    const Badges passedThrough = GpuRegionOverlay::deviceBadges(true, false, Node::eExecutionGpu);
+    ASSERT_EQ(1u, passedThrough.size());
+    EXPECT_EQ((int)ePlacementBadgeAuto, (int)passedThrough[0].state);
+}
+
+TEST_F(GpuOverlayMappingTest, GroupMergesTheDevicesOfItsChildren)
+{
+    std::vector<std::pair<bool, bool>> children;
+    children.push_back(std::make_pair(false, true));
+    children.push_back(std::make_pair(true, false));
+    const std::pair<bool, bool> merged = GpuRegionOverlay::mergeDevices(children);
+    EXPECT_TRUE(merged.first);
+    EXPECT_TRUE(merged.second);
+    EXPECT_EQ(QString::fromUtf8("CPU+GPU"), GpuRegionOverlay::deviceBadgeLabel(merged.first, merged.second));
+
+    const std::pair<bool, bool> none = GpuRegionOverlay::mergeDevices(std::vector<std::pair<bool, bool>>());
+    EXPECT_FALSE(none.first);
+    EXPECT_FALSE(none.second);
 }
 } // namespace

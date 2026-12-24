@@ -18,6 +18,7 @@ MAX_ZOOM = 1.5
 DEEP_RGB = (0, 114, 178)
 COLOUR_TOLERANCE = 60
 HIT_RATIO = 0.4
+OUTPUT_STYLE_NUB = 1
 
 try:
     import NatronEngine
@@ -97,12 +98,18 @@ try:
                         return True
         return False
 
+    def nub_style():
+        return NatronEngine.natron.getSettings().getParam("outputStyle").getValue() == OUTPUT_STYLE_NUB
+
     def deep_ratio(graph, source, dest):
         """Fraction of the points on the segment between the boxes that are deep-coloured."""
         frame(graph, [source, dest])
         _pix, img = viewport_image(graph)
         sb, db = box(source), box(dest)
         scx, scy = sb[0] + sb[2] / 2.0, sb[1] + sb[3] / 2.0
+        if nub_style():
+            # In the Nub output style a node's pipes leave from the middle of its bottom edge.
+            scy = sb[1] + sb[3]
         dcx, dcy = db[0] + db[2] / 2.0, db[1] + db[3] / 2.0
         hits = total = 0
         for i in range(1, 60):

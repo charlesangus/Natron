@@ -155,9 +155,15 @@ void
 installDefaultFormat()
 {
     QString warning;
-    const QSurfaceFormat format = requestedFormat(QSurfaceFormat::defaultFormat(), qgetenv(kRequestVersionEnv), qgetenv(kRequestProfileEnv), &warning);
+    QSurfaceFormat format = requestedFormat(QSurfaceFormat::defaultFormat(), qgetenv(kRequestVersionEnv), qgetenv(kRequestProfileEnv), &warning);
     if (!warning.isEmpty()) {
         std::cerr << warning.toStdString();
+    }
+    // The top-level window and every QOpenGLWidget take their swap interval from the default format.
+    bool swapIntervalOk = false;
+    const int swapInterval = qEnvironmentVariableIntValue("NATRON_GL_SWAP_INTERVAL", &swapIntervalOk);
+    if (swapIntervalOk) {
+        format.setSwapInterval(swapInterval);
     }
     QSurfaceFormat::setDefaultFormat(format);
 }

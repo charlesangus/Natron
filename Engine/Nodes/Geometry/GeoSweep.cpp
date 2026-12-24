@@ -156,7 +156,7 @@ rampOf(const KnobParametricWPtr& knob)
     if (!curve) {
         return {};
     }
-    std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+    std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
 
     return [copy](double x) {
         return copy->getValueAt(x);
@@ -825,7 +825,7 @@ GeoSweep::sweep(GeoDetailBuilder& builder,
     }
 
     GeoElementMask mask(source.elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(source, eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(source, params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
 
@@ -956,16 +956,8 @@ GeoSweep::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoSweepParamGroup);
-    group->setHintToolTip(tr("The backbone curves to sweep along: element numbers and ranges (0-10, 0-20:2), group names "
-                             "or globs, * for everything, @attribute comparisons, and the prefixes ! (everything the term "
-                             "does not select) and ^ (remove the term's elements). Blank means every primitive. Primitives "
-                             "that are not curves pass through.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoSweepParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The backbone curves to sweep along. Primitives that are not curves pass through."));
 
     const KnobGroupPtr surfaceGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Surface"), "surface", true);
     KnobChoicePtr shape = createKnob<KnobChoice>(tr("Surface Shape").toStdString());
@@ -1286,7 +1278,7 @@ GeoSweep::renderGeometry(const GeoRenderActionArgs& args,
                          std::string* errorMessage)
 {
     GeoSweepParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     const int shape = valueAt<int>(_surfaceShape, (int)p.surfaceShape, args.time, args.view);
     if (shape >= eGeoSweepSurfaceShapeSecondInput && shape <= eGeoSweepSurfaceShapeRibbon) {
         p.surfaceShape = (GeoSweepSurfaceShapeEnum)shape;

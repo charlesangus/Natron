@@ -817,9 +817,15 @@ millionPointsStage()
 
     return stage;
 }
+
+// One ctest entry runs a whole suite, and each GPU case renders its scene to the end twice on
+// lavapipe, so the cases are spread over these suites to keep every entry well inside its timeout.
+class NatronUtilityCancelLatencyMeshes : public NatronUtilityCancelLatency { };
+class NatronUtilityCancelLatencyPoints : public NatronUtilityCancelLatency { };
+class NatronUtilityCancelLatencyPixelPoints : public NatronUtilityCancelLatency { };
 } // anon namespace
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsAHugeMeshsFrameShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyMeshes, AStopCutsAHugeMeshsFrameShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -831,7 +837,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsAHugeMeshsFrameShortWithinTheBound)
     checkCancelLatency(stage, "one huge mesh", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfManyMeshesShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyMeshes, AStopCutsTheFrameOfManyMeshesShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -841,7 +847,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfManyMeshesShortWithinTheBo
     checkCancelLatency(stage, "many meshes", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPoints, AStopCutsTheFrameOfAMillionPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -849,7 +855,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinT
     checkCancelLatency(millionPointsStage(), "a million points", GetParam());
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheSummingOfAMillionPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPoints, AStopCutsTheSummingOfAMillionPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -860,7 +866,7 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheSummingOfAMillionPointsShortWithi
     checkCancelLatency(millionPointsStage(), "a million additive points", GetParam(), look);
 }
 
-TEST_P(NatronUtilityCancelLatency, AStopCutsTheProjectionOfAMillionPixelPointsShortWithinTheBound)
+TEST_P(NatronUtilityCancelLatencyPixelPoints, AStopCutsTheProjectionOfAMillionPixelPointsShortWithinTheBound)
 {
     if (!ready()) {
         return;
@@ -871,7 +877,9 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheProjectionOfAMillionPixelPointsSh
     checkCancelLatency(millionPointsStage(), "a million pixel points", GetParam(), look);
 }
 
-INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatency, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyMeshes, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyPoints, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatencyPixelPoints, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));
 
 namespace {
 class CountingFilm : public WavefrontFilm {
@@ -1046,9 +1054,11 @@ TEST_P(NatronUtilityCancelTile, AStopCutsATileShortBetweenItsLights)
     const Clock::time_point returned = Clock::now();
 
     stopper.join();
+#ifdef NATRON_HAVE_GPU
     if (finished && onGpu) {
         GPUTEST_SKIP() << "the device shaded " << lightCount << " lights over the frame before the stop came";
     }
+#endif
 
     const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
 
@@ -1195,6 +1205,124 @@ TEST_P(NatronUtilityCancelRaster, AStopCutsARasterFrameShortWithinItsPasses)
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelRaster, ::testing::Values(Backend::RasterTiles, Backend::RasterFilm));
+
+namespace {
+const int kPhaseWindow = 64;
+const std::chrono::milliseconds kPhaseLimit(1000);
+
+class NatronUtilityGpuPhase : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        _gpu.reset(new UtilityGpuRuntime);
+        GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
+
+        const std::string missing = _gpu->missingSupport();
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _ready = true;
+        _limitBefore = HydraRender::getNoProgressLimit();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(0), 0);
+        if (_ready) {
+            HydraRender::setNoProgressLimit(_limitBefore);
+        }
+        HydraRender::releaseAll();
+        _gpu.reset();
+        BaseTest::TearDown();
+    }
+
+    bool ready() const
+    {
+        return _ready;
+    }
+
+    // A small grid seen from x, so that each x renders a frame of its own on the same engine.
+    bool renderFrom(double x,
+                    std::string* error)
+    {
+        SdfLayerRefPtr layer = SceneOps::createNodeLayer("NatronUtilityGpuPhase");
+
+        defineGrid(UsdStage::Open(layer), "/Grid", 8, GfVec3f(1.f, 0.f, 0.f));
+
+        HydraRender::Request request;
+        HydraRender::Result result;
+
+        request.owner = this;
+        request.scene = payloadOf(layer, 0x4e0c10ULL);
+        request.time = UsdTimeCode(1.);
+        request.width = kPhaseWindow;
+        request.height = kPhaseWindow;
+        request.renderer = kRenderDelegateUtilityId;
+        request.frustum = viewFrom(x);
+        request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceGpu));
+        request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
+        request.settings[kUtilitySettingPixelSamples] = VtValue(1);
+        request.settings[kUtilitySettingMaxRayDepth] = VtValue(0);
+
+        return HydraRender::render(request, &result, error);
+    }
+
+    std::chrono::milliseconds _limitBefore { 0 };
+
+private:
+    bool _ready = false;
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
+};
+
+bool
+namesAPhase(const std::string& error)
+{
+    static const char* const kPhases[] = { kWavefrontPhaseCompile, kWavefrontPhaseShading, kWavefrontPhaseScene, kWavefrontPhaseTables, kWavefrontPhaseTextures, kWavefrontPhaseDraw };
+
+    for (const char* phase : kPhases) {
+        if (error.find(std::string("It last reported: ") + phase) != std::string::npos) {
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+// The first render compiles the kernels under the usual limit; the frames after it are held in their phases.
+// The holds add up to more than the limit, and each leaves most of it for the phase's own work on a loaded device.
+TEST_F(NatronUtilityGpuPhase, AFrameWhosePhasesEachEndWithinTheLimitIsNeverStopped)
+{
+    if (!ready()) {
+        return;
+    }
+    std::string error;
+
+    ASSERT_TRUE(renderFrom(0., &error)) << error;
+    HydraRender::setNoProgressLimit(kPhaseLimit);
+    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(400), 3);
+    error.clear();
+    EXPECT_TRUE(renderFrom(1., &error)) << error;
+    EXPECT_EQ(std::string::npos, error.find("made no progress")) << error;
+}
+
+TEST_F(NatronUtilityGpuPhase, AFrameHeldInOnePhasePastTheLimitIsStoppedNamingThePhase)
+{
+    if (!ready()) {
+        return;
+    }
+    std::string error;
+
+    ASSERT_TRUE(renderFrom(0., &error)) << error;
+    HydraRender::setNoProgressLimit(kPhaseLimit);
+    WavefrontPhase::delayPhasesForTests(std::chrono::milliseconds(2000), 1);
+    error.clear();
+    EXPECT_FALSE(renderFrom(1., &error));
+    EXPECT_NE(std::string::npos, error.find("made no progress")) << error;
+    EXPECT_TRUE(namesAPhase(error)) << error;
+}
 #endif // NATRON_HAVE_GPU
 
 TEST_P(NatronUtilityCancelTest, AnEditDuringAFrameRestartsItAndTheOldFrameNeverLands)

@@ -439,6 +439,37 @@ TEST(KernelParserTest, OutputArgumentsBindAttributesForWriting)
     }
 }
 
+TEST(KernelParserTest, UserFunctionArgumentsBindForWritingOnlyWhenWritten)
+{
+    const struct {
+        const char* source;
+        bool write;
+    } cases[] = {
+        { "vector same(const vector c) { return c; } vector r = same(@Cd);", false },
+        { "vector same(vector c) { return c; } vector r = same(@Cd);", false },
+        { "float size(vector c) { return length(c); } float r = size(@Cd);", false },
+        { "float size(vector c) { return length(c); } float twice(vector v) { return 2 * size(v); } float r = twice(@Cd);", false },
+        { "void set1(vector c) { c = 1; } set1(@Cd);", true },
+        { "void set1(vector c) { c.x += 1; } set1(@Cd);", true },
+        { "void set1(vector c) { c = 1; } void pass(vector v) { set1(v); } pass(@Cd);", true },
+        { "void pass(vector v) { set1(v); } void set1(vector c) { c = 1; } pass(@Cd);", true },
+        { "void set1(vector c) { c = 1; } void both(vector a, b) { set1(a); set1(b); } vector t = 0; both(t, @Cd);", true },
+        { "void cast1(vector d) { int n; int hit = probe(0, {0, 1, 0}, n, d); } cast1(@Cd);", true },
+        { "void f(float a) { a = 1; } void f(vector c) { float x = c.x; } f(@Cd);", true },
+    };
+    for (const auto& t : cases) {
+        Compiled c;
+        compile(t.source, c);
+        ASSERT_TRUE(c.ok) << t.source << "\n"
+                          << c.error.message;
+        ASSERT_EQ(1u, c.binding.requests.size()) << t.source;
+        EXPECT_EQ(t.write, c.binding.requests[0].write) << t.source;
+        const KernelProgramBinding* cd = c.program.findBinding("Cd");
+        ASSERT_NE(nullptr, cd) << t.source;
+        EXPECT_TRUE(!cd->written || t.write) << t.source;
+    }
+}
+
 TEST(KernelParserTest, OutputArgumentsMustBeWritablePlacesOfTheirType)
 {
     expectError("vector d;\nint hit = probe(0, @P, 3, d);", 2, "3,", "must be a variable or an attribute");
@@ -532,6 +563,28 @@ TEST(KernelParserTest, Noise4FunctionsTakeAnyPositionAndOptionalFractalArguments
     expectError("f@a = xnoise(\"P\");", 1, "\"P\"", "'xnoise' takes a float or a vector");
     expectError("f@a = onoise(@P, {1, 2, 3});", 1, "{1", "expected an int");
     expectError("f@a = snoise(@P);", 1, "snoise", "function 'snoise' is not supported");
+}
+
+TEST(KernelParserTest, FullNoiseTakesAPositionAndOptionalNoiseParameters)
+{
+    const char* const corpus[] = {
+        "f@a = fullnoise(@P.x) + fullnoise(@uv.xy) + fullnoise(@P) + fullnoise(@orient);",
+        "v@Cd = fullnoise(@P, 3, 7, 2, 5, 2.5, 0.4, 0.2, 1, 5, 0.8, 0.3, 2, 0.5, 1.5);",
+        "int t = @ptnum % 5; f@a = fullnoise(@P, t, @ptnum, 1.0, 3.9);",
+        "vector4 p = set(@P.x, @P.y, @P.z, @Time); v@v = fullnoise(p, 1) * 2;",
+    };
+    for (const char* source : corpus) {
+        Compiled c;
+        compile(source, c);
+        EXPECT_TRUE(c.ok) << source << "\n"
+                          << c.error.line << ":" << c.error.column << " " << c.error.message;
+    }
+
+    expectError("f@a = fullnoise();", 1, "fullnoise", "'fullnoise' takes 1 to 15 arguments, not 0");
+    expectError("f@a = fullnoise(@P, 0, 0, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 0, 0.5, 1, 2);", 1, "fullnoise",
+                "'fullnoise' takes 1 to 15 arguments, not 16");
+    expectError("f@a = fullnoise(\"P\");", 1, "\"P\"", "'fullnoise' takes a float or a vector");
+    expectError("f@a = fullnoise(@P, {1, 2, 3});", 1, "{1", "expected an int");
 }
 
 TEST(KernelParserTest, KernelDirectoryIncludesNoGeometryHeaders)

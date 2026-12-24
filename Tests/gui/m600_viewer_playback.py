@@ -10,6 +10,9 @@ Checks:
     settled, end on the geometry of the last value with no error;
   - stale cue: with the Subtle Outline style and no delay, the 3D view shows the cue while a slow
     scatter is evaluated (natronStaleCueVisible) and hides it once the view has caught up;
+  - native windows: in the main window only the 3D view's own widgets have a window of their
+    own; others would each be flushed, and swapped when holding a GL widget, on every repaint.
+    The paints and window syncs of the first playback pass are reported;
   - playback: GeoScatter with seed = frame plays frames 1-24 twice; the per-frame time between
     shown frames is reported. On the second pass every frame is shown, none of them rebuilds a
     prim (each frame's points are edited in place), the frames past the first (which also waits
@@ -49,7 +52,7 @@ TOLERANCE = 1e-4
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QPoint, QTimer
+    from PySide6.QtCore import QEvent, QObject, QPoint, QTimer
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QWidget
 
@@ -105,6 +108,85 @@ try:
         v = view()
         value = v.property(name) if v is not None else None
         return default if value is None else value
+
+    def present_counters():
+        """Swaps the view's window reported, composes held a full swap wait because a swap went
+        unreported, composes refused while the window's thread copied a frame, and frames the window
+        copied and swapped again for new overlays alone."""
+        return {name: int(prop(name, 0) or 0) for name in
+                ("natronSceneSwappedFrames", "natronSceneSwapWaitReleases", "natronSceneComposesRefused",
+                 "natronScenePresentAgains")}
+
+    def playback_timeline():
+        """The view's newest swapped frames of the scatter, each a dict of when its stage edit landed
+        and the stages after it, in ms after the edit."""
+        return [dict(e) for e in (prop("natronScenePlaybackTimeline") or [])]
+
+    def timeline_note(entries, legend):
+        """One compact line: per frame f<n>, dt (ms since the edit before), render start-end,
+        fence seen, compose start-end, handed over, blit start, swap start-end, each in ms after
+        its stage edit, '-' when not known; then, while main-thread events are recorded, m<ms the
+        main thread ran events from the edit to the compose start> and its longest events as
+        [<start>+<ms>#<k>], k indexing legend, which this extends with the events' descriptions."""
+        def ms(value):
+            return "-" if value is None else "%.0f" % value
+        parts = []
+        previous = None
+        for e in entries:
+            edit = e.get("editAt")
+            dt = "-" if edit is None or previous is None else "%.0f" % (edit - previous)
+            previous = edit
+            part = "f%s dt%s r%s-%s fs%s c%s-%s h%s b%s s%s-%s" % (
+                e.get("frame"), dt, ms(e.get("renderStart")), ms(e.get("rendered")), ms(e.get("ready")),
+                ms(e.get("composeStart")), ms(e.get("composeEnd")), ms(e.get("handed")), ms(e.get("blit")),
+                ms(e.get("swapStart")), ms(e.get("swapped")))
+            if e.get("mainBusy") is not None:
+                spans = []
+                for span in e.get("mainLongest") or []:
+                    what = str(span.get("what"))
+                    if what not in legend:
+                        legend.append(what)
+                    spans.append("%s+%s#%d" % (ms(span.get("at")), ms(span.get("ms")), legend.index(what)))
+                part += " m%s[%s]" % (ms(e.get("mainBusy")), ",".join(spans))
+            parts.append(part)
+        return "; ".join(parts)
+
+    def native_widgets(outside_view_only=False):
+        """The visible widgets of the view's window that have a window of their own; each is
+        flushed, and with a GL widget in it swapped, on its own. Only the view's own widgets
+        (the present window's container and the widgets over it) should have one."""
+        v = view()
+        if v is None:
+            return []
+        top = v.window()
+        found = [top] + [w for w in top.findChildren(QWidget) if w.isVisible() and w.internalWinId()]
+        if outside_view_only:
+            found = [w for w in found if w is not top and not v.isAncestorOf(w)]
+        return ["%s'%s'" % (w.metaObject().className(), w.objectName()) for w in found]
+
+    class PaintCensus(QObject):
+        """Counts the paints of each widget and the backing-store syncs (UpdateRequest) of each
+        window while installed on the application."""
+
+        def __init__(self):
+            QObject.__init__(self)
+            self.paints = {}
+            self.syncs = {}
+
+        def eventFilter(self, obj, e):
+            kind = e.type()
+            if kind == QEvent.Paint or kind == QEvent.UpdateRequest:
+                if isinstance(obj, QWidget):
+                    name = "%s'%s'" % (obj.metaObject().className(), obj.objectName())
+                    counts = self.paints if kind == QEvent.Paint else self.syncs
+                    counts[name] = counts.get(name, 0) + 1
+            return False
+
+        def note(self, label):
+            def listed(counts):
+                return ", ".join("%s %d" % (n, c) for n, c in sorted(counts.items(), key=lambda kv: -kv[1])) or "none"
+            report("NOTE %s paints: %s" % (label, listed(self.paints)))
+            report("NOTE %s window syncs (UpdateRequest): %s" % (label, listed(self.syncs)))
 
     def scene_drawn():
         v = view()
@@ -243,9 +325,12 @@ try:
             count.setValue(SCATTER_COUNT)
             # connectInput refuses an input that is already connected.
             viewer.disconnectInput(0)
+            previous = prop("natronGeoBounds")
             require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
-            ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-            require(ok, "the 3D view shows the scatter (%r)" % (prop("natronSceneError"),))
+            # scene_drawn is already true for the previous scene until the view notices the new input.
+            ok = yield ("until", lambda: scene_drawn() and prop("natronGeoBounds") != previous, POLL_TIMEOUT_S)
+            require(ok, "the 3D view shows the scatter (bounds %r, before the connect %r, error %r)"
+                    % (prop("natronGeoBounds"), previous, prop("natronSceneError")))
             yield ("sleep", SETTLE_MS)
             check(not prop("natronStaleCueVisible", False), "stale cue: no cue on a settled view")
             samples = []
@@ -274,6 +359,14 @@ try:
         period_ms = 1000. / fps
         budget_ms = period_ms + SAMPLE_MS
         stall_ms = 2. * period_ms
+        report("NOTE native windows in the view's window: %s" % ", ".join(native_widgets()))
+        outside = native_widgets(outside_view_only=True)
+        check(not outside, "only the 3D view's own widgets have a native window in its window (also: %s)" % ", ".join(outside))
+        # The timeline splits each frame's wait for its compose into the main-thread events in it.
+        v = view()
+        if v is not None:
+            v.setProperty("natronSceneRecordPlayback", True)
+            v.setProperty("natronSceneRecordMainEvents", True)
         for pass_index in range(2):
             diag("pass %d before seeks" % pass_index)
             # seek() returns early when the timeline is already on the frame, so leave it first to
@@ -288,7 +381,14 @@ try:
             check(ok, "pass %d: the view is on frame %d before playing" % (pass_index, FIRST))
             yield ("sleep", SETTLE_MS)
             rebuilds = int(prop("natronGeoRefreshRebuilds", 0) or 0)
+            present_before = present_counters()
+            main_wait_before = float(prop("natronSceneMainWaitMs", 0.) or 0.)
+            timeline_before = max([int(e.get("serial", 0)) for e in playback_timeline()] or [0])
             samples = []
+            # Only on the untimed pass: a Python filter sees every event and would slow playback.
+            census = PaintCensus() if pass_index == 0 else None
+            if census is not None:
+                QApplication.instance().installEventFilter(census)
             started = time.time()
             start_sampling(samples, started)
             pv().startForward()
@@ -302,7 +402,23 @@ try:
             yield ("until", at_end, PLAY_TIMEOUT_S + 5)
             pv().pause()
             stop_sampling()
+            if census is not None:
+                QApplication.instance().removeEventFilter(census)
+                census.note("pass %d over playback" % pass_index)
             diag("pass %d just after pause" % pass_index)
+            present_after = present_counters()
+            report("NOTE pass %d present counters over playback: %s" % (pass_index, ", ".join(
+                "%s +%d" % (name, present_after[name] - present_before[name]) for name in sorted(present_after))))
+            # Time the main thread spent blocked on the stage lock or the render thread while playing.
+            report("NOTE pass %d main thread waits over playback: %.1f ms total, longest ever %.1f ms"
+                   % (pass_index, float(prop("natronSceneMainWaitMs", 0.) or 0.) - main_wait_before,
+                      float(prop("natronSceneMainWaitMaxMs", 0.) or 0.)))
+            legend = []
+            report("NOTE pass %d timeline (ms after stage edit: f frame, dt edit gap, r render start-end, "
+                   "fs fence seen, c compose start-end, h handed, b blit, s swap start-end, "
+                   "m main-thread events before the compose [start+ms#event]): %s"
+                   % (pass_index, timeline_note([e for e in playback_timeline() if int(e.get("serial", 0)) > timeline_before], legend)))
+            report("NOTE pass %d main-thread events: %s" % (pass_index, "; ".join("#%d %s" % (k, w) for k, w in enumerate(legend))))
             if pass_index == 1:
                 for k in range(0, len(samples), 5):
                     t, tl, gf, cue, shown = samples[k]

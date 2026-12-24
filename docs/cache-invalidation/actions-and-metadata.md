@@ -115,9 +115,10 @@ summaries in every state, generation++). Metadata frames per state are capped at
 
 ## Not invalidated by
 
-- Results that ignore their hash. The hash is only the key: the action reads live state. 15 native
+- Results that ignore their hash. The hash is only the key: the action reads live state. 17 native
   `getRegionOfDefinition` overrides take `U64 /*hash*/`: OfxEffectInstance.cpp:2300, Shuffle.cpp:701,
-  NativeRead.cpp:1155, ChromaKeyer.cpp:867, NativeWrite.cpp:1871, Crop.cpp:474, USDRender.cpp:251,
+  NativeRead.cpp:1155, ScreenKeyer.cpp:1149, ScreenPlate.cpp:644, ColorDifferenceKeyer.cpp:745,
+  NativeWrite.cpp:1871, Crop.cpp:474, USDRender.cpp:251,
   Keyer.cpp:1067, STMap.cpp:434, IDistort.cpp:306, DeepRead.cpp:93, LensDistortion.cpp:873,
   Merge.cpp:902, Dissolve.cpp:210, MetadataCopy.cpp:83. For example, `STMap::getRegionOfDefinition`
   reads `getInput()` (STMap.cpp:440-441), which returns the render-side `inputs` array

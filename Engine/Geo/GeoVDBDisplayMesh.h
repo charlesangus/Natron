@@ -44,11 +44,8 @@
 
 NATRON_NAMESPACE_ENTER
 
-// The adaptivity a 3D view meshes an SDF with unless the user sets another.
-inline constexpr double kGeoVDBDisplayAdaptivity = 0.1;
-// Grids with more active voxels than this are meshed at least this coarsely.
-inline constexpr double kGeoVDBDisplayCoarseVoxels = 10e6;
-inline constexpr double kGeoVDBDisplayCoarseAdaptivity = 0.3;
+// The adaptivity a 3D view meshes an SDF with unless the user sets another: none, so the view shows what VDB Convert makes.
+inline constexpr double kGeoVDBDisplayAdaptivity = 0.;
 // The default memory the meshes cached for one view may take.
 inline constexpr std::size_t kGeoVDBDisplayMeshBudget = std::size_t(512) << 20;
 
@@ -75,6 +72,12 @@ bool geoVDBDisplaysAsSurface(const openvdb::GridBase& grid);
 
 bool geoVDBIsFogVolume(const openvdb::GridBase& grid);
 
+/** @brief The size of @p grid's voxels along the first axis. */
+double geoVDBVoxelSize(const openvdb::GridBase& grid);
+
+/** @brief The number of active voxels of @p grid. */
+long long geoVDBActiveVoxelCount(const openvdb::GridBase& grid);
+
 /**
  * @brief Whether a 3D view draws the volume made of the VDB @p primitives of @p detail as an
  * isosurface rather than as a volume: some grid displays as a surface and none is a fog volume,
@@ -83,9 +86,8 @@ bool geoVDBIsFogVolume(const openvdb::GridBase& grid);
 bool geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
                                    const std::vector<std::size_t>& primitives);
 
-/** @brief @p adaptivity clamped to [0, 1], raised to the coarse adaptivity for a grid of many active voxels. */
-double geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
-                               double adaptivity);
+/** @brief @p adaptivity clamped to [0, 1], the default when it is not finite. */
+double geoVDBDisplayAdaptivity(double adaptivity);
 
 /**
  * @brief Meshes the zero isosurface of @p grid at @p adaptivity into @p mesh. False, with @p mesh
@@ -127,6 +129,9 @@ public:
 
     /** @brief Null when absent; a hit becomes the most recently used. */
     GeoVDBDisplayMeshConstPtr find(const GeoVDBDisplayMeshKey& key);
+
+    /** @brief As find(), leaving the order of use as it was. */
+    GeoVDBDisplayMeshConstPtr peek(const GeoVDBDisplayMeshKey& key) const;
 
     void insert(const GeoVDBDisplayMeshKey& key,
                 GeoVDBDisplayMeshConstPtr mesh);
@@ -170,12 +175,19 @@ public:
     GeoVDBDisplayMeshConstPtr find(const GeoVDBGrid& grid,
                                    double adaptivity);
 
+    /** @brief As find(), leaving the cache's order of use as it was. */
+    GeoVDBDisplayMeshConstPtr peek(const GeoVDBGrid& grid,
+                                   double adaptivity) const;
+
     void request(const std::vector<Request>& requests);
 
     void setListener(const std::function<void()>& listener);
 
     /** @brief Called on the mesh thread as each mesh starts, once it can be aborted; for tests. */
     void setStartHook(const std::function<void()>& hook);
+
+    /** @brief Called on the mesh thread when a mesh has taken an abort, before the next request is looked at; for tests. */
+    void setAbortHook(const std::function<void()>& hook);
 
     /** @brief No mesh queued or in progress. */
     bool isIdle() const;
@@ -204,6 +216,7 @@ private:
     std::mutex _listenerMutex;
     std::function<void()> _listener;
     std::function<void()> _startHook;
+    std::function<void()> _abortHook;
     std::thread _thread;
 };
 

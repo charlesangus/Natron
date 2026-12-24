@@ -54,6 +54,7 @@
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernel.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
@@ -340,17 +341,11 @@ filmAccumulationBand(std::uint32_t binding,
 
 gpu::GpuStatus
 makeKernel(gpu::GpuDevice& device,
+           gpu::GpuPipelineCache* pipelines,
            const gpu::GpuKernelDesc& desc,
            std::shared_ptr<gpu::GpuKernel>* out)
 {
-    std::unique_ptr<gpu::GpuKernel> kernel;
-
-    if (gpu::GpuStatus s = gpu::GpuKernel::create(device, desc, kernel); !s) {
-        return s;
-    }
-    *out = std::move(kernel);
-
-    return gpu::GpuStatus();
+    return gpu::GpuPipelineCache::kernel(pipelines, device, desc, *out);
 }
 #endif // NATRON_HAVE_GPU
 } // anon namespace
@@ -657,7 +652,8 @@ downloadFilm(const std::shared_ptr<UtilityDeviceFilm>& film,
 
 std::shared_ptr<const UtilityFilmKernels>
 makeUtilityFilmKernels(gpu::GpuDevice& device,
-                       gpu::GpuStatus* status)
+                       gpu::GpuStatus* status,
+                       gpu::GpuPipelineCache* pipelines)
 {
     std::shared_ptr<UtilityFilmKernels> kernels = std::make_shared<UtilityFilmKernels>();
     const gpu::GpuKernelDesc clear {
@@ -679,21 +675,21 @@ makeUtilityFilmKernels(gpu::GpuDevice& device,
         utility_film_aov_pack_spirv, utility_film_aov_pack_spirv_words, utility_film_aov_pack_entry, utility_film_aov_pack_storage_buffers, utility_film_aov_pack_push_bytes, { utility_film_aov_pack_group_size[0], utility_film_aov_pack_group_size[1], utility_film_aov_pack_group_size[2] }
     };
 
-    *status = makeKernel(device, clear, &kernels->clear);
+    *status = makeKernel(device, pipelines, clear, &kernels->clear);
     if (status->ok()) {
-        *status = makeKernel(device, scatter, &kernels->scatter);
+        *status = makeKernel(device, pipelines, scatter, &kernels->scatter);
     }
     if (status->ok()) {
-        *status = makeKernel(device, pack, &kernels->pack);
+        *status = makeKernel(device, pipelines, pack, &kernels->pack);
     }
     if (status->ok()) {
-        *status = makeKernel(device, pick, &kernels->pick);
+        *status = makeKernel(device, pipelines, pick, &kernels->pick);
     }
     if (status->ok()) {
-        *status = makeKernel(device, ids, &kernels->ids);
+        *status = makeKernel(device, pipelines, ids, &kernels->ids);
     }
     if (status->ok()) {
-        *status = makeKernel(device, aovPack, &kernels->aovPack);
+        *status = makeKernel(device, pipelines, aovPack, &kernels->aovPack);
     }
 
     return status->ok() ? kernels : std::shared_ptr<const UtilityFilmKernels>();

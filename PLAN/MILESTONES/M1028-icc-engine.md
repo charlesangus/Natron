@@ -98,7 +98,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
   - verify: ctest IccBakeService_Test: the request call returns before the bake ends; 33 arrives before 65; a superseded request never calls back; two clients of one key cause one bake; destroying the service during a bake does not hang.
   - size: M
 
-- [ ] M1028.P2.T3 — Display processors with an appended stage
+- [x] M1028.P2.T3 — Display processors with an appended stage
   - files: Engine/ProjectColorManagement.{h,cpp} (`getDisplayProcessor` ~670, `reloadFile` ~897, `_displayCache`), Tests/ProjectColorManagement_Test.cpp
   - approach:
     - Add an overload of `getDisplayProcessor` taking an immutable `DisplayTail` (optional proof cube, optional monitor stage, and one content key). Without a tail, behaviour and results stay bit-exact.

@@ -91,6 +91,8 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string defaultSnippet() const OVERRIDE FINAL;
+
+    virtual std::string kernelContextId() const OVERRIDE FINAL;
     virtual bool runsOverPointsOnly() const OVERRIDE FINAL;
 
     virtual void gpuResidentAttributes(double time,

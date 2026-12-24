@@ -59,6 +59,12 @@ ParticleWrangle::defaultSnippet() const
     return kParticleWrangleDefaultSnippet;
 }
 
+std::string
+ParticleWrangle::kernelContextId() const
+{
+    return "particles";
+}
+
 bool
 ParticleWrangle::runsOverPointsOnly() const
 {

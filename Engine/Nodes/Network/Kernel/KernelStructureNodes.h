@@ -154,6 +154,8 @@ public:
     virtual bool hasVaryingOutputs() const OVERRIDE;
 
 protected:
+    virtual void initializeKnobs() OVERRIDE;
+
     virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization) OVERRIDE;
 
     virtual bool knobChanged(KnobI* k,

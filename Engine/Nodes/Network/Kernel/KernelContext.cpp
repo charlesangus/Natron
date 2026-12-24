@@ -53,4 +53,18 @@ findKernelContext(const Node& node)
     return findKernelContext(node.getGroup());
 }
 
+std::string
+kernelCatalogueContextId(const KernelContext& context)
+{
+    const std::string id = context.getId();
+    if (id == kKernelContextIdGeometry) {
+        return "geometry";
+    }
+    if (id == "particle") {
+        return "particles";
+    }
+
+    return id;
+}
+
 NATRON_NAMESPACE_EXIT

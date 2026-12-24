@@ -326,7 +326,7 @@ GeoWrangle::initializeKnobs()
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
     snippet->setName(kGeoWrangleParamSnippet);
-    snippet->setAsMultiLine();
+    snippet->setAsKernelCode(kernelContextId());
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
     snippet->setAnimationEnabled(false);

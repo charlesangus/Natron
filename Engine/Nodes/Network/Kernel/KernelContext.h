@@ -118,6 +118,13 @@ const KernelContext* findKernelContext(const NodeCollectionPtr& group);
 /** @brief The context of the kernel builder holding node; null when it is in none. Any thread. */
 const KernelContext* findKernelContext(const Node& node);
 
+/**
+ * @brief The id the kernel function catalogue knows context by, for KnobString::setAsKernelCode(): it
+ * names the geometry context "geometry" and the particle context "particles", and every other
+ * context by its own id. Any thread.
+ **/
+std::string kernelCatalogueContextId(const KernelContext& context);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Network_Kernel_KernelContext_h

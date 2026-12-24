@@ -149,7 +149,7 @@ VolumeWrangle::initializeKnobs()
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
     snippet->setName(kVolumeWrangleParamSnippet);
-    snippet->setAsMultiLine();
+    snippet->setAsKernelCode("volume");
     snippet->setHintToolTip(tr("The geometry kernel language code to run once per voxel. @name reads and writes the bound "
                                "grid with that name at the voxel; @P is the voxel's centre and @ix @iy @iz its index. An "
                                "empty snippet passes the input through.")

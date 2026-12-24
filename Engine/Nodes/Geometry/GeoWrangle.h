@@ -145,6 +145,12 @@ protected:
         return std::string();
     }
 
+    /** @brief The kernel catalogue context the snippet compiles against. */
+    virtual std::string kernelContextId() const
+    {
+        return "geometry";
+    }
+
     /** @brief True to hide Run Over and always run over points. */
     virtual bool runsOverPointsOnly() const
     {

@@ -708,6 +708,18 @@ KernelCodeNode::setPortLists(const std::string& inputsText,
 }
 
 void
+KernelCodeNode::initializeKnobs()
+{
+    KernelNode::initializeKnobs();
+    const NodePtr node = getNode();
+    const KernelContext* context = node ? findKernelContext(*node) : nullptr;
+    const KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelCodeParamCode));
+    if (context && code) {
+        code->setAsKernelCode(kernelCatalogueContextId(*context));
+    }
+}
+
+void
 KernelCodeNode::restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization)
 {
     setPortLists(savedText(*serialization, kKernelCodeParamInputs, kDefaultInputs),

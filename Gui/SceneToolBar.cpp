@@ -189,6 +189,23 @@ SceneToolBar::SceneToolBar(QWidget* parent)
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
     layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
+
+    layout->addWidget(SceneBar::makeSeparator(this, true));
+    _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
+    _uvAttribute->setToolTip(tr("UV Attribute: the uv attribute or texcoord primvar the UV view draws, "
+                                "and whether it shows the points. Acts in the UV view."));
+    QMenu* uvMenu = new QMenu(_uvAttribute);
+    uvMenu->setObjectName(QString::fromUtf8("sceneUVAttributeMenu"));
+    _uvAttribute->setMenu(uvMenu);
+    _uvAttribute->setPopupMode(QToolButton::InstantPopup);
+    QObject::connect(uvMenu, &QMenu::aboutToShow, this, [this, uvMenu]() {
+        if (_viewport) {
+            _viewport->populateUVAttributeMenu(uvMenu);
+        } else {
+            uvMenu->clear();
+        }
+    });
+    layout->addWidget(_uvAttribute, 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
@@ -348,6 +365,7 @@ SceneToolBar::refreshTools()
     SceneBar::showActionChecked(_nodeHandle, nodeHandleAction);
     const QList<QAction*> snapActions = _viewport ? _viewport->getSnapActions() : QList<QAction*>();
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
+    _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
     refreshNodeHandle();
 }
 

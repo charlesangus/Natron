@@ -81,6 +81,8 @@ private:
     std::vector<QToolButton*> _toolButtons;
     QToolButton* _nodeHandle = nullptr;
     QToolButton* _snap = nullptr;
+    // The UV view's attribute and Show Points menu.
+    QToolButton* _uvAttribute = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
     // The Space and Pivot menu buttons.

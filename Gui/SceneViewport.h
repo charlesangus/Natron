@@ -55,6 +55,7 @@
 #include "Engine/ScenePayload.h"
 
 #include "Gui/SceneHover.h"
+#include "Gui/SceneUVView.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
@@ -1054,6 +1055,18 @@ public:
 
     // The paths of the stage's UsdGeomCamera prims, in stage order, as of the last sync or load.
     std::vector<std::string> getStageCameraPaths() const;
+
+    /**
+     * @brief The uv layouts of the stage's meshes at the current time, read from the texcoord
+     * primvar sceneUVChooseAttribute() picks of @p chosen among those the meshes have, which go to
+     * @p names. Meshes at or under @p skipUnder are left out. Takes the viewer lock shared only to
+     * copy the arrays, so a heavy stage holds up syncs no longer than reading them takes. Not for
+     * the main thread.
+     **/
+    std::vector<SceneUVMesh> readUVMeshes(const std::string& chosen,
+                                          const std::string& skipUnder,
+                                          std::vector<std::string>* names,
+                                          std::string* attribute) const;
 
     /**
      * @brief Looks through the UsdGeomCamera prim at path, or through the free camera if path is
@@ -2207,9 +2220,23 @@ public:
 
     /**
      * @brief Empties menu and fills it with the free view, each camera of the stage to look
-     * through, and the axis views, one of them checked: what the view stands at now.
+     * through, the axis views and the UV view, one of them checked: what the view stands at now.
      **/
     void populateViewControlMenu(QMenu* menu);
+
+    // Whether the view shows the uv layout of the geometry shown in place of the scene.
+    bool isUVMode() const;
+
+    // The uv attribute or texcoord primvar asked for, empty for the default one.
+    QString getUVAttribute() const;
+
+    bool getShowUVPoints() const;
+
+    /**
+     * @brief Empties menu and fills it with the uv attributes and texcoord primvars the geometry
+     * shown offers, the one drawn checked, then Show Points.
+     **/
+    void populateUVAttributeMenu(QMenu* menu);
 
     /**
      * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
@@ -2412,6 +2439,14 @@ public Q_SLOTS:
     // holds the bounds it framed.
     void frameScene();
 
+    // Slots, so that scripts reach them through the meta object. natronSceneViewMode reads "uv"
+    // in UV mode, and natronSceneUVAttribute the name drawn.
+    void setUVMode(bool on);
+    void setUVAttribute(const QString& name);
+    void setShowUVPoints(bool show);
+    // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
+    void frameUVTiles();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2584,6 +2619,19 @@ private:
     bool paintOverlayImage();
     // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
     void paintOverlay(QPainter& painter);
+    // What the view shows in UV mode, in place of the scene.
+    void paintUV();
+    // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed.
+    void refreshUVSource();
+    void publishUVState();
+    // The UV mode's pan, zoom and framing; true when the event was taken.
+    bool uvMousePress(QMouseEvent* e);
+    bool uvMouseMove(QMouseEvent* e);
+    bool uvMouseRelease(QMouseEvent* e);
+    bool uvWheel(QWheelEvent* e);
+    bool uvKeyPress(QKeyEvent* e);
+    // What natronSceneViewMode reads.
+    QString viewModeProperty() const;
     // The last compose with the overlays over it, as the window shows them, at the view's device
     // pixel ratio; null without one.
     QImage readComposed();

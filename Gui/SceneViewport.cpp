@@ -109,6 +109,7 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoUVView.h"
 #include "Engine/GpuContext.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LargeBuffer.h"
@@ -212,6 +213,7 @@
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/primvarsAPI.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
@@ -248,6 +250,7 @@
 #include "Gui/SceneStageEditor.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneTransformWidget.h"
+#include "Gui/SceneUVView.h"
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
 #include "Gui/ViewerTab.h"
@@ -9363,6 +9366,109 @@ SceneViewportRenderer::getStageCameraPaths() const
     return summary ? summary->cameraPaths : std::vector<std::string>();
 }
 
+std::vector<SceneUVMesh>
+SceneViewportRenderer::readUVMeshes(const std::string& chosen,
+                                    const std::string& skipUnder,
+                                    std::vector<std::string>* names,
+                                    std::string* attribute) const
+{
+    struct MeshRead {
+        std::string path;
+        VtIntArray counts;
+        VtIntArray indices;
+        VtVec2fArray values2;
+        VtVec3fArray values3;
+        VtIntArray valueIndices;
+        GeoUVInterpolationEnum interpolation = eGeoUVInterpolationFaceVarying;
+    };
+    std::vector<MeshRead> reads;
+    names->clear();
+    attribute->clear();
+    {
+        SceneWriteBarrier::ReadScope read;
+        std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
+        const UsdStageRefPtr stage = _imp->currentStage();
+        if (!stage) {
+            return std::vector<SceneUVMesh>();
+        }
+        const UsdTimeCode time(_imp->timeCode());
+        const SdfPath skip = (!skipUnder.empty() && SdfPath::IsValidPathString(skipUnder)) ? SdfPath(skipUnder) : SdfPath();
+        const auto isTexcoord = [](const SdfValueTypeName& type) {
+            return (type == SdfValueTypeNames->TexCoord2fArray) || (type == SdfValueTypeNames->Float2Array) || (type == SdfValueTypeNames->TexCoord3fArray);
+        };
+        std::vector<UsdGeomMesh> meshes;
+        std::set<std::string> found;
+        for (const UsdPrim& prim : stage->Traverse()) {
+            if (!skip.IsEmpty() && prim.GetPath().HasPrefix(skip)) {
+                continue;
+            }
+            const UsdGeomMesh mesh(prim);
+            if (!mesh) {
+                continue;
+            }
+            meshes.push_back(mesh);
+            for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).GetPrimvars()) {
+                if (isTexcoord(primvar.GetTypeName())) {
+                    found.insert(primvar.GetPrimvarName().GetString());
+                }
+            }
+        }
+        names->assign(found.begin(), found.end());
+        *attribute = sceneUVChooseAttribute(chosen, *names);
+        if (attribute->empty()) {
+            return std::vector<SceneUVMesh>();
+        }
+        const TfToken name(*attribute);
+        for (const UsdGeomMesh& mesh : meshes) {
+            const UsdGeomPrimvar primvar = UsdGeomPrimvarsAPI(mesh.GetPrim()).GetPrimvar(name);
+            if (!primvar || !isTexcoord(primvar.GetTypeName())) {
+                continue;
+            }
+            MeshRead entry;
+            const TfToken interpolation = primvar.GetInterpolation();
+            if (interpolation == UsdGeomTokens->faceVarying) {
+                entry.interpolation = eGeoUVInterpolationFaceVarying;
+            } else if ((interpolation == UsdGeomTokens->vertex) || (interpolation == UsdGeomTokens->varying)) {
+                entry.interpolation = eGeoUVInterpolationPoint;
+            } else {
+                continue;
+            }
+            const bool read2 = (primvar.GetTypeName() != SdfValueTypeNames->TexCoord3fArray) && primvar.Get(&entry.values2, time);
+            if (!read2 && !primvar.Get(&entry.values3, time)) {
+                continue;
+            }
+            if (!mesh.GetFaceVertexCountsAttr().Get(&entry.counts, time) || !mesh.GetFaceVertexIndicesAttr().Get(&entry.indices, time)) {
+                continue;
+            }
+            primvar.GetIndices(&entry.valueIndices, time);
+            entry.path = mesh.GetPath().GetString();
+            reads.push_back(std::move(entry));
+        }
+    }
+    std::vector<SceneUVMesh> ret;
+    ret.reserve(reads.size());
+    for (const MeshRead& entry : reads) {
+        GeoUVMeshInput input;
+        input.faceVertexCounts = std::span<const std::int32_t>(entry.counts.cdata(), entry.counts.size());
+        input.faceVertexIndices = std::span<const std::int32_t>(entry.indices.cdata(), entry.indices.size());
+        if (!entry.values2.empty()) {
+            input.values = std::span<const float>(entry.values2.cdata()->data(), entry.values2.size() * 2);
+            input.stride = 2;
+        } else {
+            input.values = std::span<const float>(entry.values3.empty() ? nullptr : entry.values3.cdata()->data(), entry.values3.size() * 3);
+            input.stride = 3;
+        }
+        input.indices = std::span<const std::int32_t>(entry.valueIndices.cdata(), entry.valueIndices.size());
+        input.interpolation = entry.interpolation;
+        SceneUVMesh mesh;
+        mesh.path = entry.path;
+        mesh.data = geoExtractUVView(input);
+        ret.push_back(std::move(mesh));
+    }
+
+    return ret;
+} // SceneViewportRenderer::readUVMeshes
+
 void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
@@ -14641,6 +14747,29 @@ struct SceneViewport::Implementation {
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
     GeoComponentEnum geoPickMode = eGeoComponentObjects;
+    // UV mode leaves the renderer's view as it was, so that leaving it shows the scene as before.
+    bool uvMode = false;
+    SceneUVView uvView;
+    std::string uvAttribute;
+    // What the uv layouts shown, or being read, were read from: a read for other ones is owed.
+    struct UVReadKey {
+        U64 stageEdits = 0;
+        U64 loadEdits = 0;
+        double timeCode = 0.;
+        std::string attribute;
+        // Held, so that a new detail never reuses the address of the one read.
+        GeoDetailConstPtr detail;
+        bool valid = false;
+
+        bool operator==(const UVReadKey& other) const
+        {
+            return (valid == other.valid) && (stageEdits == other.stageEdits) && (loadEdits == other.loadEdits) && (timeCode == other.timeCode) && (attribute == other.attribute) && (detail == other.detail);
+        }
+    };
+    UVReadKey uvReadKey;
+    QFutureWatcher<SceneUVSource>* uvReadWatcher = nullptr;
+    bool uvPanning = false;
+    QPointF uvLastPos;
     bool geometryContext = false;
     QList<QAction*> transformToolActions;
     QList<QAction*> transformSpaceActions;
@@ -15004,7 +15133,8 @@ struct SceneViewport::Implementation {
     enum OverlayContentEnum {
         eOverlayContentNone,
         eOverlayContentStatus,
-        eOverlayContentFull
+        eOverlayContentFull,
+        eOverlayContentUV
     };
     OverlayContentEnum overlayContent = eOverlayContentNone;
     // The overlay image handed to the present window last, which the next is compared with, and
@@ -15964,6 +16094,22 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->prepareShownTimer = new QTimer(this);
     _imp->prepareShownTimer->setInterval(16);
     QObject::connect(_imp->prepareShownTimer, &QTimer::timeout, this, [this]() { checkPaintPrepareShown(); });
+    _imp->uvReadWatcher = new QFutureWatcher<SceneUVSource>(this);
+    QObject::connect(_imp->uvReadWatcher, &QFutureWatcher<SceneUVSource>::finished, this, [this]() {
+        if (_imp->closing) {
+            return;
+        }
+        _imp->uvView.setSource(_imp->uvReadWatcher->result());
+        _imp->uvView.setPending(false);
+        if (!_imp->uvView.isFramed()) {
+            _imp->uvView.frameTiles(width(), height());
+        }
+        if (_imp->uvMode) {
+            update();
+        }
+        publishUVState();
+        syncDisplayActions();
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -16413,6 +16559,11 @@ SceneViewport::~SceneViewport()
     _imp->queueChanged.notify_all();
     _imp->loadWake.notify_all();
     _imp->closing = true;
+    if (_imp->uvReadWatcher) {
+        // Unlike the overlay job, the uv read reads the renderer's stage.
+        PythonUnlockedWhileWaiting unlocked;
+        _imp->uvReadWatcher->waitForFinished();
+    }
     // The overlay job holds nothing of the viewport, so it is only told to stop: it finishes on
     // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
     // drops its result.
@@ -19151,7 +19302,7 @@ SceneViewport::publishState()
     // The free camera's view (perspective, front, back, right, left, top or bottom), its clip
     // planes (automatic, near, far), whether the view is locked to the camera looked through, and
     // why the last move of a locked camera could not be made.
-    setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(_imp->renderer.getViewMode())));
+    setProperty("natronSceneViewMode", viewModeProperty());
     const SceneViewportRenderer::ClipPlanes& clip = _imp->renderer.getClipPlanes();
     setProperty("natronSceneClip", QVariantList { clip.automatic, clip.nearClip, clip.farClip });
     setProperty("natronSceneLockView", _imp->lockView);
@@ -19432,6 +19583,7 @@ SceneViewport::setDisplayTransform(const SceneViewportRenderer::DisplayTransform
 void
 SceneViewport::setLookThroughCamera(const QString& path)
 {
+    _imp->uvMode = false;
     if (_imp->cameraLock.active) {
         endCameraLock();
     }
@@ -21176,6 +21328,7 @@ SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds
 void
 SceneViewport::setViewMode(SceneViewportRenderer::ViewModeEnum mode)
 {
+    _imp->uvMode = false;
     _imp->renderer.setViewMode(mode);
     endLockOutsideLookThrough();
     publishState();
@@ -22181,6 +22334,7 @@ SceneViewport::releaseView()
     }
     // Releasing the render thread's resources may have made another context current.
     const bool stillCurrent = current && makeCurrent();
+    imp->uvView.releaseGL(stillCurrent);
     imp->releaseComposeTarget(stillCurrent);
     if (stillCurrent) {
         doneCurrent();
@@ -22364,6 +22518,9 @@ SceneViewport::paintOverlayImage()
             break;
         case Implementation::eOverlayContentFull:
             paintOverlay(painter);
+            break;
+        case Implementation::eOverlayContentUV:
+            imp->uvView.paintOverlay(painter, width(), height());
             break;
         }
         imp->staleCue.paint(painter);
@@ -22652,6 +22809,11 @@ SceneViewport::paintGL()
         _imp->overlayGLReleaseOwed = false;
         _imp->renderer.releaseOverlayGL();
     }
+    if (_imp->uvMode) {
+        paintUV();
+
+        return;
+    }
     if (_imp->usesRenderThread && ((_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning)) {
         // A paint outside the hold, as a framebuffer grab: the render thread is making its context or
         // releasing GL objects the overlays and the refinement share, and the next paint after it
@@ -22757,7 +22919,7 @@ SceneViewport::paintGL()
         const SceneViewportRenderer::FreeCamera& camera = _imp->renderer.getFreeCamera();
         setProperty("natronSceneFreeCamera", QVariantList { camera.pivot[0], camera.pivot[1], camera.pivot[2], camera.distance, camera.azimuth, camera.elevation, camera.fovY });
         // A tumble turns an axis view to perspective, and keeps an orthographic one.
-        setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(camera.viewMode)));
+        setProperty("natronSceneViewMode", _imp->uvMode ? viewModeProperty() : QString::fromUtf8(viewModeName(camera.viewMode)));
         // Free navigation stops looking through a camera.
         setProperty("natronSceneLookThrough", QString::fromStdString(_imp->renderer.getLookThroughCamera()));
     }
@@ -23936,6 +24098,9 @@ SceneViewport::pressSetsCloneSource(const QPointF& pos,
 void
 SceneViewport::mousePressEvent(QMouseEvent* e)
 {
+    if (uvMousePress(e)) {
+        return;
+    }
     // Another button pressed during a stroke or a paint-through handle drag starts nothing.
     if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone)) {
         e->accept();
@@ -24085,6 +24250,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
     _imp->cursorPos = e->position();
     _imp->cursorInside = true;
+    if (uvMouseMove(e)) {
+        return;
+    }
     if (e->buttons() == Qt::NoButton) {
         followOpenedPaintNode();
     }
@@ -24218,6 +24386,9 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (uvMouseRelease(e)) {
+        return;
+    }
     if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
@@ -25211,6 +25382,9 @@ SceneViewport::leaveEvent(QEvent* e)
 void
 SceneViewport::wheelEvent(QWheelEvent* e)
 {
+    if (uvWheel(e)) {
+        return;
+    }
     // X11 turns a vertical wheel horizontal while Alt is held.
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
@@ -25391,6 +25565,9 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
+    if (uvKeyPress(e)) {
+        return;
+    }
     if ((e->key() == Qt::Key_Control) && !e->isAutoRepeat() && (_imp->handle != SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
         dragHandle(_imp->handleLastPos);
@@ -26027,6 +26204,9 @@ SceneViewport::syncDisplayActions()
         QString::number(quintptr(handleNode.get())),
         QString::number(snapOn),
         QString::number(snapMode),
+        QString::number(_imp->uvMode),
+        QString::fromStdString(_imp->uvView.getSource().attribute),
+        QString::number(_imp->uvView.getShowPoints()),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -26263,6 +26443,311 @@ SceneViewport::populateViewMenu(QMenu* views)
     }
 }
 
+bool
+SceneViewport::isUVMode() const
+{
+    return _imp->uvMode;
+}
+
+QString
+SceneViewport::getUVAttribute() const
+{
+    return QString::fromStdString(_imp->uvAttribute);
+}
+
+bool
+SceneViewport::getShowUVPoints() const
+{
+    return _imp->uvView.getShowPoints();
+}
+
+void
+SceneViewport::setUVMode(bool on)
+{
+    if (on == _imp->uvMode) {
+        return;
+    }
+    if (on) {
+        closePaintSession();
+    }
+    _imp->uvMode = on;
+    _imp->uvPanning = false;
+    if (on) {
+        refreshUVSource();
+    }
+    publishState();
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::setUVAttribute(const QString& name)
+{
+    const std::string attribute = name.toStdString();
+    if (attribute == _imp->uvAttribute) {
+        return;
+    }
+    _imp->uvAttribute = attribute;
+    refreshUVSource();
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::setShowUVPoints(bool show)
+{
+    if (show == _imp->uvView.getShowPoints()) {
+        return;
+    }
+    _imp->uvView.setShowPoints(show);
+    syncDisplayActions();
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::frameUVTiles()
+{
+    _imp->uvView.frameTiles(width(), height());
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::populateUVAttributeMenu(QMenu* menu)
+{
+    resetMenu(menu);
+    const SceneUVSource& source = _imp->uvView.getSource();
+    QActionGroup* names = new QActionGroup(menu);
+    for (const std::string& name : source.attributes) {
+        const QString qname = QString::fromStdString(name);
+        QAction* action = menu->addAction(qname);
+        action->setCheckable(true);
+        action->setChecked(name == source.attribute);
+        action->setActionGroup(names);
+        QObject::connect(action, &QAction::triggered, this, [this, qname]() {
+            setUVAttribute(qname);
+        });
+    }
+    if (source.attributes.empty()) {
+        QAction* none = menu->addAction(_imp->uvView.isPending() ? tr("Reading...") : tr("No UV Attribute"));
+        none->setEnabled(false);
+    }
+    menu->addSeparator();
+    QAction* points = menu->addAction(tr("Show Points"));
+    points->setCheckable(true);
+    points->setChecked(_imp->uvView.getShowPoints());
+    QObject::connect(points, &QAction::toggled, this, [this](bool show) {
+        setShowUVPoints(show);
+    });
+}
+
+void
+SceneViewport::paintUV()
+{
+    refreshUVSource();
+    float background[3];
+    _imp->renderer.getBackgroundColor(background);
+    _imp->uvView.setSelection(_imp->renderer.getSelectedPrims());
+    _imp->uvView.draw(width(), height(), background);
+    _imp->overlayContent = Implementation::eOverlayContentUV;
+    publishUVState();
+}
+
+void
+SceneViewport::refreshUVSource()
+{
+    if (!_imp->uvMode || !_imp->uvReadWatcher || _imp->closing) {
+        return;
+    }
+    Implementation::UVReadKey key;
+    key.valid = true;
+    key.stageEdits = _imp->renderer.getStageEditCount();
+    key.loadEdits = _imp->renderer.getStageLoadEditCount();
+    key.timeCode = _imp->renderer.getTimeCode();
+    key.attribute = _imp->uvAttribute;
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    key.detail = convert ? convert->detail() : GeoDetailConstPtr();
+    if (key == _imp->uvReadKey) {
+        return;
+    }
+    if (_imp->uvReadWatcher->isRunning()) {
+        // The finished read asks for a paint, which comes back here for this one.
+        return;
+    }
+    _imp->uvReadKey = key;
+    _imp->uvView.setPending(true);
+    const SceneViewportRenderer* renderer = &_imp->renderer;
+    const std::string chosen = key.attribute;
+    _imp->uvReadWatcher->setFuture(QtConcurrent::run([renderer, convert, chosen]() {
+        SceneUVSource source;
+        std::string skipUnder;
+        if (convert && convert->detail()) {
+            const GeoDetail& detail = *convert->detail();
+            source.attributes = geoUVAttributeNames(detail);
+            source.attribute = sceneUVChooseAttribute(chosen, source.attributes);
+            skipUnder = convert->options().rootPath.GetString();
+            if (!source.attribute.empty()) {
+                SceneUVMesh mesh;
+                mesh.path = skipUnder;
+                mesh.data = geoExtractUVView(detail, source.attribute);
+                std::size_t primitives = 0;
+                for (std::size_t i = 0; i < convert->partitionCount(); ++i) {
+                    for (std::size_t offset : convert->partitionPrimitives(i)) {
+                        primitives = std::max(primitives, offset + 1);
+                    }
+                }
+                mesh.facePart.assign(primitives, -1);
+                for (std::size_t i = 0; i < convert->partitionCount(); ++i) {
+                    mesh.partPaths.push_back(convert->partitionPath(i).GetString());
+                    for (std::size_t offset : convert->partitionPrimitives(i)) {
+                        mesh.facePart[offset] = std::int32_t(i);
+                    }
+                }
+                source.meshes.push_back(std::move(mesh));
+            }
+        }
+        std::vector<std::string> names;
+        std::string attribute;
+        std::vector<SceneUVMesh> meshes = renderer->readUVMeshes(chosen, skipUnder, &names, &attribute);
+        for (std::string& name : names) {
+            if (std::find(source.attributes.begin(), source.attributes.end(), name) == source.attributes.end()) {
+                source.attributes.push_back(std::move(name));
+            }
+        }
+        if (source.attribute.empty()) {
+            source.attribute = attribute;
+        }
+        for (SceneUVMesh& mesh : meshes) {
+            source.meshes.push_back(std::move(mesh));
+        }
+
+        return source;
+    }));
+    publishUVState();
+} // SceneViewport::refreshUVSource
+
+void
+SceneViewport::publishUVState()
+{
+    const SceneUVView& view = _imp->uvView;
+    const SceneUVSource& source = view.getSource();
+    setProperty("natronSceneUVMode", _imp->uvMode);
+    setProperty("natronSceneViewMode", viewModeProperty());
+    setProperty("natronSceneUVAttribute", QString::fromStdString(source.attribute));
+    QStringList attributes;
+    for (const std::string& name : source.attributes) {
+        attributes.push_back(QString::fromStdString(name));
+    }
+    setProperty("natronSceneUVAttributes", attributes);
+    QVariantList tiles;
+    for (std::int32_t tile : view.getOccupiedTiles()) {
+        tiles.push_back(int(tile));
+    }
+    setProperty("natronSceneUVTiles", tiles);
+    QStringList meshes;
+    for (const SceneUVMesh& mesh : source.meshes) {
+        meshes.push_back(QString::fromStdString(mesh.path));
+    }
+    setProperty("natronSceneUVMeshes", meshes);
+    setProperty("natronSceneUVSegments", QVariant::fromValue<qulonglong>(view.getSegmentCount()));
+    setProperty("natronSceneUVTriangles", QVariant::fromValue<qulonglong>(view.getTriangleCount()));
+    // Centre u, centre v and logical pixels per uv unit.
+    setProperty("natronSceneUVView", QVariantList { view.getCentreU(), view.getCentreV(), view.getPixelsPerUnit() });
+    setProperty("natronSceneUVPoints", view.getShowPoints());
+    setProperty("natronSceneUVPending", view.isPending());
+}
+
+QString
+SceneViewport::viewModeProperty() const
+{
+    return _imp->uvMode ? QStringLiteral("uv") : QString::fromUtf8(viewModeName(_imp->renderer.getViewMode()));
+}
+
+bool
+SceneViewport::uvMousePress(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    const bool pan = (e->button() == Qt::MiddleButton) || ((e->button() == Qt::LeftButton) && (e->modifiers() & Qt::AltModifier));
+    if (pan) {
+        _imp->uvPanning = true;
+        _imp->uvLastPos = e->position();
+    }
+    setFocus(Qt::MouseFocusReason);
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvMouseMove(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    if (_imp->uvPanning) {
+        const QPointF delta = e->position() - _imp->uvLastPos;
+        _imp->uvLastPos = e->position();
+        _imp->uvView.pan(delta.x(), delta.y());
+        publishUVState();
+        update();
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvMouseRelease(QMouseEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    if (!(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+        _imp->uvPanning = false;
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvWheel(QWheelEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    const QPoint angle = e->angleDelta();
+    const int delta = (angle.y() != 0) ? angle.y() : angle.x();
+    if (delta != 0) {
+        const QPointF at = e->position();
+        _imp->uvView.zoomAt(std::pow(1.002, double(delta)), at.x(), at.y(), width(), height());
+        publishUVState();
+        update();
+    }
+    e->accept();
+
+    return true;
+}
+
+bool
+SceneViewport::uvKeyPress(QKeyEvent* e)
+{
+    if (!_imp->uvMode) {
+        return false;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DFrameSelection, e->modifiers(), e->key()) || matchesKeyBinding(kShortcutIDActionViewer3DFrameAll, e->modifiers(), e->key())) {
+        frameUVTiles();
+        e->accept();
+
+        return true;
+    }
+
+    return false;
+}
+
 void
 SceneViewport::populateViewControlMenu(QMenu* menu)
 {
@@ -26270,9 +26755,10 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
     QActionGroup* views = new QActionGroup(menu);
     const std::string current = _imp->renderer.getLookThroughCamera();
     const SceneViewportRenderer::ViewModeEnum mode = _imp->renderer.getViewMode();
+    const bool uv = _imp->uvMode;
     QAction* free = menu->addAction(tr("Free Camera"));
     free->setCheckable(true);
-    free->setChecked(current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
+    free->setChecked(!uv && current.empty() && ((mode == SceneViewportRenderer::eViewModePerspective) || (mode == SceneViewportRenderer::eViewModeOrthographic)));
     free->setActionGroup(views);
     free->setShortcut(keySequenceOf(kShortcutIDActionViewer3DPerspective));
     QObject::connect(free, &QAction::triggered, this, [this]() {
@@ -26286,7 +26772,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
         const QString qpath = QString::fromStdString(path);
         QAction* action = menu->addAction(qpath);
         action->setCheckable(true);
-        action->setChecked(current == path);
+        action->setChecked(!uv && (current == path));
         action->setActionGroup(views);
         QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
             setLookThroughCamera(qpath);
@@ -26299,7 +26785,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
         }
         QAction* action = menu->addAction(shortcutText(entry.label));
         action->setCheckable(true);
-        action->setChecked(current.empty() && (mode == entry.mode));
+        action->setChecked(!uv && current.empty() && (mode == entry.mode));
         action->setActionGroup(views);
         action->setShortcut(keySequenceOf(entry.actionID));
         const SceneViewportRenderer::ViewModeEnum target = entry.mode;
@@ -26307,11 +26793,23 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
             setViewMode(target);
         });
     }
+    menu->addSeparator();
+    QAction* uvAction = menu->addAction(tr("UV View"));
+    uvAction->setCheckable(true);
+    uvAction->setChecked(uv);
+    uvAction->setActionGroup(views);
+    uvAction->setToolTip(tr("The uv layout of the geometry shown, over the UDIM tiles"));
+    QObject::connect(uvAction, &QAction::triggered, this, [this]() {
+        setUVMode(true);
+    });
 } // populateViewControlMenu
 
 QString
 SceneViewport::getViewDescription() const
 {
+    if (_imp->uvMode) {
+        return tr("UV");
+    }
     const std::string& camera = _imp->renderer.getLookThroughCamera();
     if (!camera.empty()) {
         return QString::fromStdString(camera);

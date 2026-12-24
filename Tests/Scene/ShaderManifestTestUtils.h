@@ -40,6 +40,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
@@ -130,6 +131,22 @@ inline NetworkNode*
 shaderEffect(const NodePtr& node)
 {
     return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// Labels of the pages of node's panel that have children, in list order. The panel skips a page
+// with no children (the empty "Settings" page), so it never shows as a tab.
+inline std::vector<std::string>
+visiblePageLabels(const NodePtr& node)
+{
+    std::vector<std::string> pages;
+    for (const KnobIPtr& knob : node->getEffectInstance()->getKnobs_mt_safe()) {
+        KnobPage* page = dynamic_cast<KnobPage*>(knob.get());
+        if (page && !page->getChildren().empty()) {
+            pages.push_back(knob->getLabel());
+        }
+    }
+
+    return pages;
 }
 
 NATRON_NAMESPACE_EXIT

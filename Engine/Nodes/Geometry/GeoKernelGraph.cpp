@@ -210,9 +210,6 @@ GeoKernelGraph::initializeKnobs()
     NodeGroup::initializeKnobs();
 
     KnobPagePtr page = AppManager::createKnob<KnobPage>(this, tr("Controls"));
-    // A network builder's knobs are made after the Node page, so the panel would open on Node.
-    removeKnobFromList(page.get());
-    insertKnob(0, page);
 
     KnobChoicePtr runOver = AppManager::createKnob<KnobChoice>(this, tr("Run Over"));
     runOver->setName(kGeoKernelGraphParamRunOver);

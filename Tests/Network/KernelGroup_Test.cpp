@@ -189,6 +189,25 @@ protected:
     NodePtr _graph;
 };
 
+TEST_F(KernelGroupTest, TheGraphPanelOpensOnTheControlsPageAndKeepsTheNodePage)
+{
+    ASSERT_TRUE(_graph != nullptr);
+    const std::vector<std::string> pages = visiblePageLabels(_graph);
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(std::string("Controls"), pages.front());
+    EXPECT_NE(pages.end(), std::find(pages.begin(), pages.end(), std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA)));
+    EXPECT_TRUE(_graph->getKnobByName("exportAsPyPlug") != nullptr);
+}
+
+TEST_F(KernelGroupTest, AGroupWithNoPagesOfItsOwnKeepsTheNodePageFirst)
+{
+    NodePtr group = createGroup();
+    ASSERT_TRUE(group != nullptr);
+    const std::vector<std::string> pages = visiblePageLabels(group);
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA), pages.front());
+}
+
 TEST_F(KernelGroupTest, ANewGroupPassesAFloatInputThroughToAFloatOutput)
 {
     NodePtr node = createGroup();

@@ -2003,6 +2003,7 @@ private:
     void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
+    void moveNodePageAfterBuilderPages();
 
     void findPluginFormatKnobs(const KnobsVec & knobs, bool loadingSerialization);
 

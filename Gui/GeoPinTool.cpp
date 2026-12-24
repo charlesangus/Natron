@@ -51,24 +51,6 @@ toolText(const char* text)
     return QCoreApplication::translate("GeoPinTool", text);
 }
 
-bool
-sameState(const GeoPinEditState& a,
-          const GeoPinEditState& b)
-{
-    if (a.pins != b.pins) {
-        return false;
-    }
-    for (std::size_t i = 0; i < a.dimensions.size(); ++i) {
-        const GeoPinEditState::Dimension& x = a.dimensions[i];
-        const GeoPinEditState::Dimension& y = b.dimensions[i];
-        if ((x.animated != y.animated) || (x.keyed != y.keyed) || (x.value != y.value)) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 QString
 joinIds(const std::vector<int>& ids)
 {
@@ -107,54 +89,32 @@ solved(GeoPinSolveStatus status)
     return (status == GeoPinSolveStatus::eConverged) || (status == GeoPinSolveStatus::eIterationLimit);
 }
 
-// Puts the pin table and solved knobs back as they were before, or after, the edit.
-class GeoPinEditCommand
+// The engine's GeoPin edit step, on the view's undo history.
+class GeoPinToolEditCommand
     : public QUndoCommand {
 public:
-    GeoPinEditCommand(const NodePtr& node,
-                      double frame,
-                      const GeoPinEditState& before,
-                      const GeoPinEditState& after,
-                      const QString& text)
+    GeoPinToolEditCommand(const NodePtr& node,
+                          double frame,
+                          const GeoPinEditState& before,
+                          const GeoPinEditState& after,
+                          const QString& text)
         : QUndoCommand(text)
-        , _node(node)
-        , _frame(frame)
-        , _before(before)
-        , _after(after)
+        , _edit(node, std::vector<double>(1, frame), std::vector<GeoPinEditState>(1, before), std::vector<GeoPinEditState>(1, after), text.toStdString())
     {
     }
 
     void undo() override
     {
-        apply(_before);
+        _edit.undo();
     }
 
     void redo() override
     {
-        // The edit is made when the command is pushed.
-        if (_firstRedo) {
-            _firstRedo = false;
-
-            return;
-        }
-        apply(_after);
+        _edit.redo();
     }
 
 private:
-    void apply(const GeoPinEditState& state)
-    {
-        const NodePtr node = _node.lock();
-        GeoPinNode* effect = node ? dynamic_cast<GeoPinNode*>(node->getEffectInstance().get()) : nullptr;
-        if (effect) {
-            effect->setEditState(_frame, state);
-        }
-    }
-
-    NodeWPtr _node;
-    double _frame;
-    GeoPinEditState _before;
-    GeoPinEditState _after;
-    bool _firstRedo = true;
+    GeoPinEditCommand _edit;
 };
 } // anonymous namespace
 
@@ -278,6 +238,7 @@ GeoPinTool::endSession()
         QObject::disconnect(connection);
     }
     _targetConnections.clear();
+    _queued.reset();
     if (_gesture != eGestureNone) {
         cancelSolve();
         commitGesture();
@@ -321,6 +282,7 @@ GeoPinTool::setFrame(double frame)
     if (frame == _frame) {
         return;
     }
+    _queued.reset();
     if (_gesture != eGestureNone) {
         cancelSolve();
         commitGesture();
@@ -344,6 +306,12 @@ bool
 GeoPinTool::isBusy() const
 {
     return _gesture != eGestureNone;
+}
+
+bool
+GeoPinTool::isDragging() const
+{
+    return (_gesture == eGestureDrag) || _queued.has_value();
 }
 
 GeoPinTool::SetupKey
@@ -649,7 +617,23 @@ GeoPinTool::pinAt(const QPointF& pos) const
 bool
 GeoPinTool::press(const QPointF& pos)
 {
-    if (_gesture != eGestureNone) {
+    if (_gesture == eGestureDrag) {
+        return true;
+    }
+    if (_gesture == eGestureCommitting) {
+        // Taken only where it would start a drag, so other clicks still reach the view.
+        if (_queued) {
+            return true;
+        }
+        const std::optional<std::array<double, 2>> pixel = widgetToPixel(pos);
+        GeoIndex primitive = -1;
+        std::array<double, 2> uv { 0., 0. };
+        if (!isActive() || !pixel || ((pinAt(pos) < 0) && !GeoPinNode::pickSurface(*_setup, currentParams(), *pixel, &primitive, &uv))) {
+            return false;
+        }
+        _queued = QueuedPress();
+        _queued->press = pos;
+
         return true;
     }
     followTarget();
@@ -715,7 +699,11 @@ bool
 GeoPinTool::move(const QPointF& pos)
 {
     if (_gesture != eGestureDrag) {
-        return _gesture != eGestureNone;
+        if (_queued && !_queued->released) {
+            _queued->move = pos;
+        }
+
+        return _queued.has_value();
     }
     const std::optional<std::array<double, 2>> pixel = widgetToPixel(pos + _grabOffset);
     if (!pixel) {
@@ -742,7 +730,11 @@ bool
 GeoPinTool::release()
 {
     if (_gesture != eGestureDrag) {
-        return _gesture != eGestureNone;
+        if (_queued) {
+            _queued->released = true;
+        }
+
+        return _queued.has_value();
     }
     if (_solveRunning || _solveAgain) {
         _gesture = eGestureCommitting;
@@ -816,6 +808,18 @@ GeoPinTool::onSolveDone()
         startSolve();
     } else if (_gesture == eGestureCommitting) {
         commitGesture();
+        if (_queued) {
+            const QueuedPress queued = *_queued;
+            _queued.reset();
+            if (press(queued.press)) {
+                if (queued.move) {
+                    move(*queued.move);
+                }
+                if (queued.released) {
+                    release();
+                }
+            }
+        }
     }
     touched();
 }
@@ -880,13 +884,13 @@ GeoPinTool::commitGesture()
     const GeoPinEditState after = pinNode->getEditState(_frame);
     const bool added = _added;
     endGesture();
-    if (sameState(_before, after)) {
+    if (_before == after) {
         return;
     }
     pinNode->setSolveReport(notes.join(QString::fromUtf8("\n")).toStdString());
     UndoHistory* history = _history ? _history() : nullptr;
     if (history) {
-        history->push(new GeoPinEditCommand(node, _frame, _before, after, added ? toolText("Add GeoPin Pin") : toolText("Move GeoPin Pin")),
+        history->push(new GeoPinToolEditCommand(node, _frame, _before, after, added ? toolText("Add GeoPin Pin") : toolText("Move GeoPin Pin")),
                       UndoScope(UndoScope::holderForNode(node)));
     }
 } // GeoPinTool::commitGesture
@@ -923,7 +927,7 @@ GeoPinTool::deleteSelected()
     pinNode->setPins(pins);
     const GeoPinEditState after = pinNode->getEditState(_frame);
     if (UndoHistory* history = _history ? _history() : nullptr) {
-        history->push(new GeoPinEditCommand(node, _frame, before, after, toolText("Remove GeoPin Pin")), UndoScope(UndoScope::holderForNode(node)));
+        history->push(new GeoPinToolEditCommand(node, _frame, before, after, toolText("Remove GeoPin Pin")), UndoScope(UndoScope::holderForNode(node)));
     }
     touched();
 

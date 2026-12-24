@@ -1804,6 +1804,9 @@ struct SceneViewportRenderer::Implementation {
     GfCamera externalCamera;
     // The overlay pass reads externalCamera off the main thread.
     mutable std::mutex externalMutex;
+    // Whether lookThrough is externalLabel, kept apart because the overlay pass asks off the main
+    // thread while the main thread rewrites both strings.
+    std::atomic<bool> externalActive { false };
     // The selected prims, the current one last.
     std::vector<std::string> selected;
     // engineSelection's valid paths, which the selection pass draws, and whether the engine has yet
@@ -2802,7 +2805,7 @@ struct SceneViewportRenderer::Implementation {
 
     bool looksThroughExternal() const
     {
-        return !lookThrough.empty() && (lookThrough == externalLabel);
+        return externalActive.load();
     }
 
     // Needs stageMutex when looking through a camera.
@@ -9207,6 +9210,7 @@ SceneViewportRenderer::setFreeCamera(const FreeCamera& camera)
     _imp->freeCamera.distance = std::max(camera.distance, 1e-9);
     _imp->framedOnce = true;
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 }
 
 const SceneViewportRenderer::FreeCamera&
@@ -9219,6 +9223,7 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
     const ViewModeEnum previous = _imp->freeCamera.viewMode;
     const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
     if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
@@ -9459,6 +9464,7 @@ SceneViewportRenderer::adoptLookThrough()
         return false;
     }
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 
     return true;
 }
@@ -9556,11 +9562,13 @@ SceneViewportRenderer::applyFrameBounds(const FrameBounds& bounds)
 {
     if (!bounds.selection) {
         _imp->lookThrough.clear();
+        _imp->externalActive = false;
     }
     if (bounds.empty) {
         return;
     }
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
     const GfRange3d range(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2]));
     const GfVec3d centre = range.GetMidpoint();
     double radius = range.GetSize().GetLength() * 0.5;
@@ -9676,6 +9684,7 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    _imp->externalActive = !path.empty() && (path == _imp->externalLabel);
     const std::vector<std::string> paths = getStageCameraPaths();
     _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
@@ -9747,6 +9756,7 @@ SceneViewportRenderer::setExternalLookThrough(const std::string& label,
     }
     _imp->externalLabel = label;
     _imp->lookThrough = label;
+    _imp->externalActive = !label.empty();
     _imp->lookThroughSeen = true;
     _imp->guideBatchesValid = false;
     _imp->lookThroughOverridePath.clear();
@@ -14051,7 +14061,6 @@ struct SceneViewport::Implementation {
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
-    // Pinning the GeoPin node named by its provider.
     std::unique_ptr<GeoPinTool> geoPin;
 
     // What widget looks through, for the attribute paint tool.
@@ -24586,7 +24595,7 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         }
     }
     if (_imp->geoPin) {
-        if (_imp->geoPin->isBusy()) {
+        if (_imp->geoPin->isDragging()) {
             e->accept();
 
             return;
@@ -24740,7 +24749,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
             updateOverlay();
         }
     }
-    if (_imp->geoPin && _imp->geoPin->isBusy()) {
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
         // A release that went elsewhere still ends the drag.
         if (!(e->buttons() & Qt::LeftButton)) {
             _imp->geoPin->release();
@@ -24870,7 +24879,7 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 
         return;
     }
-    if (_imp->geoPin && _imp->geoPin->isBusy()) {
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
         if (!(e->buttons() & Qt::LeftButton)) {
             _imp->geoPin->release();
         }

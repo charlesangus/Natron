@@ -92,6 +92,10 @@ public:
     // A press is held, or its last solve is under way and its undo step not yet made.
     bool isBusy() const;
 
+    // A press is held, or one made while the last solve finishes waits to be replayed: the view
+    // passes every move and release to the tool.
+    bool isDragging() const;
+
     /**
      * @brief Takes a left press at pos on a pin, which it then drags, or on the surface, where it
      * adds a pin it then drags. A press on neither deselects and is not taken.
@@ -208,7 +212,14 @@ private:
     NodeWPtr _plateSource;
     bool _plateOverridden = false;
 
+    struct QueuedPress {
+        QPointF press;
+        std::optional<QPointF> move;
+        bool released = false;
+    };
+
     GestureEnum _gesture = eGestureNone;
+    std::optional<QueuedPress> _queued;
     std::vector<GeoPinEntry> _working;
     int _selected = -1;
     QPointF _grabOffset;

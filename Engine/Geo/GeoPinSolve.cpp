@@ -216,7 +216,11 @@ holdParameters(ceres::Problem& problem,
 
         return;
     }
+#if (CERES_VERSION_MAJOR > 2) || ((CERES_VERSION_MAJOR == 2) && (CERES_VERSION_MINOR >= 1))
+    problem.SetManifold(block, new ceres::SubsetManifold(size, held));
+#else
     problem.SetParameterization(block, new ceres::SubsetParameterization(size, held));
+#endif
 }
 
 void

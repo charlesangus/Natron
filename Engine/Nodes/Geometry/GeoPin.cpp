@@ -31,6 +31,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QJsonArray>
@@ -40,6 +41,8 @@
 #include <QJsonValue>
 #include <QString>
 #include <QStringList>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QThread>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -63,6 +66,7 @@
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -197,6 +201,95 @@ struct GeoPinNode::Surface {
     GeoMatrix4 toWorld = geoMatrixIdentity();
 };
 
+struct GeoPinNode::FrameSolve {
+    double frame = 0.;
+    bool setupOk = false;
+    std::string error;
+    GeoTransformParams params;
+    bool solveScale = false;
+    GeoPinSolveResult result;
+    std::vector<int> solvedIds;
+    std::vector<int> goneIds;
+};
+
+struct GeoPinNode::SolveJob {
+    bool allKeyedFrames = false;
+    std::vector<double> frames;
+    std::size_t next = 0;
+    std::vector<GeoPinEditState> before;
+    std::vector<GeoPinEntry> pins;
+    std::size_t pinCount = 0;
+    bool solveScale = false;
+    std::vector<std::string> notes;
+    std::vector<std::string> failures;
+    std::string undoText;
+    std::shared_ptr<std::atomic<bool>> abort = std::make_shared<std::atomic<bool>>(false);
+    // Cancelled or done, and recorded as an undo step; the worker may not have ended yet.
+    bool ended = false;
+    std::shared_ptr<void> modal;
+    std::thread worker;
+};
+
+bool
+GeoPinEditState::operator==(const GeoPinEditState& other) const
+{
+    if (pins != other.pins) {
+        return false;
+    }
+    for (std::size_t i = 0; i < dimensions.size(); ++i) {
+        const Dimension& a = dimensions[i];
+        const Dimension& b = other.dimensions[i];
+        if ((a.animated != b.animated) || (a.keyed != b.keyed) || (a.value != b.value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+GeoPinEditCommand::GeoPinEditCommand(const NodePtr& node,
+                                     const std::vector<double>& frames,
+                                     const std::vector<GeoPinEditState>& before,
+                                     const std::vector<GeoPinEditState>& after,
+                                     const std::string& text)
+    : UndoCommand(text)
+    , _node(node)
+    , _frames(frames)
+    , _before(before)
+    , _after(after)
+{
+}
+
+void
+GeoPinEditCommand::undo()
+{
+    apply(_before);
+}
+
+void
+GeoPinEditCommand::redo()
+{
+    if (_firstRedo) {
+        _firstRedo = false;
+
+        return;
+    }
+    apply(_after);
+}
+
+void
+GeoPinEditCommand::apply(const std::vector<GeoPinEditState>& states)
+{
+    const NodePtr node = _node.lock();
+    GeoPinNode* effect = node ? dynamic_cast<GeoPinNode*>(node->getEffectInstance().get()) : nullptr;
+    if (!effect) {
+        return;
+    }
+    for (std::size_t i = 0; (i < _frames.size()) && (i < states.size()); ++i) {
+        effect->setEditState(_frames[i], states[i]);
+    }
+}
+
 const std::array<double, 2>*
 GeoPinEntry::keyAt(double frame) const
 {
@@ -215,6 +308,22 @@ GeoPinNode::GeoPinNode(NodePtr node)
 
 GeoPinNode::~GeoPinNode()
 {
+    if (!_job) {
+        return;
+    }
+    _job->abort->store(true);
+    if (_job->worker.joinable()) {
+        // The worker let go of the last reference to the node: it ends right after.
+        if (_job->worker.get_id() == std::this_thread::get_id()) {
+            _job->worker.detach();
+        } else {
+            _job->worker.join();
+        }
+    }
+    if (_job->modal && qApp && (QThread::currentThread() != qApp->thread())) {
+        std::shared_ptr<void> modal = std::move(_job->modal);
+        QMetaObject::invokeMethod(qApp, [modal]() mutable { modal.reset(); }, Qt::QueuedConnection);
+    }
 }
 
 const NodeSpec*
@@ -632,6 +741,11 @@ GeoPinNode::readCamera(double frame,
 
         return false;
     }
+    if (!isSimilarity(camera->worldToCamera)) {
+        *errorMessage = tr("The camera's transform shears or scales unevenly; GeoPin cannot solve through it.").toStdString();
+
+        return false;
+    }
     camera->worldToCamera = geoMatrixMultiply(camera->worldToCamera, surface.toWorld);
 
     return true;
@@ -660,18 +774,9 @@ GeoPinNode::getAnchors(double frame,
         return false;
     }
     const GeoTransformParams params = getTransformParams(frame, ViewSpec(view));
-    const std::shared_ptr<const GeoBVH> bvh = surface.detail->bvh();
-    anchors->assign(pins.size(), std::nullopt);
-    for (std::size_t i = 0; i < pins.size(); ++i) {
-        std::array<double, 3> p;
-        if (!bvh || !bvh->position(pins[i].primitive, pins[i].uv, p)) {
-            continue;
-        }
-        std::array<double, 3> anchor;
-        for (int d = 0; d < 3; ++d) {
-            anchor[d] = params.scale[d] * (p[d] - params.pivot[d]);
-        }
-        (*anchors)[i] = anchor;
+    anchors->clear();
+    for (const GeoPinEntry& pin : pins) {
+        anchors->push_back(anchorOf(*surface.detail, params, pin));
     }
 
     return true;
@@ -884,6 +989,8 @@ void
 GeoPinNode::setEditState(double frame,
                          const GeoPinEditState& state)
 {
+    // Setting a dimension to what it holds would still re-key it.
+    const GeoPinEditState current = getEditState(frame);
     beginChanges();
     if (const KnobStringPtr pins = _pins.lock()) {
         if (pins->getValue() != state.pins) {
@@ -900,6 +1007,10 @@ GeoPinNode::setEditState(double frame,
                 continue;
             }
             const GeoPinEditState::Dimension& in = state.dimensions[index];
+            const GeoPinEditState::Dimension& now = current.dimensions[index];
+            if ((in.animated == now.animated) && (in.keyed == now.keyed) && ((in.animated && !in.keyed) || (in.value == now.value))) {
+                continue;
+            }
             const KnobIPtr base = knob;
             if (!in.animated) {
                 if (knob->isAnimated(d, ViewSpec(0))) {
@@ -916,11 +1027,31 @@ GeoPinNode::setEditState(double frame,
     endChanges();
 }
 
+std::vector<GeoPinEditState>
+GeoPinNode::getEditStates(const std::vector<double>& frames) const
+{
+    std::vector<GeoPinEditState> states;
+    for (double frame : frames) {
+        states.push_back(getEditState(frame));
+    }
+
+    return states;
+}
+
+void
+GeoPinNode::pushEdit(const std::vector<double>& frames,
+                     const std::vector<GeoPinEditState>& before,
+                     const std::string& text)
+{
+    const std::vector<GeoPinEditState> after = getEditStates(frames);
+    if (after == before) {
+        return;
+    }
+    pushUndoCommand(new GeoPinEditCommand(getNode(), frames, before, after, text));
+}
+
 bool
-GeoPinNode::solveFrameNoReport(double frame,
-                               std::vector<GeoPinEntry>* pins,
-                               std::vector<std::string>* notes,
-                               std::string* errorMessage)
+GeoPinNode::checkSolvable(std::string* errorMessage) const
 {
     const KnobChoicePtr mode = _mode.lock();
     if (mode && (mode->getValue() != (int)eGeoPinModeGeometry)) {
@@ -928,30 +1059,73 @@ GeoPinNode::solveFrameNoReport(double frame,
 
         return false;
     }
+
+    return true;
+}
+
+std::set<double>
+GeoPinNode::keyedFrames(const std::vector<GeoPinEntry>& pins) const
+{
+    std::set<double> frames;
+    for (const GeoPinEntry& pin : pins) {
+        for (const std::pair<const double, std::array<double, 2>>& key : pin.keys) {
+            frames.insert(key.first);
+        }
+    }
+
+    return frames;
+}
+
+GeoPinNode::FrameSolve
+GeoPinNode::computeFrame(double frame,
+                         const GeoTransformParams& params,
+                         bool solveScale,
+                         const std::vector<GeoPinEntry>& pins,
+                         const std::atomic<bool>* abort)
+{
+    FrameSolve out;
+    out.frame = frame;
+    out.params = params;
+    out.solveScale = solveScale;
     GeoPinSetup setup;
-    if (!getSetup(frame, ViewIdx(0), &setup, errorMessage)) {
+    if (!getSetup(frame, ViewIdx(0), &setup, &out.error)) {
+        return out;
+    }
+    out.setupOk = true;
+    out.result = solvePins(setup, params, solveScale, pins, abort, &out.solvedIds, &out.goneIds);
+
+    return out;
+}
+
+bool
+GeoPinNode::applyFrameSolve(const FrameSolve& solve,
+                            std::vector<GeoPinEntry>* pins,
+                            std::vector<std::string>* notes,
+                            std::string* errorMessage)
+{
+    const double frame = solve.frame;
+    if (!solve.setupOk) {
+        *errorMessage = solve.error;
+
         return false;
     }
-    const GeoTransformParams params = getTransformParams(frame, ViewSpec(0));
-    const bool solveScale = getSolveScale();
-    std::vector<int> solverIds;
-    std::vector<int> gone;
-    const GeoPinSolveResult result = solvePins(setup, params, solveScale, *pins, nullptr, &solverIds, &gone);
+    const std::vector<int>& gone = solve.goneIds;
     if (!gone.empty()) {
         notes->push_back(tr("Pins %1 were removed: their primitives are gone from the Source.").arg(QString::fromStdString(joinIds(gone))).toStdString());
         const std::set<int> goneSet(gone.begin(), gone.end());
         pins->erase(std::remove_if(pins->begin(), pins->end(), [&goneSet](const GeoPinEntry& pin) { return goneSet.count(pin.id) != 0; }), pins->end());
     }
-    if (solverIds.empty()) {
+    if (solve.solvedIds.empty()) {
         *errorMessage = tr("No pin is keyed at frame %1.").arg(frame).toStdString();
 
         return false;
     }
 
+    const GeoPinSolveResult& result = solve.result;
     std::vector<int> behind;
-    for (std::size_t i = 0; i < result.pins.size(); ++i) {
+    for (std::size_t i = 0; (i < result.pins.size()) && (i < solve.solvedIds.size()); ++i) {
         if (result.pins[i].status == GeoPinStatus::eBehindCamera) {
-            behind.push_back(solverIds[i]);
+            behind.push_back(solve.solvedIds[i]);
         }
     }
     if (!behind.empty()) {
@@ -975,35 +1149,67 @@ GeoPinNode::solveFrameNoReport(double frame,
 
         return false;
     }
-    if (!applyPose(frame, params, result.pose, solveScale)) {
+    if (!applyPose(frame, solve.params, result.pose, solve.solveScale)) {
         *errorMessage = tr("The node is being destroyed.").toStdString();
 
         return false;
     }
 
     return true;
-} // GeoPinNode::solveFrameNoReport
+} // GeoPinNode::applyFrameSolve
+
+bool
+GeoPinNode::solveFrameNoReport(double frame,
+                               std::vector<GeoPinEntry>* pins,
+                               std::vector<std::string>* notes,
+                               std::string* errorMessage)
+{
+    if (!checkSolvable(errorMessage)) {
+        return false;
+    }
+    const FrameSolve solve = computeFrame(frame, getTransformParams(frame, ViewSpec(0)), getSolveScale(), *pins, nullptr);
+
+    return applyFrameSolve(solve, pins, notes, errorMessage);
+}
+
+std::string
+GeoPinNode::finishSolve(const std::vector<double>& frames,
+                        const std::vector<GeoPinEditState>& before,
+                        const std::vector<GeoPinEntry>& pins,
+                        std::size_t pinCount,
+                        const std::vector<std::string>& notes,
+                        const std::vector<std::string>& failures,
+                        const std::string& undoText)
+{
+    if (pins.size() != pinCount) {
+        setPins(pins);
+    }
+    pushEdit(frames, before, undoText);
+    QStringList lines;
+    for (const std::string& note : notes) {
+        lines.push_back(QString::fromStdString(note));
+    }
+    for (const std::string& failure : failures) {
+        lines.push_back(QString::fromStdString(failure));
+    }
+    const std::string report = lines.join(QString::fromUtf8("\n")).toStdString();
+    setSolveReport(report);
+
+    return report;
+}
 
 bool
 GeoPinNode::solveFrame(double frame,
                        std::string* report,
                        std::string* errorMessage)
 {
+    const std::vector<double> frames(1, frame);
+    const std::vector<GeoPinEditState> before = getEditStates(frames);
     std::vector<GeoPinEntry> pins = getPins();
-    const std::size_t before = pins.size();
+    const std::size_t pinCount = pins.size();
     std::vector<std::string> notes;
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
     const bool ok = solveFrameNoReport(frame, &pins, &notes, errorMessage);
-    if (pins.size() != before) {
-        setPins(pins);
-    }
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
-    QStringList lines;
-    for (const std::string& note : notes) {
-        lines.push_back(QString::fromStdString(note));
-    }
-    *report = lines.join(QString::fromUtf8("\n")).toStdString();
-    setSolveReport(*report);
+    *report = finishSolve(frames, before, pins, pinCount, notes, std::vector<std::string>(), tr("Solve GeoPin Frame").toStdString());
 
     return ok;
 }
@@ -1013,40 +1219,24 @@ GeoPinNode::solveKeyedFrames(std::string* report,
                              std::string* errorMessage)
 {
     std::vector<GeoPinEntry> pins = getPins();
-    const std::size_t before = pins.size();
-    std::set<double> frames;
-    for (const GeoPinEntry& pin : pins) {
-        for (const std::pair<const double, std::array<double, 2>>& key : pin.keys) {
-            frames.insert(key.first);
-        }
-    }
-    if (frames.empty()) {
+    const std::size_t pinCount = pins.size();
+    const std::set<double> frameSet = keyedFrames(pins);
+    if (frameSet.empty()) {
         *errorMessage = tr("No pin is keyed at any frame.").toStdString();
 
         return false;
     }
+    const std::vector<double> frames(frameSet.begin(), frameSet.end());
+    const std::vector<GeoPinEditState> before = getEditStates(frames);
     std::vector<std::string> notes;
     std::vector<std::string> failures;
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
     for (double frame : frames) {
         std::string error;
         if (!solveFrameNoReport(frame, &pins, &notes, &error)) {
             failures.push_back(error);
         }
     }
-    if (pins.size() != before) {
-        setPins(pins);
-    }
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
-    QStringList lines;
-    for (const std::string& note : notes) {
-        lines.push_back(QString::fromStdString(note));
-    }
-    for (const std::string& failure : failures) {
-        lines.push_back(QString::fromStdString(failure));
-    }
-    *report = lines.join(QString::fromUtf8("\n")).toStdString();
-    setSolveReport(*report);
+    *report = finishSolve(frames, before, pins, pinCount, notes, failures, tr("Solve GeoPin Keyed Frames").toStdString());
     if (failures.size() == frames.size()) {
         *errorMessage = failures.front();
 
@@ -1056,17 +1246,211 @@ GeoPinNode::solveKeyedFrames(std::string* report,
     return true;
 } // GeoPinNode::solveKeyedFrames
 
+bool
+GeoPinNode::startSolve(double frame,
+                       bool allKeyedFrames,
+                       std::string* errorMessage)
+{
+    if (_job) {
+        *errorMessage = (_job->ended ? tr("The cancelled solve is still stopping.") : tr("A solve is already running.")).toStdString();
+
+        return false;
+    }
+    if (!checkSolvable(errorMessage)) {
+        return false;
+    }
+    std::unique_ptr<SolveJob> job = std::make_unique<SolveJob>();
+    job->allKeyedFrames = allKeyedFrames;
+    job->pins = getPins();
+    job->pinCount = job->pins.size();
+    if (allKeyedFrames) {
+        const std::set<double> frames = keyedFrames(job->pins);
+        if (frames.empty()) {
+            *errorMessage = tr("No pin is keyed at any frame.").toStdString();
+
+            return false;
+        }
+        job->frames.assign(frames.begin(), frames.end());
+    } else {
+        job->frames.assign(1, frame);
+    }
+    job->before = getEditStates(job->frames);
+    job->solveScale = getSolveScale();
+    job->undoText = (allKeyedFrames ? tr("Solve GeoPin Keyed Frames") : tr("Solve GeoPin Frame")).toStdString();
+    _job = std::move(job);
+
+    const NodePtr node = getNode();
+    const AppInstancePtr app = getApp();
+    if (app && node) {
+        app->progressStart(node, (allKeyedFrames ? tr("Solving the keyed frames...") : tr("Solving the frame...")).toStdString(), std::string(), true);
+        const NodeWPtr weakNode = node;
+        // Queued: cancelling drops the dialog, which is still in its own cancel handler.
+        _job->modal = app->showProgressModal(node, (allKeyedFrames ? tr("Solve Keyed Frames") : tr("Solve Frame")).toStdString(), [weakNode]() {
+            QMetaObject::invokeMethod(qApp, [weakNode]() {
+                const NodePtr locked = weakNode.lock();
+                GeoPinNode* effect = locked ? dynamic_cast<GeoPinNode*>(locked->getEffectInstance().get()) : nullptr;
+                if (effect) {
+                    effect->cancelSolve();
+                } }, Qt::QueuedConnection);
+        });
+    }
+    launchJobFrame();
+
+    return true;
+} // GeoPinNode::startSolve
+
+void
+GeoPinNode::launchJobFrame()
+{
+    SolveJob& job = *_job;
+    const double frame = job.frames[job.next];
+    // Read here, after the frames before it were keyed, so each solve starts from the last.
+    const GeoTransformParams params = getTransformParams(frame, ViewSpec(0));
+    if (job.worker.joinable()) {
+        job.worker.join();
+    }
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    const NodeWPtr weakNode = getNode();
+    const std::vector<GeoPinEntry> pins = job.pins;
+    const bool solveScale = job.solveScale;
+    const std::shared_ptr<std::atomic<bool>> abort = job.abort;
+    // Only weak references outlive the frame: should the worker drop the last one, ~GeoPinNode
+    // detaches it.
+    job.worker = std::thread([weakSelf, weakNode, frame, params, solveScale, pins, abort]() {
+        const std::shared_ptr<FrameSolve> solve = std::make_shared<FrameSolve>();
+        solve->frame = frame;
+        {
+            EffectInstancePtr self = weakSelf.lock();
+            GeoPinNode* effect = dynamic_cast<GeoPinNode*>(self.get());
+            if (effect && !abort->load()) {
+                try {
+                    *solve = effect->computeFrame(frame, params, solveScale, pins, abort.get());
+                } catch (const std::exception& e) {
+                    solve->setupOk = false;
+                    solve->error = e.what();
+                }
+            }
+            appPTR->getAppTLS()->cleanupTLSForThread();
+        }
+        if (qApp) {
+            QMetaObject::invokeMethod(qApp, [weakNode, solve]() {
+                const NodePtr node = weakNode.lock();
+                GeoPinNode* effect = node ? dynamic_cast<GeoPinNode*>(node->getEffectInstance().get()) : nullptr;
+                if (effect) {
+                    effect->onJobFrameSolved(*solve);
+                } }, Qt::QueuedConnection);
+        }
+    });
+} // GeoPinNode::launchJobFrame
+
+void
+GeoPinNode::onJobFrameSolved(const FrameSolve& solve)
+{
+    if (!_job) {
+        return;
+    }
+    SolveJob& job = *_job;
+    if (job.worker.joinable()) {
+        job.worker.join();
+    }
+    if (job.ended) {
+        _job.reset();
+
+        return;
+    }
+    if (!job.abort->load()) {
+        std::string error;
+        if (!applyFrameSolve(solve, &job.pins, &job.notes, &error)) {
+            job.failures.push_back(error);
+        }
+        ++job.next;
+        if (job.next < job.frames.size()) {
+            const NodePtr node = getNode();
+            const AppInstancePtr app = getApp();
+            const bool goOn = !app || !node || app->progressUpdate(node, (double)job.next / (double)job.frames.size());
+            if (goOn && !job.abort->load()) {
+                launchJobFrame();
+
+                return;
+            }
+        }
+    }
+    endJob();
+    _job.reset();
+} // GeoPinNode::onJobFrameSolved
+
+void
+GeoPinNode::endJob()
+{
+    SolveJob& job = *_job;
+    job.ended = true;
+    const bool cancelled = job.abort->load();
+    finishSolve(job.frames, job.before, job.pins, job.pinCount, job.notes,
+                job.allKeyedFrames ? job.failures : std::vector<std::string>(), job.undoText);
+    const NodePtr node = getNode();
+    const AppInstancePtr app = getApp();
+    if (app && node) {
+        app->progressEnd(node);
+    }
+    job.modal.reset();
+    if (!cancelled && !job.failures.empty() && (job.failures.size() == job.frames.size())) {
+        message(eMessageTypeWarning, job.failures.front());
+    }
+}
+
+void
+GeoPinNode::cancelSolve()
+{
+    if (!_job || _job->ended) {
+        return;
+    }
+    _job->abort->store(true);
+    endJob();
+}
+
+bool
+GeoPinNode::isSolving() const
+{
+    return _job && !_job->ended;
+}
+
+void
+GeoPinNode::quitBackgroundWork(bool blocking)
+{
+    if (!_job) {
+        return;
+    }
+    _job->abort->store(true);
+    if (blocking && _job->worker.joinable() && (_job->worker.get_id() != std::this_thread::get_id())) {
+        _job->worker.join();
+    }
+    // The node is going away: drop the dialog without recording the partial solve.
+    if (!_job->ended && qApp && (QThread::currentThread() == qApp->thread())) {
+        _job->ended = true;
+        const NodePtr node = getNode();
+        const AppInstancePtr app = getApp();
+        if (app && node) {
+            app->progressEnd(node);
+        }
+        _job->modal.reset();
+    }
+}
+
 void
 GeoPinNode::clearPins()
 {
+    const std::vector<double> frames(1, getCurrentTime());
+    const std::vector<GeoPinEditState> before = getEditStates(frames);
     setPins(std::vector<GeoPinEntry>());
+    pushEdit(frames, before, tr("Clear GeoPin Pins").toStdString());
     setSolveReport(std::string());
 }
 
 void
 GeoPinNode::removeKey(double frame)
 {
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    const std::vector<double> frames(1, frame);
+    const std::vector<GeoPinEditState> before = getEditStates(frames);
     const KnobIPtr solved[] = { _translate.lock(), _rotate.lock(), _uniformScale.lock() };
     for (const KnobIPtr& knob : solved) {
         if (!knob) {
@@ -1090,7 +1474,7 @@ GeoPinNode::removeKey(double frame)
     if (changed) {
         setPins(pins);
     }
-    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+    pushEdit(frames, before, tr("Remove GeoPin Key").toStdString());
 }
 
 bool
@@ -1100,13 +1484,16 @@ GeoPinNode::knobChanged(KnobI* k,
                         double /*time*/,
                         bool /*originatedFromMainThread*/)
 {
+    // Without an interface, or off the main thread, nothing waits for a queued result.
+    const AppInstancePtr app = getApp();
+    const bool wait = !qApp || (QThread::currentThread() != qApp->thread()) || !app || app->isBackground();
     std::string report;
     std::string error;
     bool ok = true;
     if (k == _solveFrame.lock().get()) {
-        ok = solveFrame(getCurrentTime(), &report, &error);
+        ok = wait ? solveFrame(getCurrentTime(), &report, &error) : startSolve(getCurrentTime(), false, &error);
     } else if (k == _solveKeyedFrames.lock().get()) {
-        ok = solveKeyedFrames(&report, &error);
+        ok = wait ? solveKeyedFrames(&report, &error) : startSolve(getCurrentTime(), true, &error);
     } else if (k == _clearPins.lock().get()) {
         clearPins();
     } else if (k == _removeKey.lock().get()) {
@@ -1206,6 +1593,8 @@ GeoPinNode::renderScene(const SceneRenderActionArgs& args,
     // after. Read here, so the layer is keyed on them alone.
     PXR_NS::TfToken opName;
     PXR_NS::VtTokenArray baseOrder;
+    bool isMesh = false;
+    std::vector<int> gone;
     {
         const SceneLoadSetPtr loadSet = SceneLoadSet::withPaths(args.getInputContext(kGeoPinInputSource).loadSet, std::vector<std::string>(1, path.GetString()));
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, loadSet, errorMessage);
@@ -1233,6 +1622,20 @@ GeoPinNode::renderScene(const SceneRenderActionArgs& args,
         const PXR_NS::UsdAttribute orderAttr = PXR_NS::UsdGeomXformable(prim).GetXformOpOrderAttr();
         if (orderAttr) {
             orderAttr.Get(&baseOrder);
+        }
+        isMesh = prim.IsA<PXR_NS::UsdGeomMesh>();
+        const std::vector<GeoPinEntry> pins = isMesh ? getPins() : std::vector<GeoPinEntry>();
+        if (!pins.empty()) {
+            // The surface pins are placed on has one polygon per face, in order, so the face
+            // counts alone tell which pins lost theirs.
+            PXR_NS::VtIntArray counts;
+            const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(upstream, args.time, getApp()->getProjectFrameRate()));
+            PXR_NS::UsdGeomMesh(prim).GetFaceVertexCountsAttr().Get(&counts, time);
+            for (const GeoPinEntry& pin : pins) {
+                if ((pin.primitive < 0) || ((std::size_t)pin.primitive >= counts.size()) || (counts[(std::size_t)pin.primitive] < 3)) {
+                    gone.push_back(pin.id);
+                }
+            }
         }
     }
 
@@ -1302,7 +1705,19 @@ GeoPinNode::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    showMessages();
+    if (!isMesh) {
+        setPersistentMessage(eMessageTypeWarning,
+                             tr("%1 is not a mesh: the transform applies, but pins cannot be placed or solved on it.")
+                                 .arg(QString::fromStdString(path.GetString()))
+                                 .toStdString());
+    } else if (!gone.empty()) {
+        setPersistentMessage(eMessageTypeWarning,
+                             tr("Pins %1 sit on primitives the Source no longer has; the next solve removes them.")
+                                 .arg(QString::fromStdString(joinIds(gone)))
+                                 .toStdString());
+    } else {
+        showMessages();
+    }
 
     return eStatusOK;
 } // GeoPinNode::renderScene

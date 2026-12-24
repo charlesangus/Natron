@@ -31,8 +31,10 @@
 #include <array>
 #include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -41,6 +43,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/UndoCommand.h"
 
 #define PLUGINID_NATRON_GEOPIN "GeoPin"
 
@@ -87,27 +90,15 @@ struct GeoPinEntry {
 };
 
 /**
- * @brief Pins a piece of geometry to a plate: pins on its surface are given the plate pixels they
- * should land on through a camera, and a solve keys the translate, rotate and, with Solve Scale,
- * uniform scale that brings them there. The keyed transform applies as GeoTransform's does, about
- * the pivot, to native geometry, or as a transform op appended to the chosen prim of a USD scene.
- *
- * The solve works in the space the transform applies in: world space for native geometry, the
- * prim's space before the appended op for a scene. Scale and pivot are left as they are, with
- * scale applied to the surface before the solved pose.
- **/
-/**
  * @brief What placing, drawing and solving pins at one frame reads from the inputs, read once so
  * that an interactive session evaluates them again only when they change. The transform knobs are
  * left out: every solve moves them.
  **/
 struct GeoPinSetup {
     double frame = 0.;
-    // Projects the solve space onto the plate.
     GeoPinCamera camera;
     // From the solve space to world space.
     GeoMatrix4 toWorld = geoMatrixIdentity();
-    // The camera's near and far clipping distances.
     std::array<double, 2> clippingRange { 1., 1e6 };
     // The Source surface pins are anchored on, before the transform.
     GeoDetailConstPtr surface;
@@ -129,8 +120,47 @@ struct GeoPinEditState {
     std::string pins;
     // Translate, rotate, then uniform scale.
     std::array<Dimension, 7> dimensions;
+
+    bool operator==(const GeoPinEditState& other) const;
 };
 
+/**
+ * @brief One undo step of a GeoPin edit: puts back the pin table and the solved knobs at each of
+ * frames as they were before, or after, the edit. The edit is made before the step is recorded,
+ * so the first redo does nothing.
+ **/
+class GeoPinEditCommand
+    : public UndoCommand {
+public:
+    GeoPinEditCommand(const NodePtr& node,
+                      const std::vector<double>& frames,
+                      const std::vector<GeoPinEditState>& before,
+                      const std::vector<GeoPinEditState>& after,
+                      const std::string& text);
+
+    virtual void undo() OVERRIDE FINAL;
+    virtual void redo() OVERRIDE FINAL;
+
+private:
+    void apply(const std::vector<GeoPinEditState>& states);
+
+    NodeWPtr _node;
+    std::vector<double> _frames;
+    std::vector<GeoPinEditState> _before;
+    std::vector<GeoPinEditState> _after;
+    bool _firstRedo = true;
+};
+
+/**
+ * @brief Pins a piece of geometry to a plate: pins on its surface are given the plate pixels they
+ * should land on through a camera, and a solve keys the translate, rotate and, with Solve Scale,
+ * uniform scale that brings them there. The keyed transform applies as GeoTransform's does, about
+ * the pivot, to native geometry, or as a transform op appended to the chosen prim of a USD scene.
+ *
+ * The solve works in the space the transform applies in: world space for native geometry, the
+ * prim's space before the appended op for a scene. Scale and pivot are left as they are, with
+ * scale applied to the surface before the solved pose.
+ **/
 class GeoPinNode
     : public NativeEffectBase {
 public:
@@ -199,9 +229,10 @@ public:
                     std::string* errorMessage);
 
     /**
-     * @brief Solves frame from the pins keyed there and keys the transform at it. Pins whose
-     * primitive is gone are dropped from the table; pins behind the camera are left out. Both are
-     * reported in *report, which is empty when every pin was used.
+     * @brief Solves frame from the pins keyed there and keys the transform at it, as one undo
+     * step. Pins whose primitive is gone are dropped from the table; pins behind the camera are
+     * left out. Both are reported in *report, which is empty when every pin was used. Waits for
+     * the solve: the buttons run theirs with startSolve() instead.
      **/
     bool solveFrame(double frame,
                     std::string* report,
@@ -211,9 +242,26 @@ public:
     bool solveKeyedFrames(std::string* report,
                           std::string* errorMessage);
 
+    /**
+     * @brief Starts solveFrame() at frame, or solveKeyedFrames() when allKeyedFrames, without
+     * waiting: the inputs are read and each frame solved on a worker thread, and each solved frame
+     * is keyed on the main thread when it ends, under a cancellable progress dialog. The whole run
+     * is one undo step, of the frames solved before a cancel. False, with *errorMessage set, when
+     * it cannot start. Main thread.
+     **/
+    bool startSolve(double frame,
+                    bool allKeyedFrames,
+                    std::string* errorMessage);
+
+    // Stops the solve startSolve() started; the frames already keyed stay keyed.
+    void cancelSolve();
+
+    bool isSolving() const;
+
+    // As one undo step.
     void clearPins();
 
-    /** @brief Removes the transform's keys and the pins' keys at frame. */
+    /** @brief Removes the transform's keys and the pins' keys at frame, as one undo step. */
     void removeKey(double frame);
 
     /** @brief What the last solve reported, shown as the node's warning until the next one. */
@@ -272,9 +320,15 @@ public:
     void setEditState(double frame,
                       const GeoPinEditState& state);
 
+    /** @brief Records the edit since before, taken at frames, as one undo step; none if nothing changed. */
+    void pushEdit(const std::vector<double>& frames,
+                  const std::vector<GeoPinEditState>& before,
+                  const std::string& text);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -311,10 +365,35 @@ private:
                     GeoPinCamera* camera,
                     std::string* errorMessage,
                     std::array<double, 2>* clippingRange = nullptr);
+    struct FrameSolve;
+    struct SolveJob;
+    bool checkSolvable(std::string* errorMessage) const;
+    std::set<double> keyedFrames(const std::vector<GeoPinEntry>& pins) const;
+    std::vector<GeoPinEditState> getEditStates(const std::vector<double>& frames) const;
+    // Reads the inputs and solves: safe off the main thread.
+    FrameSolve computeFrame(double frame,
+                            const GeoTransformParams& params,
+                            bool solveScale,
+                            const std::vector<GeoPinEntry>& pins,
+                            const std::atomic<bool>* abort);
+    bool applyFrameSolve(const FrameSolve& solve,
+                         std::vector<GeoPinEntry>* pins,
+                         std::vector<std::string>* notes,
+                         std::string* errorMessage);
     bool solveFrameNoReport(double frame,
                             std::vector<GeoPinEntry>* pins,
                             std::vector<std::string>* notes,
                             std::string* errorMessage);
+    std::string finishSolve(const std::vector<double>& frames,
+                            const std::vector<GeoPinEditState>& before,
+                            const std::vector<GeoPinEntry>& pins,
+                            std::size_t pinCount,
+                            const std::vector<std::string>& notes,
+                            const std::vector<std::string>& failures,
+                            const std::string& undoText);
+    void launchJobFrame();
+    void onJobFrameSolved(const FrameSolve& solve);
+    void endJob();
     void showMessages();
     std::string getOpName() const;
 
@@ -336,6 +415,9 @@ private:
 
     mutable std::mutex _reportLock;
     std::string _solveReport;
+
+    // Main thread only.
+    std::unique_ptr<SolveJob> _job;
 };
 
 NATRON_NAMESPACE_EXIT

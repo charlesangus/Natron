@@ -37,4 +37,4 @@ Solves key **Translate** and **Rotate**, and **Uniform Scale** when **Solve Scal
 
 ## Output
 
-Native geometry is transformed as GeoTransform transforms it, with the same knobs. A USD scene gets a transform op appended to the prim's own ops, named after the node, so the prim moves in its own space. A solve on a scene works in that space too, and fails when the prim's parent transforms shear or scale unevenly.
+Native geometry is transformed as GeoTransform transforms it, with the same knobs. A USD scene gets a transform op appended to the prim's own ops, named after the node, so the prim moves in its own space. A solve on a scene works in that space too, and fails when the prim's transform in the scene (its own ops and its parents') shears or scales unevenly.

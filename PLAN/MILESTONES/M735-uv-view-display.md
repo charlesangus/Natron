@@ -90,7 +90,7 @@ Code (2026-12-03):
   - verify: GUI script `m735_uv_view.py` extended: a Constant red input makes the tile red at a probe.
   - size: M
 
-- [ ] M735.P2.T2 — Stretch metrics
+- [x] M735.P2.T2 — Stretch metrics
   - files: `Engine/Geo/GeoUVView.{h,cpp}`, `Tests/GeoUVView_Test.cpp`
   - approach: per-face area ratio (UV area / 3D area, normalised by the mesh total) and angle distortion
     (max deviation of triangle angles), mapped to a blue–white–red ramp value.

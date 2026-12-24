@@ -55,6 +55,7 @@ Code (2026-12-03):
 - 2026-12-24 — Solve Scale replaces depth: through a fixed camera, scaling about the camera centre and moving nearer give the same image, so with Solve Scale on and 3+ pins the pins' depth stays at the initial pose and uniform scale is solved instead.
 - 2026-12-24 — Pin pixels match the viewer plate: origin bottom-left, y up, one unit per format pixel; the format width spans the horizontal aperture, centred on the aperture offsets.
 - 2026-12-24 — Gate 3 (run 51627472931) fixes in d9a9e47d69: path knobs get the single prim-path hint; GeoPin's image render fails cleanly (it never outputs images, and uninitialised pixels broke CacheEquivalenceSweep); the tool takes the frame from SceneViewport::setScene too (keys landed on frame 0); the tool follows pin/pose knob changes outside gestures (undo didn't redraw). Re-gated together with M741 - GeoPin Camera Solve And Export, stacked on it.
+- 2026-12-24: review round 1 on PR #807 (Claude opus; Codex out of quota): 2 major, 5 minor, 5 nit, all fixed in f31aa2cc85 (milestone/m740-geopin-object-solve). Solves run on a worker with a modal cancellable progress dialog when the GUI is up (the existing pattern for long node actions), synchronous headless; Clear Pins, Remove Key and solves are one undo step each.
 
 ## Phase 740.1: Solver
 

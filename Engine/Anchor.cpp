@@ -85,23 +85,8 @@ Anchor::suggestName(const NodePtr& source)
     }
 
     const NodeCollectionPtr group = source->getGroup();
-    NodePtr smallest;
-    double smallestArea = 0.;
+    const NodePtr smallest = smallestBackdropContaining(source);
 
-    if (group) {
-        const NodesList nodes = group->getNodes();
-
-        for (const NodePtr& candidate : nodes) {
-            double area = 0.;
-            if ((candidate == source) || !candidate->isBackdropNode() || !candidate->isActivated() || !backdropContains(candidate, source, &area)) {
-                continue;
-            }
-            if (!smallest || (area < smallestArea)) {
-                smallest = candidate;
-                smallestArea = area;
-            }
-        }
-    }
     if (smallest) {
         base = smallest->getLabel_mt_safe() + "_" + base;
     }
@@ -126,6 +111,31 @@ Anchor::suggestName(const NodePtr& source)
 
         return name;
     }
+}
+
+NodePtr
+Anchor::smallestBackdropContaining(const NodePtr& source)
+{
+    const NodeCollectionPtr group = source->getGroup();
+    NodePtr smallest;
+    double smallestArea = 0.;
+
+    if (group) {
+        const NodesList nodes = group->getNodes();
+
+        for (const NodePtr& candidate : nodes) {
+            double area = 0.;
+            if ((candidate == source) || !candidate->isBackdropNode() || !candidate->isActivated() || !backdropContains(candidate, source, &area)) {
+                continue;
+            }
+            if (!smallest || (area < smallestArea)) {
+                smallest = candidate;
+                smallestArea = area;
+            }
+        }
+    }
+
+    return smallest;
 }
 
 std::string

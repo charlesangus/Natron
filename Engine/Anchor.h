@@ -84,6 +84,11 @@ public:
      **/
     static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The smallest activated Backdrop of source's group that contains it, or null.
+     **/
+    static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 

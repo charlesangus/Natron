@@ -744,6 +744,15 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphExpandGroup "expandGroup"
 #define kShortcutDescActionGraphExpandGroup "Expand Group"
 
+#define kShortcutIDActionGraphCreateAnchor "createAnchor"
+#define kShortcutDescActionGraphCreateAnchor "Create Anchor"
+
+#define kShortcutIDActionGraphCreateAnchorLink "createAnchorLink"
+#define kShortcutDescActionGraphCreateAnchorLink "Create Link"
+
+#define kShortcutIDActionGraphCreateLocalLink "createLocalLink"
+#define kShortcutDescActionGraphCreateLocalLink "Create Local Link"
+
 #define kShortcutIDActionGraphConnectSelectedToLast "connectSelectedToLast"
 #define kShortcutDescActionGraphConnectSelectedToLast "Connect Later-Selected Nodes into First Selected"
 

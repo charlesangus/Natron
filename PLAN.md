@@ -961,7 +961,7 @@ future core work has solid ground to build on.
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
 | M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
 | M899 | Collapsible Viewer Warning Banner | doing | - | natron-executor-2 | E10 | F51 | response | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
-| M900 | Anchor And Link Nodes | doing | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
+| M900 | Anchor And Link Nodes | done | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
 | M901 | Anchor-Aware Copy And Paste | todo | M900 |  | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |
 | M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
 | M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |

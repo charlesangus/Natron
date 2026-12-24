@@ -6,10 +6,25 @@
 # Run it with python3; it launches NatronRenderer (or an AppImage) on itself:
 #
 #   python3 tools/bench/zdefocus_focus_rack.py --natron <NatronRenderer or .AppImage> [--cpu]
-#       [--frames 48] [--quality high|draft] [--threads N] [--out-dir build/bench/zdefocus-focus-rack]
+#       [--preset rack|4k-zero-alpha] [--frames N] [--quality high|draft] [--threads N]
+#       [--budget-s S] [--label NAME] [--out-dir build/bench/zdefocus-focus-rack]
 #
 #   --cpu       launches with NATRON_GPU=off: the CPU fallback for the bake and the render
 #   --threads   passed as --setting noRenderThreads=N (default: Natron's own)
+#   --preset    rack (default): 2K, Max Size 96, 48 frames. 4k-zero-alpha: UHD 4K, Max Size 256, the
+#               left 40% of the plate at depth 0 (alpha 0) behind the depth ramp, 6 frames, a 360 s
+#               budget. A zero-alpha background renders at full-size kernels on black pixels, which
+#               is the slow case this preset exists to time.
+#   --budget-s  stop starting new frames once this many seconds have passed (0 = no budget)
+#   --label     recorded in the results (default: the --natron file name)
+#
+# Comparing two builds is two runs per build, one per mode, with one --out-dir each, in one sitting
+# on one host (the 4k-zero-alpha preset is about 6 minutes per run, 25 minutes for all four):
+#
+#   for b in main branch; do for m in "" --cpu; do
+#     python3 tools/bench/zdefocus_focus_rack.py --natron <AppImage of $b> $m --preset 4k-zero-alpha \
+#         --label $b --out-dir build/bench/zd4k-$b${m:+-cpu}
+#   done; done
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
 # in <out-dir>/lens-table.log and the renderer's output in <out-dir>/renderer.log. The AppImage
@@ -17,7 +32,10 @@
 # host Qt on that path shadows the one inside.
 #
 # Inside NatronRenderer it reads:
-#   BENCH_FRAMES      frames in the rack (default 48)
+#   BENCH_PRESET      rack or 4k-zero-alpha (default rack)
+#   BENCH_FRAMES      frames in the rack (default: the preset's)
+#   BENCH_BUDGET_S    no new frame starts after this many seconds (default: the preset's)
+#   BENCH_LABEL       recorded in the results only
 #   BENCH_QUALITY     lensQuality, high or draft (default high)
 #   BENCH_GPU         recorded in the results only ("on", "off")
 #   BENCH_RENDER_DIR  absolute existing directory for the EXRs, each removed after its frame
@@ -40,13 +58,19 @@ try:
 except ImportError:
     IN_NATRON = False
 
-WIDTH, HEIGHT = 2048, 1080
-FORMAT = "2K_DCP"
+# Per preset: the output format and its size, Max Size, whether the plate's left part has alpha 0
+# (the depth), the default frames and the default time budget in seconds.
+PRESETS = {
+    "rack": {"format": "2K_DCP", "width": 2048, "height": 1080, "max_size": 96.0, "zero_alpha": False,
+             "frames": 48, "budget_s": 0},
+    "4k-zero-alpha": {"format": "UHD_4K", "width": 3840, "height": 2160, "max_size": 256.0,
+                      "zero_alpha": True, "frames": 6, "budget_s": 360},
+}
+ZERO_ALPHA_FRACTION = 0.4
 LENS = "Classic Designs/dgauss50"
 FOCAL_LENGTH = 50.0
 F_STOP = 2.0
 FILM_BACK = 24.89
-MAX_SIZE = 96.0
 # Metres. The rack pulls the focus from the nearest highlights to beyond the farthest.
 DEPTH_NEAR = 1.0
 DEPTH_FAR = 12.0
@@ -69,10 +93,16 @@ def log(msg):
 
 
 def launch():
-    parser = argparse.ArgumentParser(description="Times a traced-lens focus rack through ZDefocus.")
+    parser = argparse.ArgumentParser(
+        description="Times a traced-lens focus rack through ZDefocus. To compare two builds, run it "
+                    "once per build and mode with the same --preset and a separate --out-dir each "
+                    "(and --cpu for the CPU runs); see the header of this file for the loop.")
     parser.add_argument("--natron", required=True, help="NatronRenderer, or a Natron AppImage")
     parser.add_argument("--cpu", action="store_true", help="launch with NATRON_GPU=off")
-    parser.add_argument("--frames", type=int, default=48)
+    parser.add_argument("--preset", choices=sorted(PRESETS), default="rack")
+    parser.add_argument("--frames", type=int, default=0, help="0 takes the preset's")
+    parser.add_argument("--budget-s", type=int, default=-1, help="0 for none; unset takes the preset's")
+    parser.add_argument("--label", default="")
     parser.add_argument("--quality", choices=("high", "draft"), default="high")
     parser.add_argument("--threads", type=int, default=0, help="noRenderThreads; 0 leaves Natron's own")
     parser.add_argument("--out-dir", default="")
@@ -88,9 +118,15 @@ def launch():
         open(path, "w").close()
 
     natron = os.path.abspath(args.natron)
+    preset = PRESETS[args.preset]
+    frames = args.frames if args.frames > 0 else preset["frames"]
+    budget = args.budget_s if args.budget_s >= 0 else preset["budget_s"]
     env = dict(os.environ)
     env.update({
-        "BENCH_FRAMES": str(args.frames),
+        "BENCH_PRESET": args.preset,
+        "BENCH_BUDGET_S": str(budget),
+        "BENCH_LABEL": args.label or os.path.basename(natron),
+        "BENCH_FRAMES": str(frames),
         "BENCH_QUALITY": args.quality,
         "BENCH_GPU": "off" if args.cpu else "on",
         "BENCH_RENDER_DIR": render_dir,
@@ -152,20 +188,34 @@ def line_checker(box_w, box_h):
     return checker
 
 
-def make_plate():
-    """Point highlights where a row line crosses a column line, with the depth ramp in the alpha."""
-    box_w, box_h = float(WIDTH) / LIGHTS_X, float(HEIGHT) / LIGHTS_Y
-    rows = line_checker(4.0 * WIDTH, box_h)
-    columns = line_checker(box_w, 4.0 * HEIGHT)
+def make_plate(width, height, zero_alpha):
+    """Point highlights where a row line crosses a column line, with the depth ramp in the alpha.
+    With zero_alpha, the left ZERO_ALPHA_FRACTION of the ramp is multiplied by a step to 0, so that
+    those pixels have depth 0 and alpha 0."""
+    box_w, box_h = float(width) / LIGHTS_X, float(height) / LIGHTS_Y
+    rows = line_checker(4.0 * width, box_h)
+    columns = line_checker(box_w, 4.0 * height)
     lights = create("Merge")
     param(lights, "operation").set("multiply")
     lights.connectInput(0, columns)
     lights.connectInput(1, rows)
     ramp = create("Ramp")
     param(ramp, "point0").set(0.0, 0.0)
-    param(ramp, "point1").set(float(WIDTH), float(HEIGHT))
+    param(ramp, "point1").set(float(width), float(height))
     param(ramp, "color0").set(DEPTH_NEAR, DEPTH_NEAR, DEPTH_NEAR, 1.0)
     param(ramp, "color1").set(DEPTH_FAR, DEPTH_FAR, DEPTH_FAR, 1.0)
+    if zero_alpha:
+        edge = ZERO_ALPHA_FRACTION * width
+        step = create("Ramp")
+        param(step, "point0").set(edge, 0.0)
+        param(step, "point1").set(edge + 1.0, 0.0)
+        param(step, "color0").set(0.0, 0.0, 0.0, 0.0)
+        param(step, "color1").set(1.0, 1.0, 1.0, 1.0)
+        gated = create("Merge")
+        param(gated, "operation").set("multiply")
+        gated.connectInput(0, ramp)
+        gated.connectInput(1, step)
+        ramp = gated
     plate = create("ShuffleCopy")
     # in2 reads input 0, the main input; in1 reads input 1.
     plate.connectInput(0, lights)
@@ -189,7 +239,12 @@ def bake_lines(path, offset):
 
 
 def bench():
-    frames = int(os.environ.get("BENCH_FRAMES", "48"))
+    preset_name = os.environ.get("BENCH_PRESET", "rack")
+    preset = PRESETS[preset_name]
+    width, height = preset["width"], preset["height"]
+    frames = int(os.environ.get("BENCH_FRAMES", str(preset["frames"])))
+    budget_s = float(os.environ.get("BENCH_BUDGET_S", str(preset["budget_s"])))
+    label = os.environ.get("BENCH_LABEL", "")
     quality = os.environ.get("BENCH_QUALITY", "high")
     gpu = os.environ.get("BENCH_GPU", "")
     render_dir = os.environ.get("BENCH_RENDER_DIR", "")
@@ -201,20 +256,21 @@ def bench():
         log("NATRON_LENS_TABLE_LOG is not set: no bake times")
 
     def result(**fields):
-        fields.update({"frames": frames, "quality": quality, "gpu": gpu, "lens": LENS, "width": WIDTH,
-                       "height": HEIGHT})
+        fields.update({"preset": preset_name, "label": label, "frames": frames, "quality": quality,
+                       "gpu": gpu, "lens": LENS, "width": width, "height": height,
+                       "max_size": preset["max_size"], "budget_s": budget_s})
         if out:
             with open(out, "a") as f:
                 f.write(json.dumps(fields) + "\n")
 
     fmt = app.getProjectParam("outputFormat")
-    fmt.set(FORMAT)
-    if fmt.getOption(fmt.get()) != FORMAT:
-        raise RuntimeError("output format is %s after setting %s" % (fmt.getOption(fmt.get()), FORMAT))
+    fmt.set(preset["format"])
+    if fmt.getOption(fmt.get()) != preset["format"]:
+        raise RuntimeError("output format is %s after setting %s" % (fmt.getOption(fmt.get()), preset["format"]))
     app.getProjectParam("frameRange").set(1, frames)
 
     zd = create("ZDefocus")
-    zd.connectInput(0, make_plate())
+    zd.connectInput(0, make_plate(width, height, preset["zero_alpha"]))
     param(zd, "depth").set("rgba.A")
     param(zd, "depthUnits").set("distance")
     param(zd, "mode").set("lens")
@@ -222,7 +278,7 @@ def bench():
     param(zd, "focalLength").set(FOCAL_LENGTH)
     param(zd, "fStop").set(F_STOP)
     param(zd, "filmBackWidth").set(FILM_BACK)
-    param(zd, "maxSize").set(MAX_SIZE)
+    param(zd, "maxSize").set(preset["max_size"])
     param(zd, "lensModel").set("database")
     param(zd, "lens").set(LENS)
     param(zd, "lensColour").set(True)
@@ -242,7 +298,11 @@ def bench():
     renders, bakes_total = [], []
     any_gpu = False
     started = time.time()
+    done = 0
     for frame in range(1, frames + 1):
+        if budget_s > 0 and time.time() - started > budget_s:
+            log("budget of %.0f s spent after %d frames" % (budget_s, done))
+            break
         t0 = time.time()
         app.render(writer, frame, frame)
         render_ms = 1000.0 * (time.time() - t0)
@@ -259,6 +319,7 @@ def bench():
             on_gpu = on_gpu or m.group(2) == "1"
             failed += 0 if m.group(3) == "1" else 1
         any_gpu = any_gpu or on_gpu
+        done += 1
         renders.append(render_ms)
         bakes_total.append(bake_ms)
         log("frame %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, gpu %s)" %
@@ -266,12 +327,12 @@ def bench():
         result(frame=frame, focus_m=round(focal.getValueAtTime(frame), 6), render_ms=round(render_ms, 3),
                bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed)
     elapsed = time.time() - started
-    fps = frames / elapsed if elapsed > 0 else 0.0
+    fps = done / elapsed if elapsed > 0 else 0.0
     ordered = sorted(bakes_total)
     median_bake = ordered[len(ordered) // 2] if ordered else 0.0
-    log("%d frames in %.2f s: %.3f fps; median bake %.1f ms; bakes on the GPU: %s" %
-        (frames, elapsed, fps, median_bake, any_gpu))
-    result(summary=True, elapsed_s=round(elapsed, 4), fps=round(fps, 4), median_bake_ms=round(median_bake, 3),
+    log("%d of %d frames in %.2f s: %.3f fps; median bake %.1f ms; bakes on the GPU: %s" %
+        (done, frames, elapsed, fps, median_bake, any_gpu))
+    result(summary=True, frames_done=done, elapsed_s=round(elapsed, 4), fps=round(fps, 4), median_bake_ms=round(median_bake, 3),
            median_render_ms=round(sorted(renders)[len(renders) // 2], 3), bake_gpu=any_gpu)
 
 

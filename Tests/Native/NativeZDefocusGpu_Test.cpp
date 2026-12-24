@@ -29,7 +29,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -83,6 +85,20 @@ const bool kResultOnGpu = true;
 const double kWideHaloSize = 300.;
 // A halo the tests check the GPU gathers beyond.
 const int kWideHalo = 256;
+
+// The frame of the opt-in 4K cases, and their Max Size.
+const int kFourKWidth = 3840;
+const int kFourKHeight = 2160;
+const double kFourKMaxSize = 256.;
+
+// The 4K cases take minutes on a real device, so they run only when asked for.
+bool
+fourKRequested()
+{
+    const char* v = std::getenv("NATRON_ZDEFOCUS_4K");
+
+    return v && (std::string(v) == "1");
+}
 
 // The parity source cells that place exact depths.
 const int kDepthCells = (kParitySourceWidth / kParitySourceCellSize) * (kParitySourceHeight / kParitySourceCellSize);
@@ -440,6 +456,39 @@ protected:
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize }));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 6. }));
+
+        return zdefocus;
+    }
+
+    // A 4K ZDefocus through the Wide-angle 22 mm at f/2 on a 24 mm film back, Max Size 256, the
+    // fill on. Depth is the red channel in metres, focused at 1 m: a card at 0.1 m whose circle of
+    // confusion is past Max Size, small squares at other depths, and a background at 8 m.
+    NodePtr makeFourKWide22ZDefocus()
+    {
+        const RectI frame(0, 0, kFourKWidth, kFourKHeight);
+        NodePtr depth = makeConstant(frame, { 8., 8., 8., 1. });
+        depth = makeBoxOver(depth, RectI(900, 500, 2400, 1500), { 0.1, 0.1, 0.1, 1. });
+        depth = makeBoxOver(depth, RectI(300, 300, 324, 324), { 30., 30., 30., 1. });
+        depth = makeBoxOver(depth, RectI(3200, 1700, 3224, 1724), { 0.3, 0.3, 0.3, 1. });
+        depth = makeBoxOver(depth, RectI(2600, 200, 2624, 224), { 2., 2., 2., 1. });
+        NodePtr zdefocus = makeZDefocus(depth);
+        if (!zdefocus) {
+            return zdefocus;
+        }
+        EXPECT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".R"));
+        EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+        EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamSceneUnit, std::string(kZDefocusParamSceneUnitMetres)));
+        EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+        EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/wide22")));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 22. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 24. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { 1. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kFourKMaxSize }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
 
         return zdefocus;
     }
@@ -1017,6 +1066,72 @@ TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
 
     const AbortedFrameResult result = renderAbortedFrame(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, kBatchWork, kBatchesBeforeAbort);
     if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    EXPECT_TRUE(result.fired) << "the frame ended before the abort";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_FALSE(result.hasPlanes);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_EQ(0, result.batchesAfterAbort) << "work ran after the abort";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    EXPECT_GT(result.largestBatchWork, 0u) << "the render charged no work";
+    EXPECT_LT(result.largestBatchWork, 2 * kBatchWork) << "a command buffer held a whole gather";
+    EXPECT_LE(result.liveAfter, result.liveBefore) << "the aborted render still holds pool buffers";
+}
+#endif // NATRON_HAVE_GPU
+
+// Opt-in with NATRON_ZDEFOCUS_4K=1: a 4K traced render at Max Size 256 runs wholly on the GPU,
+// with no CPU fallback, and matches the CPU render within the parity bound.
+TEST_F(NativeZDefocusGpuTest, FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    NodePtr zdefocus = makeFourKWide22ZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+    std::cout << "thin-lens halo " << thinLensHalo(zdefocus) << " px\n";
+
+    const RectI window(0, 0, kFourKWidth, kFourKHeight);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+    if (result.skipped) {
+        std::cout << "skipped: no GPU device\n";
+
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.ranInRegion(zdefocus));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    EXPECT_TRUE(result.cpuFallbackReasons.empty());
+
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
+#ifdef NATRON_HAVE_GPU
+// Opt-in with NATRON_ZDEFOCUS_4K=1: the same frame aborted after a few command buffers returns
+// before the next slice's dispatch.
+TEST_F(NativeZDefocusGpuTest, FourKWide22AbortStopsBeforeTheNextSlice)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    // Above the largest single pass's charge, ten per pixel of the 4K domain.
+    const std::uint64_t kBatchWork = (std::uint64_t)1 << 27;
+    const int kBatchesBeforeAbort = 3;
+    NodePtr zdefocus = makeFourKWide22ZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+
+    const AbortedFrameResult result = renderAbortedFrame(std::vector<NodePtr>({ zdefocus }), zdefocus, RectI(0, 0, kFourKWidth, kFourKHeight), kTime, kBatchWork, kBatchesBeforeAbort);
+    if (result.skipped) {
+        std::cout << "skipped: no GPU device\n";
+
         return;
     }
     ASSERT_TRUE(result.error.empty()) << result.error;

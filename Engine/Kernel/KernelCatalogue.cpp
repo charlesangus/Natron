@@ -112,6 +112,7 @@ public:
         }
         out->variadic = o.value(QLatin1String("variadic")).toBool(false);
         out->description = str(o, "description");
+        out->contexts = strings(o, "contexts");
         for (const QJsonValue& pv : o.value(QLatin1String("params")).toArray()) {
             const QJsonObject po = pv.toObject();
             KernelCatalogueParameter p;
@@ -135,6 +136,19 @@ bool
 mentions(const KernelCatalogueContext& c, std::string_view id)
 {
     return c.id == id || std::find(c.aliases.begin(), c.aliases.end(), id) != c.aliases.end();
+}
+
+bool
+listsContext(const std::vector<std::string>& contexts, const KernelCatalogueContext& c)
+{
+    return std::find(contexts.begin(), contexts.end(), "*") != contexts.end()
+        || std::find(contexts.begin(), contexts.end(), c.id) != contexts.end();
+}
+
+bool
+validIn(const KernelCatalogueFunction& f, const KernelCatalogueOverload& o, const KernelCatalogueContext& c)
+{
+    return listsContext(f.contexts, c) && (o.contexts.empty() || listsContext(o.contexts, c));
 }
 
 } // namespace
@@ -249,9 +263,26 @@ KernelCatalogue::functionsFor(std::string_view contextId) const
         return out;
     }
     for (const KernelCatalogueFunction& f : _functions) {
-        if (std::find(f.contexts.begin(), f.contexts.end(), "*") != f.contexts.end()
-            || std::find(f.contexts.begin(), f.contexts.end(), c->id) != f.contexts.end()) {
+        if (std::any_of(f.overloads.begin(), f.overloads.end(),
+                        [&](const KernelCatalogueOverload& o) { return validIn(f, o, *c); })) {
             out.push_back(&f);
+        }
+    }
+    return out;
+}
+
+std::vector<const KernelCatalogueOverload*>
+KernelCatalogue::overloadsFor(std::string_view name, std::string_view contextId) const
+{
+    std::vector<const KernelCatalogueOverload*> out;
+    const KernelCatalogueContext* c = context(contextId);
+    const KernelCatalogueFunction* f = function(name);
+    if (c == nullptr || f == nullptr) {
+        return out;
+    }
+    for (const KernelCatalogueOverload& o : f->overloads) {
+        if (validIn(*f, o, *c)) {
+            out.push_back(&o);
         }
     }
     return out;

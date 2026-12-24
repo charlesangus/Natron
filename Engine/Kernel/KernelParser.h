@@ -30,6 +30,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Global/GlobalDefines.h"
 
@@ -69,6 +70,12 @@ NATRON_NAMESPACE_ENTER
  **/
 bool kernelCompile(std::string_view source, const KernelBinding& binding, KernelProgram& program,
                    KernelCompileError& error);
+
+/**
+ * @brief The sorted names of the functions the language core provides itself, which every context
+ * has, as opposed to the ones a binding supplies.
+ **/
+std::vector<std::string> kernelCoreFunctionNames();
 
 const char* kernelOpName(KernelOp op);
 

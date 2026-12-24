@@ -1523,6 +1523,84 @@ typeList(const std::vector<KernelType>& types)
     return s + ")";
 }
 
+const std::map<std::string, KernelOp> kUnaryMaths = {
+    { "sin", KernelOp::eFSin },
+    { "cos", KernelOp::eFCos },
+    { "tan", KernelOp::eFTan },
+    { "asin", KernelOp::eFAsin },
+    { "acos", KernelOp::eFAcos },
+    { "sqrt", KernelOp::eFSqrt },
+    { "exp", KernelOp::eFExp },
+    { "log", KernelOp::eFLog },
+    { "log10", KernelOp::eFLog10 },
+    { "floor", KernelOp::eFFloor },
+    { "ceil", KernelOp::eFCeil },
+    { "round", KernelOp::eFRound },
+    { "trunc", KernelOp::eFTrunc },
+    { "frac", KernelOp::eFFrac },
+    { "sign", KernelOp::eFSign },
+};
+
+// Every other name Compiler::builtin() dispatches on, in the order of its chain. A name added to the
+// chain belongs here too: the catalogue coverage test reads this list and kUnaryMaths.
+const char* const kCoreFunctionNames[] = {
+    "atan",
+    "atan2",
+    "abs",
+    "degrees",
+    "radians",
+    "min",
+    "max",
+    "pow",
+    "clamp",
+    "lerp",
+    "fit",
+    "efit",
+    "fit01",
+    "fit10",
+    "fit11",
+    "smooth",
+    "length",
+    "length2",
+    "distance",
+    "distance2",
+    "dot",
+    "normalize",
+    "cross",
+    "set",
+    "ident",
+    "transpose",
+    "invert",
+    "determinant",
+    "noise",
+    "rand",
+    "pnoise",
+    "xnoise",
+    "valuenoise",
+    "wnoise",
+    "onoise",
+    "anoise",
+    "curlnoise",
+    "fullnoise",
+    "strlen",
+    "itoa",
+    "atoi",
+    "atof",
+    "startswith",
+    "endswith",
+    "sprintf",
+    "concat",
+    "len",
+    "append",
+    "push",
+    "resize",
+    "array",
+    "quaternion",
+    "qmultiply",
+    "qrotate",
+    "getcomp",
+};
+
 class Compiler {
 public:
     Compiler(const KernelBinding& binding, KernelProgram& program, const Unit& unit)
@@ -3630,24 +3708,7 @@ private:
         const std::string& n = e.text;
         const Loc at = e.loc;
         const std::vector<Loc> locs = argLocs(e);
-        static const std::map<std::string, KernelOp> unaryMaths = {
-            { "sin", KernelOp::eFSin },
-            { "cos", KernelOp::eFCos },
-            { "tan", KernelOp::eFTan },
-            { "asin", KernelOp::eFAsin },
-            { "acos", KernelOp::eFAcos },
-            { "sqrt", KernelOp::eFSqrt },
-            { "exp", KernelOp::eFExp },
-            { "log", KernelOp::eFLog },
-            { "log10", KernelOp::eFLog10 },
-            { "floor", KernelOp::eFFloor },
-            { "ceil", KernelOp::eFCeil },
-            { "round", KernelOp::eFRound },
-            { "trunc", KernelOp::eFTrunc },
-            { "frac", KernelOp::eFFrac },
-            { "sign", KernelOp::eFSign },
-        };
-        if (auto it = unaryMaths.find(n); it != unaryMaths.end()) {
+        if (auto it = kUnaryMaths.find(n); it != kUnaryMaths.end()) {
             arity(e, 1, 1);
             return unaryF(it->second, floatTuple(expr(*e.args[0]), locs[0], "'" + n + "'"));
         }
@@ -4558,6 +4619,20 @@ private:
 };
 
 } // namespace
+
+std::vector<std::string>
+kernelCoreFunctionNames()
+{
+    std::vector<std::string> names;
+    for (const auto& entry : kUnaryMaths) {
+        names.push_back(entry.first);
+    }
+    for (const char* name : kCoreFunctionNames) {
+        names.push_back(name);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
 
 bool
 kernelCompile(std::string_view source, const KernelBinding& binding, KernelProgram& program, KernelCompileError& error)

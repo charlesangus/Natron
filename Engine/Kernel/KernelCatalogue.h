@@ -55,6 +55,8 @@ struct KernelCatalogueOverload {
     std::vector<KernelCatalogueParameter> params;
     // Matches KernelFunctionSignature::variadic.
     bool variadic = false;
+    // Narrows the function's contexts for this overload; empty keeps them all. "*" stands for every context.
+    std::vector<std::string> contexts;
     std::string description;
 };
 
@@ -115,8 +117,13 @@ public:
     /// The context with this id or alias, or nullptr.
     const KernelCatalogueContext* context(std::string_view idOrAlias) const;
 
-    /// The functions available in a context. An alias resolves to its context, an unknown id gives an empty list.
+    /// The functions with at least one overload valid in a context. An alias resolves to its context,
+    /// an unknown id gives an empty list.
     std::vector<const KernelCatalogueFunction*> functionsFor(std::string_view contextId) const;
+
+    /// The overloads of the function with this name that are valid in a context, in catalogue order.
+    /// Empty when the name is unknown or has no overload there.
+    std::vector<const KernelCatalogueOverload*> overloadsFor(std::string_view name, std::string_view contextId) const;
 
     /// The function with this name, or nullptr.
     const KernelCatalogueFunction* function(std::string_view name) const;

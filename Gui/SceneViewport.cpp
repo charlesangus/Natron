@@ -159,6 +159,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
+#include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
 #include "Engine/RotoCurveContext.h"
@@ -14770,6 +14771,24 @@ struct SceneViewport::Implementation {
     };
     UVReadKey uvReadKey;
     QFutureWatcher<SceneUVSource>* uvReadWatcher = nullptr;
+    // The viewer input whose image lies on the 0-1 tile, 1-based, 0 for none, and its opacity.
+    int uvTextureInput = 0;
+    double uvTextureOpacity = 1.;
+    NodeWPtr uvTextureViewer;
+    QMetaObject::Connection uvTextureConnection;
+    QFutureWatcher<SceneUVTextureFetch>* uvTextureWatcher = nullptr;
+    bool uvTextureRunning = false;
+    bool uvTextureAgain = false;
+    // What the running or last fetch was for, which a fetch for anything else aborts.
+    NodeWPtr uvTextureNode;
+    double uvTextureFrame = 0.;
+    // Shared with the fetch on its pool thread, which is aborted once it no longer holds the fetch's generation.
+    std::shared_ptr<std::atomic<unsigned long long>> uvTextureGeneration = std::make_shared<std::atomic<unsigned long long>>(0);
+    // The display transform the fetched image went through; a change fetches it again.
+    OCIO_NAMESPACE::ConstProcessorRcPtr uvDisplayProcessor;
+    double uvDisplayGain = 1.;
+    double uvDisplayGamma = 1.;
+    bool uvDisplayStale = false;
     bool uvPanning = false;
     QPointF uvLastPos;
     bool geometryContext = false;
@@ -16112,6 +16131,22 @@ SceneViewport::SceneViewport(QWidget* parent)
         publishUVState();
         syncDisplayActions();
     });
+    _imp->uvTextureWatcher = new QFutureWatcher<SceneUVTextureFetch>(this);
+    QObject::connect(_imp->uvTextureWatcher, &QFutureWatcher<SceneUVTextureFetch>::finished, this, [this]() {
+        SceneUVTextureFetch fetch = _imp->uvTextureWatcher->result();
+        _imp->uvTextureRunning = false;
+        if (!_imp->closing && fetch.done && (fetch.generation == _imp->uvTextureGeneration->load())) {
+            if (!fetch.unchanged) {
+                _imp->uvView.setTexture(std::move(fetch.texture));
+            }
+            publishUVState();
+            update();
+        }
+        if (_imp->uvTextureAgain) {
+            _imp->uvTextureAgain = false;
+            refreshUVTexture();
+        }
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -16570,6 +16605,7 @@ SceneViewport::~SceneViewport()
     // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
     // drops its result.
     _imp->abortPaintJob();
+    _imp->uvTextureGeneration->fetch_add(1);
     releaseView();
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
@@ -19123,6 +19159,7 @@ SceneViewport::setFrame(double frame,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    refreshUVTexture();
     if (_imp->requestedLiveTextures) {
         // The same scene, through the worker, which renders the frame's textures first.
         requestSync(_imp->requestedPayload, _imp->requestedError);
@@ -19582,6 +19619,21 @@ void
 SceneViewport::setDisplayTransform(const SceneViewportRenderer::DisplayTransform& transform)
 {
     _imp->renderer.setDisplayTransform(transform);
+    OCIO_NAMESPACE::ConstProcessorRcPtr processor;
+    if (transform.config && !transform.colorSpace.empty() && !transform.display.empty() && !transform.view.empty()) {
+        try {
+            processor = displayProcessor(transform.config, transform.colorSpace, transform.display, transform.view, transform.look);
+        } catch (const std::exception&) {
+            processor.reset();
+        }
+    }
+    if ((processor != _imp->uvDisplayProcessor) || (transform.gain != _imp->uvDisplayGain) || (transform.gamma != _imp->uvDisplayGamma)) {
+        _imp->uvDisplayProcessor = processor;
+        _imp->uvDisplayGain = transform.gain;
+        _imp->uvDisplayGamma = transform.gamma;
+        _imp->uvDisplayStale = true;
+        refreshUVTexture();
+    }
     update();
 }
 
@@ -26484,7 +26536,9 @@ SceneViewport::setUVMode(bool on)
         }
         _imp->renderer.stopBackgroundFrame();
         refreshUVSource();
+        refreshUVTexture();
     } else {
+        refreshUVTexture();
         if (_imp->uvPausedRefinement) {
             _imp->renderer.setRefinementPaused(false);
             _imp->uvPausedRefinement = false;
@@ -26508,6 +26562,178 @@ SceneViewport::setUVAttribute(const QString& name)
     refreshUVSource();
     publishUVState();
     update();
+}
+
+int
+SceneViewport::getUVTextureInputCount() const
+{
+    const NodePtr viewer = _imp->uvTextureViewer.lock();
+    if (viewer) {
+        return viewer->getEffectInstance() ? viewer->getEffectInstance()->getNInputs() : 0;
+    }
+    for (const QWidget* w = parentWidget(); w; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            const ViewerInstance* instance = tab->getInternalNode();
+
+            return instance ? instance->getNInputs() : 0;
+        }
+    }
+
+    return 0;
+}
+
+int
+SceneViewport::getUVTextureInput() const
+{
+    return _imp->uvTextureInput;
+}
+
+double
+SceneViewport::getUVTextureOpacity() const
+{
+    return _imp->uvTextureOpacity;
+}
+
+void
+SceneViewport::setUVTextureInput(int input)
+{
+    input = std::max(0, std::min(input, getUVTextureInputCount()));
+    if (input == _imp->uvTextureInput) {
+        return;
+    }
+    _imp->uvTextureInput = input;
+    refreshUVTexture();
+    publishUVState();
+    update();
+}
+
+void
+SceneViewport::setUVTextureOpacity(double opacity)
+{
+    opacity = std::max(0., std::min(opacity, 1.));
+    if (opacity == _imp->uvTextureOpacity) {
+        return;
+    }
+    _imp->uvTextureOpacity = opacity;
+    _imp->uvView.setTextureOpacity(opacity);
+    publishUVState();
+    update();
+}
+
+namespace {
+
+// Applies a display transform to rows of RGBA floats on a pool thread, as the scene grade does a pixel: gain, the transform, then gamma.
+SceneUVDisplayFunction
+makeUVDisplayFunction(const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
+                      double gain,
+                      double gamma)
+{
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr cpu;
+    if (processor) {
+        cpu = processor->getDefaultCPUProcessor();
+    }
+
+    return [cpu, gain, gamma](float* rgba, int width, int rows) {
+        const std::size_t count = std::size_t(width) * std::size_t(rows);
+        for (std::size_t i = 0; i < count; ++i) {
+            float* p = rgba + i * 4;
+            for (int c = 0; c < 4; ++c) {
+                // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+                p[c] = std::isnan(p[c]) ? 0.f : std::min(std::max(p[c], -65504.f), 65504.f);
+            }
+            for (int c = 0; c < 3; ++c) {
+                p[c] *= float(gain);
+            }
+        }
+        if (cpu) {
+            OCIO_NAMESPACE::PackedImageDesc image(rgba, width, rows, OCIO_NAMESPACE::CHANNEL_ORDERING_RGBA);
+            cpu->apply(image);
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            float* p = rgba + i * 4;
+            for (int c = 0; c < 3; ++c) {
+                float shown = p[c];
+                if (!cpu) {
+                    const float v = std::max(shown, 0.f);
+                    shown = (v <= 0.0031308f) ? v * 12.92f : 1.055f * std::pow(v, 1.f / 2.4f) - 0.055f;
+                }
+                if (gamma <= 0.) {
+                    p[c] = (shown >= 1.f) ? 1.f : 0.f;
+                } else {
+                    p[c] = std::pow(std::max(shown, 0.f), float(1. / gamma));
+                }
+            }
+        }
+    };
+}
+
+} // anonymous namespace
+
+void
+SceneViewport::refreshUVTexture()
+{
+    ViewerInstance* viewer = nullptr;
+    for (const QWidget* w = parentWidget(); w && !viewer; w = w->parentWidget()) {
+        if (const ViewerTab* tab = dynamic_cast<const ViewerTab*>(w)) {
+            viewer = tab->getInternalNode();
+        }
+    }
+    const NodePtr viewerNode = viewer ? viewer->getNode() : NodePtr();
+    if (viewerNode != _imp->uvTextureViewer.lock()) {
+        QObject::disconnect(_imp->uvTextureConnection);
+        _imp->uvTextureViewer = viewerNode;
+        if (viewer && viewer->getRenderEngine()) {
+            // An edit upstream of any input asks for a render of the current frame, which may give the image another content.
+            _imp->uvTextureConnection = QObject::connect(viewer->getRenderEngine().get(), &RenderEngine::currentFrameRenderRequestPosted, this, &SceneViewport::refreshUVTexture);
+        }
+    }
+    NodePtr source;
+    if (viewer && !_imp->closing && _imp->uvMode && (_imp->uvTextureInput > 0) && (_imp->uvTextureInput <= viewer->getNInputs())) {
+        const EffectInstancePtr connected = viewer->getInput(_imp->uvTextureInput - 1);
+        source = connected ? connected->getNode() : NodePtr();
+    }
+    _imp->uvView.setTextureOpacity(_imp->uvTextureOpacity);
+    if (!source) {
+        _imp->uvTextureGeneration->fetch_add(1);
+        _imp->uvTextureAgain = false;
+        _imp->uvTextureNode.reset();
+        if (_imp->uvView.getTexture().pixels || !_imp->uvView.getTexture().sourceName.empty()) {
+            _imp->uvView.setTexture(SceneUVTexture());
+            publishUVState();
+            update();
+        }
+
+        return;
+    }
+    const double frame = _imp->frame;
+    const bool other = (source != _imp->uvTextureNode.lock()) || (frame != _imp->uvTextureFrame) || _imp->uvDisplayStale;
+    if (_imp->uvTextureRunning) {
+        if (other) {
+            _imp->uvTextureGeneration->fetch_add(1);
+        }
+        _imp->uvTextureAgain = true;
+
+        return;
+    }
+    // A shown image of another display transform is not the one a fetch of the same uri would leave.
+    const std::string shownUri = (_imp->uvView.getTexture().pixels && !_imp->uvDisplayStale && (source == _imp->uvTextureNode.lock()) && (frame == _imp->uvTextureFrame))
+        ? _imp->uvView.getTexture().uri
+        : std::string();
+    _imp->uvDisplayStale = false;
+    _imp->uvTextureNode = source;
+    _imp->uvTextureFrame = frame;
+    _imp->uvTextureRunning = true;
+    const unsigned long long generation = _imp->uvTextureGeneration->load();
+    const std::shared_ptr<std::atomic<unsigned long long>> latest = _imp->uvTextureGeneration;
+    const NodeWPtr weakSource = source;
+    const NodeWPtr weakViewer = viewerNode;
+    const SceneUVDisplayFunction display = makeUVDisplayFunction(_imp->uvDisplayProcessor, _imp->uvDisplayGain, _imp->uvDisplayGamma);
+    _imp->uvTextureWatcher->setFuture(QtConcurrent::run([weakSource, weakViewer, frame, shownUri, display, generation, latest]() {
+        SceneUVTextureFetch fetch = sceneUVFetchTexture(weakSource, weakViewer, frame, shownUri, display, [latest, generation]() { return latest->load() != generation; });
+        fetch.generation = generation;
+
+        return fetch;
+    }));
 }
 
 void
@@ -26566,6 +26792,15 @@ SceneViewport::paintUV()
     float background[3];
     _imp->renderer.getBackgroundColor(background);
     _imp->uvView.setSelection(_imp->renderer.getSelectedPrims());
+    if (_imp->uvTextureInput > 0) {
+        const NodePtr viewerNode = _imp->uvTextureViewer.lock();
+        const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+        const EffectInstancePtr connected = (viewerEffect && (_imp->uvTextureInput <= viewerEffect->getNInputs())) ? viewerEffect->getInput(_imp->uvTextureInput - 1) : EffectInstancePtr();
+        // Another node on the input, which no render request announces.
+        if ((connected ? connected->getNode() : NodePtr()) != _imp->uvTextureNode.lock()) {
+            refreshUVTexture();
+        }
+    }
     _imp->uvView.draw(width(), height(), background);
     _imp->overlayContent = Implementation::eOverlayContentUV;
     publishUVState();
@@ -26673,6 +26908,12 @@ SceneViewport::publishUVState()
     setProperty("natronSceneUVView", QVariantList { view.getCentreU(), view.getCentreV(), view.getPixelsPerUnit() });
     setProperty("natronSceneUVPoints", view.getShowPoints());
     setProperty("natronSceneUVPending", view.isPending());
+    const SceneUVTexture& texture = view.getTexture();
+    setProperty("natronSceneUVTextureInput", _imp->uvTextureInput);
+    setProperty("natronSceneUVTextureOpacity", _imp->uvTextureOpacity);
+    setProperty("natronSceneUVTextureSource", QString::fromStdString(texture.pixels ? texture.sourceName : std::string()));
+    setProperty("natronSceneUVTextureWidth", texture.pixels ? texture.width : 0);
+    setProperty("natronSceneUVTextureHeight", texture.pixels ? texture.height : 0);
 }
 
 QString

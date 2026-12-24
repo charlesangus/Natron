@@ -30,11 +30,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Global/GLIncludes.h" // must come before qopengl.h
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoUVView.h"
 
 class QPainter;
@@ -64,6 +67,47 @@ struct SceneUVSource {
 };
 
 /**
+ * @brief A viewer input's image as the UV view lays it on the 0-1 tile: RGBA floats, rows bottom
+ * up, colour not premultiplied and already through the display transform.
+ **/
+struct SceneUVTexture {
+    std::shared_ptr<const std::vector<float>> pixels;
+    int width = 0;
+    int height = 0;
+    // The source's fully qualified name, and the live texture URI the pixels were fetched for.
+    std::string sourceName;
+    std::string uri;
+    double frame = 0.;
+    // Bumped by SceneUVView::setTexture() whenever the pixels change.
+    unsigned long long revision = 0;
+};
+
+// Applies the display transform to rows of an RGBA buffer, in place.
+typedef std::function<void(float* rgba, int width, int rows)> SceneUVDisplayFunction;
+
+struct SceneUVTextureFetch {
+    unsigned long long generation = 0;
+    // False when the fetch was aborted or had nothing to fetch.
+    bool done = false;
+    // The image is the one shownUri names, so nothing was fetched.
+    bool unchanged = false;
+    SceneUVTexture texture;
+};
+
+/**
+ * @brief Renders the image of source at frame into the live texture store and copies it through
+ * display, for a pool thread. aborted is polled throughout. The image is none (done with no
+ * pixels) when source renders nothing at frame. A viewer node is needed as the consumer the
+ * texture is authored for.
+ **/
+SceneUVTextureFetch sceneUVFetchTexture(const NodeWPtr& source,
+                                        const NodeWPtr& viewer,
+                                        double frame,
+                                        const std::string& shownUri,
+                                        const SceneUVDisplayFunction& display,
+                                        const std::function<bool()>& aborted);
+
+/**
  * @brief The name to read among @p names: @p chosen when offered, else uv, else st, else the first
  * name; empty when there are none.
  **/
@@ -91,6 +135,12 @@ public:
 
     // True when that changes what is highlighted.
     bool setSelection(const std::vector<std::string>& paths);
+
+    // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
+    void setTexture(SceneUVTexture texture);
+    const SceneUVTexture& getTexture() const;
+    void setTextureOpacity(double opacity);
+    double getTextureOpacity() const;
 
     void setShowPoints(bool show);
     bool getShowPoints() const;
@@ -126,8 +176,10 @@ private:
     bool ensureProgram();
     void uploadMeshes();
     void drawGrid(int width, int height);
-    // Under the faces; there is no tile texture yet.
+    // The texture on the 0-1 tile, under the faces.
     void drawTexture(int width, int height);
+    bool ensureTextureProgram();
+    void uploadTexture();
     void drawFaces();
     void drawWireframe();
     void drawPoints();
@@ -155,6 +207,14 @@ private:
     GLsizei _faceVertices = 0;
     GLuint _gridVao = 0;
     GLuint _gridBuffer = 0;
+
+    SceneUVTexture _texture;
+    double _textureOpacity = 1.;
+    GLuint _textureProgram = 0;
+    bool _textureProgramFailed = false;
+    GLuint _textureId = 0;
+    unsigned long long _textureUploaded = 0;
+    GLuint _textureVao = 0;
 };
 
 NATRON_NAMESPACE_EXIT

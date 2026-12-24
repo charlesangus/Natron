@@ -2232,6 +2232,11 @@ public:
 
     bool getShowUVPoints() const;
 
+    // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
+    int getUVTextureInputCount() const;
+    int getUVTextureInput() const;
+    double getUVTextureOpacity() const;
+
     /**
      * @brief Empties menu and fills it with the uv attributes and texcoord primvars the geometry
      * shown offers, the one drawn checked, then Show Points.
@@ -2447,6 +2452,11 @@ public Q_SLOTS:
     // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
     void frameUVTiles();
 
+    // The viewer input whose image the UV view lays on the 0-1 tile, 1 to getUVTextureInputCount(); 0 for none.
+    Q_INVOKABLE void setUVTextureInput(int input);
+    // From 0, hidden, to 1.
+    Q_INVOKABLE void setUVTextureOpacity(double opacity);
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2624,6 +2634,8 @@ private:
     // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed.
     void refreshUVSource();
     void publishUVState();
+    // Fetches the chosen input's image again, off the main thread, when its node, the frame, the display transform or its upstream changed.
+    void refreshUVTexture();
     // The UV mode's pan, zoom and framing; true when the event was taken.
     bool uvMousePress(QMouseEvent* e);
     bool uvMouseMove(QMouseEvent* e);

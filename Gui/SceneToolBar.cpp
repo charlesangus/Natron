@@ -206,6 +206,56 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
     });
     layout->addWidget(_uvAttribute, 0, Qt::AlignHCenter);
+
+    _uvTexture = SceneBar::makeIconButton(this, "sceneUVTexture", "lucide/image.svg", false);
+    _uvTexture->setToolTip(tr("UV Texture: the viewer input whose image the UV view shows on the 0-1 tile under the "
+                              "wireframe, and how opaque it is. Acts in the UV view."));
+    QMenu* uvTextureMenu = new QMenu(_uvTexture);
+    uvTextureMenu->setObjectName(QString::fromUtf8("sceneUVTextureMenu"));
+    _uvTexture->setMenu(uvTextureMenu);
+    _uvTexture->setPopupMode(QToolButton::InstantPopup);
+    // Parented to the button, so clearing the menu keeps it.
+    QWidget* opacityRow = new QWidget(_uvTexture);
+    QFormLayout* opacityForm = new QFormLayout(opacityRow);
+    _uvTextureOpacity = new QDoubleSpinBox(opacityRow);
+    _uvTextureOpacity->setObjectName(QString::fromUtf8("sceneUVTextureOpacity"));
+    _uvTextureOpacity->setRange(0., 1.);
+    _uvTextureOpacity->setDecimals(2);
+    _uvTextureOpacity->setSingleStep(0.05);
+    _uvTextureOpacity->setKeyboardTracking(false);
+    opacityForm->addRow(tr("Opacity"), _uvTextureOpacity);
+    QObject::connect(_uvTextureOpacity, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (_viewport) {
+            _viewport->setUVTextureOpacity(value);
+        }
+    });
+    QWidgetAction* opacityAction = new QWidgetAction(_uvTexture);
+    opacityAction->setDefaultWidget(opacityRow);
+    QObject::connect(uvTextureMenu, &QMenu::aboutToShow, this, [this, uvTextureMenu, opacityAction]() {
+        uvTextureMenu->clear();
+        if (!_viewport) {
+            return;
+        }
+        const int current = _viewport->getUVTextureInput();
+        const int count = _viewport->getUVTextureInputCount();
+        for (int input = 0; input <= count; ++input) {
+            QAction* action = uvTextureMenu->addAction((input == 0) ? tr("None") : QString::number(input));
+            action->setCheckable(true);
+            action->setChecked(input == current);
+            QObject::connect(action, &QAction::triggered, this, [this, input]() {
+                if (_viewport) {
+                    _viewport->setUVTextureInput(input);
+                }
+            });
+        }
+        uvTextureMenu->addSeparator();
+        {
+            const QSignalBlocker blocker(_uvTextureOpacity);
+            _uvTextureOpacity->setValue(_viewport->getUVTextureOpacity());
+        }
+        uvTextureMenu->addAction(opacityAction);
+    });
+    layout->addWidget(_uvTexture, 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
@@ -366,6 +416,7 @@ SceneToolBar::refreshTools()
     const QList<QAction*> snapActions = _viewport ? _viewport->getSnapActions() : QList<QAction*>();
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
     _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
+    _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
     refreshNodeHandle();
 }
 

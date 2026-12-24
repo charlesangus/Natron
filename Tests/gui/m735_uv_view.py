@@ -9,6 +9,9 @@ GeoUVProject (uv2) into Viewer1. Then it:
   - changes an upstream knob and waits, and checks the 3D render counter did not advance in UV mode;
   - switches the UV Attribute to the other attribute, toggles Show Points from the toolbar menu and
     checks the toolbar button is enabled only in UV mode;
+  - shows a Constant red, connected to a second viewer input, as the UV texture from the toolbar menu,
+    and checks the texture is fetched (source name and width) and is red-dominant inside tile 1001 on
+    screen, not red at opacity 0, and not red with the texture set to none;
   - presses F and checks the view was reframed on the tiles;
   - leaves UV mode and checks 3D renders again;
   - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
@@ -30,6 +33,13 @@ STARTUP_TIMEOUT_S = 60.0
 VIEW = "sceneViewControl"
 UV_BUTTON = "sceneUVAttribute"
 UV_MENU = "sceneUVAttributeMenu"
+UV_TEXTURE_BUTTON = "sceneUVTexture"
+UV_TEXTURE_OPACITY = "sceneUVTextureOpacity"
+TEXTURE_INPUT = 2
+PROBE_U = 0.4
+PROBE_V = 0.3
+PROBE_RADIUS = 4
+RED_MARGIN = 60
 GRID_FACES = 4
 MIN_WIRE_PIXELS = 40
 MAX_STRAY_PIXELS = 0
@@ -77,6 +87,8 @@ try:
     scatter = make("GeoScatter", 300, 120)
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
     param(scatter, "transferUV").setValue(False)
+    red = make("Constant", 300, 240)
+    param(red, "color").set(1., 0., 0., 1.)
     usd = make("USDRead", 600, 0)
     param(usd, "filename").setValue(quad_path)
     viewer = app.getNode("Viewer1")
@@ -228,6 +240,63 @@ try:
             stray = bright_pixels(image, origin, l, t, r, b)
             check(stray <= MAX_STRAY_PIXELS, "%s: no wireframe colour beside tile 1001, strip %d (%d pixels)" % (what, i, stray))
 
+    def tile_mean_colour(u, v):
+        """The mean screen colour of a small square at (u, v) of tile 1001, off the face diagonals."""
+        view_widget = view()
+        origin = view_widget.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        left, top, right, bottom = tile_rect()
+        x = int(left + (right - left) * u)
+        y = int(bottom - (bottom - top) * v)
+        sums = [0, 0, 0]
+        count = 0
+        for yy in range(y - PROBE_RADIUS, y + PROBE_RADIUS + 1):
+            for xx in range(x - PROBE_RADIUS, x + PROBE_RADIUS + 1):
+                if 0 <= xx < view_widget.width() and 0 <= yy < view_widget.height():
+                    c = image.pixelColor(origin.x() + xx, origin.y() + yy)
+                    sums[0] += c.red()
+                    sums[1] += c.green()
+                    sums[2] += c.blue()
+                    count += 1
+        return [n / max(count, 1) for n in sums]
+
+    def is_red(colour):
+        return colour[0] > colour[1] + RED_MARGIN and colour[0] > colour[2] + RED_MARGIN
+
+    def texture_button():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == UV_TEXTURE_BUTTON]
+        return hold(found[0]) if found else None
+
+    def texture_menu_texts():
+        button = texture_button()
+        menu = button.menu() if button is not None else None
+        if menu is None:
+            return None
+        hold(menu)
+        menu.aboutToShow.emit()
+        return [a.text().replace("&", "") for a in menu.actions() if a.text()]
+
+    def pick_uv_texture(text):
+        button = texture_button()
+        menu = button.menu() if button is not None else None
+        require(menu is not None, "the UV Texture button has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return
+        require(False, "the UV Texture menu lists %s" % text)
+
+    def texture_width():
+        return int(prop("natronSceneUVTextureWidth", 0))
+
     def attribute_menu_texts():
         button = uv_button()
         menu = button.menu() if button is not None else None
@@ -324,6 +393,45 @@ try:
         pick_uv_attribute("Show Points")
         yield settle()
         check(prop("natronSceneUVPoints") is False, "Show Points turns the points off (%r)" % (prop("natronSceneUVPoints"),))
+
+        button = texture_button()
+        check(button is not None and button.isEnabled(), "the UV Texture button is enabled in UV mode")
+        texts = texture_menu_texts()
+        check(texts is not None and "None" in texts and str(TEXTURE_INPUT) in texts,
+              "the UV Texture menu lists None and the viewer inputs (%r)" % (texts,))
+        opacity_boxes = [w for w in widgets_of("QDoubleSpinBox") if w.objectName() == UV_TEXTURE_OPACITY]
+        check(len(opacity_boxes) == 1, "the UV Texture menu has an opacity box (%d)" % len(opacity_boxes))
+        check(texture_width() == 0 and str(prop("natronSceneUVTextureSource", "")) == "",
+              "no UV texture is fetched before one is chosen (%r)" % (prop("natronSceneUVTextureSource"),))
+        require(viewer.connectInput(TEXTURE_INPUT - 1, red), "connect the Constant to viewer input %d" % TEXTURE_INPUT)
+        yield settle()
+        pick_uv_texture(str(TEXTURE_INPUT))
+        ok = yield ("until", lambda: texture_width() > 0, POLL_TIMEOUT_S)
+        check(ok, "the UV texture is fetched (width %r)" % (prop("natronSceneUVTextureWidth"),))
+        check(str(prop("natronSceneUVTextureSource", "")) == red.getScriptName(),
+              "the UV texture source is the Constant (%r)" % (prop("natronSceneUVTextureSource"),))
+        check(int(prop("natronSceneUVTextureInput", 0)) == TEXTURE_INPUT, "the UV texture input is %d" % TEXTURE_INPUT)
+        yield settle()
+        colour = tile_mean_colour(PROBE_U, PROBE_V)
+        check(is_red(colour), "the texture shows red inside tile 1001 (%r)" % (colour,))
+        shot("m735-uv-texture.png")
+        opacity_boxes[0].setValue(0.0)
+        QApplication.processEvents()
+        yield settle()
+        colour = tile_mean_colour(PROBE_U, PROBE_V)
+        check(not is_red(colour) and prop("natronSceneUVTextureOpacity") == 0.,
+              "opacity 0 hides the texture (%r)" % (colour,))
+        opacity_boxes[0].setValue(1.0)
+        QApplication.processEvents()
+        yield settle()
+        check(is_red(tile_mean_colour(PROBE_U, PROBE_V)), "opacity 1 shows the texture again")
+        pick_uv_texture("None")
+        ok = yield ("until", lambda: texture_width() == 0, POLL_TIMEOUT_S)
+        check(ok, "None drops the UV texture (width %r)" % (prop("natronSceneUVTextureWidth"),))
+        check(str(prop("natronSceneUVTextureSource", "")) == "", "no UV texture source with None (%r)" % (prop("natronSceneUVTextureSource"),))
+        yield settle()
+        colour = tile_mean_colour(PROBE_U, PROBE_V)
+        check(not is_red(colour), "with None the tile is not red (%r)" % (colour,))
 
         zoom(view(), -120)
         yield settle()

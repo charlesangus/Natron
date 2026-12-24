@@ -27,12 +27,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 #include <QCoreApplication>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QString>
+
+#include "Engine/EffectInstance.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -53,6 +60,30 @@ const char* const kUVFragmentShader = "#version 330 core\n"
                                       "in float vertexTag;\n"
                                       "out vec4 fragColour;\n"
                                       "void main() { fragColour = mix(colour, tagColour, vertexTag); }\n";
+
+const char* const kTextureVertexShader = "#version 330 core\n"
+                                         "uniform vec4 transform;\n"
+                                         "out vec2 uv;\n"
+                                         "void main() {\n"
+                                         "    uv = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+                                         "    gl_Position = vec4(uv * transform.xy + transform.zw, 0.0, 1.0);\n"
+                                         "}\n";
+const char* const kTextureFragmentShader = "#version 330 core\n"
+                                           "uniform sampler2D image;\n"
+                                           "uniform float opacity;\n"
+                                           "in vec2 uv;\n"
+                                           "out vec4 fragColour;\n"
+                                           "void main() {\n"
+                                           "    vec4 c = texture(image, uv);\n"
+                                           "    float a = clamp(c.a, 0.0, 1.0) * opacity;\n"
+                                           "    if (a <= 0.0) {\n"
+                                           "        discard;\n"
+                                           "    }\n"
+                                           "    fragColour = vec4(c.rgb, a);\n"
+                                           "}\n";
+
+// Rows the display transform is applied to between two checks for an abort.
+const int kDisplayChunkRows = 128;
 
 // u, v and a tag: 1 for a highlighted face's vertex, 0 otherwise.
 const int kVertexFloats = 3;
@@ -108,6 +139,35 @@ compileStage(GLenum type,
     return shader;
 }
 
+GLuint
+linkProgram(const char* vertexSource,
+            const char* fragmentSource)
+{
+    const GLuint vertex = compileStage(GL_VERTEX_SHADER, vertexSource);
+    const GLuint fragment = compileStage(GL_FRAGMENT_SHADER, fragmentSource);
+    GLint linked = GL_FALSE;
+    GLuint program = 0;
+    if (vertex && fragment) {
+        program = glCreateProgram();
+        glAttachShader(program, vertex);
+        glAttachShader(program, fragment);
+        glLinkProgram(program);
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    }
+    if (vertex) {
+        glDeleteShader(vertex);
+    }
+    if (fragment) {
+        glDeleteShader(fragment);
+    }
+    if ((linked != GL_TRUE) && program) {
+        glDeleteProgram(program);
+        program = 0;
+    }
+
+    return program;
+}
+
 void
 makeVertexArray(GLuint* vao,
                 GLuint* buffer)
@@ -149,6 +209,80 @@ sceneUVChooseAttribute(const std::string& chosen,
     return names.empty() ? std::string() : names.front();
 }
 
+SceneUVTextureFetch
+sceneUVFetchTexture(const NodeWPtr& weakSource,
+                    const NodeWPtr& weakViewer,
+                    double frame,
+                    const std::string& shownUri,
+                    const SceneUVDisplayFunction& display,
+                    const std::function<bool()>& aborted)
+{
+    SceneUVTextureFetch fetch;
+    fetch.texture.frame = frame;
+    const NodePtr sourceNode = weakSource.lock();
+    const NodePtr viewerNode = weakViewer.lock();
+    const EffectInstancePtr sourceEffect = sourceNode ? sourceNode->getEffectInstance() : EffectInstancePtr();
+    const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+    if (!sourceEffect || !viewerEffect || aborted()) {
+        return fetch;
+    }
+    LiveTextureSource source;
+    if (!SceneNodeAuthoring::getOwnLiveTextureSource(*sourceEffect, *viewerEffect, ImageLayerDesc::getRGBAComponents().getLayerID(), &source)) {
+        fetch.done = true;
+
+        return fetch;
+    }
+    // A frame without an image shows no texture, which is no failure to warn the viewer of.
+    source.consumer.reset();
+    source.consumerName.clear();
+    const double wholeFrame = std::floor(frame);
+    if ((wholeFrame < std::ceil(source.firstFrame)) || (wholeFrame > std::floor(source.lastFrame))) {
+        // The image follows the frame past the project's range, where frame versions are not indexed.
+        source.firstFrame = std::min(source.firstFrame, wholeFrame);
+        source.lastFrame = std::max(source.lastFrame, wholeFrame);
+        source.frameVersions.reset();
+    }
+    fetch.texture.sourceName = source.nodeName;
+    fetch.texture.uri = source.getUri(frame);
+    if (!shownUri.empty() && (fetch.texture.uri == shownUri)) {
+        fetch.done = true;
+        fetch.unchanged = true;
+
+        return fetch;
+    }
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.prepare(LiveTextureSourceList(1, source), frame, aborted);
+    if (aborted()) {
+        return fetch;
+    }
+    fetch.done = true;
+    const LiveTextureBufferConstPtr buffer = store.find(fetch.texture.uri);
+    if (!buffer || (buffer->getWidth() <= 0) || (buffer->getHeight() <= 0)) {
+        return fetch;
+    }
+    const int width = buffer->getWidth();
+    const int height = buffer->getHeight();
+    auto pixels = std::make_shared<std::vector<float>>(std::size_t(width) * std::size_t(height) * 4);
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(pixels->data() + std::size_t(y) * width * 4, buffer->getRow(y), std::size_t(width) * 4 * sizeof(float));
+    }
+    for (int y = 0; y < height; y += kDisplayChunkRows) {
+        if (aborted()) {
+            fetch.done = false;
+
+            return fetch;
+        }
+        if (display) {
+            display(pixels->data() + std::size_t(y) * width * 4, width, std::min(kDisplayChunkRows, height - y));
+        }
+    }
+    fetch.texture.width = width;
+    fetch.texture.height = height;
+    fetch.texture.pixels = pixels;
+
+    return fetch;
+}
+
 SceneUVView::SceneUVView() = default;
 
 SceneUVView::~SceneUVView() = default;
@@ -170,6 +304,31 @@ void
 SceneUVView::setPending(bool pending)
 {
     _pending = pending;
+}
+
+void
+SceneUVView::setTexture(SceneUVTexture texture)
+{
+    texture.revision = _texture.revision + 1;
+    _texture = std::move(texture);
+}
+
+const SceneUVTexture&
+SceneUVView::getTexture() const
+{
+    return _texture;
+}
+
+void
+SceneUVView::setTextureOpacity(double opacity)
+{
+    _textureOpacity = std::clamp(opacity, 0., 1.);
+}
+
+double
+SceneUVView::getTextureOpacity() const
+{
+    return _textureOpacity;
 }
 
 bool
@@ -516,10 +675,91 @@ SceneUVView::drawGrid(int width,
     glDrawArrays(GL_LINES, minorVertices + occupiedVertices, 8);
 } // SceneUVView::drawGrid
 
-void
-SceneUVView::drawTexture(int /*width*/,
-                         int /*height*/)
+bool
+SceneUVView::ensureTextureProgram()
 {
+    if (_textureProgram) {
+        return true;
+    }
+    if (_textureProgramFailed) {
+        return false;
+    }
+    _textureProgram = linkProgram(kTextureVertexShader, kTextureFragmentShader);
+    if (!_textureProgram) {
+        // A driver that refuses the shaders once refuses them every frame.
+        _textureProgramFailed = true;
+
+        return false;
+    }
+    glGenVertexArrays(1, &_textureVao);
+
+    return true;
+}
+
+void
+SceneUVView::uploadTexture()
+{
+    GLint boundTexture = 0;
+    GLint unpackBuffer = 0;
+    GLint alignment = 4;
+    GLint rowLength = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+    if (!_textureId) {
+        glGenTextures(1, &_textureId);
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glBindTexture(GL_TEXTURE_2D, _textureId);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, _texture.width, _texture.height, 0, GL_RGBA, GL_FLOAT, _texture.pixels->data());
+    glBindTexture(GL_TEXTURE_2D, GLuint(boundTexture));
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpackBuffer));
+    _textureUploaded = _texture.revision;
+}
+
+void
+SceneUVView::drawTexture(int width,
+                         int height)
+{
+    if (!_texture.pixels || (_textureOpacity <= 0.) || !ensureTextureProgram()) {
+        if (!_texture.pixels && _textureId) {
+            glDeleteTextures(1, &_textureId);
+            _textureId = 0;
+        }
+
+        return;
+    }
+    if (!_textureId || (_textureUploaded != _texture.revision)) {
+        uploadTexture();
+    }
+    GLint boundTexture = 0;
+    GLint activeUnit = GL_TEXTURE0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+    const double sx = 2. * _pixelsPerUnit / std::max(width, 1);
+    const double sy = 2. * _pixelsPerUnit / std::max(height, 1);
+    glUseProgram(_textureProgram);
+    glUniform4f(glGetUniformLocation(_textureProgram, "transform"), GLfloat(sx), GLfloat(sy), GLfloat(-_centreU * sx), GLfloat(-_centreV * sy));
+    glUniform1i(glGetUniformLocation(_textureProgram, "image"), 0);
+    glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), GLfloat(_textureOpacity));
+    glBindTexture(GL_TEXTURE_2D, _textureId);
+    glBindVertexArray(_textureVao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, GLuint(boundTexture));
+    glActiveTexture(GLenum(activeUnit));
+    glUseProgram(_program);
 }
 
 void
@@ -609,6 +849,15 @@ SceneUVView::releaseGL(bool current)
         if (_program) {
             glDeleteProgram(_program);
         }
+        if (_textureProgram) {
+            glDeleteProgram(_textureProgram);
+        }
+        if (_textureId) {
+            glDeleteTextures(1, &_textureId);
+        }
+        if (_textureVao) {
+            glDeleteVertexArrays(1, &_textureVao);
+        }
         const GLuint arrays[] = { _wireVao, _faceVao, _gridVao };
         const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer };
         for (GLuint vao : arrays) {
@@ -624,6 +873,11 @@ SceneUVView::releaseGL(bool current)
     }
     _program = 0;
     _programFailed = false;
+    _textureProgram = 0;
+    _textureProgramFailed = false;
+    _textureId = 0;
+    _textureVao = 0;
+    _textureUploaded = 0;
     _wireVao = _faceVao = _gridVao = 0;
     _wireBuffer = _faceBuffer = _gridBuffer = 0;
     _wireVertices = _faceVertices = 0;

@@ -83,6 +83,9 @@ private:
     QToolButton* _snap = nullptr;
     // The UV view's attribute and Show Points menu.
     QToolButton* _uvAttribute = nullptr;
+    // The UV view's texture input menu, with the opacity box.
+    QToolButton* _uvTexture = nullptr;
+    QDoubleSpinBox* _uvTextureOpacity = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
     // The Space and Pivot menu buttons.

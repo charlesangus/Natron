@@ -84,6 +84,18 @@ public:
     // Whether the tab shows the scene view rather than the 2D viewer.
     bool isShowingScene() const;
 
+    // Whether this tab shows a frame other than frame: an image of the 2D viewer's A or B, or the geometry
+    // in the scene view. A USD stage is not per frame: the scene view draws it at every frame it moves to.
+    bool showsFrameOtherThan(int frame) const;
+
+    // Stops playback in every viewer, as Pause and Stop do, and leaves each viewer showing the frame its
+    // timeline was on at that moment, once its playback has stopped.
+    void pausePlayback();
+
+    // Renders the timeline's frame in every viewer not busy rendering that shows another frame, such as
+    // after an abort cut the render of the frame the timeline had moved to.
+    void renderTimelineFrameWhereStale();
+
     // The node whose scene the scene view shows, the viewer's input A; null when none.
     NodePtr getSceneViewedNode() const;
 
@@ -139,6 +151,18 @@ public:
      * active node, so the key reaches keyPressEvent instead of a global action.
      **/
     bool claimShortcutOverride(QKeyEvent* e);
+
+    /**
+     * @brief Whether e is the key that opens the node-creation menu, which the viewer's image
+     * answers as the node graph does.
+     **/
+    bool isTabMenuKey(const QKeyEvent* e) const;
+
+    /**
+     * @brief Opens the node-creation menu at the pointer over the node graph that holds the viewer
+     * node, for the graph's selection, as Tab does in the node graph.
+     **/
+    void launchTabMenu();
 
 private:
     // The overlay node's frame and position for a pointer event at pos; false when the event must not reach it.
@@ -495,11 +519,15 @@ public Q_SLOTS:
 
     void onEngineStopped();
     void onEngineStarted(bool forward);
+    void showPausedFrameOnceStopped();
 
     void onSetDownPlaybackButtonsTimeout();
 
     void onViewerStaleChanged(bool stale);
     void onSceneOutOfDateChanged(bool outOfDate);
+    // A newer image reached the shown view while it stays stale: the cue's delay starts again.
+    void onViewerStaleProgressed();
+    void onSceneProgressed();
     // Feeds the timing the viewer's staleness, or'ed with the 3D view's while it is shown.
     void applyStaleCueInput();
     void onStaleCueTimeout();
@@ -577,6 +605,12 @@ private Q_SLOTS:
     void refreshCameraExposureControls();
 
 private:
+    // Renders the timeline's frame in this tab if it is not playing or doing partial updates and shows another.
+    // Unless afterAbort, a current-frame render still running is taken to bring the frame.
+    void renderTimelineFrameIfStale(bool afterAbort);
+    // Drops every viewer's pending return to its paused frame, as playback starts again.
+    void forgetPausedFrames();
+
     // Takes the bar flags the viewer node was loaded with.
     void loadViewerBars();
     // Checks the bar toggle actions from the flags of the current view kind.

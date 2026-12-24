@@ -30,8 +30,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <list>
 #include <ofxImageEffect.h>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,10 +46,14 @@
 #include "Engine/GroupOutput.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
@@ -168,7 +174,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
     if (!node) {
         return node;
     }
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
     if (isGrp) {
         //The node is a group, instead jump directly to the output node input of the  group
         return applyNodeRedirectionsUpstream(isGrp->getOutputNodeInput(useGuiInput), useGuiInput);
@@ -206,7 +212,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
                                 bool useGuiOutputs,
                                 NodesList& translated)
 {
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
 
     if (isGrp) {
         //The node is a group, meaning it should not be taken into account, instead jump directly to the input nodes output of the group
@@ -228,7 +234,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
             return;
         }
         isGrp = dynamic_cast<NodeGroup*>( collection.get() );
-        if (isGrp) {
+        if (isGrp && isGrp->isPassThrough()) {
             NodesWList groupOutputs;
             if (useGuiOutputs) {
                 groupOutputs = isGrp->getNode()->getGuiOutputs();
@@ -286,12 +292,18 @@ Node::getOutputsWithGroupRedirection(NodesList& outputs) const
     if ( !redirections.empty() ) {
         outputs.insert( outputs.begin(), redirections.begin(), redirections.end() );
     } else {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs.push_back(output);
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs.push_back(output);
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs.push_back(std::move(builder));
         }
     }
 }
@@ -302,14 +314,20 @@ Node::appendOutputsWithGroupRedirection(std::vector<NodePtr>* outputs) const
     // The redirections only start at a group, a GroupOutput or a precomp's output node; any
     // other node's outputs are its own, and the downstream walks of every edit read them.
     const EffectInstance* effect = _imp->effect.get();
-    const bool mayRedirect = isEffectGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
+    const bool mayRedirect = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
     if (!mayRedirect) {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs->push_back(std::move(output));
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs->push_back(std::move(output));
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs->push_back(std::move(builder));
         }
 
         return;
@@ -325,7 +343,7 @@ Node::appendDraftFlagDependents(std::vector<NodePtr>* dependents) const
     appendOutputsWithGroupRedirection(dependents);
     // The flag is read through raw inputs, so a container's own outputs read it even where the
     // redirection skips them for the nodes inside.
-    const bool redirected = isEffectGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
+    const bool redirected = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
     if (redirected) {
         QMutexLocker l(&_imp->outputsMutex);
         for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
@@ -363,13 +381,13 @@ Node::appendOutputsThroughOneRedirection(std::vector<NodePtr>* outputs) const
     };
     const std::size_t start = outputs->size();
 
-    if (NodeGroup* isGrp = isEffectGroup()) {
+    if (NodeGroup* isGrp = isPassThroughGroup()) {
         NodesList inputsOutputs;
         isGrp->getInputsOutputs(&inputsOutputs, false);
         outputs->insert(outputs->end(), inputsOutputs.begin(), inputsOutputs.end());
     } else if (dynamic_cast<const GroupOutput*>(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
-        NodePtr groupNode = group ? group->getNode() : NodePtr();
+        NodePtr groupNode = (group && group->isPassThrough()) ? group->getNode() : NodePtr();
         if (groupNode) {
             appendOutputsOf(*groupNode);
         }
@@ -393,6 +411,18 @@ Node::isPrecompOutputNode() const
     PrecompNodePtr precomp = _imp->precomp.lock();
 
     return precomp && (precomp->getOutputNode().get() == this);
+}
+
+NodePtr
+Node::getBuilderOfResultNode() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    if (!network || !network->layout().builderResult) {
+        return NodePtr();
+    }
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+
+    return builder ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -977,7 +1007,7 @@ Node::canConnectInput(const NodePtr& input,
         }
     }
 
-    NodeGroup* isGrp = input->isEffectGroup();
+    NodeGroup* isGrp = input->isPassThroughGroup();
     if ( isGrp && !isGrp->getOutputNode(true) ) {
         return eCanConnectInput_groupHasNoOutput;
     }
@@ -1050,6 +1080,11 @@ Node::canConnectInput(const NodePtr& input,
         if (kindRet != eCanConnectInput_ok) {
             return kindRet;
         }
+    }
+
+    // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
+    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+        return eCanConnectInput_incompatiblePorts;
     }
 
     return eCanConnectInput_ok;
@@ -1749,23 +1784,50 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
         return;
     }
 
+    std::vector<NodePtr> inputs;
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        inputs.reserve(_imp->guiInputs.size());
+        for (const NodeWPtr& input : _imp->guiInputs) {
+            inputs.push_back(input.lock());
+        }
+    }
     QMutexLocker l(&_imp->inputsLabelsMutex);
-    assert( _imp->inputs.size() == _imp->inputLabels.size() );
-    for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
-        NodePtr input = _imp->inputs[i].lock();
-        if (input) {
-            inputNames.insert( std::make_pair( _imp->inputLabels[i], input->getScriptName_mt_safe() ) );
+    assert(inputs.size() == _imp->inputLabels.size());
+    for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
+        if (inputs[i]) {
+            inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }
 }
 
+static const NodeSpec*
+nativeNodeSpec(const EffectInstancePtr& effect)
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get());
+
+    return native ? native->nodeSpec() : nullptr;
+}
+
 int
-Node::getPreferredInputInternal(bool connected) const
+Node::getPreferredInputInternal(bool connected,
+                                const std::function<bool(int)>& accepts) const
 {
     int nInputs = getNInputs();
 
     if (nInputs == 0) {
         return -1;
+    }
+    const int mainInput = _imp->effect->getMainInput();
+    if ((mainInput >= 0) && (mainInput < nInputs)) {
+        const bool mainConnected = bool(getInput(mainInput));
+        // A disabled node without its main stream outputs nothing rather than a side input.
+        if (connected) {
+            return mainConnected ? mainInput : -1;
+        }
+        if (!mainConnected) {
+            return mainInput;
+        }
     }
     std::vector<NodePtr> inputs(nInputs);
     std::vector<std::string> inputLabels(nInputs);
@@ -1779,7 +1841,7 @@ Node::getPreferredInputInternal(bool connected) const
             //printf("%d->%s\n", i, inputLabel.c_str());
             if (inputLabel == kOfxImageEffectSimpleSourceClipName) {
                 inputs[i] = getInput(i);
-                if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
+                if (accepts(i) && ((connected && inputs[i]) || (!connected && !inputs[i]))) {
                     return i;
                 }
             } else if (inputLabel == "A") {
@@ -1806,17 +1868,32 @@ Node::getPreferredInputInternal(bool connected) const
     }
     if (inputToFind != -1) {
         inputs[inputToFind] = getInput(inputToFind);
-        if ( (connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]) ) {
+        if (accepts(inputToFind) && ((connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]))) {
             return inputToFind;
         }
     }
     if (foundOther != -1) {
         inputs[foundOther] = getInput(foundOther);
-        if ( (connected && inputs[foundOther]) || (!connected && !inputs[foundOther]) ) {
+        if (accepts(foundOther) && ((connected && inputs[foundOther]) || (!connected && !inputs[foundOther]))) {
             return foundOther;
         }
     }
 
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+    if (spec) {
+        for (int i = 0; i < nInputs; ++i) {
+            const InputSpec* input = spec->resolveInput(i).spec;
+            if (!input || (input->role != InputRole::Source) || !accepts(i)) {
+                continue;
+            }
+            if (!inputs[i]) {
+                inputs[i] = getInput(i);
+            }
+            if ((connected && inputs[i]) || (!connected && !inputs[i])) {
+                return i;
+            }
+        }
+    }
 
     for (int i = 0; i < nInputs; ++i) {
         if (!inputs[i]) {
@@ -1831,7 +1908,7 @@ Node::getPreferredInputInternal(bool connected) const
     std::list<int> optionalEmptyMasks;
 
     for (int i = 0; i < nInputs; ++i) {
-        if ( _imp->effect->isInputRotoBrush(i) ) {
+        if (_imp->effect->isInputRotoBrush(i) || !accepts(i)) {
             continue;
         }
         if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
@@ -1875,15 +1952,92 @@ Node::getPreferredInputInternal(bool connected) const
 } // Node::getPreferredInputInternal
 
 int
+Node::getPreferredInputInternal(bool connected,
+                                const std::optional<DataKindEnum>& upstreamKind,
+                                const std::vector<int>& excludedInputs) const
+{
+    const auto isFree = [&](int i) {
+        return std::find(excludedInputs.begin(), excludedInputs.end(), i) == excludedInputs.end();
+    };
+    if (upstreamKind) {
+        const DataKindEnum kind = *upstreamKind;
+        const EffectInstancePtr effect = _imp->effect;
+        const std::function<bool(int)> declared = [&](int i) {
+            if (!isFree(i)) {
+                return false;
+            }
+            if (kind == eDataKindPolymorphic) {
+                return true;
+            }
+            const DataKindEnum inputKind = effect->getInputDataKind(i);
+
+            return inputKind == kind || inputKind == eDataKindPolymorphic;
+        };
+        int found = getPreferredInputInternal(connected, declared);
+        if (found != -1) {
+            return found;
+        }
+        const std::function<bool(int)> viaAdapter = [&](int i) {
+            return isFree(i) && inputAcceptsKindViaAdapter(i, kind);
+        };
+        found = getPreferredInputInternal(connected, viaAdapter);
+        if (found != -1) {
+            return found;
+        }
+    }
+    if (!excludedInputs.empty()) {
+        return getPreferredInputInternal(connected, std::function<bool(int)>(isFree));
+    }
+    static const std::function<bool(int)> any = [](int) {
+        return true;
+    };
+
+    return getPreferredInputInternal(connected, any);
+}
+
+int
 Node::getPreferredInput() const
 {
-    return getPreferredInputInternal(true);
+    return getPreferredInputInternal(true, std::optional<DataKindEnum>(), std::vector<int>());
+}
+
+int
+Node::getDeclaredDisabledInput() const
+{
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+
+    return spec ? spec->disabledInput : -1;
+}
+
+int
+Node::getDisabledInput() const
+{
+    const int declared = getDeclaredDisabledInput();
+
+    return (declared != -1) ? declared : getPreferredInput();
+}
+
+NodePtr
+Node::getDisabledInputNode() const
+{
+    if (getDeclaredDisabledInput() != -1) {
+        return getInput(getDisabledInput());
+    }
+
+    return getPreferredInputNode();
 }
 
 int
 Node::getPreferredInputForConnection() const
 {
-    return getPreferredInputInternal(false);
+    return getPreferredInputInternal(false, std::optional<DataKindEnum>(), std::vector<int>());
+}
+
+int
+Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                     const std::vector<int>& excludedInputs) const
+{
+    return getPreferredInputInternal(false, upstreamKind, excludedInputs);
 }
 
 NodePtr
@@ -1992,6 +2146,7 @@ Node::onInputChanged(int inputNb,
     }
 
     refreshMaskEnabledNess(inputNb);
+    _imp->effect->onInputConnectionChanged(inputNb);
 
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>(this);
     if (isInspector) {
@@ -2276,9 +2431,15 @@ InspectorNode::refreshActiveInputs(int inputNbChanged,
     Q_EMIT refreshOptionalState();
 }
 
-int
-InspectorNode::getPreferredInputInternal(bool connected) const
+// Inputs in excludedInputs count as connected.
+static int
+inspectorPreferredInput(const InspectorNode& node,
+                        bool connected,
+                        const std::vector<int>& excludedInputs)
 {
+    const auto taken = [&](int i) {
+        return node.getInput(i) || (std::find(excludedInputs.begin(), excludedInputs.end(), i) != excludedInputs.end());
+    };
     bool useInputA = false;
     if (!connected) {
         // For the merge node, use the preference (only when not connected)
@@ -2296,11 +2457,11 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         otherName = "A";
     }
     int foundOther = -1;
-    int maxinputs = getNInputs();
+    int maxinputs = node.getNInputs();
     for (int i = 0; i < maxinputs; ++i) {
-        std::string inputLabel = getInputLabel(i);
+        std::string inputLabel = node.getInputLabel(i);
         if (inputLabel == inputNameToFind) {
-            NodePtr inp = getInput(i);
+            const bool inp = taken(i);
             if ( (connected && inp) || (!connected && !inp) ) {
                 return i;
             }
@@ -2309,21 +2470,27 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         }
     }
     if (foundOther != -1) {
-        NodePtr inp = getInput(foundOther);
+        const bool inp = taken(foundOther);
         if ( (connected && inp) || (!connected && !inp) ) {
             return foundOther;
         }
     }
 
-    int maxInputs = getNInputs();
+    int maxInputs = node.getNInputs();
     for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inp = getInput(i);
+        const bool inp = taken(i);
         if ( (!inp && !connected) || (inp && connected) ) {
             return i;
         }
     }
 
     return -1;
+}
+
+int
+InspectorNode::getPreferredInputInternal(bool connected) const
+{
+    return inspectorPreferredInput(*this, connected, std::vector<int>());
 }
 
 int
@@ -2336,6 +2503,13 @@ int
 InspectorNode::getPreferredInputForConnection() const
 {
     return getPreferredInputInternal(false);
+}
+
+int
+InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/,
+                                              const std::vector<int>& excludedInputs) const
+{
+    return inspectorPreferredInput(*this, false, excludedInputs);
 }
 
 void
@@ -2503,7 +2677,7 @@ Node::getUpstreamContextReadSet() const
     static const RenderContextReadSetConstPtr emptyReads = std::make_shared<const RenderContextReadSet>();
 
     // Tarjan's strongly connected components, iteratively so that a deep graph cannot overflow
-    // the stack. Expressions and Feedback LoopBegins can make the graph cyclic. An edge of a cycle
+    // the stack. Expressions and Feedback Loop Begins can make the graph cyclic. An edge of a cycle
     // can override variables, as the LoopEnd of a loop nested in a Feedback body does, so the nodes
     // of a cycle read different sets: each component is solved to its least fixed point. Every
     // node walked gets its memo, so asking each node of a graph in turn walks the graph once.
@@ -2616,5 +2790,162 @@ Node::getUpstreamContextReadSet() const
 
     return visits[0].closure;
 } // Node::getUpstreamContextReadSet
+
+std::shared_ptr<const std::vector<KnobFileWPtr>>
+Node::getUpstreamPathVariableFiles() const
+{
+    typedef std::shared_ptr<const std::vector<KnobFileWPtr>> FilesPtr;
+    const U64 generation = getRenderContextReadsGeneration();
+    const auto memoOf = [generation](const Node* node) {
+        std::lock_guard<std::mutex> l(node->_imp->pathVariableFilesMutex);
+
+        return (node->_imp->pathVariableFilesGeneration == generation) ? node->_imp->pathVariableFiles : FilesPtr();
+    };
+    if (FilesPtr memo = memoOf(this)) {
+        return memo;
+    }
+
+    static const FilesPtr noFiles = std::make_shared<const std::vector<KnobFileWPtr>>();
+
+    // Tarjan's strongly connected components, iteratively, as getUpstreamContextReadSet() walks:
+    // every node walked gets its memo, so asking each node of a graph in turn walks it once. The
+    // members of a cycle see the same files. A node with no file of its own below one input shares
+    // that input's list, so a deep chain holds one list rather than one per node.
+    struct Visit {
+        const Node* node;
+        NodePtr hold;
+        std::vector<NodePtr> successors;
+        std::size_t next;
+        std::size_t index;
+        std::size_t lowlink;
+        bool onStack;
+        std::vector<KnobFilePtr> own;
+        std::vector<FilesPtr> below;
+        FilesPtr closure;
+    };
+    std::vector<Visit> visits;
+    std::unordered_map<const Node*, std::size_t> visitOf;
+    std::vector<std::size_t> callStack;
+    std::vector<std::size_t> componentStack;
+
+    auto open = [&](const Node* node,
+                    const NodePtr& hold) {
+        const std::size_t v = visits.size();
+        visits.emplace_back();
+        Visit& visit = visits.back();
+        visit.node = node;
+        visit.hold = hold;
+        visit.next = 0;
+        visit.index = v;
+        visit.lowlink = v;
+        visit.onStack = true;
+        if (const EffectInstancePtr effect = node->_imp->effectForWorker()) {
+            for (const KnobIPtr& knob : effect->getKnobs_mt_safe()) {
+                const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(knob);
+                if (file && file->spellsPathVariables()) {
+                    visit.own.push_back(file);
+                }
+            }
+        }
+        std::vector<RenderContextReadSet> overridden;
+        node->getContextReadSuccessors(&visit.successors, &overridden);
+        visitOf[node] = v;
+        callStack.push_back(v);
+        componentStack.push_back(v);
+    };
+    const auto addBelow = [](Visit* visit,
+                             const FilesPtr& files) {
+        if (files && !files->empty()) {
+            visit->below.push_back(files);
+        }
+    };
+
+    open(this, NodePtr());
+    while (!callStack.empty()) {
+        const std::size_t v = callStack.back();
+        if (visits[v].next < visits[v].successors.size()) {
+            const NodePtr w = visits[v].successors[visits[v].next++];
+            if (!w) {
+                continue;
+            }
+            std::unordered_map<const Node*, std::size_t>::const_iterator found = visitOf.find(w.get());
+            if (found == visitOf.end()) {
+                if (FilesPtr memo = memoOf(w.get())) {
+                    addBelow(&visits[v], memo);
+                } else {
+                    open(w.get(), w);
+                }
+            } else if (visits[found->second].onStack) {
+                visits[v].lowlink = std::min(visits[v].lowlink, visits[found->second].index);
+            } else {
+                addBelow(&visits[v], visits[found->second].closure);
+            }
+            continue;
+        }
+
+        callStack.pop_back();
+        if (visits[v].lowlink == visits[v].index) {
+            std::size_t first = componentStack.size();
+            do {
+                --first;
+            } while (componentStack[first] != v);
+            std::size_t nOwn = 0;
+            std::vector<FilesPtr> below;
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                const Visit& member = visits[componentStack[i]];
+                nOwn += member.own.size();
+                for (const FilesPtr& files : member.below) {
+                    if (std::find(below.begin(), below.end(), files) == below.end()) {
+                        below.push_back(files);
+                    }
+                }
+            }
+            FilesPtr closure;
+            if ((nOwn == 0) && below.empty()) {
+                closure = noFiles;
+            } else if ((nOwn == 0) && (below.size() == 1)) {
+                closure = below.front();
+            } else {
+                std::vector<KnobFileWPtr> files;
+                std::unordered_set<const KnobFile*> seen;
+                const auto add = [&files, &seen](const KnobFilePtr& file) {
+                    if (file && seen.insert(file.get()).second) {
+                        files.push_back(file);
+                    }
+                };
+                for (std::size_t i = first; i < componentStack.size(); ++i) {
+                    for (const KnobFilePtr& file : visits[componentStack[i]].own) {
+                        add(file);
+                    }
+                }
+                for (const FilesPtr& list : below) {
+                    for (const KnobFileWPtr& file : *list) {
+                        add(file.lock());
+                    }
+                }
+                closure = std::make_shared<const std::vector<KnobFileWPtr>>(std::move(files));
+            }
+            for (std::size_t i = first; i < componentStack.size(); ++i) {
+                Visit& member = visits[componentStack[i]];
+                member.closure = closure;
+                member.onStack = false;
+                member.below.clear();
+                std::lock_guard<std::mutex> l(member.node->_imp->pathVariableFilesMutex);
+                member.node->_imp->pathVariableFilesGeneration = generation;
+                member.node->_imp->pathVariableFiles = closure;
+            }
+            componentStack.resize(first);
+        }
+        if (!callStack.empty()) {
+            Visit& parent = visits[callStack.back()];
+            parent.lowlink = std::min(parent.lowlink, visits[v].lowlink);
+            if (!visits[v].onStack) {
+                addBelow(&parent, visits[v].closure);
+            }
+        }
+    }
+
+    return visits[0].closure;
+} // Node::getUpstreamPathVariableFiles
 
 NATRON_NAMESPACE_EXIT

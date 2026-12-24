@@ -580,6 +580,14 @@ public:
     virtual bool hasModificationsForSerialization() const = 0;
 
     /**
+     * @brief Whether a dimension differs from its default, read from the knob's state rather than
+     * from the flag hasModifications() returns. That flag is set by the change's notifications,
+     * which run after the write has marked the node's hash, so a render keyed by that hash can
+     * find the flag of before. What a render authors depends on this one. Any thread.
+     **/
+    virtual bool differsFromDefault() const = 0;
+
+    /**
      * @brief Replaces serialization with everything a project file saves for this knob, as it is now.
      * Not const: reading a value may evaluate an expression and update its cache.
      * @returns Whether a node must save this knob: it carries an expression or a link, or it is
@@ -824,6 +832,12 @@ public:
      * running Python.
      **/
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) = 0;
+
+    /**
+     * @brief Adds to names the script names, at their deactivation, of the nodes whose deactivation
+     * made the expression of dimension invalid.
+     **/
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const = 0;
 
     /**
      * @brief Replaces the node name "oldName" by "newName" in the expression of dimension, if set,
@@ -2013,6 +2027,7 @@ public:
     virtual bool isExpressionValid(int dimension, std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setExpressionInvalid(int dimension, bool valid, const std::string& error) OVERRIDE FINAL;
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) OVERRIDE FINAL;
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const OVERRIDE FINAL;
 
 private:
     // Makes the expression of dimension valid again if only the deactivation of nodes now back
@@ -2133,6 +2148,12 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
+
+    /**
+     * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
+     * holder that lives as long as its app, which is then returned as is.
+     **/
+    KnobHolder* pinHolder(KnobHolderPtr* pin) const WARN_UNUSED_RETURN;
     virtual int getDimension() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAddNewLine(bool newLine) OVERRIDE FINAL;
     virtual void setAddSeparator(bool addSep) OVERRIDE FINAL;
@@ -2429,6 +2450,13 @@ public:
     void setContentGenerationObserver(const std::shared_ptr<std::atomic<U64>>& generation);
 
 protected:
+    /**
+     * @brief Records a write held until the holder's render ends as a graph edit now. The held
+     * write is already part of what the main thread reads and saves, so a peer comparing project
+     * checksums meanwhile has to have received it; the content hash moves only once it applies.
+     **/
+    void recordHeldWrite();
+
     /**
      * @brief The value the driver of dimension gives at time and view under the render context
      * the holder is queried under on the calling thread, and true; false without a driver or a
@@ -2836,8 +2864,10 @@ public:
 
 
     virtual void computeHasModifications() OVERRIDE FINAL;
+    virtual bool differsFromDefault() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
+    bool dimensionDiffersFromDefault(int dimension) const WARN_UNUSED_RETURN;
 
     virtual bool computeValuesHaveModifications(int dimension,
                                                 const T& value,
@@ -3488,7 +3518,27 @@ protected:
     // Clears the holder of every knob still attached to this one.
     void detachKnobs();
 
+private:
+    // Makes this the knob's holder unless it already has one, giving it the reference to pin this
+    // through first.
+    void attachKnob(KnobI* knob);
+
 public:
+    /**
+     * @brief The reference knobs pin this holder through. Empty for a holder not owned by a shared
+     * pointer, or not yet owned by one.
+     **/
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference()
+    {
+        return std::weak_ptr<KnobHolder>();
+    }
+
+    /**
+     * @brief Gives the knobs created before a shared pointer owned this holder the reference to pin it
+     * through. Must run before another thread can reach them.
+     **/
+    void adoptKnobLifetimes();
+
     void setPanelPointer(DockablePanelI* gui);
 
     void discardPanelPointer();
@@ -4087,6 +4137,42 @@ KnobIPtr createUserKnobFromSerialization(KnobHolder* holder,
                                          const KnobIPtr& existingKnob = KnobIPtr());
 
 /**
+ * @brief Writes the layout of a user page or user group, and the user knobs below it, to layout.
+ * A knob that is not a user knob is left out.
+ **/
+void userKnobLayoutToSerialization(const KnobIPtr& knob,
+                                   Serialization::GroupKnobSerialization* layout);
+
+/**
+ * @brief Appends the layout of every user page of holder to userPages, in the order of the pages.
+ **/
+void userKnobPagesToSerialization(const KnobHolder& holder,
+                                  std::list<Serialization::GroupKnobSerialization>* userPages);
+
+/**
+ * @brief The names of holder's pages, in order.
+ **/
+std::list<std::string> getKnobPagesOrder(const KnobHolder& holder);
+
+/**
+ * @brief Moves the pages of holder named in pagesOrder to the front, in that order.
+ **/
+void setKnobPagesOrder(KnobHolder& holder,
+                       const std::list<std::string>& pagesOrder);
+
+/**
+ * @brief Creates, or updates when it already exists, each user page of userPages on holder with
+ * the user groups and knobs below it, then applies pagesOrder and calls onUserKnobsChanged().
+ * Expressions and links of the knobs are left to the caller.
+ * @param refusedKnob Called with the name of a user knob or group its parent group refused to
+ * take; that knob is not restored.
+ **/
+void restoreUserKnobPages(KnobHolder& holder,
+                          const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder,
+                          const std::function<void(const std::string&)>& refusedKnob = std::function<void(const std::string&)>());
+
+/**
  * @brief Sets serialization's extraData, useHostOverlayHandle and userProperties to the
  * type-specific properties knob has, in the form a saved user knob has them.
  * KnobI::toSerialization() writes them for a user knob only; this gives them for any knob, such
@@ -4121,6 +4207,45 @@ KnobIPtr createDetachedKnobFromSerialization(const Serialization::KnobSerializat
  * otherwise. Needed before createDetachedKnobFromSerialization() for such a knob.
  **/
 Serialization::KnobSerialization completeKnobSerializationForKnob(const KnobI& liveKnob, const Serialization::KnobSerialization& serialization);
+
+/**
+ * @brief Puts knob's dimensions back in the fold state a knob nothing has folded or unfolded
+ * starts in, so that once its values are reset it saves as a fresh knob does.
+ **/
+void restoreDefaultDimensionsFoldState(KnobI* knob);
+
+/**
+ * @brief While one is alive on a thread, KnobI::toSerialization() on that thread saves every knob
+ * as if its dimensions were in the fold state a knob nothing has folded or unfolded starts in.
+ **/
+class DefaultFoldStateSerializationScope {
+public:
+    DefaultFoldStateSerializationScope();
+    ~DefaultFoldStateSerializationScope();
+
+    DefaultFoldStateSerializationScope(const DefaultFoldStateSerializationScope&) = delete;
+    DefaultFoldStateSerializationScope& operator=(const DefaultFoldStateSerializationScope&) = delete;
+
+    static bool isActive();
+};
+
+/**
+ * @brief While one is alive on a thread, KnobI::toSerialization() on that thread reports every
+ * persistent knob holding a value as one to save, and Project::toSerialization() saves every
+ * persistent project knob, even at their defaults. A default can depend on when the knob was made
+ * (such as a viewer's In Point, from the project's frame range then), so two processes can hold
+ * the same value with it the default in only one of them.
+ **/
+class AllKnobValuesSerializationScope {
+public:
+    AllKnobValuesSerializationScope();
+    ~AllKnobValuesSerializationScope();
+
+    AllKnobValuesSerializationScope(const AllKnobValuesSerializationScope&) = delete;
+    AllKnobValuesSerializationScope& operator=(const AllKnobValuesSerializationScope&) = delete;
+
+    static bool isActive();
+};
 
 /**
  * @brief expression with each reference to the knob oldKnobName of a holder renamed to

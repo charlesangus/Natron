@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -36,6 +37,8 @@
 #include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/value.h>
 
+#include "Engine/DeepCompaction.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -44,6 +47,7 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 // hdMoonray's HdRendererPlugin type name.
 #define kMoonRayRendererId "HdMoonrayRendererPlugin"
+#define kMoonRayDeepZToleranceKey "moonray:sceneVariable:deep_z_tolerance"
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,6 +75,13 @@ const PXR_NS::TfToken& normalAov();
 
 // A cameraDepth value as depth.Z holds it: +inf where nothing was hit.
 float cameraDepth(float value) WARN_UNUSED_RETURN;
+
+/**
+ * @brief How the host compacts a deep frame rendered with settings: point samples within half of
+ * deep_z_tolerance of each other merge, whichever way they face, and Deep Max Samples, Deep Alpha
+ * Cull and Deep Occlusion Cutoff apply as sent, each at DeepCompaction::Settings' default when not sent.
+ **/
+DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
 
 /**
  * @brief The cores the Arras session leaves free so that MoonRay renders on threadBudget threads of
@@ -116,7 +127,10 @@ struct Notice {
 /**
  * @brief While alive, takes what MoonRay logs in this process away from the console: every message
  * goes to the natron.render.moonray logging category at debug level, and is kept for notices().
- * Several may be alive at once, each keeping every message. Without log4cplus in the build it
+ * Several may be alive at once, each keeping every message: one log router serves the process, and
+ * a message, the render process's forwarded errors included, says nothing of which session it is
+ * of. Concurrent MoonRay renders each see the others' notices, in their warnings and in the errors
+ * a failed render reports. Without log4cplus in the build it
  * keeps nothing and MoonRay prints as it would. Either way Arras's traces are switched off for good;
  * its errors still print.
  **/
@@ -189,6 +203,13 @@ std::string warningText(const PXR_NS::UsdStageRefPtr& stage,
 // The error notices that name no prim of stage and no texture file, one per line; empty if none.
 std::string errorText(const PXR_NS::UsdStageRefPtr& stage,
                       const std::vector<Notice>& notices) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The shaders and attributes the delegate left out of each material, from the
+ * natron:materialRejections dictionary of its render stats (material path to reasons): one line
+ * per material, empty when it took every material whole.
+ **/
+std::string rejectionText(const PXR_NS::VtDictionary& renderStats) WARN_UNUSED_RETURN;
 } // namespace MoonRayAovs
 
 NATRON_NAMESPACE_EXIT

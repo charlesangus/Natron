@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -63,6 +64,20 @@ namespace {
                                            std::string* error)
     {
         const FpTrapGuard guard;
+
+        std::error_code statusError;
+        const std::filesystem::file_status status = std::filesystem::status(std::filesystem::u8path(path), statusError);
+        if (!std::filesystem::is_regular_file(status)) {
+            if (std::filesystem::is_directory(status)) {
+                *error = path + " is a folder, not an image file";
+            } else if (std::filesystem::exists(status)) {
+                *error = path + " is not a regular file";
+            } else {
+                *error = "Could not open " + path + ": no such file";
+            }
+
+            return OIIO::ImageInput::unique_ptr();
+        }
 
         // OIIO picks a reader by extension and keeps its own reader of an extension that an
         // in-tree format also claims, so those are opened by format name.
@@ -882,13 +897,24 @@ ImageMetadata
 attributeMetadata(const std::string& path,
                   const OIIO::ImageSpec& spec)
 {
+    return attributeMetadata(path, spec, std::string());
+}
+
+ImageMetadata
+attributeMetadata(const std::string& path,
+                  const OIIO::ImageSpec& spec,
+                  const std::string& keyPrefix)
+{
     ImageMetadata metadata;
     const bool openExr = isOpenExrPath(path);
 
     for (const OIIO::ParamValue& attribute : spec.extra_attribs) {
         const std::string key = keyOf(attribute.name().string(), openExr);
+        if (key.empty() || (key.compare(0, keyPrefix.size(), keyPrefix) != 0)) {
+            continue;
+        }
         ImageMetadata::Value value;
-        if (!key.empty() && valueOf(attribute, &value)) {
+        if (valueOf(attribute, &value)) {
             metadata.set(key, value);
         }
     }

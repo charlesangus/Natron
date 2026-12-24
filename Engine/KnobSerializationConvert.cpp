@@ -27,11 +27,14 @@
 
 #include <algorithm> // min
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <list>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -379,7 +382,7 @@ areDimensionsFoldedByDefault(const KnobI* knob)
 bool
 areDimensionsFolded(const KnobI* knob)
 {
-    if (knob->hasDimensionsFoldState()) {
+    if (knob->hasDimensionsFoldState() && !DefaultFoldStateSerializationScope::isActive()) {
         return !knob->getDimensionsUnfoldedInGui();
     }
 
@@ -445,24 +448,103 @@ createOrReuseUserKnob(KnobHolder* holder,
     return AppManager::createKnob<K>(holder, serialization.label, serialization.dimension, false);
 }
 
+// Out-of-range doubles cast to int are undefined behaviour.
+int
+clampToInt(double value)
+{
+    return (int)std::max((double)std::numeric_limits<int>::min(), std::min((double)std::numeric_limits<int>::max(), value));
+}
+
+template <typename T>
+T
+rangeValue(double value)
+{
+    if constexpr (std::is_same<T, int>::value) {
+        return clampToInt(value);
+    } else {
+        return static_cast<T>(value);
+    }
+}
+
 template <typename T, class K>
 void
 applyUserKnobRange(K* knob,
                    const Serialization::KnobSerialization& serialization)
 {
     const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&serialization.extraData);
-    if (!range) {
+    const std::vector<Serialization::KnobValueRangeSerialization>& ranges = serialization.userProperties.dimensionRanges;
+    if (!range && ranges.empty()) {
         return;
     }
     std::vector<T> minimums, maximums, displayMinimums, displayMaximums;
     for (int i = 0; i < knob->getDimension(); ++i) {
-        minimums.push_back(static_cast<T>(range->minimum));
-        maximums.push_back(static_cast<T>(range->maximum));
-        displayMinimums.push_back(static_cast<T>(range->displayMinimum));
-        displayMaximums.push_back(static_cast<T>(range->displayMaximum));
+        const Serialization::KnobValueRangeSerialization* dimensionRange = (i < (int)ranges.size()) ? &ranges[i] : range;
+        if (dimensionRange) {
+            minimums.push_back(rangeValue<T>(dimensionRange->minimum));
+            maximums.push_back(rangeValue<T>(dimensionRange->maximum));
+            displayMinimums.push_back(rangeValue<T>(dimensionRange->displayMinimum));
+            displayMaximums.push_back(rangeValue<T>(dimensionRange->displayMaximum));
+        } else {
+            minimums.push_back(knob->getMinimum(i));
+            maximums.push_back(knob->getMaximum(i));
+            displayMinimums.push_back(knob->getDisplayMinimum(i));
+            displayMaximums.push_back(knob->getDisplayMaximum(i));
+        }
     }
     knob->setMinimumsAndMaximums(minimums, maximums);
     knob->setDisplayMinimumsAndMaximums(displayMinimums, displayMaximums);
+}
+
+template <typename T>
+Serialization::KnobValueRangeSerialization
+userKnobRangeOf(const Knob<T>& knob,
+                int dimension)
+{
+    Serialization::KnobValueRangeSerialization range;
+    range.minimum = knob.getMinimum(dimension);
+    range.maximum = knob.getMaximum(dimension);
+    range.displayMinimum = knob.getDisplayMinimum(dimension);
+    range.displayMaximum = knob.getDisplayMaximum(dimension);
+
+    return range;
+}
+
+template <typename T>
+std::vector<Serialization::KnobValueRangeSerialization>
+userKnobRangesOf(const Knob<T>& knob)
+{
+    std::vector<Serialization::KnobValueRangeSerialization> ranges;
+    for (int i = 0; i < knob.getDimension(); ++i) {
+        ranges.push_back(userKnobRangeOf(knob, i));
+    }
+
+    return ranges;
+}
+
+bool
+rangesDiffer(const std::vector<Serialization::KnobValueRangeSerialization>& ranges,
+             const Serialization::KnobValueRangeSerialization& reference)
+{
+    for (const Serialization::KnobValueRangeSerialization& range : ranges) {
+        if (!(range == reference)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+template <typename T>
+std::vector<double>
+nonDefaultIncrements(const std::vector<T>& increments)
+{
+    for (T increment : increments) {
+        if (increment != T(1)) {
+            return std::vector<double>(increments.begin(), increments.end());
+        }
+    }
+
+    return std::vector<double>();
 }
 
 void
@@ -475,6 +557,9 @@ applyUserProperties(KnobI* knob,
         }
         if (properties.sliderDisabled) {
             isInt->disableSlider();
+        }
+        for (int i = 0; i < isInt->getDimension(); ++i) {
+            isInt->setIncrement((i < (int)properties.increments.size()) ? clampToInt(std::round(properties.increments[i])) : 1, i);
         }
     } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob)) {
         if (properties.isRectangle) {
@@ -489,8 +574,19 @@ applyUserProperties(KnobI* knob,
             const bool known = (state == (int)eValueIsNormalizedX) || (state == (int)eValueIsNormalizedY);
             isDouble->setValueIsNormalized(i, known ? (ValueIsNormalizedEnum)state : eValueIsNormalizedNone);
         }
+        for (int i = 0; i < isDouble->getDimension(); ++i) {
+            isDouble->setIncrement((i < (int)properties.increments.size()) ? properties.increments[i] : 1., i);
+            isDouble->setDecimals((i < (int)properties.decimals.size()) ? properties.decimals[i] : 2, i);
+        }
+        if (properties.matrixRows > 0) {
+            isDouble->setMatrixDisplay(properties.matrixRows, properties.matrixColumns, properties.matrixRowLabels, properties.matrixColumnLabels);
+        }
     } else if (KnobString* isString = dynamic_cast<KnobString*>(knob)) {
         isString->setPreferredRows(properties.preferredRows);
+        const int hint = properties.primPathHint;
+        const bool knownHint = (hint == (int)KnobString::ePrimPathHintPath) || (hint == (int)KnobString::ePrimPathHintPattern);
+        isString->setPrimPathHint(knownHint ? (KnobString::PrimPathHintEnum)hint : KnobString::ePrimPathHintNone);
+        isString->setAsCustomHTMLText(properties.customHTMLText);
     } else if (KnobLayerSelect* isLayerSelect = dynamic_cast<KnobLayerSelect*>(knob)) {
         isLayerSelect->setAllowNone(properties.allowNone);
         isLayerSelect->setAllowAll(properties.allowAll);
@@ -586,9 +682,32 @@ userKnobExtraToSerialization(KnobI& knob,
 
     Serialization::KnobUserPropertiesSerialization& properties = serialization->userProperties;
     properties = Serialization::KnobUserPropertiesSerialization();
+    std::vector<Serialization::KnobValueRangeSerialization> ranges;
+    if (isIntKnob) {
+        ranges = userKnobRangesOf(*isIntKnob);
+    } else if (isDouble) {
+        ranges = userKnobRangesOf(*isDouble);
+    } else if (isColor) {
+        ranges = userKnobRangesOf(*isColor);
+    }
+    if (!ranges.empty() && rangesDiffer(ranges, ranges.front())) {
+        properties.dimensionRanges = ranges;
+    }
+    if (isParametricKnob) {
+        Serialization::KnobValueRangeSerialization unbounded;
+        unbounded.minimum = std::numeric_limits<double>::lowest();
+        unbounded.maximum = std::numeric_limits<double>::max();
+        unbounded.displayMinimum = std::numeric_limits<double>::lowest();
+        unbounded.displayMaximum = std::numeric_limits<double>::max();
+        const std::vector<Serialization::KnobValueRangeSerialization> curveRanges = userKnobRangesOf(*isParametricKnob);
+        if (rangesDiffer(curveRanges, unbounded)) {
+            properties.dimensionRanges = curveRanges;
+        }
+    }
     if (isIntKnob) {
         properties.isRectangle = isIntKnob->isRectangle();
         properties.sliderDisabled = isIntKnob->isSliderDisabled() && !properties.isRectangle;
+        properties.increments = nonDefaultIncrements(isIntKnob->getIncrements());
     } else if (isDouble) {
         properties.isRectangle = isDouble->isRectangle();
         properties.sliderDisabled = isDouble->isSliderDisabled();
@@ -602,8 +721,27 @@ userKnobExtraToSerialization(KnobI& knob,
                 properties.valueIsNormalized.push_back((int)isDouble->getValueIsNormalized(i));
             }
         }
+        properties.increments = nonDefaultIncrements(isDouble->getIncrements());
+        const std::vector<int>& decimals = isDouble->getDecimals();
+        for (int decimal : decimals) {
+            if (decimal != 2) {
+                // setDecimals() takes any count, and the reader rejects one it cannot show.
+                for (int shown : decimals) {
+                    properties.decimals.push_back(std::max(0, std::min(Serialization::KnobUserPropertiesSerialization::maxDecimals, shown)));
+                }
+                break;
+            }
+        }
+        if (isDouble->isMatrixDisplay()) {
+            properties.matrixRows = isDouble->getMatrixRows();
+            properties.matrixColumns = isDouble->getMatrixColumns();
+            properties.matrixRowLabels = isDouble->getMatrixRowLabels();
+            properties.matrixColumnLabels = isDouble->getMatrixColumnLabels();
+        }
     } else if (isString) {
         properties.preferredRows = isString->getPreferredRows();
+        properties.primPathHint = (int)isString->getPrimPathHint();
+        properties.customHTMLText = isString->isCustomHTMLText();
     } else if (isLayerSelect) {
         properties.allowNone = isLayerSelect->getAllowNone();
         properties.allowAll = isLayerSelect->getAllowAll();
@@ -789,7 +927,10 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     // differs per node, so a value left out would be read back as whatever the default is then.
     // A knob left at its defaults is not saved, which would also lose a fold state other than
     // the one a new GUI starts with.
-    return hasExpressionOrLink || (getIsPersistent() && (foldStateDiffersFromDefault || hasModificationsForSerialization()));
+    const bool holdsValue = serialization->parametricCurves || (!serialization->dimensions.empty() && serialization->dimensions.front().value);
+    const bool savedAtDefault = holdsValue && AllKnobValuesSerializationScope::isActive();
+
+    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || hasModificationsForSerialization()));
 } // KnobHelper::toSerialization
 
 namespace {
@@ -970,6 +1111,54 @@ completeKnobSerializationForKnob(const KnobI& liveKnob,
     return completed;
 }
 
+namespace {
+thread_local int defaultFoldStateSerializationDepth = 0;
+} // anonymous namespace
+
+DefaultFoldStateSerializationScope::DefaultFoldStateSerializationScope()
+{
+    ++defaultFoldStateSerializationDepth;
+}
+
+DefaultFoldStateSerializationScope::~DefaultFoldStateSerializationScope()
+{
+    --defaultFoldStateSerializationDepth;
+}
+
+bool
+DefaultFoldStateSerializationScope::isActive()
+{
+    return defaultFoldStateSerializationDepth > 0;
+}
+
+namespace {
+thread_local int allKnobValuesSerializationDepth = 0;
+} // anonymous namespace
+
+AllKnobValuesSerializationScope::AllKnobValuesSerializationScope()
+{
+    ++allKnobValuesSerializationDepth;
+}
+
+AllKnobValuesSerializationScope::~AllKnobValuesSerializationScope()
+{
+    --allKnobValuesSerializationDepth;
+}
+
+bool
+AllKnobValuesSerializationScope::isActive()
+{
+    return allKnobValuesSerializationDepth > 0;
+}
+
+void
+restoreDefaultDimensionsFoldState(KnobI* knob)
+{
+    if (knob->hasDimensionsFoldState() && canFoldDimensions(knob)) {
+        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob));
+    }
+}
+
 KnobIPtr
 createDetachedKnobFromSerialization(const Serialization::KnobSerialization& serialization)
 {
@@ -1094,7 +1283,12 @@ createUserKnobFromSerialization(KnobHolder* holder,
     } else if (typeName == KnobSeparator::typeNameStatic()) {
         knob = createOrReuseUserKnob<KnobSeparator>(holder, serialization, existingKnob);
     } else if (typeName == KnobParametric::typeNameStatic()) {
-        knob = createOrReuseUserKnob<KnobParametric>(holder, serialization, existingKnob);
+        KnobParametricPtr k = createOrReuseUserKnob<KnobParametric>(holder, serialization, existingKnob);
+        if (!k) {
+            return KnobIPtr();
+        }
+        applyUserKnobRange<double>(k.get(), serialization);
+        knob = k;
     } else if (typeName == KnobChannelSet::typeNameStatic()) {
         KnobChannelSetPtr k = createOrReuseUserKnob<KnobChannelSet>(holder, serialization, existingKnob);
         if (!k) {
@@ -1168,5 +1362,201 @@ createUserKnobFromSerialization(KnobHolder* holder,
 
     return knob;
 } // createUserKnobFromSerialization
+
+void
+userKnobLayoutToSerialization(const KnobIPtr& knob,
+                              Serialization::GroupKnobSerialization* layout)
+{
+    KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());
+    KnobPage* isPage = dynamic_cast<KnobPage*>(knob.get());
+
+    assert(isGroup || isPage);
+
+    layout->name = knob->getName();
+    layout->label = knob->getLabel();
+    layout->tooltip = knob->getHintToolTip();
+    layout->secret = knob->getIsSecret();
+
+    KnobsVec children;
+    if (isGroup) {
+        layout->isSetAsTab = isGroup->isTab();
+        layout->isOpened = isGroup->getValue();
+        layout->isRFVGroup = isGroup->isRFVGroup();
+        children = isGroup->getChildren();
+    } else if (isPage) {
+        children = isPage->getChildren();
+    }
+
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        // A page lists every knob below it; a knob inside a sub-group is saved by that group.
+        if (isPage && (children[i]->getParentKnob().get() != isPage)) {
+            continue;
+        }
+        // A plug-in's own knob placed on a user page is saved, if at all, with the plug-in's
+        // knobs; in the layout it would come back as a user knob.
+        if (!children[i]->isUserKnob()) {
+            continue;
+        }
+        layout->children.push_back(Serialization::GroupKnobChildSerialization());
+        Serialization::GroupKnobChildSerialization& child = layout->children.back();
+        KnobGroupPtr isChildGroup = std::dynamic_pointer_cast<KnobGroup>(children[i]);
+        if (isChildGroup) {
+            child.isGroup = true;
+            userKnobLayoutToSerialization(isChildGroup, &child.group);
+        } else {
+            children[i]->toSerialization(&child.knob);
+        }
+    }
+}
+
+void
+userKnobPagesToSerialization(const KnobHolder& holder,
+                             std::list<Serialization::GroupKnobSerialization>* userPages)
+{
+    const std::vector<KnobIPtr> knobs = holder.getKnobs_mt_safe();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        if (knobs[i]->isUserKnob() && dynamic_cast<KnobPage*>(knobs[i].get())) {
+            userPages->push_back(Serialization::GroupKnobSerialization());
+            userKnobLayoutToSerialization(knobs[i], &userPages->back());
+        }
+    }
+}
+
+std::list<std::string>
+getKnobPagesOrder(const KnobHolder& holder)
+{
+    const KnobsVec knobs = holder.getKnobs_mt_safe();
+    std::list<std::string> ret;
+
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            ret.push_back((*it)->getName());
+        }
+    }
+
+    return ret;
+}
+
+void
+setKnobPagesOrder(KnobHolder& holder,
+                  const std::list<std::string>& pagesOrder)
+{
+    std::list<KnobIPtr> pagesOrdered;
+
+    for (std::list<std::string>::const_iterator it = pagesOrder.begin(); it != pagesOrder.end(); ++it) {
+        const KnobsVec& knobs = holder.getKnobs();
+        for (KnobsVec::const_iterator it2 = knobs.begin(); it2 != knobs.end(); ++it2) {
+            if ((*it2)->getName() == *it) {
+                pagesOrdered.push_back(*it2);
+                holder.removeKnobFromList(it2->get());
+                break;
+            }
+        }
+    }
+    int index = 0;
+    for (std::list<KnobIPtr>::iterator it = pagesOrdered.begin(); it != pagesOrdered.end(); ++it, ++index) {
+        holder.insertKnob(index, *it);
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+restoreUserKnobsRecursive(KnobHolder& holder,
+                          const std::list<Serialization::GroupKnobChildSerialization>& knobs,
+                          const KnobGroupPtr& group,
+                          const KnobPagePtr& page,
+                          const std::function<void(const std::string&)>& refusedKnob)
+{
+    for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (it->isGroup) {
+            const Serialization::GroupKnobSerialization& groupSerialization = it->group;
+            KnobIPtr found = holder.getKnobByName(groupSerialization.name);
+            KnobGroupPtr grp;
+            if (!found) {
+                grp = AppManager::createKnob<KnobGroup>(&holder, groupSerialization.label, 1, false);
+            } else {
+                grp = std::dynamic_pointer_cast<KnobGroup>(found);
+                if (!grp) {
+                    continue;
+                }
+            }
+            grp->setAsUserKnob(true);
+            grp->setName(groupSerialization.name);
+            grp->setHintToolTip(groupSerialization.tooltip);
+            grp->setSecret(groupSerialization.secret);
+            if (groupSerialization.isSetAsTab) {
+                grp->setAsTab();
+            }
+            if (groupSerialization.isRFVGroup) {
+                grp->setAsRFVGroup(true);
+            }
+            page->addKnob(grp);
+            if (group) {
+                if (!group->addKnob(grp)) {
+                    if (refusedKnob) {
+                        refusedKnob(grp->getName());
+                    }
+                    if (!found) {
+                        holder.deleteKnob(grp.get(), false);
+                    }
+                    continue;
+                }
+            }
+            grp->setValue(groupSerialization.isOpened);
+            restoreUserKnobsRecursive(holder, groupSerialization.children, grp, page, refusedKnob);
+        } else {
+            const Serialization::KnobSerialization& knobSerialization = it->knob;
+            assert(knobSerialization.isUserKnob);
+
+            KnobIPtr found = holder.getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(knobSerialization.name));
+            KnobIPtr knob = createUserKnobFromSerialization(&holder, knobSerialization, found);
+            if (!knob) {
+                continue;
+            }
+            if (group) {
+                if (!group->addKnob(knob)) {
+                    if (refusedKnob) {
+                        refusedKnob(knob->getName());
+                    }
+                    if (!found) {
+                        holder.deleteKnob(knob.get(), false);
+                    }
+                    continue;
+                }
+            } else if (page) {
+                page->addKnob(knob);
+            }
+        }
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+restoreUserKnobPages(KnobHolder& holder,
+                     const std::list<Serialization::GroupKnobSerialization>& userPages,
+                     const std::list<std::string>& pagesOrder,
+                     const std::function<void(const std::string&)>& refusedKnob)
+{
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        KnobIPtr found = holder.getKnobByName(it->name);
+        KnobPagePtr page;
+        if (!found) {
+            page = AppManager::createKnob<KnobPage>(&holder, it->label, 1, false);
+            page->setAsUserKnob(true);
+            page->setName(it->name);
+        } else {
+            page = std::dynamic_pointer_cast<KnobPage>(found);
+        }
+        if (page) {
+            page->setHintToolTip(it->tooltip);
+            page->setSecret(it->secret);
+            restoreUserKnobsRecursive(holder, it->children, KnobGroupPtr(), page, refusedKnob);
+        }
+    }
+    setKnobPagesOrder(holder, pagesOrder);
+    holder.onUserKnobsChanged();
+}
 
 NATRON_NAMESPACE_EXIT

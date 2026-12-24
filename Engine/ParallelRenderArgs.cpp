@@ -28,13 +28,17 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <iterator>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <QCoreApplication>
@@ -45,13 +49,14 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/GPUContextPool.h"
 #include "Engine/Image.h"
+#include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
-#include "Engine/OSGLContext.h"
+#include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
@@ -143,7 +148,7 @@ queuePassThroughPlanes(FrameRequestMap& requests,
     }
     if (!walked) {
         FrameViewRequest* inputRequest = requests.findFrameViewRequest(NodeCtxKey(passed.node, passed.contextKey), passed.time, passed.view);
-        if (!inputRequest || inputRequest->finalData.finalRoi.isNull() || !inputRequest->finalData.finalRoi.contains(target->finalData.finalRoi)) {
+        if (!inputRequest || inputRequest->finalData.finalPixelRoI.isNull() || !inputRequest->finalData.finalPixelRoI.contains(target->finalData.finalPixelRoI)) {
             return;
         }
         // Every dependency must stay numbered before its consumer.
@@ -444,8 +449,12 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
             }
         }
 
-        // The input's metadata, read below for the depth and pixel aspect ratio to pull it at, is
-        // the one of the context it is pulled under.
+        // An unplanned region is the consumer's canonical one, read at the consumer's clip ratio as
+        // getImage() reads it.
+        const double clipPar = effect->getRenderMetadata(time, view)->getPixelAspectRatio(inputNb);
+
+        // The input's metadata, read below for the depth to pull it at, is the one of the context
+        // it is pulled under.
         inputContext.install();
 
         {
@@ -465,14 +474,14 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
                              f += 1.) {
                             /// Render the input image with the bit depth of its preference, at the frame read
                             const NodeMetadataConstPtr inputMetadata = inputEffect->getRenderMetadata(f, viewIt->first);
-                            const double inputPar = inputMetadata->getPixelAspectRatio(-1);
                             ImageBitDepthEnum inputPrefDepth = inputMetadata->getBitDepth(-1);
 
                             if (!compsNeeded || compsNeeded->empty()) {
                                 continue;
                             }
 
-                            if (roiIsInRequestPass && !frameArgs->request->getFrameViewCanonicalRoI(f, viewIt->first, &roi)) {
+                            const bool roiIsPlanned = roiIsInRequestPass && frameArgs->request->getFrameViewRequest(f, viewIt->first);
+                            if (roiIsInRequestPass && !roiIsPlanned) {
                                 // The request planned this input under this context at other frames only, as for a Feedback
                                 // iteration a time offset in the body moves. Left to the render action, the input would be
                                 // pulled from inside it, and a chain it drives would render this same effect again.
@@ -491,7 +500,10 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
 
                             const unsigned int upstreamMipmapLevel = useScaleOneInputs ? 0 : originalMipmapLevel;
                             const RenderScale upstreamScale = useScaleOneInputs ? RenderScale::identity : RenderScale::fromMipmapLevel(originalMipmapLevel);
-                            const RectI inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, inputPar);
+                            RectI inputRoIPixelCoords;
+                            if (!roiIsPlanned || !frameArgs->request->getFrameViewPixelRoI(f, viewIt->first, upstreamMipmapLevel, &inputRoIPixelCoords)) {
+                                inputRoIPixelCoords = roi.toPixelEnclosing(upstreamMipmapLevel, clipPar);
+                            }
 
                             std::map<ImageLayerDesc, ImagePtr> inputImgs;
                             {
@@ -543,6 +555,28 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
     return EffectInstance::eRenderRoIRetCodeOk;
 } // EffectInstance::treeRecurseFunctor
 
+RectD
+levelZeroCanonicalWindow(const RectI& pixel,
+                         double par)
+{
+    RectD ret = pixel.toCanonical_noClipping(0, par);
+
+    if (pixel.x1 <= kOfxFlagInfiniteMin) {
+        ret.x1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.y1 <= kOfxFlagInfiniteMin) {
+        ret.y1 = kOfxFlagInfiniteMin;
+    }
+    if (pixel.x2 >= kOfxFlagInfiniteMax) {
+        ret.x2 = kOfxFlagInfiniteMax;
+    }
+    if (pixel.y2 >= kOfxFlagInfiniteMax) {
+        ret.y2 = kOfxFlagInfiniteMax;
+    }
+
+    return ret;
+}
+
 namespace {
 
 /**
@@ -576,7 +610,41 @@ struct RequestPassItem {
     // The context node is visited under, restricted to what its output can read, and its hash.
     RenderContextPtr context;
     U64 contextKey = 0;
+
+    // The pixel aspect ratio roi is read at on the visited node's grid; 0 reads it at the node's own ratio.
+    double readPar = 0.;
 };
+
+int
+saturatedPixelCoordinate(double v)
+{
+    if (v <= kOfxFlagInfiniteMin) {
+        return kOfxFlagInfiniteMin;
+    }
+    if (v >= kOfxFlagInfiniteMax) {
+        return kOfxFlagInfiniteMax;
+    }
+
+    return (int)v;
+}
+
+/**
+ * @brief The pixels roi covers at mipmap level 0 and pixel aspect par, as RectD::toPixelEnclosing() computes them,
+ * except that a side of roi at the infinite flag stays at it and a side past the int range saturates to the flag.
+ **/
+RectI
+levelZeroPixelRoI(const RectD& roi,
+                  double par)
+{
+    RectI ret;
+
+    ret.x1 = (roi.x1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.x1 / par));
+    ret.y1 = (roi.y1 <= kOfxFlagInfiniteMin) ? kOfxFlagInfiniteMin : saturatedPixelCoordinate(std::floor(roi.y1));
+    ret.x2 = (roi.x2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.x2 / par));
+    ret.y2 = (roi.y2 >= kOfxFlagInfiniteMax) ? kOfxFlagInfiniteMax : saturatedPixelCoordinate(std::ceil(roi.y2));
+
+    return ret;
+}
 
 /**
  * @brief A visit of node under context, which it restricts to what node's output can read.
@@ -609,9 +677,9 @@ makeVisitItem(const NodePtr& node,
 typedef std::set<std::tuple<const EffectInstance*, double, int, unsigned int, U64>> WarmedRoDSet;
 
 /**
- * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components, or RoD at the
- * level the effect's own RoD query at rodMipmapLevel forwards to its inputs, are not cached, skipping keys already in
- * warmed.
+ * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components (unless
+ * rodOnly) are not cached, or whose RoD at the level the effect's own RoD query at rodMipmapLevel forwards to its
+ * inputs is not known, skipping keys already in warmed when it is set.
  **/
 void
 collectInputRoDWarmItems(const EffectInstancePtr& effect,
@@ -621,7 +689,8 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                          unsigned int framesNeededMipmapLevel,
                          unsigned int rodMipmapLevel,
                          WarmedRoDSet* warmed,
-                         std::vector<RequestPassItem>* warmItems)
+                         std::vector<RequestPassItem>* warmItems,
+                         bool rodOnly = false)
 {
     const FramesNeededMap framesNeeded = effect->getFramesNeeded_public(hash, time, view, framesNeededMipmapLevel);
     // getRegionOfDefinition_public runs the action at scale 1 for effects without render scale support.
@@ -651,12 +720,11 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                     }
                     RenderContextPtr targetContext;
                     const U64 targetKey = acting ? restrictContextToNode(acting, target->getNode(), &targetContext) : 0;
-                    if (!warmed->insert(std::make_tuple(target.get(), f, viewIt->first.value(), inputLevel, targetKey)).second) {
+                    if (warmed && !warmed->insert(std::make_tuple(target.get(), f, viewIt->first.value(), inputLevel, targetKey)).second) {
                         continue;
                     }
                     const U64 targetHash = target->getRenderHash();
-                    RectD rod;
-                    if ((target->getRegionOfDefinitionFromCache(targetHash, f, inputScale, viewIt->first, &rod, NULL) == eStatusOK) && target->hasComponentsNeededInCache(targetHash, f, viewIt->first)) {
+                    if (target->isRegionOfDefinitionKnown(targetHash, f, inputScale, viewIt->first) && (rodOnly || target->hasComponentsNeededInCache(targetHash, f, viewIt->first))) {
                         continue;
                     }
                     RequestPassItem warmItem;
@@ -691,27 +759,26 @@ deferUnderWarmItems(const RequestPassItem& item,
     return true;
 }
 
+/**
+ * @brief Computes the RoD of the item's effect and, unless rodOnly, its components, once its inputs' are known.
+ **/
 void
-warmRoDItem(const RequestPassItem& item,
-            WarmedRoDSet* warmed,
-            std::vector<RequestPassItem>* stack)
+computeWarmItem(const RequestPassItem& item,
+                bool rodOnly)
 {
     const EffectInstancePtr effect = item.node->getEffectInstance();
     const utilityProfile::Span timed("request_pass_warm_rod", [&item]() { return item.node->getScriptName_mt_safe(); });
     // The effect answers under the context of the consumer that needs its RoD.
     ActionContextScope acting(item.contextKey != 0, item.context);
     const U64 hash = effect->getRenderHash();
-    std::vector<RequestPassItem> warmItems;
-
-    collectInputRoDWarmItems(effect, hash, item.time, item.view, item.mipmapLevel, item.mipmapLevel, warmed, &warmItems);
-    if (deferUnderWarmItems(item, warmItems, stack)) {
-        return;
-    }
 
     RectD rod;
     bool isProjectFormat = false;
-    // A failure is cached too, and the visit that needs this RoD reports it.
+    // A failure is known too, and the visit that needs this RoD reports it.
     ignore_result(effect->getRegionOfDefinition_public(hash, item.time, RenderScale::fromMipmapLevel(item.mipmapLevel), item.view, &rod, &isProjectFormat));
+    if (rodOnly) {
+        return;
+    }
 
     // A consumer's isIdentity and layer queries read these through getPresentLayers, keyed on this effect's own hash.
     EffectInstance::ComponentsNeededMap comps;
@@ -722,6 +789,98 @@ warmRoDItem(const RequestPassItem& item,
     EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
     int passThroughInputNb = -1;
     effect->getComponentsNeededAndProduced_public(hash, item.time, item.view, &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInputNb);
+}
+
+void
+warmRoDItem(const RequestPassItem& item,
+            WarmedRoDSet* warmed,
+            std::vector<RequestPassItem>* stack)
+{
+    std::vector<RequestPassItem> warmItems;
+    {
+        const EffectInstancePtr effect = item.node->getEffectInstance();
+        ActionContextScope acting(item.contextKey != 0, item.context);
+        collectInputRoDWarmItems(effect, effect->getRenderHash(), item.time, item.view, item.mipmapLevel, item.mipmapLevel, warmed, &warmItems);
+    }
+    if (deferUnderWarmItems(item, warmItems, stack)) {
+        return;
+    }
+    computeWarmItem(item, false /*rodOnly*/);
+}
+
+/**
+ * @brief Computes each of roots and every item upstream of them that collectInputRoDWarmItems finds missing, in
+ * post-order: each once, and only after everything it reads, so each computation finds its inputs known and goes one
+ * node deep.
+ **/
+void
+warmUpstreamFirst(std::vector<RequestPassItem> roots,
+                  bool rodOnly)
+{
+    const auto keyOf = [](const RequestPassItem& item) {
+        return WarmedRoDSet::value_type(item.node->getEffectInstance().get(), item.time, item.view.value(), item.mipmapLevel, item.contextKey);
+    };
+    struct Entry {
+        RequestPassItem item;
+        bool expanded;
+    };
+    WarmedRoDSet reached;
+    std::vector<Entry> stack;
+    std::vector<RequestPassItem> inputs;
+
+    for (std::vector<RequestPassItem>::iterator it = roots.begin(); it != roots.end(); ++it) {
+        stack.push_back(Entry { std::move(*it), false });
+    }
+    while (!stack.empty()) {
+        if (stack.back().expanded) {
+            const RequestPassItem item = std::move(stack.back().item);
+            stack.pop_back();
+            computeWarmItem(item, rodOnly);
+            continue;
+        }
+        const RequestPassItem item = stack.back().item;
+        // Reached already, by an item computed before or, through a cycle only, by one this item is upstream of.
+        if (!reached.insert(keyOf(item)).second) {
+            stack.pop_back();
+            continue;
+        }
+        stack.back().expanded = true;
+        inputs.clear();
+        {
+            const EffectInstancePtr effect = item.node->getEffectInstance();
+            ActionContextScope acting(item.contextKey != 0, item.context);
+            collectInputRoDWarmItems(effect, effect->getRenderHash(), item.time, item.view, item.mipmapLevel, item.mipmapLevel, NULL, &inputs, rodOnly);
+        }
+        for (std::vector<RequestPassItem>::iterator it = inputs.begin(); it != inputs.end(); ++it) {
+            stack.push_back(Entry { std::move(*it), false });
+        }
+    }
+}
+
+/**
+ * @brief Whether the RoD of each non-mask input of effect at time, which the default RoD query reads, is known.
+ **/
+bool
+directInputRegionsOfDefinitionKnown(EffectInstance* effect,
+                                    double time,
+                                    ViewIdx view,
+                                    unsigned int mipmapLevel)
+{
+    const unsigned int inputLevel = (effect->supportsRenderScaleMaybe() == EffectInstance::eSupportsNo) ? 0 : mipmapLevel;
+    const RenderScale inputScale = RenderScale::fromMipmapLevel(inputLevel);
+
+    for (int i = 0; i < effect->getNInputs(); ++i) {
+        if (effect->isInputMask(i)) {
+            continue;
+        }
+        const EffectInstancePtr input = effect->getInput(i);
+        const EffectInstancePtr target = input ? input->getNearestNonDisabled(time) : EffectInstancePtr();
+        if (target && !target->isRegionOfDefinitionKnown(target->getRenderHash(), time, inputScale, view)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 RequestPassItem
@@ -881,7 +1040,7 @@ planDeferredContextRequests(const DeferredContextRequest& request,
         contextScope.install(effect, passContextArgs(effect, nodeKey, *found->second, passArgs));
     }
     std::vector<EffectInstance::ContextNodeRequest> contextRequests;
-    effect->getContextNodeRequests(request.time, request.view, request.context, request.fvRequest->finalData.finalRoi, &contextRequests);
+    effect->getContextNodeRequests(request.time, request.view, request.context, request.fvRequest->finalData.actionWindow, &contextRequests);
     std::vector<RequestPassItem> items;
     if (appendContextRequestItems(effect, request.node, request.fvRequest, request.contextKey, request.time, request.view, request.mipmapLevel, contextRequests, true, &items) == eStatusFailed) {
         return eStatusFailed;
@@ -893,26 +1052,26 @@ planDeferredContextRequests(const DeferredContextRequest& request,
 
 // Appends to pieces up to four disjoint rectangles covering a less b.
 void
-appendRectDifference(const RectD& a,
-                     const RectD& b,
-                     std::vector<RectD>* pieces)
+appendRectDifference(const RectI& a,
+                     const RectI& b,
+                     std::vector<RectI>* pieces)
 {
     if (a.isNull()) {
         return;
     }
-    const RectD cut = a.intersect(b);
+    const RectI cut = a.intersect(b);
     if (cut.isNull()) {
         pieces->push_back(a);
 
         return;
     }
-    const RectD candidates[] = {
-        RectD(a.x1, a.y1, a.x2, cut.y1),
-        RectD(a.x1, cut.y2, a.x2, a.y2),
-        RectD(a.x1, cut.y1, cut.x1, cut.y2),
-        RectD(cut.x2, cut.y1, a.x2, cut.y2),
+    const RectI candidates[] = {
+        RectI(a.x1, a.y1, a.x2, cut.y1),
+        RectI(a.x1, cut.y2, a.x2, a.y2),
+        RectI(a.x1, cut.y1, cut.x1, cut.y2),
+        RectI(cut.x2, cut.y1, a.x2, cut.y2),
     };
-    for (const RectD& piece : candidates) {
+    for (const RectI& piece : candidates) {
         if (!piece.isNull()) {
             pieces->push_back(piece);
         }
@@ -933,7 +1092,6 @@ visitRequestPassItem(bool useTransforms,
     const double time = item.time;
     const ViewIdx view = item.view;
     const unsigned int originalMipmapLevel = item.mipmapLevel;
-    const RectD& canonicalRenderWindow = item.roi;
     NodeFrameRequestPtr nodeRequest;
     EffectInstancePtr effect = node->getEffectInstance();
     const auto nodeName = [&node]() { return node->getScriptName_mt_safe(); };
@@ -998,12 +1156,21 @@ visitRequestPassItem(bool useTransforms,
 
     FrameViewRequest* fvRequest = 0;
     NodeFrameViewRequestData::iterator foundFrameView = nodeRequest->frames.find(frameView);
-    double par;
+    NodeMetadataConstPtr renderMetadata;
     {
         const utilityProfile::Span timed("request_pass_metadata", nodeName);
-        par = effect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+        renderMetadata = effect->getRenderMetadata(time, view);
     }
+    const double par = renderMetadata->getPixelAspectRatio(-1);
     EffectInstance::ViewInvarianceLevel viewInvariance = effect->isViewInvariant();
+
+    // A consumer reads this node's pixels at its clip's ratio. The node's own actions answer for
+    // those pixels in its own canonical coordinates; a window read at its own ratio is passed on
+    // unconverted, so that same-ratio regions stay exactly as the consumer asked.
+    const bool readAtOwnRatio = (item.readPar == 0.) || (item.readPar == par);
+    const RectI pixelRenderWindow = levelZeroPixelRoI(item.roi, readAtOwnRatio ? par : item.readPar);
+    const RectD unclippedRenderWindow = readAtOwnRatio ? item.roi : levelZeroCanonicalWindow(pixelRenderWindow, par);
+    RectD canonicalRenderWindow = unclippedRenderWindow;
 
     if ( foundFrameView != nodeRequest->frames.end() ) {
         fvRequest = &foundFrameView->second;
@@ -1043,8 +1210,7 @@ visitRequestPassItem(bool useTransforms,
         fvRequest->globalData.inputIdentityTime = 0.;
         fvRequest->globalData.identityView = view;
 
-
-        const RectI identityRegionPixel = canonicalRenderWindow.toPixelEnclosing(mappedLevel, par);
+        const RectI identityRegionPixel = unclippedRenderWindow.toPixelEnclosing(mappedLevel, par);
 
         if ((view != 0) && (viewInvariance == EffectInstance::eViewInvarianceAllViewsInvariant)) {
             fvRequest->globalData.isIdentity = true;
@@ -1092,17 +1258,26 @@ visitRequestPassItem(bool useTransforms,
 
     assert(fvRequest);
 
+    if (!readAtOwnRatio) {
+        canonicalRenderWindow.clipIfOverlaps(fvRequest->globalData.rod);
+    }
 
-    bool finalRoIEmpty = fvRequest->finalData.finalRoi.isNull();
-    if (!finalRoIEmpty && fvRequest->finalData.finalRoi.contains(canonicalRenderWindow)) {
+    bool finalRoIEmpty = fvRequest->finalData.finalPixelRoI.isNull();
+    const bool actionWindowEmpty = fvRequest->finalData.actionWindow.isNull();
+    if (!finalRoIEmpty && fvRequest->finalData.finalPixelRoI.contains(pixelRenderWindow) && !actionWindowEmpty && fvRequest->finalData.actionWindow.contains(unclippedRenderWindow)) {
         // Do not recurse if the roi did not add anything new to render
         return eStatusOK;
     }
-    const RectD previousFinalRoI = fvRequest->finalData.finalRoi;
-    if (finalRoIEmpty) {
-        fvRequest->finalData.finalRoi = canonicalRenderWindow;
+    if (actionWindowEmpty) {
+        fvRequest->finalData.actionWindow = unclippedRenderWindow;
     } else {
-        fvRequest->finalData.finalRoi.merge(canonicalRenderWindow);
+        fvRequest->finalData.actionWindow.merge(unclippedRenderWindow);
+    }
+    const RectI previousFinalRoI = fvRequest->finalData.finalPixelRoI;
+    if (finalRoIEmpty) {
+        fvRequest->finalData.finalPixelRoI = pixelRenderWindow;
+    } else {
+        fvRequest->finalData.finalPixelRoI.merge(pixelRenderWindow);
     }
     if (newWork) {
         RequestPassNewWork added;
@@ -1110,14 +1285,14 @@ visitRequestPassItem(bool useTransforms,
         added.time = time;
         added.view = view;
         if (finalRoIEmpty) {
-            added.roi = canonicalRenderWindow;
+            added.roi = pixelRenderWindow;
             newWork->push_back(added);
         } else {
             // The final RoI is one bounding rectangle, so what the entry renders anew is the merged rectangle less the
             // previous one, the corner fill of a merge included.
-            std::vector<RectD> pieces;
-            appendRectDifference(fvRequest->finalData.finalRoi, previousFinalRoI, &pieces);
-            for (const RectD& piece : pieces) {
+            std::vector<RectI> pieces;
+            appendRectDifference(fvRequest->finalData.finalPixelRoI, previousFinalRoI, &pieces);
+            for (const RectI& piece : pieces) {
                 added.roi = piece;
                 newWork->push_back(added);
             }
@@ -1132,7 +1307,9 @@ visitRequestPassItem(bool useTransforms,
         if ((fvRequest->globalData.inputIdentityTime != time) || (inputView != view)) {
             fvRequest->walking = true;
             stack->push_back(makeConsumerItem(RequestPassItem::eKindIdentityEdge, fvRequest, node, item.contextKey, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, -2));
-            stack->push_back(makeVisitItem(node, item.context, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, canonicalRenderWindow));
+            RequestPassItem selfVisit = makeVisitItem(node, item.context, fvRequest->globalData.inputIdentityTime, inputView, originalMipmapLevel, unclippedRenderWindow);
+            selfVisit.readPar = par;
+            stack->push_back(selfVisit);
 
             return eStatusOK;
         }
@@ -1151,7 +1328,10 @@ visitRequestPassItem(bool useTransforms,
                 noteContextFanOut(requests, node, item.contextKey == 0);
                 identityContext = identityContexts.front();
             }
-            const RequestPassItem visit = makeVisitItem(inputIdentityNode, identityContext, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, canonicalRenderWindow);
+            // renderRoI hands the identity input the pixels it was asked for, unclipped, so the input
+            // is planned for those pixels: read on this node's grid.
+            RequestPassItem visit = makeVisitItem(inputIdentityNode, identityContext, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, unclippedRenderWindow);
+            visit.readPar = par;
             fvRequest->walking = true;
             stack->push_back(makeConsumerItem(RequestPassItem::eKindIdentityEdge, fvRequest, inputIdentityNode, visit.contextKey, fvRequest->globalData.inputIdentityTime, fvRequest->globalData.identityView, originalMipmapLevel, fvRequest->globalData.identityInputNb));
             stack->push_back(visit);
@@ -1221,6 +1401,8 @@ visitRequestPassItem(bool useTransforms,
             continue;
         }
         const RectD& roi = foundInputRoI->second;
+        // The rotopaint tree (input -1) is pulled by the render action, not read through a clip.
+        const double inputReadPar = (inputNb >= 0) ? renderMetadata->getPixelAspectRatio(inputNb) : 0.;
 
         std::shared_ptr<const std::list<ImageLayerDesc>> compsNeeded;
         EffectInstance::ComponentsNeededMap::const_iterator foundCompsNeeded = neededComps.find(inputNb);
@@ -1240,7 +1422,8 @@ visitRequestPassItem(bool useTransforms,
                         // render and their renderRoI uses this request data.
                         const bool preFetched = nbFramesPreFetched < NATRON_MAX_FRAMES_NEEDED_PRE_FETCHING;
                         for (const RenderContextPtr& inputContext : inputContexts) {
-                            const RequestPassItem visit = makeVisitItem(inputNode, inputContext, f, viewIt->first, upstreamMipmapLevel, roi);
+                            RequestPassItem visit = makeVisitItem(inputNode, inputContext, f, viewIt->first, upstreamMipmapLevel, roi);
+                            visit.readPar = inputReadPar;
                             const U64 inputContextKey = visit.contextKey;
                             inputItems.push_back(visit);
                             if (compsNeeded) {
@@ -1306,6 +1489,7 @@ runRequestPass(bool useTransforms,
     // run on pool threads with default-sized stacks.
     std::vector<RequestPassItem> stack;
     WarmedRoDSet warmed;
+    const EffectInstance::RegionOfDefinitionFailureScope failures;
     // The frame args the pass runs each entry under a nonzero context key under. Kept apart from
     // the frame's, which are made from the finished entries.
     ContextFrameArgsMap passArgs;
@@ -1598,27 +1782,44 @@ EffectInstance::computeRequestPass(double time,
         reportContextCount(treeRoot, request);
     }
 
-    //For all frame/view pair and for each node, compute the final roi as being the bounding box of all successive requests
-    /*for (FrameRequestMap::iterator it = request.begin(); it != request.end(); ++it) {
-        for (NodeFrameViewRequestData::iterator it2 = it->second->frames.begin(); it2 != it->second->frames.end(); ++it2) {
-            const std::list<std::pair<RectD, FrameViewPerRequestData> >& rois = it2->second.requests;
-            bool finalRoISet = false;
-            for (std::list<std::pair<RectD, FrameViewPerRequestData> >::const_iterator it3 = rois.begin(); it3 != rois.end(); ++it3) {
-                if (finalRoISet) {
-                    if ( !it3->first.isNull() ) {
-                        it2->second.finalData.finalRoi.merge(it3->first);
-                    }
-                } else {
-                    finalRoISet = true;
-                    if ( !it3->first.isNull() ) {
-                        it2->second.finalData.finalRoi = it3->first;
-                    }
-                }
-            }
-        }
-    }*/
-
     return eStatusOK;
+}
+
+void
+EffectInstance::warmRegionsOfDefinition(double time,
+                                        ViewIdx view,
+                                        unsigned int mipmapLevel,
+                                        const NodePtr& treeRoot)
+{
+    if (!treeRoot || !treeRoot->getEffectInstance()) {
+        return;
+    }
+    // No context of its own: the root answers under whatever context the caller's own query on it runs under.
+    RequestPassItem root;
+    root.kind = RequestPassItem::eKindWarmRoD;
+    root.node = treeRoot;
+    root.time = time;
+    root.view = view;
+    root.mipmapLevel = mipmapLevel;
+
+    const RegionOfDefinitionFailureScope failures;
+    warmUpstreamFirst(std::vector<RequestPassItem>(1, root), false /*rodOnly*/);
+}
+
+void
+EffectInstance::warmInputRegionsOfDefinition(U64 hash,
+                                             double time,
+                                             ViewIdx view,
+                                             unsigned int mipmapLevel)
+{
+    // Within one of this effect's own actions, warming would run its frames-needed action nested in that one.
+    if ((getRecursionLevel() != 0) || directInputRegionsOfDefinitionKnown(this, time, view, mipmapLevel)) {
+        return;
+    }
+
+    std::vector<RequestPassItem> roots;
+    collectInputRoDWarmItems(shared_from_this(), hash, time, view, mipmapLevel, mipmapLevel, NULL, &roots, true /*rodOnly*/);
+    warmUpstreamFirst(std::move(roots), true /*rodOnly*/);
 }
 
 StatusEnum
@@ -1741,6 +1942,142 @@ FrameRequestMap::getContextArgs(const NodeCtxKey& key) const
     return (found == contextArgs->end()) ? ParallelRenderArgsPtr() : found->second;
 }
 
+namespace {
+// kept with what context holds of every variable that a path expanding a kept string goes
+// through. The read-sets close over the project's values only, so a variable that only a value
+// set downstream spells would be dropped and the path would expand it to the project's value. A
+// kept binding of a project variable is a value that may spell any of them at some time, so all
+// that context holds are kept with it.
+RenderContextPtr
+withSpelledVariables(const RenderContextPtr& context,
+                     const RenderContextPtr& kept,
+                     const NodePtr& node)
+{
+    std::vector<std::string> texts;
+    std::vector<std::string> bound;
+    for (const RenderContext::Entry& entry : kept->entries()) {
+        if (!entry.first.ns.empty()) {
+            continue;
+        }
+        if (const std::string* text = std::get_if<std::string>(&entry.second)) {
+            if (text->find('[') != std::string::npos) {
+                texts.push_back(*text);
+            }
+        } else if (std::holds_alternative<RenderContextBinding>(entry.second)) {
+            bound.push_back(entry.first.name);
+        }
+    }
+    if (texts.empty() && bound.empty()) {
+        return kept;
+    }
+    const AppInstancePtr app = node->getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!project) {
+        return kept;
+    }
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+
+    RenderContext::Builder builder(kept);
+    bool added = false;
+    std::set<std::string> visited;
+    const auto keep = [&](const std::string& name) {
+        if (!visited.insert(name).second) {
+            return;
+        }
+        const RenderContextName plain = RenderContextName::plain(name);
+        const RenderContextValue* value = context->find(plain);
+        if (!value) {
+            // The project's value is what expands; it may spell more.
+            std::map<std::string, std::string>::const_iterator found = env.find(name);
+            if (found != env.end()) {
+                texts.push_back(found->second);
+            }
+
+            return;
+        }
+        if (!kept->find(plain)) {
+            builder.set(plain, *value);
+            const RenderContextName labelsName = RenderContextName::choiceLabels(name);
+            if (const RenderContextValue* labels = context->find(labelsName)) {
+                builder.set(labelsName, *labels);
+            }
+            added = true;
+        }
+        if (const std::string* text = std::get_if<std::string>(value)) {
+            texts.push_back(*text);
+        } else if (std::holds_alternative<RenderContextBinding>(*value)) {
+            bound.push_back(name);
+        }
+    };
+    bool allKept = false;
+    while (!texts.empty() || !bound.empty()) {
+        if (!bound.empty()) {
+            const bool projectVariable = env.find(bound.back()) != env.end();
+            bound.pop_back();
+            if (projectVariable && !allKept) {
+                allKept = true;
+                for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+                    keep(it->first);
+                }
+            }
+            continue;
+        }
+        const std::string text = texts.back();
+        texts.pop_back();
+        for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {
+            if (text.find('[' + it->first + ']') != std::string::npos) {
+                keep(it->first);
+            }
+        }
+    }
+
+    return added ? builder.build() : kept;
+} // withSpelledVariables
+
+// kept with RenderContextName::fileStamps() set to the stamps of the files the node and its
+// upstream read at a path kept changes, or without it when there are none. The base paths' stamps
+// are in the node hashes already; these are not, so without them a file edited at an overridden
+// path would be served stale from a persistent cache.
+RenderContextPtr
+withFileStamps(const RenderContextPtr& kept,
+               const NodePtr& node)
+{
+    const RenderContextName stampsName = RenderContextName::fileStamps();
+    bool setsPlainVariable = false;
+    for (const RenderContext::Entry& entry : kept->entries()) {
+        if (entry.first.ns.empty()) {
+            setsPlainVariable = true;
+            break;
+        }
+    }
+    std::map<std::string, U64> stamps;
+    if (setsPlainVariable) {
+        const std::shared_ptr<const std::vector<KnobFileWPtr>> files = node->getUpstreamPathVariableFiles();
+        for (const KnobFileWPtr& weakFile : *files) {
+            if (const KnobFilePtr file = weakFile.lock()) {
+                file->appendContextFileStamps(kept, &stamps);
+            }
+        }
+    }
+    if (stamps.empty()) {
+        if (!kept->find(stampsName)) {
+            return kept;
+        }
+        RenderContextPtr without = RenderContext::Builder(kept).erase(stampsName).build();
+
+        return without;
+    }
+    ContentHasher h;
+    for (std::map<std::string, U64>::const_iterator it = stamps.begin(); it != stamps.end(); ++it) {
+        h.appendString(it->first);
+        h.appendU64(it->second);
+    }
+
+    return RenderContext::Builder(kept).set(stampsName, RenderContextValue((std::int64_t)h.finalize())).build();
+}
+} // anonymous namespace
+
 U64
 restrictContextToNode(const RenderContextPtr& context,
                       const NodePtr& node,
@@ -1756,8 +2093,13 @@ restrictContextToNode(const RenderContextPtr& context,
     if (!reads) {
         return 0;
     }
-    const RenderContextPtr kept = context->restrictTo(*reads);
+    RenderContextPtr kept = context->restrictTo(*reads);
     if (!kept || kept->isEmpty()) {
+        return 0;
+    }
+    kept = withSpelledVariables(context, kept, node);
+    kept = withFileStamps(kept, node);
+    if (kept->isEmpty()) {
         return 0;
     }
     if (restricted) {
@@ -1978,17 +2320,58 @@ InputContextArgs::install()
     }
 }
 
+RectI
+downscalePlannedPixelRoI(const RectI& pixel,
+                         unsigned int level)
+{
+    // Rounding x2 and y2 up adds 2^level - 1 first, which would overflow a side that close to the flag.
+    const int upperLimit = kOfxFlagInfiniteMax - ((1 << level) - 1);
+    const bool x1Infinite = pixel.x1 <= kOfxFlagInfiniteMin;
+    const bool y1Infinite = pixel.y1 <= kOfxFlagInfiniteMin;
+    const bool x2Infinite = pixel.x2 >= upperLimit;
+    const bool y2Infinite = pixel.y2 >= upperLimit;
+    RectI finite = pixel;
+    if (x1Infinite) {
+        finite.x1 = 0;
+    }
+    if (y1Infinite) {
+        finite.y1 = 0;
+    }
+    if (x2Infinite) {
+        finite.x2 = 0;
+    }
+    if (y2Infinite) {
+        finite.y2 = 0;
+    }
+    RectI ret = finite.downscalePowerOfTwoSmallestEnclosing(level);
+    if (x1Infinite) {
+        ret.x1 = kOfxFlagInfiniteMin;
+    }
+    if (y1Infinite) {
+        ret.y1 = kOfxFlagInfiniteMin;
+    }
+    if (x2Infinite) {
+        ret.x2 = kOfxFlagInfiniteMax;
+    }
+    if (y2Infinite) {
+        ret.y2 = kOfxFlagInfiniteMax;
+    }
+
+    return ret;
+}
+
 bool
-NodeFrameRequest::getFrameViewCanonicalRoI(double time,
-                                           ViewIdx view,
-                                           RectD* roi) const
+NodeFrameRequest::getFrameViewPixelRoI(double time,
+                                       ViewIdx view,
+                                       unsigned int level,
+                                       RectI* roi) const
 {
     const FrameViewRequest* fv = getFrameViewRequest(time, view);
 
     if (!fv) {
         return false;
     }
-    *roi = fv->finalData.finalRoi;
+    *roi = downscalePlannedPixelRoI(fv->finalData.finalPixelRoI, level);
 
     return true;
 }
@@ -2097,15 +2480,15 @@ ParallelRenderArgsSetter::setMetadataSnapshotHookForTests(const MetadataSnapshot
 }
 
 /**
- * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
- * also may be recursive)
+ * @brief Adds node and the nodes its expressions depend on to finalNodes. Returns whether the walk should go on to
+ * node's inputs: false when node is not created or was already walked.
  **/
-static void
-getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
-                                                      FindDependenciesMap& finalNodes)
+static bool
+enterUpstreamDependencyNode(const NodePtr& node,
+                            FindDependenciesMap& finalNodes)
 {
     if ( !node || !node->isNodeCreated() ) {
-        return;
+        return false;
     }
 
     {
@@ -2114,7 +2497,7 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
             if (found->second.recursed) {
                 ++found->second.visitCounter;
 
-                return;
+                return false;
             }
             finalNodes.erase(found);
         }
@@ -2143,19 +2526,58 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
         finalNodes.insert(std::make_pair(dep, n));
     }
 
-    int maxInputs = node->getNInputs();
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inputNode = node->getInput(i);
-        if (inputNode) {
-            getAllUpstreamNodesRecursiveWithDependencies_internal(inputNode, finalNodes);
-        }
-    }
+    return true;
+}
 
-    // An identity of an internal source renders it in place of any input, so the source needs
-    // the frame args its inputs get.
-    const EffectInstancePtr internalSource = node->getEffectInstance()->getInternalIdentitySource();
-    if (internalSource) {
-        getAllUpstreamNodesRecursiveWithDependencies_internal(internalSource->getNode(), finalNodes);
+/**
+ * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
+ * also may be recursive)
+ **/
+static void
+getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& root,
+                                                      FindDependenciesMap& finalNodes)
+{
+    // Iterative pre-order walk: a chain of tens of thousands of nodes must not grow the scheduler thread's stack.
+    struct Frame {
+        NodePtr node;
+        int nextInput;
+        int maxInputs;
+        bool internalDone;
+    };
+    std::vector<Frame> stack;
+
+    if (!enterUpstreamDependencyNode(root, finalNodes)) {
+        return;
+    }
+    stack.push_back(Frame { root, 0, root->getNInputs(), false });
+
+    while (!stack.empty()) {
+        NodePtr child;
+        {
+            Frame& top = stack.back();
+            if (top.nextInput < top.maxInputs) {
+                child = top.node->getInput(top.nextInput);
+                ++top.nextInput;
+                if (!child) {
+                    continue;
+                }
+            } else if (!top.internalDone) {
+                top.internalDone = true;
+                // An identity of an internal source renders it in place of any input, so the source needs
+                // the frame args its inputs get.
+                const EffectInstancePtr internalSource = top.node->getEffectInstance()->getInternalIdentitySource();
+                if (!internalSource) {
+                    continue;
+                }
+                child = internalSource->getNode();
+            } else {
+                stack.pop_back();
+                continue;
+            }
+        }
+        if (enterUpstreamDependencyNode(child, finalNodes)) {
+            stack.push_back(Frame { child, 0, child->getNInputs(), false });
+        }
     }
 } // getAllUpstreamNodesRecursiveWithDependencies_internal
 
@@ -2176,19 +2598,9 @@ ParallelRenderArgsSetter::ParallelRenderArgsSetter(double time,
 {
     assert(treeRoot);
 
-    OSGLContextPtr glContext;
-    if (setUpstreamArgs) {
-        try {
-            glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
-        } catch (const std::exception& /*e*/) {
-        }
-    }
-
-    _openGLContext = glContext;
-
     ArgsInstallSequence installSequence;
     buildArgsMap(time, view, isRenderUserInteraction, isSequential, abortInfo, treeRoot, textureIndex, timeline,
-                 activeRotoPaintNode, isAnalysis, draftMode, stats, setUpstreamArgs, glContext, &_installedArgs, &installSequence, &nodes);
+                 activeRotoPaintNode, isAnalysis, draftMode, stats, setUpstreamArgs, &_installedArgs, &installSequence, &nodes);
     FrameArgsToken::Pushes pushes;
     pushes.reserve(installSequence.size());
     for (ArgsInstallSequence::const_iterator it = installSequence.begin(); it != installSequence.end(); ++it) {
@@ -2211,7 +2623,6 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                                        bool draftMode,
                                        const RenderStatsPtr& stats,
                                        bool setUpstreamArgs,
-                                       const OSGLContextPtr& glContext,
                                        std::map<NodePtr, ParallelRenderArgsPtr>* out,
                                        ArgsInstallSequence* installSequence,
                                        NodesList* collectedNodes)
@@ -2236,8 +2647,35 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
         }
     };
 
-    std::map<const EffectInstance*, bool> frameVaryingMemo;
+    // Only nodes the render pulls through inputs get the frame-varying value and a snapshot: walking upstream of an
+    // expression dependency, or of the lone root when upstream args are skipped, would visit nodes this setter never
+    // collected.
     std::set<NodePtr> renderedNodes;
+    if (setUpstreamArgs) {
+        for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
+            if (!it->second.recursed) {
+                continue;
+            }
+            renderedNodes.insert(it->first);
+            RotoContextPtr roto = it->first->getRotoContext();
+            if (roto) {
+                NodesList rotoPaintNodes;
+                roto->getRotoPaintTreeNodes(&rotoPaintNodes);
+                renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
+            }
+        }
+    }
+    const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
+    // Cold, a node's time-invariant metadata derives its inputs' first, recursing the depth of the graph; the
+    // frame-varying walk below reads it for every node it reaches.
+    for (std::vector<NodePtr>::const_iterator it = order.begin(); it != order.end(); ++it) {
+        const EffectInstancePtr effect = (*it)->getEffectInstance();
+        if (effect) {
+            ignore_result(effect->getTimeInvariantMetadata());
+        }
+    }
+
+    std::map<const EffectInstance*, bool> frameVaryingMemo;
     for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
 
         const NodePtr& node = it->first;
@@ -2260,16 +2698,12 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
         {
             U64 nodeHash = node->getHashValue();
             nodeArgs = liveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash,
-                                                              abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
+                                                              abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
             add(node, nodeArgs);
         }
-        // Only nodes the render pulls through inputs get the value: walking upstream of an expression dependency, or
-        // of the lone root when upstream args are skipped, would visit nodes this setter never collected.
         if (setUpstreamArgs && it->second.recursed) {
             nodeArgs->isFrameVaryingOrAnimated = liveInstance->isFrameVaryingOrAnimated_Recursive(&frameVaryingMemo);
             nodeArgs->frameVaryingComputed = true;
-            renderedNodes.insert(node);
-            renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
         }
         for (NodesList::iterator it2 = rotoPaintNodes.begin(); it2 != rotoPaintNodes.end(); ++it2) {
             U64 nodeHash = (*it2)->getHashValue();
@@ -2279,7 +2713,7 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
             (*it2)->getOutputs_mt_safe(outputs);
             int visitsCounter = (int)outputs.size();
 
-            add(*it2, (*it2)->getEffectInstance()->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, visitsCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, activeRotoPaintNode && (*it2)->isDuringPaintStrokeCreation(), NodesList(), (*it2)->getCurrentRenderThreadSafety(), (*it2)->getCurrentOpenGLRenderSupport(), draftMode, stats));
+            add(*it2, (*it2)->getEffectInstance()->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, visitsCounter, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, activeRotoPaintNode && (*it2)->isDuringPaintStrokeCreation(), NodesList(), (*it2)->getCurrentRenderThreadSafety(), (*it2)->getCurrentOpenGLRenderSupport(), draftMode, stats));
         }
 
         if ( node->isMultiInstance() ) {
@@ -2295,7 +2729,7 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                 assert(childLiveInstance);
                 RenderSafetyEnum childSafety = (*it2)->getCurrentRenderThreadSafety();
                 PluginOpenGLRenderSupport childGlSupport = (*it2)->getCurrentOpenGLRenderSupport();
-                add(*it2, childLiveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, false, NodesList(), childSafety, childGlSupport, draftMode, stats));
+                add(*it2, childLiveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, false, NodesList(), childSafety, childGlSupport, draftMode, stats));
             }
         }
     }
@@ -2303,7 +2737,6 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
     // Only for a frame that renders upstream: the setters giving args to the root alone do not
     // render it through these args, and a query they make is answered live.
     if (setUpstreamArgs && !renderedNodes.empty()) {
-        const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
         std::vector<NodePtr> moved;
         snapshotMetadata(time, view, order, *out, &moved);
         for (int retry = 0; !moved.empty() && (retry < kMaxMetadataSnapshotRetries); ++retry) {
@@ -2389,20 +2822,10 @@ ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
 ParallelRenderArgsSetter::ParallelRenderArgsSetter(const std::shared_ptr<std::map<NodePtr, ParallelRenderArgsPtr>>& args)
     : argsMap(args)
 {
-    // Ensure this thread gets an OpenGL context for the render of the frame
-    OSGLContextPtr glContext;
-
-    try {
-        glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
-        _openGLContext = glContext;
-    } catch (...) {
-    }
-
     if (args) {
         FrameArgsToken::Pushes pushes;
         pushes.reserve(argsMap->size());
         for (std::map<NodePtr, ParallelRenderArgsPtr>::iterator it = argsMap->begin(); it != argsMap->end(); ++it) {
-            it->second->openGLContext = glContext;
             pushes.push_back(std::make_pair(it->first->getEffectInstance().get(), it->second));
         }
         _tokens.push_back(FrameArgsToken(pushes));
@@ -2421,12 +2844,6 @@ ParallelRenderArgsSetter::~ParallelRenderArgsSetter()
     while (!_tokens.empty()) {
         _tokens.pop_back();
     }
-
-    OSGLContextPtr glContext = _openGLContext.lock();
-    if (glContext) {
-        // This render is going to end, release the OpenGL context so that another frame render may use it
-        appPTR->getGPUContextPool()->releaseGLContextFromRender(glContext);
-    }
 }
 
 ParallelRenderArgs::ParallelRenderArgs()
@@ -2440,7 +2857,6 @@ ParallelRenderArgs::ParallelRenderArgs()
     , visitsCount(0)
     , rotoPaintNodes()
     , stats()
-    , openGLContext()
     , textureIndex(0)
     , currentThreadSafety(eRenderSafetyInstanceSafe)
     , currentOpenglSupport(ePluginOpenGLRenderSupportNone)

@@ -469,6 +469,12 @@ namespace {
         if (entry.context) {
             h.appendString("context");
         }
+        if (entry.componentPart.part != SceneComponentPart::eComponentPartNone) {
+            h.appendString("componentPart");
+            h.appendU64(static_cast<U64>(entry.componentPart.part));
+            h.appendString(entry.componentPart.variantSet);
+            h.appendString(entry.componentPart.variantName);
+        }
         if (entry.region) {
             h.appendString("region");
             h.appendU64(entry.region->id);
@@ -700,6 +706,24 @@ markContext(const ScenePayload& payload)
     return result;
 }
 
+ScenePayload
+tagComponentPart(const ScenePayload& payload,
+                 const SceneComponentPart& part)
+{
+    const std::vector<const ScenePayloadImpl*> links = getStackLinks(payload);
+
+    if (links.empty() || !links.back()->top.layer || (links.back()->top.componentPart == part)) {
+        return payload;
+    }
+    SceneLayerEntry entry = links.back()->top;
+    entry.componentPart = part;
+    ScenePayload result = appendRaw(stackPrefix(payload, links.size() - 1), entry, links.back()->openRegions);
+    std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
+    imp->metadata = payload.getMetadata();
+
+    return ScenePayload(imp);
+}
+
 bool
 hasContext(const ScenePayload& payload)
 {
@@ -715,10 +739,19 @@ hasContext(const ScenePayload& payload)
 ScenePayload
 stripContext(const ScenePayload& payload)
 {
+    return stripEntries(payload, [](const SceneLayerEntry& entry) {
+        return entry.context;
+    });
+}
+
+ScenePayload
+stripEntries(const ScenePayload& payload,
+             const std::function<bool(const SceneLayerEntry&)>& drop)
+{
     ScenePayload result;
 
     for (const SceneLayerEntry& entry : getLayers(payload)) {
-        if (!entry.context) {
+        if (!drop(entry)) {
             result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
         }
     }
@@ -1904,6 +1937,16 @@ selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                            errorMessage,
                            std::function<bool()>(),
                            traverseInstanceProxies ? PXR_NS::UsdTraverseInstanceProxies() : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate));
+}
+
+bool
+selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
+                         const std::string& expression,
+                         std::vector<PXR_NS::SdfPath>* paths,
+                         std::string* errorMessage,
+                         const PXR_NS::Usd_PrimFlagsPredicate& predicate)
+{
+    return selectPrimsImpl(stage, expression, paths, errorMessage, std::function<bool()>(), predicate);
 }
 
 bool
@@ -5185,6 +5228,7 @@ SceneLayerMemo::produce(const Key& key,
         entry.hash = layerHash;
         // Where the layer sits in the stack is not content: appendEntry() places it afresh.
         entry.context = false;
+        entry.componentPart = SceneComponentPart();
         entry.region.reset();
         entry.sealed = false;
         entry.mergeTop = false;

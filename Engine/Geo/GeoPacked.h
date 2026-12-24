@@ -85,6 +85,13 @@ inline constexpr const char* kGeoPackedUSDParentXformAttr = "packedUSDParentXfor
 inline constexpr const char* kGeoViewportLodAttr = "viewportlod";
 
 /**
+ * @brief A detail string-array attribute listing every USD prim a read turned into geometry,
+ * packed or not. Merging details unions it, so that a prim missing from every input's geometry
+ * is known to have been removed rather than never read.
+ **/
+inline constexpr const char* kGeoUsdReadPrimsAttr = "usdreadprims";
+
+/**
  * @brief Appends one packed geometry primitive per pivot point, all embedding @p contained,
  * with local bounds taken from the contained detail's points and nested packed primitives.
  * @p transforms holds one matrix per pivot. Returns the first new primitive offset; the new

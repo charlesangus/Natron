@@ -98,9 +98,10 @@ public:
                        "the primitives. Vertex normals keep edges sharper than the cusp angle "
                        "hard. Polygons face the side from which their vertices turn "
                        "counter-clockwise.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoNormals.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

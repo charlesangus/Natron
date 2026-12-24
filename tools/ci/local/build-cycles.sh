@@ -17,9 +17,16 @@
 # blender/lib-* precompiled library submodules are never fetched (the archive does not carry them),
 # which is what puts Cycles on that system-library path.
 #
-# Required environment: NATRON_CYCLES_REPO (the GitHub repository's https URL, no trailing slash),
-# NATRON_CYCLES_COMMIT (a full commit SHA), NATRON_CYCLES_SHA256 (of the GitHub commit archive).
-# Optional: NATRON_CYCLES_OIDN (ON/OFF, default ON) for the OpenImageDenoise denoiser.
+# The Cycles commit archive and the OpenVDB release are the cycles and openvdb-nanovdb pins of
+# deps/pins-image.json, fetched with deps/fetch.py.
+#
+# Required environment: NATRON_DEPS_FETCH (the path of fetch.py). Optional: NATRON_DEPS_PINS (the
+# pins files, default pins-image.json next to fetch.py), NATRON_DEPS_MIRROR_ONLY (see fetch.py),
+# NATRON_CYCLES_OIDN (ON/OFF, default ON) for the OpenImageDenoise denoiser.
+#
+# The headers of src/ stay in the image at /usr/local/share/cycles-src, so Natron's shader manifest
+# dump tool (tools/shaders/dump_cycles_manifest.cpp) can be built against the same Cycles commit as
+# hdCycles; tools/shaders/check_manifest_drift.sh uses them.
 #
 # NanoVDB is header-only and the image's OpenVDB install leaves its headers out, so they come from
 # the OpenVDB release the image's libopenvdb.so.13.0 was built from (Apache-2.0, like OpenVDB) and
@@ -28,11 +35,10 @@
 
 set -euo pipefail
 
-repo="${NATRON_CYCLES_REPO:?}"
-commit="${NATRON_CYCLES_COMMIT:?}"
-sha256="${NATRON_CYCLES_SHA256:?}"
+fetch="${NATRON_DEPS_FETCH:?}"
+NATRON_DEPS_PINS="${NATRON_DEPS_PINS:-$(dirname "$fetch")/pins-image.json}"
+export NATRON_DEPS_PINS
 oidn="${NATRON_CYCLES_OIDN:-ON}"
-url="${repo}/archive/${commit}.tar.gz"
 
 usd_prefix=/usr/local
 plugin_dir="${usd_prefix}/plugin/usd"
@@ -46,20 +52,29 @@ fail() {
 test -f "${usd_prefix}/pxrConfig.cmake" || fail "${usd_prefix}/pxrConfig.cmake is missing; OpenUSD is not installed under ${usd_prefix}"
 test -f "${plugin_dir}/plugInfo.json" || fail "${plugin_dir}/plugInfo.json is missing; USD's plug-in directory is not where expected"
 
-# Fetches $1 to $2. wget --tries covers dropped connections; the outer loop also retries a whole
-# failed transfer (a refused connection or a server error), which a CI runner's network sees often.
-download() {
-    local attempt
-    for attempt in 1 2 3; do
-        if wget -q --tries=3 --timeout=60 -O "$2" "$1"; then
-            return 0
-        fi
-        echo "build-cycles.sh: download of $1 failed (attempt ${attempt} of 3)" >&2
-        sleep $((attempt * 10))
-    done
-    echo "build-cycles.sh: could not download $1" >&2
-    return 1
+pin_field() {
+    python3 -I -c '
+import json, sys
+name, field, files = sys.argv[1], sys.argv[2], sys.argv[3]
+for path in files.split(","):
+    with open(path) as f:
+        for entry in json.load(f):
+            if entry["name"] == name:
+                value = entry[field]
+                print("\n".join(value) if isinstance(value, list) else value)
+                sys.exit(0)
+sys.exit("no pin named %s in %s" % (name, files))
+' "$1" "$2" "$NATRON_DEPS_PINS"
 }
+
+url="$(pin_field cycles url)"
+sha256="$(pin_field cycles sha256)"
+repo="${url%/archive/*}"
+commit="${url##*/}"
+commit="${commit%.tar.gz}"
+if [ "$repo" = "$url" ] || ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+    fail "the cycles pin's url ${url} is not <repository>/archive/<full commit SHA>.tar.gz"
+fi
 
 work="$(mktemp -d /tmp/cycles-build.XXXXXX)"
 src="${work}/src"
@@ -67,9 +82,7 @@ build="${work}/build"
 helpers="${work}/cmake"
 mkdir -p "$src" "$build" "${helpers}/ocio" "${helpers}/no-epoxy"
 
-download "$url" "${work}/cycles.tar.gz"
-echo "${sha256}  ${work}/cycles.tar.gz" | sha256sum -c - || fail "${url} does not match NATRON_CYCLES_SHA256 ${sha256}"
-tar -xzf "${work}/cycles.tar.gz" -C "$src" --strip-components=1
+python3 -I "$fetch" cycles "$src" --extract
 test -f "${src}/src/hydra/plugInfo.json" || fail "the Cycles archive has no src/hydra/plugInfo.json; ${commit} is not a Cycles source with the Hydra delegate"
 
 # OpenUSD 26.08 (hd API 103, pxr/imaging/hd/version.h) dropped HdRendererPlugin::IsSupported(bool),
@@ -100,24 +113,21 @@ grep -q '"priority": 99' "$cycles_plug_info" ||
 # conversion compiles against the image's OpenVDB headers. FindUSDPixar.cmake forces
 # WITH_CYCLES_NANOVDB off whenever it takes libraries from USD's directory, on the assumption that
 # NanoVDB is missing there; that override is dropped so the headers below are used.
-nanovdb_version=13.0.0
-nanovdb_sha256=4d6a91df5f347017496fe8d22c3dbb7c4b5d7289499d4eb4d53dd2c75bb454e1
+nanovdb_version="$(pin_field openvdb-nanovdb version)"
+nanovdb_sha256="$(pin_field openvdb-nanovdb sha256)"
+nanovdb_url="$(pin_field openvdb-nanovdb url)"
 openvdb_version_h="${usd_prefix}/include/openvdb/version.h"
 # The headers must match the installed OpenVDB; under set -e a bare grep would stop the build with
 # no word on why, so a mismatch names both versions.
 openvdb_installed="$(sed -nE 's/^#[[:space:]]*define[[:space:]]+OPENVDB_LIBRARY_(MAJOR|MINOR|PATCH)_VERSION_NUMBER[[:space:]]+([0-9]+)[[:space:]]*$/\2/p' "$openvdb_version_h" 2>/dev/null | paste -sd. - || true)"
 if [ "$openvdb_installed" != "$nanovdb_version" ]; then
-    echo "build-cycles.sh: NanoVDB ${nanovdb_version} needs OpenVDB ${nanovdb_version}, but ${openvdb_version_h} declares '${openvdb_installed:-no version}'; update nanovdb_version and nanovdb_sha256 to the image's OpenVDB" >&2
+    echo "build-cycles.sh: NanoVDB ${nanovdb_version} needs OpenVDB ${nanovdb_version}, but ${openvdb_version_h} declares '${openvdb_installed:-no version}'; update the openvdb-nanovdb pin to the image's OpenVDB" >&2
     exit 1
 fi
 nanovdb_root="${work}/nanovdb"
 mkdir -p "${nanovdb_root}/include"
-download "https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v${nanovdb_version}.tar.gz" \
-    "${work}/openvdb.tar.gz"
-echo "${nanovdb_sha256}  ${work}/openvdb.tar.gz" | sha256sum -c - ||
-    fail "the OpenVDB ${nanovdb_version} archive does not match ${nanovdb_sha256}"
-tar -xzf "${work}/openvdb.tar.gz" -C "${nanovdb_root}/include" --strip-components=2 \
-    "openvdb-${nanovdb_version}/nanovdb/nanovdb"
+python3 -I "$fetch" openvdb-nanovdb "${work}/openvdb" --extract --only "openvdb-${nanovdb_version}/nanovdb/nanovdb"
+mv "${work}/openvdb/openvdb-${nanovdb_version}/nanovdb/nanovdb" "${nanovdb_root}/include/nanovdb"
 test -f "${nanovdb_root}/include/nanovdb/NanoVDB.h" ||
     fail "the OpenVDB ${nanovdb_version} archive has no nanovdb/nanovdb/NanoVDB.h"
 test -f "${nanovdb_root}/include/nanovdb/tools/CreateNanoGrid.h" ||
@@ -239,12 +249,22 @@ cat >"${plugin_dir}/hdCycles/SOURCE" <<EOF
 hdCycles is built from ${repo}, commit ${commit}
 (${url}, SHA-256 ${sha256}), with the build-time patches in Natron's tools/ci/local/build-cycles.sh.
 It compiles in the NanoVDB headers of OpenVDB ${nanovdb_version}
-(https://github.com/AcademySoftwareFoundation/openvdb/archive/refs/tags/v${nanovdb_version}.tar.gz,
+(${nanovdb_url},
 SHA-256 ${nanovdb_sha256}), licensed under the Apache License 2.0.
 Cycles is licensed under the Apache License 2.0 (LICENSE). src/session/IMB_deep_sample.hh and
 src/session/IMB_deep_sample_merge.hh are Blender code under the GNU GPL version 2 or later.
+src/hydra/natron/HydraDeepBuffer.h is Natron code under the GNU GPL version 2 or later.
 EOF
 chmod 0644 "${plugin_dir}/hdCycles/SOURCE"
+
+headers=/usr/local/share/cycles-src
+install -d "$headers"
+(cd "$src" && find src -type f \( -name '*.h' -o -name '*.hh' \) -print0 |
+    xargs -0 -I{} install -D -m 0644 {} "${headers}/{}")
+install -m 0644 "${src}/LICENSE" "${headers}/LICENSE"
+install -m 0644 "${plugin_dir}/hdCycles/SOURCE" "${headers}/SOURCE"
+test -f "${headers}/src/graph/node_type.h" || fail "${headers}/src/graph/node_type.h is missing; the Cycles headers did not install"
+du -sh "$headers"
 installed_plug_info="${plugin_dir}/hdCycles/resources/plugInfo.json"
 grep -q '"LibraryPath": "../hdCycles.so"' "$installed_plug_info" ||
     fail "${installed_plug_info} does not point LibraryPath at ../hdCycles.so"

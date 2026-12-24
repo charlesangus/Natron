@@ -169,7 +169,7 @@ struct KernelFilmScatterParams {
     std::uint32_t width;
     std::uint32_t count;
     std::uint32_t background;
-    std::uint32_t padding1;
+    std::uint32_t additive;
 };
 
 struct KernelFilmPackParams {
@@ -258,7 +258,7 @@ static_assert(sizeof(KernelFilmPickParams) == utility_film_pick_push_bytes);
 static_assert(sizeof(KernelFilmIdsParams) == utility_film_ids_push_bytes);
 static_assert(sizeof(KernelFilmAovPackParams) == utility_film_aov_pack_push_bytes);
 static_assert(utility_film_ids_storage_buffers == 2 && utility_film_aov_pack_storage_buffers == 4);
-static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 5 && utility_film_pack_storage_buffers == 2 && utility_film_pick_storage_buffers == 6);
+static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 6 && utility_film_pack_storage_buffers == 2 && utility_film_pick_storage_buffers == 6);
 
 gpu::GpuStatus
 failure(const std::string& message)
@@ -1308,6 +1308,44 @@ UtilityDeviceAovs::recordBatch(gpu::GpuRecordContext& context,
     return gpu::GpuStatus();
 }
 
+gpu::GpuStatus
+UtilityDeviceAovs::recordBatchWith(gpu::GpuRecordContext& context,
+                                   int y,
+                                   int rows,
+                                   const std::function<gpu::GpuStatus(const UtilityDevicePicksTarget& target)>& record)
+{
+    Implementation& imp = *_imp;
+
+    if (!imp.picks) {
+        return failure("The Utility renderer's depth and ids are not on the GPU");
+    }
+    if (rows <= 0) {
+        return gpu::GpuStatus();
+    }
+    if ((y < imp.y) || (y + rows > imp.y + imp.height)) {
+        return failure("The Utility renderer drew a batch outside the window its depth and ids were kept for");
+    }
+
+    UtilityDevicePicksTarget target;
+
+    target.picks = &imp.picks->buffer();
+    target.bytes = imp.bytes();
+    target.first = static_cast<std::uint32_t>(y - imp.y) * static_cast<std::uint32_t>(imp.width);
+    target.fresh = imp.fresh ? 1u : 0u;
+    target.pixels = static_cast<std::uint32_t>(imp.width) * static_cast<std::uint32_t>(imp.height);
+    for (std::size_t i = 0; i < 3; ++i) {
+        target.misses[i] = imp.misses[i];
+        target.planes[i] = imp.layout.plane[i];
+    }
+    context.computeBarrier();
+    if (gpu::GpuStatus s = record(target); !s) {
+        return s;
+    }
+    context.hold(imp.picks);
+
+    return gpu::GpuStatus();
+}
+
 void
 UtilityDeviceAovs::endPass()
 {
@@ -2087,7 +2125,8 @@ UtilityRenderBuffer::addSample(unsigned int x,
                                const float* components,
                                std::size_t count,
                                float weight,
-                               bool filtered)
+                               bool filtered,
+                               const float* added)
 {
     if (x >= _width || y >= _height || _sampleWeights.empty()) {
         return;
@@ -2121,7 +2160,16 @@ UtilityRenderBuffer::addSample(unsigned int x,
 
     weights = total;
     for (std::size_t c = 0; c < componentCount; ++c) {
-        sums[c] += weight * (c < sampled ? sample[c] : _clearComponents[c]);
+        float value = c < sampled ? sample[c] : _clearComponents[c];
+
+        if (added && c < count) {
+            value += added[c];
+            // Additive points brighten without limit, but coverage cannot exceed the whole pixel.
+            if (c == 3) {
+                value = std::min(std::max(value, 0.f), 1.f);
+            }
+        }
+        sums[c] += weight * value;
     }
     if (total <= 0.f) {
         return;
@@ -2429,7 +2477,8 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
                                        int y,
                                        int width,
                                        int height,
-                                       bool background)
+                                       bool background,
+                                       const gpu::GpuBuffer* additive)
 {
     std::shared_ptr<UtilityDeviceFilm> film;
     KernelFilmScatterParams params = {};
@@ -2466,6 +2515,7 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
     params.width = static_cast<std::uint32_t>(width);
     params.count = count;
     params.background = background ? 1u : 0u;
+    params.additive = additive ? 1u : 0u;
 
     context.computeBarrier();
     // Each band's dispatch skips the rays of the batch's pixels outside it, as the kernel skips those off the film.
@@ -2478,12 +2528,13 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
         params.filmHeight = rows;
         params.y = static_cast<std::int32_t>(static_cast<std::int64_t>(y) - first);
 
-        const std::array<gpu::GpuBinding, 5> bindings = {
+        const std::array<gpu::GpuBinding, 6> bindings = {
             gpu::GpuBinding::storage(0, hitIds),
             gpu::GpuBinding::storage(1, color),
             gpu::GpuBinding::storage(2, weights),
             filmPixelsBand(3, lease.pixels.buffer(), film->width, first, rows),
             filmAccumulationBand(4, lease.accumulation.buffer(), film->width, first, rows),
+            gpu::GpuBinding::storage(5, additive ? *additive : color),
         };
 
         if (gpu::GpuStatus s = context.dispatchBindings(lease.kernels->scatter, bindings, std::as_bytes(std::span(&params, 1)), { count, 1, 1 }); !s) {
@@ -2493,6 +2544,61 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
     context.hold(std::make_shared<UtilityDeviceFilm::Lease>(std::move(lease)));
 
     return gpu::GpuStatus();
+}
+
+gpu::GpuStatus
+UtilityRenderBuffer::recordDeviceBatchWith(gpu::GpuRecordContext& context,
+                                           const std::function<gpu::GpuStatus(const UtilityDeviceFilmTarget& target)>& record)
+{
+    std::shared_ptr<UtilityDeviceFilm> film;
+    UtilityDeviceFilmTarget target;
+
+    {
+        const std::lock_guard<std::mutex> l(_deviceMutex);
+
+        if (_film && !_film->released()) {
+            film = _film;
+        }
+        if (_clearPixel.size() == kFilmPixelBytes) {
+            std::memcpy(target.clearValue, _clearPixel.data(), kFilmPixelBytes);
+        }
+    }
+    UtilityDeviceFilm::Lease lease;
+
+    if (!film || !film->lease(&lease)) {
+        return failure("The Utility renderer's colour is not on the GPU");
+    }
+    target.pixels = &lease.pixels.buffer();
+    target.accumulation = &lease.accumulation.buffer();
+    target.width = film->width;
+    target.height = film->height;
+    target.bandRows = filmBandRows(context, film->width, film->height);
+    if (target.bandRows == 0) {
+        return filmTooWide(film->width);
+    }
+    context.computeBarrier();
+    if (gpu::GpuStatus s = record(target); !s) {
+        return s;
+    }
+    context.hold(std::make_shared<UtilityDeviceFilm::Lease>(std::move(lease)));
+
+    return gpu::GpuStatus();
+}
+
+gpu::GpuBinding
+UtilityDeviceFilmTarget::pixelsBand(std::uint32_t binding,
+                                    std::uint32_t firstRow,
+                                    std::uint32_t rows) const
+{
+    return filmPixelsBand(binding, *pixels, width, firstRow, rows);
+}
+
+gpu::GpuBinding
+UtilityDeviceFilmTarget::accumulationBand(std::uint32_t binding,
+                                          std::uint32_t firstRow,
+                                          std::uint32_t rows) const
+{
+    return filmAccumulationBand(binding, *accumulation, width, firstRow, rows);
 }
 #endif // NATRON_HAVE_GPU
 

@@ -362,6 +362,14 @@ std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 ScenePayload markContext(const ScenePayload& payload);
 
 /**
+ * @brief payload with the component part of its top entry, the layer its node emitted, set to
+ * part: the same layers and metadata, regions left open as they were, under another stack hash.
+ * payload itself when it has no layer or the entry already carries part.
+ **/
+ScenePayload tagComponentPart(const ScenePayload& payload,
+                              const SceneComponentPart& part);
+
+/**
  * @brief True when an entry of payload is flagged as context.
  **/
 bool hasContext(const ScenePayload& payload);
@@ -372,6 +380,13 @@ bool hasContext(const ScenePayload& payload);
  * when every entry is context.
  **/
 ScenePayload stripContext(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack without the entries drop returns true for, the others in order, keeping
+ * payload's metadata, with no region left open. Empty when drop takes every entry.
+ **/
+ScenePayload stripEntries(const ScenePayload& payload,
+                          const std::function<bool(const SceneLayerEntry&)>& drop);
 
 /**
  * @brief The regions open on payload, outermost first: appendEntry() puts an entry that has none
@@ -624,6 +639,16 @@ bool selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                  std::vector<PXR_NS::SdfPath>* paths,
                  std::string* errorMessage,
                  bool traverseInstanceProxies = false);
+
+/**
+ * @brief selectPrims() visiting the prims @p predicate accepts instead, for callers that also
+ * select prims the default traversal hides, such as inactive ones.
+ **/
+bool selectPrimsWithPredicate(const PXR_NS::UsdStageRefPtr& stage,
+                              const std::string& expression,
+                              std::vector<PXR_NS::SdfPath>* paths,
+                              std::string* errorMessage,
+                              const PXR_NS::Usd_PrimFlagsPredicate& predicate);
 
 /**
  * @brief selectPrims() that polls cancelled as it walks and gives up as soon as it turns true,

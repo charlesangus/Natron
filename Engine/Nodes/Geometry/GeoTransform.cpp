@@ -29,7 +29,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <set>
 #include <span>
@@ -37,6 +39,7 @@
 #include <vector>
 
 #include <QString>
+#include <QThreadPool>
 
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -45,6 +48,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -237,28 +241,124 @@ transformKind(const GeoAttribute& attribute)
     }
 }
 
+static_assert(GeoIndexMap::kPageShift == int(kGeoPageBits), "index map pages and attribute pages must coincide");
+
+// Below this many elements a class is transformed on the calling thread.
+constexpr std::size_t kMinParallelElements = 16384;
+
+/**
+ * @brief The elements of one class a transform reaches: every live one when mask is null (map
+ * null for the detail class, which has no holes), otherwise those the mask sets.
+ **/
+struct ClassSelection {
+    const GeoIndexMap* map = nullptr;
+    const GeoElementMask* mask = nullptr;
+};
+
 template <typename T>
 void
-transformElements(GeoAttribute& attribute,
-                  std::span<const std::size_t> offsets,
-                  TransformKindEnum kind,
-                  const TransformContext& ctx)
+transformPage(GeoAttribute& attribute,
+              std::size_t pageIndex,
+              const ClassSelection& selection,
+              TransformKindEnum kind,
+              const TransformContext& ctx)
 {
     const std::size_t ts = std::size_t(attribute.tupleSize());
-    std::vector<T> values(offsets.size() * ts);
-    attribute.copyDense<T>(offsets, std::span<T>(values));
+    const std::size_t first = pageIndex << kGeoPageBits;
+    const std::size_t count = attribute.pageElementCount(pageIndex);
+    const GeoPage* source = attribute.values().page(pageIndex).get();
+    // Detached only on the first element that changes, so a page the transform leaves as it was
+    // stays shared with the input detail.
+    T* written = nullptr;
     double tuple[GeoAttribute::kMaxTupleSize];
-    for (std::size_t i = 0; i < offsets.size(); ++i) {
-        T* element = values.data() + i * ts;
+    T result[GeoAttribute::kMaxTupleSize];
+    const auto transformOne = [&](std::size_t i) {
+        const T* element = written ? written + i * ts : reinterpret_cast<const T*>(source->element(i));
         for (std::size_t c = 0; c < ts; ++c) {
             tuple[c] = double(element[c]);
         }
         transformTuple(kind, ctx, tuple);
         for (std::size_t c = 0; c < ts; ++c) {
-            element[c] = T(tuple[c]);
+            result[c] = T(tuple[c]);
+        }
+        if (std::memcmp(result, element, ts * sizeof(T)) == 0) {
+            return;
+        }
+        if (!written) {
+            written = attribute.pageForWriting<T>(pageIndex);
+        }
+        std::copy(result, result + ts, written + i * ts);
+    };
+    if (selection.mask) {
+        const GeoElementMask& mask = *selection.mask;
+        const std::size_t end = std::min(count, mask.size() > first ? mask.size() - first : std::size_t(0));
+        for (std::size_t i = 0; i < end; ++i) {
+            if (mask[first + i]) {
+                transformOne(i);
+            }
+        }
+    } else if (selection.map) {
+        selection.map->forEachLiveRunInPage(GeoOffset(pageIndex), [&](GeoIndex /*index*/, GeoOffset start, GeoOffset n) {
+            const std::size_t begin = std::size_t(start) - first;
+            const std::size_t end = std::min(count, begin + std::size_t(n));
+            for (std::size_t i = begin; i < end; ++i) {
+                transformOne(i);
+            }
+        });
+    } else {
+        for (std::size_t i = 0; i < count; ++i) {
+            transformOne(i);
         }
     }
-    attribute.scatterDense<T>(offsets, std::span<const T>(values));
+}
+
+/** @brief False when @p cancel reports an abort, possibly with only some pages transformed. */
+bool
+transformAttribute(GeoAttribute& attribute,
+                   const ClassSelection& selection,
+                   TransformKindEnum kind,
+                   const TransformContext& ctx,
+                   RenderCancellation& cancel)
+{
+    const bool isDouble = attribute.storage() == eGeoStorageFloat64;
+    const std::function<void(std::size_t)> page = [&](std::size_t pageIndex) {
+        if (isDouble) {
+            transformPage<double>(attribute, pageIndex, selection, kind, ctx);
+        } else {
+            transformPage<float>(attribute, pageIndex, selection, kind, ctx);
+        }
+    };
+    struct EndWriting {
+        GeoAttribute& attribute;
+        ~EndWriting()
+        {
+            attribute.endWriting();
+        }
+    } endWriting { attribute };
+
+    const std::size_t pages = attribute.pageCount();
+    int threads = AppTLS::currentThreadBudget();
+    if (threads <= 0) {
+        threads = QThreadPool::globalInstance()->maxThreadCount();
+    }
+    if (attribute.size() < kMinParallelElements || threads <= 1 || pages < 2) {
+        for (std::size_t p = 0; p < pages; ++p) {
+            if (cancel.check()) {
+                return false;
+            }
+            page(p);
+        }
+
+        return !cancel.check();
+    }
+    attribute.makePageTableUnique();
+    // geoParallelFor's caller wait cannot be interrupted; this one stops starting pages once the
+    // render is aborted, and each page is a short unit of work.
+    parallelForCancellable(int(pages), threads, cancel, [&page](int p) {
+        page(std::size_t(p));
+    });
+
+    return !cancel.check();
 }
 
 bool
@@ -269,6 +369,8 @@ isBlank(const std::string& s)
     });
 }
 
+// The masks stay empty when everything is selected: on heavy geometry building them costs more
+// than the transform.
 struct Selection {
     GeoElementMask points;
     GeoElementMask vertices;
@@ -285,10 +387,6 @@ selectForTransform(const GeoDetail& detail,
 {
     sel->everything = isBlank(group);
     if (sel->everything) {
-        geoSelectElements(detail, eGeoAttribClassPoint, "", &sel->points, error);
-        geoSelectElements(detail, eGeoAttribClassVertex, "", &sel->vertices, error);
-        geoSelectElements(detail, eGeoAttribClassPrimitive, "", &sel->primitives, error);
-
         return true;
     }
     sel->vertices.assign(std::size_t(detail.vertexMap().offsetSize()), 0);
@@ -339,17 +437,26 @@ selectForTransform(const GeoDetail& detail,
     return true;
 }
 
-std::vector<std::size_t>
-maskedSizeOffsets(const GeoElementMask& mask)
+/** @brief Calls f(offset) for every live element of @p cls the selection holds, in offset order. */
+template <typename F>
+void
+forEachSelected(const GeoDetail& detail,
+                const Selection& sel,
+                GeoAttribClassEnum cls,
+                F&& f)
 {
-    std::vector<std::size_t> offsets;
-    for (std::size_t i = 0; i < mask.size(); ++i) {
-        if (mask[i]) {
-            offsets.push_back(i);
-        }
-    }
+    if (sel.everything) {
+        detail.indexMap(cls).forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+            f(offset);
+        });
 
-    return offsets;
+        return;
+    }
+    const GeoElementMask& mask = cls == eGeoAttribClassPoint ? sel.points : cls == eGeoAttribClassVertex ? sel.vertices
+                                                                                                         : sel.primitives;
+    for (GeoOffset offset : geoMaskedOffsets(mask)) {
+        f(offset);
+    }
 }
 
 bool
@@ -412,7 +519,8 @@ GeoTransform::matrix(const GeoTransformParams& params)
 bool
 GeoTransform::apply(GeoDetailBuilder& builder,
                     const GeoTransformParams& params,
-                    std::string* error)
+                    std::string* error,
+                    RenderCancellation* cancel)
 {
     const std::optional<GeoMatrix4> m = matrix(params);
     if (!m) {
@@ -433,7 +541,7 @@ GeoTransform::apply(GeoDetailBuilder& builder,
         rotation = transposed;
     }
 
-    return applyMatrix(builder, *m, rotation, params.group, params.groupType, params.attributes, params.keepVectorLengths, error);
+    return applyMatrix(builder, *m, rotation, params.group, params.groupType, params.attributes, params.keepVectorLengths, error, cancel);
 }
 
 bool
@@ -444,11 +552,24 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
                           GeoGroupTypeEnum groupType,
                           const std::string& attributes,
                           bool keepVectorLengths,
-                          std::string* error)
+                          std::string* error,
+                          RenderCancellation* cancel)
 {
+    RenderCancellation neverCancelled { std::function<bool()>() };
+    RenderCancellation& cancellation = cancel ? *cancel : neverCancelled;
+    const auto abortedWith = [error]() {
+        if (error) {
+            *error = "aborted";
+        }
+
+        return false;
+    };
     Selection sel;
     if (!selectForTransform(builder.detail(), group, groupType, &sel, error)) {
         return false;
+    }
+    if (cancellation.check()) {
+        return abortedWith();
     }
     TransformContext ctx;
     ctx.m = transform;
@@ -464,17 +585,24 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
         { eGeoAttribClassDetail, nullptr },
     };
     for (const auto& [cls, mask] : classes) {
-        std::vector<std::size_t> offsets;
-        if (mask) {
-            offsets = maskedSizeOffsets(*mask);
+        const GeoDetail& detail = builder.detail();
+        ClassSelection selection;
+        if (cls == eGeoAttribClassDetail) {
+            if (!sel.everything) {
+                continue;
+            }
         } else if (sel.everything) {
-            offsets.push_back(0);
-        }
-        if (offsets.empty()) {
-            continue;
+            selection.map = &detail.indexMap(cls);
+            if (selection.map->empty()) {
+                continue;
+            }
+        } else {
+            selection.mask = mask;
+            if (std::find_if(mask->begin(), mask->end(), [](char c) { return c != 0; }) == mask->end()) {
+                continue;
+            }
         }
         std::vector<std::string> names;
-        const GeoDetail& detail = builder.detail();
         for (std::size_t i = 0; i < detail.attributeCount(cls); ++i) {
             const GeoAttribute& a = detail.attribute(cls, i);
             const bool isP = cls == eGeoAttribClassPoint && a.name() == GeoDetail::kPositionName;
@@ -490,11 +618,8 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
             if (!a) {
                 continue;
             }
-            const TransformKindEnum kind = transformKind(*a);
-            if (a->storage() == eGeoStorageFloat64) {
-                transformElements<double>(*a, offsets, kind, ctx);
-            } else {
-                transformElements<float>(*a, offsets, kind, ctx);
+            if (!transformAttribute(*a, selection, transformKind(*a), ctx, cancellation)) {
+                return abortedWith();
             }
         }
     }
@@ -502,22 +627,25 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
     const GeoDetail& detail = builder.detail();
     std::vector<std::pair<GeoOffset, GeoMatrix4>> packed;
     std::vector<GeoOffset> volumes;
-    for (GeoOffset prim : geoMaskedOffsets(sel.primitives)) {
+    forEachSelected(detail, sel, eGeoAttribClassPrimitive, [&](GeoOffset prim) {
         const GeoPrimitiveTypeEnum type = detail.primitiveType(prim);
         if (geoPrimitiveIsPacked(type)) {
             packed.emplace_back(prim, geoMatrixMultiply(transform, geoPackedTransform(detail, prim)));
         } else if (type == eGeoPrimitiveVDB) {
             volumes.push_back(prim);
         }
-    }
+    });
     for (const auto& [prim, m] : packed) {
         geoSetPackedTransform(builder, prim, m);
     }
     for (const GeoOffset prim : volumes) {
+        if (cancellation.check()) {
+            return abortedWith();
+        }
         geoTransformVDB(builder, prim, transform);
     }
 
-    return true;
+    return !cancellation.check() || abortedWith();
 }
 
 GeoTransform::GeoTransform(NodePtr node)
@@ -707,14 +835,14 @@ GeoTransform::centrePivot(std::string* errorMessage)
     std::array<double, 3> lo = { std::numeric_limits<double>::max(), std::numeric_limits<double>::max(), std::numeric_limits<double>::max() };
     std::array<double, 3> hi = { -lo[0], -lo[1], -lo[2] };
     bool any = false;
-    for (GeoOffset point : geoMaskedOffsets(sel.points)) {
+    forEachSelected(*input, sel, eGeoAttribClassPoint, [&](GeoOffset point) {
         const std::array<double, 3> p = input->pointPosition(point);
         for (int d = 0; d < 3; ++d) {
             lo[d] = std::min(lo[d], p[d]);
             hi[d] = std::max(hi[d], p[d]);
         }
         any = true;
-    }
+    });
     if (!any) {
         *errorMessage = tr("The group selects no point to centre the pivot on.").toStdString();
 
@@ -764,9 +892,10 @@ GeoTransform::renderGeometry(const GeoRenderActionArgs& args,
 {
     const GeoTransformParams params = readParams(args.time, args.view);
 
-    return renderGeometryFromInput(args, 0, [&params](GeoDetailBuilder& detail, std::string* error) {
+    return renderGeometryFromInput(args, 0, [this, &params](GeoDetailBuilder& detail, std::string* error) {
+        RenderCancellation cancel(this);
         try {
-            return apply(detail, params, error) ? eStatusOK : eStatusFailed;
+            return apply(detail, params, error, &cancel) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             if (error) {
                 *error = e.what();

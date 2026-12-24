@@ -145,6 +145,18 @@ public:
     void repaintLowDetailItem(QGraphicsItem* item);
 
     const NodesGuiList & getAllActiveNodes() const;
+
+    // Test hook for GUI scripts: pins the named node's input edges in the rendering colour, or releases them.
+    // Returns false when no active node has that script name.
+    Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
+
+    // Test hook for GUI scripts: whether the named node currently shows the template display ring.
+    // False when no active node has that script name.
+    Q_INVOKABLE bool isNodeTemplateRingShown(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
+    // node's port attribute ends; empty when no such pipe is drawn.
+    Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -203,6 +215,8 @@ public:
     NodesGuiList getNodesWithinBackdrop(const NodeGuiPtr& node) const;
 
     void selectAllNodes(bool onlyInVisiblePortion);
+
+    void selectAllUpstreamOfSelection();
 
     /**
      * @brief Calls setParentItem(NULL) on all items of the scene to avoid Qt to double delete the nodes.
@@ -267,6 +281,21 @@ public:
     void moveNodesForIdealPosition(const NodeGuiPtr &n,
                                    const NodeGuiPtr& selected,
                                    bool autoConnect);
+
+    /**
+     * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node
+     * the choice creates below that node, fed by it through moveNodesForIdealPosition(), records a
+     * cycle of its inputs the selected node can feed, starting on the one auto-connect chose. With
+     * any other selection nothing is recorded.
+     **/
+    void armTabCreationCycle();
+
+    /**
+     * @brief Called once the plain Tab menu's choice has run and its undo entry is closed: starts
+     * the cycle armTabCreationCycle() let the creation record, if any. Escape in it undoes and
+     * discards the whole creation, the reconnection of the selected node's former outputs included.
+     **/
+    void beginTabCreationCycle();
 
     void copyNodes(const NodesGuiList& nodes, NodeClipBoard& clipboard);
 
@@ -366,6 +395,11 @@ public:
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
 
+    // Returns keyboard focus after a node was created from this graph: to origin, the widget focused
+    // when the Tab menu opened, when it lies outside the graph, else to the graph. Does nothing if the
+    // user has moved focus somewhere else since.
+    void restoreFocusAfterCreation(const NodeGuiPtr& created, QWidget* origin);
+
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
@@ -398,6 +432,10 @@ public Q_SLOTS:
     void toggleCacheInfo();
 
     void togglePreviewsForSelectedNodes();
+
+    // Flags the single selected geometry node as the template display node, or clears it when it already is,
+    // as one undo step. Does nothing with no or several nodes selected.
+    void toggleTemplateDisplayForSelection();
 
     void showSelectedNodeSettingsPanel();
 
@@ -499,7 +537,8 @@ private:
     // the graph has keyboard focus.
     bool isNodeCreationShortcutTarget() const;
 
-    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode);
+    QRect globalDefaultWidthRect(const NodeGui* node, const QPoint& globalPos) const;
+    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos = QPoint());
 
     void checkForSpliceHint();
 
@@ -543,6 +582,30 @@ private:
 
     bool connectOutputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
 
+    bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
+
+    /**
+     * @brief Opens the Tab menu for arrow, released or clicked with Shift on empty space at
+     * dropScenePos, and wires the node chosen there, which lands at dropScenePos, in one undo step.
+     * Where the arrow has a source, that source feeds the node's preferred input and the inputs it
+     * can feed cycle; a connected input arrow is fed by the node instead. An input arrow with no
+     * source is fed by the node's output. Returns false when the menu could not open.
+     **/
+    bool launchClassicShiftDropMenu(Edge* arrow, const QPointF& dropScenePos);
+
+    /**
+     * @brief Whether input inputNb of dst takes source, as canConnectInput() judges it, counting an
+     * input that is already connected and warnings as taking it; *reason receives why not.
+     **/
+    static bool canConnectClassic(const NodeGuiPtr& dst, int inputNb, const NodeGuiPtr& source, QString* reason);
+
+    /**
+     * @brief Connects selected to input inputNb of created, as auto-connect does below a selected
+     * node, and records the cycle armTabCreationCycle() allows when created has at least two inputs
+     * selected can feed. Returns whether the connection was made.
+     **/
+    bool connectCreatedToSelection(const NodeGuiPtr& created, const NodeGuiPtr& selected, int inputNb);
+
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 
     bool hasPickedUpArrow() const;
@@ -560,6 +623,77 @@ private:
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);
+
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
+
+    /**
+     * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an
+     * output, *outputName receives its name and *inputNb -1; for an input, *inputNb its number.
+     * dist2, if given, receives the squared scene distance to the port.
+     **/
+    bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
+
+    /**
+     * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,
+     * unless it is an unconnected input and a connected pipe passes nearer the press: that pipe is
+     * picked up instead.
+     **/
+    bool portPressedAt(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
+
+    // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
+    PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;
+
+    // A plain left click on a port node's fold button or group row; true when it handled it.
+    bool handlePortNodeClick(QMouseEvent* e);
+
+    /**
+     * @brief While a pipe is dragged, has the folded port node under the cursor list the ports
+     * that can take the pipe, and the node it last revealed, if another, restore its look.
+     **/
+    void updatePortReveal();
+
+    void endPortReveal();
+
+    bool beginPortPipe(QMouseEvent* e);
+
+    void releasePortPipe(QMouseEvent* e, bool dragged);
+
+    bool handlePortPipePress(QMouseEvent* e);
+
+    /**
+     * @brief A shift-drop away from any port or node opens the tab menu instead; see
+     * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
+     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     **/
+    void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
+
+    /**
+     * @brief Opens the list of target's attributes that output of source can feed. The one
+     * picked is shown as a port if it is not one and connected, in one undo step that also
+     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
+     * the list without a pick changes nothing.
+     **/
+    void openPortAttributeList(const NodeGuiPtr& target,
+                               const NodeGuiPtr& source,
+                               const std::string& output,
+                               const NodeGuiPtr& lifted,
+                               int liftedInput,
+                               const QPoint& viewportPos);
+
+    /**
+     * @brief Ends the pipe and opens the tab menu listing the node types with a target in common
+     * with the pipe's fixed end and a port that can take it. The node chosen lands at the cursor,
+     * connected by its first such port, and starts a connector cycle. False, leaving the pipe as is,
+     * when no node type qualifies.
+     **/
+    bool launchShiftDropMenu();
+
+    void cancelPortPipe();
+
+    void updatePortPipePreview();
+
+    void setPortPipeHighlights(bool highlighted);
 
     void moveSelectedNodesBy(bool shiftdown, bool controlDown, const QPointF& lastMousePosScene, const QPointF& newPos, const QRectF& visibleSceneR, bool userEdit);
 

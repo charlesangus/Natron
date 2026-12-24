@@ -300,9 +300,10 @@ public:
         .label = "GeoPolyExtrude",
         .description = "Extrude polygons or edges along their normals, insetting, twisting and transforming the moved "
                        "fronts and joining them to the rest of the geometry with side faces.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPolyExtrude.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

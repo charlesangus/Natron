@@ -37,6 +37,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 std::atomic<std::uint64_t> s_pagesRead { 0 };
+std::atomic<void (*)()> s_sortStepHook { nullptr };
 
 constexpr std::size_t kCompactArrayElements = 3;
 constexpr std::size_t kCompactDictBytes = 80;
@@ -381,6 +382,12 @@ geoSpreadsheetResetPagesRead()
     s_pagesRead.store(0, std::memory_order_relaxed);
 }
 
+void
+geoSpreadsheetSetSortStepHook(void (*hook)())
+{
+    s_sortStepHook.store(hook, std::memory_order_relaxed);
+}
+
 GeoSpreadsheetSource::~GeoSpreadsheetSource() = default;
 
 void
@@ -693,7 +700,13 @@ GeoDetailSpreadsheetSource::fullValue(GeoAttribClassEnum cls,
 
 namespace {
 
-constexpr std::size_t kOrderChunk = 65536;
+void
+sortStep()
+{
+    if (void (*hook)() = s_sortStepHook.load(std::memory_order_relaxed)) {
+        hook();
+    }
+}
 
 // Negative when a goes before b in view order. Descending reverses every comparison but NaN's, which stays after
 // every number either way so that missing values never crowd the top of a column.
@@ -748,14 +761,15 @@ sortOrder(std::vector<GeoIndex> order,
           const std::atomic<bool>& cancelled)
 {
     const std::size_t n = order.size();
-    const std::size_t chunks = (n + kOrderChunk - 1) / kOrderChunk;
+    const std::size_t chunks = (n + kGeoSpreadsheetOrderChunk - 1) / kGeoSpreadsheetOrderChunk;
     geoParallelFor(
         chunks, [&](std::size_t c) {
             if (cancelled.load(std::memory_order_relaxed)) {
                 return;
             }
-            const std::size_t b = c * kOrderChunk;
-            std::sort(order.begin() + b, order.begin() + std::min(n, b + kOrderChunk), before);
+            sortStep();
+            const std::size_t b = c * kGeoSpreadsheetOrderChunk;
+            std::sort(order.begin() + b, order.begin() + std::min(n, b + kGeoSpreadsheetOrderChunk), before);
         },
         2);
     if (cancelled.load()) {
@@ -765,7 +779,7 @@ sortOrder(std::vector<GeoIndex> order,
     std::vector<GeoIndex> scratch(n);
     std::vector<GeoIndex>* src = &order;
     std::vector<GeoIndex>* dst = &scratch;
-    for (std::size_t width = kOrderChunk; width < n; width *= 2) {
+    for (std::size_t width = kGeoSpreadsheetOrderChunk; width < n; width *= 2) {
         const std::size_t pairs = (n + 2 * width - 1) / (2 * width);
         geoParallelFor(
             pairs, [&](std::size_t p) {
@@ -778,8 +792,11 @@ sortOrder(std::vector<GeoIndex> order,
                 const GeoIndex* in = src->data();
                 GeoIndex* out = dst->data();
                 while (i < mid && j < hi) {
-                    if ((k & (kOrderChunk - 1)) == 0 && cancelled.load(std::memory_order_relaxed)) {
-                        return;
+                    if ((k & (kGeoSpreadsheetOrderChunk - 1)) == 0) {
+                        if (cancelled.load(std::memory_order_relaxed)) {
+                            return;
+                        }
+                        sortStep();
                     }
                     out[k++] = before(in[j], in[i]) ? in[j++] : in[i++];
                 }
@@ -838,7 +855,7 @@ geoSpreadsheetBuildOrder(const GeoSpreadsheetSource& source,
     std::vector<GeoIndex> order;
     order.reserve(std::size_t(rows));
     for (std::int64_t r = 0; r < rows; ++r) {
-        if ((r & (kOrderChunk - 1)) == 0 && cancelled.load(std::memory_order_relaxed)) {
+        if ((r & (kGeoSpreadsheetOrderChunk - 1)) == 0 && cancelled.load(std::memory_order_relaxed)) {
             return nullptr;
         }
         if (!mask || (std::size_t(r) < mask->size() && (*mask)[std::size_t(r)])) {
@@ -850,7 +867,7 @@ geoSpreadsheetBuildOrder(const GeoSpreadsheetSource& source,
     }
 
     const std::size_t n = order.size();
-    const std::size_t chunks = (n + kOrderChunk - 1) / kOrderChunk;
+    const std::size_t chunks = (n + kGeoSpreadsheetOrderChunk - 1) / kGeoSpreadsheetOrderChunk;
 
     // Keys are indexed by element number. A column that only holds numbers is kept as plain doubles: a variant
     // per row would cost five times the memory on the tables this exists for.
@@ -859,8 +876,8 @@ geoSpreadsheetBuildOrder(const GeoSpreadsheetSource& source,
     std::atomic<bool> allNumbers(true);
     geoParallelFor(
         chunks, [&](std::size_t c) {
-            const std::size_t b = c * kOrderChunk;
-            const std::size_t e = std::min(n, b + kOrderChunk);
+            const std::size_t b = c * kGeoSpreadsheetOrderChunk;
+            const std::size_t e = std::min(n, b + kGeoSpreadsheetOrderChunk);
             for (std::size_t i = b; i < e; ++i) {
                 if (cancelled.load(std::memory_order_relaxed) || !allNumbers.load(std::memory_order_relaxed)) {
                     return;
@@ -895,8 +912,8 @@ geoSpreadsheetBuildOrder(const GeoSpreadsheetSource& source,
     keys.resize(std::size_t(rows));
     geoParallelFor(
         chunks, [&](std::size_t c) {
-            const std::size_t b = c * kOrderChunk;
-            const std::size_t e = std::min(n, b + kOrderChunk);
+            const std::size_t b = c * kGeoSpreadsheetOrderChunk;
+            const std::size_t e = std::min(n, b + kGeoSpreadsheetOrderChunk);
             for (std::size_t i = b; i < e; ++i) {
                 if (cancelled.load(std::memory_order_relaxed)) {
                     return;

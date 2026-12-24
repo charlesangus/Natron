@@ -612,7 +612,7 @@ TEST_F(NativeGlowTest, ExtremeSettingsStayFinite)
     }
 }
 
-// Expand RoD grows the region of definition by the bloom's reach; off, it is the source's.
+// Expand ROD grows the region of definition by the bloom's reach; off, it is the source's.
 TEST_F(NativeGlowTest, ExpandRoDGrowsTheRegionOfDefinition)
 {
     resetProject();

@@ -281,6 +281,15 @@ expectKnobsEqual(const NATRON_NAMESPACE::Serialization::KnobSerialization& expec
     EXPECT_EQ(expected.userProperties.allowAll, actual.userProperties.allowAll);
     EXPECT_EQ(expected.userProperties.allLabel, actual.userProperties.allLabel);
     EXPECT_EQ(expected.userProperties.dimensionNames, actual.userProperties.dimensionNames);
+    EXPECT_EQ(expected.userProperties.increments, actual.userProperties.increments);
+    EXPECT_EQ(expected.userProperties.decimals, actual.userProperties.decimals);
+    EXPECT_EQ(expected.userProperties.matrixRows, actual.userProperties.matrixRows);
+    EXPECT_EQ(expected.userProperties.matrixColumns, actual.userProperties.matrixColumns);
+    EXPECT_EQ(expected.userProperties.matrixRowLabels, actual.userProperties.matrixRowLabels);
+    EXPECT_EQ(expected.userProperties.matrixColumnLabels, actual.userProperties.matrixColumnLabels);
+    EXPECT_EQ(expected.userProperties.primPathHint, actual.userProperties.primPathHint);
+    EXPECT_EQ(expected.userProperties.customHTMLText, actual.userProperties.customHTMLText);
+    EXPECT_TRUE(expected.userProperties.dimensionRanges == actual.userProperties.dimensionRanges);
 }
 
 // Gives decoded knobs the type the live knobs would, taken from the knobs that were encoded.

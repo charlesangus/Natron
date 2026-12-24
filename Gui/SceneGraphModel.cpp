@@ -2433,6 +2433,22 @@ SceneGraphModel::setChangedHere(const QSet<QString>& paths)
     _imp->emitColumnsChanged(0, eColumnCount - 1);
 }
 
+namespace {
+SceneDrawStateEnum g_geometryVariant = eSceneDrawStateFull;
+}
+
+SceneDrawStateEnum
+SceneGraphModel::geometryVariant()
+{
+    return g_geometryVariant;
+}
+
+void
+SceneGraphModel::setGeometryVariant(SceneDrawStateEnum state)
+{
+    g_geometryVariant = state;
+}
+
 QString
 SceneGraphModel::drawStateLabel(int state)
 {
@@ -2444,9 +2460,13 @@ SceneGraphModel::drawStateLabel(int state)
     case eSceneDrawStateFull:
         return tr("Geometry");
     case eSceneDrawStateLoadAll:
-        return tr("Load + Draw");
+        return tr("Geometry (Load Payloads)");
     case eSceneDrawStateHidden:
         return tr("Hide");
+    case eSceneDrawStateFullForced:
+        return tr("Geometry (Forced)");
+    case eSceneDrawStateLoadAllForced:
+        return tr("Geometry (Load, Forced)");
     default:
         return QString();
     }
@@ -2812,7 +2832,7 @@ SceneGraphModel::setData(const QModelIndex& index,
     }
     bool isInt = false;
     const int state = value.toInt(&isInt);
-    if (!isInt || (state < -1) || (state > (int)eSceneDrawStateHidden)) {
+    if (!isInt || (state < -1) || (state > (int)eSceneDrawStateLoadAllForced)) {
         return false;
     }
     // The viewer's change comes back through refreshDrawStates().

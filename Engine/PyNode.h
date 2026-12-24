@@ -122,6 +122,18 @@ public:
      **/
     bool checkIsEditable() const;
 
+    /**
+     * @brief checkIsEditable(), and for the project raises a ValueError and returns false when
+     * name cannot be a project parameter's script name (see RFV::getProjectParamNameError()).
+     **/
+    bool checkNewParamName(const QString& name) const;
+
+    /**
+     * @brief Brings the app attributes of the project's parameters in step after one was created
+     * or removed. Does nothing for another holder.
+     **/
+    void refreshProjectAttributes() const;
+
     /////////////Functions to create custom parameters//////////////////////////
     ///////////////////////////////////////////////////////////////////////////
     //////////// A parameter may have some properties set after creation, though most of them are not dynamic:
@@ -382,6 +394,47 @@ public:
     QString getInputLabel(int inputNumber);
 
     /**
+     * @brief Returns the attributes shown as ports of a network node (a shader, for one), in
+     * input order. Empty for any other node.
+     **/
+    QStringList getPorts() const;
+
+    /**
+     * @brief Returns every attribute of a network node that can be a port, shown or not, in
+     * the order of its pages. Empty for any other node.
+     **/
+    QStringList getPortAttributes() const;
+
+    /**
+     * @brief Makes the attribute of a network node a port, appended to its inputs; the attribute's
+     * parameter is disabled while the port is connected. Returns false, changing nothing, when the
+     * node is not a network node or the attribute cannot be a port. Undoable.
+     **/
+    bool showPort(const QString& attribute);
+
+    /**
+     * @brief Removes the port of the attribute of a network node, disconnecting it and enabling
+     * its parameter again. Returns false, changing nothing, when the node is not a network node or
+     * the attribute is always a port. Undoable.
+     **/
+    bool hidePort(const QString& attribute);
+
+    /**
+     * @brief Returns the output of the node connected to the input of a network node that the input
+     * reads. Empty for the upstream node's first output.
+     **/
+    QString getOutputForInput(const QString& inputLabel) const;
+
+    /**
+     * @brief Makes the input of a network node read the named output of the node connected to it.
+     * An empty name reads the first output. Returns false, changing nothing, when the node is not a
+     * network node, the input is not a port, or the connected network node has no such output or
+     * its type does not convert to the port's. Undoable.
+     **/
+    bool setOutputForInput(const QString& inputLabel,
+                           const QString& outputName);
+
+    /**
      * @brief Returns a list of all parameters for the Effect. These are the parameters located in the settings panel
      * on the GUI.
      **/
@@ -443,10 +496,16 @@ public:
     bool isNodeSelected() const;
 
     /**
-     * @brief The error or warning the node currently shows (without the label prefix the
-     * viewer adds), or an empty string if it shows none.
+     * @brief The error, warning or info message the node currently shows (without the label
+     * prefix the viewer adds), or an empty string if it shows none.
      **/
     QString getPersistentMessage() const;
+
+    /**
+     * @brief The type of the message getPersistentMessage() returns; eMessageTypeInfo when the
+     * node shows none.
+     **/
+    Natron::MessageTypeEnum getPersistentMessageType() const;
 
     /**
      * @brief Get the user page param. Note that user created params (with the function above) may only be added to user created pages,

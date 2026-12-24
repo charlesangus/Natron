@@ -490,7 +490,7 @@ snapAttributes(GeoDetailBuilder& builder,
             const std::optional<GeoAttributeDesc> desc = geoReduceDesc(src->desc(), method, &why);
             if (!desc) {
                 if (warnings) {
-                    warnings->push_back("Attributes to Snap: '" + name + "' was skipped: " + why);
+                    warnings->push_back("Attributes To Snap: '" + name + "' was skipped: " + why);
                 }
                 continue;
             }
@@ -1164,7 +1164,7 @@ GeoFuse::attributeSnapSpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoFuseParamAttributesToSnap;
-    spec.countLabel = tr("Attributes to Snap").toStdString();
+    spec.countLabel = tr("Attributes To Snap").toStdString();
     spec.countHint = tr("How many sets of point attributes are combined over the points that snap together, each with its own method.").toStdString();
     spec.countDefault = 0;
     spec.countMinimum = 0;
@@ -1172,6 +1172,7 @@ GeoFuse::attributeSnapSpec()
     spec.groupStem = kGeoFuseParamAttributeSnapGroup;
     spec.groupLabel = tr("Attribute Snap").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec values;
     values.type = RepeatedKnobSpec::Type::Choice;
@@ -1208,7 +1209,7 @@ GeoFuse::groupSnapSpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoFuseParamGroupsToSnap;
-    spec.countLabel = tr("Groups to Snap").toStdString();
+    spec.countLabel = tr("Groups To Snap").toStdString();
     spec.countHint = tr("How many sets of point groups decide the membership of the points that snap together, each with its own rule.").toStdString();
     spec.countDefault = 0;
     spec.countMinimum = 0;
@@ -1216,6 +1217,7 @@ GeoFuse::groupSnapSpec()
     spec.groupStem = kGeoFuseParamGroupSnapGroup;
     spec.groupLabel = tr("Group Snap").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec propagation;
     propagation.type = RepeatedKnobSpec::Type::Choice;
@@ -1364,7 +1366,7 @@ GeoFuse::initializeKnobs()
                             option("powerOf2GridLines", tr("Power of 2 Grid Lines"), tr("Two to this power lines across the bounds on each axis.")) });
     _gridSpacing = addDouble(tr("Grid Spacing"), kGeoFuseParamGridSpacing, tr("The distance between grid lines on each axis."), 3, 0.1);
     _gridLines = addInt(tr("Grid Lines"), kGeoFuseParamGridLines, tr("The number of grid lines on each axis."), 3, 10);
-    _gridPower2 = addInt(tr("Grid Power 2"), kGeoFuseParamGridPower2, tr("The power of two giving the number of grid lines on each axis."), 3, 3);
+    _gridPower2 = addInt(tr("Grid Power Two"), kGeoFuseParamGridPower2, tr("The power of two giving the number of grid lines on each axis."), 3, 3);
     _gridOffset = addDouble(tr("Grid Offset"), kGeoFuseParamGridOffset, tr("Moves the grid."), 3, 0.);
     _gridRounding = addChoice(tr("Grid Rounding"), kGeoFuseParamGridRounding, tr("Which grid line a coordinate snaps to."),
                               { option("nearest", tr("Nearest")), option("down", tr("Down")), option("up", tr("Up")) });
@@ -1400,11 +1402,11 @@ GeoFuse::initializeKnobs()
                     true);
     _keepFused = addBool(tr("Keep Fused Points"), kGeoFuseParamKeepFusedPoints,
                          tr("Keeps the points that fusing leaves without vertices instead of deleting them."), false);
-    _removeDegenerate = addBool(tr("Remove Repeated Vertices and Degenerate Primitives"), kGeoFuseParamRemoveDegenerate,
+    _removeDegenerate = addBool(tr("Remove Repeated Vertices And Degenerate Primitives"), kGeoFuseParamRemoveDegenerate,
                                 tr("After fusing, removes consecutive vertices of a primitive that use one point, and deletes polygons left "
                                    "with fewer than three distinct points and polylines with fewer than two."),
                                 true);
-    _removeDegenerateUnused = addBool(tr("Remove Unused Points from Degenerate Primitives"), kGeoFuseParamRemoveDegenerateUnusedPoints,
+    _removeDegenerateUnused = addBool(tr("Remove Unused Points From Degenerate Primitives"), kGeoFuseParamRemoveDegenerateUnusedPoints,
                                       tr("Deletes the points of deleted degenerate primitives that nothing else uses."), true);
     _removeAllUnused = addBool(tr("Remove All Unused Points"), kGeoFuseParamRemoveAllUnusedPoints,
                                tr("Deletes every point no primitive uses, including ones that were unused before."), false);

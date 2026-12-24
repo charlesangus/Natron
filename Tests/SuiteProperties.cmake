@@ -54,6 +54,8 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Every seed starts its three clients as child Tests processes, each paying a process start-up.
+    Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
@@ -67,6 +69,18 @@ set(_natron_long_suite_timeouts
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTableGpu 1200
+    # Debug under load: every case renders the chain several times, and one pass of the suite
+    # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
+    # attaches, which also trips the cases' wall-clock guards.
+    WarpChainAbortLatencyTest 900
+    # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
+    # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
+    ProgressiveRenderTest 1500
+    # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
+    Backends/NatronUtilityReflect 900
+    # Twenty-five cases, twenty on llvmpipe at about 12 s each: about 250 s on a quiet runner, past
+    # 300 s under load. The stop bound each case checks is its own and stays as tight.
+    Backends/NatronUtilityCancelLatency 900
 )
 
 set(_natron_long_suites "")
@@ -165,8 +179,11 @@ set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
-    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
-            USDRenderMoonRayPreviewRefractionTest)
+    foreach(_suite MoonRayDelegate MoonRayCamera MoonRayDeepFrame VolumeRenderMoonRay USDVolumeMaterialMoonRay
+            USDRenderMoonRayPreviewRefractionTest
+            USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
+            USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
+            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
@@ -180,12 +197,18 @@ endif()
 if(NATRON_CYCLES_BUNDLED)
     foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
             USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
-            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest)
+            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
+            DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
         endif()
-        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")
+        # set_tests_properties replaces ENVIRONMENT, so the suites that need both requirements get them in one call.
+        if(NATRON_MOONRAY_BUNDLED AND _suite MATCHES "^(DelegateLightLevels|CyclesLightLevels)$")
+            set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1;NATRON_TEST_REQUIRE_CYCLES=1")
+        else()
+            set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")
+        endif()
     endforeach()
 endif()
 

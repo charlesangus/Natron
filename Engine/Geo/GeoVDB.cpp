@@ -541,11 +541,17 @@ geoTransformVDB(GeoDetailBuilder& builder,
                 GeoOffset primitive,
                 const GeoMatrix4& transform)
 {
-    const GeoVDBGridConstPtr& current = geoVDB(builder.detail(), primitive);
-    openvdb::math::Transform::Ptr xform = current->grid()->transform().copy();
+    setGrid(builder, primitive, geoTransformedVDBGrid(geoVDB(builder.detail(), primitive), transform));
+}
+
+GeoVDBGridConstPtr
+geoTransformedVDBGrid(const GeoVDBGridConstPtr& grid,
+                      const GeoMatrix4& transform)
+{
+    openvdb::math::Transform::Ptr xform = grid->grid()->transform().copy();
     xform->postMult(toVDBMatrix(transform));
-    GeoVDBGridConstPtr moved = current->withGrid(current->grid()->copyGridReplacingTransform(xform));
-    setGrid(builder, primitive, std::move(moved));
+
+    return grid->withGrid(grid->grid()->copyGridReplacingTransform(xform));
 }
 
 const GeoVDBGridConstPtr&

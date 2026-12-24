@@ -43,8 +43,8 @@
 
 #define kIDistortParamChannelU "channelU"
 #define kIDistortParamChannelV "channelV"
-#define kIDistortParamUVOffset "uvOffset"
-#define kIDistortParamUVScale "uvScale"
+#define kIDistortParamUVOffset "UVOffset"
+#define kIDistortParamUVScale "UVScale"
 
 #define kIDistortInputSource 0
 #define kIDistortInputUV 1

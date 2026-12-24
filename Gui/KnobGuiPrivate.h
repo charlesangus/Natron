@@ -35,6 +35,7 @@
 #include <functional>
 #include <map>
 #include <stdexcept>
+#include <string>
 
 #include <QFileDialog>
 #include <QFormLayout>
@@ -129,6 +130,9 @@ struct KnobGuiPrivate
     bool isInViewerUIKnob;
     // The row standing in for the knob's widgets while it is driven; null for a knob that cannot be.
     KnobDriverRow* driverRow;
+    // The show/hide toggle of a knob that is the value of one showable shader-node attribute.
+    QPointer<QPushButton> networkPortButton;
+    std::string networkPortAttribute;
     // Set while createGUI() runs, as the slots it calls must reach the widgets before widgetCreated is set.
     bool buildingWidgets;
     // Builds the row's widgets into the grid rows kept for it; empty once they are built.

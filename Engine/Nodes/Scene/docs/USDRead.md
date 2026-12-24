@@ -46,7 +46,7 @@ has an op of the same name, such as a file exported from a corrected read, gets
 the next `_<n>` name. Once an aspect is converted the layer carries the project's
 value for it, so the scene reports the project's metrics from this node on.
 
-**Use File's Metrics For Project** sets the project's Up Axis and Meters Per Unit
+**Use File Metrics For Project** sets the project's Up Axis and Meters Per Unit
 to the file's (fallbacks where unauthored), as one undoable edit. It is a one-shot
 copy, and is disabled while no file is set.
 
@@ -67,7 +67,7 @@ primitive merged with the read, which keep their own draw.
   Groups and Components are Models), and boxes that prim.
 - **Geometry** draws the top-level prims' geometry, as far as their payloads
   are loaded.
-- **Load + Draw** draws their geometry and has each viewer load every payload
+- **Geometry (Load Payloads)** draws their geometry and has each viewer load every payload
   below them.
 
 Both walks stop at an unloaded payload, which is boxed where it is. These are

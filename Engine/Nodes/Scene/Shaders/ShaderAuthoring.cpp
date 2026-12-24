@@ -1,0 +1,1457 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "ShaderAuthoring.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <utility>
+
+#include "Engine/Curve.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/MissingPluginNode.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace ShaderAuthoring {
+NodePtr
+skipDots(NodePtr node)
+{
+    while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
+        node = node->getRealInput(0);
+    }
+
+    return node;
+}
+
+NodePtr
+realSource(const NodePtr& node,
+           int inputNb)
+{
+    return (node && (inputNb >= 0)) ? skipDots(node->getRealInput(inputNb)) : NodePtr();
+}
+
+const NetworkAttribute*
+findAttribute(const NetworkNode& network,
+              const std::string& name)
+{
+    for (const NetworkAttribute& attribute : network.layout().attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+
+    return nullptr;
+}
+
+int
+portInput(const NetworkNode& node,
+          const std::string& port)
+{
+    const std::vector<std::string> ports = node.getPorts();
+    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
+}
+} // namespace ShaderAuthoring
+
+using ShaderAuthoring::findAttribute;
+using ShaderAuthoring::portInput;
+using ShaderAuthoring::realSource;
+using ShaderAuthoring::skipDots;
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// The value of an image setting: text names a choice, or is a string or a number.
+PXR_NS::VtValue
+settingValue(const NetworkAttribute& attribute,
+             const std::string& text)
+{
+    switch (attribute.knob) {
+    case NetworkKnobKind::Choice:
+        return PXR_NS::VtValue(PXR_NS::TfToken(text));
+    case NetworkKnobKind::String:
+        return PXR_NS::VtValue(text);
+    case NetworkKnobKind::Int:
+        return PXR_NS::VtValue(std::atoi(text.c_str()));
+    case NetworkKnobKind::Bool:
+        return PXR_NS::VtValue(text == "true");
+    case NetworkKnobKind::Double:
+        return (attribute.dimensions == 1) ? PXR_NS::VtValue((float)std::atof(text.c_str())) : PXR_NS::VtValue();
+    default:
+        break;
+    }
+
+    return PXR_NS::VtValue();
+}
+
+std::vector<double>
+tableValues(const std::string& text)
+{
+    std::vector<double> values;
+    std::istringstream stream(text);
+    double value = 0.;
+
+    while (stream >> value) {
+        values.push_back(value);
+    }
+
+    return values;
+}
+
+PXR_NS::VtValue
+tableValue(const NetworkAttribute& attribute,
+           const std::string& text)
+{
+    const std::vector<double> values = tableValues(text);
+    const std::string& type = attribute.port.type;
+
+    if ((type == "array_int") || (type == "IntVector")) {
+        PXR_NS::VtIntArray array;
+        for (double value : values) {
+            array.push_back((int)value);
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    if (type == "RgbVector") {
+        PXR_NS::VtVec3fArray array;
+        for (std::size_t i = 0; i + 2 < values.size(); i += 3) {
+            array.push_back(PXR_NS::GfVec3f((float)values[i], (float)values[i + 1], (float)values[i + 2]));
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    PXR_NS::VtFloatArray array;
+    for (double value : values) {
+        array.push_back((float)value);
+    }
+
+    return PXR_NS::VtValue(array);
+}
+
+// A ramp interpolation code for a control point's interpolation: the inverse of the manifest's
+// mapping, with linear for the curve interpolations a ramp lacks.
+int
+rampInterpolationCode(KeyframeTypeEnum interpolation)
+{
+    switch (interpolation) {
+    case eKeyframeTypeConstant:
+        return 0;
+    case eKeyframeTypeSmooth:
+        return 4;
+    case eKeyframeTypeCatmullRom:
+        return 5;
+    case eKeyframeTypeCubic:
+        return 6;
+    default:
+        return 1;
+    }
+}
+
+// The array of its ramp an attribute holds, from the control points of the ramp's knob. The first
+// dimension's points give the positions and interpolations; each dimension gives its own values,
+// read off its curve where it has fewer points.
+PXR_NS::VtValue
+rampValue(const NetworkAttribute& attribute,
+          const KnobParametricPtr& knob)
+{
+    const int dimensions = knob->getDimension();
+    std::vector<KeyFrameSet> keys;
+
+    for (int d = 0; d < dimensions; ++d) {
+        const CurvePtr curve = knob->getParametricCurve(d);
+        keys.push_back(curve ? curve->getKeyFrames_mt_safe() : KeyFrameSet());
+    }
+    if (keys.empty()) {
+        return PXR_NS::VtValue();
+    }
+    const KeyFrameSet& points = keys.front();
+    if (attribute.rampArray == "positions") {
+        PXR_NS::VtFloatArray array;
+        for (const KeyFrame& point : points) {
+            array.push_back((float)point.getTime());
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    if (attribute.rampArray == "interpolation_types") {
+        PXR_NS::VtIntArray array;
+        for (const KeyFrame& point : points) {
+            array.push_back(rampInterpolationCode(point.getInterpolation()));
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    const auto valueAt = [&knob, &keys, &points](int dimension, std::size_t index) {
+        const KeyFrameSet& own = keys[dimension];
+        if (own.size() == points.size()) {
+            KeyFrameSet::const_iterator it = own.begin();
+            std::advance(it, index);
+
+            return (float)it->getValue();
+        }
+        KeyFrameSet::const_iterator it = points.begin();
+        std::advance(it, index);
+        double value = 0.;
+        if (knob->getValue(dimension, it->getTime(), &value) != eStatusOK) {
+            value = 0.;
+        }
+
+        return (float)value;
+    };
+    if (dimensions == 1) {
+        PXR_NS::VtFloatArray array;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            array.push_back(valueAt(0, i));
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    PXR_NS::VtVec3fArray array;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        array.push_back(PXR_NS::GfVec3f(valueAt(0, i), valueAt(std::min(1, dimensions - 1), i), valueAt(std::min(2, dimensions - 1), i)));
+    }
+
+    return PXR_NS::VtValue(array);
+} // rampValue
+
+// Cycles bakes every curve and ramp into a table of this many entries over its range.
+const int kCurveSamples = 256;
+
+// A curve knob's dimensions sampled at evenly spaced positions across its range: one array of
+// floats for one dimension, of triples for three.
+PXR_NS::VtValue
+curveSamples(const KnobParametricPtr& knob,
+             const PXR_NS::SdfValueTypeName& type)
+{
+    const std::pair<double, double> range = knob->getParametricRange();
+    const int dimensions = knob->getDimension();
+    const auto sample = [&knob, &range, dimensions](int dimension, int index) {
+        const double position = range.first + (range.second - range.first) * index / (kCurveSamples - 1);
+        double value = 0.;
+        if (knob->getValue(std::min(dimension, dimensions - 1), position, &value) != eStatusOK) {
+            value = 0.;
+        }
+
+        return (float)value;
+    };
+
+    if (type == PXR_NS::SdfValueTypeNames->FloatArray) {
+        PXR_NS::VtFloatArray array(kCurveSamples);
+        for (int i = 0; i < kCurveSamples; ++i) {
+            array[i] = sample(0, i);
+        }
+
+        return PXR_NS::VtValue(array);
+    }
+    PXR_NS::VtVec3fArray array(kCurveSamples);
+    for (int i = 0; i < kCurveSamples; ++i) {
+        array[i] = PXR_NS::GfVec3f(sample(0, i), sample(1, i), sample(2, i));
+    }
+
+    return PXR_NS::VtValue(array);
+}
+
+// The USD input an attribute is authored as. A USD property name cannot hold '.', so a member of
+// a struct (tex_mapping.scale) is namespaced with ':' instead.
+PXR_NS::TfToken
+inputToken(const std::string& attributeName)
+{
+    std::string name = attributeName;
+
+    std::replace(name.begin(), name.end(), '.', ':');
+
+    return PXR_NS::TfToken(name);
+}
+
+PXR_NS::GfMatrix4d
+matrixValue(const KnobDoublePtr& knob,
+            int dimensions,
+            double frame)
+{
+    PXR_NS::GfMatrix4d matrix(1.);
+
+    if (dimensions == 16) {
+        for (int row = 0; row < 4; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                matrix[row][column] = knob->getValueAtTime(frame, row * 4 + column);
+            }
+        }
+
+        return matrix;
+    }
+    // Twelve values are a 3x4 matrix acting on column vectors, row by row; USD's act on row
+    // vectors, so it is stored transposed, its translation in the last row.
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            matrix[column][row] = knob->getValueAtTime(frame, row * 4 + column);
+        }
+    }
+
+    return matrix;
+}
+
+class NetworkAuthor {
+public:
+    NetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                  const PXR_NS::UsdShadeMaterial& material,
+                  const PXR_NS::SdfPath& materialPath,
+                  const SceneLayerEdit* edit,
+                  const KnobHolder* builder,
+                  const ShaderAuthoring::InputTextures& textures,
+                  ShaderAuthoring::InputTextures* recorded,
+                  std::vector<std::string>* warnings)
+        : _stage(stage)
+        , _material(material)
+        , _materialPath(materialPath)
+        , _edit(edit)
+        , _builder(builder)
+        , _textures(textures)
+        , _warnings(warnings)
+        , _recorded(recorded ? *recorded : _ownRecorded)
+    {
+    }
+
+    /**
+     * @brief Authors the shader upstream (past any Dots) and the output of it named output, its
+     * first for an empty name, as *source, for a connection from a target node. *connected is
+     * false when upstream is left out.
+     **/
+    bool authorSource(const NodePtr& upstream,
+                      const std::string& output,
+                      const std::string& target,
+                      PXR_NS::UsdShadeOutput* source,
+                      bool* connected,
+                      std::string* errorMessage)
+    {
+        *connected = false;
+        const NodePtr node = skipDots(upstream);
+        if (!node) {
+            return true;
+        }
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (dynamic_cast<const MissingPluginNode*>(effect.get())) {
+            warn("The node " + node->getScriptName_mt_safe() + " stands for a missing plug-in: it and the nodes feeding it are not authored.");
+
+            return true;
+        }
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(effect.get());
+        if (!network) {
+            warn("The node " + node->getScriptName_mt_safe() + " is not a shader: it and the nodes feeding it are not authored.");
+
+            return true;
+        }
+        if (dynamic_cast<const ShaderParameter*>(network)) {
+            warn("The Parameter " + node->getScriptName_mt_safe() + " feeds shader inputs only: what it feeds here is not authored.");
+
+            return true;
+        }
+        const OutputPortDescriptor* descriptor = output.empty() ? NULL : network->findOutput(output);
+        if (!descriptor && !network->getOutputPorts().empty()) {
+            descriptor = &network->getOutputPorts().front();
+        }
+        if (!descriptor) {
+            warn("The node " + node->getScriptName_mt_safe() + " has no output to connect: it and the nodes feeding it are not authored.");
+
+            return true;
+        }
+        PXR_NS::UsdShadeShader shader;
+        if (!authorShader(node, *network, target, &shader, errorMessage)) {
+            return false;
+        }
+        *connected = true;
+        if (_stage) {
+            *source = shader.CreateOutput(PXR_NS::TfToken(descriptor->name), ShaderAuthoring::portValueType(descriptor->type));
+            if (!*source) {
+                *errorMessage = "Could not author the output " + descriptor->name + " of " + shader.GetPath().GetString();
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief Authors the material setting the knob of attribute of the Output node holds as the
+     * material's config:<key>, when the knob differs from its default.
+     **/
+    bool authorSetting(const NetworkNode& output,
+                       const NetworkAttribute& attribute,
+                       const std::string& key,
+                       std::string* errorMessage)
+    {
+        const KnobIPtr knob = output.getAttributeKnob(attribute.name);
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+        if (!knob || !type || !_stage) {
+            return true;
+        }
+        const bool animated = SceneNodeAuthoring::isAnimated(knob);
+        if (!animated && !knob->differsFromDefault()) {
+            return true;
+        }
+        const PXR_NS::UsdAttribute usdAttribute = _material.GetPrim().CreateAttribute(PXR_NS::TfToken("config:" + key), type);
+        if (!authorValue(attribute, knob, type, animated, usdAttribute)) {
+            *errorMessage = "Could not author the setting " + key + " of " + _materialPath.GetString();
+
+            return false;
+        }
+
+        return true;
+    }
+
+private:
+    void warn(const std::string& warning)
+    {
+        if (std::find(_warnings->begin(), _warnings->end(), warning) == _warnings->end()) {
+            _warnings->push_back(warning);
+        }
+    }
+
+    bool authorShader(const NodePtr& node,
+                      const NetworkNode& network,
+                      const std::string& target,
+                      PXR_NS::UsdShadeShader* shader,
+                      std::string* errorMessage)
+    {
+        const std::pair<const Node*, std::string> key(node.get(), target);
+        const std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader>::const_iterator found = _shaders.find(key);
+        if (found != _shaders.end()) {
+            *shader = found->second;
+
+            return true;
+        }
+        const std::string name = node->getScriptName_mt_safe();
+        if (_stage) {
+            const PXR_NS::SdfPath scopePath = _materialPath.AppendChild(PXR_NS::TfToken(target));
+            if (!_stage->GetPrimAtPath(scopePath)) {
+                _stage->DefinePrim(scopePath, PXR_NS::TfToken("Scope"));
+            }
+            *shader = PXR_NS::UsdShadeShader::Define(_stage, scopePath.AppendChild(PXR_NS::TfToken(name)));
+            if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.layout().getShaderId())))) {
+                *errorMessage = "Could not author the shader " + name;
+
+                return false;
+            }
+        }
+        _shaders[key] = *shader;
+
+        // The attributes an image read sets, which their knobs then leave alone.
+        std::set<std::string> settled;
+        for (const NetworkAttribute& attribute : network.layout().attributes) {
+            if (attribute.image && imageTexture(node, network, attribute, NULL)) {
+                for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
+                    settled.insert(setting.first);
+                }
+            }
+        }
+        for (const NetworkAttribute& attribute : network.layout().attributes) {
+            if (settled.count(attribute.name)) {
+                continue;
+            }
+            if (attribute.image) {
+                bool authored = false;
+                if (!authorImage(node, network, attribute, name, *shader, &authored, errorMessage)) {
+                    return false;
+                }
+                if (!authored && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+                    return false;
+                }
+                continue;
+            }
+            const int input = portInput(network, attribute.name);
+            const NodePtr upstream = (input >= 0) ? node->getRealInput(input) : NodePtr();
+            if (upstream) {
+                if (!checkName(attribute, name)) {
+                    continue;
+                }
+                bool fromParameter = false;
+                bool parameterConnected = false;
+                if (!authorParameter(upstream, network, attribute, name, *shader, &fromParameter, &parameterConnected, errorMessage)) {
+                    return false;
+                }
+                if (parameterConnected) {
+                    continue;
+                }
+                PXR_NS::UsdShadeOutput source;
+                bool connected = false;
+                if (!fromParameter && !authorSource(upstream, network.getOutputForInput(attribute.name), target, &source, &connected, errorMessage)) {
+                    return false;
+                }
+                if (connected) {
+                    if (_stage) {
+                        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+                        PXR_NS::UsdShadeInput shaderInput = shader->CreateInput(inputToken(attribute.name), type ? type : ShaderAuthoring::portValueType(attribute.port.type));
+                        if (!shaderInput || !shaderInput.ConnectToSource(source)) {
+                            *errorMessage = "Could not connect the input " + attribute.name + " of " + name;
+
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+            }
+            bool promoted = false;
+            if (!authorPromoted(network, attribute, name, *shader, &promoted, errorMessage)) {
+                return false;
+            }
+            if (!promoted && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+                return false;
+            }
+        }
+
+        return true;
+    } // authorShader
+
+    /**
+     * @brief The live texture of the Input feeding image attribute of node, null when no Input
+     * feeds it or nothing feeds the builder there. With warnings, says why the knob's file is
+     * authored instead.
+     **/
+    const LiveTextureSource* imageTexture(const NodePtr& node,
+                                          const NetworkNode& network,
+                                          const NetworkAttribute& attribute,
+                                          const std::string* warnFor)
+    {
+        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        if (!source) {
+            return NULL;
+        }
+        if (source->getPluginID() != PLUGINID_NATRON_INPUT) {
+            if (warnFor) {
+                warn("The node " + source->getScriptName_mt_safe() + " feeding the image input " + attribute.name + " of " + *warnFor
+                     + " is not an Input of the builder: the input's file is authored instead.");
+            }
+
+            return NULL;
+        }
+        const ShaderAuthoring::InputTextures::const_iterator found = _textures.find(source.get());
+        if ((found == _textures.end()) || found->second.nodeName.empty()) {
+            if (warnFor) {
+                warn("Nothing feeds the builder at its input " + source->getLabel_mt_safe() + ", which feeds the image input " + attribute.name + " of "
+                     + *warnFor + ": the input's file is authored instead.");
+            }
+
+            return NULL;
+        }
+
+        return &found->second;
+    }
+
+    bool authorImage(const NodePtr& node,
+                     const NetworkNode& network,
+                     const NetworkAttribute& attribute,
+                     const std::string& nodeName,
+                     PXR_NS::UsdShadeShader shader,
+                     bool* authored,
+                     std::string* errorMessage)
+    {
+        *authored = false;
+        const LiveTextureSource* texture = imageTexture(node, network, attribute, &nodeName);
+        if (!texture) {
+            return true;
+        }
+        *authored = true;
+        if (!checkName(attribute, nodeName) || !_stage || !_edit) {
+            return true;
+        }
+        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        std::map<const Node*, LiveTextureSource>::iterator recorded = _recorded.find(source.get());
+        if (recorded == _recorded.end()) {
+            recorded = _recorded.insert(std::make_pair(source.get(), SceneNodeAuthoring::recordLiveTexture(*_edit, *texture))).first;
+        }
+        const LiveTextureSource& live = recorded->second;
+        const PXR_NS::UsdShadeInput file = shader.CreateInput(inputToken(attribute.name), PXR_NS::SdfValueTypeNames->Asset);
+        if (!file || !author(file.GetAttr(), live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })) {
+            *errorMessage = "Could not author the image input " + attribute.name + " of " + nodeName;
+
+            return false;
+        }
+        for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
+            const NetworkAttribute* settingAttribute = findAttribute(network, setting.first);
+            const PXR_NS::SdfValueTypeName type = settingAttribute ? ShaderAuthoring::inputValueType(*settingAttribute) : PXR_NS::SdfValueTypeName();
+            const PXR_NS::VtValue value = settingAttribute ? settingValue(*settingAttribute, setting.second) : PXR_NS::VtValue();
+            if (!type || value.IsEmpty() || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(inputToken(setting.first).GetString())) {
+                continue;
+            }
+            const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(setting.first), type);
+            if (!input || !input.Set(value)) {
+                *errorMessage = "Could not author the input " + setting.first + " of " + nodeName;
+
+                return false;
+            }
+        }
+
+        return true;
+    } // authorImage
+
+    bool authorPromoted(const NetworkNode& network,
+                        const NetworkAttribute& attribute,
+                        const std::string& nodeName,
+                        PXR_NS::UsdShadeShader shader,
+                        bool* promoted,
+                        std::string* errorMessage)
+    {
+        *promoted = false;
+        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : network.getAttributeKnob(attribute.name);
+        const KnobIPtr parameter = knob ? knob->getAliasMaster() : KnobIPtr();
+        if (!parameter || !_builder || (parameter->getHolder() != _builder)) {
+            return true;
+        }
+        *promoted = true;
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+        // The arrays of a ramp share one knob, so one builder parameter; each array needs its own
+        // interface input, named the same way whichever node's ramp is promoted.
+        const std::string interfaceName = attribute.rampArray.empty() ? parameter->getName() : parameter->getName() + "_" + attribute.rampArray;
+        if (!type) {
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: ramps are not supported yet.");
+
+            return true;
+        }
+        if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(interfaceName)) {
+            warn("The builder parameter " + interfaceName + " has a name USD cannot hold: the inputs promoted to it are not authored.");
+
+            return true;
+        }
+        claimInterface(interfaceName, parameter.get(), "the builder parameter " + parameter->getName());
+        if (!checkName(attribute, nodeName)) {
+            return true;
+        }
+        if (!interfaceReads(interfaceName, type, type, attribute, nodeName)) {
+            *promoted = false;
+
+            return true;
+        }
+        if (!_stage) {
+            return true;
+        }
+        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+        if (found == _interface.end()) {
+            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+            if (!created || !authorValue(attribute, parameter, type, SceneNodeAuthoring::isAnimated(parameter), created.GetAttr())) {
+                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                return false;
+            }
+            found = _interface.insert(std::make_pair(interfaceName, created)).first;
+        }
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), type);
+        if (!input || !input.ConnectToSource(found->second)) {
+            *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
+
+            return false;
+        }
+
+        return true;
+    } // authorPromoted
+
+    /**
+     * @brief Whether the input attribute of the shader nodeName, of type readType, can read the
+     * interface input name; when it cannot, warns that the input keeps its own value. The first
+     * reader fixes the interface input's type, createdType, which is tracked here rather than read
+     * from the stage because the preview authors no stage. Types compare by value type, not role,
+     * so a color3f input reads a float3 interface input.
+     **/
+    bool interfaceReads(const std::string& name,
+                        const PXR_NS::SdfValueTypeName& createdType,
+                        const PXR_NS::SdfValueTypeName& readType,
+                        const NetworkAttribute& attribute,
+                        const std::string& nodeName)
+    {
+        const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator known = _interfaceTypes.insert(std::make_pair(name, createdType)).first;
+        if (known->second.GetType() == readType.GetType()) {
+            return true;
+        }
+        warn("The material's input " + name + " is a " + known->second.GetAsToken().GetString()
+             + ", which the input " + attribute.name + " of " + nodeName + " reads as a " + readType.GetAsToken().GetString()
+             + ": the input keeps its own value.");
+
+        return false;
+    }
+
+    /**
+     * @brief Records that source, described by who, is what the interface input name holds, warning
+     * when another source holds it already: the material has one input per name, holding the
+     * first source's value.
+     **/
+    void claimInterface(const std::string& name,
+                        const KnobI* source,
+                        const std::string& who)
+    {
+        const std::map<std::string, std::pair<const KnobI*, std::string>>::const_iterator claimed = _interfaceSources.find(name);
+        if (claimed == _interfaceSources.end()) {
+            _interfaceSources[name] = std::make_pair(source, who);
+
+            return;
+        }
+        if (claimed->second.first != source) {
+            warn("Both " + claimed->second.second + " and " + who + " are named " + name + ": the material's input " + name + " holds the value of "
+                 + claimed->second.second + ".");
+        }
+    }
+
+    /**
+     * @brief Connects input attribute of the shader nodeName to the interface input of the Parameter
+     * feeding it (past any Dots), authoring that input first. *isParameter is false, authoring
+     * nothing, when no Parameter feeds the input; *connected is false, with a warning, when the
+     * Parameter cannot feed it, and the input keeps its own value.
+     **/
+    bool authorParameter(const NodePtr& upstream,
+                         const NetworkNode& network,
+                         const NetworkAttribute& attribute,
+                         const std::string& nodeName,
+                         PXR_NS::UsdShadeShader shader,
+                         bool* isParameter,
+                         bool* connected,
+                         std::string* errorMessage)
+    {
+        *isParameter = false;
+        *connected = false;
+        const NodePtr node = skipDots(upstream);
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
+        if (!parameter) {
+            return true;
+        }
+        *isParameter = true;
+        const std::string parameterNode = node->getScriptName_mt_safe();
+        std::string reason;
+        if (NetworkNode::checkConnection(*parameter, network.getOutputForInput(attribute.name), network, attribute.name, &reason) != NetworkNode::eConnectionOk) {
+            warn("The Parameter " + parameterNode + " cannot feed the input " + attribute.name + " of " + nodeName + " (" + reason
+                 + "): the input keeps its own value.");
+
+            return true;
+        }
+        std::map<const Node*, ShaderAuthoring::ParameterFeed>::const_iterator feed = _feeds.find(node.get());
+        if (feed == _feeds.end()) {
+            feed = _feeds.insert(std::make_pair(node.get(), ShaderAuthoring::parameterFeed(node))).first;
+        }
+        const PXR_NS::SdfValueTypeName shaderType = ShaderAuthoring::shaderInputType(attribute);
+        const NodePtr shaderNode = network.getNode();
+        for (const std::pair<NodePtr, std::string>& refused : feed->second.refused) {
+            if ((refused.first == shaderNode) && (refused.second == attribute.name)) {
+                warn("The Parameter " + parameterNode + " cannot feed the input " + attribute.name + " of " + nodeName + ", which reads a "
+                     + shaderType.GetAsToken().GetString() + " where the other inputs it feeds read a " + feed->second.type.GetAsToken().GetString()
+                     + ": the input keeps its own value.");
+
+                return true;
+            }
+        }
+        *connected = true;
+        const KnobIPtr control = parameter->getBuilderControl();
+        const KnobIPtr value = control ? control : parameter->getValueKnob();
+        const ShaderParameterType parameterType = parameter->getType();
+        const PXR_NS::SdfValueTypeName type = feed->second.type;
+        const std::string interfaceName = parameter->getParameterName();
+        if (!value || !type) {
+            return true;
+        }
+        if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(interfaceName)) {
+            warn("The Parameter " + parameterNode + " has a name USD cannot hold, " + interfaceName + ": the inputs it feeds are not authored.");
+
+            return true;
+        }
+        claimInterface(interfaceName, value.get(), "the Parameter " + parameterNode);
+        if (!interfaceReads(interfaceName, type, shaderType, attribute, nodeName)) {
+            *connected = false;
+
+            return true;
+        }
+        if (!_stage) {
+            return true;
+        }
+        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+        if (found == _interface.end()) {
+            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+            const PXR_NS::TfType target = type.GetType();
+            if (!created || !author(created.GetAttr(), SceneNodeAuthoring::isAnimated(value), [parameterType, value, target](double frame) {
+                    return ShaderAuthoring::parameterValue(parameterType, value, target, frame);
+                })) {
+                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                return false;
+            }
+            found = _interface.insert(std::make_pair(interfaceName, created)).first;
+        }
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), shaderType);
+        if (!input || !input.ConnectToSource(found->second)) {
+            *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
+
+            return false;
+        }
+
+        return true;
+    } // authorParameter
+
+    bool checkName(const NetworkAttribute& attribute,
+                   const std::string& nodeName)
+    {
+        if (PXR_NS::SdfPath::IsValidNamespacedIdentifier(inputToken(attribute.name).GetString())) {
+            return true;
+        }
+        warn("The input " + attribute.name + " of " + nodeName + " has a name USD cannot hold: it is not authored.");
+
+        return false;
+    }
+
+    bool authorKnob(const NetworkNode& network,
+                    const NetworkAttribute& attribute,
+                    const std::string& nodeName,
+                    PXR_NS::UsdShadeShader shader,
+                    std::string* errorMessage)
+    {
+        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : network.getAttributeKnob(attribute.name);
+        if (!knob) {
+            return true;
+        }
+        const bool animated = SceneNodeAuthoring::isAnimated(knob);
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::inputValueType(attribute);
+        // A curve is authored even at its default, which is never an empty array: a renderer may
+        // read an empty one as no curve at all. A ramp at its default is left to the renderer's
+        // own, which its knob was seeded from; one that cannot be authored gets no warning then.
+        const bool authoredAtDefault = (attribute.knob == NetworkKnobKind::Parametric) && attribute.ramp.empty() && type;
+        if (!animated && !knob->differsFromDefault() && !authoredAtDefault) {
+            return true;
+        }
+        if (!type) {
+            warn("The curve " + knob->getName() + " of " + nodeName + " is not authored: ramps are not supported yet.");
+
+            return true;
+        }
+        if (!checkName(attribute, nodeName) || !_stage) {
+            return true;
+        }
+        const PXR_NS::UsdAttribute usdAttribute = shader.CreateInput(inputToken(attribute.name), type).GetAttr();
+        if (!authorValue(attribute, knob, type, animated, usdAttribute)) {
+            *errorMessage = "Could not author the input " + attribute.name + " of " + nodeName;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    template <typename VALUE_AT>
+    bool author(const PXR_NS::UsdAttribute& usdAttribute,
+                bool animated,
+                const VALUE_AT& valueAt) const
+    {
+        return SceneNodeAuthoring::authorValue(usdAttribute, *_edit, animated, valueAt);
+    }
+
+    bool authorValue(const NetworkAttribute& attribute,
+                     const KnobIPtr& knob,
+                     const PXR_NS::SdfValueTypeName& type,
+                     bool animated,
+                     const PXR_NS::UsdAttribute& usdAttribute) const
+    {
+        switch (attribute.knob) {
+        case NetworkKnobKind::Double: {
+            const KnobDoublePtr k = std::dynamic_pointer_cast<KnobDouble>(knob);
+            const int dimensions = attribute.dimensions;
+            if (!k) {
+                return false;
+            }
+            if (type == PXR_NS::SdfValueTypeNames->Matrix4d) {
+                return author(usdAttribute, animated, [k, dimensions](double frame) { return matrixValue(k, dimensions, frame); });
+            }
+            if (dimensions == 1) {
+                return author(usdAttribute, animated, [k](double frame) { return (float)k->getValueAtTime(frame, 0); });
+            }
+            if (dimensions == 2) {
+                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec2f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1)); });
+            }
+            if (dimensions == 4) {
+                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
+            }
+            if (type == PXR_NS::SdfValueTypeNames->Double3) {
+                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3d(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2)); });
+            }
+
+            return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
+        }
+        case NetworkKnobKind::Int: {
+            const KnobIntPtr k = std::dynamic_pointer_cast<KnobInt>(knob);
+
+            return k && author(usdAttribute, animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
+        }
+        case NetworkKnobKind::Bool: {
+            const KnobBoolPtr k = std::dynamic_pointer_cast<KnobBool>(knob);
+
+            return k && author(usdAttribute, animated, [k](double frame) { return (bool)k->getValueAtTime(frame, 0); });
+        }
+        case NetworkKnobKind::Choice: {
+            const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob);
+            const std::vector<NetworkChoice>& choices = attribute.choices;
+            if (!k || choices.empty()) {
+                return false;
+            }
+
+            return author(usdAttribute, animated, [k, &choices](double frame) {
+                const int index = std::max(0, std::min((int)choices.size() - 1, k->getValueAtTime(frame, 0)));
+
+                return PXR_NS::TfToken(choices[index].id);
+            });
+        }
+        case NetworkKnobKind::Color: {
+            const KnobColorPtr k = std::dynamic_pointer_cast<KnobColor>(knob);
+
+            return k && author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
+        }
+        case NetworkKnobKind::String: {
+            const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+
+            return k && author(usdAttribute, animated, [k](double frame) { return k->getValueAtTime(frame, 0); });
+        }
+        case NetworkKnobKind::File: {
+            const KnobFilePtr k = std::dynamic_pointer_cast<KnobFile>(knob);
+            if (!k) {
+                return false;
+            }
+            const PXR_NS::SdfAssetPath path(SceneNodeAuthoring::getAnchoredFilePath(k));
+
+            return author(usdAttribute, false, [&path](double /*frame*/) { return path; });
+        }
+        case NetworkKnobKind::Table: {
+            const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+
+            return k && author(usdAttribute, animated, [k, &attribute](double frame) { return tableValue(attribute, k->getValueAtTime(frame, 0)); });
+        }
+        case NetworkKnobKind::Parametric: {
+            const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob);
+            if (!attribute.rampArray.empty()) {
+                const PXR_NS::VtValue value = k ? rampValue(attribute, k) : PXR_NS::VtValue();
+
+                return !value.IsEmpty() && author(usdAttribute, false, [&value](double /*frame*/) { return value; });
+            }
+
+            return k && author(usdAttribute, false, [k, &type](double /*frame*/) { return curveSamples(k, type); });
+        }
+        case NetworkKnobKind::None:
+            break;
+        }
+
+        return false;
+    } // authorValue
+
+    const PXR_NS::UsdStageRefPtr _stage;
+    const PXR_NS::UsdShadeMaterial _material;
+    const PXR_NS::SdfPath _materialPath;
+    const SceneLayerEdit* const _edit;
+    const KnobHolder* const _builder;
+    const ShaderAuthoring::InputTextures& _textures;
+    std::vector<std::string>* const _warnings;
+    std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _shaders;
+    ShaderAuthoring::InputTextures _ownRecorded;
+    // The textures recorded in _edit, by the Input bringing each in.
+    ShaderAuthoring::InputTextures& _recorded;
+    // What each Parameter node met so far is authored as.
+    std::map<const Node*, ShaderAuthoring::ParameterFeed> _feeds;
+    // The material's interface inputs, by name.
+    std::map<std::string, PXR_NS::UsdShadeInput> _interface;
+    std::map<std::string, PXR_NS::SdfValueTypeName> _interfaceTypes;
+    // The knob each interface input takes its value from, and who that is in a warning, by name.
+    std::map<std::string, std::pair<const KnobI*, std::string>> _interfaceSources;
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+namespace ShaderAuthoring {
+PXR_NS::SdfValueTypeName
+portValueType(const std::string& type)
+{
+    static const std::map<std::string, PXR_NS::SdfValueTypeName> types = {
+        { "float", PXR_NS::SdfValueTypeNames->Float },
+        { "Float", PXR_NS::SdfValueTypeNames->Float },
+        { "int", PXR_NS::SdfValueTypeNames->Int },
+        { "Int", PXR_NS::SdfValueTypeNames->Int },
+        { "boolean", PXR_NS::SdfValueTypeNames->Bool },
+        { "Bool", PXR_NS::SdfValueTypeNames->Bool },
+        { "color", PXR_NS::SdfValueTypeNames->Color3f },
+        { "Rgb", PXR_NS::SdfValueTypeNames->Color3f },
+        { "vector", PXR_NS::SdfValueTypeNames->Vector3f },
+        { "point", PXR_NS::SdfValueTypeNames->Point3f },
+        { "normal", PXR_NS::SdfValueTypeNames->Normal3f },
+        { "Vec2f", PXR_NS::SdfValueTypeNames->Float2 },
+        { "Vec3f", PXR_NS::SdfValueTypeNames->Float3 },
+        { "Vec3d", PXR_NS::SdfValueTypeNames->Double3 },
+        { "string", PXR_NS::SdfValueTypeNames->String },
+        { "String", PXR_NS::SdfValueTypeNames->String },
+        { "transform", PXR_NS::SdfValueTypeNames->Matrix4d },
+        { "Mat4d", PXR_NS::SdfValueTypeNames->Matrix4d },
+        { "float2", PXR_NS::SdfValueTypeNames->Float2 },
+        { "float3", PXR_NS::SdfValueTypeNames->Float3 },
+        { "float4", PXR_NS::SdfValueTypeNames->Float4 },
+        { "color3f", PXR_NS::SdfValueTypeNames->Color3f },
+        { "vector3f", PXR_NS::SdfValueTypeNames->Vector3f },
+        { "normal3f", PXR_NS::SdfValueTypeNames->Normal3f },
+        { "point3f", PXR_NS::SdfValueTypeNames->Point3f },
+        { "asset", PXR_NS::SdfValueTypeNames->Asset },
+    };
+    const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator found = types.find(type);
+
+    return (found == types.end()) ? PXR_NS::SdfValueTypeNames->Token : found->second;
+}
+
+PXR_NS::SdfValueTypeName
+parameterValueType(ShaderParameterType type)
+{
+    switch (type) {
+    case ShaderParameterType::Float:
+        return PXR_NS::SdfValueTypeNames->Float;
+    case ShaderParameterType::Int:
+        return PXR_NS::SdfValueTypeNames->Int;
+    case ShaderParameterType::Bool:
+        return PXR_NS::SdfValueTypeNames->Bool;
+    case ShaderParameterType::Vector:
+        return PXR_NS::SdfValueTypeNames->Vector3f;
+    case ShaderParameterType::Color:
+        return PXR_NS::SdfValueTypeNames->Color3f;
+    case ShaderParameterType::String:
+        return PXR_NS::SdfValueTypeNames->String;
+    }
+
+    return PXR_NS::SdfValueTypeNames->Float;
+}
+
+PXR_NS::SdfValueTypeName
+shaderInputType(const NetworkAttribute& attribute)
+{
+    const PXR_NS::SdfValueTypeName type = inputValueType(attribute);
+
+    return type ? type : portValueType(attribute.port.type);
+}
+
+PXR_NS::VtValue
+parameterValue(ShaderParameterType type,
+               const KnobIPtr& knob,
+               const PXR_NS::TfType& target,
+               double frame)
+{
+    const bool toFloat = target.IsA<float>();
+    const bool toDouble = target.IsA<double>();
+    const bool toVec3f = target.IsA<PXR_NS::GfVec3f>();
+    const bool toVec3d = target.IsA<PXR_NS::GfVec3d>();
+
+    switch (type) {
+    case ShaderParameterType::Float:
+    case ShaderParameterType::Int:
+    case ShaderParameterType::Bool: {
+        double v = 0;
+        if (type == ShaderParameterType::Float) {
+            const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0);
+        } else if (type == ShaderParameterType::Int) {
+            const KnobIntBasePtr k = std::dynamic_pointer_cast<KnobIntBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0);
+        } else {
+            const KnobBoolBasePtr k = std::dynamic_pointer_cast<KnobBoolBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0) ? 1 : 0;
+        }
+        if (toFloat) {
+            return PXR_NS::VtValue((float)v);
+        }
+        if (toDouble) {
+            return PXR_NS::VtValue(v);
+        }
+        // A fractional value has no integer or boolean reading that would not surprise.
+        if (type != ShaderParameterType::Float) {
+            if (target.IsA<int>()) {
+                return PXR_NS::VtValue((int)v);
+            }
+            if (target.IsA<bool>()) {
+                return PXR_NS::VtValue(v != 0);
+            }
+        }
+        // A boolean is a switch, not a level.
+        if (type != ShaderParameterType::Bool) {
+            if (toVec3f) {
+                return PXR_NS::VtValue(PXR_NS::GfVec3f((float)v));
+            }
+            if (toVec3d) {
+                return PXR_NS::VtValue(PXR_NS::GfVec3d(v));
+            }
+        }
+
+        return PXR_NS::VtValue();
+    }
+    case ShaderParameterType::Vector:
+    case ShaderParameterType::Color: {
+        const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+        if (!k || (k->getDimension() < 3)) {
+            return PXR_NS::VtValue();
+        }
+        const PXR_NS::GfVec3d v(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2));
+        if (toVec3f) {
+            return PXR_NS::VtValue(PXR_NS::GfVec3f(v));
+        }
+        if (toVec3d) {
+            return PXR_NS::VtValue(v);
+        }
+
+        return PXR_NS::VtValue();
+    }
+    case ShaderParameterType::String: {
+        const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+        if (!k || !target.IsA<std::string>()) {
+            return PXR_NS::VtValue();
+        }
+
+        return PXR_NS::VtValue(k->getValueAtTime(frame, 0));
+    }
+    }
+
+    return PXR_NS::VtValue();
+} // parameterValue
+
+ParameterFeed
+parameterFeed(const NodePtr& parameter)
+{
+    ParameterFeed ret;
+    const EffectInstancePtr effect = parameter ? parameter->getEffectInstance() : EffectInstancePtr();
+    const ShaderParameter* own = dynamic_cast<const ShaderParameter*>(effect.get());
+    if (!own) {
+        return ret;
+    }
+    const ShaderParameterType ownType = own->getType();
+    ret.type = parameterValueType(ownType);
+    const KnobIPtr value = own->getValueKnob();
+    const NodeCollectionPtr group = parameter->getGroup();
+    if (!group || !value) {
+        return ret;
+    }
+    struct Fed {
+        NodePtr node;
+        std::string attribute;
+        PXR_NS::SdfValueTypeName type;
+    };
+    std::vector<Fed> fed;
+    const NodesList nodes = group->getNodes();
+    for (const NodePtr& node : nodes) {
+        const EffectInstancePtr nodeEffect = (node && node->isActivated()) ? node->getEffectInstance() : EffectInstancePtr();
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(nodeEffect.get());
+        if (!network || dynamic_cast<const ShaderParameter*>(network)) {
+            continue;
+        }
+        const std::vector<std::string> ports = network->getPorts();
+        for (int i = 0; i < (int)ports.size(); ++i) {
+            if (realSource(node, i) != parameter) {
+                continue;
+            }
+            const NetworkAttribute* attribute = findAttribute(*network, ports[i]);
+            if (!attribute || (NetworkNode::checkConnection(*own, network->getOutputForInput(ports[i]), *network, ports[i]) != NetworkNode::eConnectionOk)) {
+                continue;
+            }
+            fed.push_back(Fed { node, ports[i], shaderInputType(*attribute) });
+        }
+    }
+    std::set<std::string> types;
+    for (const Fed& input : fed) {
+        types.insert(input.type.GetType().GetTypeName());
+    }
+    if ((types.size() == 1) && (fed.front().type.GetType() != ret.type.GetType())
+        && !parameterValue(ownType, value, fed.front().type.GetType(), 0).IsEmpty()) {
+        ret.type = fed.front().type;
+
+        return ret;
+    }
+    for (const Fed& input : fed) {
+        if (input.type.GetType() != ret.type.GetType()) {
+            ret.refused.push_back(std::make_pair(input.node, input.attribute));
+        }
+    }
+
+    return ret;
+} // parameterFeed
+
+bool
+parameterFeeds(const NodePtr& parameter,
+               const ParameterFeed& feed,
+               const NetworkNode& network,
+               const std::string& attribute)
+{
+    const EffectInstancePtr effect = parameter ? parameter->getEffectInstance() : EffectInstancePtr();
+    const ShaderParameter* own = dynamic_cast<const ShaderParameter*>(effect.get());
+    if (!own || (NetworkNode::checkConnection(*own, network.getOutputForInput(attribute), network, attribute) != NetworkNode::eConnectionOk)) {
+        return false;
+    }
+    const NodePtr node = network.getNode();
+    for (const std::pair<NodePtr, std::string>& refused : feed.refused) {
+        if ((refused.first == node) && (refused.second == attribute)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+PXR_NS::SdfValueTypeName
+inputValueType(const NetworkAttribute& attribute)
+{
+    const std::string& type = attribute.port.type;
+
+    switch (attribute.knob) {
+    case NetworkKnobKind::None:
+        return portValueType(type);
+    case NetworkKnobKind::Double:
+        switch (attribute.dimensions) {
+        case 1:
+            return PXR_NS::SdfValueTypeNames->Float;
+        case 2:
+            return PXR_NS::SdfValueTypeNames->Float2;
+        case 3: {
+            const PXR_NS::SdfValueTypeName vector = portValueType(type);
+
+            return (vector.GetType() == PXR_NS::SdfValueTypeNames->Float3.GetType()) || (vector == PXR_NS::SdfValueTypeNames->Double3) ? vector : PXR_NS::SdfValueTypeNames->Float3;
+        }
+        case 4:
+            return PXR_NS::SdfValueTypeNames->Float4;
+        case 12:
+        case 16:
+            return PXR_NS::SdfValueTypeNames->Matrix4d;
+        default:
+            return PXR_NS::SdfValueTypeName();
+        }
+    case NetworkKnobKind::Int:
+        return PXR_NS::SdfValueTypeNames->Int;
+    case NetworkKnobKind::Bool:
+        return PXR_NS::SdfValueTypeNames->Bool;
+    case NetworkKnobKind::Choice:
+        return PXR_NS::SdfValueTypeNames->Token;
+    case NetworkKnobKind::Color:
+        return PXR_NS::SdfValueTypeNames->Color3f;
+    case NetworkKnobKind::String:
+        return PXR_NS::SdfValueTypeNames->String;
+    case NetworkKnobKind::File:
+        return PXR_NS::SdfValueTypeNames->Asset;
+    case NetworkKnobKind::Table:
+        if ((type == "array_int") || (type == "IntVector")) {
+            return PXR_NS::SdfValueTypeNames->IntArray;
+        }
+        if (type == "RgbVector") {
+            return PXR_NS::SdfValueTypeNames->Color3fArray;
+        }
+
+        return PXR_NS::SdfValueTypeNames->FloatArray;
+    case NetworkKnobKind::Parametric:
+        if (!attribute.rampArray.empty()) {
+            if (attribute.rampArray == "positions") {
+                return PXR_NS::SdfValueTypeNames->FloatArray;
+            }
+            if (attribute.rampArray == "interpolation_types") {
+                return PXR_NS::SdfValueTypeNames->IntArray;
+            }
+            if (attribute.rampArray == "values") {
+                return (attribute.dimensions == 3) ? PXR_NS::SdfValueTypeNames->Color3fArray : PXR_NS::SdfValueTypeNames->FloatArray;
+            }
+            break;
+        }
+        if (!attribute.ramp.empty()) {
+            break;
+        }
+        if ((type == "array_float") || (attribute.dimensions == 1)) {
+            return PXR_NS::SdfValueTypeNames->FloatArray;
+        }
+        if (type == "array_color") {
+            return PXR_NS::SdfValueTypeNames->Color3fArray;
+        }
+
+        return PXR_NS::SdfValueTypeNames->Vector3fArray;
+    }
+
+    return PXR_NS::SdfValueTypeName();
+} // inputValueType
+
+bool
+authorShaderNetwork(const NodePtr& result,
+                    const PXR_NS::UsdStageRefPtr& stage,
+                    const PXR_NS::SdfPath& materialPath,
+                    const SceneLayerEdit* edit,
+                    const InputTextures& textures,
+                    std::vector<std::string>* warnings,
+                    std::string* errorMessage,
+                    InputTextures* recorded)
+{
+    PXR_NS::UsdShadeMaterial material;
+
+    if (stage) {
+        material = PXR_NS::UsdShadeMaterial::Define(stage, materialPath);
+        if (!material) {
+            *errorMessage = "Could not author the material " + materialPath.GetString();
+
+            return false;
+        }
+    }
+    // Held, as the material is authored on scene workers while the main thread may destroy result.
+    const std::shared_ptr<const NetworkNode> output = result ? std::dynamic_pointer_cast<const NetworkNode>(result->getEffectInstance()) : std::shared_ptr<const NetworkNode>();
+    const NodeCollectionPtr group = result ? result->getGroup() : NodeCollectionPtr();
+    NetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, recorded, warnings);
+    bool anyTerminal = false;
+    if (output) {
+        for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
+            const int input = portInput(*output, terminal.port);
+            const NodePtr upstream = (input >= 0) ? result->getRealInput(input) : NodePtr();
+            if (!upstream) {
+                continue;
+            }
+            PXR_NS::UsdShadeOutput source;
+            bool connected = false;
+            if (!author.authorSource(upstream, output->getOutputForInput(terminal.port), terminal.target, &source, &connected, errorMessage)) {
+                return false;
+            }
+            if (!connected) {
+                continue;
+            }
+            anyTerminal = true;
+            if (!stage) {
+                continue;
+            }
+            // The preview network is the one every renderer falls back to, so it has no render context.
+            const PXR_NS::TfToken renderContext((terminal.target == kShaderTargetPreview) ? std::string() : terminal.target);
+            PXR_NS::UsdShadeOutput materialOutput;
+            if (terminal.output == "surface") {
+                materialOutput = material.CreateSurfaceOutput(renderContext);
+            } else if (terminal.output == "displacement") {
+                materialOutput = material.CreateDisplacementOutput(renderContext);
+            } else {
+                materialOutput = material.CreateVolumeOutput(renderContext);
+            }
+            if (!materialOutput || !materialOutput.ConnectToSource(source)) {
+                *errorMessage = "Could not connect the " + terminal.target + " " + terminal.output + " output of " + materialPath.GetString();
+
+                return false;
+            }
+        }
+    }
+    if (output) {
+        for (const ShaderSetting& setting : shaderOutputSettings()) {
+            const NetworkAttribute* attribute = findAttribute(*output, setting.attribute);
+            if (attribute && !author.authorSetting(*output, *attribute, setting.key, errorMessage)) {
+                return false;
+            }
+        }
+    }
+    if (!anyTerminal) {
+        const std::string warning = "No shader is connected to the Output node: the material has no outputs.";
+        if (std::find(warnings->begin(), warnings->end(), warning) == warnings->end()) {
+            warnings->push_back(warning);
+        }
+    }
+
+    return true;
+} // authorShaderNetwork
+
+bool
+findImageSettings(const std::string& shaderId,
+                  const std::string& input,
+                  std::vector<ImageSetting>* settings)
+{
+    struct Found {
+        bool image = false;
+        std::vector<ImageSetting> settings;
+    };
+    static std::mutex cacheMutex;
+    static std::map<std::pair<std::string, std::string>, Found> cache;
+    const std::pair<std::string, std::string> key(shaderId, input);
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        const std::map<std::pair<std::string, std::string>, Found>::const_iterator cached = cache.find(key);
+        if (cached != cache.end()) {
+            *settings = cached->second.settings;
+
+            return cached->second.image;
+        }
+    }
+
+    Found found;
+    // A shader's plug-in ID is its info:id unless another renderer's node already has that ID.
+    std::vector<std::string> candidates(1, shaderId);
+    for (const std::pair<std::string, std::vector<std::string>>& plugin : NetworkNode::registeredPlugins()) {
+        if (plugin.first != shaderId) {
+            candidates.push_back(plugin.first);
+        }
+    }
+    for (const std::string& pluginId : candidates) {
+        const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+        if (!layout || (layout->getShaderId() != shaderId)) {
+            continue;
+        }
+        const std::vector<NetworkAttribute>::const_iterator file = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&input](const NetworkAttribute& a) { return a.image && (a.name == input); });
+        if (file == layout->attributes.end()) {
+            continue;
+        }
+        found.image = true;
+        for (const std::pair<std::string, std::string>& setting : file->imageSettings) {
+            const std::vector<NetworkAttribute>::const_iterator attribute = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&setting](const NetworkAttribute& a) { return a.name == setting.first; });
+            if (attribute == layout->attributes.end()) {
+                continue;
+            }
+            ImageSetting value;
+            value.input = setting.first;
+            value.type = inputValueType(*attribute);
+            value.value = settingValue(*attribute, setting.second);
+            if (value.type && !value.value.IsEmpty()) {
+                found.settings.push_back(value);
+            }
+        }
+        break;
+    }
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cache[key] = found;
+    }
+    *settings = found.settings;
+
+    return found.image;
+} // findImageSettings
+} // namespace ShaderAuthoring
+
+NATRON_NAMESPACE_EXIT

@@ -205,7 +205,7 @@ passesThrough(const NodePtr& node)
 {
     const EffectInstance* effect = node->getEffectInstance().get();
 
-    return node->isEffectGroup() || dynamic_cast<const GroupOutput*>(effect) || dynamic_cast<const GroupInput*>(effect);
+    return node->isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || dynamic_cast<const GroupInput*>(effect);
 }
 
 void
@@ -2124,17 +2124,18 @@ LoopEnd::feedbackImage(const EffectInstance* consumer,
                     par = metadata->getPixelAspectRatio(-1);
                 }
             }
-            RectD region;
+            RectI roi;
             const ParallelRenderArgsPtr& planned = tailContext.args();
-            if (wholeRegion || !planned || !planned->request || !planned->request->getFrameViewCanonicalRoI(time, view, &region)) {
+            if (wholeRegion || !planned || !planned->request || !planned->request->getFrameViewPixelRoI(time, view, mipmapLevel, &roi)) {
                 // Not planned: the whole of the iteration.
                 ActionContextScope actions(true, context);
+                RectD region;
                 bool isProjectFormat = false;
                 if (tail->getRegionOfDefinition_public(tail->getRenderHash(), time, scale, view, &region, &isProjectFormat) == eStatusFailed) {
                     return eRenderRoIRetCodeFailed;
                 }
+                roi = region.toPixelEnclosing(mipmapLevel, par);
             }
-            const RectI roi = region.toPixelEnclosing(mipmapLevel, par);
             if ((layer.getNumComponents() > 0) && !roi.isNull()) {
                 RenderRoIArgs tailArgs(time,
                                        scale,
@@ -2549,7 +2550,7 @@ LoopEnd::initializeKnobs()
 
     // Shown as a list of the loop's LoopBegins to tick; it holds the ones left unticked, so a
     // LoopBegin newly wired in feeds back.
-    KnobStringPtr passThroughBegins = createKnob<KnobString>(tr("Feedback LoopBegins"));
+    KnobStringPtr passThroughBegins = createKnob<KnobString>(tr("Feedback Loop Begins"));
     passThroughBegins->setName(kLoopEndParamPassThroughBegins);
     passThroughBegins->setAnimationEnabled(false);
     passThroughBegins->setDefaultValue(std::string());
@@ -2707,7 +2708,7 @@ LoopEnd::initializeKnobs()
     crossFrame->setAnimationEnabled(false);
     crossFrame->setHintToolTip(tr("After Start Frame, the LoopBegins that feed back output this node's output at "
                                   "the frame before instead of their input: under Accumulate at every iteration, under "
-                                  "Feedback at the first. With several LoopBegins, the ones Feedback LoopBegins leaves "
+                                  "Feedback at the first. With several LoopBegins, the ones Feedback Loop Begins leaves "
                                   "unticked pass their input through. "
                                   "A trail or a simulation builds up from Start Frame, the iterations of each "
                                   "frame being its substeps. Each frame's output is kept in RAM, whole, beyond the "
@@ -2909,7 +2910,7 @@ LoopEnd::walkLoopBegins(std::string* error) const
     std::sort(begins.begin(), begins.end(), [](const NodePtr& a, const NodePtr& b) {
         return a->getScriptName_mt_safe() < b->getScriptName_mt_safe();
     });
-    // Feedback LoopBegins lists them by script name, which LoopBegins in different groups may
+    // Feedback Loop Begins lists them by script name, which LoopBegins in different groups may
     // share.
     for (std::size_t i = 1; i < begins.size(); ++i) {
         const std::string name = begins[i]->getScriptName_mt_safe();

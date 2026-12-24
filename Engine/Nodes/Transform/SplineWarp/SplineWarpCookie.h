@@ -37,6 +37,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class RenderCancellation;
 class SplineWarpContext;
 
 /**
@@ -73,8 +74,11 @@ RectI splineWarpCookieBounds(const std::list<BezierPtr>& curves, double time, do
 /**
  * @brief Rasterises the union of the curves at time over window, with each curve's feather and
  * fall-off, as Roto renders a shape.
+ * With cancel, which must have been built on the calling thread, an abort it reports stops
+ * the rasterisation and gives an empty mask.
  **/
-SplineWarpCookieMask renderSplineWarpCookieMask(const std::list<BezierPtr>& curves, double time, const RectI& window, double scaleX, double scaleY);
+SplineWarpCookieMask renderSplineWarpCookieMask(const std::list<BezierPtr>& curves, double time, const RectI& window, double scaleX, double scaleY,
+                                                RenderCancellation* cancel = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

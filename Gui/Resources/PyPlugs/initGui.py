@@ -5,9 +5,13 @@
 # the toolbox, the node graph's right-click menu and the tab menu all show. A preset is the Merge node with its operation set,
 # not a plug-in of its own, so projects only ever hold Merge.
 #
-# Every initGui.py runs in the __main__ namespace, so everything here lives inside one function
-# and only _natronMergePresetActions is left behind.
+# Adds the material builder presets to the nodes menu's USD/Materials submenu: each is a USDMaterialBuilder
+# with a renderer's surface shader already wired to its Output node's surface terminal.
+#
+# Every initGui.py runs in the __main__ namespace, so everything here lives inside functions and
+# only _natronMergePresetActions and _natronMaterialBuilderPresetActions are left behind.
 
+import NatronEngine
 import NatronGui
 
 
@@ -111,3 +115,73 @@ def _natronAddMergePresets():
 
 _natronMergePresetActions = globals().get("_natronMergePresetActions", []) + _natronAddMergePresets()
 del _natronAddMergePresets
+
+
+def _natronAddMaterialBuilderPresets():
+    # Menu label, object name, then the surface shader's plug-in ID and the Output port it feeds.
+    presets = [
+        ("USD Cycles Principled BSDF Builder", "USDCyclesPrincipledBSDFBuilder", "cycles_principled_bsdf", "cycles_surface"),
+        ("USD MoonRay Dwa Base Builder", "USDMoonRayDwaBaseBuilder", "DwaBaseMaterial", "moonray_surface"),
+    ]
+    presetProperty = "natronMaterialBuilderPreset"
+    gap = 80
+
+    def createBuilder(shaderId, terminal):
+        active = NatronGui.natron.getActiveInstance()
+        if active is None:
+            return None
+        app = NatronGui.natron.getGuiInstance(active.getAppID())
+        if app is None:
+            return None
+        builder = app.createNodeInGraph("USDMaterialBuilder")
+        if builder is None:
+            return None
+        outputs = [n for n in builder.getChildren() if n.getPluginID() == "ShaderOutput"]
+        if not outputs:
+            return builder
+        output = outputs[0]
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False),
+                 "CreateNodeArgsPropAutoConnect": NatronEngine.BoolNodeCreationProperty(False)}
+        shader = app.createNode(shaderId, -1, builder, props)
+        if shader is None:
+            return builder
+        x, y = output.getPosition()
+        outputWidth, outputHeight = output.getSize()
+        shaderWidth, shaderHeight = shader.getSize()
+        shader.setPosition(x - shaderWidth - gap, y + (outputHeight - shaderHeight) / 2.0)
+        ports = output.getPorts()
+        if terminal in ports:
+            output.connectInput(ports.index(terminal), shader)
+        return builder
+
+    def findSubmenu(menu, grouping):
+        for action in menu.actions():
+            if action.property("natronGrouping") == grouping and action.menu() is not None:
+                return action, action.menu()
+        return None, menu.addMenu(grouping)
+
+    keep = []
+    menu = NatronGui.natron.nodesMenu()
+    if menu is None:
+        return keep
+    keep.append(menu)
+    for grouping in ("USD", "Materials"):
+        action, menu = findSubmenu(menu, grouping)
+        if action is not None:
+            keep.append(action)
+        keep.append(menu)
+    # Another search path may hold a copy of this script: add each item once.
+    existing = set(a.objectName() for a in menu.actions())
+    for label, objectName, shaderId, terminal in presets:
+        if objectName in existing:
+            continue
+        action = menu.addAction(label)
+        action.setObjectName(objectName)
+        action.setProperty(presetProperty, shaderId)
+        action.triggered.connect(lambda checked=False, s=shaderId, t=terminal: createBuilder(s, t))
+        keep.append(action)
+    return keep
+
+
+_natronMaterialBuilderPresetActions = globals().get("_natronMaterialBuilderPresetActions", []) + _natronAddMaterialBuilderPresets()
+del _natronAddMaterialBuilderPresets

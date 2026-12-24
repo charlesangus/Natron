@@ -1,0 +1,353 @@
+{
+  "schema": 1,
+  "renderer": "preview",
+  "source": {
+    "description": "USD's shader registry (Sdr), read from usdShaders' shaderDefs.usda",
+    "repository": "https://github.com/PixarAnimationStudios/OpenUSD",
+    "commit": "v0.26.8",
+    "generator": "tools/shaders/generate_preview_manifest.py"
+  },
+  "nodes": [
+    {
+      "id": "UsdPreviewSurface",
+      "plugin_id": "preview_UsdPreviewSurface",
+      "name": "UsdPreviewSurface",
+      "kind": "surface",
+      "targets": ["preview"],
+      "attributes": [
+        {
+          "name": "clearcoat",
+          "type": "float",
+          "default": 0.0,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "clearcoatRoughness",
+          "type": "float",
+          "default": 0.01,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "diffuseColor",
+          "type": "color3f",
+          "default": [0.18, 0.18, 0.18],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "displacement",
+          "type": "float",
+          "default": 0.0,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "emissiveColor",
+          "type": "color3f",
+          "default": [0.0, 0.0, 0.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "ior",
+          "type": "float",
+          "default": 1.5,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "metallic",
+          "type": "float",
+          "default": 0.0,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "normal",
+          "type": "normal3f",
+          "default": [0.0, 0.0, 1.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "occlusion",
+          "type": "float",
+          "default": 1.0,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "opacity",
+          "type": "float",
+          "default": 1.0,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "opacityMode",
+          "type": "token",
+          "default": "transparent",
+          "enum": [
+            {
+              "name": "transparent",
+              "value": 0
+            },
+            {
+              "name": "presence",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "opacityThreshold",
+          "type": "float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "roughness",
+          "type": "float",
+          "default": 0.5,
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "specularColor",
+          "type": "color3f",
+          "default": [0.0, 0.0, 0.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "useSpecularWorkflow",
+          "type": "int",
+          "default": 0,
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "surface",
+          "type": "terminal",
+          "array": false
+        },
+        {
+          "name": "displacement",
+          "type": "terminal",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "UsdPrimvarReader_float2",
+      "plugin_id": "preview_UsdPrimvarReader_float2",
+      "name": "UsdPrimvarReader_float2",
+      "kind": "primvar_reader",
+      "targets": ["preview"],
+      "attributes": [
+        {
+          "name": "fallback",
+          "type": "float2",
+          "default": [0.0, 0.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "varname",
+          "type": "string",
+          "default": "",
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "result",
+          "type": "float2",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "UsdUVTexture",
+      "plugin_id": "preview_UsdUVTexture",
+      "name": "UsdUVTexture",
+      "kind": "texture",
+      "targets": ["preview"],
+      "attributes": [
+        {
+          "name": "bias",
+          "type": "float4",
+          "default": [0.0, 0.0, 0.0, 0.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "fallback",
+          "type": "float4",
+          "default": [0.0, 0.0, 0.0, 1.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "file",
+          "type": "asset",
+          "default": "",
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "scale",
+          "type": "float4",
+          "default": [1.0, 1.0, 1.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "sourceColorSpace",
+          "type": "token",
+          "default": "auto",
+          "enum": [
+            {
+              "name": "raw",
+              "value": 0
+            },
+            {
+              "name": "sRGB",
+              "value": 1
+            },
+            {
+              "name": "auto",
+              "value": 2
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "st",
+          "type": "float2",
+          "default": [0.0, 0.0],
+          "linkable": true,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "wrapS",
+          "type": "token",
+          "default": "useMetadata",
+          "enum": [
+            {
+              "name": "black",
+              "value": 0
+            },
+            {
+              "name": "clamp",
+              "value": 1
+            },
+            {
+              "name": "repeat",
+              "value": 2
+            },
+            {
+              "name": "mirror",
+              "value": 3
+            },
+            {
+              "name": "useMetadata",
+              "value": 4
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        },
+        {
+          "name": "wrapT",
+          "type": "token",
+          "default": "useMetadata",
+          "enum": [
+            {
+              "name": "black",
+              "value": 0
+            },
+            {
+              "name": "clamp",
+              "value": 1
+            },
+            {
+              "name": "repeat",
+              "value": 2
+            },
+            {
+              "name": "mirror",
+              "value": 3
+            },
+            {
+              "name": "useMetadata",
+              "value": 4
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "rgb",
+          "type": "float3",
+          "array": false
+        },
+        {
+          "name": "a",
+          "type": "float",
+          "array": false
+        },
+        {
+          "name": "b",
+          "type": "float",
+          "array": false
+        },
+        {
+          "name": "g",
+          "type": "float",
+          "array": false
+        },
+        {
+          "name": "r",
+          "type": "float",
+          "array": false
+        }
+      ]
+    }
+  ]
+}

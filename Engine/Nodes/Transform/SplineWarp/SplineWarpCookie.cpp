@@ -140,7 +140,8 @@ renderSplineWarpCookieMask(const std::list<BezierPtr>& curves,
                            double time,
                            const RectI& window,
                            double scaleX,
-                           double scaleY)
+                           double scaleY,
+                           RenderCancellation* cancel)
 {
     SplineWarpCookieMask mask;
 
@@ -163,7 +164,7 @@ renderSplineWarpCookieMask(const std::list<BezierPtr>& curves,
             continue;
         }
         // The curves are in canonical coordinates at full scale; the scale takes them to pixels.
-        const bool rendered = RotoContextPrivate::renderBezier(it->get(), time, time, time, 1., 0, scaleX, scaleY, pixels, [&](const RectI& tile, const float* alpha) {
+        const RotoContextPrivate::AlphaTileSink sink = [&](const RectI& tile, const float* alpha) {
             const std::size_t width = (std::size_t)tile.width();
             for (int y = tile.y1; y < tile.y2; ++y) {
                 const float* src = alpha + (std::size_t)(y - tile.y1) * width;
@@ -172,7 +173,8 @@ renderSplineWarpCookieMask(const std::list<BezierPtr>& curves,
                     dst[x] = src[x] + dst[x] * (1.f - src[x]);
                 }
             }
-        });
+        };
+        const bool rendered = RotoContextPrivate::renderBezier(it->get(), time, time, time, 1., 0, scaleX, scaleY, pixels, sink, cancel);
         if (!rendered) {
             return SplineWarpCookieMask();
         }

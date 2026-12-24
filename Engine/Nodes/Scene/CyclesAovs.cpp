@@ -32,12 +32,12 @@
 #include <map>
 #include <mutex>
 #include <numeric>
-#include <set>
 #include <vector>
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/base/vt/typeHeaders.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/base/vt/visitValue.h>
@@ -52,7 +52,7 @@
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
-#include <pxr/usd/sdr/registry.h>
+#include <pxr/imaging/hdsi/velocityMotionResolvingSceneIndex.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
@@ -76,27 +76,6 @@ namespace {
         static const TfTokenVector types = { HdPrimTypeTokens->cube, HdPrimTypeTokens->sphere, HdPrimTypeTokens->cone, HdPrimTypeTokens->cylinder, HdPrimTypeTokens->capsule, HdPrimTypeTokens->plane };
 
         return types;
-    }
-
-    // hdCycles builds a node of an id that names a Cycles node, bare or after "cycles_" or "cycles:",
-    // and maps these of UsdPreviewSurface's set; of the rest, an id Sdr knows is another renderer's or
-    // another part of that set, and one it does not cannot be told from a bare Cycles node name.
-    // UsdTransform2d reaches Cycles as a mapping node, through LiveTextureSceneIndex's filter.
-    bool
-    takesShader(const TfToken& id)
-    {
-        static const std::set<TfToken> mapped = { TfToken("UsdPreviewSurface"), TfToken("UsdUVTexture"), TfToken("UsdTransform2d"), TfToken("UsdPrimvarReader_float"), TfToken("UsdPrimvarReader_float2"), TfToken("UsdPrimvarReader_float3"), TfToken("UsdPrimvarReader_float4"), TfToken("UsdPrimvarReader_int") };
-        static const std::set<TfToken> known = [] {
-            const SdrIdentifierVec ids = SdrRegistry::GetInstance().GetShaderNodeIdentifiers();
-
-            return std::set<TfToken>(ids.begin(), ids.end());
-        }();
-
-        if ((id.GetString().rfind("cycles", 0) == 0) || mapped.count(id)) {
-            return true;
-        }
-
-        return !known.count(id);
     }
 
     enum ShadingEnum {
@@ -622,6 +601,18 @@ registerSceneIndices()
             HdRetainedContainerDataSource::New(count, types.data(), modes.data()),
             0,
             HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+        // Cycles blurs only points sampled over the shutter, so velocities become such samples,
+        // scaled by the stage's timeCodesPerSecond, which the pinned OpenUSD's scene index reads
+        // from the scene globals. Registered last at the start, it sits upstream of
+        // the mesh shading, which then splits the sampled points per corner like still ones.
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            kRenderDelegateCyclesDisplayName,
+            [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& args) -> HdSceneIndexBaseRefPtr {
+                return HdsiVelocityMotionResolvingSceneIndex::New(input, args);
+            },
+            nullptr,
+            0,
+            HdSceneIndexPluginRegistry::InsertionOrderAtStart);
     });
 }
 
@@ -653,18 +644,58 @@ withSubdivision(bool subdivide,
     job();
 }
 
+std::string
+rejectionText(const VtDictionary& renderStats)
+{
+    const VtDictionary::const_iterator found = renderStats.find("natron:materialRejections");
+    std::string ret;
+
+    if ((found == renderStats.end()) || !found->second.IsHolding<VtDictionary>()) {
+        return ret;
+    }
+    for (const std::pair<const std::string, VtValue>& material : found->second.UncheckedGet<VtDictionary>()) {
+        if (!material.second.IsHolding<std::vector<std::string>>()) {
+            continue;
+        }
+        const std::vector<std::string>& rejections = material.second.UncheckedGet<std::vector<std::string>>();
+        if (rejections.empty()) {
+            continue;
+        }
+        std::string line = "Cycles could not take all of the material " + material.first + ": ";
+        for (std::size_t i = 0; i < rejections.size(); ++i) {
+            line += (i ? "; " : "") + rejections[i];
+        }
+        ret += (ret.empty() ? "" : "\n") + line + ".";
+    }
+
+    return ret;
+}
+
 const DelegateSupport::Support&
 support()
 {
     static const DelegateSupport::Support cycles = [] {
         DelegateSupport::Support probed = DelegateSupport::probe(kRenderDelegateCyclesId);
         probed.tessellated = tessellatedTypes();
-        probed.takesShader = takesShader;
 
         return probed;
     }();
 
     return cycles;
+}
+
+const TfToken&
+deepAov()
+{
+    static const TfToken name("cycles:deep");
+
+    return name;
+}
+
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    return HydraDeepHost::compaction(settings, (float)HydraDeepHost::numberSetting(settings, kCyclesDeepMergeDistanceKey, DeepCompaction::Settings().mergeDistance));
 }
 
 const std::vector<std::string>&

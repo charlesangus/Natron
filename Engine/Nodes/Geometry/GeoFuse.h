@@ -59,7 +59,7 @@
 #define kGeoFuseParamGridType "gridType"
 #define kGeoFuseParamGridSpacing "gridSpacing"
 #define kGeoFuseParamGridLines "gridLines"
-#define kGeoFuseParamGridPower2 "gridPower2"
+#define kGeoFuseParamGridPower2 "gridPowerTwo"
 #define kGeoFuseParamGridOffset "gridOffset"
 #define kGeoFuseParamGridRounding "gridRounding"
 #define kGeoFuseParamGridTolerance "gridTolerance"
@@ -224,9 +224,10 @@ public:
         .label = "GeoFuse",
         .description = "Snap points onto nearby points, optionally of a target geometry, and fuse the points that meet into one, "
                        "removing the repeated vertices and degenerate primitives this leaves.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoFuse.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

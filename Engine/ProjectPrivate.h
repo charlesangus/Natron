@@ -74,6 +74,8 @@ public:
     QString lastAutoSaveFilePath; //< absolute file path of the last auto-save file
     bool hasProjectBeenSavedByUser; //< has this project ever been saved by the user?
     bool loadedFromFolder; //< opened from an unzipped bundle folder and not saved since
+    Project::LiveSessionRole liveSessionRole = Project::LiveSessionRole::eNone;
+    QString liveSessionTitle;
     QDateTime ageSinceLastSave; //< the last time the user saved
     QDateTime lastAutoSave; //< the last time since autosave
     // Milliseconds since the epoch. Kept as a number because converting a local QDateTime reads
@@ -123,6 +125,8 @@ public:
     KnobChoicePtr gpuSupport;
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
+    KnobBoolPtr frameRangeEdited;
+    KnobBoolPtr formatEdited;
     KnobStringPtr natronVersion;
     KnobStringPtr originalAuthorName, lastAuthorName;
     KnobStringPtr projectCreationDate;
@@ -132,9 +136,12 @@ public:
     KnobStringPtr onProjectCloseCB;
     KnobStringPtr onNodeCreated;
     KnobStringPtr onNodeDeleted;
-    KnobButtonPtr rfvEditKnob;
-    KnobButtonPtr addPathVariableKnob;
     KnobGroupPtr rfvGroup;
+    // The knobs of the variables page that expand as [name] in file paths, by name, for render
+    // threads. Retaken on the main thread whenever the user knobs change.
+    std::shared_ptr<const std::map<std::string, KnobIPtr>> pathVariables;
+    mutable QMutex pathVariablesMutex;
+    std::list<std::string> builtInPagesOrder; //< the project's own pages, the variables page included, in creation order
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
@@ -148,6 +155,7 @@ public:
     QWaitCondition savingFinishedCond; //< woken when isSavingProject goes back to false
     int savesWaiting; //< saves waiting for the running one, see Project::saveProject_imp
     int mainThreadSaves; //< main-thread saveProject_imp calls waiting or saving, main thread only
+    U64 saveGeneration = 0; //< see Project::getSaveGeneration, under isSavingProjectMutex
     std::shared_ptr<QTimer> autoSaveTimer;
     std::list<std::shared_ptr<QFutureWatcher<void> > > autoSaveFutures;
     mutable QMutex projectClosingMutex;
@@ -206,6 +214,8 @@ public:
                                    const std::list<Format>& serializedAdditionalFormats,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
+                                   const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                   const std::list<std::string>& pagesOrder,
                                    SequenceTime currentTime,
                                    const std::list<Serialization::NodeSerializationPtr>& serializedNodes,
                                    const QString& name,
@@ -213,25 +223,33 @@ public:
                                    bool* mustSave);
 
     /**
-     * @brief Recreates in rfvGroup, in their saved order, the user knobs among the serialized
-     * project knobs. One whose name a built-in project knob has, or that the group refuses, is
-     * dropped with a load warning.
+     * @brief Creates the saved user pages with their groups and knobs and their values, then
+     * applies pagesOrder, or implicitPagesOrder() when it is empty. The saved variables page and
+     * its RFV group refill the project's own; any other page, group or knob whose name a project
+     * knob already has is dropped with a load warning.
+     * @returns userPages without what was dropped.
      **/
-    void restoreRFVVariables(const std::list<Serialization::KnobSerialization>& projectSerializedValues);
+    std::list<Serialization::GroupKnobSerialization> restoreUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
 
     /**
-     * @brief Restores the expressions and links saved with the project's variables, the way a
-     * node's user knobs get theirs. Called once every node exists, since either may refer to one,
-     * and before KnobHelper::restoreLinkGroups(), which rebuilds the link groups stored here. A link
-     * whose target is missing is left out with a load warning.
+     * @brief Restores the expressions and links saved with the knobs of the user pages. Called once
+     * every node exists, before KnobHelper::restoreLinkGroups(). A link whose target is missing is
+     * left out with a load warning.
      **/
-    void restoreRFVVariableLinksAndExpressions(const std::list<Serialization::KnobSerialization>& projectSerializedValues,
-                                               const NodesList& allNodes);
+    void restoreUserPageLinksAndExpressions(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                            const NodesList& allNodes);
 
     /**
-     * @brief Deletes the project's Reverse-Flow Variables, leaving rfvGroup empty.
+     * @brief Deletes every user knob of the project but the variables page and its group.
      **/
-    void clearRFVVariables();
+    void clearUserKnobs();
+
+    /**
+     * @brief The page order a save leaves out: the built-in pages in creation order, then the
+     * pages of userPages that are not built-in, in their order there.
+     **/
+    std::list<std::string> implicitPagesOrder(const std::list<Serialization::GroupKnobSerialization>& userPages) const;
 
     bool findFormat(int index, Format* format) const;
     bool findFormat(const std::string& formatSpec, Format* format) const;

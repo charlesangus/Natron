@@ -24,6 +24,20 @@ _ADAPTER_PATH = os.path.join(
 
 _DEFAULT_SPACE_MODE_ORDER = ["anchored_fuzzy", "non_anchored_fuzzy", "consecutive"]
 
+_CORE_CREATE_ORDER_TESTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..",
+    "Gui", "Resources", "TabTabTab", "tests", "test_create_order.py",
+)
+
+
+def _load_core_create_order_tests():
+    spec = importlib.util.spec_from_file_location(
+        "tabtabtab_core_create_order_tests", _CORE_CREATE_ORDER_TESTS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 class _FakeQIcon(object):
     def __init__(self, path):
@@ -482,6 +496,19 @@ class NatronAdapterTests(unittest.TestCase):
         self.assertIs(items[0]["menuobj"], blur)
         self.assertNotIn("shortcut", items[0])
 
+    def test_search_aliases_property_becomes_the_items_aliases(self):
+        h = self._load_adapter()
+        scalar = _plugin_action("Value", "cycles_value")
+        scalar.setProperty("natronSearchAliases", "float,scalar,int")
+        plain = _plugin_action("Blur", "BlurOFX")
+        self._set_nodes_menu(h, [_submenu("Filter", [scalar, plain])])
+        plugin = h.module.NatronPlugin()
+
+        items = {i["menupath"]: i for i in plugin.get_items()}
+
+        self.assertEqual(items["Filter/Value"]["aliases"], ("float", "scalar", "int"))
+        self.assertNotIn("aliases", items["Filter/Blur"])
+
     def test_nested_groupings_and_top_level_leaves(self):
         h = self._load_adapter()
         self._set_nodes_menu(h, [
@@ -878,6 +905,18 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(self._labels(items), ["Blur", "Dot", "Grade"])
 
+    def test_polymorphic_input_kind_lists_every_node_with_an_input_and_no_command(self):
+        h = self._load_adapter()
+        self._kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "polymorphic", "needsPrimPathKnob": False})
+        items = h.module._plugin.get_items()
+
+        # USDPreviewSurface is a source: the pipe would have nowhere to connect.
+        self.assertEqual(self._labels(items), [
+            "Blur", "Dot", "Grade", "USDEditTransform", "USDMerge", "USDPrune", "USDXformPrim",
+        ])
+
     def test_plain_launch_after_a_filtered_one_lists_everything(self):
         h = self._load_adapter()
         self._kind_menu(h)
@@ -966,6 +1005,7 @@ class NatronAdapterTests(unittest.TestCase):
         def node(label, kinds):
             action = _plugin_action(label, label)
             action._properties["natronInputKinds"] = kinds
+            action._properties["natronInputKind"] = kinds.split(",")[0]
             return action
 
         self._set_nodes_menu(h, [
@@ -998,7 +1038,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "deep"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["DeepHoldout", "DeepMerge", "DeepToImage", "Dot", "Preferences"])
+        self.assertEqual(self._labels(items), ["Constant", "DeepHoldout", "DeepMerge", "DeepToImage", "Dot", "Preferences", "USDCamera"])
 
     def test_selected_scene_node_lists_nodes_with_a_scene_input_only(self):
         h = self._load_adapter()
@@ -1007,7 +1047,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "scene"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["Dot", "Preferences", "Project3D", "USDMerge", "USDPrune"])
+        self.assertEqual(self._labels(items), ["Constant", "Dot", "Preferences", "Project3D", "USDCamera", "USDMerge", "USDPrune"])
 
     def test_selected_image_node_lists_nodes_with_an_image_input_only(self):
         h = self._load_adapter()
@@ -1016,7 +1056,170 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(_FakeApp(), {"selectedKind": "image"})
         items = h.module._plugin.get_items()
 
-        self.assertEqual(self._labels(items), ["Blur", "DeepFromImage", "DeepHoldout", "Dot", "Preferences", "Project3D"])
+        self.assertEqual(self._labels(items), ["Blur", "Constant", "DeepFromImage", "DeepHoldout", "Dot", "Preferences", "Project3D", "USDCamera"])
+
+    def test_selected_kind_lists_zero_input_nodes_for_every_kind(self):
+        for kind in ("image", "scene", "deep"):
+            h = self._load_adapter()
+            self._selected_kind_menu(h)
+
+            h.module.launch(_FakeApp(), {"selectedKind": kind})
+            labels = self._labels(h.module._plugin.get_items())
+
+            self.assertIn("Constant", labels, kind)
+            self.assertIn("USDCamera", labels, kind)
+
+    def test_selected_kind_still_drops_a_mask_only_node_of_another_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+        mask_only = _plugin_action("MaskOnly", "MaskOnly")
+        mask_only._properties["natronInputKinds"] = ""
+        mask_only._properties["natronInputKind"] = "scene"
+        self._set_nodes_menu(h, [_submenu("Other", [mask_only, _plugin_action("Constant", "Constant")])])
+
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertNotIn("MaskOnly", labels)
+        self.assertIn("Constant", labels)
+
+    def test_input_kind_context_still_drops_zero_input_nodes_with_a_selected_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "image", "selectedKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertNotIn("Constant", labels)
+        self.assertNotIn("USDCamera", labels)
+
+    def _output_kind_menu(self, h):
+        def node(label, input_kind, output_kind, prim_knob=""):
+            action = _plugin_action(label, label)
+            action._properties["natronInputKind"] = input_kind
+            action._properties["natronInputKinds"] = input_kind
+            action._properties["natronOutputKind"] = output_kind
+            action._properties["natronPrimPathKnob"] = prim_knob
+            return action
+
+        script = _FakeAction(text="My Script", properties={"natronPluginOwned": False})
+        self._set_nodes_menu(h, [
+            _submenu("Image", [node("Constant", "", "image"), node("Read", "", "image")]),
+            _submenu("Filter", [node("Blur", "image", "image")]),
+            _submenu("Color", [node("Grade", "image", "image")]),
+            _submenu("Deep", [node("DeepMerge", "deep", "deep"), node("DeepToImage", "deep", "image")]),
+            _submenu("3D", [
+                node("USDRead", "", "scene"),
+                node("USDPrune", "scene", "scene", "primPattern"),
+                node("GeoCurve", "", "geometry"),
+                node("Project3D", "image", "scene"),
+            ]),
+            _submenu("Other", [
+                node("Dot", "polymorphic", "polymorphic"),
+                node("Switch", "polymorphic", "polymorphic"),
+                node("Group", "polymorphic", "polymorphic"),
+            ]),
+            script,
+        ])
+        h.module.find_qt_menu_items = lambda menubar: [
+            {"menuobj": _FakeAction(), "menupath": "Edit/Preferences"}
+        ]
+        window = _FakeWidget(classname="Natron::Gui", menubar=object())
+        h.app_holder["instance"] = _make_qapp(active=window)
+
+    def test_output_kind_lists_node_types_feeding_that_kind_and_no_command(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Constant", "DeepToImage", "Dot", "Grade", "Group", "Read", "Switch"])
+        self.assertNotIn("USDRead", labels)
+        self.assertNotIn("GeoCurve", labels)
+        self.assertNotIn("Preferences", labels)
+
+    def test_polymorphic_output_kind_lists_every_node_type_with_an_output(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "polymorphic"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+
+    def test_output_kind_combines_with_needs_prim_path_knob(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": False})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Dot", "Group", "Project3D", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": True})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["USDPrune"])
+
+    def test_source_kind_drops_node_types_whose_inputs_cannot_take_the_held_source(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Dot", "Grade", "Group", "Switch"])
+        self.assertNotIn("DeepToImage", labels)
+        self.assertNotIn("Constant", labels)
+
+    def test_polymorphic_source_kind_keeps_every_node_type_with_an_input(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "polymorphic"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "DeepToImage", "Dot", "Grade", "Group", "Switch",
+        ])
+
+    def test_launch_without_output_kind_lists_what_it_did_before_the_filter(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        # Without outputKind, each filter lists what it lists for these entries alone.
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        h.module.launch(_FakeApp())
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "My Script", "Preferences", "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"inputKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Dot", "Grade", "Group", "Project3D", "Switch",
+        ])
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "Dot", "GeoCurve", "Grade", "Group", "My Script", "Preferences",
+            "Project3D", "Read", "Switch", "USDRead",
+        ])
+
+    def test_network_nodes_are_listed_only_for_a_network_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+        shader = _plugin_action("Principled BSDF", "cycles_principled_bsdf")
+        shader._properties["natronInputKind"] = "network"
+        shader._properties["natronInputKinds"] = "network"
+        self._set_nodes_menu(h, [
+            _submenu("Filter", [_plugin_action("Blur", "Blur")]),
+            _submenu("Shader", [shader]),
+        ])
+
+        h.module.launch(_FakeApp())
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Blur", "Preferences"])
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        self.assertNotIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
+        h.module.launch(_FakeApp(), {"selectedKind": "network"})
+        self.assertIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
 
     def test_selected_scene_node_lists_and_runs_menu_commands(self):
         h = self._load_adapter()
@@ -1038,10 +1241,12 @@ class NatronAdapterTests(unittest.TestCase):
         self._selected_kind_menu(h)
         blur = _plugin_action("Blur", "Blur")
         blur._properties["natronInputKinds"] = "image"
+        blur._properties["natronInputKind"] = "image"
         constant = _plugin_action("Constant", "Constant")
         constant._properties["natronInputKinds"] = ""
         merge = _plugin_action("DeepMerge", "DeepMerge")
         merge._properties["natronInputKinds"] = "deep"
+        merge._properties["natronInputKind"] = "deep"
         self._set_nodes_menu(h, [
             _submenu("Merge", [merge, _FakeAction(text="Script Action")]),
             _submenu("Filter", [blur]),
@@ -1056,9 +1261,7 @@ class NatronAdapterTests(unittest.TestCase):
         h.module.launch(app, {"selectedKind": "image"})
         items = h.module._plugin.get_items()
 
-        # Constant has a plug-in and no inputs, so it stays out: only the action
-        # without a plug-in escapes the filter.
-        self.assertEqual(self._labels(items), ["Blur", "Preferences", "Script Action"])
+        self.assertEqual(self._labels(items), ["Blur", "Constant", "Preferences", "Script Action"])
         action = [i for i in items if i["menupath"] == "Merge/Script Action"][0]
         h.module._plugin.invoke(action)
         h.module._plugin.closed()
@@ -1298,6 +1501,37 @@ class NatronAdapterTests(unittest.TestCase):
         _args, kwargs = h.core.launch.call_args
         self.assertEqual(kwargs["space_mode_order"], _DEFAULT_SPACE_MODE_ORDER)
         self.assertTrue(kwargs["scroll_enabled"])
+
+    def test_launch_with_empty_initial_text_opens_an_empty_field(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+
+        h.module.launch(_FakeApp())
+        self.assertIsNone(h.core.launch.call_args[1]["initial_text"])
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(h.core.launch.call_args[1]["initial_text"], "")
+
+    def test_empty_initial_text_clears_the_last_search_in_the_real_core(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+        helpers = _load_core_create_order_tests()
+        core = helpers._load_core()
+        widget, _events = helpers._widget(core)
+        widget.things_model.set_scroll_enabled = lambda enabled: None
+        widget.parent = lambda: object()
+        widget.under_cursor = lambda: None
+        widget.raise_ = lambda: None
+        widget.show = widget._refresh_before_show
+        core._tabtabtab_instance = widget
+        h.core.launch = core.launch
+
+        widget.create()
+        h.module.launch(_FakeApp())
+        self.assertEqual(widget.input.text(), " Blur [Filter]")
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(widget.input.text(), "")
 
     def test_launch_reparents_cached_popup_to_launching_window(self):
         h = self._load_adapter()

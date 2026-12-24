@@ -979,6 +979,9 @@ TimeLineGui::seek(SequenceTime time)
         _imp->timeline->onFrameChanged(time);
         _imp->seekingTimeline = false;
         update();
+    } else if (_imp->viewerTab) {
+        // The timeline already sits on this frame, but an aborted render can leave the view on another.
+        _imp->viewerTab->renderTimelineFrameWhereStale();
     }
 }
 

@@ -89,9 +89,10 @@ public:
         .label = "GeoSmooth",
         .description = "Relax points toward the average of their neighbours, with Laplacian or "
                        "shrink-free Taubin smoothing, on the positions or on any float point attribute.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSmooth.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

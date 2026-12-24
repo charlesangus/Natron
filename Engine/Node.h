@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Markdown.h"
+#include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
 #include "Global/KeySymbols.h"
@@ -63,7 +65,7 @@ CLANG_DIAG_ON(deprecated)
 #define kDisableNodeKnobName "disableNode"
 #define kLifeTimeNodeKnobName "nodeLifeTime"
 #define kEnableLifeTimeNodeKnobName "enableNodeLifeTime"
-#define kUserLabelKnobName "userTextArea"
+#define kUserLabelKnobName "label"
 #define kEnableMaskKnobName "enableMask"
 #define kEnableInputKnobName "enableInput"
 #define kMaskChannelKnobName "maskChannel"
@@ -76,6 +78,7 @@ CLANG_DIAG_ON(deprecated)
 #define kUnPremultByChannelPluginKnobName "unPremultByChannel"
 #define kInputChannelKnobName "inputChannel"
 #define kEnablePreviewKnobName "enablePreview"
+#define kTemplateDisplayKnobName "templateDisplay"
 #define kNodeParamChannelSet "channels"
 #define kNodeParamChannelSetLabel "Channels"
 #define kNodeParamLayerSelect "layer"
@@ -178,6 +181,8 @@ public:
      * If this function returns false, the node will not be serialized.
      **/
     bool isPartOfProject() const;
+
+    bool setsProjectFormatFromReads() const;
 
     const Plugin* getPlugin() const;
 
@@ -315,6 +320,12 @@ public:
     void setEffect(const EffectInstancePtr& liveInstance);
 
     EffectInstancePtr getEffectInstance() const;
+
+    /**
+     * @brief getEffectiveOutputDataKind(), or empty if the node has no effect yet or its kind is
+     * ambiguous. A pass-through such as a Dot or a Group reports the kind flowing through it.
+     **/
+    std::optional<DataKindEnum> getOutputDataKindIfKnown() const;
 
     /**
      * @brief Whether effect is this node's effect, or whether it still has one, without racing the
@@ -461,6 +472,14 @@ public:
      * invalidateRenderContextReads(), which every hash mark raises. MT-safe.
      **/
     RenderContextReadSetConstPtr getUpstreamContextReadSet() const;
+
+    /**
+     * @brief The file knobs whose value spells a project variable (see
+     * KnobFile::spellsPathVariables()) of this node and of every node its read-set folds in (see
+     * getContextReadSuccessors()), whose files a render under a context setting that variable
+     * reads at another path. Memoized until the next invalidateRenderContextReads(). MT-safe.
+     **/
+    std::shared_ptr<const std::vector<KnobFileWPtr>> getUpstreamPathVariableFiles() const;
 
     /**
      * @brief Context variables the node reads that no knob source reports. Defaults to the
@@ -649,6 +668,9 @@ public:
     ViewerInstance* isEffectViewer() const;
     NodeGroup* isEffectGroup() const;
 
+    // isEffectGroup() for a group that NodeGroup::isPassThrough(), null for any other node.
+    NodeGroup* isPassThroughGroup() const;
+
     /**
      * @brief Returns a pointer to the rotoscoping context if the node is in the paint context, otherwise NULL.
      **/
@@ -793,6 +815,11 @@ public:
     bool isMaskEnabled(int inputNb) const;
 
     /**
+     * @brief The switch that turns input inputNb's mask on and off, or null when it has none.
+     **/
+    KnobBoolPtr getMaskEnabledKnob(int inputNb) const;
+
+    /**
      * @brief For every mask input that is connected, enabled and not set to None, and for the
      * "(Un)premult by" selector over a connected source, checks that the KnobChannelSelect value
      * resolves against that input's present layers, then defers to the effect's own
@@ -878,6 +905,19 @@ public:
 
     int getInputNumberFromLabel(const std::string& inputLabel) const;
 
+    bool refreshMaskEnabledNess(int inputNb);
+
+    /**
+     * @brief The port input inputNb connects, for a network node. A classic node, and an input out
+     * of range, have none.
+     **/
+    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+
+    /**
+     * @brief The named outputs of a network node, in order; empty for a classic node.
+     **/
+    std::vector<OutputPortDescriptor> getOutputPorts() const;
+
     bool isInputOnlyAlpha(int inputNb) const;
 
     bool isInputConnected(int inputNb) const;
@@ -907,9 +947,35 @@ public:
      * if all inputs are connected.
      **/
     virtual int getPreferredInputForConnection()  const;
+
+    /**
+     * @brief Same as above, preferring inputs that take upstreamKind: first those declaring it (or
+     * polymorphic), then those accepting it through an adapter, then the kind-blind choice. Inputs
+     * in excludedInputs count as taken, for a caller planning several connections before making
+     * any of them.
+     **/
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const;
     virtual int getPreferredInput() const;
 
     NodePtr getPreferredInputNode() const;
+
+    /**
+     * @brief The disabledInput a native node's NodeSpec names, or -1 when it names none.
+     **/
+    int getDeclaredDisabledInput() const;
+
+    /**
+     * @brief The input a disabled node passes through: getDeclaredDisabledInput() when it names
+     * one, otherwise getPreferredInput().
+     **/
+    int getDisabledInput() const;
+
+    /**
+     * @brief The node connected to getDisabledInput(), resolved as getPreferredInputNode() does
+     * when the NodeSpec names no disabledInput.
+     **/
+    NodePtr getDisabledInputNode() const;
 
     void setRenderThreadSafety(RenderSafetyEnum safety);
     RenderSafetyEnum getCurrentRenderThreadSafety() const;
@@ -962,8 +1028,13 @@ public:
     ////////////////////////////////////////////////////////////////////////////////////
 
 private:
-
-    int getPreferredInputInternal(bool connected) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::function<bool(int)>& accepts) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::optional<DataKindEnum>& upstreamKind,
+                                  const std::vector<int>& excludedInputs) const;
+    bool inputAcceptsKindViaAdapter(int inputNb,
+                                    DataKindEnum kind) const;
 
 public:
 
@@ -980,7 +1051,8 @@ public:
     void getOutputs_mt_safe(NodesWList& outputs) const;
 
     /**
-     * @brief Same as above but enters into subgroups
+     * @brief Same as above but enters into subgroups, and goes on from a builder's result node to
+     * the builder, which makes its result from that node without an output leading to it.
      **/
     void getOutputsWithGroupRedirection(NodesList& outputs) const;
 
@@ -1001,6 +1073,12 @@ public:
      * @brief Whether this node is the output node of the precomp it is part of.
      **/
     bool isPrecompOutputNode() const;
+
+    /**
+     * @brief The builder whose result node this is (see NetworkBuilder::getResultNode()); null for
+     * any other node.
+     **/
+    NodePtr getBuilderOfResultNode() const;
 
     /**
      * @brief Walks the body of a loop running from begins up to tail, closed by end: the nodes the
@@ -1035,6 +1113,8 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
+        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        eCanConnectInput_incompatiblePorts,
     };
 
     /**
@@ -1390,6 +1470,30 @@ public:
 
     bool isPreviewEnabled() const;
 
+    /**
+     * @brief Whether this node's geometry is drawn as the template wireframe behind the viewed geometry.
+     * False for a node without the knob, which only geometry nodes have. MT-safe.
+     **/
+    bool isTemplateDisplayEnabled() const;
+
+    bool hasTemplateDisplayKnob() const;
+
+    /**
+     * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
+     * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
+     * flagged node per group. With @p renderViewers false the caller renders the group's geometry viewers
+     * itself, once after all its writes. Returns whether the flag changed.
+     **/
+    bool setTemplateDisplayValue(bool enabled, bool renderViewers = true);
+
+    // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
+    void renderGeometryViewersOfGroup();
+
+private:
+    // Clears the template flag restored on this node when another node of its group already holds it.
+    void yieldRestoredTemplateFlag();
+
+public:
     /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:
@@ -1892,8 +1996,12 @@ public:
 
     bool hasAnimatedKnob() const;
 
-
-    void setNodeIsRendering(std::list<NodeWPtr>& nodes);
+    /**
+     * @brief Marks this node and its inputs as rendering. With started, the render is marked as
+     * started (AbortableRenderInfo::markStarted()) at each node before the node counts it.
+     **/
+    void setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                            const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
     void unsetNodeIsRendering();
 
     /**
@@ -2242,6 +2350,14 @@ public:
      * or inside another refresh.
      **/
     void refreshPanelInputRelatedData();
+
+    /**
+     * @brief Runs refreshPanelInputRelatedData() on every node whose settings panel is shown, for
+     * metadata that moved under an unchanged hash: the metadata revision makes the nodes that read
+     * it rerun their current-frame hook, the others only compare. A hidden panel catches up when it
+     * is shown. Main thread only.
+     **/
+    static void refreshShownSettingsPanels();
 
     /**
      * @brief Whether a main-thread refresh of this node's metadata side effects (and an OpenFX
@@ -2712,8 +2828,6 @@ private:
 
     void refreshAllInputRelatedData(bool canChangeValues);
 
-    bool refreshMaskEnabledNess(int inpubNb);
-
     void markInputRelatedDataDirtyRecursive();
 
     void markInputRelatedDataDirtyRecursiveInternal(std::list<Node*>& markedNodes, bool recurse);
@@ -2727,6 +2841,7 @@ private:
     bool refreshShownInputRelatedData(std::set<Node*>& visited);
     static void refreshInputRelatedDataAfterInputChanges(const std::vector<NodePtr>& edited);
     static void refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited);
+    static void appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates);
 
     // Drops the cached kinds of every node reached from starts both ways, without walking past a
     // node of concrete declared kind, then refreshes their diagnostics and emits their
@@ -2741,8 +2856,11 @@ private:
     void appendDraftFlagDependents(std::vector<NodePtr>* dependents) const;
 
     // The nodes an edit of which reaches this one through appendOutputsWithGroupRedirection(), one
-    // step up: the inputs, the output node of an input that is a group or a precomp, and a
-    // GroupInput's container.
+    // step up: the inputs, the output node of an input that is a group or a precomp, the result
+    // node of an input that is a builder, and a GroupInput's container. A builder does not list its
+    // own result node: its Inputs list the builder, so the walk would cycle through them and
+    // memoize their stamps without what feeds the builder; its input-related data never reads its
+    // result anyway.
     void appendInputEditSources(std::vector<NodePtr>* sources) const;
 
     // The newest input-edit stamp of any node upstream of this one, memoized. Main thread only.
@@ -2907,6 +3025,8 @@ Q_SIGNALS:
 
     void previewKnobToggled();
 
+    void templateDisplayChanged();
+
     void disabledKnobToggled(bool disabled);
 
     void streamWarningsChanged();
@@ -2936,7 +3056,8 @@ private:
 
     std::string makeCacheInfo() const;
 
-    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes);
+    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                    const AbortableRenderInfoPtr& started);
 
     /**
      * @brief Sets ok to whether this node's hash depends on input's, as hashDependsOn() with no
@@ -3025,6 +3146,8 @@ public:
      **/
     virtual bool connectInput(const NodePtr& input, int inputNumber) OVERRIDE;
     virtual int getPreferredInputForConnection() const OVERRIDE FINAL;
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const OVERRIDE FINAL;
     virtual int getPreferredInput() const OVERRIDE FINAL;
 
     void refreshActiveInputs(int inputNbChanged, bool isASide);
@@ -3059,8 +3182,9 @@ class RenderingFlagSetter
     std::list<NodeWPtr> nodes;
 
 public:
-
-    RenderingFlagSetter(const NodePtr& n);
+    /** @brief started: the render setting the flag, marked as started once it holds each node. */
+    explicit RenderingFlagSetter(const NodePtr& n,
+                                 const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
 
     ~RenderingFlagSetter();
 };

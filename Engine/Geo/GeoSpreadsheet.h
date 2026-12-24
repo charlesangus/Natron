@@ -172,6 +172,9 @@ private:
 GeoElementMask geoSpreadsheetRowMask(const GeoIndexMap& map,
                                      const GeoElementMask& offsets);
 
+// The most rows geoSpreadsheetBuildOrder() works through on one thread between two looks at its cancel flag.
+constexpr std::size_t kGeoSpreadsheetOrderChunk = 65536;
+
 /**
  * @brief The element numbers of one class in view order: the elements @p mask keeps (every element when null; an
  * element past the mask's size is dropped), sorted by column @p sortColumn (unsorted when negative). @p mask is
@@ -195,6 +198,13 @@ std::shared_ptr<const std::vector<GeoIndex>> geoSpreadsheetBuildOrder(const GeoS
  **/
 std::uint64_t geoSpreadsheetPagesRead();
 void geoSpreadsheetResetPagesRead();
+
+/**
+ * @brief Test hook: when not null, @p hook is called by geoSpreadsheetBuildOrder() each time its sort, having found
+ * the cancel flag clear, starts a step of at most kGeoSpreadsheetOrderChunk rows: a chunk sort or a stretch of a
+ * merge. It runs on the thread doing the step. Null, the default, turns it off.
+ **/
+void geoSpreadsheetSetSortStepHook(void (*hook)());
 
 NATRON_NAMESPACE_EXIT
 

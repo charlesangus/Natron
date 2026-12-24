@@ -2,11 +2,10 @@
 near 50 mm, a search with no match empties the list and the details, OK writes the chosen lens id into
 the node's lens knob as one undoable edit, and the dialog fits a 1920x1080 screen.
 
-The node under test is any plug-in with the shared lens knobs (lensModel, lens, lensBrowse); pass its
-id in LENS_BROWSER_PLUGIN.
+The node under test is any plug-in with the shared lens knobs (lensModel, lens, lensBrowse): ZDefocus
+unless LENS_BROWSER_PLUGIN names another.
 
 Usage: [LENS_BROWSER_PLUGIN=<plug-in id>] Tests/gui/run-gui-test.sh Tests/gui/m463_lens_browser.py <Natron>
-LENS_BROWSER_PLUGIN is optional and defaults to ZDefocus.
 
 Shots: m463_lens_browser.png (the browser filtered to 50 mm primes with a lens selected and its
 cross-section) and m463_lens_browser_empty.png (a search with no match).
@@ -26,7 +25,7 @@ SCREEN = (1920, 1080)
 FOCAL_MIN = 45.0
 FOCAL_MAX = 55.0
 NO_MATCH = "no-such-lens-zzqx"
-PLUGIN_LENS = os.environ.get("LENS_BROWSER_PLUGIN", "ZDefocus")
+PLUGIN_LENS = os.environ.get("LENS_BROWSER_PLUGIN") or "ZDefocus"
 
 try:
     import faulthandler
@@ -71,7 +70,6 @@ try:
         return [float(model.index(r, 1).data()) for r in range(model.rowCount())]
 
     def steps():
-        require(PLUGIN_LENS != "", "LENS_BROWSER_PLUGIN names a plug-in with the lens knobs")
         node = app.createNode(PLUGIN_LENS, -1, None, {})
         require(node is not None, "create " + PLUGIN_LENS, gt.plugin_problem(PLUGIN_LENS))
         lens = node.getParam("lens")

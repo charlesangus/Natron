@@ -29,9 +29,11 @@
 #include "DeepMatteOpTestEffect.h"
 #include "DeepRenderTestEffect.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
+#include "Engine/Nodes/Test/PortTestNode.h"
 #include "GeoRenderTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "InputChangedFetchTestEffect.h"
+#include "LensDiagramHostTestEffect.h"
 #include "MultiplanarTestEffect.h"
 #include "Native/DefocusReference/ZDefocusCandidate.h"
 #include "Native/GlHostWrapTestEffect.h"
@@ -42,10 +44,10 @@
 #include "PerProcessUserDirs.h"
 #include "SceneTestEffect.h"
 #include "SplineWarpHostTestEffect.h"
+#include "SubPixelRoITestEffect.h"
 #include "TestBuiltInPlugins.h"
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
-#include "TestRetiredOfxIds.h"
 // Registers the fatal-signal stack dump and the stall dump for every suite, not only the ones
 // that start a TestWatchdog.
 #include "TestWatchdog.h"
@@ -110,6 +112,7 @@ registerDataKindTestPlugins()
     registerTestBuiltInPlugin<DataKindTestGeometrySource>();
     registerTestBuiltInPlugin<DataKindTestGeometrySink>();
     registerTestBuiltInPlugin<DataKindTestSceneSink>();
+    registerTestBuiltInPlugin<DataKindTestAdapterChoice>();
 }
 
 void
@@ -213,6 +216,16 @@ registerIdentityHopTestPlugins()
 }
 
 void
+registerSubPixelRoITestPlugins()
+{
+    // Registered so RequestPassPixelRoI_Test.cpp can hand one input windows that differ only below a
+    // pixel, which no shipped node asks for exactly.
+    registerTestBuiltInPlugin<RoIShiftThreeTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIShiftSixTenthsTestEffect>();
+    registerTestBuiltInPlugin<RoIPadOneAndAHalfTestEffect>();
+}
+
+void
 registerFrameGraphBuildTestPlugins()
 {
     // Registered so FrameGraphBuild_Test.cpp can build a chain thousands of nodes deep whose RoD queries recurse
@@ -234,6 +247,12 @@ registerSplineWarpHostTestPlugins()
     // Registered so SplineWarpModel_Test.cpp can edit SplineWarp links on a geometry curve host
     // before the SplineWarp node exists.
     registerTestBuiltInPlugin<SplineWarpHostTestEffect>();
+}
+
+void
+registerLensDiagramHostTestPlugins()
+{
+    registerTestBuiltInPlugin<LensDiagramHostTestEffect>();
 }
 
 void
@@ -262,6 +281,18 @@ registerOverlayTestPlugins()
     // The app already registered it when NATRON_GUI_TEST_NODES=1 is set.
     if (appPTR->getPluginsList().count(kTestPluginIDOverlay) == 0) {
         registerTestBuiltInPlugin<OverlayTestNode>();
+    }
+}
+
+void
+registerPortTestPlugins()
+{
+    // The app already registered them when NATRON_GUI_TEST_NODES=1 is set.
+    if (appPTR->getPluginsList().count(PortTestNode::layouts().front().pluginId) == 0) {
+        PortTestNode::registerPlugins();
+    }
+    for (const PortTestLayout& layout : PortTestNode::layouts()) {
+        testRegisteredPluginIds().insert(layout.pluginId);
     }
 }
 
@@ -314,7 +345,6 @@ GTEST_API_ int main(int argc, char **argv)
     // Custom kinds for the kind walk tests; USD reads kinds when it first asks for one.
     RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/sceneKinds");
     appendTestOfxPluginDir();
-    applyTestRetiredOfxIds();
     applyTestPlaneChoiceTakeOvers();
     AppManager manager;
 
@@ -329,7 +359,7 @@ GTEST_API_ int main(int argc, char **argv)
         args << QString::fromUtf8("--clear-cache");
         args << QString::fromUtf8("--clear-openfx-cache");
         args << QString::fromUtf8("--no-settings");
-        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStdOFXPluginsLocation=False");
+        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStandardOFXPluginsLocation=False");
         CLArgs cl(args, true);
         if (!manager.load(argc, 0, cl)) {
             printf("Failed to load AppManager\n");
@@ -345,12 +375,15 @@ GTEST_API_ int main(int argc, char **argv)
     registerGraphScalingTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
+    registerSubPixelRoITestPlugins();
     registerFrameGraphBuildTestPlugins();
     registerNativeParityTestPlugins();
     registerOverlayTestPlugins();
+    registerPortTestPlugins();
     registerNativeMetadataTestPlugins();
     registerCurveHostTestPlugins();
     registerSplineWarpHostTestPlugins();
+    registerLensDiagramHostTestPlugins();
     registerCacheStressTestPlugins();
     registerAiTestPlugins();
     int retval = RUN_ALL_TESTS();

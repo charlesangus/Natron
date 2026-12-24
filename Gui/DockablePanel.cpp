@@ -36,12 +36,14 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QMouseEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
-#include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QFile>
-#include <QTextStream>
 #include <QDesktopServices>
+#include <QFile>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QStringList>
 #include <QTextDocument>
+#include <QTextStream>
+#include <QVBoxLayout>
 
 #include <ofxNatron.h>
 
@@ -54,6 +56,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/NodeGuiI.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Plugin.h"
+#include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/Utils.h" // convertFromPlainText
 #include "Engine/ViewIdx.h"
@@ -76,6 +79,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
 #include "Gui/Menu.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeCreationTrace.h"
 #include "Gui/NodeGraph.h"
@@ -211,7 +215,7 @@ DockablePanel::DockablePanel(Gui* gui,
             _imp->_headerLayout->addWidget(_imp->_centerNodeButton);
 
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>(isEffect);
-            if ( isGroup && (isGroup->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+            if (isGroup && (isGroup->getPluginID() == PLUGINID_NATRON_GROUP)) {
                 QIcon enterPix;
                 appPTR->getIcon(NATRON_PIXMAP_ENTER_GROUP, iconSize, &enterPix);
                 _imp->_enterInGroupButton = new Button(enterPix, QString(), _imp->_headerWidget);
@@ -316,7 +320,7 @@ DockablePanel::DockablePanel(Gui* gui,
                 QObject::connect( _imp->_overlayButton, SIGNAL(clicked()), this, SLOT(onOverlayButtonClicked()) );
             }
         }
-        if (dynamic_cast<EffectInstance*>(holder)) {
+        if (dynamic_cast<EffectInstance*>(holder) || dynamic_cast<Project*>(holder)) {
             QIcon icEdit;
             appPTR->getIcon(NATRON_PIXMAP_PENCIL, iconSize, &icEdit);
             _imp->_editButton = new Button(icEdit, QString(), _imp->_headerWidget);
@@ -325,7 +329,7 @@ DockablePanel::DockablePanel(Gui* gui,
             _imp->_editButton->setIconSize(mediumIconSize);
             _imp->_editButton->setCheckable(true);
             _imp->_editButton->setFocusPolicy(Qt::NoFocus);
-            _imp->_editButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Edit the user parameters of this node in the panel: "
+            _imp->_editButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Edit the user parameters of this panel: "
                                                                                     "add them from the palette, select one to change its "
                                                                                     "properties, drag to reorder. Drag a parameter in from "
                                                                                     "another panel to link to it, or Ctrl-drag it for an "
@@ -449,7 +453,7 @@ DockablePanel::DockablePanel(Gui* gui,
     _imp->_horizLayout->addWidget(_imp->_rightContainer);
     _imp->_mainLayout->addWidget(_imp->_horizContainer);
 
-    if (dynamic_cast<EffectInstance*>(holder)) {
+    if (dynamic_cast<EffectInstance*>(holder) || dynamic_cast<Project*>(holder)) {
         _imp->_editMode = new KnobEditMode(this);
         QObject::connect(_imp->_editMode, SIGNAL(activeChanged(bool)), this, SLOT(refreshEditButton()));
     }
@@ -484,9 +488,15 @@ DockablePanel::getTabWidget() const
 bool
 DockablePanel::canEditUserKnobs() const
 {
+    if (!_imp->_editMode || !_imp->_gui) {
+        return false;
+    }
+    if (dynamic_cast<const Project*>(_imp->_holder)) {
+        return true;
+    }
     const EffectInstance* isEffect = dynamic_cast<const EffectInstance*>(_imp->_holder);
 
-    return _imp->_editMode && _imp->_gui && isEffect && isEffect->getIsEditable() && isEffect->getNode();
+    return isEffect && isEffect->getIsEditable() && isEffect->getNode();
 }
 
 void
@@ -1426,21 +1436,53 @@ DockablePanel::floatPanel()
         _imp->_isClosed = false;
     }
     if (!_imp->_floating) {
-        _imp->_floating = true;
-        assert(!_imp->_floatingWidget);
-
-        QSize curSize = sizeHint();
-
-
-        _imp->_floatingWidget = new FloatingWidget(_imp->_gui, _imp->_gui);
-        QObject::connect( _imp->_floatingWidget, SIGNAL(closed()), this, SLOT(closePanel()) );
-        _imp->_container->removeWidget(this);
-        _imp->_floatingWidget->setWidget(this);
-        _imp->_floatingWidget->resize(curSize);
-        _imp->_gui->registerFloatingWindow(_imp->_floatingWidget);
+        attachFloatingWindow();
     } else {
         releaseFloatingWindow();
         _imp->_gui->addVisibleDockablePanel(this);
+    }
+    Gui* gui = getGui();
+    if (gui) {
+        gui->buildTabFocusOrderPropertiesBin();
+    }
+    notifyForegroundChanged();
+
+    return _imp->_floatingWidget;
+}
+
+void
+DockablePanel::attachFloatingWindow()
+{
+    _imp->_floating = true;
+    assert(!_imp->_floatingWidget);
+
+    QSize curSize = sizeHint();
+
+    _imp->_floatingWidget = new FloatingWidget(_imp->_gui, _imp->_gui);
+    QObject::connect(_imp->_floatingWidget, SIGNAL(closed()), this, SLOT(closePanel()));
+    _imp->_container->removeWidget(this);
+    _imp->_floatingWidget->setWidget(this);
+    _imp->_floatingWidget->resize(curSize);
+    _imp->_gui->registerFloatingWindow(_imp->_floatingWidget);
+}
+
+FloatingWidget*
+DockablePanel::openFloating()
+{
+    const bool wasClosed = isClosed();
+
+    // Floating first: a panel that opens while floating is never docked into the bin, so it evicts nobody.
+    if (!_imp->_floating) {
+        attachFloatingWindow();
+    }
+    if (wasClosed) {
+        setClosedInternal(false);
+    }
+    if (_imp->_minimized) {
+        if (_imp->_minimize) {
+            _imp->_minimize->setChecked(false);
+        }
+        minimizeOrMaximize(false);
     }
     Gui* gui = getGui();
     if (gui) {
@@ -1509,6 +1551,44 @@ QWidget*
 DockablePanel::getHeaderWidget() const
 {
     return _imp->_headerWidget;
+}
+
+void
+DockablePanel::setRemoteUsers(const LiveSessionUserMarks& users)
+{
+    if ((_imp->_mode == eHeaderModeNoHeader) || !_imp->_headerLayout) {
+        return;
+    }
+    if (!_imp->_remoteUsersDots) {
+        if (users.empty()) {
+            return;
+        }
+        _imp->_remoteUsersDots = new QWidget(_imp->_headerWidget);
+        _imp->_remoteUsersDots->setObjectName(QString::fromUtf8("liveSessionPresenceDots"));
+        QHBoxLayout* layout = new QHBoxLayout(_imp->_remoteUsersDots);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(TO_DPIX(2));
+        QWidget* name = _imp->_nameLineEdit ? static_cast<QWidget*>(_imp->_nameLineEdit) : static_cast<QWidget*>(_imp->_nameLabel);
+        const int nameIndex = name ? _imp->_headerLayout->indexOf(name) : -1;
+        _imp->_headerLayout->insertWidget((nameIndex >= 0) ? (nameIndex + 1) : _imp->_headerLayout->count(), _imp->_remoteUsersDots);
+    }
+    const QList<QLabel*> old = _imp->_remoteUsersDots->findChildren<QLabel*>(QString(), Qt::FindDirectChildrenOnly);
+    for (QLabel* dot : old) {
+        delete dot;
+    }
+    const int size = TO_DPIX(10);
+    QStringList names;
+    for (const LiveSessionUserMark& user : users) {
+        QLabel* dot = new QLabel(_imp->_remoteUsersDots);
+        dot->setObjectName(QString::fromUtf8("liveSessionPresenceDot"));
+        dot->setFixedSize(size, size);
+        dot->setStyleSheet(QString::fromUtf8("background-color: %1; border-radius: %2px;").arg(user.colour.name()).arg(size / 2));
+        dot->setToolTip(tr("%1 has this panel open").arg(user.name));
+        _imp->_remoteUsersDots->layout()->addWidget(dot);
+        names.push_back(user.name);
+    }
+    _imp->_remoteUsersDots->setToolTip(names.join(QString::fromUtf8(", ")));
+    _imp->_remoteUsersDots->setVisible(!users.empty());
 }
 
 bool
@@ -1692,7 +1772,7 @@ DockablePanel::onOverlayColorDialogColorChanged(const QColor& color)
 void
 DockablePanel::onColorButtonClicked()
 {
-    QColorDialog dialog(this);
+    QColorDialog dialog(getGui());
 
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     QColor oldColor;
@@ -1702,7 +1782,11 @@ DockablePanel::onColorButtonClicked()
     }
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onColorDialogColorChanged(QColor)) );
 
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    if (outcome == eModalDialogOutcomeAccepted) {
         QColor c = dialog.currentColor();
         Q_EMIT colorChanged(c);
     } else {
@@ -1722,7 +1806,7 @@ DockablePanel::onOverlayButtonClicked()
     if (!node) {
         return;
     }
-    QColorDialog dialog(this);
+    QColorDialog dialog(getGui());
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     dialog.setOption(QColorDialog::ShowAlphaChannel);
     QColor oldColor;
@@ -1735,7 +1819,11 @@ DockablePanel::onOverlayButtonClicked()
     }
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(onOverlayColorDialogColorChanged(QColor)) );
 
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    if (outcome == eModalDialogOutcomeAccepted) {
         QColor c = dialog.currentColor();
         {
             QMutexLocker locker(&_imp->_currentColorMutex);
@@ -1857,7 +1945,18 @@ DockablePanel::onRightClickMenuRequested(const QPoint & pos)
     assert(emitter);
 
     EffectInstance* isEffect = dynamic_cast<EffectInstance*>(_imp->_holder);
-    if (isEffect) {
+    const bool isProject = dynamic_cast<Project*>(_imp->_holder) != 0;
+    if (isProject) {
+        Menu menu(this);
+        QAction* userParams = new QAction(tr("Edit parameters"), &menu);
+        userParams->setCheckable(true);
+        userParams->setChecked(_imp->_editMode && _imp->_editMode->isActive());
+        userParams->setEnabled(canEditUserKnobs());
+        menu.addAction(userParams);
+        if (menu.exec(emitter->mapToGlobal(pos)) == userParams) {
+            QMetaObject::invokeMethod(this, "onEditParametersActionTriggered", Qt::QueuedConnection);
+        }
+    } else if (isEffect) {
         Menu menu(this);
         //menu.setFont( QFont(appFont,appFontSize) );
         QAction* userParams = new QAction(tr("Edit parameters"), &menu);

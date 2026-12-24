@@ -1,0 +1,63 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    # A card whose material holds what MoonRay cannot take: an attribute its shader lacks, a menu
+    # value the shader lacks and a shader MoonRay does not have.
+    def Mesh "Card" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Looks/Bad>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Bad"
+        {
+            token outputs:moonray:surface.connect = </World/Looks/Bad/Dwa.outputs:out>
+
+            def Shader "Dwa"
+            {
+                uniform token info:id = "DwaBaseMaterial"
+                color3f inputs:albedo = (0.5, 0.5, 0.5)
+                float inputs:not_an_attribute = 1
+                token inputs:specular_model = "sideways"
+                float inputs:roughness.connect = </World/Looks/Bad/Ghost.outputs:out>
+                token outputs:out
+            }
+
+            def Shader "Ghost"
+            {
+                uniform token info:id = "NoSuchShader"
+                token outputs:out
+            }
+        }
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Sun"
+    {
+        # Intensity is radiance, and this light fills only a 0.5 degree disc: this is what it takes to shade a grey card near 0.4.
+        float inputs:intensity = 48000
+        float inputs:angle = 0.5
+        float3 xformOp:rotateXYZ = (-35, 25, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+}

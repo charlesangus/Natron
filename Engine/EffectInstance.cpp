@@ -38,6 +38,7 @@
 #include <optional>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -443,7 +444,6 @@ EffectInstance::createParallelRenderArgs(double time,
                                          const NodePtr& treeRoot,
                                          int visitsCount,
                                          const NodeFrameRequestPtr& nodeRequest,
-                                         const OSGLContextPtr& glContext,
                                          int textureIndex,
                                          const TimeLine* timeline,
                                          bool isAnalysis,
@@ -480,7 +480,6 @@ EffectInstance::createParallelRenderArgs(double time,
     args->draftMode = draftMode;
     args->tilesSupported = getNode()->getCurrentSupportTiles();
     args->stats = stats;
-    args->openGLContext = glContext;
 
     return args;
 }
@@ -598,6 +597,15 @@ ParallelRenderArgsPtr
 EffectInstance::getFrameArgs() const
 {
     return FrameArgsOverlay::lookup(getTLSHolder());
+}
+
+AbortableRenderInfoPtr
+EffectInstance::getRefinementInfo() const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    const AbortableRenderInfoPtr info = args ? args->abortInfo.lock() : AbortableRenderInfoPtr();
+
+    return (info && info->acceptsRefinement()) ? info : AbortableRenderInfoPtr();
 }
 
 bool
@@ -1003,7 +1011,7 @@ EffectInstance::outputCacheKey(U64 nodeHash,
                                bool draft,
                                unsigned int renderMappedMipmapLevel) const
 {
-    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, 1., draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
+    return ImageKey(getNode().get(), nodeHash, isFrameVaryingOrAnimated, time, view, draft, renderMappedMipmapLevel == 0 && !pullsInputsAtScaleOne());
 }
 
 namespace {
@@ -1403,22 +1411,15 @@ EffectInstance::getThreadLocalRegionsOfInterests(RoIMap & roiMap) const
 }
 
 OSGLContextPtr
-EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
+EffectInstance::getRenderGLContext()
 {
-    if (AppTLS::isRunningScheduledTask()) {
-        return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
-    }
-    if (!frameArgs) {
-        return OSGLContextPtr();
-    }
-
-    return frameArgs->openGLContext.lock();
+    return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
 }
 
 OSGLContextPtr
 EffectInstance::getThreadLocalOpenGLContext() const
 {
-    return getRenderGLContext(getFrameArgs());
+    return appPTR->getGPUContextPool()->getContextForCurrentThread();
 }
 
 static bool
@@ -2154,6 +2155,7 @@ EffectInstance::getImage(int inputNb,
     //    in the kOfxActionInstanceChanged and kOfxActionEndInstanceChanged actions with a kOfxPropChangeReason of kOfxChangeUserEdited
     RectD roi;
     bool roiWasInRequestPass = false;
+    NodeFrameRequestPtr inputPlannedRequest;
     RectD inputRoDInRequestPass;
     bool isAnalysisPass = false;
     RectD thisRod;
@@ -2185,7 +2187,9 @@ EffectInstance::getImage(int inputNb,
             }
             if (request) {
                 roiWasInRequestPass = true;
-                roi = request->finalData.finalRoi;
+                inputPlannedRequest = inputFrameArgs->request;
+                // In the input's own canonical coordinates, as a region read outside the plan is.
+                roi = levelZeroCanonicalWindow(request->finalData.finalPixelRoI, inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
                 inputRoDInRequestPass = request->globalData.rod;
             }
         }
@@ -2195,7 +2199,7 @@ EffectInstance::getImage(int inputNb,
             duringPaintStroke = frameRenderArgs->isDuringPaintStrokeCreation;
             isAnalysisPass = frameRenderArgs->isAnalysis;
             if (returnStorage == eStorageModeGLTex) {
-                glContext = getRenderGLContext(frameRenderArgs);
+                glContext = getRenderGLContext();
             }
             renderInfo = frameRenderArgs->abortInfo.lock();
         } else {
@@ -2252,6 +2256,7 @@ EffectInstance::getImage(int inputNb,
 
     RectD inputRoD;
     bool inputRoDSet = false;
+    bool roiIsInputRoD = false;
     if (optionalBoundsParam) {
         //Set the RoI from the parameters given to clipGetImage
         roi = optionalBounds;
@@ -2301,6 +2306,7 @@ EffectInstance::getImage(int inputNb,
                 }
 
                 roi = inputRoD;
+                roiIsInputRoD = true;
             }
         }
     }
@@ -2349,8 +2355,14 @@ EffectInstance::getImage(int inputNb,
         components = clipPrefComps;
     }
 
-
-    RectI pixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel, par);
+    // The request pass planned the input's pixels at this clip's ratio: that region is both what the
+    // input is rendered for and what this node is told it may read. A region it did not plan is
+    // converted once, the RoD of the input at the input's own ratio, any other at this clip's.
+    RectI pixelRoI;
+    if (optionalBoundsParam || !roiWasInRequestPass || !inputPlannedRequest->getFrameViewPixelRoI(time, view, renderMappedMipmapLevel, &pixelRoI)) {
+        const double roiPar = roiIsInputRoD ? inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1) : par;
+        pixelRoI = roi.toPixelEnclosing(renderMappedMipmapLevel, roiPar);
+    }
 
     ImagePtr inputImg;
 
@@ -2456,15 +2468,12 @@ EffectInstance::getImage(int inputNb,
     requestedComps.push_back(renderedComps);
     std::map<ImageLayerDesc, ImagePtr> inputImages;
     std::list<ImagePtr> storedImages;
-    // The request pass asked the input for this region in the input's own pixels. At this clip's ratio
-    // instead, an admitted input would grow its cached entry past that, so what this node reads
-    // would depend on whether the input's output is cached.
-    const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
-                                                     inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
+    // Rendering the input for any other region than the one this node reads would leave what it
+    // reads to whatever the input's cached entry happens to cover.
     if (RenderContinuationProbeGuardScope::refuses(inputEffect->getNode().get(), time, view, inputContext.contextKey())) {
         return ImagePtr();
     }
-    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
+    const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, pixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.
         bool handedOverByPreRender = false;
@@ -2499,7 +2508,7 @@ EffectInstance::getImage(int inputNb,
                                                                         renderMappedMipmapLevel,
                                                                         view,
                                                                         byPassCache,
-                                                                        inputPixelRoI,
+                                                                        pixelRoI,
                                                                         RectD(),
                                                                         requestedComps,
                                                                         depth,
@@ -3933,7 +3942,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     std::unique_ptr<OSGLContextAttacher> glContextAttacher;
     if (layers.useOpenGL) {
         // Setup the viewport and the framebuffer
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
         AbortableRenderInfoPtr abortInfo = frameArgs->abortInfo.lock();
         assert(abortInfo);
         assert(glContext);
@@ -5810,7 +5819,7 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
     RotoDrawableItemPtr rotoItem = getNode()->getAttachedRotoItem();
     if ((rotoItem && !rotoItem->isActivated(time)) || getNode()->isNodeDisabled(time)) {
         ret = true;
-        *inputNb = getNode()->getPreferredInput();
+        *inputNb = getNode()->getDisabledInput();
         *inputTime = time;
         *inputView = view;
     } else if (processesNoChannel(time, view)) {
@@ -5895,7 +5904,7 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
         return false;
     }
     if (getNode()->isNodeDisabled(time)) {
-        NodePtr preferredInput = getNode()->getPreferredInputNode();
+        NodePtr preferredInput = getNode()->getDisabledInputNode();
 
         return preferredInput && preferredInput->getEffectInstance()->isRegionOfDefinitionInfinite(time, view);
     }
@@ -5905,6 +5914,51 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
     const StatusEnum stat = getRegionOfDefinition(getRenderHash(), time, RenderScale::identity, view, &rod);
 
     return ((stat == eStatusOK) || (stat == eStatusReplyDefault)) && rod.isInfinite();
+}
+
+namespace {
+
+struct RegionOfDefinitionFailure {
+    StatusEnum status;
+    RectD rod;
+};
+
+typedef std::map<std::tuple<const EffectInstance*, U64, double, int, unsigned int>, RegionOfDefinitionFailure> RegionOfDefinitionFailureMap;
+
+thread_local RegionOfDefinitionFailureMap* regionOfDefinitionFailures = nullptr;
+
+} // namespace
+
+EffectInstance::RegionOfDefinitionFailureScope::RegionOfDefinitionFailureScope()
+    : _outermost(regionOfDefinitionFailures == nullptr)
+{
+    if (_outermost) {
+        regionOfDefinitionFailures = new RegionOfDefinitionFailureMap;
+    }
+}
+
+EffectInstance::RegionOfDefinitionFailureScope::~RegionOfDefinitionFailureScope()
+{
+    if (_outermost) {
+        delete regionOfDefinitionFailures;
+        regionOfDefinitionFailures = nullptr;
+    }
+}
+
+bool
+EffectInstance::isRegionOfDefinitionKnown(U64 hash,
+                                          double time,
+                                          const RenderScale& scale,
+                                          ViewIdx view) const
+{
+    const unsigned int mipmapLevel = scale.toMipmapLevel();
+    RectD rod;
+
+    if (_imp->actionsCache->getRoDResult(hash, time, view, mipmapLevel, &rod)) {
+        return true;
+    }
+
+    return regionOfDefinitionFailures && (regionOfDefinitionFailures->count(std::make_tuple(this, hash, time, view.value(), mipmapLevel)) != 0);
 }
 
 StatusEnum
@@ -5947,13 +6001,27 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         }
 
         if (getNode()->isNodeDisabled(time)) {
-            NodePtr preferredInput = getNode()->getPreferredInputNode();
+            NodePtr preferredInput = getNode()->getDisabledInputNode();
             if (!preferredInput) {
                 return eStatusFailed;
             }
 
             return preferredInput->getEffectInstance()->getRegionOfDefinition_public(preferredInput->getEffectInstance()->getRenderHash(), time, scale, view, rod, isProjectFormat);
         }
+
+        const RegionOfDefinitionFailureScope failures;
+        const std::tuple<const EffectInstance*, U64, double, int, unsigned int> failureKey(this, hash, time, view.value(), mipmapLevel);
+        {
+            RegionOfDefinitionFailureMap::const_iterator failed = regionOfDefinitionFailures->find(failureKey);
+            if (failed != regionOfDefinitionFailures->end()) {
+                *rod = failed->second.rod;
+
+                return failed->second.status;
+            }
+        }
+
+        // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
+        warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
 
         const CleanHashSnapshot clean(getNode(), getCurrentRestrictedRenderContext());
         StatusEnum ret;
@@ -5968,6 +6036,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
                 // a content hash is reached again whenever its state is, so a cached failure would
                 // replay there. Only a successfully computed empty RoD is cached.
                 _imp->actionsCache->clearResults(hash);
+                (*regionOfDefinitionFailures)[failureKey] = RegionOfDefinitionFailure { ret, *rod };
 
                 return ret;
             }
@@ -6418,7 +6487,7 @@ EffectInstance::getLayersPassThroughInput(double time,
                                           ViewIdx* inputView,
                                           bool* isIdentity)
 {
-    *inputNb = getNode()->getPreferredInput();
+    *inputNb = getNode()->isNodeDisabled(time) ? getNode()->getDisabledInput() : getNode()->getPreferredInput();
     *inputTime = time;
     *inputView = view;
     if (isIdentity) {
@@ -7517,7 +7586,18 @@ EffectInstance::getNearestNonDisabled(double time) const
 
     if (!node->isNodeDisabled(time)) {
         return node->getEffectInstance();
+    } else if (node->getDeclaredDisabledInput() != -1) {
+        const EffectInstancePtr passThrough = getInput(node->getDeclaredDisabledInput());
+        const EffectInstancePtr inputRet = passThrough ? passThrough->getNearestNonDisabled(time) : EffectInstancePtr();
+
+        return inputRet ? inputRet : node->getEffectInstance();
     } else {
+        const int mainInput = getMainInput();
+        if (mainInput >= 0) {
+            const EffectInstancePtr input = getInput(mainInput);
+
+            return input ? input->getNearestNonDisabled(time) : node->getEffectInstance();
+        }
         ///Test all inputs recursively, going from last to first, preferring non optional inputs.
         std::list<EffectInstancePtr> nonOptionalInputs;
         std::list<EffectInstancePtr> optionalInputs;
@@ -7602,6 +7682,20 @@ EffectInstancePtr
 EffectInstance::getNearestNonDisabledPrevious(double time, int* inputNb)
 {
     assert(getNode()->isNodeDisabled(time));
+
+    const int declaredInput = getNode()->getDeclaredDisabledInput();
+    if (declaredInput != -1) {
+        const EffectInstancePtr passThrough = getInput(declaredInput);
+        if (passThrough && passThrough->getNode()->isNodeDisabled(time)) {
+            const EffectInstancePtr inputRet = passThrough->getNearestNonDisabledPrevious(time, inputNb);
+            if (inputRet) {
+                return inputRet;
+            }
+        }
+        *inputNb = declaredInput;
+
+        return shared_from_this();
+    }
 
     ///Test all inputs recursively, going from last to first, preferring non optional inputs.
     std::list<EffectInstancePtr> nonOptionalInputs;
@@ -7775,7 +7869,7 @@ EffectInstance::getDownstreamOutputs(std::list<OutputEffectInstance*>* outputNod
 
     assert(node);
     const NodeGroup* isGroup = dynamic_cast<const NodeGroup*>(this);
-    if (isGroup) {
+    if (isGroup && isGroup->isPassThrough()) {
         NodesList inputOutputs;
         isGroup->getInputsOutputs(&inputOutputs, false);
         for (NodesList::iterator it = inputOutputs.begin(); it != inputOutputs.end(); ++it) {
@@ -7954,29 +8048,70 @@ curveContextVariesOverFrames(const RotoCurveContextPtr& context)
 }
 
 static bool
-isFrameVaryingOrAnimated_impl(const EffectInstance* node,
+isFrameVaryingOrAnimatedOwn(const EffectInstance* node)
+{
+    return const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
+}
+
+static bool
+isFrameVaryingOrAnimated_impl(const EffectInstance* root,
                               std::map<const EffectInstance*, bool>& memo)
 {
-    std::map<const EffectInstance*, bool>::iterator found = memo.find(node);
-    if (found != memo.end()) {
-        return found->second;
-    }
-    // Inserted as false before recursing so a node reached again while its inputs are still being walked does not loop.
-    std::map<const EffectInstance*, bool>::iterator slot = memo.insert(std::make_pair(node, false)).first;
-    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
-    if (!ret) {
-        int maxInputs = node->getNInputs();
-        for (int i = 0; i < maxInputs; ++i) {
-            EffectInstancePtr input = node->getInput(i);
-            if (input && isFrameVaryingOrAnimated_impl(input.get(), memo)) {
-                ret = true;
-                break;
-            }
+    typedef std::map<const EffectInstance*, bool> Memo;
+    {
+        Memo::iterator found = memo.find(root);
+        if (found != memo.end()) {
+            return found->second;
         }
     }
-    slot->second = ret;
 
-    return ret;
+    // Iterative so a chain of tens of thousands of nodes does not grow the caller's stack.
+    struct Frame {
+        const EffectInstance* node;
+        EffectInstancePtr holder;
+        Memo::iterator slot;
+        int nextInput;
+        int maxInputs;
+        bool ret;
+    };
+    std::vector<Frame> stack;
+
+    const auto push = [&memo, &stack](const EffectInstance* node, const EffectInstancePtr& holder) {
+        // Inserted as false before walking the inputs so a node reached again while its inputs are still being walked does not loop.
+        Memo::iterator slot = memo.insert(std::make_pair(node, false)).first;
+        const bool own = isFrameVaryingOrAnimatedOwn(node);
+        const bool walkInputs = !own && !node->isOutputTimeInvariantWhateverInputs();
+        stack.push_back(Frame { node, holder, slot, 0, walkInputs ? node->getNInputs() : 0, own });
+    };
+
+    push(root, EffectInstancePtr());
+    bool childResult = false;
+    while (true) {
+        Frame& top = stack.back();
+        if (!top.ret && top.nextInput < top.maxInputs) {
+            EffectInstancePtr input = top.node->getInput(top.nextInput);
+            ++top.nextInput;
+            if (!input) {
+                continue;
+            }
+            Memo::iterator found = memo.find(input.get());
+            if (found != memo.end()) {
+                top.ret = found->second;
+                continue;
+            }
+            push(input.get(), input);
+            continue;
+        }
+        top.slot->second = top.ret;
+        childResult = top.ret;
+        stack.pop_back();
+        if (stack.empty()) {
+            break;
+        }
+        stack.back().ret = childResult;
+    }
+
+    return childResult;
 }
 
 bool
@@ -9147,14 +9282,20 @@ EffectInstance::refreshCurrentFrameMetadata(double time,
     if (!getNode()) {
         return;
     }
+    // Read before the metadata: a change landing between the two then costs one extra refresh
+    // later instead of being recorded as already shown.
+    const U64 revision = getNode()->getMetadataRevision();
     NodeMetadataConstPtr metadata = getMetadata(time, ViewIdx(0));
     if (!metadata) {
         return;
     }
     _imp->refreshStreamWarnings(time, ViewIdx(0), *metadata);
-    // The hook's work (menus, panel state) runs only when what it reads moved.
-    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata);
+    // The hook's work (menus, panel state) runs only when what it reads moved. The node metadata
+    // holds no image metadata (an upstream render's Cryptomatte manifest, a file's headers), which
+    // can move under an unchanged hash: only the metadata revision tells of that.
+    const bool changed = force || !_imp->currentFrameMetadata || (*_imp->currentFrameMetadata != *metadata) || (_imp->currentFrameMetadataRevision != revision);
     _imp->currentFrameMetadata = metadata;
+    _imp->currentFrameMetadataRevision = revision;
     if (changed) {
         onCurrentFrameMetadataChanged(*metadata);
     }

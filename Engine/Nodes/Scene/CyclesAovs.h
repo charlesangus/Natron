@@ -34,10 +34,13 @@
 #include <string>
 #include <vector>
 
+#include "Engine/DeepCompaction.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -50,6 +53,9 @@ PXR_NAMESPACE_CLOSE_SCOPE
 #define kRenderDelegateCyclesDisplayName "Cycles"
 // The setting Cycles' delegate subdivides meshes by, off by default.
 #define kCyclesSubdivisionSurfacesKey "natron:subdivisionSurfaces"
+// The merge distance the deep AOV is compacted by. Cycles merges paths within it as it renders; the
+// host applies it, with HydraDeepHost.h's other three, to what it hands out.
+#define kCyclesDeepMergeDistanceKey "cycles:film:deep_merge_threshold"
 
 NATRON_NAMESPACE_ENTER
 
@@ -66,7 +72,10 @@ bool isCycles(const std::string& renderer) WARN_UNUSED_RETURN;
  * delegate those prims as implicit-surface rprims, which Cycles does not take, and only Storm
  * registers the scene index that turns them into meshes, so Cycles would render none of them.
  * Polygonal meshes are then handed over as meshShadingSceneIndex() does, subdividing as the
- * withSubdivision() the engine is made in says, or not outside one. Must run before the engine is
+ * withSubdivision() the engine is made in says, or not outside one. The points of points and meshes
+ * with velocities move over the camera's shutter by them, at the stage's timeCodesPerSecond, as
+ * Cycles blurs only sampled motion. Accelerations only act together with velocities. Point
+ * instancer motion is not blurred, as the Cycles delegate has no motion path for instances. Must run before the engine is
  * made: its render index builds its scene index chain once. Safe to call any number of times from
  * any thread.
  **/
@@ -101,6 +110,19 @@ PXR_NS::HdSceneIndexBaseRefPtr meshShadingSceneIndex(const PXR_NS::HdSceneIndexB
  * hdCycles builds nodes of. Its prim types are empty when Cycles cannot be loaded.
  **/
 const DelegateSupport::Support& support();
+
+// The AOV whose render buffer hands out the frame's deep samples as a HydraDeepBuffer.
+const PXR_NS::TfToken& deepAov();
+
+// The compaction settings, a Cycles engine's, ask of its deep AOV; a missing one is its knob's default.
+DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief What hdCycles could not take of the materials it renders (a shader type, a parameter, a
+ * value, a connection or a setting), one line per material naming each, from its render stats.
+ * Empty when it took everything.
+ **/
+std::string rejectionText(const PXR_NS::VtDictionary& renderStats) WARN_UNUSED_RETURN;
 
 // The AOVs hdCycles renders, for a delegate that publishes no aovNames stat.
 const std::vector<std::string>& catalogue();

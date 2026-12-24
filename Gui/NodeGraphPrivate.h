@@ -32,6 +32,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -45,6 +46,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QElapsedTimer>
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
 #include <QImage>
 #include <QMutex>
@@ -58,6 +60,7 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Gui/ConnectorCycle.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphItemGrid.h"
 #include "Gui/NodeGraphPickUp.h"
@@ -93,6 +96,7 @@ enum EventStateEnum {
     eEventStateResizingBackdrop,
     eEventStateSelectionRect,
     eEventStateCutting,
+    eEventStateDraggingPortPipe,
 };
 
 // A list of nodes in insertion order that finds and removes a node in constant time. A node is
@@ -388,6 +392,32 @@ public:
     bool _pickedUpArrowIsOutput = false;
     PickUpEndEnum _pickedUpArrowEnd = ePickUpEndSource;
 
+    // A pipe dragged, or held after a click, from a port of a port graph. It hangs from its
+    // anchor, an output or an input, and its other end follows the cursor. The lifted input is the
+    // one whose connection was picked up; it stays connected, its own pipe hidden, until the drop.
+    struct PortPipe {
+        NodeGuiWPtr anchorNode;
+        bool anchorIsOutput = false;
+        std::string anchorOutput;
+        int anchorInput = -1;
+        NodeGuiWPtr liftedNode;
+        int liftedInput = -1;
+        bool held = false;
+    };
+    std::optional<PortPipe> _portPipe;
+    QGraphicsPathItem* _portPipePreview = nullptr;
+    // The folded port node listing the ports the dragged pipe can reach.
+    NodeGuiWPtr _revealedPortNode;
+
+    // After a gesture created a node, the connection moves among that node's connectors that can
+    // take it until the user confirms or cancels.
+    ConnectorCycle _connectorCycle { _publicInterface };
+    // Ends the cycle as soon as the undo history changes under it.
+    QMetaObject::Connection _connectorCycleHistoryConnection;
+    // While the plain Tab menu's choice runs with one node selected; and the node it created that
+    // recorded a cycle, which starts once the choice's undo entry is closed.
+    bool _tabCreationCycleArmed = false;
+    NodeGuiWPtr _tabCreationCycleNode;
     // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;

@@ -82,6 +82,7 @@ optionsIn(const QTemporaryDir& dir)
 {
     GeoUsdConvertOptions options;
     options.volumeDirectory = dir.path().toStdString();
+    options.placeAtSource = true;
 
     return options;
 }
@@ -431,9 +432,9 @@ TEST(GeoVDBBridge, OverridingAnInputVolumeReauthorsItsFieldsAndBlocksDroppedOnes
     pathDesc.storage = eGeoStorageString;
     kept.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/scene/vol");
     GeoAttributeDesc sourceDesc;
-    sourceDesc.name = kGeoUsdSourceAttr;
-    sourceDesc.storage = eGeoStorageInt32;
-    kept.addAttribute(eGeoAttribClassPrimitive, sourceDesc).set<std::int32_t>(0, 1);
+    sourceDesc.name = kGeoUsdSourcePathAttr;
+    sourceDesc.storage = eGeoStorageString;
+    kept.addAttribute(eGeoAttribClassPrimitive, sourceDesc).setString(0, "/scene/vol");
     GeoAttributeDesc fieldDesc;
     fieldDesc.name = kGeoUsdFieldAttr;
     fieldDesc.storage = eGeoStorageString;
@@ -508,28 +509,22 @@ TEST(GeoVDBBridge, AVolumeKeepsItsPlaceUnderTransformedPrims)
     EXPECT_NEAR(expected.min[0] + expected.max[0], 20., 1e-3);
     EXPECT_NEAR(expected.min[1] + expected.max[1], 10., 1e-3);
 
-    for (const bool worldSpace : { false, true }) {
+    for (const bool baked : { false, true }) {
         const UsdPrim prim = input->GetPrimAtPath(SdfPath("/scene/vol"));
         UsdGeomXformCache xforms;
         const GfMatrix4d world = xforms.GetLocalToWorldTransform(prim);
         GeoDetailBuilder b;
         std::vector<std::string> warnings;
         std::string err;
-        ASSERT_TRUE(geoUsdReadPrim(prim, UsdTimeCode::Default(), worldSpace ? &world : nullptr, b, &warnings, &err)) << err;
-        if (worldSpace) {
-            GeoAttributeDesc desc;
-            desc.name = kGeoUsdWorldSpaceAttr;
-            desc.storage = eGeoStorageInt32;
-            b.addAttribute(eGeoAttribClassDetail, desc).set<std::int32_t>(0, 1);
-        }
+        ASSERT_TRUE(geoUsdReadPrim(prim, UsdTimeCode::Default(), baked ? &world : nullptr, b, &warnings, &err)) << err;
         const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
 
         SdfLayerRefPtr converted;
         const UsdStageRefPtr composed = composedOver(input, detail, dir, &converted);
         ASSERT_TRUE(static_cast<bool>(composed));
         expectSameBounds(worldBoundsOf(composed, SdfPath("/scene/vol")), expected);
-        // Out of world space the over leaves the input's transform alone.
-        EXPECT_EQ(static_cast<bool>(converted->GetAttributeAtPath(SdfPath("/scene/vol.xformOpOrder"))), worldSpace) << "world space " << worldSpace;
+        // Baked grids are un-baked by the recorded transform, so the over leaves the input's alone.
+        EXPECT_FALSE(static_cast<bool>(converted->GetAttributeAtPath(SdfPath("/scene/vol.xformOpOrder")))) << "baked " << baked;
     }
 }
 

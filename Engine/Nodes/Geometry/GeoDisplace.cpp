@@ -33,16 +33,15 @@
 #include <set>
 #include <span>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include <QString>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
-#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -52,7 +51,7 @@
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/InputConnectSwitch.h"
-#include "Engine/RectI.h"
+#include "Engine/ParallelRenderArgs.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -83,91 +82,6 @@ channelValue(const float rgba[4],
         return 0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2];
     }
 }
-
-template <typename PIX>
-void
-readRow(const Image::ReadAccess& access,
-        const RectI& rect,
-        int y,
-        int numComps,
-        float scale,
-        GeoDisplaceChannelEnum channel,
-        float* row)
-{
-    for (int x = rect.x1; x < rect.x2; ++x, ++row) {
-        const PIX* pix = reinterpret_cast<const PIX*>(access.pixelAt(x, y));
-        if (!pix) {
-            *row = 0.f;
-            continue;
-        }
-        float rgba[4] = { 0.f, 0.f, 0.f, 1.f };
-        if (numComps == 1) {
-            // An alpha-only image: its one channel stands for every channel.
-            rgba[0] = rgba[1] = rgba[2] = rgba[3] = pix[0] * scale;
-        } else {
-            for (int c = 0; c < std::min(numComps, 4); ++c) {
-                rgba[c] = pix[c] * scale;
-            }
-        }
-        *row = channelValue(rgba, channel);
-    }
-}
-
-// Renders the input over its format and keeps one channel. A render resets the render state of
-// the thread it runs on, and this one is in the middle of the geometry render.
-bool
-renderImageChannel(const NodePtr& node,
-                   double time,
-                   ViewIdx view,
-                   GeoDisplaceChannelEnum channel,
-                   GeoDisplaceImage* out,
-                   std::string* failure)
-{
-    RectI format;
-    RectI window;
-    if (!getNodeImageWindow(node, time, view, &format, &window) || format.isNull()) {
-        *failure = node->getFullyQualifiedName() + " has no image to displace by";
-
-        return false;
-    }
-    RectI rect;
-    ImagePtr image;
-    if (!renderNodeImageOverWindow(node, time, view, ImageLayerDesc::getRGBAComponents(), format, &image, &rect)
-        || (image && rect.isNull())) {
-        *failure = node->getFullyQualifiedName() + " could not be rendered";
-
-        return false;
-    }
-    out->width = format.width();
-    out->height = format.height();
-    out->values.assign((std::size_t)out->width * (std::size_t)out->height, 0.f);
-    if (!image) {
-        return true;
-    }
-    rect = rect.intersect(format);
-    const int numComps = (int)image->getComponentsCount();
-    Image::ReadAccess access(image.get());
-    for (int y = rect.y1; y < rect.y2; ++y) {
-        float* row = out->values.data() + (std::size_t)(y - format.y1) * (std::size_t)out->width + (std::size_t)(rect.x1 - format.x1);
-        switch (image->getBitDepth()) {
-        case eImageBitDepthByte:
-            readRow<unsigned char>(access, rect, y, numComps, 1.f / 255.f, channel, row);
-            break;
-        case eImageBitDepthShort:
-            readRow<unsigned short>(access, rect, y, numComps, 1.f / 65535.f, channel, row);
-            break;
-        case eImageBitDepthFloat:
-            readRow<float>(access, rect, y, numComps, 1.f, channel, row);
-            break;
-        default:
-            *failure = "the image of " + node->getFullyQualifiedName() + " has a bit depth GeoDisplace does not read";
-
-            return false;
-        }
-    }
-
-    return true;
-} // renderImageChannel
 
 double
 noiseAt(const NoiseCore::NoiseParams& noise,
@@ -237,31 +151,6 @@ normalsTarget(GeoAttribClassEnum cls)
     }
 }
 } // anonymous namespace
-
-double
-GeoDisplaceImage::sample(double u,
-                         double v) const
-{
-    if ((width <= 0) || (height <= 0) || (values.size() < (std::size_t)width * (std::size_t)height)) {
-        return 0.;
-    }
-    const double x = std::clamp(u * width - 0.5, 0., (double)(width - 1));
-    const double y = std::clamp(v * height - 0.5, 0., (double)(height - 1));
-    const int x0 = (int)std::floor(x);
-    const int y0 = (int)std::floor(y);
-    const int x1 = std::min(x0 + 1, width - 1);
-    const int y1 = std::min(y0 + 1, height - 1);
-    const double fx = x - x0;
-    const double fy = y - y0;
-    auto at = [this](int i,
-                     int j) {
-        return (double)values[(std::size_t)j * (std::size_t)width + (std::size_t)i];
-    };
-    const double bottom = at(x0, y0) * (1. - fx) + at(x1, y0) * fx;
-    const double top = at(x0, y1) * (1. - fx) + at(x1, y1) * fx;
-
-    return bottom * (1. - fy) + top * fy;
-}
 
 bool
 displaceGeometry(GeoDetailBuilder& detail,
@@ -707,29 +596,39 @@ GeoDisplace::fetchImage(double time,
         return false;
     }
     const KnobChoicePtr channelKnob = _channel.lock();
-    const int channelValue = channelKnob ? channelKnob->getValue() : 0;
-    const GeoDisplaceChannelEnum channel = ((channelValue >= 0) && (channelValue <= (int)eGeoDisplaceChannelAlpha))
-        ? (GeoDisplaceChannelEnum)channelValue
+    const int selected = channelKnob ? channelKnob->getValue() : 0;
+    const GeoDisplaceChannelEnum channel = ((selected >= 0) && (selected <= (int)eGeoDisplaceChannelAlpha))
+        ? (GeoDisplaceChannelEnum)selected
         : eGeoDisplaceChannelLuminance;
-    bool rendered = false;
-    std::string failure;
-    std::thread renderer([&]() {
-        try {
-            rendered = renderImageChannel(node, time, view, channel, image, &failure);
-        } catch (const std::exception& e) {
-            rendered = false;
-            failure = e.what();
-        } catch (...) {
-            rendered = false;
-            failure = "an unknown error occurred";
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr abortInfo = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    // An error, not an empty one, so that an aborted render is not taken for one without an image.
+    const std::string abortMessage = "GeoDisplace: aborted.";
+    if (abortInfo && abortInfo->isAborted()) {
+        *errorMessage = abortMessage;
+
+        return false;
+    }
+    GeoImageReducer reducer;
+    reducer.channels = 1;
+    reducer.reduce = [channel](const float* rgba,
+                               std::size_t count,
+                               float* out) {
+        for (std::size_t i = 0; i < count; ++i) {
+            out[i] = channelValue(rgba + 4 * i, channel);
         }
-    });
-    renderer.join();
-    if (!rendered && errorMessage) {
-        *errorMessage = failure;
+    };
+    // A render resets the render state of the thread it runs on, and this one is in the middle
+    // of the geometry render.
+    const bool fetched = geoRunOnOwnThread([&](std::string* failure) {
+        return geoRenderImage(node, time, view, ImageLayerDesc::getRGBAComponents(), "displace by", image, failure, abortInfo, &reducer);
+    },
+                                           errorMessage);
+    if (!fetched && abortInfo && abortInfo->isAborted()) {
+        *errorMessage = abortMessage;
     }
 
-    return rendered;
+    return fetched;
 }
 
 StatusEnum

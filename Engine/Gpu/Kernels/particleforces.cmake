@@ -1,0 +1,6 @@
+slang_add_kernel(particleforces_force Kernels/particleforces.slang ENTRY particleforces_force FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleforces_wind Kernels/particleforces.slang ENTRY particleforces_wind FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleforces_drag Kernels/particleforces.slang ENTRY particleforces_drag FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleforces_axis Kernels/particleforces.slang ENTRY particleforces_axis FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleforces_speed_limit Kernels/particleforces.slang ENTRY particleforces_speed_limit FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particleforces_kill Kernels/particleforces.slang ENTRY particleforces_kill FLAGS -fp-mode precise REGISTRY NatronGpu)

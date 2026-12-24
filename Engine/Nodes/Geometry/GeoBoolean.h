@@ -65,14 +65,14 @@
 #define kGeoBooleanParamGenerateBBSeams "generateBBSeams"
 #define kGeoBooleanParamGenerateABSeams "generateABSeams"
 
-#define kGeoBooleanParamAxAPolygons "axaPolygons"
-#define kGeoBooleanParamAxAPolygonsName "axaPolygonsName"
-#define kGeoBooleanParamAxBPolygons "axbPolygons"
-#define kGeoBooleanParamAxBPolygonsName "axbPolygonsName"
-#define kGeoBooleanParamAxAList "axaList"
-#define kGeoBooleanParamAxAListName "axaListName"
-#define kGeoBooleanParamAxBList "axbList"
-#define kGeoBooleanParamAxBListName "axbListName"
+#define kGeoBooleanParamAxAPolygons "AAPolygons"
+#define kGeoBooleanParamAxAPolygonsName "AAPolygonsName"
+#define kGeoBooleanParamAxBPolygons "ABPolygons"
+#define kGeoBooleanParamAxBPolygonsName "ABPolygonsName"
+#define kGeoBooleanParamAxAList "AAList"
+#define kGeoBooleanParamAxAListName "AAListName"
+#define kGeoBooleanParamAxBList "ABList"
+#define kGeoBooleanParamAxBListName "ABListName"
 
 #define kGeoBooleanParamAInsideB "aInsideB"
 #define kGeoBooleanParamAInsideBName "aInsideBName"
@@ -82,12 +82,12 @@
 #define kGeoBooleanParamBInsideAName "bInsideAName"
 #define kGeoBooleanParamBOutsideA "bOutsideA"
 #define kGeoBooleanParamBOutsideAName "bOutsideAName"
-#define kGeoBooleanParamAASeams "aaSeams"
-#define kGeoBooleanParamAASeamsName "aaSeamsName"
-#define kGeoBooleanParamBBSeams "bbSeams"
-#define kGeoBooleanParamBBSeamsName "bbSeamsName"
-#define kGeoBooleanParamABSeams "abSeams"
-#define kGeoBooleanParamABSeamsName "abSeamsName"
+#define kGeoBooleanParamAASeams "AASeams"
+#define kGeoBooleanParamAASeamsName "AASeamsName"
+#define kGeoBooleanParamBBSeams "BBSeams"
+#define kGeoBooleanParamBBSeamsName "BBSeamsName"
+#define kGeoBooleanParamABSeams "ABSeams"
+#define kGeoBooleanParamABSeamsName "ABSeamsName"
 
 NATRON_NAMESPACE_ENTER
 
@@ -200,14 +200,17 @@ public:
         .description = "Combine, intersect, subtract or split polygon solids and surfaces: the union, intersection or "
                        "difference of the polygons of A and B, the pieces they cut each other into, or the regions "
                        "picked by how deeply A and B nest.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoBoolean.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoBooleanParamAGroup,
         .geoGroupClasses = eGeoGroupClassPrimitives,
+        // B is the optional operand, not the main stream it would be on a merge.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

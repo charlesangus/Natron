@@ -61,8 +61,8 @@
 #define kEdgeDetectParamMultiChannelTensor "tensor"
 #define kEdgeDetectParamBlurSize "blurSize"
 #define kEdgeDetectParamErodeSize "erodeSize"
-#define kEdgeDetectParamNMS "nms"
-#define kEdgeDetectParamExpandRoD "expandRoD"
+#define kEdgeDetectParamNMS "nonMaximaSuppression"
+#define kEdgeDetectParamExpandRoD "expandROD"
 #define kEdgeDetectParamCropToFormat "cropToFormat"
 
 NATRON_NAMESPACE_ENTER

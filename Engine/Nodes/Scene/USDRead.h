@@ -43,9 +43,9 @@
 #define kUSDReadParamFile "filename"
 #define kUSDReadParamFrameOffset "frameOffset"
 #define kUSDReadParamReload "reload"
-#define kUSDReadParamMatchUpAxis "matchUpAxis"
-#define kUSDReadParamMatchUnits "matchUnits"
-#define kUSDReadParamUseFileMetrics "useFileMetrics"
+#define kUSDReadParamMatchUpAxis "matchProjectUpAxis"
+#define kUSDReadParamMatchUnits "matchProjectUnits"
+#define kUSDReadParamUseFileMetrics "useFileMetricsForProject"
 #define kUSDReadParamInitialDraw "initialDraw"
 #define kUSDReadParamLevels "levels"
 #define kUSDReadParamToKind "toKind"
@@ -54,7 +54,7 @@
 #define kUSDReadInitialDrawLevels "levels"
 #define kUSDReadInitialDrawToKind "toKind"
 #define kUSDReadInitialDrawGeometry "geometry"
-#define kUSDReadInitialDrawLoadAndDraw "loadAndDraw"
+#define kUSDReadInitialDrawGeometryLoad "geometryLoad"
 
 NATRON_NAMESPACE_ENTER
 
@@ -92,6 +92,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDRead.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
     };
@@ -142,7 +143,7 @@ private:
 
     virtual void onKnobsLoaded() OVERRIDE FINAL;
 
-    // Use File's Metrics For Project is enabled while the File knob names a single file.
+    // Use File Metrics For Project is enabled while the File knob names a single file.
     void refreshUseFileMetricsEnabled();
 
     // Levels and To Kind show only for the Initial Draw that reads them.

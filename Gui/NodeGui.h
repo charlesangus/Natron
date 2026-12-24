@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -62,6 +63,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EngineFwd.h"
 
 #include "Gui/GuiFwd.h"
+#include "Gui/LiveSessionUserMark.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -310,6 +312,9 @@ public:
     // Creates the panel if needed, so might be expensive.
     void ensurePanelCreated(bool minimized = false, bool hideUnmodified = false);
 
+    // Builds a missing panel already floating, so registering it as open never evicts a docked panel.
+    void ensurePanelCreatedFloating();
+
     // NodeGraph::schedulePanelBuild()'s build: skipped once the node is deleted or undone. The panel
     // is built hidden in one pass and docked once complete.
     void buildDeferredPanel();
@@ -390,6 +395,12 @@ public:
     Edge* getOutputArrow() const;
     Edge* getInputArrow(int inputNb) const;
 
+    // Never null: every node is built with a RadialLayout.
+    ConnectorLayout* getConnectorLayout() const
+    {
+        return _connectorLayout.get();
+    }
+
     /*Returns true if the point is included in the rectangle +10px on all edges.*/
     bool isNearby(QPointF &point);
 
@@ -408,6 +419,17 @@ public:
 
     /* @brief Is the node selected ? MT-Safe */
     bool getIsSelected() const;
+
+    /**
+     * @brief Outlines the node in the colour of each other live session user selecting it, one
+     * ring outside the other, with their names above it.
+     **/
+    void setRemoteUsers(const LiveSessionUserMarks& users);
+
+    const LiveSessionUserMarks& getRemoteUsers() const
+    {
+        return _remoteUsers;
+    }
 
     virtual bool isUserSelected() const OVERRIDE FINAL
     {
@@ -429,6 +451,8 @@ public:
 
 
     QSize getSize() const;
+
+    int getDefaultWidth() const;
 
     // The laid-out body size that resize() takes: no outline pen.
     virtual QRectF bodyRect() const;
@@ -623,6 +647,11 @@ public:
     static QColor contrastingLabelTextColor(const QColor& background);
 
     /**
+     * @brief The dashed outline a node whose plug-in is missing is drawn with.
+     **/
+    static QPen missingPluginOutline();
+
+    /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
      * recomputes it even when the kind itself is unchanged, e.g. after its colour preference changed.
      **/
@@ -647,6 +676,38 @@ protected:
     virtual bool mustAddResizeHandle() const { return false; }
 
     virtual bool wantsLabelWrap() const { return true; }
+
+    NodeGraphTextItem* getNameItem() const { return _nameItem; }
+
+    /**
+     * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
+     * in, and a font colour the user picked, which wins over a colour contrasting with the body.
+     **/
+    struct NodeLabelText {
+        QString html;
+        QFont font;
+        bool hasUserFontColor = false;
+        QColor userFontColor;
+    };
+
+    /**
+     * @brief The name, then the label knob's text, then the channels summary, as the name item
+     * shows them; an empty name or summary is left out.
+     **/
+    static NodeLabelText makeNodeLabelText(const QString& name,
+                                           const QString& label,
+                                           const QString& channelsExtraLabel,
+                                           bool framed,
+                                           bool antialias);
+
+    // The label knob's text alone, set as the name item sets it under the name.
+    NodeLabelText getUserLabelText() const;
+
+    // Gives the lines of label text that wrap the hanging indent the name item's lines get.
+    static void indentWrappedLabelLines(NodeGraphTextItem* item);
+
+    // Called once the name item holds new text, before the node is resized to it.
+    virtual void nameItemTextChanged() { }
 
     virtual void getInitialSize(int *w, int *h) const;
 
@@ -684,6 +745,8 @@ public Q_SLOTS:
     void togglePreview();
 
     void onPreviewKnobToggled();
+
+    void refreshTemplateIndicator();
 
     void onDisabledKnobToggled(bool disabled);
 
@@ -767,6 +830,12 @@ public Q_SLOTS:
 
     void refreshRenderingIndicator();
 
+    // Whether the template display ring is drawn on the node.
+    bool isTemplateRingShown() const;
+
+    // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
+    void setRenderingIndicatorForced(bool forced);
+
     // Queues refreshRenderingIndicator() on the graph when a render starts or ends here.
     void onRenderingStateChanged();
 
@@ -820,6 +889,9 @@ Q_SIGNALS:
 protected:
 
     virtual void createGui();
+
+    // Call before the inputs are initialized, which is when a layout places them.
+    void setConnectorLayout(std::unique_ptr<ConnectorLayout> layout);
     // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.
     virtual NodeSettingsPanel* createPanel(QVBoxLayout* container, const NodeGuiPtr& thisAsShared);
 
@@ -841,6 +913,14 @@ protected:
      * @brief True when the user colour is painted as the body instead of as a border.
      **/
     virtual bool drawsUserColorAsBody() const { return false; }
+
+    /**
+     * @brief False for a subclass that draws its own selection look instead of the state
+     * indicator's selected fill; selectionLookChanged() then tells it when to show it.
+     **/
+    virtual bool showsSelectionInStateIndicator() const { return true; }
+
+    virtual void selectionLookChanged(bool /*selected*/) { }
 
     /**
      * @brief True when the node's pipes are drawn in the selected colour while it is selected.
@@ -925,6 +1005,7 @@ private:
 
     void refreshUserColorBorderGeometry();
 
+    void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
 
     void refreshNameItemTextColor();
@@ -968,6 +1049,10 @@ private:
     // over by them.
     NodeGraphRectItem* _userColorBorder;
 
+    LiveSessionUserMarks _remoteUsers;
+    std::vector<QGraphicsRectItem*> _remoteUserOutlines;
+    std::vector<QGraphicsSimpleTextItem*> _remoteUserTags;
+
     /*A pointer to the channels pixmap displayed*/
     QGraphicsPixmapItem* _channelsPixmap;
 
@@ -990,6 +1075,7 @@ private:
     // took the counts.
     bool _ranOnCpu = false;
     bool _ranOnGpu = false;
+    bool _renderingIndicatorForced = false;
     std::uint64_t _stackingSerial = 0;
 
     QGraphicsItem* edgeParent() const;
@@ -1007,6 +1093,7 @@ private:
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
     Edge* _outputEdge;
+    std::unique_ptr<ConnectorLayout> _connectorLayout;
     NodeSettingsPanel* _settingsPanel;
 
     ///This is valid only if the node is a multi-instance and this is the main instance.
@@ -1016,6 +1103,7 @@ private:
 
     //True when the settings panel has been  created
     bool _panelCreated;
+    bool _floatPanelOnBuild;
     // Set from the panel's build until its viewer interface, installed after the panel's first frame, is.
     bool _panelViewerStepPending = false;
     mutable QMutex _currentColorMutex; //< protects _currentColor, _hasUserColor and _userColor
@@ -1093,6 +1181,7 @@ private:
     bool _linkLinesRefreshPending;
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
+    NodeGuiIndicatorPtr _templateIndicator;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

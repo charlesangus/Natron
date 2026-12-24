@@ -47,6 +47,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QSettings>
 #include <QStringList>
 #include <QTextStream>
@@ -78,6 +79,10 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobFile.h"
+#include "Engine/LiveSession/SessionClient.h"
+#include "Engine/LiveSession/SessionHost.h"
+#include "Engine/LiveSession/SessionPersonalViewer.h"
+#include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/IO/NativeRead.h"
@@ -86,6 +91,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
@@ -301,6 +307,13 @@ public:
 
     void applyNodeCreationContext(const Plugin* plugin, CreateNodeArgs& args);
 
+    // The collection a node made from args goes in once applyNodeCreationContext() ran, null for
+    // the project.
+    NodeCollectionPtr creationCollectionOf(const CreateNodeArgs& args) const;
+
+    // Whether the user may create plugin, which is not user creatable, where args put it.
+    bool hostsInternalPlugin(const Plugin& plugin, const CreateNodeArgs& args) const;
+
     void declareCurrentAppVariable_Python();
 
 
@@ -327,7 +340,73 @@ public:
     void makeRenderProcess(RenderQueueItem* item);
 
     void startOrQueueRenders(bool blocking, std::list<RenderQueueItem> items);
+
+    // Owned. A session's object is only deleted through scheduleDeletion(): the session may end
+    // from one of its signals, or while it runs the event loop.
+    SessionHost* sessionHost = nullptr;
+    SessionClient* sessionClient = nullptr;
+    QString sessionAddress;
+    QString sessionDisplayName;
+    NodeWPtr personalViewer;
+
+    void forgetPersonalViewer(bool quiet);
+
+    void onClientLeft(SessionClient* client, const QString& reason);
+
+    // Ends the session without telling the app's listeners, which are going away.
+    void endLiveSessionQuietly();
 };
+
+void
+AppInstancePrivate::forgetPersonalViewer(bool quiet)
+{
+    sessionDisplayName.clear();
+    const bool had = !personalViewer.expired();
+    personalViewer.reset();
+    if (had && !quiet) {
+        Q_EMIT _publicInterface->liveSessionPersonalViewerChanged();
+    }
+}
+
+void
+AppInstancePrivate::onClientLeft(SessionClient* client,
+                                 const QString& reason)
+{
+    if (client != sessionClient) {
+        return;
+    }
+    sessionClient = nullptr;
+    sessionAddress.clear();
+    client->disconnect(_publicInterface);
+    client->scheduleDeletion();
+    forgetPersonalViewer(false);
+    if (_currentProject->getLiveSessionRole() == Project::LiveSessionRole::eClient) {
+        _currentProject->detachFromLiveSession();
+    }
+    Q_EMIT _publicInterface->liveSessionEnded(reason);
+    Q_EMIT _publicInterface->liveSessionChanged();
+}
+
+void
+AppInstancePrivate::endLiveSessionQuietly()
+{
+    if (sessionClient) {
+        SessionClient* client = sessionClient;
+        sessionClient = nullptr;
+        client->disconnect(_publicInterface);
+        client->leave(QString());
+        client->scheduleDeletion();
+    }
+    if (sessionHost) {
+        SessionHost* host = sessionHost;
+        sessionHost = nullptr;
+        host->disconnect(_publicInterface);
+        host->stop();
+        host->scheduleDeletion();
+    }
+    sessionAddress.clear();
+    forgetPersonalViewer(true);
+}
 
 AppInstance::AppInstance(int appID)
     : QObject()
@@ -337,6 +416,7 @@ AppInstance::AppInstance(int appID)
 
 AppInstance::~AppInstance()
 {
+    _imp->endLiveSessionQuietly();
     _imp->_currentProject->clearNodesBlocking();
 }
 
@@ -994,7 +1074,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         throw std::runtime_error("AppInstance::loadPythonScript(" + file.path().toStdString() + "): interpretPythonScript(" + addToPythonPath + " failed!");
     }
 
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
     assert(ok);
     if (!ok) {
@@ -1414,17 +1494,51 @@ AppInstance::getNodeCreationContextCollection() const
     return _imp->creationContext.collection.lock();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Plug-ins' internal nodes are created out of the project, with no collection.
+bool
+takesNodeCreationContext(const CreateNodeArgs& args)
+{
+    return !args.getProperty<bool>(kCreateNodeArgsPropOutOfProject) && !args.getProperty<bool>(kCreateNodeArgsPropNoNodeGUI) && !args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+NodeCollectionPtr
+AppInstancePrivate::creationCollectionOf(const CreateNodeArgs& args) const
+{
+    NodeCollectionPtr collection = args.getProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer);
+
+    if (collection || !takesNodeCreationContext(args)) {
+        return collection;
+    }
+
+    return _publicInterface->getNodeCreationContextCollection();
+}
+
+bool
+AppInstancePrivate::hostsInternalPlugin(const Plugin& plugin,
+                                        const CreateNodeArgs& args) const
+{
+    if (!plugin.getIsForInternalUseOnly() || !plugin.isActivated() || plugin.getIsDeprecated()) {
+        return false;
+    }
+    // Network node types are for internal use only, which keeps them out of the main graph's
+    // menus; a network builder's graph is where every user path creates its targets' types.
+    const NodeCollectionPtr collection = creationCollectionOf(args);
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(collection.get());
+
+    return builder && builder->hostsPlugin(plugin.getPluginID().toStdString());
+}
+
 void
 AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
                                              CreateNodeArgs& args)
 {
     NodeCollectionPtr collection = _publicInterface->getNodeCreationContextCollection();
 
-    if (!collection) {
-        return;
-    }
-    // Plug-ins' internal nodes are created out of the project, with no collection.
-    if (args.getProperty<bool>(kCreateNodeArgsPropOutOfProject) || args.getProperty<bool>(kCreateNodeArgsPropNoNodeGUI) || args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+    if (!collection || !takesNodeCreationContext(args)) {
         return;
     }
     NodeCollectionPtr argsGroup = args.getProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer);
@@ -1443,6 +1557,24 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
     args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, creationContext.x, 0);
     args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, creationContext.y, 1);
     creationContext.positionPending = false;
+}
+
+// A Group without its Output or Input is not a usable group, so its creation fails as a whole.
+static void
+abortGroupInitialNodes(const AppInstance& app,
+                       const NodePtr& group,
+                       const char* childPluginID,
+                       bool isSilentCreation)
+{
+    const QString text = AppInstance::tr("ERROR: The group %1 could not create its %2 node and was not created.")
+                             .arg(QString::fromUtf8(group->getScriptName_mt_safe().c_str()))
+                             .arg(QString::fromUtf8(childPluginID));
+    std::cerr << text.toStdString() << std::endl;
+    appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
+    group->destroyNode(true, false);
+    if (!isSilentCreation) {
+        app.errorDialog(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false);
+    }
 }
 
 NodePtr
@@ -1507,11 +1639,39 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
     }
 
     bool allowUserCreatablePlugins = args.getProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins);
-    if ( !plugin->getIsUserCreatable() && !allowUserCreatablePlugins ) {
+    if (!plugin->getIsUserCreatable() && !allowUserCreatablePlugins && !_imp->hostsInternalPlugin(*plugin, args)) {
         //The plug-in should not be instantiable by the user
         qDebug() << "Attempt to create" << argsPluginID << "which is not user creatable";
 
         return node;
+    }
+
+    {
+        // A network builder's graph holds network nodes only, so a compositing node is refused on
+        // every path: menus, scripts, paste and project load.
+        const NodeCollectionPtr target = _imp->creationCollectionOf(args);
+        const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(target.get());
+        if (builder && !builder->acceptsPlugin(plugin->getPluginID().toStdString())) {
+            *status = eCreateNodeStatusRefused;
+            const std::string title("Cannot create node");
+            const std::string message = tr("A network builder holds network nodes only: %1 cannot be created inside it.").arg(argsPluginID).toStdString();
+            std::cerr << message << std::endl;
+            if (!isSilentCreation) {
+                errorDialog(title, message, false);
+            }
+
+            return node;
+        }
+        std::string refusal;
+        if (builder && builder->refusesNewNode(plugin->getPluginID().toStdString(), &refusal)) {
+            *status = eCreateNodeStatusRefused;
+            std::cerr << refusal << std::endl;
+            if (!isSilentCreation) {
+                errorDialog("Cannot create node", refusal, false);
+            }
+
+            return node;
+        }
     }
 
     _imp->applyNodeCreationContext(plugin, args);
@@ -1702,7 +1862,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 setGroupLabelIDAndVersion(node, modulePath, moduleName);
             }
             onGroupCreationFinished(node, serialization, autoConnect);
-        } else if ( createInitialNodes && !serialization  && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+        } else if (createInitialNodes && !serialization && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP)) {
             //if the node is a group and we're not loading the project, create one input and one output
             NodePtr input, output;
 
@@ -1712,12 +1872,15 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
+                if (!output) {
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
                 try {
                     output->setLabel("Output");
                 } catch (...) {
                 }
-
-                assert(output);
             }
             {
                 CreateNodeArgs args(PLUGINID_NATRON_INPUT, isGrp);
@@ -1725,7 +1888,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
-                assert(input);
+                if (!input) {
+                    abortGroupInitialNodes(*this, node, PLUGINID_NATRON_INPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
             }
             if ( input && output && !output->getInput(0) ) {
                 output->connectInput(input, 0);
@@ -1738,6 +1905,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             onGroupCreationFinished(node, serialization, autoConnect);
 
             ///Now that the group is created and all nodes loaded, autoconnect the group like other nodes.
+        } else if (createInitialNodes && createGui && !_imp->_creatingGroup) {
+            NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
+            if (builder) {
+                builder->populateNewGraph();
+            }
         }
     }
 
@@ -1780,6 +1952,10 @@ AppInstance::createNodeOrMissingPluginPlaceholder(CreateNodeArgs& args,
     NodePtr node = createNodeInternal(args, &status);
 
     if (node) {
+        return node;
+    }
+
+    if (status == eCreateNodeStatusRefused) {
         return node;
     }
 
@@ -1856,7 +2032,8 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_TRANSFORM);
         groups << QString::fromUtf8(PLUGIN_GROUP_3D);
         groups << QString::fromUtf8(PLUGIN_GROUP_USD);
-        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
+        groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
         groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
         groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);
@@ -2618,6 +2795,9 @@ AppInstance::clearAllLastRenderedImages()
 void
 AppInstance::aboutToQuit()
 {
+    // The other peers are told before the project goes.
+    _imp->endLiveSessionQuietly();
+
     ///Clear nodes now, not in the destructor of the project as
     ///deleting nodes might reference the project.
     _imp->_currentProject->reset(true /*aboutToQuit*/, /*blocking*/true);
@@ -2677,6 +2857,7 @@ AppInstance::declareCurrentAppVariable_Python()
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
     if (appPTR->isBackground()) {
         ss << "app = app1\n";
+        ss << "root = app\n";
     }
     std::string script = ss.str();
     std::string err;
@@ -2701,8 +2882,6 @@ AppInstance::declareProjectParamsToPython()
     std::map<std::string, KnobIPtr> current;
     const KnobsVec& knobs = _imp->_currentProject->getKnobs();
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        // A parameter a script made on the project is app.<name> only once it is a variable, whose
-        // name has been checked against the app's attributes.
         if (!RFV::isDeclaredOnApp(**it)) {
             continue;
         }
@@ -2822,12 +3001,7 @@ AppInstance::execOnProjectCreatedCallback()
 
         return;
     }
-    std::string appID = getAppIDString();
-    std::string script;
-    if (appID != "app") {
-        script = script + "app = " + appID;
-    }
-    script = script + "\n" + cb + "(" + appID + ")\n";
+    std::string script = moduleCallbackScript(cb + "(" + getAppIDString() + ")");
     std::string err;
     std::string output;
     if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -2843,12 +3017,34 @@ std::string
 AppInstance::getAppIDString() const
 {
     if ( appPTR->isBackground() ) {
-        return "app";
+        // `app` is the first background app's alias; a later one has only its own variable.
+        if (getAppID() == 0) {
+            return "app";
+        }
+
+        return "app" + std::to_string(getAppID() + 1);
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);
 
         return appID.toStdString();
     }
+}
+
+std::string
+AppInstance::moduleCallbackScript(const std::string& statement) const
+{
+    const std::string appID = getAppIDString();
+    if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n";
+    if (!appPTR->isBackground()) {
+        return script + statement + "\n";
+    }
+
+    // The first app's own node declarations run `app.<name>`, so the alias must come back even
+    // when the callback raises; the exception still propagates to the caller unchanged.
+    return script + "try:\n    " + statement + "\nfinally:\n    app = app1\n    root = app\n";
 }
 
 void
@@ -2887,6 +3083,9 @@ AppInstance::saveTemp(const std::string& filename)
 bool
 AppInstance::save(const std::string& filename)
 {
+    if (getLiveSessionState() == LiveSessionState::eJoined) {
+        return requestLiveSessionSave();
+    }
     ProjectPtr project = getProject();
 
     if ( project->hasProjectBeenSavedByUser() ) {
@@ -2902,10 +3101,208 @@ AppInstance::save(const std::string& filename)
 bool
 AppInstance::saveAs(const std::string& filename)
 {
+    if (_imp->sessionClient) {
+        leaveLiveSession(tr("You left the live session to save your own copy of the project."));
+    }
     std::string outFile = filename;
     std::string path = SequenceParsing::removePath(outFile);
 
     return getProject()->saveProject(QString::fromUtf8( path.c_str() ), QString::fromUtf8( outFile.c_str() ), 0);
+}
+
+bool
+AppInstance::hostLiveSession(const QString& bindAddress,
+                             quint16 port,
+                             const QString& displayName,
+                             QString* error)
+{
+    if (getLiveSessionState() != LiveSessionState::eNone) {
+        if (error) {
+            *error = tr("This project is already in a live session: leave it first.");
+        }
+
+        return false;
+    }
+    const QString hostName = displayName.trimmed();
+    if (hostName.isEmpty()) {
+        if (error) {
+            *error = tr("The Display Name is empty: host with a Display Name.");
+        }
+
+        return false;
+    }
+    SessionHost* host = new SessionHost(shared_from_this());
+    if (!host->start(bindAddress, port, hostName, error)) {
+        delete host;
+
+        return false;
+    }
+    _imp->sessionHost = host;
+    _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(bindAddress.isEmpty() ? QString::fromUtf8("0.0.0.0") : bindAddress).arg(host->serverPort());
+    QObject::connect(host, &SessionHost::peerCountChanged, this, [this](int) { Q_EMIT liveSessionChanged(); });
+    // Queued: a bye or dropped connection can be handled while a peer's edit is being applied,
+    // when the deletion would be taken for that peer's.
+    QPointer<SessionHost> hostGuard(host);
+    QObject::connect(host, &SessionHost::peerLeft, this, [this, hostGuard](const QString& name) {
+        if (!hostGuard) {
+            return;
+        }
+        if ((_imp->sessionHost == hostGuard) && (name.trimmed() != _imp->sessionDisplayName)) {
+            LiveSession::removePersonalViewer(shared_from_this(), name);
+        }
+        hostGuard->releaseName(name); }, Qt::QueuedConnection);
+    QObject::connect(host, &SessionHost::sessionMessage, this, &AppInstance::liveSessionMessage);
+    QObject::connect(host, &SessionHost::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
+    forwardPresence(host->presence());
+    _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eHost, QString());
+    _imp->sessionDisplayName = hostName;
+    Q_EMIT liveSessionChanged();
+    ensureLiveSessionPersonalViewer(true);
+
+    return true;
+}
+
+void
+AppInstance::joinLiveSession(const QString& host,
+                             quint16 port,
+                             const QString& displayName)
+{
+    if (getLiveSessionState() != LiveSessionState::eNone) {
+        leaveLiveSession(QString());
+    }
+    SessionClient* client = new SessionClient(shared_from_this());
+    _imp->sessionClient = client;
+    _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(host).arg(port);
+    _imp->sessionDisplayName = displayName;
+    QObject::connect(client, &SessionClient::joined, this, [this, host]() {
+        ProjectPtr project = _imp->_currentProject;
+        project->setLiveSessionRole(Project::LiveSessionRole::eClient, tr("Live: %1 @ %2").arg(project->getProjectFilename(), host));
+        Q_EMIT liveSessionChanged();
+    });
+    // Queued: both signals come while the host's project is being applied, when nothing done is
+    // this user's own edit, and the personal viewer is.
+    QPointer<SessionClient> joinedClient(client);
+    auto ensureJoinedViewer = [this, joinedClient]() {
+        if (joinedClient && (_imp->sessionClient == joinedClient) && (getLiveSessionState() == LiveSessionState::eJoined)) {
+            ensureLiveSessionPersonalViewer(false);
+        }
+    };
+    QObject::connect(client, &SessionClient::joined, this, ensureJoinedViewer, Qt::QueuedConnection);
+    QObject::connect(client, &SessionClient::projectReloaded, this, ensureJoinedViewer, Qt::QueuedConnection);
+    QObject::connect(client, &SessionClient::sessionMessage, this, &AppInstance::liveSessionMessage);
+    QObject::connect(client, &SessionClient::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
+    forwardPresence(client->presence());
+    QObject::connect(client, &SessionClient::left, this, [this, client](const QString& reason) { _imp->onClientLeft(client, reason); });
+    client->connectToHost(host, port, displayName);
+    Q_EMIT liveSessionChanged();
+}
+
+void
+AppInstance::leaveLiveSession(const QString& reason)
+{
+    if (SessionClient* client = _imp->sessionClient) {
+        // left() ends it through onClientLeft().
+        client->leave(reason);
+        if (_imp->sessionClient == client) {
+            _imp->onClientLeft(client, reason);
+        }
+
+        return;
+    }
+    if (SessionHost* host = _imp->sessionHost) {
+        _imp->sessionHost = nullptr;
+        _imp->sessionAddress.clear();
+        host->disconnect(this);
+        host->stop();
+        host->scheduleDeletion();
+        _imp->forgetPersonalViewer(false);
+        _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eNone, QString());
+        Q_EMIT liveSessionEnded(reason.isEmpty() ? tr("You stopped hosting the live session.") : reason);
+        Q_EMIT liveSessionChanged();
+    }
+}
+
+bool
+AppInstance::requestLiveSessionSave()
+{
+    if (getLiveSessionState() != LiveSessionState::eJoined) {
+        return false;
+    }
+    _imp->sessionClient->requestSave();
+
+    return true;
+}
+
+void
+AppInstance::forwardPresence(SessionPresence* presence)
+{
+    QObject::connect(presence, &SessionPresence::usersChanged, this, &AppInstance::liveSessionUsersChanged);
+    QObject::connect(presence, &SessionPresence::userChanged, this, &AppInstance::liveSessionPresenceChanged);
+    QObject::connect(presence, &SessionPresence::viewerChanged, this, &AppInstance::liveSessionViewerChanged);
+}
+
+void
+AppInstance::ensureLiveSessionPersonalViewer(bool claimUnowned)
+{
+    NodePtr viewer = LiveSession::ensurePersonalViewer(shared_from_this(), _imp->sessionDisplayName, claimUnowned);
+    _imp->personalViewer = viewer;
+    Q_EMIT liveSessionPersonalViewerChanged();
+}
+
+NodePtr
+AppInstance::getLiveSessionPersonalViewer() const
+{
+    return _imp->personalViewer.lock();
+}
+
+SessionPresence*
+AppInstance::getLiveSessionPresence() const
+{
+    if (_imp->sessionHost) {
+        return _imp->sessionHost->presence();
+    }
+    if (_imp->sessionClient) {
+        return _imp->sessionClient->presence();
+    }
+
+    return nullptr;
+}
+
+AppInstance::LiveSessionState
+AppInstance::getLiveSessionState() const
+{
+    if (_imp->sessionHost) {
+        return LiveSessionState::eHosting;
+    }
+    if (_imp->sessionClient) {
+        return (_imp->sessionClient->state() == SessionClient::State::eJoined) ? LiveSessionState::eJoined : LiveSessionState::eConnecting;
+    }
+
+    return LiveSessionState::eNone;
+}
+
+int
+AppInstance::getLiveSessionPeerCount() const
+{
+    return _imp->sessionHost ? _imp->sessionHost->peerCount() : 0;
+}
+
+QString
+AppInstance::getLiveSessionAddress() const
+{
+    return _imp->sessionAddress;
+}
+
+SessionHost*
+AppInstance::getLiveSessionHost() const
+{
+    return _imp->sessionHost;
+}
+
+SessionClient*
+AppInstance::getLiveSessionClient() const
+{
+    return _imp->sessionClient;
 }
 
 AppInstancePtr
@@ -2918,6 +3315,8 @@ AppInstance::loadProject(const std::string& filename)
 
         return AppInstancePtr();
     }
+
+    leaveLiveSession(tr("Opening another project ended your part in the live session."));
 
     //We are in background mode, there can only be 1 instance active, wipe the current project
     ProjectPtr project = getProject();
@@ -2941,6 +3340,7 @@ AppInstance::resetProject()
     if (getProject()->isSavingOnMainThread()) {
         return false;
     }
+    leaveLiveSession(tr("The project was closed, which ended your part in the live session."));
     getProject()->reset(false /*aboutToQuit*/, true /*blocking*/);
 
     return true;
@@ -2954,6 +3354,7 @@ AppInstance::closeProject()
     if (getProject()->isSavingOnMainThread()) {
         return false;
     }
+    _imp->endLiveSessionQuietly();
     getProject()->reset(true/*aboutToQuit*/, true /*blocking*/);
     quit();
 
@@ -3011,7 +3412,8 @@ nameReachesAnything(const std::string& name)
 }
 
 // The identifiers in the knob's invalid expressions, quoted ones included, with thisNode and
-// thisParam read as the name of the knob's node.
+// thisParam read as the name of the knob's node, and the names of the deactivated nodes that made
+// them invalid, which an expression can reach through code not in its text.
 void
 readInvalidExpressionNames(const KnobIPtr& knob,
                            std::set<std::string>* names,
@@ -3030,6 +3432,7 @@ readInvalidExpressionNames(const KnobIPtr& knob,
         if (knob->isExpressionValid(d, 0)) {
             continue;
         }
+        knob->getExpressionMissingNodeNames(d, names);
         const std::string expr = knob->getExpression(d);
         std::size_t i = 0;
         while (i < expr.size()) {

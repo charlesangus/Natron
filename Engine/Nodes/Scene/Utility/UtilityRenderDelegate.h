@@ -31,8 +31,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -48,6 +50,7 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityDicing.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -55,6 +58,7 @@
 #define kUtilityStatGeometryCount "utilityGeometryCount"
 #define kUtilityStatInstanceCount "utilityInstanceCount"
 #define kUtilityStatTriangleCount "utilityTriangleCount"
+#define kUtilityStatPointCount "utilityPointCount"
 #define kUtilityStatTopologyBuilds "utilityTopologyBuilds"
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
@@ -62,7 +66,9 @@
 #define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
-// Why the last frame did not render on the device asked for, as a std::string; empty when it did.
+// Why the last frame did not render on the device or in the mode asked for, as a std::string; empty when it did.
+#define kUtilityStatFrameWarning "utilityFrameWarning"
+// kUtilityStatFrameWarning and what the prims lack to draw as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatWarning "utilityWarning"
 // What the scene draws other than as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatSceneWarning "utilitySceneWarning"
@@ -118,24 +124,13 @@
 #define kUtilityDefaultPixelSamples 3
 #define kUtilityDefaultFilterWidth 1.5f
 
-// The shutter. The camera's shutter:open and shutter:close are used unless Override Shutter, a bool,
-// is on; then Shutter, a float, is its length in frames, placed by Shutter Offset, a TfToken, one of
-// the four values below; custom opens it Shutter Custom Offset frames, a float, from the frame.
-// Shutter Segments, an int, is the number of times within it the scene is traced at. The three
-// toggles, bools, choose which motion blurs.
-#define kUtilitySettingOverrideShutter "overrideShutter"
-#define kUtilitySettingShutter "shutter"
-#define kUtilitySettingShutterOffset "shutterOffset"
-#define kUtilitySettingShutterCustomOffset "shutterCustomOffset"
+// The shutter is the camera's shutter:open and shutter:close. Shutter Segments, an int, is the
+// number of times within it the scene is traced at. The three toggles, bools, choose which motion
+// blurs.
 #define kUtilitySettingShutterSegments "shutterSegments"
 #define kUtilitySettingCameraMotionBlur "cameraMotionBlur"
 #define kUtilitySettingTransformMotionBlur "transformMotionBlur"
 #define kUtilitySettingDeformationMotionBlur "deformationMotionBlur"
-#define kUtilityShutterCentred "centred"
-#define kUtilityShutterStart "start"
-#define kUtilityShutterEnd "end"
-#define kUtilityShutterCustom "custom"
-#define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
 // What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
@@ -147,9 +142,33 @@
 #define kUtilityMotionVectorsVelocity "velocity"
 #define kUtilityMotionVectorsNormalized "normalized"
 
+// How points prims draw: Point Shape and Point Blend, TfTokens, each one of the values below it. A Disc faces the
+// origin of the ray that meets it; a Pixel fills the one pixel its centre projects into, for camera rays alone. Opaque
+// points hide what is behind them; Additive ones add their colour to the frame in front of the nearest surface and
+// leave every data AOV to it.
+#define kUtilitySettingPointShape "pointShape"
+#define kUtilityPointShapeDisc "disc"
+#define kUtilityPointShapeSphere "sphere"
+#define kUtilityPointShapePixel "pixel"
+#define kUtilitySettingPointBlend "pointBlend"
+#define kUtilityPointBlendOpaque "opaque"
+#define kUtilityPointBlendAdditive "additive"
+
 // Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
 // kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
 #define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
+
+// The settings of a frame that binds the deep AOV. Deep Merge Distance, a float: how far apart in depth two samples of
+// a pixel may lie and still merge, 0.1 by default, 0 to merge none. Deep Max Samples, an int: the most samples a pixel
+// keeps, 0 for any number. Deep Alpha Cull, a float: samples with an alpha at or below it are dropped. Deep Occlusion
+// Cutoff, a float: samples behind surfaces that cover this much of the pixel are dropped, 1 to drop none. Deep Working
+// Samples, an int of at least 1: the fragments each pixel holds while the frame renders, before the compaction; a pixel
+// where more surfaces meet merges the nearest fragments, which costs memory in step with it.
+#define kUtilitySettingDeepMergeDistance "deepMergeDistance"
+#define kUtilitySettingDeepMaxSamples "deepMaxSamples"
+#define kUtilitySettingDeepAlphaCull "deepAlphaCull"
+#define kUtilitySettingDeepOcclusionCutoff "deepOcclusionCutoff"
+#define kUtilitySettingDeepWorkingSamples "deepWorkingSamples"
 
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
@@ -176,6 +195,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityMesh;
 class UtilityRenderBuffer;
 class WavefrontGpu;
 
@@ -282,6 +302,20 @@ public:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
 
     /**
+     * @brief The meshes that render as subdivision surfaces, which the render pass dices before each
+     * frame: a mesh adds itself as it syncs and removes itself as it stops subdividing or goes. MT-safe.
+     **/
+    void addDicedMesh(const PXR_NS::SdfPath& id,
+                      UtilityMesh* mesh);
+    void removeDicedMesh(const PXR_NS::SdfPath& id);
+    std::vector<std::pair<PXR_NS::SdfPath, UtilityMesh*>> dicedMeshes() const;
+    // The meshes whose scheme is not none, as each last synced its topology, which turning
+    // Subdivision Surfaces on or off re-syncs. MT-safe.
+    void setSubdivisionScheme(const PXR_NS::SdfPath& id,
+                              bool subdivides);
+    std::vector<PXR_NS::SdfPath> subdivisionMeshes() const;
+
+    /**
      * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
      * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
      **/
@@ -341,6 +375,9 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _dicedMeshesMutex;
+    std::map<PXR_NS::SdfPath, UtilityMesh*> _dicedMeshes;
+    std::set<PXR_NS::SdfPath> _subdivisionMeshes;
     mutable std::mutex _aovPrimvarMutex;
     PXR_NS::TfToken _aovPrimvar;
     PXR_NS::TfTokenVector _cryptomatteAovs;
@@ -380,6 +417,13 @@ public:
 
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
+
+    // For tests only, to reach the delegate an engine made: the most recently constructed one still alive, or
+    // nullptr. It stays valid only while its engine does, which the caller must hold.
+    static UtilityRenderDelegate* lastLive();
+
+    // The declared settings, each at the default a delegate holds until one is set.
+    static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
 
     virtual PXR_NS::HdRenderParam* GetRenderParam() const OVERRIDE;
     virtual const PXR_NS::TfTokenVector& GetSupportedRprimTypes() const OVERRIDE;
@@ -438,6 +482,17 @@ struct UtilityUnwrapTarget {
 };
 
 UtilityUnwrapTarget utilityUnwrapTarget(const PXR_NS::HdRenderDelegate& delegate);
+
+// The subdivision surface settings, as the delegate's settings give them.
+struct UtilitySubdivisionSettings {
+    bool enabled = false;
+    UtilityDicingSettings dicing;
+    // Empty for the render camera.
+    PXR_NS::SdfPath dicingCamera;
+    std::size_t maxTriangles = 0;
+};
+
+UtilitySubdivisionSettings utilitySubdivisionSettings(const PXR_NS::HdRenderDelegate& delegate);
 
 NATRON_NAMESPACE_EXIT
 

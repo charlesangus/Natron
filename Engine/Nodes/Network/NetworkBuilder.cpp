@@ -1,0 +1,272 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "NetworkBuilder.h"
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+
+#include "Engine/ContentHasher.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+
+NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+struct BuilderRegistry {
+    std::mutex mutex;
+    std::map<std::string, std::vector<std::string>> targets;
+};
+
+BuilderRegistry&
+builderRegistry()
+{
+    static BuilderRegistry registry;
+
+    return registry;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+NetworkBuilder::NetworkBuilder(const NodePtr& node,
+                               const std::vector<std::string>& targets)
+    : NodeGroup(node)
+    , _targets(targets)
+{
+}
+
+NetworkBuilder::~NetworkBuilder()
+{
+}
+
+bool
+NetworkBuilder::supportsTarget(const std::string& target) const
+{
+    return std::find(_targets.begin(), _targets.end(), target) != _targets.end();
+}
+
+bool
+NetworkBuilder::hostsPlugin(const std::string& pluginId) const
+{
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+        if (registered.first != pluginId) {
+            continue;
+        }
+        for (const std::string& target : registered.second) {
+            if (supportsTarget(target)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    return false;
+}
+
+bool
+NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
+{
+    if ((pluginId == PLUGINID_NATRON_DOT) || (pluginId == PLUGINID_NATRON_BACKDROP) || (pluginId == PLUGINID_NATRON_MISSING_PLUGIN)
+        || (pluginId == PLUGINID_NATRON_INPUT)) {
+        return true;
+    }
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+        if (registered.first == pluginId) {
+            return true;
+        }
+    }
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
+    if (builder != registry.targets.end()) {
+        for (const std::string& target : builder->second) {
+            if (supportsTarget(target)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+NodePtr
+NetworkBuilder::getResultNode() const
+{
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (network && network->layout().builderResult) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes;
+    const NodePtr result = getResultNode();
+
+    if (!result) {
+        return nodes;
+    }
+    nodes.push_back(result);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NodePtr node = nodes[i];
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr upstream = node->getInput(input);
+            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+                continue;
+            }
+            nodes.push_back(upstream);
+        }
+    }
+
+    return nodes;
+}
+
+void
+NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
+{
+    // The result's hash folds in every node it reads from but not their names, which name what
+    // the builder makes from them.
+    const std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    h.appendBool(!nodes.empty());
+    if (nodes.empty()) {
+        return;
+    }
+    h.appendU64(nodes.front()->getStoredContentHash());
+    h.appendU64(nodes.size());
+    for (const NodePtr& node : nodes) {
+        h.appendString(node->getScriptName_mt_safe());
+    }
+}
+
+void
+NetworkBuilder::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    const NodePtr result = getResultNode();
+
+    if (result) {
+        sources->push_back(result);
+    }
+}
+
+void
+NetworkBuilder::appendHashLeafDependents(std::vector<NodePtr>* /*leaves*/) const
+{
+}
+
+bool
+NetworkBuilder::isIdentity(double time,
+                           const RenderScale& /*scale*/,
+                           const RectI& /*roi*/,
+                           ViewIdx view,
+                           double* inputTime,
+                           ViewIdx* inputView,
+                           int* inputNb)
+{
+    *inputTime = time;
+    *inputView = view;
+    *inputNb = -1;
+
+    return false;
+}
+
+bool
+NetworkBuilder::refusesNewNode(const std::string& pluginId,
+                               std::string* reason) const
+{
+    const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+
+    if (!layout || !layout->builderResult || !getResultNode()) {
+        return false;
+    }
+    if (reason) {
+        *reason = "A builder holds one " + layout->label + " node.";
+    }
+
+    return true;
+}
+
+std::vector<KnobIPtr>
+NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
+{
+    std::vector<KnobIPtr> parameters;
+
+    if (!knob) {
+        return parameters;
+    }
+    const KnobChoice* choice = dynamic_cast<const KnobChoice*>(knob.get());
+    std::vector<std::string> entries;
+    if (choice) {
+        for (const ChoiceOption& option : choice->getEntries_mt_safe()) {
+            entries.push_back(option.id);
+        }
+    }
+    for (const KnobIPtr& candidate : getKnobs_mt_safe()) {
+        if (!candidate->isUserKnob() || (candidate == knob) || (candidate->typeName() != knob->typeName()) || (candidate->getDimension() != knob->getDimension())) {
+            continue;
+        }
+        if (choice) {
+            const KnobChoice* candidateChoice = dynamic_cast<const KnobChoice*>(candidate.get());
+            std::vector<std::string> candidateEntries;
+            if (candidateChoice) {
+                for (const ChoiceOption& option : candidateChoice->getEntries_mt_safe()) {
+                    candidateEntries.push_back(option.id);
+                }
+            }
+            if (candidateEntries != entries) {
+                continue;
+            }
+        }
+        parameters.push_back(candidate);
+    }
+
+    return parameters;
+}
+
+void
+NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
+                                      const std::vector<std::string>& targets)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+
+    registry.targets[pluginId] = targets;
+}
+
+NATRON_NAMESPACE_EXIT

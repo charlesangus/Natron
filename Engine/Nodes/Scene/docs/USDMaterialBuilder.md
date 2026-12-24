@@ -1,0 +1,94 @@
+# USDMaterialBuilder
+
+Builds one UsdShadeMaterial, at Prim Path, from a network of shader nodes inside
+it. Dive into the node to add shaders and connect their ports. The builder is
+not a pass-through: its scene holds the material and nothing else, and its own
+inputs are images, not scenes.
+
+## Output node
+
+A builder made from the nodes menu starts with one Output node, which cannot be
+deleted and cannot be duplicated. It has one terminal per renderer and role
+(`cycles_surface`, `cycles_volume`, `cycles_displacement`, `moonray_surface`,
+and so on), and `preview_surface`. Each connected terminal becomes one output of
+the material for that renderer, under a scope named after the renderer
+(`/Wood/cycles`, `/Wood/moonray`), holding only the shaders the terminal
+reaches. A loaded project holds the nodes it was saved with; nothing is added on
+load.
+
+## Preview
+
+The viewport (Storm) and any renderer without a network of its own draw the
+material's universal surface, `outputs:surface`, which holds a
+UsdPreviewSurface network under `/Wood/preview`.
+
+Connect the Preview Surface terminal to build that network by hand, from the
+USD Preview shaders (Usd Preview Surface, Usd UV Texture and Usd Primvar Reader
+Float 2, in the Tab menu's USD Preview target). The material then has exactly
+that network as its preview.
+
+With the Preview Surface terminal empty, the builder translates one of its own
+surface networks into a preview, and keeps it in step: a knob edit, an
+animation or an image change updates it as it updates the renderer's network.
+The source is fixed per material, whatever renderer draws the scene: the Cycles
+surface when `cycles_surface` is connected, else the MoonRay surface. With
+neither connected there is no preview.
+
+The translation is an approximation:
+
+- Only the surface shader's own knobs are read, through a fixed table per
+  shader: for Principled BSDF, Base Color, Metallic, Roughness, IOR, Alpha,
+  Coat Weight and Coat Roughness, and Emission Color times Emission Strength.
+  Everything else (subsurface, sheen, transmission, anisotropy, thin film,
+  specular tint, ...) is left out, so editing it leaves the preview unchanged.
+- A mapped knob fed by an image texture (Cycles' Image Texture, MoonRay's
+  ImageMap or UsdUVTexture) reads that texture's file, or the builder's input
+  image the texture reads, through a UsdUVTexture on the mesh's `st`
+  coordinates. Its mapping, projection and any node between the texture and
+  the shader are left out.
+- A knob fed by any other node keeps its own value.
+- A mix or layer shader (Mix Shader, Add Shader, MoonRay's layer, mix and switch
+  materials) previews its first branch only, and the node warns.
+- A surface shader with no translation (Cycles Hair BSDF, Holdout, volumes, ...)
+  previews as flat grey, and the node warns, naming it.
+- Displacement and volume terminals have no preview.
+
+## Images
+
+Connect an image to one of the builder's inputs and, inside, an Input node to
+the file port of an image shader: Cycles' Image Texture and Environment Texture,
+MoonRay's ImageMap, ImageNormalMap, UsdUVTexture and the projection maps
+(ProjectCameraMap_v2, ProjectCameraNormalMap, ProjectPlanarNormalMap and the
+ProjectTriplanarMap and ProjectTriplanarNormalMap face textures), or the USD
+Preview Usd UV Texture. An OpenVdbMap reads a volume file, not an image, so its
+texture takes no Input. Only those file ports take an Input, and an Input feeds nothing else. The port authors a `natron://`
+URI for the image, which changes with the image's content, so renderers read
+the current image without writing a file. The image shader is told its texels
+are linear, as Natron images already are: Cycles' colour space is `raw`,
+MoonRay's gamma is off and UsdUVTexture's source colour space is `raw`. With nothing connected to the builder's input there,
+the shader keeps its file parameter and the node warns.
+
+## Promoted parameters
+
+Right-click a shader parameter inside the builder and choose Promote to builder
+to put it on the builder's panel. A promoted parameter is authored once, as an
+input of the material itself (`inputs:<name>`), with the builder's value or its
+animation as time samples; the shader input connects to it and holds no value
+of its own. To drive another shader parameter of the same type from it,
+right-click that parameter and choose it under Connect to builder parameter.
+When the material already has an input of that name of another type, from a
+Parameter node or another promoted parameter, the shader input is not connected:
+it keeps its own value, and the builder warns, naming the input and its shader.
+
+A Parameter node (Shader > Parameter) does the same from inside the network: wire
+its output into as many shader inputs as it should drive, in any renderer's
+network, and check Show On Builder Panel to add its control to the builder's
+panel.
+
+## Presets
+
+The nodes menu, under USD > Materials, offers builders that start with a surface
+shader wired to the Output node:
+
+- USD Cycles Principled BSDF Builder: a Principled BSDF on `cycles_surface`.
+- USD MoonRay Dwa Base Builder: a DwaBaseMaterial on `moonray_surface`.

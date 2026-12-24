@@ -91,11 +91,11 @@ struct ParamDef {
 };
 
 const ParamDef kParamDefs[] = {
-    { LensDistortion::eParamK1, kLensDistortionParamK1, "K1", "Nuke: First radial distortion coefficient (coefficient for r^2).", 1, { 0., 0. }, -0.3, 0.3, kNuke },
-    { LensDistortion::eParamK2, kLensDistortionParamK2, "K2", "Nuke: Second radial distortion coefficient (coefficient for r^4).", 1, { 0., 0. }, -0.1, 0.1, kNuke },
-    { LensDistortion::eParamCenter, kLensDistortionParamCenter, "Center", "Nuke: Offset of the distortion center from the image center.", 2, { 0., 0. }, -1., 1., kNuke },
-    { LensDistortion::eParamSqueeze, kLensDistortionParamSqueeze, "Squeeze", "Nuke: Anamorphic squeeze (only for anamorphic lens). Values below 0.001 count as 0.001.", 1, { 1., 1. }, 0., 1., kNuke },
-    { LensDistortion::eParamAsymmetric, kLensDistortionParamAsymmetric, "Asymmetric", "Nuke: Asymmetric distortion (only for anamorphic lens).", 2, { 0., 0. }, -0.5, 0.5, kNuke },
+    { LensDistortion::eParamK1, kLensDistortionParamK1, "K1", "Radial model: First radial distortion coefficient (coefficient for r^2).", 1, { 0., 0. }, -0.3, 0.3, kNuke },
+    { LensDistortion::eParamK2, kLensDistortionParamK2, "K2", "Radial model: Second radial distortion coefficient (coefficient for r^4).", 1, { 0., 0. }, -0.1, 0.1, kNuke },
+    { LensDistortion::eParamCenter, kLensDistortionParamCenter, "Center", "Radial model: Offset of the distortion center from the image center.", 2, { 0., 0. }, -1., 1., kNuke },
+    { LensDistortion::eParamSqueeze, kLensDistortionParamSqueeze, "Anamorphic Squeeze", "Radial model: Anamorphic squeeze (only for anamorphic lens). Values below 0.001 count as 0.001.", 1, { 1., 1. }, 0., 1., kNuke },
+    { LensDistortion::eParamAsymmetric, kLensDistortionParamAsymmetric, "Asymmetric Distortion", "Radial model: Asymmetric distortion (only for anamorphic lens).", 2, { 0., 0. }, -0.5, 0.5, kNuke },
     { LensDistortion::eParamPFC3, kLensDistortionParamPFC3, "C3", "PFBarrel: Low order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
     { LensDistortion::eParamPFC5, kLensDistortionParamPFC5, "C5", "PFBarrel: High order radial distortion coefficient.", 1, { 0., 0. }, -0.5, 0.5, kPFBarrel },
     { LensDistortion::eParamPFP, kLensDistortionParamPFP, "Center", "PFBarrel: The distortion center of the lens (specified as a factor rather than a pixel value).", 2, { 0.5, 0.5 }, 0., 1., kPFBarrel },
@@ -321,7 +321,7 @@ LensDistortion::initializeKnobs()
                              "coordinates."));
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kLensDistortionModelNuke, "Nuke", tr("The model used in Nuke's LensDistortion plugin.").toStdString()));
+        options.push_back(ChoiceOption(kLensDistortionModelNuke, "Radial", tr("Two-coefficient radial model with an optional anamorphic squeeze and asymmetric term.").toStdString()));
         options.push_back(ChoiceOption(kLensDistortionModelPFBarrel, "PFBarrel", tr("The PFBarrel model used in PFTrack by PixelFarm.").toStdString()));
         options.push_back(ChoiceOption(kLensDistortionModel3DEClassic, "3DE Classic", tr("Degree-2 anamorphic and degree-4 radial mixed model, used in 3DEqualizer by Science-D-Visions. Works, but it is recommended to use 3DE4 Radial Standard Degree 4 or 3DE4 Anamorphic Standard Degree 4 instead.").toStdString()));
         options.push_back(ChoiceOption(kLensDistortionModel3DEAnamorphic6, "3DE4 Anamorphic Degree 6", tr("Degree-6 anamorphic model, used in 3DEqualizer by Science-D-Visions.").toStdString()));
@@ -430,7 +430,7 @@ LensDistortion::initializeKnobs()
     page->addKnob(cropToFormat);
     _cropToFormat = cropToFormat;
 
-    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source RoD"));
+    KnobBoolPtr useRoD = createKnob<KnobBool>(tr("Use Source ROD"));
     useRoD->setName(kLensDistortionParamUseRoD);
     useRoD->setHintToolTip(tr("Use the region of definition of the Source as the Source format: the default reference format, "
                               "and the box STMap output normalizes against."));
@@ -1044,6 +1044,9 @@ LensDistortion::renderOp(const RenderActionArgs& args,
                 const int width = srcBounds.width();
                 converted.resize((std::size_t)width * srcBounds.height() * nComps);
                 for (int y = srcBounds.y1; y < srcBounds.y2; ++y) {
+                    if ((((y - srcBounds.y1) % PassExec::kAbortCheckLines) == 0) && aborted()) {
+                        return eStatusOK;
+                    }
                     PassExec::readSourceRow(src.get(), srcAccess.get(), srcBounds, srcNComps, srcBounds.x1, y, width, nComps, &converted[(std::size_t)(y - srcBounds.y1) * width * nComps]);
                 }
                 source = Resampler::SourceImage(&converted[0], srcBounds, nComps);

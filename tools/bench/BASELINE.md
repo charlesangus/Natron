@@ -394,7 +394,7 @@ BENCH_SETTINGS=renderSchedulerMode=<M> tools/bench/run_matrix.sh m63after-<legac
 SAMPLER=states tools/bench/profile_run.sh m63after-<mode>-<comp|wide>100 120 0.5 BENCH_TOPO=<comp|wide> BENCH_N=100 BENCH_FRAMES=20 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=<M>
 SAMPLER=states tools/bench/profile_run.sh m63after-<mode>-chain30r8 120 0.5 BENCH_TOPO=chain BENCH_N=30 BENCH_FRAMES=1 BENCH_RANGE=8 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=<M>
 (same chain run again at interval 0.1 as ...-chain30r8-fine, because the 0.5 s run ends after 6-8 s)
-BENCH_SETTINGS="renderSchedulerMode=1;noRenderThreads=<8|16>" tools/bench/run_matrix.sh m63after-taskgraph-p<8|16> hd 3 0 comp:100 wide:100
+BENCH_SETTINGS="renderSchedulerMode=1;renderThreads=<8|16>" tools/bench/run_matrix.sh m63after-taskgraph-p<8|16> hd 3 0 comp:100 wide:100
 BENCH_FRAMES=0 BENCH_WORK=build/bench/pix/<legacy|tg4|tg8|tg16> graph_bench.py (comp 100 hd, frame 1 only) in each configuration, then cmp
 tools/bench/profile_run.sh m63after-tg-<comp|wide>100 60 0.5 BENCH_TOPO=<comp|wide> BENCH_N=100 BENCH_FRAMES=20 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=1
 ```
@@ -502,11 +502,11 @@ Commands (repo root; `BENCH_TIMEOUT=3600`; `<M>` is 0 for legacy and 1 for taskg
 BENCH_SETTINGS=renderSchedulerMode=<M> tools/bench/run_matrix.sh m63fix-<legacy|taskgraph>-hd hd 3 8 chain:30,100 wide:100 comp:100 mixed:100
 BENCH_SETTINGS=renderSchedulerMode=<M> tools/bench/run_matrix.sh m63fix-<legacy|taskgraph>-tiny tiny 5 0 chain:1000 wide:1000 comp:300
 SAMPLER=states tools/bench/profile_run.sh m63fix-<mode>-<comp|wide>100 120 0.5 BENCH_TOPO=<comp|wide> BENCH_N=100 BENCH_FRAMES=6 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=<M>
-BENCH_SETTINGS="renderSchedulerMode=1;noRenderThreads=<8|16>" tools/bench/run_matrix.sh m63fix-taskgraph-p<8|16> hd 3 0 comp:100 wide:100
+BENCH_SETTINGS="renderSchedulerMode=1;renderThreads=<8|16>" tools/bench/run_matrix.sh m63fix-taskgraph-p<8|16> hd 3 0 comp:100 wide:100
 OMP_WAIT_POLICY=passive OMP_DISPLAY_ENV=true BENCH_SETTINGS=renderSchedulerMode=1 tools/bench/run_matrix.sh m63fix-omp-passive hd 3 0 comp:100
 OMP_THREAD_LIMIT=1 BENCH_SETTINGS=renderSchedulerMode=<M> tools/bench/run_matrix.sh m63fix-omp-limit1-<legacy|taskgraph> hd 3 0 comp:100
-BENCH_SETTINGS="renderSchedulerMode=1;nThreadsPerEffect=1" tools/bench/run_matrix.sh m63fix-tpe1 hd 3 0 comp:100
-BENCH_SETTINGS="renderSchedulerMode=1;noRenderThreads=16;nThreadsPerEffect=4" tools/bench/run_matrix.sh m63fix-p16-tpe4 hd 3 0 comp:100
+BENCH_SETTINGS="renderSchedulerMode=1;threadsPerEffect=1" tools/bench/run_matrix.sh m63fix-tpe1 hd 3 0 comp:100
+BENCH_SETTINGS="renderSchedulerMode=1;renderThreads=16;threadsPerEffect=4" tools/bench/run_matrix.sh m63fix-p16-tpe4 hd 3 0 comp:100
 tools/bench/profile_run.sh m63fix-tg-comp100 60 0.5 BENCH_TOPO=comp BENCH_N=100 BENCH_FRAMES=6 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=1
 python3 tools/bench/analyze_stacks.py build/bench/samples-m63fix-tg-comp100.txt
 ```
@@ -586,10 +586,10 @@ FLAG: the P=4 rows' `cpu_khz_mean` is 13-30% below the P=8/16 rows' (the P=4 con
 | taskgraph `OMP_WAIT_POLICY=passive` | 4.4176 | 1.06 | 4.263 4.418 6.114 | 2.58 | 2538 |
 | legacy `OMP_THREAD_LIMIT=1` | 4.4209 | 1.06 (1.12 vs legacy 3.9560) | 4.417 4.422 4.421 | 2.64 | 2695 |
 | taskgraph `OMP_THREAD_LIMIT=1` | 4.3493 | 1.05 | 4.349 4.287 4.671 | 2.53 | 2647 |
-| taskgraph `nThreadsPerEffect=1` | 6.8435 | 1.65 | 6.844 6.818 7.940 | 1.45 | 2700 |
-| taskgraph `noRenderThreads=16;nThreadsPerEffect=4` | 3.7072 | 0.89 | 3.707 3.682 3.744 | 3.21 | 2636 |
+| taskgraph `threadsPerEffect=1` | 6.8435 | 1.65 | 6.844 6.818 7.940 | 1.45 | 2700 |
+| taskgraph `renderThreads=16;threadsPerEffect=4` | 3.7072 | 0.89 | 3.707 3.682 3.744 | 3.21 | 2636 |
 
-Reading: `OMP_WAIT_POLICY=passive` did not help (its third frame is a throttling outlier; the first two are 4.26 and 4.42 s). `OMP_THREAD_LIMIT=1` slows Legacy by 12% and the Task graph by 5%, so Legacy depends more on OpenMP threads than the Task graph does, but neither falls much, which means the libgomp threads were not what filled the cores. `nThreadsPerEffect=1` is much slower (parallelism 1.45): the pool then only helps where branches are independent. P=16 with 4 threads per effect is the fastest comp configuration measured (0.89x). The OMP and tpe rows ran at a higher mean clock than the default row (flag).
+Reading: `OMP_WAIT_POLICY=passive` did not help (its third frame is a throttling outlier; the first two are 4.26 and 4.42 s). `OMP_THREAD_LIMIT=1` slows Legacy by 12% and the Task graph by 5%, so Legacy depends more on OpenMP threads than the Task graph does, but neither falls much, which means the libgomp threads were not what filled the cores. `threadsPerEffect=1` is much slower (parallelism 1.45): the pool then only helps where branches are independent. P=16 with 4 threads per effect is the fastest comp configuration measured (0.89x). The OMP and tpe rows ran at a higher mean clock than the default row (flag).
 
 ### Stack profile (Task graph, HD comp 100, 6 timed frames, 60 eu-stack samples)
 
@@ -626,7 +626,7 @@ BENCH_SETTINGS=renderSchedulerMode=<M> tools/bench/run_matrix.sh m63final-<legac
 SAMPLER=states tools/bench/profile_run.sh m63final-<mode>-<comp|wide>100 120 0.5 BENCH_TOPO=<comp|wide> BENCH_N=100 BENCH_FRAMES=6 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=<M>
 SAMPLER=states tools/bench/profile_run.sh m63final-<mode>-chain30 120 0.5 BENCH_TOPO=chain BENCH_N=30 BENCH_FRAMES=6 BENCH_RANGE=8 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=<M>
 BENCH_SETTINGS=renderSchedulerMode=1 tools/bench/run_matrix.sh m63final-sweep4 hd 3 0 comp:100 wide:100
-BENCH_SETTINGS="renderSchedulerMode=1;noRenderThreads=<8|16>" tools/bench/run_matrix.sh m63final-p<8|16> hd 3 0 comp:100 wide:100
+BENCH_SETTINGS="renderSchedulerMode=1;renderThreads=<8|16>" tools/bench/run_matrix.sh m63final-p<8|16> hd 3 0 comp:100 wide:100
 tools/bench/profile_run.sh m63final-tg-comp100 60 0.5 BENCH_TOPO=comp BENCH_N=100 BENCH_FRAMES=6 BENCH_RES=hd BENCH_SETTINGS=renderSchedulerMode=1
 python3 tools/bench/analyze_stacks.py build/bench/samples-m63final-tg-comp100.txt
 ```
@@ -1023,7 +1023,7 @@ Graph rows are the median of 3 timed frames per round. In round 3 the three fram
 
 ### M137 after, single render thread (2026-10-20), against before (e349888f0)
 
-The run above could not resolve regressions under the host noise, so the per-node cases were re-measured on a quiet host (load 0.2 to 1.2) with one render thread (`--setting noRenderThreads=1`; `-1` segfaults on both builds), each side's own `squashfs-root` binary and `Plugins`, `NATRON_GPU=off`, `node_profile.py` with a chain of 4, UHD float, 8 frames plus the re-render. Six rounds, before/after order alternating each round (ABBA). The statistic is the minimum ms/Mpx per side, since later frames in a process drift slower; per-round minima agree within about 1%. Raw data in `build/bench/m137-perf/serial/` (862c37f11) and `build/bench/m137-perf/fix1/` (8c5a37d90).
+The run above could not resolve regressions under the host noise, so the per-node cases were re-measured on a quiet host (load 0.2 to 1.2) with one render thread (`--setting renderThreads=1`; `-1` segfaults on both builds), each side's own `squashfs-root` binary and `Plugins`, `NATRON_GPU=off`, `node_profile.py` with a chain of 4, UHD float, 8 frames plus the re-render. Six rounds, before/after order alternating each round (ABBA). The statistic is the minimum ms/Mpx per side, since later frames in a process drift slower; per-round minima agree within about 1%. Raw data in `build/bench/m137-perf/serial/` (862c37f11) and `build/bench/m137-perf/fix1/` (8c5a37d90).
 
 | node | before min | after min, 862c37f11 | delta | after min, 8c5a37d90 | delta |
 |---|---|---|---|---|---|
@@ -1159,6 +1159,8 @@ Cold and warm are microseconds per `getValueAtTime` on one expression knob, aver
 | exprmixed | 20000 | crashed | crashed | crashed | crashed | crashed | 30 |
 
 `exprmixed` N=20000 crashed: NatronRenderer segfaulted (exit 139) in its first render, about 2 s after "Rendering started", before any expression was timed. Log: `exprmixed-20000.log` in the run directory `.local/vast/runs/cloud-gpu-20261119T175144Z/out/logs/`.
+
+`exprmixed` N=20000 completes since M506 - Deep Expression Chain Crash made the scheduler-thread graph walks and cold region-of-definition queries depth-independent: release AppImage at 76f87c4231 on an Intel N100 (4 cores, 15 GB), `BENCH_RES=tiny BENCH_FRAMES=3`, graph build 319.7 s, warm-up frame 23.1 s, timed frames 25.0, 23.8 and 25.1 s.
 
 ### Go/no-go figures for M265
 

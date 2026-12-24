@@ -52,6 +52,7 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDiagramBuilder.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
@@ -415,6 +416,94 @@ TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
     *focusDistanceMm = pupilToFrontFocus + table.focalLengthMm * table.focalLengthMm / offsetMm;
 
     return std::isfinite(*focusDistanceMm);
+}
+
+void
+TracedLensKnobs::createDiagram(KnobHolder* holder,
+                               const KnobPagePtr& page,
+                               const std::function<Optics::LensDiagramData(double time)>& provider) const
+{
+    KnobLensDiagramPtr diagram = AppManager::createKnob<KnobLensDiagram>(holder, EffectInstance::tr("Lens Diagram"));
+    diagram->setName(kTracedLensParamDiagram);
+    diagram->setDataProvider(provider);
+    page->addKnob(diagram);
+}
+
+void
+TracedLensKnobs::releaseDiagram(KnobHolder* holder) const
+{
+    KnobLensDiagramPtr diagram = std::dynamic_pointer_cast<KnobLensDiagram>(holder->getKnobByName(kTracedLensParamDiagram));
+    if (diagram) {
+        diagram->setDataProvider(KnobLensDiagram::DataProvider());
+    }
+}
+
+void
+TracedLensKnobs::refreshDiagram(KnobHolder* holder,
+                                bool traced) const
+{
+    KnobLensDiagramPtr diagram = std::dynamic_pointer_cast<KnobLensDiagram>(holder->getKnobByName(kTracedLensParamDiagram));
+    if (!diagram) {
+        return;
+    }
+    diagram->setSecret(!traced);
+    diagram->requestRefresh();
+}
+
+void
+TracedLensKnobs::requestDiagramRefresh(KnobHolder* holder) const
+{
+    KnobLensDiagramPtr diagram = std::dynamic_pointer_cast<KnobLensDiagram>(holder->getKnobByName(kTracedLensParamDiagram));
+    if (diagram) {
+        diagram->requestRefresh();
+    }
+}
+
+bool
+TracedLensKnobs::affectsDiagram(const KnobI* k,
+                                std::initializer_list<const char*> inputs)
+{
+    if (!k) {
+        return false;
+    }
+    const std::string name = k->getName();
+    if (name == kBokehParamLensCoverage) {
+        return true;
+    }
+    for (const char* input : inputs) {
+        if (name == input) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Optics::LensDiagramData
+TracedLensKnobs::diagramData(const KnobReader& reader,
+                             const LensTrace::LensTableParams& table,
+                             double coverage) const
+{
+    Optics::Prescription prescription;
+    std::string error;
+    if (!_lensKnobs.resolve(reader, &prescription, &error)) {
+        return Optics::LensDiagramData();
+    }
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+    LensTrace::LensTable::LensFocus focus;
+    if (catalogue.glasses().empty() || !LensTrace::LensTable::focus(prescription, catalogue, table, &focus, &error)) {
+        return Optics::LensDiagramData();
+    }
+    Optics::LensDiagramRequest request;
+    request.glassVendor = table.glassVendor;
+    request.abbeOffset = table.abbeOffset;
+    request.wavelengthNm = table.wavelengthNm[1];
+    request.fieldRadiusMm = table.fieldRadiusMm;
+    request.coverage = coverage;
+    request.terms = table.terms;
+    request.anamorphic = LensTrace::LensTable::anamorphic(prescription);
+
+    return Optics::buildLensDiagramData(focus.lens, focus.sensorZ, catalogue, request);
 }
 
 std::shared_ptr<const LensTrace::LensTable>

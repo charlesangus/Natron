@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -639,4 +640,129 @@ TEST_F(NativeWriteEncodeTest, TaskGraphRenderHasNoUnplannedPulls)
     for (std::size_t p = 0; p < unplannedPulls.size(); ++p) {
         EXPECT_EQ(0, unplannedPulls[p]) << "pool " << poolSizes[p];
     }
+}
+
+// The frames of one render to disk share the Write's band memory; each file still holds its own
+// frame, never what an earlier frame left behind.
+TEST_F(NativeWriteEncodeTest, EachFrameOfARenderHoldsItsOwnPixels)
+{
+    KnobColorPtr color0 = std::dynamic_pointer_cast<KnobColor>(knob(_checker, kCheckerBoardParamColor0));
+    ASSERT_TRUE(bool(color0));
+    const double greys[] = { 0.2, 0.6, 0.35 };
+    const int nFrames = (int)(sizeof(greys) / sizeof(greys[0]));
+    for (int frame = 1; frame <= nFrames; ++frame) {
+        for (int dim = 0; dim < 3; ++dim) {
+            color0->setValueAtTime(frame, greys[frame - 1] + 0.1 * dim, ViewSpec::all(), dim);
+        }
+    }
+
+    setFile(pathOf("frames.####.exr"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamBitDepth, "32f"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamCompression, "none"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamFrameRange, kNatronWriteFrameRangeManual));
+    KnobInt* first = dynamic_cast<KnobInt*>(knob(_writer, kNatronWriteParamFirstFrame).get());
+    KnobInt* last = dynamic_cast<KnobInt*>(knob(_writer, kNatronWriteParamLastFrame).get());
+    ASSERT_TRUE(first && last);
+    first->setValue(1);
+    last->setValue(nFrames);
+
+    OutputEffectInstance* effect = dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    std::list<AppInstance::RenderWork> works;
+    works.push_back(AppInstance::RenderWork(effect, 1, nFrames, 1, false));
+    getApp()->startWritersRendering(eRenderModeBlocking, works);
+
+    std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    for (int frame = 1; frame <= nFrames; ++frame) {
+        SCOPED_TRACE("frame " + std::to_string(frame));
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        ASSERT_TRUE(renderNodePlanesDirect(_checker, frame, ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error)) << error;
+        ASSERT_EQ(1u, planes.size());
+
+        FileImage file;
+        ASSERT_TRUE(readBack(pathOf("frames.000" + std::to_string(frame) + ".exr"), &file, &error)) << error;
+        const Difference d = compare(file, planes[0]);
+        EXPECT_EQ(kWidth * kHeight * 4, d.compared);
+        EXPECT_LE(d.maxError, 1e-6);
+    }
+}
+
+// A 1080p RGBA half EXR holds the input as OIIO's float to half conversion gives it, uncompressed,
+// and a pull of the Write gives the input's own pixels.
+TEST_F(NativeWriteEncodeTest, HalfExrAt1080pHoldsTheInputExactly)
+{
+    const int width = 1920;
+    const int height = 1080;
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, width, height, "nativeWriteEncodeHalfHD", 1.));
+    ASSERT_TRUE(setChoice(_checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
+    ASSERT_TRUE(setKnobValues(_checker, kNativeGeneratorParamBottomLeft, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(_checker, kNativeGeneratorParamSize, { (double)width, (double)height }));
+
+    std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(_checker, kTime, ViewIdx(0), 0, RectI(0, 0, width, height), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    const RenderedPlane source = planes[0];
+    ASSERT_EQ((std::size_t)width * height * 4, source.pixels.size());
+
+    const std::string path = pathOf("hd-half.exr");
+    setFile(path);
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamBitDepth, "16f"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamCompression, "none"));
+
+    planes.clear();
+    ASSERT_TRUE(renderNodePlanesDirect(_writer, kTime, ViewIdx(0), 0, RectI(0, 0, width, height), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ(source.pixels.size(), planes[0].pixels.size());
+    std::size_t pulledMismatches = 0;
+    for (std::size_t i = 0; i < source.pixels.size(); ++i) {
+        if (planes[0].pixels[i] != source.pixels[i]) {
+            ++pulledMismatches;
+        }
+    }
+    EXPECT_EQ(0u, pulledMismatches) << "a pull of the Write differs from its input";
+    ASSERT_FALSE(exists(path)) << "a pull must not write the file";
+
+    renderFrame();
+
+    OIIO::ImageInput::unique_ptr input = OIIO::ImageInput::open(path);
+    ASSERT_TRUE(bool(input)) << OIIO::geterror();
+    const OIIO::ImageSpec spec = input->spec();
+    EXPECT_EQ(width, spec.width);
+    EXPECT_EQ(height, spec.height);
+    ASSERT_EQ(4, spec.nchannels);
+    EXPECT_EQ(OIIO::TypeDesc(OIIO::TypeDesc::HALF), spec.format);
+    EXPECT_TRUE(spec.channelformats.empty());
+    EXPECT_EQ(std::vector<std::string>({ "R", "G", "B", "A" }), spec.channelnames);
+    EXPECT_EQ("none", spec.get_string_attribute("compression"));
+    EXPECT_EQ(0, spec.tile_width);
+    std::vector<std::uint16_t> stored((std::size_t)width * height * 4);
+    ASSERT_TRUE(input->read_image(0, 0, 0, 4, OIIO::TypeDesc::HALF, stored.data())) << input->geterror();
+    input->close();
+
+    std::size_t mismatches = 0;
+    for (int row = 0; row < height; ++row) {
+        const int y = height - 1 - row;
+        for (int x = 0; x < width; ++x) {
+            const float* in = source.pixels.data() + ((std::size_t)y * width + x) * 4;
+            std::uint16_t want[4];
+            ASSERT_TRUE(OIIO::convert_pixel_values(OIIO::TypeDesc::FLOAT, in, OIIO::TypeDesc::HALF, want, 4));
+            const std::uint16_t* got = stored.data() + ((std::size_t)row * width + x) * 4;
+            for (int c = 0; c < 4; ++c) {
+                if (got[c] != want[c]) {
+                    ++mismatches;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, mismatches);
+
+    // Uncompressed scanline chunks are one row each: a y and a size, the row's half pixels, and
+    // the chunk's entry in the offset table. All else is the header, a few kilobytes.
+    const std::size_t pixelBytes = (std::size_t)height * (4 + 4 + (std::size_t)width * 4 * 2 + 8);
+    const std::size_t fileBytes = slurp(path).size();
+    ASSERT_GT(fileBytes, pixelBytes);
+    EXPECT_LT(fileBytes - pixelBytes, (std::size_t)65536);
 }

@@ -100,10 +100,24 @@ class QOpenGLShaderProgram;
 
 // Natron Gui
 NATRON_NAMESPACE_ENTER
+
+// What the left toolbar's buttons offer: one per grouping of the nodes menu, or one per submenu
+// of the USD or Geometry grouping.
+enum ToolbarModeEnum {
+    eToolbarModeUniversal = 0,
+    eToolbarModeUSD,
+    eToolbarModeGeometry
+};
 class AboutWindow;
 class ActionWithShortcut;
 class AnimItemBase;
 class AnimatedCheckBox;
+class AssetGalleryDelegate;
+class AssetGalleryFilter;
+class AssetGalleryModel;
+class AssetGalleryPanel;
+class AssetGalleryScanner;
+class AssetGalleryTagDialog;
 class AnimationModule;
 class AnimationModuleBase;
 class AnimationModuleEditor;
@@ -120,6 +134,7 @@ class ClickableLabel;
 class ColoredFrame;
 class ComboBox;
 class ComboBoxMenuNode;
+class ConnectorLayout;
 class CurveEditor;
 class CurveGui;
 class CurveSelection;
@@ -203,12 +218,14 @@ class NodeSettingsPanel;
 class NodeViewerContext;
 class PanelWidget;
 class PreferencesPanel;
+class PortNodeGui;
 class ProgressPanel;
 class SceneGraphPanel;
 class GeoSpreadsheetPanel;
 class ProgressTaskInfo;
 class ProjectGui;
 class PropertiesBinWrapper;
+class RadialLayout;
 class RectI;
 class RenderStatsDialog;
 class RotoGui;

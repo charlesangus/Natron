@@ -928,6 +928,7 @@ ZDefocus::ZDefocus(NodePtr node)
 
 ZDefocus::~ZDefocus()
 {
+    _tracedLensKnobs.releaseDiagram(this);
 }
 
 const NodeSpec*
@@ -965,6 +966,8 @@ void
 ZDefocus::initializeKnobs()
 {
     const KnobPagePtr page = createControlsPage();
+
+    _tracedLensKnobs.createDiagram(this, page, [this](double time) { return lensDiagramData(time); });
 
     KnobChannelSelectPtr depthKnob = AppManager::createKnob<KnobChannelSelect>(this, tr("Depth"));
     depthKnob->setName(kZDefocusParamDepth);
@@ -1409,6 +1412,19 @@ tracedTableGeometry(const DepthOfFieldParams& dof,
 }
 
 } // anon namespace
+
+Optics::LensDiagramData
+ZDefocus::lensDiagramData(double time) const
+{
+    const ViewIdx view(0);
+    const ZDefocusParams params = getParams(time, view);
+
+    if (!params.traced.enabled) {
+        return Optics::LensDiagramData();
+    }
+
+    return _tracedLensKnobs.diagramData(KnobReader(time, view), params.traced.table, params.lens.coverage);
+}
 
 ZDefocusParams
 ZDefocus::getParams(double time,
@@ -3274,6 +3290,14 @@ ZDefocus::onInputChanged(int /*inputNo*/)
     refreshKernelWarning();
 }
 
+void
+ZDefocus::onCurrentFrameMetadataChanged(const NodeMetadata& metadata)
+{
+    StagedImageEffect::onCurrentFrameMetadataChanged(metadata);
+    // The diagram's corner field follows the input's format.
+    _tracedLensKnobs.requestDiagramRefresh(this);
+}
+
 bool
 ZDefocus::knobChanged(KnobI* k,
                       ValueChangedReasonEnum reason,
@@ -3281,6 +3305,9 @@ ZDefocus::knobChanged(KnobI* k,
                       double time,
                       bool originatedFromMainThread)
 {
+    if (TracedLensKnobs::affectsDiagram(k, { kZDefocusParamFStop, kZDefocusParamFocalLength, kZDefocusParamFilmFormat, kZDefocusParamFilmBackWidth, kZDefocusParamFocusMethod, kZDefocusParamFilmbackOffset, kZDefocusParamFocalPlane, kZDefocusParamDepthUnits, kZDefocusParamSceneUnit, kZDefocusParamMode })) {
+        _tracedLensKnobs.requestDiagramRefresh(this);
+    }
     KnobChoicePtr type = _kernelType.lock();
     if (type && (k == type.get())) {
         refreshKernelWarning();
@@ -3316,6 +3343,8 @@ ZDefocus::knobChanged(KnobI* k,
         return true;
     }
     if (_creativeKnobs.knobChanged(k, reason)) {
+        _tracedLensKnobs.requestDiagramRefresh(this);
+
         return true;
     }
     if (_tracedLensKnobs.knobChanged(k)) {
@@ -3450,6 +3479,7 @@ ZDefocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
+    _tracedLensKnobs.refreshDiagram(this, traced);
     _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image), traced);
 }
 

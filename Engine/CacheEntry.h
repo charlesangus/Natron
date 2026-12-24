@@ -256,6 +256,17 @@ struct CacheEntryHeader {
     std::atomic<U64> lastReuseRender { 0 };
     // Its file lives among a holder's pins, so RAM pressure only drops the entry.
     std::atomic<bool> pinned { false };
+    // The render request (AbortableRenderInfo::getRenderSequence()) whose refining pass the pixels are, 0 when they are
+    // the node's output for the key. Such an entry leaves the cache with its rectangles still marked rendered for that
+    // request's own consumers, so a request that reached it before it left must not take them as final.
+    std::atomic<std::uint64_t> refiningPassOf { 0 };
+
+    bool servesRequest(std::uint64_t sequence) const
+    {
+        const std::uint64_t owner = refiningPassOf.load();
+
+        return (owner == 0) || (owner == sequence);
+    }
 
     // The header of a copy of the entry in another tier, made from this one or this one's source. Each tier keeps its
     // own header, so a hit on one copy reaches the other's eviction score only through this.

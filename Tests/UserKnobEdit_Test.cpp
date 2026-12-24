@@ -20,6 +20,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -34,6 +36,8 @@
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+
+#include <ofxImageEffect.h>
 
 #include "BaseTest.h"
 
@@ -56,10 +60,12 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RFV.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Engine/UserKnobEdit.h"
 #include "Engine/ViewIdx.h"
+#include "Serialization/KnobSerialization.h"
 
 NATRON_NAMESPACE_USING
 NATRON_PYTHON_NAMESPACE_USING
@@ -2018,4 +2024,669 @@ TEST_F(UserKnobEdit, ATypeChangeKeepsOnlyThePropertiesTheNewTypeAndDimensionHave
     ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), widened, KnobInt::typeNameStatic(), 3, false, &retyped, &error)) << error;
     ASSERT_TRUE(bool(retyped));
     EXPECT_EQ("newLine=1 name0=x name1=y name2=z noSlider=0 rectangle=0", userProperties(retyped));
+}
+
+namespace {
+
+template <typename T>
+std::string
+rangesOf(const Knob<T>* knob)
+{
+    std::string ret;
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        ret += " range" + std::to_string(i) + "=" + std::to_string(knob->getMinimum(i)) + "," + std::to_string(knob->getMaximum(i)) + "," + std::to_string(knob->getDisplayMinimum(i)) + "," + std::to_string(knob->getDisplayMaximum(i));
+    }
+
+    return ret;
+}
+
+std::string
+joined(const std::vector<std::string>& values)
+{
+    std::string ret;
+    for (const std::string& value : values) {
+        ret += (ret.empty() ? "" : "|") + value;
+    }
+
+    return ret;
+}
+
+// The properties of knob the user-knob form does not show, as text.
+std::string
+formlessProperties(const KnobIPtr& knob)
+{
+    std::string ret;
+    if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        for (std::size_t i = 0; i < isInt->getIncrements().size(); ++i) {
+            ret += " increment" + std::to_string(i) + "=" + std::to_string(isInt->getIncrements()[i]);
+        }
+        ret += rangesOf(isInt);
+    } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get())) {
+        for (std::size_t i = 0; i < isDouble->getIncrements().size(); ++i) {
+            ret += " increment" + std::to_string(i) + "=" + std::to_string(isDouble->getIncrements()[i]);
+            ret += " decimals" + std::to_string(i) + "=" + std::to_string(isDouble->getDecimals()[i]);
+        }
+        ret += " matrix=" + std::to_string(isDouble->getMatrixRows()) + "x" + std::to_string(isDouble->getMatrixColumns());
+        ret += " rowLabels=" + joined(isDouble->getMatrixRowLabels());
+        ret += " columnLabels=" + joined(isDouble->getMatrixColumnLabels());
+        ret += rangesOf(isDouble);
+    } else if (KnobDoubleBase* isDoubleBase = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+        ret += rangesOf(isDoubleBase);
+    } else if (KnobString* isString = dynamic_cast<KnobString*>(knob.get())) {
+        ret += " primPathHint=" + std::to_string((int)isString->getPrimPathHint());
+        ret += std::string(" customHtml=") + (isString->isCustomHTMLText() ? "1" : "0");
+    }
+
+    return ret;
+}
+
+void
+setRange(KnobDoubleBase* knob,
+         int dimension,
+         double minimum,
+         double maximum,
+         double displayMinimum,
+         double displayMaximum)
+{
+    knob->setMinimum(minimum, dimension);
+    knob->setMaximum(maximum, dimension);
+    knob->setDisplayMinimum(displayMinimum, dimension);
+    knob->setDisplayMaximum(displayMaximum, dimension);
+}
+
+} // anon namespace
+
+class UserKnobFormlessProperties
+    : public UserKnobEdit {
+protected:
+    // Adds to source a user knob of each type with every property the form does not show at a
+    // value other than its default, and a plugin-style parametric knob with curve ranges.
+    std::vector<KnobIPtr> addSources(const NodePtr& source)
+    {
+        KnobIntPtr steps = addTyped<KnobInt>(source, "formlessSteps", 2);
+        KnobColorPtr tint = addTyped<KnobColor>(source, "formlessTint", 3);
+        KnobStringPtr prims = addTyped<KnobString>(source, "formlessPrims");
+        KnobParametricPtr curves = addTyped<KnobParametric>(source, "formlessCurves", 2);
+        KnobPagePtr page = steps ? std::dynamic_pointer_cast<KnobPage>(steps->getParentKnob()) : KnobPagePtr();
+        EXPECT_TRUE(bool(steps && tint && prims && curves && page));
+        if (!(steps && tint && prims && curves && page)) {
+            return std::vector<KnobIPtr>();
+        }
+        // The form creates Doubles of up to 3 dimensions, and a 2 x 2 matrix needs 4.
+        KnobDoublePtr grid = AppManager::createKnob<KnobDouble>(holderOf(source), std::string("Grid"), 4, false);
+        grid->setName("formlessGrid");
+        grid->setAsUserKnob(true);
+        page->addKnob(grid);
+        steps->setIncrement(5, 0);
+        steps->setIncrement(25, 1);
+        steps->setMinimum(0, 0);
+        steps->setMaximum(100, 0);
+        steps->setDisplayMaximum(50, 0);
+        steps->setMinimum(-8, 1);
+        steps->setMaximum(8, 1);
+        steps->setDisplayMinimum(-4, 1);
+        steps->setDisplayMaximum(4, 1);
+        for (int i = 0; i < 4; ++i) {
+            grid->setIncrement(0.125 * (i + 1), i);
+            grid->setDecimals(3 + i, i);
+            setRange(grid.get(), i, -1. - i, 1. + i, -0.5 - i, 0.5 + i);
+        }
+        grid->setMatrixDisplay(2, 2, { "top", "bottom" }, { "left", "right" });
+        setRange(tint.get(), 0, 0., 1., 0., 1.);
+        setRange(tint.get(), 1, 0., 2., 0., 1.5);
+        setRange(tint.get(), 2, 0., 4., 0., 3.);
+        prims->setPrimPathHint(KnobString::ePrimPathHintPath);
+        prims->setAsCustomHTMLText(true);
+        setRange(curves.get(), 0, 0., 1., 0., 1.);
+        setRange(curves.get(), 1, -2., 2., -1., 1.5);
+
+        KnobParametricPtr lookup = AppManager::createKnob<KnobParametric>(holderOf(source), std::string("Lookup"), 3, false);
+        lookup->setName("formlessLookup");
+        for (int i = 0; i < 3; ++i) {
+            setRange(lookup.get(), i, -1. * i, 1. + i, 0., 1.);
+        }
+        EXPECT_FALSE(lookup->isUserKnob());
+
+        return { steps, grid, tint, prims, curves, lookup };
+    }
+};
+
+TEST_F(UserKnobFormlessProperties, SurviveADropCopyAndAnEdit)
+{
+    NodePtr source = createBlur();
+    NodePtr target = createBlur();
+    ASSERT_TRUE(bool(source && target));
+    const std::vector<KnobIPtr> sources = addSources(source);
+    ASSERT_EQ(6u, sources.size());
+
+    for (const KnobIPtr& knob : sources) {
+        const std::string before = formlessProperties(knob);
+        std::string error;
+        KnobIPtr copy = copyKnobToHolder(holderOf(target), knob, KnobIPtr(), -1, &error);
+        ASSERT_TRUE(copy != nullptr) << knob->getName() << ": " << error;
+        EXPECT_TRUE(copy->isUserKnob());
+        EXPECT_EQ(before, formlessProperties(copy)) << "copied " << knob->getName();
+
+        UserKnobSpec spec = specFromKnob(copy);
+        spec.label = "Relabelled";
+        ASSERT_TRUE(applySpec(holderOf(target), copy, spec, &error)) << error;
+        EXPECT_EQ(before, formlessProperties(copy)) << "edited " << knob->getName();
+    }
+
+    KnobDoublePtr grid = std::dynamic_pointer_cast<KnobDouble>(target->getKnobByName("formlessGrid"));
+    ASSERT_TRUE(bool(grid));
+    EXPECT_TRUE(grid->isMatrixDisplay());
+    EXPECT_EQ(std::vector<int>({ 3, 4, 5, 6 }), grid->getDecimals());
+    EXPECT_DOUBLE_EQ(4., grid->getMaximum(3));
+    KnobParametricPtr lookup = std::dynamic_pointer_cast<KnobParametric>(target->getKnobByName("formlessLookup"));
+    ASSERT_TRUE(bool(lookup));
+    EXPECT_DOUBLE_EQ(-2., lookup->getMinimum(2));
+    EXPECT_DOUBLE_EQ(3., lookup->getMaximum(2));
+}
+
+TEST_F(UserKnobFormlessProperties, SurviveCopyAndPaste)
+{
+    NodePtr source = createBlur();
+    NodePtr target = createBlur();
+    ASSERT_TRUE(bool(source && target));
+    const std::vector<KnobIPtr> sources = addSources(source);
+    ASSERT_EQ(6u, sources.size());
+
+    std::list<KnobPage*> pages;
+    holderOf(source)->getUserPages(pages);
+    ASSERT_EQ(1u, pages.size());
+    const std::string text = copyUserKnobs(holderOf(source), { holderOf(source)->getKnobByName(pages.front()->getName()) });
+    std::string error;
+    const std::list<KnobIPtr> created = pasteUserKnobs(holderOf(target), text, KnobIPtr(), -1, &error);
+    ASSERT_EQ(1u, created.size()) << error;
+    for (const KnobIPtr& knob : sources) {
+        if (!knob->isUserKnob()) {
+            continue;
+        }
+        KnobIPtr pasted = target->getKnobByName(knob->getName());
+        ASSERT_TRUE(bool(pasted)) << knob->getName();
+        EXPECT_EQ(formlessProperties(knob), formlessProperties(pasted)) << "pasted " << knob->getName();
+    }
+
+    KnobIntPtr steps = std::dynamic_pointer_cast<KnobInt>(target->getKnobByName("formlessSteps"));
+    ASSERT_TRUE(bool(steps));
+    EXPECT_EQ(std::vector<int>({ 5, 25 }), steps->getIncrements());
+    EXPECT_EQ(-8, steps->getMinimum(1));
+    KnobStringPtr prims = std::dynamic_pointer_cast<KnobString>(target->getKnobByName("formlessPrims"));
+    ASSERT_TRUE(bool(prims));
+    EXPECT_EQ(KnobString::ePrimPathHintPath, prims->getPrimPathHint());
+    EXPECT_TRUE(prims->isCustomHTMLText());
+    KnobParametricPtr curves = std::dynamic_pointer_cast<KnobParametric>(target->getKnobByName("formlessCurves"));
+    ASSERT_TRUE(bool(curves));
+    EXPECT_DOUBLE_EQ(-2., curves->getMinimum(1));
+    EXPECT_DOUBLE_EQ(1.5, curves->getDisplayMaximum(1));
+}
+
+TEST_F(UserKnobEdit, AnUntouchedRangeKeepsPerDimensionRanges)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobColorPtr tint = addTyped<KnobColor>(blur, "untouchedTint", 3);
+    ASSERT_TRUE(bool(tint));
+    setRange(tint.get(), 0, 0., 1., 0., 1.);
+    setRange(tint.get(), 1, -2., 2., -1., 1.);
+    setRange(tint.get(), 2, 0., 8., 0., 4.);
+    const std::string before = rangesOf(tint.get());
+
+    UserKnobSpec spec = specFromKnob(tint);
+    spec.label = "Tint Colour";
+    spec.tooltip = "The tint.";
+    std::string error;
+    ASSERT_TRUE(applySpec(holderOf(blur), tint, spec, &error)) << error;
+    EXPECT_EQ("Tint Colour", tint->getLabel());
+    EXPECT_EQ(before, rangesOf(tint.get()));
+}
+
+TEST_F(UserKnobEdit, UndoingARangeEditRestoresEveryDimensionsRange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr offset = addTyped<KnobDouble>(blur, "rangedOffset", 3);
+    ASSERT_TRUE(bool(offset));
+    setRange(offset.get(), 0, -1., 1., -0.5, 0.5);
+    setRange(offset.get(), 1, -2., 2., -1.5, 1.5);
+    setRange(offset.get(), 2, -3., 3., -2.5, 2.5);
+    const std::string before = rangesOf(offset.get());
+
+    recorder->commands.clear();
+    UserKnobSpec spec = specFromKnob(offset);
+    Serialization::KnobValueRangeSerialization range;
+    range.minimum = 0.;
+    range.maximum = 10.;
+    range.displayMinimum = 0.;
+    range.displayMaximum = 5.;
+    spec.extra = range;
+    std::string error;
+    ASSERT_TRUE(applySpec(holderOf(blur), offset, spec, &error)) << error;
+    EXPECT_EQ(1, recorder->userKnobCommands());
+    const std::string after = rangesOf(offset.get());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(0., offset->getMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(10., offset->getMaximum(i)) << i;
+        EXPECT_DOUBLE_EQ(0., offset->getDisplayMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(5., offset->getDisplayMaximum(i)) << i;
+    }
+
+    undoAll();
+    EXPECT_EQ(offset, blur->getKnobByName("rangedOffset"));
+    EXPECT_EQ(before, rangesOf(offset.get()));
+
+    redoAll();
+    EXPECT_EQ(after, rangesOf(offset.get()));
+
+    undoAll();
+    EXPECT_EQ(before, rangesOf(offset.get()));
+}
+
+TEST_F(UserKnobEdit, ADimensionOnlyChangeDropsPerDimensionProperties)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr mixed = addTyped<KnobDouble>(blur, "mixedPair", 2);
+    KnobDoublePtr uniform = addTyped<KnobDouble>(blur, "uniformPair", 2);
+    ASSERT_TRUE(bool(mixed && uniform));
+    mixed->setIncrement(0.25, 0);
+    mixed->setIncrement(0.5, 1);
+    mixed->setDecimals(3, 0);
+    mixed->setDecimals(4, 1);
+    mixed->setMatrixDisplay(1, 2, { "row" }, { "u", "v" });
+    setRange(mixed.get(), 0, -1., 1., -0.5, 0.5);
+    setRange(mixed.get(), 1, -4., 4., -2., 2.);
+    uniform->setIncrement(0.125, 0);
+    uniform->setIncrement(0.125, 1);
+    uniform->setDecimals(5, 0);
+    uniform->setDecimals(5, 1);
+
+    KnobIPtr widenedMixed;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), mixed, KnobDouble::typeNameStatic(), 3, false, &widenedMixed, &error)) << error;
+    KnobDouble* isMixed = dynamic_cast<KnobDouble*>(widenedMixed.get());
+    ASSERT_TRUE(isMixed != nullptr);
+    EXPECT_EQ(std::vector<double>({ 1., 1., 1. }), isMixed->getIncrements());
+    EXPECT_EQ(std::vector<int>({ 2, 2, 2 }), isMixed->getDecimals());
+    EXPECT_FALSE(isMixed->isMatrixDisplay());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(-1., isMixed->getMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(1., isMixed->getMaximum(i)) << i;
+        EXPECT_DOUBLE_EQ(-0.5, isMixed->getDisplayMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(0.5, isMixed->getDisplayMaximum(i)) << i;
+    }
+
+    KnobIPtr widenedUniform;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), uniform, KnobDouble::typeNameStatic(), 3, false, &widenedUniform, &error)) << error;
+    KnobDouble* isUniform = dynamic_cast<KnobDouble*>(widenedUniform.get());
+    ASSERT_TRUE(isUniform != nullptr);
+    EXPECT_EQ(std::vector<double>({ 0.125, 0.125, 0.125 }), isUniform->getIncrements());
+    EXPECT_EQ(std::vector<int>({ 5, 5, 5 }), isUniform->getDecimals());
+}
+
+TEST_F(UserKnobEdit, AFreshUserKnobWritesNoFormlessProperties)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    const std::vector<KnobIPtr> knobs = {
+        addTyped<KnobInt>(blur, "freshInt", 2),
+        addTyped<KnobDouble>(blur, "freshDouble", 3),
+        addTyped<KnobColor>(blur, "freshColor", 3),
+        addTyped<KnobString>(blur, "freshString"),
+        addTyped<KnobParametric>(blur, "freshCurves", 2),
+    };
+    for (const KnobIPtr& knob : knobs) {
+        ASSERT_TRUE(bool(knob));
+        Serialization::KnobSerialization serialization;
+        knob->toSerialization(&serialization);
+        const Serialization::KnobUserPropertiesSerialization& properties = serialization.userProperties;
+        EXPECT_TRUE(properties.increments.empty()) << knob->getName();
+        EXPECT_TRUE(properties.decimals.empty()) << knob->getName();
+        EXPECT_EQ(0, properties.matrixRows) << knob->getName();
+        EXPECT_EQ(0, properties.matrixColumns) << knob->getName();
+        EXPECT_TRUE(properties.matrixRowLabels.empty()) << knob->getName();
+        EXPECT_TRUE(properties.matrixColumnLabels.empty()) << knob->getName();
+        EXPECT_EQ(0, properties.primPathHint) << knob->getName();
+        EXPECT_FALSE(properties.customHTMLText) << knob->getName();
+        EXPECT_TRUE(properties.dimensionRanges.empty()) << knob->getName();
+    }
+}
+
+TEST_F(UserKnobEdit, UndoingAProjectUserKnobKeepsTheVariablesAndTheirPage)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    std::string error;
+    ASSERT_TRUE(bool(project->addPathVariable("shots", "/jobs/shots", &error))) << error;
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variablesPage));
+    ASSERT_TRUE(bool(variables));
+    recorder->commands.clear();
+    const std::string a = getApp()->getAppIDString();
+
+    UserKnobSpec spec = makeSpec(KnobInt::typeNameStatic(), "shotNumber", 1, kProjectParamRFVVariables);
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 7) };
+    ASSERT_TRUE(bool(createUserKnob(project.get(), spec, &error))) << error;
+    ASSERT_EQ(1, recorder->userKnobCommands());
+    ASSERT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
+
+    const auto expectVariablesKept = [&]() {
+        EXPECT_EQ(KnobIPtr(variablesPage), project->getKnobByName(kProjectParamRFVPage));
+        EXPECT_EQ(variables, project->getRFVGroup());
+        const KnobsVec pageChildren = variablesPage->getChildren();
+        ASSERT_EQ((std::size_t)1, pageChildren.size());
+        EXPECT_EQ(KnobIPtr(variables), pageChildren[0]);
+        KnobStringPtr shots = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("shots"));
+        ASSERT_TRUE(bool(shots));
+        EXPECT_EQ(variables, shots->getParentKnob());
+        EXPECT_EQ(std::string("/jobs/shots"), shots->getValue());
+        EXPECT_TRUE(run("assert " + a + ".shots.get() == '/jobs/shots'\n"));
+    };
+
+    undoAll();
+    EXPECT_FALSE(bool(project->getKnobByName("shotNumber")));
+    EXPECT_TRUE(run("assert not hasattr(" + a + ", 'shotNumber')\n"));
+    expectVariablesKept();
+
+    redoAll();
+    KnobIntPtr restored = std::dynamic_pointer_cast<KnobInt>(project->getKnobByName("shotNumber"));
+    ASSERT_TRUE(bool(restored));
+    EXPECT_TRUE(restored->isUserKnob());
+    EXPECT_EQ(KnobIPtr(variables), restored->getParentKnob());
+    EXPECT_EQ(7, restored->getValue());
+    EXPECT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
+    expectVariablesKept();
+}
+
+// The Variables page holds only its group: a value aimed at the page goes into the group, and a
+// parameter that holds no value is refused there and in the group.
+TEST_F(UserKnobEdit, TheVariablesPageTakesOnlyValuesAndKeepsItsGroup)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variablesPage));
+    ASSERT_TRUE(bool(variables));
+    std::string error;
+
+    KnobIPtr take = createUserKnob(project.get(), makeSpec(KnobInt::typeNameStatic(), "takeNumber", 1, kProjectParamRFVPage), &error);
+    ASSERT_TRUE(take != nullptr) << error;
+    EXPECT_EQ(KnobIPtr(variables), take->getParentKnob());
+
+    const char* const parents[] = { kProjectParamRFVPage, kProjectParamRFVVariables };
+    for (const char* parent : parents) {
+        error.clear();
+        EXPECT_TRUE(createUserKnob(project.get(), makeSpec(KnobButton::typeNameStatic(), "publish", 1, parent), &error) == nullptr) << parent;
+        EXPECT_FALSE(error.empty()) << parent;
+        EXPECT_FALSE(bool(project->getKnobByName("publish"))) << parent;
+    }
+
+    ASSERT_EQ((std::size_t)1, variablesPage->getChildren().size());
+    EXPECT_FALSE(moveUserKnob(project.get(), variables, false));
+    EXPECT_FALSE(deleteUserKnob(project.get(), variables));
+    EXPECT_FALSE(deleteUserKnob(project.get(), variablesPage));
+    EXPECT_EQ(KnobIPtr(variables), variablesPage->getChildren().front());
+}
+
+// A knob on another project user page is reached as root.<name> only: it does not expand as
+// [name] in a path and is no variable.
+TEST_F(UserKnobEdit, AnIntOnAnotherProjectPageIsNotAVariable)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    const std::string a = getApp()->getAppIDString();
+    std::string error;
+
+    ASSERT_TRUE(bool(createUserKnob(project.get(), makeSpec(KnobPage::typeNameStatic(), "extraPage", 1, std::string()), &error))) << error;
+    UserKnobSpec spec = makeSpec(KnobInt::typeNameStatic(), "shotCount", 1, "extraPage");
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 5) };
+    KnobIPtr count = createUserKnob(project.get(), spec, &error);
+    ASSERT_TRUE(count != nullptr) << error;
+
+    EXPECT_FALSE(project->isPathVariable(count.get()));
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+    EXPECT_TRUE(env.find("shotCount") == env.end());
+    std::string expanded = "/plates/[shotCount].exr";
+    Project::expandVariable(env, expanded);
+    EXPECT_EQ(std::string("/plates/[shotCount].exr"), expanded);
+
+    EXPECT_TRUE(run("assert " + a + ".shotCount.get() == 5\n"));
+    EXPECT_FALSE(bool(RFV::findDeclaredVariable(project.get(), "shotCount")));
+}
+
+// An integer variable expands as [name] in file paths, so a rename spells the new name in the
+// values that spelled the old one, in the same undo step.
+TEST_F(UserKnobEdit, RenamingAnIntVariableRewritesThePathsSpellingIt)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    std::string error;
+
+    UserKnobSpec spec = makeSpec(KnobInt::typeNameStatic(), "take", 1, kProjectParamRFVVariables);
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 3) };
+    KnobIPtr take = createUserKnob(project.get(), spec, &error);
+    ASSERT_TRUE(take != nullptr) << error;
+    ASSERT_TRUE(bool(project->addPathVariable("shot", "[take]/s01", &error))) << error;
+    KnobStringPtr shot = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("shot"));
+    ASSERT_TRUE(bool(shot));
+    recorder->commands.clear();
+    recorder->stepTexts.clear();
+
+    UserKnobSpec renamed = specFromKnob(take);
+    renamed.name = "takeNumber";
+    ASSERT_TRUE(applySpec(project.get(), take, renamed, &error)) << error;
+    EXPECT_EQ(std::string("takeNumber"), take->getName());
+    EXPECT_EQ(std::string("[takeNumber]/s01"), shot->getValue());
+    EXPECT_EQ((std::size_t)1, recorder->stepTexts.size());
+
+    undoAll();
+    EXPECT_EQ(std::string("take"), take->getName());
+    EXPECT_EQ(std::string("[take]/s01"), shot->getValue());
+}
+
+class UserKnobEditVariablesGroup
+    : public UserKnobEdit {
+protected:
+    NodePtr createWrite(const std::string& pattern)
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_WRITE, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr node = getApp()->createNode(args);
+        KnobOutputFile* file = node ? outputFile(node) : nullptr;
+        if (file) {
+            file->setValue(pattern, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+        }
+        recorder->commands.clear();
+
+        return node;
+    }
+
+    static KnobOutputFile* outputFile(const NodePtr& node)
+    {
+        return dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
+    }
+
+    static std::string renderedPath(const NodePtr& node)
+    {
+        return outputFile(node)->generateFileNameAtTime(1, ViewIdx(0)).toStdString();
+    }
+};
+
+// The user's steps: an Int and a Choice made in the Variables tab's editor, then a Write whose
+// path spells both inside the path, not at its start. The render path expands both, the Choice as
+// its option's label, and follows later edits; a Float and a Bool stay as typed.
+TEST_F(UserKnobEditVariablesGroup, IntAndChoiceVariablesExpandInsideAWritePath)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_NE(project, nullptr);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    const std::string groupName = kProjectParamRFVVariables;
+    std::string error;
+
+    UserKnobSpec shotSpec = makeSpec(KnobInt::typeNameStatic(), "shot", 1, groupName);
+    shotSpec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 0) };
+    KnobIntPtr shot = std::dynamic_pointer_cast<KnobInt>(createUserKnob(project.get(), shotSpec, &error));
+    ASSERT_NE(shot, nullptr) << error;
+    UserKnobSpec choiceSpec = makeSpec(KnobChoice::typeNameStatic(), "choiceName", 1, groupName);
+    Serialization::KnobChoiceExtraSerialization entries;
+    entries.entries = { "alpha", "beta" };
+    choiceSpec.extra = entries;
+    choiceSpec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<std::string>, "alpha") };
+    KnobChoicePtr choice = std::dynamic_pointer_cast<KnobChoice>(createUserKnob(project.get(), choiceSpec, &error));
+    ASSERT_NE(choice, nullptr) << error;
+    UserKnobSpec gainSpec = makeSpec(KnobDouble::typeNameStatic(), "gain", 1, groupName);
+    ASSERT_NE(createUserKnob(project.get(), gainSpec, &error), nullptr) << error;
+    UserKnobSpec flagSpec = makeSpec(KnobBool::typeNameStatic(), "flag", 1, groupName);
+    ASSERT_NE(createUserKnob(project.get(), flagSpec, &error), nullptr) << error;
+    ASSERT_NE(shot->getParentKnob(), nullptr);
+    EXPECT_EQ(groupName, shot->getParentKnob()->getName());
+    EXPECT_EQ(groupName, choice->getParentKnob()->getName());
+    EXPECT_TRUE(project->isPathVariable(shot.get()));
+    EXPECT_TRUE(project->isPathVariable(choice.get()));
+
+    shot->setValue(12, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    choice->setValue(1, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+
+    NodePtr write = createWrite(root + "/[shot]/[choiceName].exr");
+    ASSERT_NE(write, nullptr);
+    ASSERT_NE(outputFile(write), nullptr);
+    EXPECT_EQ(root + "/12/beta.exr", renderedPath(write));
+
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+    std::string expanded = root + "/[shot]/[choiceName].exr";
+    Project::expandVariable(env, expanded);
+    EXPECT_EQ(root + "/12/beta.exr", expanded);
+
+    const KnobsVec users = project->getFilePathKnobsUsingPathVariable("choiceName");
+    EXPECT_NE(users.end(), std::find(users.begin(), users.end(), write->getKnobByName(kOfxImageEffectFileParamName)));
+
+    shot->setValue(7, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    choice->setValue(0, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_EQ(root + "/7/alpha.exr", renderedPath(write));
+
+    NodePtr literal = createWrite(root + "/[gain]/[flag].exr");
+    ASSERT_NE(literal, nullptr);
+    EXPECT_EQ(root + "/[gain]/[flag].exr", renderedPath(literal));
+
+    UserKnobSpec renamed = specFromKnob(shot);
+    renamed.name = "shotNumber";
+    ASSERT_TRUE(applySpec(project.get(), shot, renamed, &error)) << error;
+    EXPECT_EQ(root + "/[shotNumber]/[choiceName].exr", outputFile(write)->getValue());
+    EXPECT_EQ(root + "/7/alpha.exr", renderedPath(write));
+}
+
+TEST_F(UserKnobEdit, AStringVariableIsAddedDeletedAndRenamedUndoably)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variables));
+    std::string error;
+
+    UserKnobSpec spec = makeSpec(KnobString::typeNameStatic(), "plates", 1, kProjectParamRFVVariables);
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<std::string>, "/jobs/plates") };
+    ASSERT_TRUE(createUserKnob(project.get(), spec, &error) != nullptr) << error;
+    undoAll();
+    EXPECT_FALSE(bool(project->getKnobByName("plates")));
+    redoAll();
+    KnobStringPtr plates = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("plates"));
+    ASSERT_TRUE(bool(plates));
+    EXPECT_EQ(variables, plates->getParentKnob());
+    EXPECT_EQ(std::string("/jobs/plates"), plates->getValue());
+
+    recorder->commands.clear();
+    ASSERT_TRUE(deleteUserKnob(project.get(), plates));
+    plates.reset();
+    EXPECT_FALSE(bool(project->getKnobByName("plates")));
+    undoAll();
+    plates = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("plates"));
+    ASSERT_TRUE(bool(plates));
+    EXPECT_EQ(variables, plates->getParentKnob());
+    EXPECT_EQ(std::string("/jobs/plates"), plates->getValue());
+
+    ASSERT_TRUE(bool(project->addPathVariable("shot", "[plates]/s01", &error))) << error;
+    KnobStringPtr shot = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("shot"));
+    ASSERT_TRUE(bool(shot));
+    recorder->commands.clear();
+    recorder->stepTexts.clear();
+
+    UserKnobSpec renamed = specFromKnob(plates);
+    renamed.name = "footage";
+    ASSERT_TRUE(applySpec(project.get(), plates, renamed, &error)) << error;
+    EXPECT_EQ(std::string("footage"), plates->getName());
+    EXPECT_EQ(std::string("[footage]/s01"), shot->getValue());
+    EXPECT_EQ((std::size_t)1, recorder->stepTexts.size());
+
+    undoAll();
+    EXPECT_EQ(std::string("plates"), plates->getName());
+    EXPECT_EQ(std::string("[plates]/s01"), shot->getValue());
+
+    redoAll();
+    EXPECT_EQ(std::string("footage"), plates->getName());
+    EXPECT_EQ(std::string("[footage]/s01"), shot->getValue());
+}
+
+TEST_F(UserKnobEdit, ACopyToAProjectWithoutAUserPageGoesOnANewUserPageThatIsSaved)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    NodePtr source = createBlur();
+    ASSERT_TRUE(bool(source));
+    KnobIPtr size = source->getKnobByName(kBlurParamSize);
+    ASSERT_TRUE(bool(size));
+    recorder->commands.clear();
+
+    std::string error;
+    KnobIPtr copy = copyKnobToHolder(project.get(), size, KnobIPtr(), -1, &error);
+    ASSERT_TRUE(copy != nullptr) << error;
+    EXPECT_EQ(1, recorder->userKnobCommands());
+    EXPECT_FALSE(Project::isOnVariablesPage(copy));
+    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(copy->getParentKnob());
+    ASSERT_TRUE(bool(page));
+    EXPECT_TRUE(page->isUserKnob());
+    EXPECT_EQ(page, defaultUserPage(project.get()));
+
+    std::list<Serialization::GroupKnobSerialization> pages;
+    project->userPagesToSerialization(&pages);
+    bool saved = false;
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator child = it->children.begin(); child != it->children.end(); ++child) {
+            saved = saved || (!child->isGroup && (child->knob.name == copy->getName()));
+        }
+    }
+    EXPECT_TRUE(saved);
+}
+
+TEST_F(UserKnobEdit, ACopyOrPasteToTheProjectSkipsNamesTakenOnTheApp)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    NodePtr source = createBlur();
+    ASSERT_TRUE(bool(source));
+    KnobIntPtr clashing = addTyped<KnobInt>(source, "timelineGetTime");
+    ASSERT_TRUE(bool(clashing));
+    const std::string a = getApp()->getAppIDString();
+
+    EXPECT_EQ(std::string("timelineGetTime2"), uniqueKnobName(project.get(), "timelineGetTime"));
+
+    std::string error;
+    KnobIPtr copy = copyKnobToHolder(project.get(), clashing, KnobIPtr(), -1, &error);
+    ASSERT_TRUE(copy != nullptr) << error;
+    EXPECT_EQ(std::string("timelineGetTime2"), copy->getName());
+
+    const std::string text = copyUserKnobs(holderOf(source), { KnobIPtr(clashing) });
+    const std::list<KnobIPtr> pasted = pasteUserKnobs(project.get(), text, defaultUserPage(project.get()), -1, &error);
+    ASSERT_EQ(1u, pasted.size()) << error;
+    EXPECT_EQ(std::string("timelineGetTime3"), pasted.front()->getName());
+
+    EXPECT_TRUE(run("assert callable(" + a + ".timelineGetTime)\n"
+                                             "assert "
+                    + a + ".timelineGetTime2.getScriptName() == 'timelineGetTime2'\n"));
 }

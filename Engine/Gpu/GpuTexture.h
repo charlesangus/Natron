@@ -30,8 +30,9 @@ struct GpuTextureDesc {
 };
 
 // An immutable, sampled float texture with its sampler (clamp to edge, no mipmaps, normalized
-// coordinates), in SHADER_READ_ONLY_OPTIMAL on the compute queue family, or a colour attachment from
-// createAttachment(). It must outlive the
+// coordinates), uploaded on the compute queue and left in SHADER_READ_ONLY_OPTIMAL, shared by every family of the
+// device when the graphics family is not the compute family; or a colour attachment from createAttachment(). It
+// must outlive the
 // recorded work that samples it and be destroyed before its GpuDevice.
 class GpuTexture {
 public:

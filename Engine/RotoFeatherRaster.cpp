@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Engine/AbortPollHook.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -38,6 +40,9 @@ namespace {
 // edges are looked for when finding the pixels it may cover.
 const double kInnerSlackPixels = 1.;
 const double kRowReach = 1.5;
+// A cell's row is at most a tile wide, so this many bound the work between two abort checks to
+// a few milliseconds while the checks stay rare next to the pixel work.
+const int kRowsPerAbortCheck = 16;
 
 // Lets a pixel centre on the side two cells share land in both despite rounding.
 const double kParamTolerance = 1e-9;
@@ -268,15 +273,26 @@ rasterizeRows(const std::vector<const QuadSetup*>& quads,
               const RectI& roi,
               int y1,
               int y2,
-              float* alpha)
+              float* alpha,
+              RenderCancellation* cancel)
 {
     const std::size_t width = (std::size_t)roi.width();
+    int rowsSinceCheck = 0;
 
     for (std::size_t qi = 0; qi < quads.size(); ++qi) {
         const QuadSetup& s = *quads[qi];
         const int rowLo = std::max(y1, (int)std::floor(s.yMin - kRowReach - 0.5));
         const int rowHi = std::min(y2 - 1, (int)std::ceil(s.yMax + kRowReach - 0.5));
         for (int y = rowLo; y <= rowHi; ++y) {
+            if (cancel) {
+                AbortPollHook::reached("RotoFeatherRows");
+                if (++rowsSinceCheck == kRowsPerAbortCheck) {
+                    rowsSinceCheck = 0;
+                    if (cancel->check()) {
+                        return;
+                    }
+                }
+            }
             const double yc = y + 0.5;
             bool found = false;
             double xLo = 0., xHi = 0.;
@@ -383,7 +399,8 @@ RotoFeatherRasterizer::RotoFeatherRasterizer(const std::vector<RotoFeatherQuad>&
 
 void
 RotoFeatherRasterizer::rasterize(const RectI& roi,
-                                 float* alpha) const
+                                 float* alpha,
+                                 RenderCancellation* cancel) const
 {
     if (_cells.empty() || roi.isNull()) {
         return;
@@ -399,8 +416,16 @@ RotoFeatherRasterizer::rasterize(const RectI& roi,
         return;
     }
     const double fallOff = _fallOff;
-    forEachRowBand(roi, kMinParallelRowBandArea, [&](int y1, int y2) {
-        rasterizeRows(cells, fallOff, roi, y1, y2, alpha);
+    if (!cancel) {
+        forEachRowBand(roi, kMinParallelRowBandArea, [&](int y1, int y2) {
+            rasterizeRows(cells, fallOff, roi, y1, y2, alpha, nullptr);
+        });
+
+        return;
+    }
+    const std::vector<RectI> bands = rowBandsOf(roi, kMinParallelRowBandArea);
+    parallelForCancellable((int)bands.size(), (int)bands.size(), *cancel, [&](int band) {
+        rasterizeRows(cells, fallOff, roi, bands[band].y1, bands[band].y2, alpha, cancel);
     });
 }
 

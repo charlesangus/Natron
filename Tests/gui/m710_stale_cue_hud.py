@@ -3,7 +3,8 @@
 Graph: GeoPrimitive -> GeoScatter -> Viewer1. With the Corner Dot style and no delay, a slow
 scatter makes the cue show twice:
   - wide view: the cue sits at the view's top right, beside the HUD;
-  - narrow view (the viewer's pane split off and narrowed to about 200 px, the view filling it): the cue's rect does not intersect the HUD's text rect, and
+  - narrow view (the viewer's tool and display bars hidden, its pane split off and narrowed to
+    about 200 px, the view filling it): the cue's rect does not intersect the HUD's text rect, and
     is still right-aligned, below the HUD block.
 
 The HUD rect is the view's natronSceneHudRect property. The measured rects are in the check text.
@@ -28,6 +29,7 @@ NARROW_WIDTH = 200
 EDGE_SLACK = 24
 WIDTH_SLACK = 30
 VIEWER_TAB = "Viewer1"
+SIDE_BAR_TOGGLES = ("viewerToggleToolBar", "viewerToggleDisplayBar")
 # The cue widget pads its drawn area by SceneStaleCueOverlay::kCornerPad on every side;
 # placement is of the drawn area.
 CUE_PAD = 2
@@ -35,6 +37,7 @@ CUE_PAD = 2
 try:
     import NatronEngine
     from PySide6.QtCore import QMetaObject, Qt
+    from PySide6.QtGui import QAction
     from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
     from guitest import check, class_name, finish, plugin_problem, report, require, run, shot, viewer_up
@@ -122,6 +125,24 @@ try:
             w = w.parentWidget()
         return None
 
+    def set_side_bars(shown, names):
+        """Sets the view's ViewerTab tool and display bars shown or hidden through their toggles;
+        returns the toggles it flipped."""
+        flipped = []
+        try:
+            v = view()
+            tab = ancestor_of_class(v, "ViewerTab") if v is not None else None
+            if tab is None:
+                return flipped
+            for name in names:
+                action = tab.findChild(QAction, name)
+                if action is not None and action.isChecked() != shown:
+                    action.trigger()
+                    flipped.append(name)
+        except RuntimeError:
+            pass
+        return flipped
+
     def pane_widths():
         """(the 3D view's width, its ViewerTab's width, its pane's width), or None when absent."""
         try:
@@ -201,6 +222,7 @@ try:
         delay.setValue(0)
         moved = False
         saved_splitter = None
+        hidden_bars = []
         try:
             snap = []
             ok = yield from slow_scatter(SLOW_COUNTS[0], snap)
@@ -224,6 +246,9 @@ try:
             home = home_pane.objectName()
             home_pane = None
             v = None
+            # The side bars sit beside the view in the ViewerTab, and with them a 200 px pane
+            # leaves the view narrower than the cue, which then stays hidden.
+            hidden_bars = set_side_bars(False, SIDE_BAR_TOGGLES)
             before = pane_splitter()
             if before is not None:
                 saved_splitter = (before[0], list(before[2]))
@@ -270,6 +295,8 @@ try:
                         saved_splitter[0].setSizes(saved_splitter[1])
                     except RuntimeError:
                         pass
+            if hidden_bars:
+                set_side_bars(True, hidden_bars)
             style.setValue(saved[0])
             delay.setValue(saved[1])
             count.setValue(SCATTER_COUNT)

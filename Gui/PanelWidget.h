@@ -93,13 +93,14 @@ public:
      */
     virtual void onPanelMadeCurrent() {}
 
-protected:
-    virtual void notifyGuiClosing() {}
-
     /**
-     * @brief To be called in the enterEvent handler of all derived classes.
+     * @brief To be called in the enterEvent handler of all derived classes, and by the child widgets
+     * (e.g. the viewport) that the pointer can enter without entering the panel itself.
      **/
     bool enterEventBase();
+
+protected:
+    virtual void notifyGuiClosing() { }
 
     /**
      * @brief To be called in the leaveEvent handler of all derived classes.

@@ -312,6 +312,24 @@ try:
                         n += 1
         return n
 
+    def meets(values, expect):
+        return all(abs(values[name][dim] - want) <= tol
+                   for name, triples in expect.items() for dim, want, tol in triples)
+
+    def settled(node, knobs, frame, before, expect):
+        """Predicate for ("until", ...): true once the values have left before, meet expect and
+        read the same on two consecutive polls. The drag's moves are applied by later turns of the
+        event loop, so a read straight after the final move can still show the values from before
+        the drag or an earlier pointer position."""
+        last = []
+
+        def pred():
+            now = values_at(node, knobs, frame)
+            same = bool(last) and last[0] == now
+            last[:] = [now]
+            return same and not close(now, before) and meets(now, expect)
+        return pred
+
     # ---- the drag --------------------------------------------------------------------------
 
     def drag_widget(node, knobs, label, frame, start, end, interactive, expect):
@@ -333,6 +351,9 @@ try:
         steps = 8
         for i in range(1, steps + 1):
             move(gl, start + (end - start) * (i / float(steps)), Qt.LeftButton)
+        if interactive:
+            ok = yield ("until", settled(node, knobs, frame, before, expect), POLL_TIMEOUT_S)
+            check(ok, "%s: the dragged values reach the pointer while the button is held" % label)
         during = values_at(node, knobs, frame)
         send_mouse(gl, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
         park(gl)
@@ -444,6 +465,8 @@ try:
         send_mouse(gl, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         for i in range(1, 5):
             move(gl, start + (end - start) * (i / 4.0), Qt.LeftButton)
+        ok = yield ("until", settled(node, POSITION_KEYS, frame, before, {}), POLL_TIMEOUT_S)
+        check(ok, "%s: the dragged values settle away from the start while the button is held" % label)
         dragged = values_at(node, POSITION_KEYS, frame)
         check(not close(dragged, before), "%s: the drag moved the point before its panel closed" % label)
         gt.close_all_panels()

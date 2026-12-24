@@ -64,13 +64,11 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         Populate populate;
     } menus[] = {
         { "sceneRenderer", "natron/renderer.svg", tr("Renderer: the render delegate that draws the 3D view."), &SceneViewport::populateRendererMenu },
-        { "sceneLookThrough", "natron/look-through.svg", tr("Look Through: the camera or light the 3D view looks through, or the viewer's own camera."),
-          &SceneViewport::populateLookThroughMenu },
-        { "sceneView", "natron/view-perspective.svg", tr("View: perspective or an orthographic view along an axis. The button shows which."), &SceneViewport::populateViewMenu },
+        { "sceneViewControl", "natron/view-perspective.svg", QString(), &SceneViewport::populateViewControlMenu },
         { "sceneClipping", "natron/clipping.svg", tr("Clipping: the near and far clipping planes, or ones fitted to the scene."),
           &SceneViewport::populateClippingMenu },
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         QToolButton* button = SceneBar::makeIconButton(this, menus[i].name, menus[i].icon, false);
         button->setToolTip(menus[i].tip);
         button->setPopupMode(QToolButton::InstantPopup);
@@ -162,9 +160,18 @@ SceneTopBar::setViewport(SceneViewport* viewport)
 void
 SceneTopBar::refreshView()
 {
-    const bool perspective = !_viewport || (_viewport->getRenderer().getViewMode() == SceneViewportRenderer::eViewModePerspective);
-
-    SceneBar::setIcon(_menus[2], perspective ? "natron/view-perspective.svg" : "natron/view-orthographic.svg");
+    const char* icon = "natron/view-perspective.svg";
+    QString view = tr("Free");
+    if (_viewport) {
+        view = _viewport->getViewDescription();
+        if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
+            icon = "natron/look-through.svg";
+        } else if (_viewport->getRenderer().getViewMode() != SceneViewportRenderer::eViewModePerspective) {
+            icon = "natron/view-orthographic.svg";
+        }
+    }
+    SceneBar::setIcon(_menus[1], icon);
+    _menus[1]->setToolTip(tr("View: %1").arg(view));
 }
 
 void

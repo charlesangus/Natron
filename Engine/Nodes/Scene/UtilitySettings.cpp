@@ -55,7 +55,7 @@ make()
     renderMode.key = kUtilitySettingRenderMode;
     renderMode.name = "renderMode";
     renderMode.tooltip = "How the camera finds what each pixel sees. Ray traces a ray through every sample. Raster draws the frame Raster Samples times on the GPU, each pass at one sub-pixel offset and one moment of the shutter, and traces only the shading, shadows, reflections and refractions from there; it is faster on simple scenes, most of all with motion blur. Raster needs the GPU and the Camera projection: on the CPU, on a GPU that cannot draw it, or with another projection the frame renders as Ray, with a warning.";
-    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRay));
+    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRaster));
     renderMode.choices = { { "ray", "Ray", VtValue(TfToken(kUtilityRenderModeRay)) }, { "raster", "Raster", VtValue(TfToken(kUtilityRenderModeRaster)) } };
     c.settings.push_back(renderMode);
 
@@ -158,49 +158,6 @@ make()
     refractionDepth.displayMaximum = 8;
     c.settings.push_back(refractionDepth);
 
-    RenderSettingsKnobs::CuratedSetting overrideShutter;
-
-    overrideShutter.key = kUtilitySettingOverrideShutter;
-    overrideShutter.name = "overrideShutter";
-    overrideShutter.tooltip = "Off, the shutter is the camera's Shutter Open and Shutter Close. On, Shutter, Shutter Offset and Shutter Custom Offset set it instead.";
-    overrideShutter.defaultValue = VtValue(false);
-    c.settings.push_back(overrideShutter);
-
-    const RenderSettingsKnobs::EnabledBy byOverride = { kUtilitySettingOverrideShutter, false };
-    RenderSettingsKnobs::CuratedSetting shutter;
-
-    shutter.key = kUtilitySettingShutter;
-    shutter.name = "shutter";
-    shutter.tooltip = "How long the shutter stays open, in frames: 0.5 blurs over half a frame. 0 renders no motion blur.";
-    shutter.defaultValue = VtValue(kUtilityDefaultShutter);
-    shutter.hasRange = true;
-    shutter.minimum = 0.;
-    shutter.displayMaximum = 2.;
-    shutter.enabledBy = { byOverride };
-    c.settings.push_back(shutter);
-
-    RenderSettingsKnobs::CuratedSetting offset;
-
-    offset.key = kUtilitySettingShutterOffset;
-    offset.name = "shutterOffset";
-    offset.tooltip = "Where the shutter opens. Centred opens it half its length before the frame, Start at the frame, End so it closes at the frame, Custom Shutter Custom Offset frames from the frame.";
-    offset.defaultValue = VtValue(TfToken(kUtilityShutterCentred));
-    offset.choices = { { "centred", "Centred", VtValue(TfToken(kUtilityShutterCentred)) }, { "start", "Start", VtValue(TfToken(kUtilityShutterStart)) }, { "end", "End", VtValue(TfToken(kUtilityShutterEnd)) }, { "custom", "Custom", VtValue(TfToken(kUtilityShutterCustom)) } };
-    offset.enabledBy = { byOverride };
-    c.settings.push_back(offset);
-
-    RenderSettingsKnobs::CuratedSetting customOffset;
-
-    customOffset.key = kUtilitySettingShutterCustomOffset;
-    customOffset.name = "shutterCustomOffset";
-    customOffset.tooltip = "With Shutter Offset Custom, the frames from the frame at which the shutter opens; negative opens it before the frame.";
-    customOffset.defaultValue = VtValue(0.f);
-    customOffset.hasRange = true;
-    customOffset.minimum = -2.;
-    customOffset.displayMaximum = 2.;
-    customOffset.enabledBy = { byOverride };
-    c.settings.push_back(customOffset);
-
     RenderSettingsKnobs::CuratedSetting segments;
 
     segments.key = kUtilitySettingShutterSegments;
@@ -212,28 +169,82 @@ make()
     segments.displayMaximum = 16;
     c.settings.push_back(segments);
 
-    RenderSettingsKnobs::CuratedSetting subdivLevel;
+    const RenderSettingsKnobs::EnabledBy subdivided = { kUtilitySettingSubdivisionSurfaces, false, VtValue() };
+    RenderSettingsKnobs::CuratedSetting subdivisionSurfaces;
 
-    subdivLevel.key = kUtilitySettingSubdivLevel;
-    subdivLevel.name = "subdivLevel";
-    subdivLevel.tooltip = "How many times subdivision-surface meshes are refined before they render. 0, the default, renders each mesh's cage as authored. Each level splits every face into four and shades with the limit surface's smooth normals. A mesh's natron:subdivLevel primvar overrides this, and so does the viewer's refine level when it is above 0. Meshes with the subdivision scheme none are never refined.";
-    subdivLevel.defaultValue = VtValue(int(UtilitySubdivRefinement::kDefaultLevel));
-    subdivLevel.hasRange = true;
-    subdivLevel.minimum = 0;
-    subdivLevel.displayMaximum = UtilitySubdivRefinement::kMaxLevel;
-    subdivLevel.maximum = UtilitySubdivRefinement::kMaxLevel;
-    subdivLevel.hasMaximum = true;
-    c.settings.push_back(subdivLevel);
+    subdivisionSurfaces.key = kUtilitySettingSubdivisionSurfaces;
+    subdivisionSurfaces.name = "subdivisionSurfaces";
+    subdivisionSurfaces.tooltip = "Renders each mesh whose subdivision scheme is Catmull-Clark, Loop or bilinear as a subdivision surface, diced into small triangles at render time to the dicing settings below; a mesh whose scheme is none stays as it is. USD's default scheme is Catmull-Clark, so with this on every mesh that does not author none is smoothed. A subdivided mesh shades with its limit surface's normals and ignores authored ones. Off, the default, renders every mesh as its polygons. The viewer's refine level has no effect on this renderer.";
+    subdivisionSurfaces.defaultValue = VtValue(false);
+    c.settings.push_back(subdivisionSurfaces);
+
+    RenderSettingsKnobs::CuratedSetting dicingRate;
+
+    dicingRate.key = kUtilitySettingDicingRate;
+    dicingRate.name = "dicingRate";
+    dicingRate.tooltip = "The length a diced triangle's edge aims for, in pixels with Adaptive Space at Pixel and in scene units with it at Object. Lower is smoother and takes more time and memory; 1 is a good start, and 2 to 4 suit previews. A mesh's constant primvar natron:dicingRate multiplies it for that mesh: 2 dices it twice as coarse.";
+    dicingRate.defaultValue = VtValue(kUtilityDefaultDicingRate);
+    dicingRate.hasRange = true;
+    dicingRate.minimum = 0.1;
+    dicingRate.displayMaximum = 8.;
+    dicingRate.enabledBy = { subdivided };
+    c.settings.push_back(dicingRate);
+
+    RenderSettingsKnobs::CuratedSetting maxSubdivisionLevel;
+
+    maxSubdivisionLevel.key = kUtilitySettingMaxSubdivisionLevel;
+    maxSubdivisionLevel.name = "maxSubdivisionLevel";
+    maxSubdivisionLevel.tooltip = "The most times a face's edge may be split in half however close it comes, which caps the time and memory a mesh near the camera takes.";
+    maxSubdivisionLevel.defaultValue = VtValue(int(kUtilityDefaultMaxSubdivisionLevel));
+    maxSubdivisionLevel.hasRange = true;
+    maxSubdivisionLevel.minimum = 0;
+    maxSubdivisionLevel.displayMaximum = 16;
+    maxSubdivisionLevel.maximum = 16;
+    maxSubdivisionLevel.hasMaximum = true;
+    maxSubdivisionLevel.enabledBy = { subdivided };
+    c.settings.push_back(maxSubdivisionLevel);
+
+    RenderSettingsKnobs::CuratedSetting adaptiveSpace;
+
+    adaptiveSpace.key = kUtilitySettingAdaptiveSpace;
+    adaptiveSpace.name = "adaptiveSpace";
+    adaptiveSpace.tooltip = "What Dicing Rate is measured in. Pixel dices finer where a mesh covers more of the image, as seen from the dicing camera. Object dices evenly in scene units, whatever the camera sees. Renders without a camera, such as UV Unwrap, dice in Object space.";
+    adaptiveSpace.defaultValue = VtValue(TfToken(kUtilityAdaptiveSpacePixel));
+    adaptiveSpace.choices = { { "pixel", "Pixel", VtValue(TfToken(kUtilityAdaptiveSpacePixel)) }, { "object", "Object", VtValue(TfToken(kUtilityAdaptiveSpaceObject)) } };
+    adaptiveSpace.enabledBy = { subdivided };
+    c.settings.push_back(adaptiveSpace);
+
+    RenderSettingsKnobs::CuratedSetting dicingCamera;
+
+    dicingCamera.key = kUtilitySettingDicingCamera;
+    dicingCamera.name = "dicingCamera";
+    dicingCamera.tooltip = "The path of the camera prim meshes are diced as seen from, with Adaptive Space at Pixel. Empty uses the render camera. Name another camera to dice as a wider or closer shot sees the meshes, for example so that the dicing holds still while the render camera moves.";
+    dicingCamera.defaultValue = VtValue(std::string());
+    dicingCamera.enabledBy = { subdivided, { kUtilitySettingAdaptiveSpace, false, VtValue(TfToken(kUtilityAdaptiveSpacePixel)) } };
+    c.settings.push_back(dicingCamera);
+
+    RenderSettingsKnobs::CuratedSetting offscreenDicingScale;
+
+    offscreenDicingScale.key = kUtilitySettingOffscreenDicingScale;
+    offscreenDicingScale.name = "offscreenDicingScale";
+    offscreenDicingScale.tooltip = "How many times coarser than Dicing Rate the parts of a mesh outside the dicing camera's view, or behind it, are diced, at their distance. They still show in reflections and shadows, so 1 dices them as finely as what the camera sees; higher saves time and memory.";
+    offscreenDicingScale.defaultValue = VtValue(kUtilityDefaultOffscreenDicingScale);
+    offscreenDicingScale.hasRange = true;
+    offscreenDicingScale.minimum = 1.;
+    offscreenDicingScale.displayMaximum = 16.;
+    offscreenDicingScale.enabledBy = { subdivided, { kUtilitySettingAdaptiveSpace, false, VtValue(TfToken(kUtilityAdaptiveSpacePixel)) } };
+    c.settings.push_back(offscreenDicingScale);
 
     RenderSettingsKnobs::CuratedSetting maxSubdivTriangles;
 
     maxSubdivTriangles.key = kUtilitySettingMaxSubdivTriangles;
     maxSubdivTriangles.name = "maxSubdivTriangles";
-    maxSubdivTriangles.tooltip = "The most triangles one mesh may refine to. A mesh whose level would exceed this renders at the highest level within it, or as its cage, and the render warns naming it.";
-    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles));
+    maxSubdivTriangles.tooltip = "The most triangles the whole scene's subdivision surfaces may be diced into, each instanced mesh counted once. A scene that would exceed it is diced uniformly coarser until it fits, and the render warns.";
+    maxSubdivTriangles.defaultValue = VtValue(static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles));
     maxSubdivTriangles.hasRange = true;
     maxSubdivTriangles.minimum = 0;
     maxSubdivTriangles.displayMaximum = 200000000;
+    maxSubdivTriangles.enabledBy = { subdivided };
     c.settings.push_back(maxSubdivTriangles);
 
     const struct {
@@ -264,6 +275,33 @@ make()
     motionVectorMode.choices = { { "pixelsPerFrame", "Pixels Per Frame", VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) }, { "distance", "Distance", VtValue(TfToken(kUtilityMotionVectorsDistance)) }, { "velocity", "Velocity", VtValue(TfToken(kUtilityMotionVectorsVelocity)) }, { "normalized", "Normalized", VtValue(TfToken(kUtilityMotionVectorsNormalized)) } };
     c.settings.push_back(motionVectorMode);
 
+    RenderSettingsKnobs::GroupSpec points;
+
+    points.name = "points";
+    points.open = false;
+    points.tooltip = "How points prims draw: the shape of each point and how points combine with each other and the scene.";
+    c.groups.push_back(points);
+
+    RenderSettingsKnobs::CuratedSetting pointShape;
+
+    pointShape.key = kUtilitySettingPointShape;
+    pointShape.name = "pointShape";
+    pointShape.tooltip = "What each point of a points prim draws as, its widths giving the size. Disc, the default, is a flat disc as wide as the point, turned to face whatever looks at it, so it shows as a circle to the camera and casts a round shadow from any light. Sphere is a ball as wide as the point. Pixel fills the one pixel the point's centre falls in, whatever its width, and is seen by the camera alone: it casts no shadows and shows in no reflections.";
+    pointShape.defaultValue = VtValue(TfToken(kUtilityPointShapeDisc));
+    pointShape.choices = { { "disc", "Disc", VtValue(TfToken(kUtilityPointShapeDisc)) }, { "sphere", "Sphere", VtValue(TfToken(kUtilityPointShapeSphere)) }, { "pixel", "Pixel", VtValue(TfToken(kUtilityPointShapePixel)) } };
+    pointShape.group = "points";
+    c.settings.push_back(pointShape);
+
+    RenderSettingsKnobs::CuratedSetting pointBlend;
+
+    pointBlend.key = kUtilitySettingPointBlend;
+    pointBlend.name = "pointBlend";
+    pointBlend.tooltip = "How points combine with each other and the rest of the scene. Opaque, the default, shades points like any surface: they hide what is behind them, each other included. Additive adds each point's colour times its opacity to the image, and its opacity to the alpha, for every point in front of the nearest surface, unlit, so overlapping points brighten without limit while the alpha stops at 1. Additive points cast no shadows, show in no reflections and leave the depth, normal, id, primvar, motion and deep outputs to the surfaces behind them.";
+    pointBlend.defaultValue = VtValue(TfToken(kUtilityPointBlendOpaque));
+    pointBlend.choices = { { "opaque", "Opaque", VtValue(TfToken(kUtilityPointBlendOpaque)) }, { "additive", "Additive", VtValue(TfToken(kUtilityPointBlendAdditive)) } };
+    pointBlend.group = "points";
+    c.settings.push_back(pointBlend);
+
     RenderSettingsKnobs::CuratedSetting cryptomatteDepth;
 
     cryptomatteDepth.key = kUtilitySettingCryptomatteDepth;
@@ -274,6 +312,61 @@ make()
     cryptomatteDepth.minimum = 1;
     cryptomatteDepth.displayMaximum = 16;
     c.settings.push_back(cryptomatteDepth);
+
+    RenderSettingsKnobs::CuratedSetting deepMergeDistance;
+
+    deepMergeDistance.key = kUtilitySettingDeepMergeDistance;
+    deepMergeDistance.name = "deepMergeDistance";
+    deepMergeDistance.tooltip = "How far apart in depth two samples of a pixel of the deep AOV may lie and still merge into one. 0 merges none.";
+    deepMergeDistance.defaultValue = VtValue(0.1f);
+    deepMergeDistance.hasRange = true;
+    deepMergeDistance.minimum = 0;
+    deepMergeDistance.displayMaximum = 1;
+    c.settings.push_back(deepMergeDistance);
+
+    RenderSettingsKnobs::CuratedSetting deepMaxSamples;
+
+    deepMaxSamples.key = kUtilitySettingDeepMaxSamples;
+    deepMaxSamples.name = "deepMaxSamples";
+    deepMaxSamples.tooltip = "The most samples a pixel of the deep AOV keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.";
+    deepMaxSamples.defaultValue = VtValue(0);
+    deepMaxSamples.hasRange = true;
+    deepMaxSamples.minimum = 0;
+    deepMaxSamples.displayMaximum = 32;
+    c.settings.push_back(deepMaxSamples);
+
+    RenderSettingsKnobs::CuratedSetting deepAlphaCull;
+
+    deepAlphaCull.key = kUtilitySettingDeepAlphaCull;
+    deepAlphaCull.name = "deepAlphaCull";
+    deepAlphaCull.tooltip = "Samples of the deep AOV whose alpha is below this are dropped.";
+    deepAlphaCull.defaultValue = VtValue(0.f);
+    deepAlphaCull.hasRange = true;
+    deepAlphaCull.minimum = 0;
+    deepAlphaCull.displayMaximum = 1;
+    c.settings.push_back(deepAlphaCull);
+
+    RenderSettingsKnobs::CuratedSetting deepOcclusionCutoff;
+
+    deepOcclusionCutoff.key = kUtilitySettingDeepOcclusionCutoff;
+    deepOcclusionCutoff.name = "deepOcclusionCutoff";
+    deepOcclusionCutoff.tooltip = "Samples of the deep AOV behind surfaces that cover this much of their pixel are dropped. 1 drops none.";
+    deepOcclusionCutoff.defaultValue = VtValue(1.f);
+    deepOcclusionCutoff.hasRange = true;
+    deepOcclusionCutoff.minimum = 0;
+    deepOcclusionCutoff.displayMaximum = 1;
+    c.settings.push_back(deepOcclusionCutoff);
+
+    RenderSettingsKnobs::CuratedSetting deepWorkingSamples;
+
+    deepWorkingSamples.key = kUtilitySettingDeepWorkingSamples;
+    deepWorkingSamples.name = "deepWorkingSamples";
+    deepWorkingSamples.tooltip = "The fragments each pixel holds while the deep AOV renders, before it is compacted. Where more surfaces meet in a pixel, the nearest fragments merge. Memory grows in step with it, for every pixel of the frame.";
+    deepWorkingSamples.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultDeepSlots));
+    deepWorkingSamples.hasRange = true;
+    deepWorkingSamples.minimum = 1;
+    deepWorkingSamples.displayMaximum = 64;
+    c.settings.push_back(deepWorkingSamples);
 
     RenderSettingsKnobs::CuratedSetting projection;
 

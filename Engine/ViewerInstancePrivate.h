@@ -272,6 +272,27 @@ public:
     // of both textures share one, and one a newer request superseded asks for nothing.
     void requestRefinement(const UpdateViewerParamsPtr& params);
 
+    // The input texture textureIndex shows now. Main thread only.
+    EffectInstancePtr currentRefinementInput(int textureIndex) const;
+
+    // After the request of age droppedAge was dropped because the hash of input moved from
+    // droppedHash, asks for the current frame again on the main thread, unless a newer request
+    // exists, input is gone, the hash moved back, a request asked for here is still queued, or the
+    // dropped request was made for the last one asked for here.
+    void requestAfterStaleHash(int textureIndex, U64 droppedAge, U64 droppedHash, const EffectInstancePtr& input);
+
+    // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
+    void showRefinementOverlay(const UpdateViewerParams& params);
+
+    // Removes the counter of each texture whose input no longer has the counted node upstream. Main thread only.
+    void clearStaleRefinementOverlays();
+
+    /**
+     * @brief Once playback has stopped, asks for the current frame again when playback showed a partial pass, so
+     * that frame refines. Retries up to attempts times while the playback scheduler is still winding down.
+     **/
+    void refineAfterPlayback(int attempts);
+
     // Everything updateViewer() does once the texture holds the frame of params, or before the tiles of a CPU frame.
     void showFrame(const UpdateViewerParamsPtr& params,
                    TexturePtr texture,
@@ -405,10 +426,11 @@ public:
         }
 
         AbortableRenderInfoPtr info = AbortableRenderInfo::create(canAbort, ret);
-        // A current-frame request may show a frame still refining and ask for the next pass; playback waits for each
-        // frame to finish.
-        if (!isSequential) {
-            info->setAcceptsRefinement();
+        // A current-frame request may show a frame still refining and ask for the next pass; a playback frame may be
+        // one partial pass, which the frame playback stops on refines from once it is asked for again.
+        info->setAcceptsRefinement();
+        if (isSequential) {
+            info->setPlaybackFrame();
         }
 
         // Playback renders several frames at once, each still wanted: only a current-frame
@@ -471,6 +493,9 @@ public:
         }
         displayAge[texIndex] = age;
         updateStaleLocked();
+        if (notifiedStale && progressNotifier) {
+            progressNotifier();
+        }
 
         return true;
     }
@@ -583,6 +608,21 @@ public:
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
     // Only accessed from MT
     RefinementFollowUp refinement;
+    // The request requestAfterStaleHash() last asked for: the ages, per texture, of the requests
+    // made for it, from firstAge to before endAge. Main thread only.
+    struct StaleHashFollowUp {
+        bool made = false;
+        // Set from the request until the queue it went to has been drained; endAge is unset meanwhile.
+        bool asking = false;
+        U64 firstAge[2] = { 0, 0 };
+        U64 endAge[2] = { 0, 0 };
+    };
+    StaleHashFollowUp staleHashFollowUp;
+    // Main thread only: whether playback showed a partial pass since it last stopped.
+    bool playbackShowedPartial = false;
+    // Main thread only: whether each texture shows a sample counter, and the node it counts.
+    bool refinementCounterShown[2] = { false, false };
+    NodeWPtr refinementCounterSource[2];
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;
@@ -650,6 +690,7 @@ public:
         KnobChannelSelectWPtr alphaChannel;
         KnobIntWPtr inputs[2]; // input numbers, -1 for none
         KnobStringWPtr lockedInputs[10]; // script names in this viewer's collection, empty for none
+        KnobStringWPtr owner;
         KnobChoiceWPtr operation;
         KnobDoubleWPtr wipeCenter;
         KnobDoubleWPtr wipeAmount;
@@ -716,6 +757,9 @@ public:
     U64 displayAge[2];
     bool notifiedStale = false; // protected by renderAgeMutex
     std::function<void(bool)> staleNotifier; // set once at construction, before any request
+    // Called, under renderAgeMutex, when a newer render is let through to the display while newer
+    // requests keep the viewer stale. Set once at construction, before any request.
+    std::function<void()> progressNotifier;
 
     //A priority list recording the ongoing renders. This is used for abortable renders (i.e: when moving a slider or scrubbing the timeline)
     //The purpose of this is to always at least keep 1 active render (non abortable) and abort more recent renders that do no longer make sense

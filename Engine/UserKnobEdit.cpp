@@ -28,8 +28,10 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <stdexcept>
+#include <vector>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -46,9 +48,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectPathVariableCommands.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Serialization/Yaml/KnobYaml.h"
 
 NATRON_NAMESPACE_ENTER
@@ -198,10 +203,40 @@ findUserContainer(KnobHolder* holder,
 }
 
 bool
-insertInContainer(const KnobIPtr& parent,
+isVariablesPageOrGroupOf(KnobHolder* holder,
+                         const KnobIPtr& knob)
+{
+    Project* project = dynamic_cast<Project*>(holder);
+
+    return project && project->isVariablesPageOrGroup(knob);
+}
+
+// The project's Variables page holds only its group: a knob aimed at the page lands at the end of
+// that group. Any other place is kept.
+KnobIPtr
+variablesDestination(const KnobIPtr& parent,
+                     const KnobIPtr& knob,
+                     int* index)
+{
+    Project* project = parent ? dynamic_cast<Project*>(parent->getHolder()) : nullptr;
+    if (!project || !project->isVariablesPageOrGroup(parent) || project->isVariablesPageOrGroup(knob)) {
+        return parent;
+    }
+    const KnobGroupPtr rfv = project->getRFVGroup();
+    if (!rfv || (parent == rfv)) {
+        return parent;
+    }
+    *index = -1;
+
+    return rfv;
+}
+
+bool
+insertInContainer(const KnobIPtr& requestedParent,
                   const KnobIPtr& knob,
                   int index)
 {
+    const KnobIPtr parent = variablesDestination(requestedParent, knob, &index);
     KnobPage* parentPage = dynamic_cast<KnobPage*>(parent.get());
     if (parentPage && (knob->getParentKnob() != parent)) {
         // A page's list can still hold a knob that was in one of its groups, and
@@ -262,12 +297,10 @@ destinationOf(KnobHolder* holder,
 
 // An index of -1 in the knob's own parent keeps it where it is.
 bool
-isPlacedAt(KnobHolder* holder,
+isPlacedIn(const KnobIPtr& parent,
            const KnobIPtr& knob,
-           const std::string& parentName,
            int index)
 {
-    const KnobIPtr parent = destinationOf(holder, parentName);
     if (!parent || (knob->getParentKnob() != parent)) {
         return false;
     }
@@ -277,6 +310,17 @@ isPlacedAt(KnobHolder* holder,
     return (index < 0) || (index == current) || ((index > last) && (current == last));
 }
 
+bool
+isPlacedAt(KnobHolder* holder,
+           const KnobIPtr& knob,
+           const std::string& parentName,
+           int index)
+{
+    const KnobIPtr parent = destinationOf(holder, parentName);
+
+    return isPlacedIn(variablesDestination(parent, knob, &index), knob, index);
+}
+
 // An empty parentName is the holder's User page, created when missing.
 bool
 placeKnob(KnobHolder* holder,
@@ -284,10 +328,11 @@ placeKnob(KnobHolder* holder,
           const std::string& parentName,
           int index)
 {
-    if (isPlacedAt(holder, knob, parentName, index)) {
+    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
+    parent = variablesDestination(parent, knob, &index);
+    if (isPlacedIn(parent, knob, index)) {
         return true;
     }
-    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
     if (!acceptsChild(parent, knob)) {
         return false;
     }
@@ -312,6 +357,12 @@ declareToPython(KnobHolder* holder)
     NodePtr node = nodeOfHolder(holder);
     if (node) {
         node->declarePythonFields();
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        AppInstancePtr app = holder->getApp();
+        if (app) {
+            app->refreshProjectParamsInPython();
+        }
     }
 }
 
@@ -365,6 +416,22 @@ double
 clampToInt(double value)
 {
     return std::max((double)INT_MIN, std::min((double)INT_MAX, value));
+}
+
+// A value every dimension shares fits any dimension count; per-dimension values do not.
+template <typename T>
+void
+resizeIfUniform(std::vector<T>* values,
+                int dimension)
+{
+    if (values->empty()) {
+        return;
+    }
+    if (std::adjacent_find(values->begin(), values->end(), std::not_equal_to<T>()) == values->end()) {
+        values->assign(dimension, values->front());
+    } else {
+        values->clear();
+    }
 }
 
 Serialization::KnobSerialization
@@ -538,6 +605,98 @@ applyExtra(const KnobIPtr& knob,
         if (KnobButton* isButton = dynamic_cast<KnobButton*>(knob.get())) {
             isButton->setScript(button->script);
         }
+    }
+}
+
+template <typename T>
+bool
+firstDimensionHasRange(const Knob<T>* knob,
+                       const Serialization::KnobValueRangeSerialization& range)
+{
+    return (range.minimum == (double)knob->getMinimum(0)) && (range.maximum == (double)knob->getMaximum(0)) && (range.displayMinimum == (double)knob->getDisplayMinimum(0)) && (range.displayMaximum == (double)knob->getDisplayMaximum(0));
+}
+
+// The form edits one range, the first dimension's: while it is unchanged, the other dimensions keep
+// ranges of their own instead of taking it.
+bool
+keepsRange(const KnobIPtr& knob,
+           const Serialization::KnobExtraSerialization& extra)
+{
+    const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&extra);
+    if (!range) {
+        return false;
+    }
+    if (const KnobIntBase* isInt = dynamic_cast<const KnobIntBase*>(knob.get())) {
+        return firstDimensionHasRange(isInt, *range);
+    }
+    if (const KnobDoubleBase* isDouble = dynamic_cast<const KnobDoubleBase*>(knob.get())) {
+        return firstDimensionHasRange(isDouble, *range);
+    }
+
+    return false;
+}
+
+template <typename T>
+std::vector<Serialization::KnobValueRangeSerialization>
+rangesOfDimensions(const Knob<T>* knob)
+{
+    std::vector<Serialization::KnobValueRangeSerialization> ranges(knob->getDimension());
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        ranges[i].minimum = knob->getMinimum(i);
+        ranges[i].maximum = knob->getMaximum(i);
+        ranges[i].displayMinimum = knob->getDisplayMinimum(i);
+        ranges[i].displayMaximum = knob->getDisplayMaximum(i);
+    }
+
+    return ranges;
+}
+
+// The spec holds only the first dimension's range, so undo and redo need the others from here.
+std::vector<Serialization::KnobValueRangeSerialization>
+dimensionRangesOf(const KnobIPtr& knob)
+{
+    if (const KnobInt* isInt = dynamic_cast<const KnobInt*>(knob.get())) {
+        return rangesOfDimensions(isInt);
+    }
+    if (const KnobDouble* isDouble = dynamic_cast<const KnobDouble*>(knob.get())) {
+        return rangesOfDimensions(isDouble);
+    }
+    if (const KnobColor* isColor = dynamic_cast<const KnobColor*>(knob.get())) {
+        return rangesOfDimensions(isColor);
+    }
+
+    return std::vector<Serialization::KnobValueRangeSerialization>();
+}
+
+template <typename T>
+void
+setRangesOfDimensions(Knob<T>* knob,
+                      const std::vector<Serialization::KnobValueRangeSerialization>& ranges)
+{
+    std::vector<T> minimums, maximums, displayMinimums, displayMaximums;
+    for (const Serialization::KnobValueRangeSerialization& range : ranges) {
+        minimums.push_back(static_cast<T>(range.minimum));
+        maximums.push_back(static_cast<T>(range.maximum));
+        displayMinimums.push_back(static_cast<T>(range.displayMinimum));
+        displayMaximums.push_back(static_cast<T>(range.displayMaximum));
+    }
+    knob->setMinimumsAndMaximums(minimums, maximums);
+    knob->setDisplayMinimumsAndMaximums(displayMinimums, displayMaximums);
+}
+
+void
+setDimensionRanges(const KnobIPtr& knob,
+                   const std::vector<Serialization::KnobValueRangeSerialization>& ranges)
+{
+    if (ranges.empty() || ((int)ranges.size() != knob->getDimension())) {
+        return;
+    }
+    if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        setRangesOfDimensions(isInt, ranges);
+    } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get())) {
+        setRangesOfDimensions(isDouble, ranges);
+    } else if (KnobColor* isColor = dynamic_cast<KnobColor*>(knob.get())) {
+        setRangesOfDimensions(isColor, ranges);
     }
 }
 
@@ -946,7 +1105,9 @@ applySpecInPlace(KnobHolder* holder,
     }
     if (!isPageOrGroupType(spec.typeName)) {
         // The entries before the defaults: a choice's default is one of them.
-        applyExtra(knob, spec.extra);
+        if (!keepsRange(knob, spec.extra)) {
+            applyExtra(knob, spec.extra);
+        }
         applyDefaults(knob, spec);
         KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get());
         if (isDouble && (isDouble->getHasHostOverlayHandle() != spec.useHostOverlayHandle)) {
@@ -961,6 +1122,36 @@ applySpecInPlace(KnobHolder* holder,
 
     return true;
 } // applySpecInPlace
+
+// A file path names a project path as text, so renaming a path variable of the project spells
+// the new name in the values that spelled the old one, undone in the same step as the rename. The
+// command goes to the recorder directly: a snapshot of the project's user knobs would not cover
+// the file paths of its nodes.
+void
+rewritePathVariableValues(KnobHolder* holder,
+                          const KnobIPtr& knob,
+                          const UserKnobSpec& before,
+                          const UserKnobSpec& after)
+{
+    Project* isProject = dynamic_cast<Project*>(holder);
+    AppInstancePtr app = holder->getApp();
+    const KnobIPtr parent = knob->getParentKnob();
+    if (!isProject || !app || !parent || !isProject->isPathVariable(knob.get()) || (before.parentName != parent->getName())) {
+        return;
+    }
+    std::shared_ptr<RewritePathVariableValuesCommand> command = std::make_shared<RewritePathVariableValuesCommand>(app->getProject(), before.name, after.name);
+    if (!command->hasValueEdits()) {
+        return;
+    }
+    command->redo();
+    std::shared_ptr<UndoRecorderI> recorder = app->getRecordingUndoRecorder();
+    if (recorder) {
+        UndoTouched touched;
+        const KnobsVec edited = command->getEditedKnobs();
+        touched.knobs.assign(edited.begin(), edited.end());
+        recorder->record(command, touched);
+    }
+}
 
 void
 reportUserKnobsChanged(KnobHolder* holder)
@@ -977,8 +1168,8 @@ class UserKnobCommandBase
 public:
     UserKnobCommandBase(KnobHolder* holder,
                         const KnobIPtr& knob)
-        : UndoCommand("Edit parameters of " + (nodeOfHolder(holder) ? nodeOfHolder(holder)->getLabel_mt_safe() : std::string()))
-        , _node(nodeOfHolder(holder))
+        : UndoCommand(UndoUserKnobHolderRef(holder).getEditText())
+        , _holder(holder)
         , _knob(knob)
     {
     }
@@ -986,9 +1177,7 @@ public:
 protected:
     KnobHolder* holder() const
     {
-        NodePtr node = _node.lock();
-
-        return node ? node->getEffectInstance().get() : nullptr;
+        return _holder.lock().get();
     }
 
     KnobIPtr knobNamed(const std::string& name)
@@ -1007,7 +1196,7 @@ protected:
     }
 
 private:
-    NodeWPtr _node;
+    UndoUserKnobHolderRef _holder;
     KnobIWPtr _knob;
 };
 
@@ -1017,38 +1206,47 @@ public:
     UserKnobSpecCommand(KnobHolder* holder,
                         const KnobIPtr& knob,
                         const UserKnobSpec& before,
-                        const UserKnobSpec& after)
+                        const UserKnobSpec& after,
+                        const std::vector<Serialization::KnobValueRangeSerialization>& rangesBefore,
+                        const std::vector<Serialization::KnobValueRangeSerialization>& rangesAfter)
         : UserKnobCommandBase(holder, knob)
         , _before(before)
         , _after(after)
+        , _rangesBefore(rangesBefore)
+        , _rangesAfter(rangesAfter)
     {
     }
 
     virtual void undo() OVERRIDE FINAL
     {
-        apply(_after, _before);
+        apply(_after, _before, _rangesBefore);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
-        apply(_before, _after);
+        apply(_before, _after, _rangesAfter);
     }
 
 private:
     void apply(const UserKnobSpec& from,
-               const UserKnobSpec& to)
+               const UserKnobSpec& to,
+               const std::vector<Serialization::KnobValueRangeSerialization>& toRanges)
     {
         KnobHolder* h = holder();
         KnobIPtr knob = knobNamed(from.name);
         if (!h || !knob || (knob->typeName() != to.typeName) || (knob->getDimension() != to.dimension)) {
             return;
         }
-        applySpecInPlace(h, knob, to, nullptr);
+        if (applySpecInPlace(h, knob, to, nullptr)) {
+            setDimensionRanges(knob, toRanges);
+        }
         reportUserKnobsChanged(h);
     }
 
     UserKnobSpec _before;
     UserKnobSpec _after;
+    std::vector<Serialization::KnobValueRangeSerialization> _rangesBefore;
+    std::vector<Serialization::KnobValueRangeSerialization> _rangesAfter;
 };
 
 class UserKnobMoveCommand
@@ -1111,6 +1309,7 @@ uniqueKnobName(KnobHolder* holder,
 {
     const std::string base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(wanted);
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
+    const bool isProject = dynamic_cast<Project*>(holder) != nullptr;
     for (int no = 1;; ++no) {
         const std::string name = (no == 1 && !numbered) ? base : base + std::to_string(no);
         if (holder->getKnobByName(name) || NATRON_PYTHON_NAMESPACE::isKeyword(name)) {
@@ -1119,9 +1318,27 @@ uniqueKnobName(KnobHolder* holder,
         if (isCollection && isCollection->getNodeByName(name)) {
             continue;
         }
+        if (isProject && !RFV::getProjectParamNameError(holder->getApp(), name).empty()) {
+            continue;
+        }
 
         return name;
     }
+}
+
+KnobPagePtr
+defaultUserPage(KnobHolder* holder)
+{
+    std::list<KnobPage*> pages;
+    holder->getUserPages(pages);
+    for (std::list<KnobPage*>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>((*it)->shared_from_this());
+        if (page && !Project::isOnVariablesPage(page)) {
+            return page;
+        }
+    }
+
+    return holder->getOrCreateUserPageKnob();
 }
 
 UserKnobSpec
@@ -1193,14 +1410,17 @@ validateSpec(KnobHolder* holder,
              const UserKnobSpec& spec)
 {
     if (!holder) {
-        return "There is no node to hold the parameter.";
+        return "There is nothing to hold the parameter.";
     }
     if (knob) {
         if (!knob->isUserKnob() || (knob->getHolder() != holder)) {
-            return "Only user parameters of this node can be edited.";
+            return "Only user parameters of the holder being edited can be edited.";
         }
         if ((spec.typeName != knob->typeName()) || (spec.dimension != knob->getDimension())) {
             return "The type of a parameter is changed with changeUserKnobType().";
+        }
+        if (isVariablesPageOrGroupOf(holder, knob)) {
+            return "The project's Variables page and group cannot be edited.";
         }
     } else if (!isCreatableUserKnobType(spec.typeName, spec.dimension)) {
         return "A user parameter cannot be of type " + spec.typeName + " with " + std::to_string(spec.dimension) + " dimension(s).";
@@ -1219,9 +1439,15 @@ validateSpec(KnobHolder* holder,
     if (other && (other != knob)) {
         return "A parameter named " + spec.name + " already exists.";
     }
+    if (dynamic_cast<Project*>(holder) && (!knob || (spec.name != knob->getName()))) {
+        const std::string clash = RFV::getProjectParamNameError(holder->getApp(), spec.name);
+        if (!clash.empty()) {
+            return clash;
+        }
+    }
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
     if (isCollection && (!knob || (spec.name != knob->getName())) && isCollection->getNodeByName(spec.name)) {
-        return "A node inside this group is named " + spec.name + ".";
+        return "A node at this level is named " + spec.name + ".";
     }
 
     if (spec.typeName == KnobPage::typeNameStatic()) {
@@ -1236,7 +1462,11 @@ validateSpec(KnobHolder* holder,
         if (knob && isAncestorOrSelf(knob, parent)) {
             return "A group cannot be moved into itself.";
         }
-        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(parent, knob)) {
+        if (isVariablesPageOrGroupOf(holder, parent) && !(knob ? RFV::isVariableKnobType(knob) : Serialization::getKnobTypeTraits(spec.typeName).hasValue)) {
+            return "The project's Variables page holds only parameters that hold a value, so a " + spec.typeName + " cannot be added to " + spec.parentName + ".";
+        }
+        int index = spec.index;
+        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(variablesDestination(parent, knob, &index), knob)) {
             return "The parameter " + knob->getName() + " cannot be a child of " + spec.parentName + ".";
         }
     }
@@ -1331,6 +1561,7 @@ applySpec(KnobHolder* holder,
     if (effectiveSpec(holder, knob, spec, before) == before) {
         return true;
     }
+    const std::vector<Serialization::KnobValueRangeSerialization> rangesBefore = dimensionRangesOf(knob);
     // Creating the missing User page adds a knob, which only a snapshot undoes.
     const bool createsUserPage = (spec.typeName != KnobPage::typeNameStatic()) && spec.parentName.empty() && !holder->getUserPageKnob();
     UserKnobsUndoScope undo(holder, "Edit parameter " + spec.name, createsUserPage);
@@ -1344,7 +1575,10 @@ applySpec(KnobHolder* holder,
     if (createsUserPage) {
         undo.markChanged();
     } else {
-        undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after));
+        undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after, rangesBefore, dimensionRangesOf(knob)));
+    }
+    if (after.name != before.name) {
+        rewritePathVariableValues(holder, knob, before, after);
     }
 
     return true;
@@ -1379,7 +1613,7 @@ bool
 deleteUserKnob(KnobHolder* holder,
                const KnobIPtr& knob)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isVariablesPageOrGroupOf(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Remove parameter " + knob->getName());
@@ -1395,7 +1629,7 @@ moveUserKnob(KnobHolder* holder,
              const KnobIPtr& knob,
              bool up)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isVariablesPageOrGroupOf(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Move parameter " + knob->getName(), false);
@@ -1438,7 +1672,7 @@ changeUserKnobType(KnobHolder* holder,
         return eUserKnobTypeChangeFailed;
     };
     if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
-        return fail("Only user parameters of this node can change type.");
+        return fail("Only user parameters of the holder being edited can change type.");
     }
     if (isPageOrGroupType(knob->typeName()) || isPageOrGroupType(typeName) || !isCreatableUserKnobType(typeName, dimension)) {
         return fail("A user parameter cannot be changed to type " + typeName + " with " + std::to_string(dimension) + " dimension(s).");
@@ -1487,6 +1721,13 @@ changeUserKnobType(KnobHolder* holder,
         serialization.userProperties.isRectangle = false;
         serialization.userProperties.valueIsNormalized.clear();
         serialization.userProperties.dimensionNames.clear();
+        resizeIfUniform(&serialization.userProperties.increments, dimension);
+        resizeIfUniform(&serialization.userProperties.decimals, dimension);
+        serialization.userProperties.matrixRows = 0;
+        serialization.userProperties.matrixColumns = 0;
+        serialization.userProperties.matrixRowLabels.clear();
+        serialization.userProperties.matrixColumnLabels.clear();
+        serialization.userProperties.dimensionRanges.clear();
     } else {
         serialization.userProperties = Serialization::KnobUserPropertiesSerialization();
     }
@@ -1720,7 +1961,7 @@ pasteUserKnobs(KnobHolder* holder,
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
         if (error) {
-            *error = "Parameters can only be pasted into a user page or group of this node.";
+            *error = "Parameters can only be pasted into a user page or group of the holder being edited.";
         }
 
         return created;
@@ -1785,10 +2026,10 @@ copyKnobToHolder(KnobHolder* holder,
         return KnobIPtr();
     };
     if (!holder || !source || (source->getHolder() == holder)) {
-        return fail("Only a parameter of another node can be copied.");
+        return fail("Only a parameter held elsewhere can be copied.");
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
-        return fail("A parameter can only be copied into a user page or group of this node.");
+        return fail("A parameter can only be copied into a user page or group of the holder being edited.");
     }
 
     Serialization::KnobSerialization serialization;
@@ -1810,9 +2051,7 @@ copyKnobToHolder(KnobHolder* holder,
     UserKnobsUndoScope undo(holder, "Copy parameter " + name);
     KnobIPtr container = parent;
     if (!container) {
-        std::list<KnobPage*> pages;
-        holder->getUserPages(pages);
-        container = pages.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : pages.front()->shared_from_this();
+        container = defaultUserPage(holder);
     }
     KnobIPtr knob = createUserKnobFromSerialization(holder, serialization);
     if (!knob) {
@@ -1862,6 +2101,16 @@ renameUserKnobInExpression(KnobHolder* holder,
 {
     NodePtr node = nodeOfHolder(holder);
     if (!node) {
+        Project* project = dynamic_cast<Project*>(holder);
+        if (project && project->getApp()) {
+            // A project knob is reached through the app object, or through its alias root.
+            std::set<std::string> projectOwners;
+            projectOwners.insert("root");
+            projectOwners.insert("app");
+            projectOwners.insert(project->getApp()->getAppIDString());
+
+            return renameKnobInExpressionCode(expression, oldName, newName, projectOwners);
+        }
         // Without a node there is no owner name for the code to be parsed against.
         std::string ret = expression;
         for (std::size_t pos = ret.find(oldName); pos != std::string::npos; pos = ret.find(oldName, pos + newName.size())) {

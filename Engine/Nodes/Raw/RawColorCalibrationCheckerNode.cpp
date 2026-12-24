@@ -163,7 +163,7 @@ void
 RawColorCalibrationOp::createCheckerKnobs(KnobHolder* knobHolder,
                                           const KnobPagePtr& page)
 {
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(knobHolder, EffectInstance::tr("Calibrate With a Color Checker").toStdString());
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(knobHolder, EffectInstance::tr("Checker").toStdString());
     group->setName(kRawColorCalibrationGroupChecker);
     group->setHintToolTip(EffectInstance::tr("Use a color checker target to autoset CAT and channels. Place the four corners on the "
                                              "chart's guides in the viewer, then Calibrate.")
@@ -188,7 +188,7 @@ RawColorCalibrationOp::createCheckerKnobs(KnobHolder* knobHolder,
     for (int o = 0; o < (int)Optimization::Last; ++o) {
         optimizations.push_back(ChoiceOption(kOptimizationIds[o], optimizationLabel((Optimization)o), std::string()));
     }
-    KnobChoicePtr optimize = AppManager::createKnob<KnobChoice>(knobHolder, EffectInstance::tr("Optimize For").toStdString());
+    KnobChoicePtr optimize = AppManager::createKnob<KnobChoice>(knobHolder, EffectInstance::tr("Optimize").toStdString());
     optimize->setName(kRawColorCalibrationParamCheckerOptimize);
     optimize->setHintToolTip(EffectInstance::tr("Choose the colors that will be optimized with higher priority.\n"
                                                 "Neutral colors gives the lowest average delta E but a high maximum delta E.\n"
@@ -247,7 +247,7 @@ RawColorCalibrationOp::createCheckerKnobs(KnobHolder* knobHolder,
         checkerCorners[i] = corner;
 
         // The corner pin interact draws only the corners these enable.
-        KnobBoolPtr enable = AppManager::createKnob<KnobBool>(knobHolder, cornerLabels[i].toStdString());
+        KnobBoolPtr enable = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("Corner Enable%1").arg(i + 1).toStdString());
         enable->setName(std::string(kRawColorCalibrationParamCheckerCornerEnable) + std::to_string(i + 1));
         enable->setDefaultValue(true);
         enable->setSecretByDefault(true);
@@ -290,7 +290,7 @@ RawColorCalibrationOp::createCheckerKnobs(KnobHolder* knobHolder,
     KnobButtonPtr calibrateKnob = AppManager::createKnob<KnobButton>(knobHolder, EffectInstance::tr("Calibrate").toStdString());
     calibrateKnob->setName(kRawColorCalibrationParamCalibrate);
     calibrateKnob->setHintToolTip(EffectInstance::tr("Compute the illuminant and the channel mix that map the chart onto its reference "
-                                                     "and set them in the node, with Override File Defaults on.")
+                                                     "and set them in the node, with Override on.")
                                       .toStdString());
     calibrateKnob->setEvaluateOnChange(false);
     calibrateKnob->setAddNewLine(false);

@@ -274,6 +274,17 @@ TEST(MoonRayAovs, KeepsMoonRaysTextForEachPrimOnce)
     EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo), /World/Ground (another problem)"), warning);
 }
 
+TEST(MoonRayAovs, DropsMoonRaysRepeatCountFromTheReason)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> notices;
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: (3 times) unknown Rprim type foo"));
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: unknown Rprim type foo"));
+
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
+    EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo)"), warning);
+}
+
 TEST(MoonRayAovs, DropsOnlyTheFrameHoldPrimvarNoticesThatAreNotTranslated)
 {
     const PXR_NS::UsdStageRefPtr stage = lightStage();
@@ -314,10 +325,41 @@ TEST(MoonRayAovs, NamesTheTextureFilesNotThePrimsTheyShade)
     EXPECT_TRUE(MoonRayAovs::errorText(stage, notices).empty());
 }
 
+// A scene object's own notice, as the render process forwards it, is of the prim it is named after.
+TEST(MoonRayAovs, NamesThePrimASceneObjectsNoticeIsWordedAround)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> notices;
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "UsdUVTexture(\"/World/Looks/Red/Surface.rgb\"): FATAL: failed to open texture file \"\" ()"));
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "Bad(\"no path\"): not a prim"));
+
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
+    EXPECT_NE(std::string::npos, warning.find("materials")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("/World/Looks/Red/Surface")) << warning;
+    EXPECT_EQ(std::string("Bad(\"no path\"): not a prim"), MoonRayAovs::errorText(stage, notices));
+}
+
 TEST(MoonRayAovs, NothingToSayForACleanRender)
 {
     const PXR_NS::UsdStageRefPtr stage = lightStage();
 
     EXPECT_TRUE(MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), std::vector<MoonRayAovs::Notice>()).empty());
     EXPECT_TRUE(MoonRayAovs::errorText(stage, std::vector<MoonRayAovs::Notice>()).empty());
+}
+
+// What the delegate could not take of each material is one line per material, every part named.
+TEST(MoonRayAovs, NamesWhatEachMaterialCouldNotTake)
+{
+    EXPECT_TRUE(MoonRayAovs::rejectionText(PXR_NS::VtDictionary()).empty());
+
+    PXR_NS::VtDictionary rejections;
+    rejections["/Looks/A"] = PXR_NS::VtValue(std::vector<std::string> { "Dwa.bogus: DwaBaseMaterial has no such attribute", "Dwa.specular_model: no choice is named 'sideways'" });
+    rejections["/Looks/B"] = PXR_NS::VtValue(std::vector<std::string> { "Ghost: MoonRay has no shader NoSuchShader" });
+    rejections["/Looks/Clean"] = PXR_NS::VtValue(std::vector<std::string>());
+    PXR_NS::VtDictionary stats;
+    stats["natron:materialRejections"] = PXR_NS::VtValue(rejections);
+
+    EXPECT_EQ("MoonRay could not take all of the material /Looks/A: Dwa.bogus: DwaBaseMaterial has no such attribute; Dwa.specular_model: no choice is named 'sideways'.\n"
+              "MoonRay could not take all of the material /Looks/B: Ghost: MoonRay has no shader NoSuchShader.",
+              MoonRayAovs::rejectionText(stats));
 }

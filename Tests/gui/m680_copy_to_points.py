@@ -1,6 +1,6 @@
 """GeoCopyToPoints: the Target Attributes rules table, Reset Attributes, Pack And Instance, Display As and the piece knobs.
 
-Graph: GeoPrimitive cube (Source, input 0) and GeoPrimitive grid (Target points, input 1) -> GeoCopyToPoints -> Viewer.
+Graph: GeoPrimitive cube (Prototype, input 0) and GeoPrimitive grid (Points, input 1) -> GeoCopyToPoints -> Viewer.
 The node's settings panel is opened and the KnobGuiAttributeRules table (a TableView) found in it.
 
 Checks:
@@ -13,7 +13,7 @@ Checks:
   - Pack And Instance with each Display As and the Pivot choices cook without a scene error and keep the scene
     drawn (Display As hidden draws nothing, so only the absence of an error is checked);
   - Use Piece Attribute with a piece attribute the points lack shows an error, and cooks cleanly again once two
-    GeoAttribCreate nodes add that attribute to the target points and the source primitives.
+    GeoAttribCreate nodes add that attribute to the Points input's points and the Prototype's primitives.
 
 The screenshot m680-copy-to-points-table.png of the settings panel goes to $NATRON_GUI_TEST_OUT (default
 build/gui-test-out/). Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -90,11 +90,11 @@ try:
 
     def add_variant(node, attribute_class):
         """Makes node write an integer attribute variant = 0 of attribute_class."""
-        node.getParam("name1").setValue("variant")
-        node.getParam("class1").setValue(attribute_class)
-        node.getParam("type1").setValue(TYPE_INTEGER)
-        node.getParam("writeValues1").setValue(True)
-        node.getParam("value1").setValue(0.)
+        node.getParam("attribute1Name").setValue("variant")
+        node.getParam("attribute1Class").setValue(attribute_class)
+        node.getParam("attribute1Type").setValue(TYPE_INTEGER)
+        node.getParam("attribute1WriteValues").setValue(True)
+        node.getParam("attribute1Value").setValue(0.)
 
     def decode(text):
         """The rows of a KnobTable value: one list of cell strings per row."""

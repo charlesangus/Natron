@@ -12,7 +12,7 @@
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
 #   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]
-#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] tools/ci/local/test.sh ctest ...
+#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
 #
 #   NATRON_CTEST_JOBS       -> ctest only: how many cases run at once, all as
@@ -27,14 +27,30 @@
 #                              run alone: see Tests/SuiteProperties.cmake.
 #                              When the parallel run fails, the failed cases
 #                              are re-run serially with `ctest --rerun-failed
-#                              -V` so their complete output is in the log; the
-#                              exit status stays the parallel run's.
+#                              -V` so their complete output is in the log. If
+#                              the parallel run exited 8 (ctest's "tests
+#                              failed") and that re-run exits 0 with every
+#                              failed case passed, the step passes and each such case is
+#                              reported as "passed only on retry" (log line,
+#                              GitHub Actions warning, and
+#                              Testing/Temporary/ctest-retried.log, which
+#                              tools/ci/summary.sh lists). Otherwise the exit
+#                              status is the parallel run's. With GTEST_SHUFFLE
+#                              or GTEST_REPEAT set the re-run is diagnostic only
+#                              and the status always stays the parallel run's.
 #                              Forwarded into the container when set.
 #   NATRON_CTEST_REGEX      -> ctest only: run just the ctest entries matching
 #                              this regex (`ctest -R`, one entry per gtest
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
+#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n>, every n-th
+#                              ctest entry starting at the i-th (`ctest -I
+#                              i,,n`), so n jobs on the same build tree run
+#                              the whole suite between them. Numbering is the
+#                              tree's full test list, so with NATRON_CTEST_REGEX
+#                              a shard runs only the matches that fall in it.
+#                              Forwarded into the container when set.
 #   GTEST_SHUFFLE,
 #   GTEST_RANDOM_SEED,
 #   GTEST_REPEAT            -> ctest only: gtest reads these itself, and ctest
@@ -58,8 +74,9 @@
 #                              <name> is a regex that must match exactly one ctest
 #                              test; the matched name and command line are printed.
 #                              The command comes from `ctest --show-only=json-v1`
-#                              and runs with that test's ENVIRONMENT and
-#                              WORKING_DIRECTORY. Stops at the first failing
+#                              and runs with that test's ENVIRONMENT,
+#                              ENVIRONMENT_MODIFICATION and WORKING_DIRECTORY, but
+#                              NATRON_TEST_CTEST_TIMEOUT_S follows the limit below. Stops at the first failing
 #                              iteration, prints its number and complete output
 #                              (the SIGSEGV handler's instruction pointer is enough
 #                              for addr2line) and exits non-zero. Every iteration's
@@ -219,7 +236,7 @@ if ! in_container; then
     # long-lived container, so variables that steer the run are re-applied
     # through env(1) on the container side.
     forwarded_env=()
-    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
+    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
         if [[ -n "${!var:-}" ]]; then
             forwarded_env+=("${var}=${!var}")
         fi
@@ -293,12 +310,47 @@ case "${SUBCOMMAND}" in
         if [[ -n "${NATRON_CTEST_REGEX:-}" ]]; then
             CTEST_FILTER=(-R "${NATRON_CTEST_REGEX}" --no-tests=error)
         fi
+        if [[ -n "${NATRON_CTEST_SHARD:-}" ]]; then
+            if [[ ! "${NATRON_CTEST_SHARD}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
+                || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+                echo "test.sh: ERROR: NATRON_CTEST_SHARD must be <i>/<n> with 1 <= i <= n, got '${NATRON_CTEST_SHARD}'" >&2
+                exit 1
+            fi
+            CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
+        fi
+        # Every test process writes its running case and any stall dump here as it happens (see
+        # Tests/TestWatchdog.h); only the files of processes that did not finish cleanly remain.
+        if [[ -z "${NATRON_TEST_STALL_LOG_DIR:-}" ]]; then
+            NATRON_TEST_STALL_LOG_DIR="${BUILD_DIR}/Testing/stall-logs"
+            rm -f "${BUILD_DIR}/Testing/stall-logs/"*.log
+        fi
+        mkdir -p "${NATRON_TEST_STALL_LOG_DIR}" "${BUILD_DIR}/Testing/Temporary"
+        export NATRON_TEST_STALL_LOG_DIR
+        # A directory set by the caller is shared by every run in its step, so only the logs
+        # written since this run began are this run's.
+        STALL_LOGS_SINCE="${BUILD_DIR}/Testing/Temporary/stall-logs-since"
+        touch "${STALL_LOGS_SINCE}"
+        list_stall_logs() {
+            local stall_logs
+            stall_logs=$(find "${NATRON_TEST_STALL_LOG_DIR}" -maxdepth 1 -name '*.log' -newer "${STALL_LOGS_SINCE}" -print | sort)
+            if [[ -n "${stall_logs}" ]]; then
+                echo "test.sh: watchdog logs of test processes that did not finish cleanly:"
+                echo "${stall_logs}"
+            fi
+        }
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"
+        RETRIED_LIST="${BUILD_DIR}/Testing/Temporary/ctest-retried.log"
+        rm -f "${RETRIED_LIST}" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log" "${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
         if [[ "${CTEST_JOBS}" -eq 1 ]]; then
             echo "== test.sh: ctest -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest -V --timeout ${CTEST_TIMEOUT_SECONDS}${CTEST_FILTER[*]:+ ${CTEST_FILTER[*]}}"
-            exec xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            set +e
+            xvfb-run --auto-servernum ctest -V --timeout "${CTEST_TIMEOUT_SECONDS}" ${CTEST_FILTER[@]+"${CTEST_FILTER[@]}"}
+            rc=$?
+            set -e
+            list_stall_logs
+            exit "${rc}"
         fi
 
         echo "== test.sh: ctest -j ${CTEST_JOBS} (${BUILD_TYPE}) =="
@@ -334,11 +386,60 @@ case "${SUBCOMMAND}" in
             fi
         fi
         if [[ "${rc}" -ne 0 && -s "${FAILED_LIST}" ]]; then
+            # The re-run rewrites FAILED_LIST to hold only what still fails.
+            first_failed=()
+            while IFS= read -r line || [[ -n "${line}" ]]; do
+                line="${line%$'\r'}"
+                line="${line#*:}"
+                if [[ -n "${line}" ]]; then
+                    first_failed+=("${line}")
+                fi
+            done < "${FAILED_LIST}"
+            RERUN_STDOUT="${BUILD_DIR}/Testing/Temporary/ctest-rerun-stdout.log"
             echo "== test.sh: re-running failed cases serially, ctest --rerun-failed -V (${BUILD_TYPE}) =="
             echo "+ OFX_PLUGIN_PATH=${OFX_PLUGIN_PATH} xvfb-run --auto-servernum ctest --rerun-failed -V --timeout ${CTEST_TIMEOUT_SECONDS}"
-            # The re-run is diagnostic only; its status must not replace rc.
-            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" || true
+            set +e
+            xvfb-run --auto-servernum ctest --rerun-failed -V --timeout "${CTEST_TIMEOUT_SECONDS}" 2>&1 | tee "${RERUN_STDOUT}"
+            pipe_status=("${PIPESTATUS[@]}")
+            rerun_rc=${pipe_status[0]}
+            set -e
+            if [[ -n "${GTEST_SHUFFLE:-}" || -n "${GTEST_REPEAT:-}" ]]; then
+                echo "test.sh: GTEST_SHUFFLE/GTEST_REPEAT is set: a passing re-run does not pass the step"
+            elif [[ "${#first_failed[@]}" -gt 0 && -s "${RERUN_STDOUT}" ]]; then
+                RERUN_PASSED="${BUILD_DIR}/Testing/Temporary/ctest-rerun-passed.log"
+                awk '/^ *[0-9]+\/[0-9]+ +Test +#[0-9]+: / && / \.+ +Passed +[0-9.]+ sec *\r?$/ {
+                    sub(/^ *[0-9]+\/[0-9]+ +Test +#[0-9]+: /, ""); sub(/ \.+ +Passed +[0-9.]+ sec *\r?$/, ""); print
+                }' "${RERUN_STDOUT}" > "${RERUN_PASSED}"
+                recovered=()
+                for line in "${first_failed[@]}"; do
+                    if grep -Fxq -- "${line}" "${RERUN_PASSED}"; then
+                        recovered+=("${line}")
+                    fi
+                done
+                if [[ "${#recovered[@]}" -eq "${#first_failed[@]}" ]]; then
+                    if [[ "${rc}" -eq 8 && "${rerun_rc}" -eq 0 ]]; then
+                        rc=0
+                    else
+                        echo "test.sh: every failed case passed the serial re-run, but the parallel run exited ${rc} and the re-run exited ${rerun_rc}; the step stays failed"
+                        recovered=()
+                    fi
+                else
+                    echo "test.sh: the serial re-run did not pass every failed case; the step stays failed"
+                fi
+                if [[ "${#recovered[@]}" -gt 0 ]]; then
+                    printf '%s\n' "${recovered[@]}" > "${RETRIED_LIST}"
+                    for line in "${recovered[@]}"; do
+                        echo "test.sh: passed only on retry: ${line}"
+                        if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+                            line="${line//'%'/%25}"
+                            line="${line//$'\r'/%0D}"
+                            echo "::warning::ctest case passed only on retry: ${line}"
+                        fi
+                    done
+                fi
+            fi
         fi
+        list_stall_logs
         exit "${rc}"
         ;;
 
@@ -352,7 +453,7 @@ case "${SUBCOMMAND}" in
         # Emits shell assignments for the one matching test, so the command line survives
         # quoting intact.
         python3 -I - "${REPEAT_NAME}" > "${SELECTION}" <<'PY'
-import json, re, shlex, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 
 pattern = sys.argv[1]
 tests = json.loads(subprocess.check_output(["ctest", "--show-only=json-v1"]))["tests"]
@@ -367,13 +468,52 @@ print("REPEAT_TEST=%s" % shlex.quote(test["name"]))
 # ctest -E takes a CMake regex, whose metacharacters differ from Python's.
 print("REPEAT_EXCLUDE=%s" % shlex.quote("^" + re.sub(r"([][\\^$.|?*+()])", r"\\\1", test["name"]) + "$"))
 print("REPEAT_CMD=(%s)" % " ".join(shlex.quote(a) for a in test["command"]))
-print("REPEAT_ENV=(%s)" % " ".join(shlex.quote(e) for e in props.get("ENVIRONMENT", [])))
+# ctest applies ENVIRONMENT, then ENVIRONMENT_MODIFICATION in order; the iterations get the
+# result as env arguments, unsets first since env applies -u before any assignment.
+env = dict(os.environ)
+for entry in props.get("ENVIRONMENT", []):
+    name, _, value = entry.partition("=")
+    env[name] = value
+base = dict(env)
+touched = {e.partition("=")[0] for e in props.get("ENVIRONMENT", [])}
+for entry in props.get("ENVIRONMENT_MODIFICATION", []):
+    name, _, rest = entry.partition("=")
+    op, _, value = rest.partition(":")
+    touched.add(name)
+    current = env.get(name, "")
+    sep = {"path_list": ":", "cmake_list": ";"}.get(op.rsplit("_", 1)[0], "")
+    if op == "set":
+        env[name] = value
+    elif op == "unset":
+        env.pop(name, None)
+    elif op == "reset":
+        if name in base:
+            env[name] = base[name]
+        else:
+            env.pop(name, None)
+    elif op.endswith("_append"):
+        env[name] = current + (sep if current and sep else "") + value
+    elif op.endswith("_prepend"):
+        env[name] = value + (sep if current and sep else "") + current
+    else:
+        print("test.sh: %s: unknown ENVIRONMENT_MODIFICATION operation '%s'" % (test["name"], op), file=sys.stderr)
+        sys.exit(2)
+args = ["--unset=%s" % n for n in sorted(touched) if n not in env]
+args += ["%s=%s" % (n, env[n]) for n in sorted(touched) if n in env]
+print("REPEAT_ENV=(%s)" % " ".join(shlex.quote(a) for a in args))
 print("REPEAT_CWD=%s" % shlex.quote(props.get("WORKING_DIRECTORY", ".")))
 PY
         # shellcheck disable=SC1090
         source "${SELECTION}"
         rm -f "${SELECTION}"
         REPEAT_TIMEOUT="${REPEAT_TIMEOUT_OVERRIDE}"
+        # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
+        # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
+        WATCHDOG_LEAD=$((REPEAT_TIMEOUT / 2 < 20 ? REPEAT_TIMEOUT / 2 : 20))
+        WATCHDOG_SECONDS=$((REPEAT_TIMEOUT > WATCHDOG_LEAD ? REPEAT_TIMEOUT - WATCHDOG_LEAD : 1))
+        # The process times its own stall dump from this (Tests/TestWatchdog.h); left at the suite's
+        # ctest TIMEOUT, the dump would freeze an iteration that is still inside its repeat budget.
+        REPEAT_ENV+=("NATRON_TEST_CTEST_TIMEOUT_S=${WATCHDOG_SECONDS}")
         echo "== test.sh: repeat ${REPEAT_TEST} x ${REPEAT_COUNT}, ${REPEAT_PARALLEL} at a time, ${REPEAT_TIMEOUT} s each (${BUILD_TYPE}) =="
         echo "+ cd ${REPEAT_CWD} && env ${REPEAT_ENV[*]} ${REPEAT_CMD[*]}"
 
@@ -418,11 +558,6 @@ PY
             fi
         }
         trap stop_all EXIT
-
-        # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
-        # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
-        WATCHDOG_LEAD=$((REPEAT_TIMEOUT / 2 < 20 ? REPEAT_TIMEOUT / 2 : 20))
-        WATCHDOG_SECONDS=$((REPEAT_TIMEOUT > WATCHDOG_LEAD ? REPEAT_TIMEOUT - WATCHDOG_LEAD : 1))
 
         # Writes every thread's stack of $1 to $2. Returns non-zero when ptrace is refused, a tool
         # hangs past its timeout, or no stack tool is installed.

@@ -27,24 +27,34 @@
 
 #include <algorithm> // min, max
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
-#include <QSize>
-#include <QPainter>
 #include <QApplication>
 #include <QGraphicsScene>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPainterPathStroker>
+#include <QSize>
 
 #include "Engine/Image.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
 #include "Global/Enums.h"
+#include "Gui/ConnectorLayout.h"
 #include "Gui/DotGui.h"
 #include "Gui/EdgeLabelMetrics.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
+#include "Gui/PortListLayout.h"
 
 #ifndef M_PI
 #define M_PI        3.14159265358979323846264338327950288   /* pi             */
@@ -118,7 +128,6 @@ struct EdgePrivate
     Edge* _publicInterface;
     bool isOutputEdge;
     int inputNb;
-    double angle;
     NodeGraphSimpleTextItem* label;
     EdgeLabelMetrics labelMetrics;
     QPolygonF arrowHead;
@@ -130,6 +139,7 @@ struct EdgePrivate
     bool useHighlight;
     bool useSelected;
     bool hoverHighlight;
+    EdgeConnectorHighlightEnum connectorHighlight;
     bool hiddenByPreview;
     bool paintWithDash;
     bool optional;
@@ -143,6 +153,13 @@ struct EdgePrivate
     bool hasKindTint;
     QColor kindTint;
     QPointF middlePoint; //updated only when dest && source are valid
+    bool isPipe;
+    QPainterPath pipe;
+    QColor pipeSourceColor;
+    QColor pipeDestColor;
+    // The two ends' type classes differ, so the pipe fades from one colour to the other.
+    bool pipeConverts;
+    bool pipeArray;
     // The full circle of the output nub, drawn as its lower half; null unless this is an output
     // stub laid out in the Nub style and not being dragged.
     QRectF nubRect;
@@ -155,12 +172,10 @@ struct EdgePrivate
     double ringStrokeWidth;
 
     EdgePrivate(Edge* publicInterface,
-                int inputNb,
-                double angle)
+                int inputNb)
         : _publicInterface(publicInterface)
         , isOutputEdge(inputNb == -1)
         , inputNb(inputNb)
-        , angle(angle)
         , label(NULL)
         , arrowHead()
         , dest()
@@ -171,6 +186,7 @@ struct EdgePrivate
         , useHighlight(false)
         , useSelected(false)
         , hoverHighlight(false)
+        , connectorHighlight(eEdgeConnectorHighlightNone)
         , hiddenByPreview(false)
         , paintWithDash(false)
         , optional(false)
@@ -184,6 +200,12 @@ struct EdgePrivate
         , hasKindTint(false)
         , kindTint()
         , middlePoint()
+        , isPipe(false)
+        , pipe()
+        , pipeSourceColor()
+        , pipeDestColor()
+        , pipeConverts(false)
+        , pipeArray(false)
         , nubRect()
         , ringRect()
         , ringHit()
@@ -195,11 +217,10 @@ struct EdgePrivate
 };
 
 Edge::Edge(int inputNb_,
-           double angle_,
-           const NodeGuiPtr & dest_,
-           QGraphicsItem *parent)
+           const NodeGuiPtr& dest_,
+           QGraphicsItem* parent)
     : QGraphicsLineItem(parent)
-    , _imp( new EdgePrivate(this, inputNb_, angle_) )
+    , _imp(new EdgePrivate(this, inputNb_))
 {
     _imp->dest = dest_;
 
@@ -236,10 +257,10 @@ EdgePrivate::initLabel()
     }
 }
 
-Edge::Edge(const NodeGuiPtr & src,
-           QGraphicsItem *parent)
+Edge::Edge(const NodeGuiPtr& src,
+           QGraphicsItem* parent)
     : QGraphicsLineItem(parent)
-    , _imp( new EdgePrivate(this, -1, M_PI_2) )
+    , _imp(new EdgePrivate(this, -1))
 {
     _imp->source = src;
     assert(src);
@@ -343,12 +364,6 @@ Edge::hasSource() const
 }
 
 void
-Edge::setAngle(double a)
-{
-    _imp->angle = a;
-}
-
-void
 Edge::setLabel(const QString &label)
 {
     _imp->label->setText(label);
@@ -392,7 +407,19 @@ Edge::selectionColorWithAlpha(int alpha)
 bool
 Edge::isBendPointVisible() const
 {
-    return _imp->paintBendPoint;
+    return _imp->paintBendPoint && !_imp->isPipe;
+}
+
+bool
+Edge::isPipe() const
+{
+    return _imp->isPipe;
+}
+
+QPainterPath
+Edge::getPipePath() const
+{
+    return _imp->isPipe ? _imp->pipe : QPainterPath();
 }
 
 bool
@@ -441,6 +468,10 @@ Edge::computeVisibility() const
 
     // A deactivated node keeps its edges in the scene, hidden until the node is shown again.
     if (!dst->isVisibleTo(dst->parentItem())) {
+        return false;
+    }
+
+    if (!_imp->isOutputEdge && !_imp->source.lock() && dynamic_cast<PortListLayout*>(dst->getConnectorLayout())) {
         return false;
     }
 
@@ -523,6 +554,31 @@ Edge::isHoverHighlighted() const
 }
 
 void
+Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+{
+    NodeGuiPtr owner = _imp->isOutputEdge ? _imp->source.lock() : _imp->dest.lock();
+    NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
+    // Set on every call: an edge built after the last call has no data yet.
+    setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
+    setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
+    setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+    QString state;
+    if (highlight == eEdgeConnectorHighlightHalo) {
+        state = QString::fromUtf8("halo");
+    } else if (highlight == eEdgeConnectorHighlightDimmed) {
+        state = QString::fromUtf8("dimmed");
+    }
+    setData(kConnectorHighlightDataKey, state);
+    if (_imp->connectorHighlight == highlight) {
+        return;
+    }
+    // A halo widens the pen, and so the bounding rect.
+    prepareGeometryChange();
+    _imp->connectorHighlight = highlight;
+    appearanceChanged();
+}
+
+void
 Edge::setHiddenByPreview(bool hidden)
 {
     if (_imp->hiddenByPreview == hidden) {
@@ -576,6 +632,81 @@ makeEdges(const QRectF & bbox,
                              topLeft.y() ) );
 }
 
+static QColor
+pipeColor(PortTypeClass typeClass)
+{
+    const PortColor color = portTypeColor(typeClass);
+
+    return QColor(color.r, color.g, color.b);
+}
+
+bool
+Edge::buildPipe(const NodeGuiPtr& source,
+                const NodeGuiPtr& dest)
+{
+    if (!source || !dest || _imp->isOutputEdge) {
+        return false;
+    }
+    PortListLayout* sourceLayout = dynamic_cast<PortListLayout*>(source->getConnectorLayout());
+    PortListLayout* destLayout = dynamic_cast<PortListLayout*>(dest->getConnectorLayout());
+    if (!sourceLayout || !destLayout) {
+        return false;
+    }
+
+    const std::string outputName = destLayout->outputNameForInput(_imp->inputNb);
+    const ConnectorAnchor sourceAnchor = sourceLayout->outputAnchor(outputName, this);
+    const ConnectorAnchor destAnchor = destLayout->inputAnchor(_imp->inputNb, this);
+    const QPointF start = sourceAnchor.point;
+    const QPointF end = destAnchor.point;
+    const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
+
+    prepareGeometryChange();
+    QPainterPath path(start);
+    path.cubicTo(start + sourceAnchor.tangent * reach, end + destAnchor.tangent * reach, end);
+    _imp->pipe = path;
+    _imp->isPipe = true;
+    setLine(QLineF(end, start));
+    _imp->middlePoint = _imp->pipe.pointAtPercent(0.5);
+    _imp->arrowHead.clear();
+    _imp->paintBendPoint = false;
+    _imp->bendPointHiddenAutomatically = false;
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
+    if (_imp->label) {
+        _imp->label->hide();
+        _imp->enoughSpaceToShowLabel = false;
+    }
+
+    NetworkNode* sourceNetwork = sourceLayout->getNetworkNode();
+    NetworkNode* destNetwork = destLayout->getNetworkNode();
+    const OutputPortDescriptor* output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
+    if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
+        output = &sourceNetwork->getOutputPorts().front();
+    }
+    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
+    const PortTypeClass sourceClass = output ? output->typeClass : PortTypeClass::Custom;
+    const PortTypeClass destClass = input ? input->typeClass : sourceClass;
+    _imp->pipeSourceColor = pipeColor(sourceClass);
+    _imp->pipeDestColor = pipeColor(destClass);
+    _imp->pipeConverts = (sourceClass != destClass);
+    _imp->pipeArray = output ? output->array : false;
+
+    reportGeometryToGraph(this);
+
+    return true;
+} // Edge::buildPipe
+
+void
+Edge::dropPipe()
+{
+    if (!_imp->isPipe) {
+        return;
+    }
+    prepareGeometryChange();
+    _imp->isPipe = false;
+    _imp->pipe = QPainterPath();
+}
+
 void
 Edge::initLine()
 {
@@ -599,9 +730,28 @@ Edge::initLineNow()
         return;
     }
 
+    if (buildPipe(source, dest)) {
+        return;
+    }
+    if (_imp->isPipe) {
+        prepareGeometryChange();
+        _imp->isPipe = false;
+        _imp->pipe = QPainterPath();
+    }
+
     double sc = scale();
-    QRectF sourceBBOX = source ? mapFromItem(source.get(), source->outlineBoundingRect()).boundingRect() : QRectF(0, 0, 1, 1);
-    QRectF destBBOX = dest ? mapFromItem(dest.get(), dest->outlineBoundingRect()).boundingRect() : QRectF(0, 0, 1, 1);
+    ConnectorAnchor sourceAnchor;
+    ConnectorAnchor destAnchor;
+    if (source) {
+        assert(source->getConnectorLayout());
+        sourceAnchor = source->getConnectorLayout()->outputAnchor(std::string(), this);
+    }
+    if (dest) {
+        assert(dest->getConnectorLayout());
+        destAnchor = dest->getConnectorLayout()->inputAnchor(_imp->inputNb, this);
+    }
+    QRectF sourceBBOX = source ? sourceAnchor.outline : QRectF(0, 0, 1, 1);
+    QRectF destBBOX = dest ? destAnchor.outline : QRectF(0, 0, 1, 1);
     QSize dstNodeSize;
     QSize srcNodeSize;
     if (dest) {
@@ -621,12 +771,13 @@ Edge::initLineNow()
     const bool sourceIsDot = dynamic_cast<DotGui*>(source.get()) != 0;
     const bool dotRing = nubStyle && sourceIsDot;
     // In the Nub style a node's pipes all leave from the nub's centre, the middle of its bottom
-    // edge. A Dot's pipes leave from its centre in any direction, as in the other styles.
-    const bool fromNub = source && nubStyle && !sourceIsDot;
+    // edge. A Dot's pipes leave from its centre in any direction, as in the other styles. A node
+    // whose outputs are ports has no nub: its pipes leave from the port.
+    const bool fromNub = source && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
     const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
 
     if (dest) {
-        dst = destBBOX.center();
+        dst = destAnchor.point;
     } else if (source && !dest) {
         const double stubLength = TO_DPIY(appPTR->getCurrentSettings()->getOutputStubLength());
         if (dotRing) {
@@ -677,17 +828,17 @@ Edge::initLineNow()
 
     if (source && dest) {
         /// This is a connected edge, either input or output
-        srcpt = fromNub ? bottomCentre : sourceBBOX.center();
+        srcpt = fromNub ? bottomCentre : sourceAnchor.point;
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     } else if (!source && dest) {
         /// The edge is an input edge which is unconnected
-        srcpt = QPointF( dst.x() + (std::cos(_imp->angle) * 100000 * sc),
-                         dst.y() - (std::sin(_imp->angle) * 100000 * sc) );
+        srcpt = QPointF(dst.x() + (destAnchor.tangent.x() * 100000 * sc),
+                        dst.y() + (destAnchor.tangent.y() * 100000 * sc));
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     } else if (source && !dest) {
         /// The edge is an output edge which is unconnected
         // From the nub's centre, so that a pipe dragged out of the nub leaves from there.
-        srcpt = fromNub ? bottomCentre : sourceBBOX.center();
+        srcpt = fromNub ? bottomCentre : sourceAnchor.point;
         setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
     }
 
@@ -776,13 +927,13 @@ Edge::initLineNow()
                                              ( intersection.y() - dst.y() ) * ( intersection.y() - dst.y() ) );
             distToCenter += TO_DPIY( appPTR->getCurrentSettings()->getDisconnectedArrowLength() );
 
-            srcpt = QPointF( dst.x() + (std::cos(_imp->angle) * distToCenter * sc),
-                             dst.y() - (std::sin(_imp->angle) * distToCenter * sc) );
+            srcpt = QPointF(dst.x() + (destAnchor.tangent.x() * distToCenter * sc),
+                            dst.y() + (destAnchor.tangent.y() * distToCenter * sc));
             setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
 
             if (_imp->label) {
                 _imp->labelMetrics.update(_imp->label->text(), _imp->label->font());
-                double cosinus = std::cos(_imp->angle);
+                double cosinus = destAnchor.tangent.x();
                 int yOffset = 0;
                 if (cosinus < 0) {
                     yOffset = -_imp->labelMetrics.width();
@@ -843,6 +994,9 @@ Edge::initLineNow()
     }
 } // initLine
 
+// How much wider than its pen a haloed edge is drawn, in scene units.
+static const double kConnectorHaloExtraWidth = 5.;
+
 // The line's rect grown by the pen width, which holds the line stroked with any cap or join. Item
 // lookups and painting ask for this on every edge, so it cannot afford the path stroking that
 // QGraphicsLineItem::boundingRect() does on each call.
@@ -856,9 +1010,14 @@ strokedLineBounds(const QLineF& line,
 QRectF
 Edge::boundingRect() const
 {
+    if (_imp->isPipe) {
+        const qreal margin = getDrawnPen().widthF();
+
+        return _imp->pipe.boundingRect().adjusted(-margin, -margin, margin, margin);
+    }
     // The arrow head is painted outside the line's own rect, exactly as shape() below already
     // accounts for.
-    QRectF rect = strokedLineBounds(line(), pen().widthF());
+    QRectF rect = strokedLineBounds(line(), pen().widthF() + ((_imp->connectorHighlight == eEdgeConnectorHighlightHalo) ? kConnectorHaloExtraWidth : 0.));
     QRectF headRect = _imp->arrowHead.boundingRect();
 
     if (!headRect.isNull()) {
@@ -992,6 +1151,12 @@ dotRingArcPath(const DotRingGeometry& ring,
 QPainterPath
 Edge::shape() const
 {
+    if (_imp->isPipe) {
+        QPainterPathStroker stroker;
+        stroker.setWidth(getDrawnPen().widthF());
+
+        return stroker.createStroke(_imp->pipe);
+    }
     QPainterPath path = QGraphicsLineItem::shape();
 
     if (_imp->arrowHead.size() == 3) {
@@ -1137,6 +1302,42 @@ pickPriority(const EdgeNearbyCandidate& candidate)
     return candidate.onArrowhead ? 1 : 0;
 }
 
+double
+Edge::dist2ToPath(const QPainterPath& path,
+                  const QPointF& point)
+{
+    double best = -1.;
+    const QList<QPolygonF> polygons = path.toSubpathPolygons();
+
+    for (const QPolygonF& polygon : polygons) {
+        for (int i = 0; (i + 1) < polygon.size(); ++i) {
+            const double d2 = dist2ToSegment(QLineF(polygon[i], polygon[i + 1]), point);
+            if ((best < 0.) || (d2 < best)) {
+                best = d2;
+            }
+        }
+        if ((polygon.size() == 1) && ((best < 0.) || (dist2(polygon[0], point) < best))) {
+            best = dist2(polygon[0], point);
+        }
+    }
+
+    return (best < 0.) ? std::numeric_limits<double>::infinity() : best;
+}
+
+bool
+isEdgeCandidateWithinReach(const QPointF& scenePos,
+                           const EdgeNearbyCandidate& candidate,
+                           double grabRadius,
+                           double danglingGrabRadius,
+                           double* dist2)
+{
+    const double radius = candidate.isDangling ? danglingGrabRadius : grabRadius;
+
+    *dist2 = (candidate.drawnDist2 >= 0.) ? candidate.drawnDist2 : Edge::dist2ToSegment(candidate.line, scenePos);
+
+    return candidate.onArrowhead || !(*dist2 > radius * radius);
+}
+
 int
 pickNearestEdgeCandidate(const QPointF& scenePos,
                          const std::vector<EdgeNearbyCandidate>& candidates,
@@ -1156,9 +1357,8 @@ pickNearestEdgeCandidate(const QPointF& scenePos,
             }
             continue;
         }
-        double d2 = Edge::dist2ToSegment(candidates[i].line, scenePos);
-        double radius = candidates[i].isDangling ? danglingGrabRadius : grabRadius;
-        if (!candidates[i].onArrowhead && (d2 > radius * radius)) {
+        double d2 = 0.;
+        if (!isEdgeCandidateWithinReach(scenePos, candidates[i], grabRadius, danglingGrabRadius, &d2)) {
             continue;
         }
         const int priority = pickPriority(candidates[i]);
@@ -1182,6 +1382,7 @@ pickNearestEdgeCandidate(const QPointF& scenePos,
 void
 Edge::dragSource(const QPointF & src)
 {
+    dropPipe();
     setLine( QLineF(line().p1(), src) );
 
     double a = std::acos( line().dx() / std::max( EDGE_LENGTH_MIN, line().length() ) );
@@ -1205,6 +1406,7 @@ Edge::dragSource(const QPointF & src)
 void
 Edge::dragDest(const QPointF & dst)
 {
+    dropPipe();
     setLine( QLineF( dst, line().p2() ) );
 
     double a = std::acos( line().dx() / std::max( EDGE_LENGTH_MIN, line().length() ) );
@@ -1237,6 +1439,9 @@ Edge::setBendPointVisible(bool visible)
 bool
 Edge::isNearbyBendPoint(const QPointF & scenePoint)
 {
+    if (_imp->isPipe) {
+        return false;
+    }
     assert( _imp->source.lock() && _imp->dest.lock() );
     QPointF pos = mapFromScene(scenePoint);
     if ( ( pos.x() >= (_imp->middlePoint.x() - 10) ) && ( pos.x() <= (_imp->middlePoint.x() + 10) ) &&
@@ -1326,6 +1531,9 @@ Edge::refreshDataKindPenNow(bool force)
     appearanceChanged();
 }
 
+// The opacity of an edge a gesture passes over, beside the ones it offers.
+static const double kConnectorDimmedOpacity = 0.3;
+
 QPen
 Edge::getDrawnPen() const
 {
@@ -1342,16 +1550,30 @@ Edge::getDrawnPen() const
     QColor color;
     // A highlight marks a pipe an edit in progress will change, which matters more than the
     // selection of its node.
-    if (_imp->useHighlight || _imp->hoverHighlight) {
+    if (_imp->useHighlight || _imp->hoverHighlight || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo)) {
         color = selectionColorWithAlpha();
     } else if (_imp->useSelected) {
         color = Qt::white;
     } else if (_imp->useRenderingColor) {
         color = _imp->renderingColor;
+    } else if (_imp->isPipe) {
+        color = _imp->pipeSourceColor;
     } else {
         color = _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
     }
+    if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
+        color.setAlphaF(color.alphaF() * kConnectorDimmedOpacity);
+    }
     myPen.setColor(color);
+    if (_imp->connectorHighlight == eEdgeConnectorHighlightHalo) {
+        myPen.setWidthF(myPen.widthF() + kConnectorHaloExtraWidth);
+    }
+    if (_imp->isPipe) {
+        myPen.setCapStyle(Qt::RoundCap);
+        if (_imp->pipeArray) {
+            myPen.setWidthF(myPen.widthF() * 2.);
+        }
+    }
 
     return myPen;
 }
@@ -1378,6 +1600,29 @@ Edge::paint(QPainter* painter,
 
     QPen myPen = getDrawnPen();
     const QColor color = myPen.color();
+
+    if (_imp->isPipe) {
+        const bool overridden = _imp->useHighlight || _imp->hoverHighlight || _imp->useSelected || _imp->useRenderingColor || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo);
+        if (_imp->pipeConverts && !overridden) {
+            const QPointF start = _imp->pipe.pointAtPercent(0.);
+            const QPointF end = _imp->pipe.pointAtPercent(1.);
+            QLinearGradient gradient(start, end);
+            QColor sourceColor = _imp->pipeSourceColor;
+            QColor destColor = _imp->pipeDestColor;
+            if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
+                sourceColor.setAlphaF(sourceColor.alphaF() * kConnectorDimmedOpacity);
+                destColor.setAlphaF(destColor.alphaF() * kConnectorDimmedOpacity);
+            }
+            gradient.setColorAt(0., sourceColor);
+            gradient.setColorAt(1., destColor);
+            myPen.setBrush(gradient);
+        }
+        painter->setPen(myPen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawPath(_imp->pipe);
+
+        return;
+    }
 
     if (!_imp->nubRect.isNull()) {
         painter->fillPath(nubPath(_imp->nubRect), color);

@@ -164,7 +164,9 @@ struct TrackMarker::MakeSharedEnabler: public TrackMarker
 TrackMarkerPtr
 TrackMarker::create(const TrackerContextPtr& context)
 {
-    return std::make_shared<TrackMarker::MakeSharedEnabler>(context);
+    // Not make_shared: a knob that outlives the marker keeps a weak reference to it, which would
+    // otherwise keep the marker's whole allocation alive.
+    return TrackMarkerPtr(new TrackMarker::MakeSharedEnabler(context));
 }
 
 TrackMarker::~TrackMarker()
@@ -1283,7 +1285,9 @@ struct TrackMarkerPM::MakeSharedEnabler: public TrackMarkerPM
 TrackMarkerPtr
 TrackMarkerPM::create(const TrackerContextPtr& context)
 {
-    return std::make_shared<TrackMarkerPM::MakeSharedEnabler>(context);
+    // Not make_shared: a knob that outlives the marker keeps a weak reference to it, which would
+    // otherwise keep the marker's whole allocation alive.
+    return TrackMarkerPtr(new TrackMarkerPM::MakeSharedEnabler(context));
 }
 
 

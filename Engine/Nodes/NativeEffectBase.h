@@ -47,7 +47,7 @@
 #include "Engine/Nodes/Image/ImagePipelineSpec.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NodeSpec.h"
-#include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/ViewIdx.h"
 
@@ -55,6 +55,7 @@ NATRON_NAMESPACE_ENTER
 
 class GeoDetailBuilder;
 struct GeoNodeHandle;
+struct GpuPrepareArgs;
 struct GpuQuery;
 struct GpuRenderArgs;
 
@@ -205,6 +206,7 @@ public:
     virtual std::string getInputLabel(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual bool isInputOptional(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual bool isInputMask(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
+    virtual int getMainInput() const OVERRIDE WARN_UNUSED_RETURN;
     virtual DataKindEnum getOutputDataKind() const OVERRIDE WARN_UNUSED_RETURN;
     virtual DataKindEnum getInputDataKind(int inputNb) const OVERRIDE WARN_UNUSED_RETURN;
     virtual std::string getSublabel() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -320,6 +322,31 @@ public:
     virtual bool canRenderOnGpu(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    /**
+     * @brief Whether renderGpu() records draws for this query, which a region can only record on the
+     * graphics queue. A region with any such member records wholly on the graphics queue, so this
+     * must answer as canRenderOnGpu() does, from the query and the node's settings only.
+     **/
+    virtual bool gpuRecordsDraws(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Runs once per region run, before the region uploads or records anything, for work whose results
+     * renderGpu() needs on the host: on the host, or on a context of args.newComputeContext() that it submits and
+     * waits for itself. What it puts in *prepared reaches every renderGpu() call of the run as
+     * GpuRenderArgs::prepared and is held until the run ends. The engine keeps nothing across runs, so a node that
+     * wants to reuse a result caches it in its own state and hands the cached value back. A failure refuses the region,
+     * which then renders on the CPU, where this is not called; one after args.aborted() turned true ends the frame
+     * aborted instead. OK with nothing by default.
+     **/
+    virtual StatusEnum prepareGpu(const GpuPrepareArgs& /*args*/,
+                                  std::shared_ptr<const void>* /*prepared*/) WARN_UNUSED_RETURN
+    {
+        return eStatusOK;
     }
 
     /**
@@ -684,23 +711,6 @@ protected:
                         std::string* errorMessage) WARN_UNUSED_RETURN;
 
     /**
-     * @brief How a node's layer key covers upstream and time: by default the whole upstream stack
-     * and the project frame range.
-     **/
-    struct SceneLayerReads {
-        SceneLayerMemo::Key::UpstreamReadEnum upstream = SceneLayerMemo::Key::eUpstreamReadWholeStack;
-        // For eUpstreamReadFacts: a hash of every upstream fact the author reads.
-        U64 factsDigest = 0;
-        bool frameRange = true;
-        // For an author handed values read before emitSceneLayer(): getSceneLayerKey() taken
-        // before those reads. A knob or project edit after it leaves the layer unmemoized.
-        bool valuesRead = false;
-        SceneLayerMemo::Key valuesReadUnder;
-        // The node's layers form a lineage (SceneLayerMemo::setLineage()).
-        bool lineage = false;
-    };
-
-    /**
      * @brief emitSceneLayer(), keyed on only what reads says the node reads, so an upstream edit
      * re-authors this layer only when something it reads changed. author must read nothing more.
      **/
@@ -749,7 +759,7 @@ private:
     U64 _metadataGeneration;
     U64 _metadataCacheHash; //< the node hash (before the context key is mixed in) every entry was derived under
 
-    SceneLayerMemo _sceneLayerMemo;
+    SceneLayerEmitter _sceneLayer;
 
     mutable std::mutex _sublabelMutex;
     std::string _sublabel;

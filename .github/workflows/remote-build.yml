@@ -3,7 +3,7 @@ name: Remote build
 # The "what ran" part is format('build{0}{1}{2}{3}{4}{5}', ...) where each
 # conditional fragment carries its own leading ", ", so no trailing separator
 # can appear. A from_run dispatch builds nothing and replaces the list.
-run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
+run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
 
 on:
   # A push run builds fast with no tests and no AppImage; it exists to
@@ -57,6 +57,11 @@ on:
         required: false
         type: string
         default: ''
+      repeat_env:
+        description: 'With repeat_test: space-separated NAME=VALUE pairs set for every iteration, NAME starting NATRON_ or GTEST_'
+        required: false
+        type: string
+        default: ''
       cmake_args:
         description: 'Extra CMake arguments, space-separated'
         required: false
@@ -102,6 +107,21 @@ on:
         required: false
         type: boolean
         default: false
+      measure_link_memory:
+        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>); builds a plain -g baseline tree first, which adds a full build'
+        required: false
+        type: boolean
+        default: false
+      measure_split_dwarf:
+        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (adds another full build)'
+        required: false
+        type: boolean
+        default: false
+      deps_mirror_only:
+        description: 'Forbid upstream fallback for pinned build downloads: every job and the dev image build take them from the mirror only'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -114,6 +134,7 @@ env:
   OCIO_CONFIG_VERSION: 2.5
   NATRON_IN_CONTAINER: 1
   PRESET: ${{ inputs.preset || 'fast' }}
+  NATRON_DEPS_MIRROR_ONLY: ${{ inputs.deps_mirror_only && '1' || '' }}
 
 jobs:
   dev-image:
@@ -122,6 +143,8 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/dev-image.yml
+    with:
+      deps_mirror_only: ${{ inputs.deps_mirror_only || false }}
 
   # Builds once; the ctest job and the package job below run off the build tree it uploads.
   remote-build:
@@ -148,7 +171,7 @@ jobs:
       CCACHE_COMPILERCHECK: content
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Debug links are large enough that several at once, beside the compiles, exhaust the runner's memory. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
+      # The debug Tests link peaks near 6.5 GB even with split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY), so two at once beside the compiles would still crowd the runner. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
       NATRON_LINK_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '1' || '' }}
     outputs:
       tree: ${{ steps.upload_tree.outcome }}
@@ -172,6 +195,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -205,6 +230,16 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -214,7 +249,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -241,6 +278,31 @@ jobs:
           if [[ "$(basename "$BUILD_DIR")" != "$PRESET" ]]; then
             ln -sfn "$(basename "$BUILD_DIR")" "build/$PRESET"
           fi
+
+      # Also after a failed build, since a Tests link killed for memory is the case being
+      # measured. Measurement only, so its failure leaves the job's result alone.
+      - name: Measure Tests link memory
+        if: >-
+          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+        continue-on-error: true
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+          SPLIT_DWARF: ${{ inputs.measure_split_dwarf && '1' || '' }}
+        run: >-
+          tools/ci/local/measure-link-memory.sh --build-dir "${BUILD_DIR:-build/$PRESET}"
+          --out build/link-memory ${SPLIT_DWARF:+--split-dwarf}
+
+      - name: Upload Tests link memory table
+        if: >-
+          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: link-memory-debug-${{ github.sha }}
+          path: |
+            build/link-memory/link-memory.md
+            build/link-memory/logs
+          if-no-files-found: warn
+          retention-days: 7
 
       # Runs before the ctest job so they replay the references just recorded.
       - name: Record native goldens
@@ -326,6 +388,7 @@ jobs:
       # A tar because artifacts drop the executable bit. Object files and static archives are
       # only build inputs, and Testing/ holds this job's golden-recording run. An extra-argument
       # build packs its real tree next to the build/<preset> link, which tar stores as a link.
+      # A debug tree's .dwo files must ship: with -gsplit-dwarf they hold its debug info.
       - name: Pack build tree
         if: >-
           (inputs.tests || (inputs.appimage && inputs.preset != 'debug'))
@@ -408,6 +471,16 @@ jobs:
 
       # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -417,7 +490,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -503,13 +578,23 @@ jobs:
             "Result: ${JOB_STATUS:-unknown}" \
             "Artifacts: ${artifacts[*]:-none}"
 
+  # Two shards off one build tree keep each within its step bound. ctest -I's stride splits
+  # the suites in registration order, so neighbouring suites land in different shards; a recent
+  # 1347-suite gate ran about 5095 s and 5189 s. A ctest_regex run has one shard, so it does not
+  # hold a second runner slot.
   ctest:
-    name: Test
+    name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
     needs: [dev-image, remote-build]
     if: >-
       !cancelled() && inputs.tests && !inputs.from_run
       && needs.remote-build.outputs.tree == 'success'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.ctest_regex != '' && '[1]' || '[1, 2]') }}
+    env:
+      SHARD: ${{ matrix.shard }}
     container:
       image: ${{ needs.dev-image.outputs.image }}
       # The live texture tests export through /dev/shm, which Docker sizes at 64m.
@@ -541,6 +626,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS objects
         run: |
@@ -548,6 +635,16 @@ jobs:
           git lfs pull
 
       # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
+        id: asset_recipe
+        run: |
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
+          test -n "$recipe"
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
         with:
@@ -557,7 +654,9 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -603,9 +702,13 @@ jobs:
 
       # Without the step bound, a suite that outlives ctest's own per-suite timeout holds the job
       # until GitHub's six-hour limit. A debug suite runs for about 50 minutes, as in PR CI.
+      # A ctest_regex run is not sharded: its one shard runs every match, so a regex that
+      # matches nothing still fails.
       - name: Run ctest suite
-        timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 45 }}
+        timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
         env:
+          # Must match timeout-minutes: the test processes dump their stacks shortly before it.
+          STEP_TIMEOUT_MINUTES: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           GALLIUM_OVERRIDE_CPU_CAPS: avx
           SHUFFLE_SEEDS: ${{ inputs.shuffle_seeds }}
@@ -622,21 +725,49 @@ jobs:
               exit 1
             fi
           fi
+          if [[ -z "$NATRON_CTEST_REGEX" ]]; then
+            export NATRON_CTEST_SHARD="$SHARD/2"
+          fi
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
-          mkdir -p ctest-logs
+          export NATRON_TEST_STEP_DEADLINE=$(( $(date +%s) + STEP_TIMEOUT_MINUTES * 60 ))
+          # Kept under ctest-logs, so the always-run upload takes the running case and stall dump
+          # of a suite the step bound kills, which ctest itself never prints.
+          export NATRON_TEST_STALL_LOG_DIR="$PWD/ctest-logs/stall-shard${SHARD}"
+          mkdir -p ctest-logs "$NATRON_TEST_STALL_LOG_DIR"
           rc=0
-          tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest.log" || rc=$?
+          tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest-shard${SHARD}.log" || rc=$?
           # Every seed runs even after a failure, so one dispatch reports all of them; the leg
           # fails if any run did.
           for seed in ${SHUFFLE_SEEDS//,/ }; do
             echo "== shuffled ctest run, seed $seed =="
             GTEST_SHUFFLE=1 GTEST_RANDOM_SEED="$seed" tools/ci/local/test.sh ctest "$PRESET" 2>&1 \
-              | tee "ctest-logs/ctest-seed${seed}.log" || rc=$?
+              | tee "ctest-logs/ctest-shard${SHARD}-seed${seed}.log" || rc=$?
           done
           exit "$rc"
 
+      # The GL suites skip and pass when no GL context can be made; REQUIRE_GL turns that into a
+      # failure. They take seconds, so one shard runs them.
+      - name: Run GL suites
+        if: (success() || failure()) && matrix.shard == 1
+        timeout-minutes: 5
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          GALLIUM_OVERRIDE_CPU_CAPS: avx
+          OFX_PLUGIN_PATH: ${{ github.workspace }}/build/assets/Plugins
+          NATRON_TEST_REQUIRE_GL: 1
+        working-directory: build/${{ env.PRESET }}
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/ctest-logs"
+          start=$(date +%s)
+          rc=0
+          xvfb-run --auto-servernum ctest -R '^(GLScheduler|OSGLContext|KnobChangeGLContext|GlHostWrap)$' --no-tests=error \
+            --timeout 240 --output-on-failure 2>&1 | tee "$GITHUB_WORKSPACE/ctest-logs/ctest-gl.log" || rc=$?
+          echo "GL suites wall time: $(( $(date +%s) - start )) s"
+          exit "$rc"
+
       - name: Repeat one ctest case
-        if: (success() || failure()) && inputs.repeat_test != ''
+        if: (success() || failure()) && inputs.repeat_test != '' && matrix.shard == 1
         timeout-minutes: 90
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
@@ -644,9 +775,18 @@ jobs:
           REPEAT_TEST: ${{ inputs.repeat_test }}
           REPEAT_PARALLEL: ${{ inputs.repeat_parallel }}
           REPEAT_TIMEOUT: ${{ inputs.repeat_timeout }}
+          REPEAT_ENV: ${{ inputs.repeat_env }}
         run: |
           set -o pipefail
           mkdir -p ctest-logs
+          read -ra pairs <<<"$REPEAT_ENV"
+          for pair in "${pairs[@]}"; do
+            if [[ ! "$pair" =~ ^(NATRON_|GTEST_)[A-Z0-9_]*= ]]; then
+              echo "::error::repeat_env entry '$pair' is not NATRON_*=VALUE or GTEST_*=VALUE"
+              exit 1
+            fi
+            export "${pair?}"
+          done
           extra=()
           if [[ -n "$REPEAT_PARALLEL" ]]; then
             extra+=(--parallel "$REPEAT_PARALLEL")
@@ -658,14 +798,14 @@ jobs:
             | tee "ctest-logs/ctest-repeat.log"
 
       - name: Run Python bindings smoke test
-        if: success() || failure()
+        if: (success() || failure()) && matrix.shard == 1
         run: tools/ci/local/test.sh smoke "$PRESET"
 
       - name: Upload ctest log
         if: always()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: ctest-log-${{ env.PRESET }}-${{ github.sha }}
+          name: ctest-log-${{ env.PRESET }}-${{ github.sha }}-shard${{ matrix.shard }}
           path: ctest-logs/*
           if-no-files-found: ignore
           retention-days: 1
@@ -673,7 +813,7 @@ jobs:
       # Every iteration's log and, for a hung one, its thread stacks: the repeat step's own log only holds the
       # first failure's output.
       - name: Upload repeat iteration logs
-        if: always() && inputs.repeat_test != ''
+        if: always() && inputs.repeat_test != '' && matrix.shard == 1
         uses: actions/upload-artifact@v7.0.1
         with:
           name: ctest-repeat-${{ env.PRESET }}-${{ github.sha }}
@@ -685,9 +825,11 @@ jobs:
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-        run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA"
+          SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
+        run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
 
-  # Gathers the test logs into the one artifact tools/ci/remote/build.sh downloads.
+  # Gathers the shards' test logs into the one artifact tools/ci/remote/build.sh downloads; each
+  # shard names its files after itself, so they merge without clobbering.
   results:
     name: Collect logs
     needs: [remote-build, ctest]
@@ -697,7 +839,7 @@ jobs:
       - name: Download ctest logs
         uses: actions/download-artifact@v7.0.0
         with:
-          pattern: ctest-log-${{ env.PRESET }}-${{ github.sha }}
+          pattern: ctest-log-${{ env.PRESET }}-${{ github.sha }}-shard*
           merge-multiple: true
           path: ctest-logs
 
@@ -709,6 +851,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # A matrix job's result is a failure when any of its shards failed.
       - name: Require the ctest job to pass
         env:
           RESULT: ${{ needs.ctest.result }}
@@ -736,7 +879,7 @@ jobs:
         run: |
           ci-src/tools/ci/summary.sh legs "Test results · $PRESET" \
             "Build · $PRESET=$BUILD_RESULT" \
-            "Test=$CTEST_RESULT" \
+            "Test · shards=$CTEST_RESULT" \
             "Log artifact=ctest-logs-$PRESET-$GITHUB_SHA"
 
   # Resolves what the GUI jobs run: the script matrix, the commit whose scripts and fixtures they
@@ -916,6 +1059,8 @@ jobs:
         with:
           path: .git/lfs
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
+          restore-keys: |
+            lfs-
 
       - name: Pull LFS fixtures
         if: steps.lfs.outputs.include != ''

@@ -1,0 +1,2 @@
+slang_add_kernel(particles_append Kernels/particleappend.slang ENTRY particles_append REGISTRY NatronGpu)
+slang_add_kernel(particles_append_count Kernels/particleappend.slang ENTRY particles_append_count REGISTRY NatronGpu)

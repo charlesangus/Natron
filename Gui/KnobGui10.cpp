@@ -30,6 +30,7 @@
 #include <stdexcept>
 
 #include <QDebug>
+#include <QPointer>
 #include <QStringList>
 
 #include "Engine/Knob.h"
@@ -320,12 +321,14 @@ KnobGui::onRelinkToGroupsActionTriggered()
     if (!knob || !knob->hasRelinkableGroups()) {
         return;
     }
+    QPointer<KnobGui> self(this);
     StandardButtonEnum reply = Dialogs::questionDialog(tr("Re-link").toStdString(),
                                                        tr("Re-linking will discard this knob's local values and use the linked value.").toStdString(),
                                                        false,
                                                        StandardButtons(eStandardButtonOk | eStandardButtonCancel),
                                                        eStandardButtonOk);
-    if (reply != eStandardButtonOk) {
+    // A live-session op can delete the node, and this knob's panel with it, while the question is open.
+    if (!self || _imp->guiRemoved || (reply != eStandardButtonOk)) {
         return;
     }
     pushUndoCommand(new KnobLinkUndoCommand(knob, true));
@@ -1039,7 +1042,8 @@ KnobGui::getActualIndexInLayout() const
     if (!_imp->widgetCreated) {
         return _imp->deferredRowIndex;
     }
-    QWidget* parent = isLabelOnSameColumn() ? _imp->labelContainer->parentWidget() : _imp->field->parentWidget();
+    QWidget* anchor = (isLabelOnSameColumn() && _imp->labelContainer) ? _imp->labelContainer : _imp->field;
+    QWidget* parent = anchor ? anchor->parentWidget() : 0;
 
     if (!parent) {
         return -1;
@@ -1058,9 +1062,9 @@ KnobGui::getActualIndexInLayout() const
         if (rightItem) {
             widgets[1] = rightItem->widget();
         }
+        // An empty cell must not match a row that has no label container.
         for (int j = 0; j  < 2; ++j) {
-            if (widgets[j] == _imp->labelContainer ||
-                widgets[j] == _imp->field) {
+            if (widgets[j] && ((widgets[j] == _imp->labelContainer) || (widgets[j] == _imp->field))) {
                 return i;
             }
         }

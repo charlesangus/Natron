@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "renderer": "preview",
+  "nodes": {
+    "UsdPreviewSurface": {
+      "search_aliases": ["preview", "usd"]
+    },
+    "UsdPrimvarReader_float2": {
+      "search_aliases": ["primvar", "uv", "st"]
+    },
+    "UsdUVTexture": {
+      "search_aliases": ["image", "texture", "file"],
+      "image_inputs": {
+        "file": {
+          "sourceColorSpace": "raw"
+        }
+      }
+    }
+  }
+}

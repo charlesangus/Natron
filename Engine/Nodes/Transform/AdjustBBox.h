@@ -34,7 +34,7 @@
 #define PLUGINID_NATRON_ADJUSTBBOX "AdjustBBox"
 #define PLUGIN_MAJOR_NATRON_ADJUSTBBOX 1
 
-#define kAdjustBBoxParamNumPixels "numpixels"
+#define kAdjustBBoxParamNumPixels "numPixels"
 
 NATRON_NAMESPACE_ENTER
 
@@ -43,7 +43,7 @@ inline constexpr InputSpec kAdjustBBoxInputs[] = {
 };
 
 /**
- * @brief AdjustBBox: grows the source's region of definition by numpixels on each side, or
+ * @brief AdjustBBox: grows the source's region of definition by numPixels on each side, or
  * shrinks it for negative values. The added border is black or repeats the source's edge pixels, as the Edge Mode resolves.
  **/
 struct AdjustBBoxOp {
@@ -77,7 +77,7 @@ struct AdjustBBoxOp {
     Params bake(const KnobReader& reader) const;
 
     /**
-     * @brief Whether numpixels is 0 on both axes.
+     * @brief Whether numPixels is 0 on both axes.
      **/
     bool isIdentity(const Params& params,
                     const PassContext& context) const;
@@ -109,7 +109,7 @@ public:
 
 protected:
     /**
-     * @brief The source's region grown by numpixels in canonical coordinates, then enclosed in
+     * @brief The source's region grown by numPixels in canonical coordinates, then enclosed in
      * pixels; empty when a crop leaves nothing.
      **/
     virtual bool clipRegionOfDefinition(double time,

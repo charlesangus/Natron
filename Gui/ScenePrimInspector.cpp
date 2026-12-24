@@ -1621,6 +1621,9 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
 
     _imp->tabWidget = new QTabWidget(this);
     _imp->tabWidget->setObjectName(QString::fromUtf8("sceneGraphInspectorTabs"));
+    // The application's style turns scroll buttons off, and the tabs side by side would then hold
+    // the panel, and a viewer docked beside it, nearly 900 px wide.
+    _imp->tabWidget->setUsesScrollButtons(true);
     layout->addWidget(_imp->tabWidget, 1);
 
     _imp->greyTimer.setSingleShot(true);

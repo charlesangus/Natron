@@ -72,8 +72,11 @@
 #ifndef __USE_GNU
 #define __USE_GNU
 #endif
-#include <ucontext.h>
+#include <cxxabi.h>
+#include <exception>
 #include <execinfo.h>
+#include <typeinfo>
+#include <ucontext.h>
 #endif
 
 #ifdef Q_OS_UNIX
@@ -174,8 +177,13 @@
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
+#include "Engine/Nodes/Test/PortTestNode.h"
 
 #include "Engine/NodeGroup.h"
 #include "Engine/Utils.h"
@@ -502,23 +510,41 @@ AppManager::exitWithoutLibraryDestructors(int rc)
 
 #define NATRON_UNIX_BACKTRACE_STACK_DEPTH 16
 
+static std::string
+currentThreadLabel(QThread* curThread)
+{
+    std::string threadName;
+    if (curThread) {
+        threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
+    }
+    return threadName;
+}
+
+static void
+printBacktraceFrames(void* const* trace,
+                     int trace_size)
+{
+    char** messages = backtrace_symbols(trace, trace_size);
+    /* skip first stack frame (points here) */
+    std::cerr << "Backtrace:" << std::endl;
+    for (int i = 1; messages && i < trace_size; ++i) {
+        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
+    }
+}
+
 static void
 backTraceSigSegvHandler(int sig,
                         siginfo_t *info,
                         void *secret)
 {
     void *trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
-    char **messages = (char **)NULL;
-    int i, trace_size = 0;
+    int trace_size = 0;
     ucontext_t *uc = (ucontext_t *)secret;
 
     /* Do something useful with siginfo_t */
     if ((sig == SIGSEGV) || (sig == SIGFPE)) {
         QThread* curThread = QThread::currentThread();
-        std::string threadName;
-        if (curThread) {
-            threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
-        }
+        const std::string threadName = currentThreadLabel(curThread);
 #ifndef __x86_64__
         void* const faultyAddress = (void*)uc->uc_mcontext.gregs[REG_EIP];
 #else
@@ -560,13 +586,7 @@ backTraceSigSegvHandler(int sig,
     trace[1] = (void *) uc->uc_mcontext.gregs[REG_RIP];
 #endif
 
-
-    messages = backtrace_symbols(trace, trace_size);
-    /* skip first stack frame (points here) */
-    std::cerr << "Backtrace:" << std::endl;
-    for (i = 1; messages && i < trace_size; ++i) {
-        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
-    }
+    printBacktraceFrames(trace, trace_size);
     // exit() would run the static destructors, and the global thread pool's destructor waits for every running task, so a
     // fault on a pool thread would wait on itself forever. Dying of the signal also keeps the core dump.
     struct sigaction dfl;
@@ -575,6 +595,35 @@ backTraceSigSegvHandler(int sig,
     dfl.sa_handler = SIG_DFL;
     sigaction(sig, &dfl, NULL);
     raise(sig);
+}
+
+static void
+backTraceTerminateHandler()
+{
+    std::string typeName = "unknown";
+    std::string whatStr;
+    if (const std::type_info* ti = abi::__cxa_current_exception_type()) {
+        int status = 0;
+        char* demangled = abi::__cxa_demangle(ti->name(), NULL, NULL, &status);
+        typeName = (status == 0 && demangled) ? demangled : ti->name();
+        std::free(demangled);
+        // Inside terminate() the exception is still current, so it can be rethrown to read what().
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            whatStr = e.what();
+        } catch (...) {
+        }
+    }
+
+    QThread* curThread = QThread::currentThread();
+    std::cerr << "Uncaught C++ exception (" << typeName << "): " << whatStr
+              << " from thread " << currentThreadLabel(curThread) << "(" << curThread << ")" << std::endl;
+
+    void* trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
+    const int trace_size = backtrace(trace, NATRON_UNIX_BACKTRACE_STACK_DEPTH);
+    printBacktraceFrames(trace, trace_size);
+    std::abort();
 }
 
 static void
@@ -604,6 +653,7 @@ setSigSegvSignal()
         std::perror("setting up sigfpe signal");
         AppManager::exitWithoutLibraryDestructors(1);
     }
+    std::set_terminate(backTraceTerminateHandler);
 }
 
 #endif // if defined(__NATRON_LINUX__) && !defined(__FreeBSD__)
@@ -1388,21 +1438,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
             try {
                 _imp->initGLAPISpecific();
 
-                glContext = _imp->renderingContextPool->attachGLContextToRender(false /*checkIfGLLoaded*/);
-                if (glContext) {
-                    // Make the context current and check its version
-                    glContext->setContextCurrentNoRender();
-                } else {
-                    AppManagerPrivate::OpenGLRequirementsData& vdata = _imp->glRequirements[eOpenGLRequirementsTypeViewer];
-                    AppManagerPrivate::OpenGLRequirementsData& rdata = _imp->glRequirements[eOpenGLRequirementsTypeRendering];
-                    rdata.error = tr("Error creating OpenGL context.");
-                    vdata.error = rdata.error;
-                    rdata.hasRequirements = false;
-                    vdata.hasRequirements = false;
-                    _imp->addOpenGLRequirementsString(rdata.error, eOpenGLRequirementsTypeRendering);
-                    _imp->addOpenGLRequirementsString(vdata.error, eOpenGLRequirementsTypeViewer);
-                }
-
+                // The default renderer: the one picked in the settings is only known once they are loaded.
+                glContext = std::make_shared<OSGLContext>(FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, GLRendererID());
+                glContext->setContextCurrentNoRender();
 
             } catch (const std::exception& e) {
                 std::cerr << "Error while loading OpenGL: " << e.what() << std::endl;
@@ -1436,13 +1474,9 @@ AppManager::initializeOpenGLFunctionsOnce(bool createOpenGLContext)
                     }
                 }
             }
-            
-            _imp->renderingContextPool->releaseGLContextFromRender(glContext);
-            glContext->unsetCurrentContextNoRender();
 
-            // Clear created contexts because this context was created with the "default" OpenGL renderer and it might be different from the one
-            // selected by the user in the settings (which are not created yet).
-            _imp->renderingContextPool->clear();
+            glContext->unsetCurrentContextNoRender();
+            glContext.reset();
         } else {
             updateAboutWindowLibrariesVersion();
         }
@@ -2218,7 +2252,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
         // A group's inputs are its Input nodes, and it has none until it is created.
         p->setFirstInputDataKind(true, eDataKindPolymorphic);
         p->setInputDataKinds({ eDataKindPolymorphic });
+        p->setOutputDataKind(eDataKindPolymorphic);
     } else {
+        p->setOutputDataKind(node->getOutputDataKind());
         p->setFirstInputDataKind(node->getNInputs() > 0, (node->getNInputs() > 0) ? node->getInputDataKind(0) : eDataKindImage);
         std::vector<DataKindEnum> kinds;
         for (int i = 0; i < node->getNInputs(); ++i) {
@@ -2276,6 +2312,8 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<RotoSmear>(QString::fromUtf8(""), false, true);
     registerBuiltInPlugin<PrecompNode>(QString::fromUtf8(NATRON_IMAGES_PATH "precompNodeIcon.png"), false, false);
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
+    registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2284,7 +2322,13 @@ AppManager::loadBuiltinNodePlugins()
     if (qgetenv(kNatronGuiTestNodesEnvVar) == "1") {
         registerNativePlugin<OverlayTestNode>();
         registerNativePlugin<OverlayImageGuiTestNode>();
+        PortTestNode::registerPlugins();
     }
+
+    // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
+    (void)registerBuiltinShaderPlugins();
+    registerShaderOutputPlugin();
+    registerShaderParameterPlugin();
 
     // Registered in the background too, so that a script that loads and saves a project keeps its
     // viewers. Without a viewer widget a viewer never renders.
@@ -2752,6 +2796,7 @@ AppManager::loadPythonGroups()
             // Its inputs are only known once its script has built it.
             p->setFirstInputDataKind(true, eDataKindPolymorphic);
             p->setInputDataKinds({ eDataKindPolymorphic });
+            p->setOutputDataKind(eDataKindPolymorphic);
         }
     }
 } // AppManager::loadPythonGroups
@@ -4030,7 +4075,7 @@ void
 AppManager::launchPythonInterpreter()
 {
     std::string err;
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     bool ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
 
     assert(ok);

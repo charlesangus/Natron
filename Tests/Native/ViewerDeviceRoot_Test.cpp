@@ -494,6 +494,8 @@ protected:
     {
         ViewerInstance::setSchedulerResultHookForTests(ViewerInstance::SchedulerResultHook());
         if (_viewer) {
+            // The context is cleared with no render of the viewer's left to read it, rather than while one may.
+            _viewerNode->quitAnyProcessing_blocking(false);
             _viewer->invalidateUiContext();
         }
         _viewer = 0;

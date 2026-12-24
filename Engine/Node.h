@@ -1515,6 +1515,14 @@ private:
 
     void doDestroyNodeInternalEnd(bool autoReconnect);
 
+    /**
+     * @brief Whether destroying this node leaves the rest of its graph running, as against a
+     * teardown of its app, its project or a group around it, whose renders are quit rather than
+     * restarted. A node destroyed from its own destructor has no owner left for a render to
+     * restart around.
+     **/
+    bool destroyLeavesGraphRunning() const;
+
 public:
 
 

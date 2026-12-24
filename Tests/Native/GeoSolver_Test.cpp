@@ -1182,7 +1182,9 @@ TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveReachesAViewerOfTheBody)
     // Only first is left in the body.
     EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1);
     EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
-    EXPECT_NEAR(rise(body.sim, 40.), viewed(body.first, 40.), 1e-1);
+    // The viewer shows frame 40's first substep through first, from the kept frame 39 of the
+    // edited body: one substep of first's rise of 2 a frame.
+    EXPECT_NEAR(rise(body.sim, 39.) + 2. / 200., viewed(body.first, 40.), 1e-1);
 }
 
 // Effect.destroy() from a script with no undo to record destroys the node outright.

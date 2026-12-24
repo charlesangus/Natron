@@ -26,6 +26,7 @@
 #include "GeoSdfFileFormat.h"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -457,9 +458,17 @@ topologyChanged(const SdfLayerHandle& layer,
     return current.IsEmpty() != next.IsEmpty() || current.GetArraySize() != next.GetArraySize();
 }
 
+std::atomic<U64> layerEdits(0);
+
 } // namespace
 
 namespace GeoLayers {
+
+U64
+getEditCount()
+{
+    return layerEdits.load();
+}
 
 bool
 registerPlugin(std::string* errorMessage)
@@ -660,6 +669,8 @@ refresh(const std::string& identifier,
     if (edited) {
         *edited = true;
     }
+    // Counted even when an edit below fails: the layer may be partly edited by then.
+    layerEdits.fetch_add(1);
     options.inputScene = inputScene;
     const std::shared_ptr<GeoUsdConvert> after = std::make_shared<GeoUsdConvert>(detail, options);
     after->adoptUnchangedPartitions(*before);

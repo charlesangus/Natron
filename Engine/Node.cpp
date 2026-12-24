@@ -2311,6 +2311,17 @@ Node::Implementation::lockRenderStarts(bool* rendering)
     return renderStarts;
 }
 
+std::unique_lock<QMutex>
+Node::Implementation::lockOutputEditStarts(bool* queued)
+{
+    std::unique_lock<QMutex> renderStarts(nodeIsDequeuingMutex);
+    QMutexLocker k(&nodeIsRenderingMutex);
+
+    *queued = nodeIsRendering > 0;
+
+    return renderStarts;
+}
+
 void
 Node::flushHashDirtyMarksBeforeRead(const Node* reader)
 {
@@ -6424,22 +6435,17 @@ Node::getInputReconnectedOnDelete() const
     return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
 }
 
-namespace {
-
-// Whether destroying node leaves the rest of its graph running, as against a teardown of its app,
-// its project or a group around it, whose renders are quit rather than restarted. A node destroyed
-// from its own destructor has no owner left for a render to restart around.
 bool
-destroyLeavesGraphRunning(const Node& node)
+Node::destroyLeavesGraphRunning() const
 {
-    if (AppManager::isTearingDown() || node.weak_from_this().expired()) {
+    if (AppManager::isTearingDown() || weak_from_this().expired()) {
         return false;
     }
-    const AppInstancePtr app = node.getApp();
+    const AppInstancePtr app = getApp();
     if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
         return false;
     }
-    for (NodeCollectionPtr collection = node.getGroup(); collection;) {
+    for (NodeCollectionPtr collection = getGroup(); collection;) {
         const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
         if (!group) {
             break;
@@ -6453,8 +6459,6 @@ destroyLeavesGraphRunning(const Node& node)
 
     return true;
 }
-
-} // namespace
 
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
@@ -6499,7 +6503,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
             _imp->effect->abortAllRendersReadingThis();
         }
         _imp->abortPreview_non_blocking();
-    } else if (restartViewers && destroyLeavesGraphRunning(*this)) {
+    } else if (restartViewers && destroyLeavesGraphRunning()) {
         abortRendersForRemoval(&viewersToRestart);
     }
 

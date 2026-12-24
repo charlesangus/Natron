@@ -822,6 +822,14 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
+        // The watcher ends the destroy from the event loop once the node's own processing has
+        // quit, which no render reading through the node waits on: left to then, a solve or a
+        // playback goes on over the old graph. Taking the node out now stops and restarts them as
+        // deleting it from the graph does.
+        if (isActivated() && qApp && (QThread::currentThread() == qApp->thread()) && destroyLeavesGraphRunning()) {
+            deactivate(NodesList(), true, autoReconnect, true, false);
+            notifyOutputsOfDeletion();
+        }
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;
         nodesToWatch.push_back( shared_from_this() );

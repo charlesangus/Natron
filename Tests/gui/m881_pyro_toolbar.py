@@ -22,7 +22,7 @@ PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
 PYRO_NODES = [
-    "PyroSolver", "PyroSource", "PyroBakeVolume", "VolumeRasterizeAttributes", "PyroBuoyancy", "PyroDiffuse",
+    "PyroSolver", "PyroSource", "VolumeRasterizeAttributes", "PyroBuoyancy", "PyroDiffuse",
     "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSpeedLimit",
     "PyroTurbulence", "PyroVortexConfine", "PyroWind",
 ]

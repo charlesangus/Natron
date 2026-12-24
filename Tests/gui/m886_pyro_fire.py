@@ -1,10 +1,10 @@
 """A fire cooled by PyroDissipate: a PyroSource (flame and temperature) rasterised into a PyroSolver that burns it, with a
 PyroBuoyancy and a PyroDissipate chained on its Forces input.
 
-Solved on the CPU for LAST_FRAME frames. The solved fields are read through PyroBakeVolume's Compute Range, which takes
-the largest value of a volume in the last input the bake rendered. A VolumeWrangle between the solver and the bake keeps
-the temperature only where there is no flame, above the source, so the range of that temperature is the heat the smoke
-carried away from the fire.
+Solved on the CPU for LAST_FRAME frames. A VolumeWrangle after the solver keeps the temperature only where there is no
+flame, above the source, so the largest value of that temperature is the heat the smoke carried away from the fire. A
+VDBWrite renders frame LAST_FRAME to an uncompressed .vdb file, and the script reads each float grid's voxels and tiles
+from that file and takes the largest of its active values and its background.
 
 Checks at frame LAST_FRAME: the solve holds flame; it holds density although the source emits none, so combustion made
 it; and the smoke above the flame is warm but cooler than the source temperature. The same frames are then solved again
@@ -12,15 +12,18 @@ with the PyroDissipate temperature row's rate at 0, and the smoke above the flam
 cooling is the PyroDissipate's and not advection's. Saves m886_pyro_fire_f36.png.
 """
 import os
+import struct
 import sys
 import time
 import traceback
+import zlib
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 WATCHDOG_S = 900
 POLL_TIMEOUT_S = 120.0
 STARTUP_TIMEOUT_S = 60.0
+RENDER_TIMEOUT_S = 300.0
 SETTLE_MS = 700
 LAST_FRAME = 36
 SPHERE_RADIUS = 0.5
@@ -35,11 +38,166 @@ SOURCE_TEMPERATURE = 1.0
 # Above the source's top, with room for the rasterised points' radius.
 ABOVE_SOURCE_Y = SPHERE_RADIUS + 3 * VOXEL_SIZE
 FLAME_CUT = 1e-3
-# A range no compute writes: still there means the volume was not found.
-UNSET = -1.0
+FRAME_RANGE_MANUAL = 2
+COMPRESSION_NONE = 0
 # The temperature row of a fresh PyroDissipate, and how much cooler than without it the smoke must be.
 TEMPERATURE_RATE_PARAM = "dissipate2Rate"
 COOLED_SHARE = 0.9
+
+VDB_MAGIC = 0x56444220
+VDB_NODE_MASK_COMPRESSION = 222
+VDB_COMPRESS_ZIP = 0x1
+VDB_COMPRESS_ACTIVE_MASK = 0x2
+VDB_COMPRESS_BLOSC = 0x4
+# The kinds of the byte that starts each node's values: which inactive values and selection mask follow it.
+VDB_ONE_INACTIVE = 2
+VDB_MASK_NO_INACTIVE = 3
+VDB_MASK_ONE_INACTIVE = 4
+VDB_MASK_TWO_INACTIVE = 5
+VDB_ALL_VALUES = 6
+# The byte count of each map type's serialised data after its name.
+VDB_MAP_BYTES = {"AffineMap": 128, "UnitaryMap": 128, "ScaleMap": 120, "UniformScaleMap": 120,
+                 "ScaleTranslateMap": 144, "UniformScaleTranslateMap": 144, "TranslationMap": 24}
+
+
+class VDBReader(object):
+    """Reads an OpenVDB file's scalar float grids, as openvdb::io::Archive writes them."""
+
+    def __init__(self, data):
+        self.data = data
+        self.at = 0
+
+    def take(self, n):
+        if self.at + n > len(self.data):
+            raise ValueError("the file ends inside a record at byte %d" % self.at)
+        out = self.data[self.at:self.at + n]
+        self.at += n
+        return out
+
+    def unpack(self, fmt):
+        return struct.unpack("<" + fmt, self.take(struct.calcsize("<" + fmt)))
+
+    def string(self):
+        return self.take(self.unpack("I")[0]).decode("utf-8", "replace")
+
+    def skip_meta(self):
+        for _ in range(self.unpack("i")[0]):
+            self.string()
+            self.string()
+            self.take(self.unpack("I")[0])
+
+    def skip_transform(self):
+        kind = self.string()
+        if kind == "NonlinearFrustumMap":
+            self.take(48 + 16)
+            kind = self.string()
+        if kind not in VDB_MAP_BYTES:
+            raise ValueError("unknown transform map %r" % kind)
+        self.take(VDB_MAP_BYTES[kind])
+
+    def raw(self, nbytes, compression):
+        if compression & (VDB_COMPRESS_ZIP | VDB_COMPRESS_BLOSC):
+            stored = self.unpack("q")[0]
+            if stored <= 0:
+                return self.take(-stored)
+            if compression & VDB_COMPRESS_BLOSC:
+                raise ValueError("Blosc-compressed values cannot be read here")
+            return zlib.decompress(self.take(stored))
+        return self.take(nbytes)
+
+    def values(self, mask, count, compression, half):
+        """The values a node stores with readCompressedValues(), for the indices where mask is on.
+
+        Inactive values are left out: with mask compression they are the background, its negation
+        or up to two stored values, none of which an active-value range includes."""
+        meta = self.unpack("b")[0] if self.version >= VDB_NODE_MASK_COMPRESSION else VDB_ALL_VALUES
+        if meta in (VDB_ONE_INACTIVE, VDB_MASK_ONE_INACTIVE, VDB_MASK_TWO_INACTIVE):
+            self.take(4)
+        if meta == VDB_MASK_TWO_INACTIVE:
+            self.take(4)
+        if meta in (VDB_MASK_NO_INACTIVE, VDB_MASK_ONE_INACTIVE, VDB_MASK_TWO_INACTIVE):
+            self.take(count // 8)
+        active = [i for i in range(count) if mask[i >> 3] >> (i & 7) & 1]
+        stored = count
+        if compression & VDB_COMPRESS_ACTIVE_MASK and meta != VDB_ALL_VALUES:
+            stored = len(active)
+        size = 2 if half else 4
+        buf = self.raw(stored * size, compression)
+        if len(buf) != stored * size:
+            raise ValueError("a node holds %d bytes, not %d" % (len(buf), stored * size))
+        vals = struct.unpack("<%d%s" % (stored, "e" if half else "f"), buf)
+        return list(vals) if stored != count else [vals[i] for i in active]
+
+    def internal(self, levels, compression, half, tiles, leaves):
+        """Reads one internal node's topology; appends its active tile values to tiles and counts its leaves."""
+        count = 1 << (3 * levels[0])
+        children = self.take(count // 8)
+        mask = self.take(count // 8)
+        tiles.extend(self.values(mask, count, compression, half))
+        n = sum(bin(b).count("1") for b in children)
+        for _ in range(n):
+            if len(levels) == 2:
+                self.take((1 << (3 * levels[1])) // 8)
+                leaves.append(levels[1])
+            else:
+                self.internal(levels[1:], compression, half, tiles, leaves)
+
+    def grid(self, levels, half, block_at):
+        compression = self.unpack("I")[0]
+        self.skip_meta()
+        self.skip_transform()
+        if self.unpack("i")[0] != 1:
+            raise ValueError("a tree with more than one buffer")
+        background = self.unpack("f")[0]
+        found = [background]
+        num_tiles, num_children = self.unpack("II")
+        for _ in range(num_tiles):
+            _x, _y, _z, value, on = self.unpack("iiifb")
+            if on:
+                found.append(value)
+        leaves = []
+        for _ in range(num_children):
+            self.take(12)
+            self.internal(levels, compression, half, found, leaves)
+        if self.at != block_at:
+            raise ValueError("the topology ends at byte %d, not at the buffers' %d" % (self.at, block_at))
+        for log2 in leaves:
+            count = 1 << (3 * log2)
+            found.extend(self.values(self.take(count // 8), count, compression, half))
+        return max(found)
+
+    def maxima(self):
+        """{grid name: largest of its background and active values} for each scalar float grid."""
+        magic, self.version = self.unpack("qI")
+        if magic != VDB_MAGIC:
+            raise ValueError("not an OpenVDB file")
+        self.unpack("II")
+        if not self.unpack("b")[0]:
+            raise ValueError("a file without grid offsets")
+        self.take(36)
+        self.skip_meta()
+        found = {}
+        for _ in range(self.unpack("i")[0]):
+            name = self.string()
+            kind = self.string()
+            self.string()
+            grid_at, block_at, end_at = self.unpack("qqq")
+            half = kind.endswith("_HalfFloat")
+            parts = kind[:-len("_HalfFloat")].split("_") if half else kind.split("_")
+            if len(parts) > 3 and parts[:2] == ["Tree", "float"]:
+                self.at = grid_at
+                value = self.grid([int(p) for p in parts[2:]], half, block_at)
+                if self.at != end_at:
+                    raise ValueError("grid %s ends at byte %d, not %d" % (name, self.at, end_at))
+                found[name.split("\x1e")[0]] = value
+            self.at = end_at
+        return found
+
+
+def vdb_maxima(path):
+    with open(path, "rb") as f:
+        return VDBReader(f.read()).maxima()
+
 
 try:
     import faulthandler
@@ -48,6 +206,11 @@ try:
     from guitest import OUT, check, plugin_problem, report, require, run, section, shot, widgets_of
 
     _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
+    folder = os.path.join(OUT, "m886-pyro-fire")
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    for name in os.listdir(folder):
+        os.remove(os.path.join(folder, name))
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
 
     _held = []
@@ -110,17 +273,20 @@ try:
     above = make("VolumeWrangle", 0, 400)
     require(above.connectInput(0, solver), "connect the PyroSolver into the VolumeWrangle")
     param(above, "snippet").setValue("if (@flame > %g || @P.y < %g) { @temperature = 0; }" % (FLAME_CUT, ABOVE_SOURCE_Y))
-    bake = make("PyroBakeVolume", 0, 500)
-    require(bake.connectInput(0, above), "connect the VolumeWrangle into the PyroBakeVolume")
-    param(bake, "enableSmoke").setValue(True)
-    to_usd = make("GeoToUSD", 0, 600)
-    require(to_usd.connectInput(0, bake), "connect the PyroBakeVolume into the GeoToUSD")
+    write = make("VDBWrite", 200, 500)
+    require(write.connectInput(0, above), "connect the VolumeWrangle into the VDBWrite")
+    param(write, "compression").setValue(COMPRESSION_NONE)
+    param(write, "frameRange").setValue(FRAME_RANGE_MANUAL)
+    param(write, "firstFrame").setValue(LAST_FRAME)
+    param(write, "lastFrame").setValue(LAST_FRAME)
+    to_usd = make("GeoToUSD", 0, 500)
+    require(to_usd.connectInput(0, above), "connect the VolumeWrangle into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    viewer.setPosition(0, 700)
+    viewer.setPosition(0, 600)
     py_viewer = app.getViewer(viewer.getScriptName())
     require(py_viewer is not None, "the viewer has a Python handle")
 
@@ -155,18 +321,34 @@ try:
         ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)
         check(ok, "the scene view shows frame %d (%r)" % (frame, scene_error()))
 
-    def largest(volume):
-        """The largest value of volume in the input the bake last rendered, None when it holds no such volume."""
-        param(bake, "smokeVolume").setValue(volume)
-        rng = param(bake, "smokeDensityRange")
-        rng.set(UNSET, UNSET)
-        param(bake, "computeSmokeDensityRange").trigger()
-        low = rng.getValue(0)
-        high = rng.getValue(1)
-        if low == UNSET and high == UNSET:
-            return None
-        report("NOTE %s ranges from %.4f to %.4f" % (volume, low, high))
-        return high
+    def write_maxima(label):
+        """Renders frame LAST_FRAME through the VDBWrite and returns {grid name: largest value}."""
+        path = os.path.join(folder, "%s.%04d.vdb" % (label, LAST_FRAME))
+        param(write, "filename").setValue(os.path.join(folder, label + ".####.vdb"))
+        app.render(write, LAST_FRAME, LAST_FRAME)
+        state = {"maxima": {}, "error": None}
+
+        def written():
+            if not os.path.exists(path) or os.path.getsize(path) == 0:
+                return False
+            # The poll swallows a predicate's exceptions, so a file the reader rejects is kept
+            # here to be reported rather than lost to the timeout.
+            try:
+                state["maxima"] = vdb_maxima(path)
+            except (ValueError, struct.error) as e:
+                state["error"] = "%s: %s" % (type(e).__name__, e)
+                return False
+            state["error"] = None
+            return bool(state["maxima"])
+
+        ok = yield ("until", written, RENDER_TIMEOUT_S)
+        if not ok:
+            report("NOTE VDBWrite message %r, directory %r, reader error %r"
+                   % (write.getPersistentMessage(), sorted(os.listdir(folder)), state["error"]))
+        require(ok, "the VDBWrite writes %s holding float grids" % os.path.basename(path))
+        for name in sorted(state["maxima"]):
+            report("NOTE %s %s is at most %.4f" % (label, name, state["maxima"][name]))
+        return state["maxima"]
 
     def solve_all():
         for frame in range(2, LAST_FRAME + 1):
@@ -188,13 +370,14 @@ try:
         shot("m886_pyro_fire_f36.png")
 
         section("fields at frame %d" % LAST_FRAME)
-        flame = largest("flame")
+        cooled = yield from write_maxima("cooled")
+        flame = cooled.get("flame")
         require(flame is not None, "the solve exports a flame volume")
         check(flame > 0.0, "the solve holds flame (largest %.4f)" % flame)
-        density = largest("density")
+        density = cooled.get("density")
         require(density is not None, "the solve exports a density volume")
         check(density > 0.0, "combustion makes density from the flame, the source emitting none (largest %.4f)" % density)
-        warm = largest("temperature")
+        warm = cooled.get("temperature")
         require(warm is not None, "the solve exports a temperature volume")
         check(warm > 0.0, "the smoke carries heat above the flame (largest %.4f)" % warm)
         check(warm < SOURCE_TEMPERATURE,
@@ -209,7 +392,7 @@ try:
         rate.setValue(0.0)
         yield from show(1, uncooled_ms)
         yield from solve_all()
-        uncooled = largest("temperature")
+        uncooled = (yield from write_maxima("uncooled")).get("temperature")
         require(uncooled is not None, "the uncooled solve exports a temperature volume")
         check(warm < COOLED_SHARE * uncooled,
               "the PyroDissipate cools the smoke above the flame: largest %.4f against %.4f with its temperature rate at 0"

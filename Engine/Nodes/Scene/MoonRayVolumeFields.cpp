@@ -25,12 +25,18 @@
 #include "MoonRayVolumeFields.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include <sys/stat.h>
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec3f.h>
@@ -54,7 +60,10 @@
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -73,6 +82,22 @@ namespace {
         static const SdfPath path("/__NatronMoonRayDefaults");
 
         return path;
+    }
+
+    const TfToken&
+    getDensityToken()
+    {
+        static const TfToken token("density");
+
+        return token;
+    }
+
+    const TfToken&
+    getEmissionToken()
+    {
+        static const TfToken token("emission");
+
+        return token;
     }
 
     // The value type and class of the grid schema's field reads; valueType stays empty when its
@@ -457,6 +482,351 @@ namespace {
         return editor.Finish();
     }
 
+    const TfToken&
+    getOpenVdbAssetType()
+    {
+        static const TfToken type("openvdbAsset");
+
+        return type;
+    }
+
+    // The children of a volume that bind its fields from the file holding the ones grid.
+    const TfToken&
+    getOnesFieldPrimName()
+    {
+        static const TfToken name(kGeoVDBOnesGridName);
+
+        return name;
+    }
+
+    const std::string&
+    getCombinedFieldPrefix()
+    {
+        static const std::string prefix("__natronMoonRayField_");
+
+        return prefix;
+    }
+
+    // The node at the far end of the first connection of input on node, empty for none.
+    TfToken
+    upstreamOf(const HdMaterialNodeSchema& node,
+               const TfToken& input)
+    {
+        const HdMaterialConnectionVectorContainerSchema inputs = node.GetInputConnections();
+        if (!inputs) {
+            return TfToken();
+        }
+        const HdMaterialConnectionVectorSchema connections = inputs.Get(input);
+        if (connections.GetNumElements() == 0) {
+            return TfToken();
+        }
+        const HdTokenDataSourceHandle upstream = connections.GetElement(0).GetUpstreamNodePath();
+
+        return upstream ? upstream->GetTypedValue(0.f) : TfToken();
+    }
+
+    TfToken
+    nodeIdentifier(const HdMaterialNodeSchema& node)
+    {
+        const HdTokenDataSourceHandle identifier = node.GetNodeIdentifier();
+
+        return identifier ? identifier->GetTypedValue(0.f) : TfToken();
+    }
+
+    /*
+     * Whether materialSource is a USDVolumeMaterial whose MoonRay network colours its emission
+     * from the volume's grids through maps: its BaseVolume's emission colour comes from the
+     * RampMap that material names kUSDVolumeMaterialMoonRayBlackbody or the OpMap it names
+     * kUSDVolumeMaterialMoonRayEmission, and so only multiplies an emission grid.
+     */
+    bool
+    isMoonRayMapEmission(const HdContainerDataSourceHandle& materialSource)
+    {
+        static const TfToken kContext("moonray");
+        static const TfToken kEmissionColor("emission_color");
+        static const TfToken kBaseVolume("BaseVolume");
+        static const TfToken kRampMap("RampMap");
+        static const TfToken kOpMap("OpMap");
+        static const std::string kBlackbodyNode(kUSDVolumeMaterialMoonRayBlackbody);
+        static const std::string kEmissionNode(kUSDVolumeMaterialMoonRayEmission);
+        const HdMaterialSchema material = HdMaterialSchema::GetFromParent(materialSource);
+        if (!material) {
+            return false;
+        }
+        const HdMaterialNetworkSchema network(HdContainerDataSource::Cast(material.GetContainer()->Get(kContext)));
+        const HdMaterialNodeContainerSchema nodes = network.GetNodes();
+        const HdMaterialConnectionContainerSchema terminals = network.GetTerminals();
+        if (!nodes || !terminals) {
+            return false;
+        }
+        const HdTokenDataSourceHandle terminal = terminals.Get(HdMaterialSchemaTokens->volume).GetUpstreamNodePath();
+        if (!terminal) {
+            return false;
+        }
+        const HdMaterialNodeSchema volume = nodes.Get(terminal->GetTypedValue(0.f));
+        if (!volume || (nodeIdentifier(volume) != kBaseVolume)) {
+            return false;
+        }
+        const TfToken source = upstreamOf(volume, kEmissionColor);
+        if (source.IsEmpty()) {
+            return false;
+        }
+        const TfToken identifier = nodeIdentifier(nodes.Get(source));
+        const std::string& name = source.GetString();
+        const auto named = [&name](const std::string& node) { return (name == node) || TfStringEndsWith(name, "/" + node); };
+
+        return ((identifier == kRampMap) && named(kBlackbodyNode)) || ((identifier == kOpMap) && named(kEmissionNode));
+    }
+
+    // What a field prim reads: its file, resolved, and the grid in it.
+    struct FieldSource {
+        std::string file;
+        TfToken fieldName;
+        int fieldIndex = -1;
+    };
+
+    // False when the field names no file or no grid, or its file cannot be read or holds no such grid.
+    bool
+    readSource(const HdContainerDataSourceHandle& fieldSource,
+               FieldSource* source)
+    {
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(fieldSource);
+        const HdAssetPathDataSourceHandle filePath = schema.GetFilePath();
+        const HdTokenDataSourceHandle fieldName = schema.GetFieldName();
+        if (!filePath || !fieldName) {
+            return false;
+        }
+        const SdfAssetPath asset = filePath->GetTypedValue(0.f);
+        source->file = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+        source->fieldName = fieldName->GetTypedValue(0.f);
+        const HdIntDataSourceHandle fieldIndex = schema.GetFieldIndex();
+        source->fieldIndex = fieldIndex ? fieldIndex->GetTypedValue(0.f) : -1;
+        if (source->file.empty() || source->fieldName.IsEmpty()) {
+            return false;
+        }
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (!VolumeFields::readGridsCached(source->file, &grids, &error)) {
+            return false;
+        }
+
+        return !VolumeFields::boundGrids(grids, source->fieldName.GetString(), source->fieldIndex).empty();
+    }
+
+    bool
+    holdsOnesGrid(const std::string& file)
+    {
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (!VolumeFields::readGridsCached(file, &grids, &error)) {
+            return false;
+        }
+
+        return std::any_of(grids.begin(), grids.end(), [](const VolumeFields::Grid& grid) { return grid.name == kGeoVDBOnesGridName; });
+    }
+
+    // A grid of a volume's combined file and the name it is stored under there.
+    struct CombinedGrid {
+        FieldSource source;
+        std::string storedName;
+    };
+
+    // Which version of the file is on disk, so an edited file makes a new combined one.
+    std::string
+    fileVersion(const std::string& path)
+    {
+        struct stat info;
+        if (::stat(path.c_str(), &info) != 0) {
+            return std::string();
+        }
+
+        return TfStringPrintf("%lld:%lld.%09ld:%llu", (long long)info.st_size, (long long)info.st_mtim.tv_sec, (long)info.st_mtim.tv_nsec, (unsigned long long)info.st_ino);
+    }
+
+    struct CombinedFile {
+        std::mutex mutex;
+        std::string path;
+        // Set once the file could not be made, other than by a cancel: it is not tried again
+        // until a source file changes on disk, which makes another entry.
+        bool failed = false;
+        std::string error;
+    };
+
+    // Past this many entries the map starts over, as VolumeFields::readGridsCached() does.
+    const std::size_t kMaxCombinedFiles = 4096;
+
+    // One entry per set of grids, so that renders of one volume and frame write its file once.
+    std::shared_ptr<CombinedFile>
+    combinedFileOf(const std::vector<CombinedGrid>& grids)
+    {
+        std::string key;
+        for (const CombinedGrid& grid : grids) {
+            key += grid.storedName + '\n' + grid.source.file + '\n' + fileVersion(grid.source.file) + '\n' + grid.source.fieldName.GetString() + '\n' + std::to_string(grid.source.fieldIndex) + '\n';
+        }
+        static std::mutex mutex;
+        static std::map<std::string, std::shared_ptr<CombinedFile>> files;
+        std::lock_guard<std::mutex> lock(mutex);
+        if ((files.size() >= kMaxCombinedFiles) && !files.count(key)) {
+            files.clear();
+        }
+        std::shared_ptr<CombinedFile>& file = files[key];
+        if (!file) {
+            file = std::make_shared<CombinedFile>();
+        }
+
+        return file;
+    }
+
+    /*
+     * The file of grids followed by their ones grid, in the VDB cache directory: hdMoonray reads
+     * every field of a volume from one file, so a volume read from files of its own gets one
+     * holding both. Written on the thread that syncs the field, and given up, leaving no file and
+     * cancelled set, once the render that thread runs is cancelled; the render then drops its
+     * engine, so the next one asks again. Any other failure is kept in the entry with its error,
+     * and the file is not tried again.
+     */
+    bool
+    ensureCombinedFile(const std::vector<CombinedGrid>& grids,
+                       std::string* path,
+                       std::string* error,
+                       bool* cancelled)
+    {
+        *cancelled = false;
+        const std::shared_ptr<CombinedFile> file = combinedFileOf(grids);
+        std::lock_guard<std::mutex> lock(file->mutex);
+        if (file->failed) {
+            *error = file->error;
+
+            return false;
+        }
+        std::error_code ec;
+        if (!file->path.empty() && std::filesystem::exists(file->path, ec)) {
+            *path = file->path;
+
+            return true;
+        }
+        const std::function<bool()> aborted = LiveTextureStore::currentExportAbort();
+        const auto fail = [&](const std::string& message) {
+            if (aborted && aborted()) {
+                *cancelled = true;
+            } else {
+                file->failed = true;
+                file->error = message;
+            }
+            *error = message;
+
+            return false;
+        };
+        std::vector<GeoVDBGridConstPtr> read;
+        std::vector<const openvdb::GridBase*> bases;
+        std::vector<GeoVDBStoredGrid> stored;
+        for (const CombinedGrid& grid : grids) {
+            GeoVDBGridBaseConstPtr base;
+            std::string readError;
+            if (!geoReadVDBGrid(grid.source.file, grid.source.fieldName.GetString(), &base, &readError, std::max(grid.source.fieldIndex, 0), aborted) || !base) {
+                return fail(readError.empty() ? (grid.source.file + ": the grid " + grid.source.fieldName.GetString() + " could not be read") : readError);
+            }
+            read.push_back(std::make_shared<const GeoVDBGrid>(base));
+            bases.push_back(base.get());
+            stored.push_back(GeoVDBStoredGrid { read.back().get(), grid.storedName });
+        }
+        const GeoVDBGridConstPtr ones = geoVDBOnesGrid(bases);
+        if (!ones) {
+            return fail("every grid of the volume is empty");
+        }
+        stored.push_back(GeoVDBStoredGrid { ones.get(), kGeoVDBOnesGridName });
+        std::string writeError;
+        if (!geoEnsureVDBFile(stored, geoVDBCacheDirectory(), path, &writeError, aborted)) {
+            return fail(writeError.empty() ? std::string("the file could not be written to ") + geoVDBCacheDirectory() : writeError);
+        }
+        file->path = *path;
+
+        return true;
+    } // ensureCombinedFile
+
+    // Whether making the combined file of grids failed for a reason other than a cancel, with why.
+    bool
+    combinedFileFailed(const std::vector<CombinedGrid>& grids,
+                       std::string* error)
+    {
+        const std::shared_ptr<CombinedFile> file = combinedFileOf(grids);
+        std::lock_guard<std::mutex> lock(file->mutex);
+        *error = file->error;
+
+        return file->failed;
+    }
+
+    // By volume path, why its combined file could not be made, for the render's warning.
+    std::mutex&
+    getFailuresMutex()
+    {
+        static std::mutex mutex;
+
+        return mutex;
+    }
+
+    std::map<SdfPath, std::string>&
+    getFailures()
+    {
+        static std::map<SdfPath, std::string> failures;
+
+        return failures;
+    }
+
+    void
+    noteFailure(const SdfPath& volume,
+                const std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(getFailuresMutex());
+        getFailures()[volume] = error;
+    }
+
+    void
+    forgetFailure(const SdfPath& volume)
+    {
+        std::lock_guard<std::mutex> lock(getFailuresMutex());
+        getFailures().erase(volume);
+    }
+
+    void
+    forgetFailuresUnder(const SdfPath& path)
+    {
+        std::lock_guard<std::mutex> lock(getFailuresMutex());
+        std::map<SdfPath, std::string>& failures = getFailures();
+        for (std::map<SdfPath, std::string>::iterator it = failures.lower_bound(path); (it != failures.end()) && it->first.HasPrefix(path);) {
+            it = failures.erase(it);
+        }
+    }
+
+    HdContainerDataSourceHandle
+    fieldReading(const HdContainerDataSourceHandle& fieldSource,
+                 const std::string& file,
+                 const TfToken& fieldName)
+    {
+        const HdContainerDataSourceHandle base = fieldSource ? fieldSource : HdRetainedContainerDataSource::New();
+        const HdDataSourceLocator locator = HdVolumeFieldSchema::GetDefaultLocator();
+
+        return HdContainerDataSourceEditor(base)
+            .Set(locator.Append(HdVolumeFieldSchemaTokens->filePath), HdRetainedTypedSampledDataSource<SdfAssetPath>::New(SdfAssetPath(file, file)))
+            .Set(locator.Append(HdVolumeFieldSchemaTokens->fieldName), HdRetainedTypedSampledDataSource<TfToken>::New(fieldName))
+            .Set(locator.Append(HdVolumeFieldSchemaTokens->fieldIndex), HdRetainedTypedSampledDataSource<int>::New(0))
+            .Finish();
+    }
+
+    HdContainerDataSourceHandle
+    onesFieldReading(const std::string& file)
+    {
+        static const TfToken kFloat3("float3");
+        const HdDataSourceBaseHandle field = HdVolumeFieldSchema::Builder()
+                                                 .SetFilePath(HdRetainedTypedSampledDataSource<SdfAssetPath>::New(SdfAssetPath(file, file)))
+                                                 .SetFieldName(HdRetainedTypedSampledDataSource<TfToken>::New(getOnesFieldPrimName()))
+                                                 .SetFieldIndex(HdRetainedTypedSampledDataSource<int>::New(0))
+                                                 .SetFieldDataType(HdRetainedTypedSampledDataSource<TfToken>::New(kFloat3))
+                                                 .Build();
+
+        return HdRetainedContainerDataSource::New(HdVolumeFieldSchema::GetSchemaToken(), field);
+    }
+
     class FieldsFilter;
     typedef TfRefPtr<FieldsFilter> FieldsFilterRefPtr;
 
@@ -482,42 +852,33 @@ namespace {
                     return copy;
                 }
             }
+            if (isFieldPrimPath(path)) {
+                HdSceneIndexPrim field = getFieldPrim(path);
+                if (field.dataSource) {
+                    return field;
+                }
+            }
             HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
             if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
                 return prim;
             }
-            static const TfToken kDensity("density");
-            static const TfToken kEmission("emission");
-            std::vector<DelegateSupport::FieldGrid> fields;
-            std::map<TfToken, SdfPath> fieldPaths;
-            const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
-            for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
-                const HdPathDataSourceHandle target = fieldBindings.GetVolumeFieldBinding(name);
-                const SdfPath fieldPath = target ? target->GetTypedValue(0.f) : SdfPath();
-                if (fieldPath.IsEmpty()) {
-                    continue;
-                }
-                DelegateSupport::FieldGrid field;
-                field.name = name;
-                readGrid(HdVolumeFieldSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource), &field);
-                fields.push_back(field);
-                fieldPaths[name] = fieldPath;
-            }
-            noteVolume(path, fieldPaths);
-            const DelegateSupport::FieldPlan plan = DelegateSupport::planFields(fields, DelegateSupport::VolumeLimits::moonRay());
-            for (const TfToken& name : plan.leftOut) {
-                fieldPaths.erase(name);
-            }
-            if (!plan.density.IsEmpty()) {
-                fieldPaths[kDensity] = fieldPaths[plan.density];
-            }
-            const bool bindEmission = fieldPaths.count(kEmission) && !hasBinding(prim.dataSource);
+            DelegateSupport::FieldPlan plan;
+            std::map<TfToken, SdfPath> fieldPaths = keptFields(path, prim.dataSource, &plan, true);
+            const bool bindEmission = fieldPaths.count(getEmissionToken()) && !hasBinding(prim.dataSource);
             const std::map<SdfPath, SdfPath> copies = copiesFor(path, prim.dataSource);
-            if (plan.leftOut.empty() && plan.density.IsEmpty() && !bindEmission && copies.empty()) {
+            const OnesPlan ones = cachedOnesPlan(path, prim.dataSource, fieldPaths, plan);
+            if (!ones.onesPrim.IsEmpty()) {
+                for (const std::pair<const TfToken, CombinedGrid>& field : ones.combined) {
+                    fieldPaths[field.first] = getCombinedFieldPath(path, field.first);
+                }
+                fieldPaths[getEmissionToken()] = ones.onesPrim;
+            }
+            const bool rebind = !plan.leftOut.empty() || !plan.density.IsEmpty() || !ones.onesPrim.IsEmpty();
+            if (!rebind && !bindEmission && copies.empty()) {
                 return prim;
             }
             HdContainerDataSourceEditor editor(prim.dataSource);
-            if (!plan.leftOut.empty() || !plan.density.IsEmpty()) {
+            if (rebind) {
                 TfTokenVector names;
                 std::vector<HdDataSourceBaseHandle> targets;
                 for (const std::pair<const TfToken, SdfPath>& field : fieldPaths) {
@@ -562,6 +923,9 @@ namespace {
                 for (const std::pair<const SdfPath, SdfPath>& copy : copiesFor(path, prim.dataSource)) {
                     children.push_back(copy.second);
                 }
+                for (const SdfPath& field : fieldPrimsOf(path, prim.dataSource)) {
+                    children.push_back(field);
+                }
             }
 
             return children;
@@ -577,6 +941,7 @@ namespace {
             bool announce = false;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
+                forgetPlans();
                 for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
                     if (entry.primType == HdPrimTypeTokens->volume) {
                         if (!_announced) {
@@ -624,10 +989,12 @@ namespace {
             std::set<SdfPath> changed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
+                forgetPlans();
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
                     if (getScopePath().HasPrefix(entry.primPath)) {
                         _announced = false;
                     }
+                    forgetFailuresUnder(entry.primPath);
                     for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeFields.lower_bound(entry.primPath); (it != _volumeFields.end()) && it->first.HasPrefix(entry.primPath);) {
                         for (const SdfPath& field : it->second) {
                             forgetUser(field, it->first);
@@ -642,10 +1009,14 @@ namespace {
                         _volumeCopies.erase(it->first);
                         it = _volumeMaterials.erase(it);
                     }
+                    for (std::map<SdfPath, std::set<SdfPath>>::iterator it = _volumeFieldPrims.lower_bound(entry.primPath); (it != _volumeFieldPrims.end()) && it->first.HasPrefix(entry.primPath);) {
+                        it = _volumeFieldPrims.erase(it);
+                    }
                 }
                 for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
                     for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _fieldUsers.lower_bound(entry.primPath); (it != _fieldUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
                         dirtyUsersOf(it->first, &dirtied);
+                        volumesWithCopiesUsing(it->first, &changed);
                     }
                     for (std::map<SdfPath, std::set<SdfPath>>::const_iterator it = _materialUsers.lower_bound(entry.primPath); (it != _materialUsers.end()) && it->first.HasPrefix(entry.primPath); ++it) {
                         changed.insert(it->second.begin(), it->second.end());
@@ -692,6 +1063,7 @@ namespace {
             std::set<SdfPath> changed;
             {
                 std::lock_guard<std::mutex> lock(_mutex);
+                forgetPlans();
                 for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
                     if (entry.dirtyLocators.Intersects(HdVolumeFieldSchema::GetDefaultLocator())) {
                         dirtyUsersOf(entry.primPath, &dirtied);
@@ -748,6 +1120,257 @@ namespace {
                 _SendPrimsAdded(changes.added);
             }
         }
+
+        /*
+         * The volume's fields as MoonRay is given them, by binding: those planFields() keeps, the
+         * one it picks bound as density too. With note, the fields are noted as the volume's.
+         */
+        std::map<TfToken, SdfPath> keptFields(const SdfPath& volume,
+                                              const HdContainerDataSourceHandle& volumeSource,
+                                              DelegateSupport::FieldPlan* plan,
+                                              bool note) const
+        {
+            std::vector<DelegateSupport::FieldGrid> fields;
+            std::map<TfToken, SdfPath> fieldPaths;
+            const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(volumeSource);
+            for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
+                const HdPathDataSourceHandle target = fieldBindings.GetVolumeFieldBinding(name);
+                const SdfPath fieldPath = target ? target->GetTypedValue(0.f) : SdfPath();
+                if (fieldPath.IsEmpty()) {
+                    continue;
+                }
+                DelegateSupport::FieldGrid field;
+                field.name = name;
+                readGrid(HdVolumeFieldSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource), &field);
+                fields.push_back(field);
+                fieldPaths[name] = fieldPath;
+            }
+            if (note) {
+                noteVolume(volume, fieldPaths);
+            }
+            *plan = DelegateSupport::planFields(fields, DelegateSupport::VolumeLimits::moonRay());
+            for (const TfToken& name : plan->leftOut) {
+                fieldPaths.erase(name);
+            }
+            if (!plan->density.IsEmpty()) {
+                fieldPaths[getDensityToken()] = fieldPaths[plan->density];
+            }
+
+            return fieldPaths;
+        }
+
+        /*
+         * How a volume bound to a material whose emission colour comes from maps (Ramp, Blackbody, or a
+         * second or scatter emission) gets the emission grid of ones its emission
+         * colour multiplies. Its emission is bound to onesPrim, empty for a volume that keeps its
+         * fields. When every field reads one file holding the ones grid, as a served volume's
+         * do, onesPrim reads it from servedFile; otherwise the other kept fields, by binding, are
+         * rebound to prims reading the grids of a combined file written with the ones grid. That
+         * file also stores, under their bindings, the grids no prim of it is bound to, the one
+         * bound as emission and those left out, as the material's maps read grids by binding name.
+         * A volume whose combined file could not be made keeps its fields.
+         */
+        struct OnesPlan {
+            SdfPath onesPrim;
+            std::string servedFile;
+            std::map<TfToken, CombinedGrid> combined;
+            std::vector<CombinedGrid> storedOnly;
+        };
+
+        OnesPlan onesPlanFor(const SdfPath& volume,
+                             const HdContainerDataSourceHandle& volumeSource,
+                             const std::map<TfToken, SdfPath>& fieldPaths,
+                             const DelegateSupport::FieldPlan& plan) const
+        {
+            OnesPlan ones;
+            bool mapEmission = false;
+            for (const SdfPath& material : boundMaterials(volumeSource)) {
+                const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(material);
+                if ((prim.primType == HdPrimTypeTokens->material) && isMoonRayMapEmission(prim.dataSource)) {
+                    mapEmission = true;
+                    break;
+                }
+            }
+            if (!mapEmission) {
+                return ones;
+            }
+            std::set<std::string> files;
+            for (const std::pair<const TfToken, SdfPath>& field : fieldPaths) {
+                if (field.first == getEmissionToken()) {
+                    continue;
+                }
+                FieldSource source;
+                if (!readSource(_GetInputSceneIndex()->GetPrim(field.second).dataSource, &source)) {
+                    return OnesPlan();
+                }
+                files.insert(source.file);
+                // The density planFields() picks is stored once, under its own binding.
+                const TfToken& stored = ((field.first == getDensityToken()) && !plan.density.IsEmpty()) ? plan.density : field.first;
+                ones.combined[field.first] = CombinedGrid { source, stored.GetString() };
+            }
+            if (ones.combined.empty()) {
+                return OnesPlan();
+            }
+            const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(volumeSource);
+            for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
+                const HdPathDataSourceHandle target = fieldBindings.GetVolumeFieldBinding(name);
+                const SdfPath fieldPath = target ? target->GetTypedValue(0.f) : SdfPath();
+                FieldSource source;
+                if (fieldPath.IsEmpty() || ones.combined.count(name) || !readSource(_GetInputSceneIndex()->GetPrim(fieldPath).dataSource, &source)) {
+                    continue;
+                }
+                files.insert(source.file);
+                ones.storedOnly.push_back(CombinedGrid { source, name.GetString() });
+            }
+            ones.onesPrim = volume.AppendChild(getOnesFieldPrimName());
+            if ((files.size() == 1) && holdsOnesGrid(*files.begin())) {
+                ones.servedFile = *files.begin();
+                ones.combined.clear();
+                ones.storedOnly.clear();
+                forgetFailure(volume);
+
+                return ones;
+            }
+            std::string error;
+            if (combinedFileFailed(combinedGrids(ones), &error)) {
+                noteFailure(volume, error);
+
+                return OnesPlan();
+            }
+            forgetFailure(volume);
+
+            return ones;
+        }
+
+        // onesPlanFor(), kept by volume until the next change the filter hears of.
+        OnesPlan cachedOnesPlan(const SdfPath& volume,
+                                const HdContainerDataSourceHandle& volumeSource,
+                                const std::map<TfToken, SdfPath>& fieldPaths,
+                                const DelegateSupport::FieldPlan& plan) const
+        {
+            std::uint64_t generation = 0;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const std::map<SdfPath, OnesPlan>::const_iterator known = _onesPlans.find(volume);
+                if (known != _onesPlans.end()) {
+                    return known->second;
+                }
+                generation = _plansGeneration;
+            }
+            const OnesPlan ones = onesPlanFor(volume, volumeSource, fieldPaths, plan);
+            std::lock_guard<std::mutex> lock(_mutex);
+            // A change heard while it was made may have made it stale.
+            if (generation == _plansGeneration) {
+                _onesPlans[volume] = ones;
+            }
+
+            return ones;
+        }
+
+        // Needs _mutex.
+        void forgetPlans() const
+        {
+            _onesPlans.clear();
+            ++_plansGeneration;
+        }
+
+        static SdfPath getCombinedFieldPath(const SdfPath& volume,
+                                            const TfToken& binding)
+        {
+            return volume.AppendChild(TfToken(getCombinedFieldPrefix() + TfMakeValidIdentifier(binding.GetString())));
+        }
+
+        static bool isFieldPrimPath(const SdfPath& path)
+        {
+            return path.IsPrimPath() && ((path.GetNameToken() == getOnesFieldPrimName()) || TfStringStartsWith(path.GetName(), getCombinedFieldPrefix()));
+        }
+
+        // The combined file's grids, each stored once.
+        static std::vector<CombinedGrid> combinedGrids(const OnesPlan& ones)
+        {
+            std::vector<CombinedGrid> grids;
+            std::set<std::string> stored;
+            for (const std::pair<const TfToken, CombinedGrid>& field : ones.combined) {
+                if (stored.insert(field.second.storedName).second) {
+                    grids.push_back(field.second);
+                }
+            }
+            for (const CombinedGrid& grid : ones.storedOnly) {
+                if (stored.insert(grid.storedName).second) {
+                    grids.push_back(grid);
+                }
+            }
+
+            return grids;
+        }
+
+        std::set<SdfPath> fieldPrimsOf(const SdfPath& volume,
+                                       const HdContainerDataSourceHandle& volumeSource) const
+        {
+            std::set<SdfPath> prims;
+            DelegateSupport::FieldPlan plan;
+            const std::map<TfToken, SdfPath> fieldPaths = keptFields(volume, volumeSource, &plan, false);
+            const OnesPlan ones = cachedOnesPlan(volume, volumeSource, fieldPaths, plan);
+            if (ones.onesPrim.IsEmpty()) {
+                return prims;
+            }
+            prims.insert(ones.onesPrim);
+            for (const std::pair<const TfToken, CombinedGrid>& field : ones.combined) {
+                prims.insert(getCombinedFieldPath(volume, field.first));
+            }
+
+            return prims;
+        }
+
+        HdSceneIndexPrim getFieldPrim(const SdfPath& path) const
+        {
+            const SdfPath volume = path.GetParentPath();
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(volume);
+            if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
+                return HdSceneIndexPrim();
+            }
+            DelegateSupport::FieldPlan plan;
+            const std::map<TfToken, SdfPath> fieldPaths = keptFields(volume, prim.dataSource, &plan, false);
+            const OnesPlan ones = cachedOnesPlan(volume, prim.dataSource, fieldPaths, plan);
+            if (ones.onesPrim.IsEmpty()) {
+                return HdSceneIndexPrim();
+            }
+            const bool isOnes = (path == ones.onesPrim);
+            std::map<TfToken, CombinedGrid>::const_iterator combined = ones.combined.end();
+            for (std::map<TfToken, CombinedGrid>::const_iterator it = ones.combined.begin(); it != ones.combined.end(); ++it) {
+                if (getCombinedFieldPath(volume, it->first) == path) {
+                    combined = it;
+                    break;
+                }
+            }
+            if (!isOnes && (combined == ones.combined.end())) {
+                return HdSceneIndexPrim();
+            }
+            std::string file = ones.servedFile;
+            if (file.empty()) {
+                std::string error;
+                bool cancelled = false;
+                if (!ensureCombinedFile(combinedGrids(ones), &file, &error, &cancelled)) {
+                    file.clear();
+                    if (!cancelled) {
+                        // hdMoonray syncs field prims before the volumes binding them, so the
+                        // volume, planned again, keeps its own fields in this same sync.
+                        noteFailure(volume, error);
+                        std::lock_guard<std::mutex> lock(_mutex);
+                        forgetPlans();
+                    }
+                }
+            }
+            if (isOnes) {
+                return { getOpenVdbAssetType(), file.empty() ? HdContainerDataSourceHandle(HdRetainedContainerDataSource::New()) : onesFieldReading(file) };
+            }
+            const HdContainerDataSourceHandle source = _GetInputSceneIndex()->GetPrim(fieldPaths.at(combined->first)).dataSource;
+            if (file.empty()) {
+                return { getOpenVdbAssetType(), source };
+            }
+
+            return { getOpenVdbAssetType(), fieldReading(source, file, TfToken(combined->second.storedName)) };
+        } // getFieldPrim
 
         // By material, the copy of it the volume is bound to instead.
         std::map<SdfPath, SdfPath> copiesFor(const SdfPath& volume,
@@ -834,8 +1457,10 @@ namespace {
         {
             const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(volume);
             std::map<SdfPath, SdfPath> copies;
+            std::set<SdfPath> fieldPrims;
             if ((prim.primType == HdPrimTypeTokens->volume) && prim.dataSource) {
                 copies = copiesFor(volume, prim.dataSource);
+                fieldPrims = fieldPrimsOf(volume, prim.dataSource);
                 std::map<TfToken, SdfPath> fieldPaths;
                 const HdVolumeFieldBindingSchema fieldBindings = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
                 for (const TfToken& name : fieldBindings.GetVolumeFieldBindingNames()) {
@@ -879,6 +1504,27 @@ namespace {
                 _volumeCopies.erase(volume);
             } else {
                 previous = copies;
+            }
+            std::set<SdfPath>& previousFields = _volumeFieldPrims[volume];
+            for (const SdfPath& field : previousFields) {
+                if (!fieldPrims.count(field)) {
+                    changes->removed.emplace_back(field);
+                }
+            }
+            for (const SdfPath& field : fieldPrims) {
+                if (volumeAdded || !previousFields.count(field)) {
+                    changes->added.emplace_back(field, getOpenVdbAssetType());
+                } else if (refresh) {
+                    changes->dirtied.emplace_back(field, HdVolumeFieldSchema::GetDefaultLocator());
+                }
+            }
+            if ((previousFields != fieldPrims) && !volumeAdded) {
+                changes->dirtied.emplace_back(volume, HdVolumeFieldBindingSchema::GetDefaultLocator());
+            }
+            if (fieldPrims.empty()) {
+                _volumeFieldPrims.erase(volume);
+            } else {
+                previousFields = fieldPrims;
             }
         } // restudy
 
@@ -926,7 +1572,7 @@ namespace {
             }
         }
 
-        // Needs _mutex. The volumes with copies that read field, whose copies' paths it is part of.
+        // Needs _mutex. The volumes with copies or field prims that read field, which may change them.
         void volumesWithCopiesUsing(const SdfPath& field,
                                     std::set<SdfPath>* volumes) const
         {
@@ -935,7 +1581,7 @@ namespace {
                 return;
             }
             for (const SdfPath& volume : users->second) {
-                if (_volumeCopies.count(volume)) {
+                if (_volumeCopies.count(volume) || _volumeFieldPrims.count(volume)) {
                     volumes->insert(volume);
                 }
             }
@@ -1002,6 +1648,12 @@ namespace {
         mutable std::map<SdfPath, std::set<SdfPath>> _materialUsers;
         // By volume, the copies announced for it, by source material.
         mutable std::map<SdfPath, std::map<SdfPath, SdfPath>> _volumeCopies;
+        // By volume, the field prims announced for it.
+        mutable std::map<SdfPath, std::set<SdfPath>> _volumeFieldPrims;
+        // Any change heard can change a plan, through the volume, its fields or its materials, so
+        // every one forgets them all; the generation tells a plan made across a change.
+        mutable std::map<SdfPath, OnesPlan> _onesPlans;
+        mutable std::uint64_t _plansGeneration = 0;
     };
 } // anonymous namespace
 
@@ -1048,6 +1700,23 @@ HdSceneIndexBaseRefPtr
 New(const HdSceneIndexBaseRefPtr& input)
 {
     return FieldsFilter::New(input);
+}
+std::string
+warningText(const std::function<bool(const SdfPath&)>& shown)
+{
+    std::lock_guard<std::mutex> lock(getFailuresMutex());
+    std::string text;
+    for (const std::pair<const SdfPath, std::string>& failure : getFailures()) {
+        if (shown && !shown(failure.first)) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += '\n';
+        }
+        text += "MoonRay renders " + failure.first.GetString() + " without its emission colour: its grids could not be gathered into one file (" + failure.second + ").";
+    }
+
+    return text;
 }
 } // namespace MoonRayVolumeFields
 

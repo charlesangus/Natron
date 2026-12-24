@@ -100,8 +100,8 @@ struct VolumeLimits {
     // whole volume over a grid of another type is given the volume without that field.
     std::map<PXR_NS::TfToken, std::string> gridTypes;
     // Whether a volume with no field named density that it can render has the field
-    // StormVolumeDefaultMaterial::chooseField() picks among its other fields, of density's grid
-    // type, bound as its density.
+    // StormVolumeDefaultMaterial::chooseField() picks among its other fields, emission-named ones
+    // included, of density's grid type, bound as its density.
     bool densityFallback = false;
 
     static VolumeLimits moonRay() WARN_UNUSED_RETURN;

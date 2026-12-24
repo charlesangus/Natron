@@ -49,6 +49,7 @@
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdr/registry.h>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
@@ -141,10 +142,12 @@ namespace {
     // emission field is coloured by the fire ramp USDVolumeMaterial's Emission Color Ramp has by
     // default; without, the density field is connected as the emission field though its strength
     // is 0: natronVolume.glslfx samples it at a point, which only a field reader's accessor takes.
+    // density scales the density field; at 0 the volume only glows.
     HdContainerDataSourceHandle
     buildMaterial(const TfToken& shaderId,
                   const SdfPath& material,
-                  bool emission)
+                  bool emission,
+                  float density)
     {
         const SdfPath shader = material.AppendChild(TfToken(kUSDVolumeMaterialStormShader));
         const SdfPath densityReader = material.AppendChild(TfToken(kUSDVolumeMaterialStormDensityField));
@@ -155,6 +158,8 @@ namespace {
         const HdDataSourceBaseHandle densityField = HdRetainedSmallVectorDataSource::New(1, &densityResult);
         const HdDataSourceBaseHandle emissionResult = connection(emissionReader, result);
         const HdDataSourceBaseHandle emissionField = emission ? HdRetainedSmallVectorDataSource::New(1, &emissionResult) : densityField;
+        // Every field input of the shader needs a reader for Storm to compile it; the second and
+        // scatter emissions read the density at their default strength of 0.
 
         TfTokenVector shaderParams = {
             TfToken(kUSDVolumeMaterialParamDensity),
@@ -165,7 +170,7 @@ namespace {
             TfToken(kUSDVolumeMaterialParamEmissionColor),
         };
         std::vector<HdDataSourceBaseHandle> shaderValues = {
-            parameter(VtValue(1.f)),
+            parameter(VtValue(density)),
             parameter(VtValue(GfVec3f(kAlbedo))),
             parameter(VtValue(GfVec3f(0.f))),
             parameter(VtValue(0.f)),
@@ -173,7 +178,7 @@ namespace {
             parameter(VtValue(GfVec3f(1.f))),
         };
         if (emission) {
-            shaderParams.push_back(TfToken(kUSDVolumeMaterialParamUseEmissionRamp));
+            shaderParams.push_back(TfToken(kUSDVolumeMaterialStormUseEmissionRamp));
             shaderValues.push_back(parameter(VtValue(1.f)));
             shaderParams.push_back(TfToken(kUSDVolumeMaterialStormEmissionRangeMin));
             shaderValues.push_back(parameter(VtValue(0.f)));
@@ -188,7 +193,9 @@ namespace {
         const HdDataSourceBaseHandle shaderNode = HdMaterialNodeSchema::Builder()
                                                       .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(shaderId))
                                                       .SetParameters(HdRetainedContainerDataSource::New(shaderParams.size(), shaderParams.data(), shaderValues.data()))
-                                                      .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("densityField"), densityField, TfToken("emissionField"), emissionField))
+                                                      .SetInputConnections(HdRetainedContainerDataSource::New(TfToken("densityField"), densityField, TfToken("emissionField"), emissionField,
+                                                                                                              TfToken(kUSDVolumeMaterialStormSecondEmissionField), densityField,
+                                                                                                              TfToken(kUSDVolumeMaterialStormScatterEmissionField), densityField))
                                                       .Build();
 
         const HdContainerDataSourceHandle nodes = emission ? HdRetainedContainerDataSource::New(shader.GetToken(), shaderNode, densityReader.GetToken(), fieldReader(getFieldAlias()), emissionReader.GetToken(), fieldReader(getEmissionFieldAlias()))
@@ -203,20 +210,24 @@ namespace {
         return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &context, &network));
     }
 
-    // emissionField empty binds the material without emission.
+    /*
+     * emissionField empty binds the material without emission; densityField empty binds the one
+     * that only glows, its density reader reading the emission field.
+     */
     HdContainerDataSourceHandle
     buildDefaultBindings(const SdfPath& densityField,
                          const SdfPath& emissionField)
     {
+        const SdfPath& material = emissionField.IsEmpty() ? getMaterialPath() : (densityField.IsEmpty() ? getFireOnlyMaterialPath() : getEmissionMaterialPath());
         // Both the purpose Storm draws with and the one it resolves to it from, as Storm's binding
         // resolution may come before or after this filter.
         const TfToken purposes[] = { HdMaterialBindingsSchemaTokens->allPurpose, HdTokens->preview };
         const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder()
-                                                   .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(emissionField.IsEmpty() ? getMaterialPath() : getEmissionMaterialPath()))
+                                                   .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(material))
                                                    .Build();
         const HdDataSourceBaseHandle bindings[] = { binding, binding };
         const TfToken aliases[] = { getFieldAlias(), getEmissionFieldAlias() };
-        const HdDataSourceBaseHandle targets[] = { HdRetainedTypedSampledDataSource<SdfPath>::New(densityField), HdRetainedTypedSampledDataSource<SdfPath>::New(emissionField) };
+        const HdDataSourceBaseHandle targets[] = { HdRetainedTypedSampledDataSource<SdfPath>::New(densityField.IsEmpty() ? emissionField : densityField), HdRetainedTypedSampledDataSource<SdfPath>::New(emissionField) };
 
         return HdRetainedContainerDataSource::New(HdMaterialBindingsSchema::GetSchemaToken(),
                                                   HdMaterialBindingsSchema::BuildRetained(2, purposes, bindings),
@@ -261,6 +272,9 @@ namespace {
             if (path == getEmissionMaterialPath()) {
                 return { HdPrimTypeTokens->material, _emissionMaterial };
             }
+            if (path == getFireOnlyMaterialPath()) {
+                return { HdPrimTypeTokens->material, _fireOnlyMaterial };
+            }
             if (path == getScopePath()) {
                 return { TfToken(), HdRetainedContainerDataSource::New() };
             }
@@ -295,22 +309,22 @@ namespace {
             }
             noteVolume(path, fieldPaths);
             const TfToken chosen = chooseField(fields);
-            if (chosen.IsEmpty()) {
+            const TfToken emission = chooseEmissionField(fields, chosen);
+            if (chosen.IsEmpty() && emission.IsEmpty()) {
                 return prim;
             }
-            const TfToken emission = chooseEmissionField(fields, chosen);
-            prim.dataSource = HdOverlayContainerDataSource::New(buildDefaultBindings(fieldPaths[chosen], emission.IsEmpty() ? SdfPath() : fieldPaths[emission]), prim.dataSource);
+            prim.dataSource = HdOverlayContainerDataSource::New(buildDefaultBindings(chosen.IsEmpty() ? SdfPath() : fieldPaths[chosen], emission.IsEmpty() ? SdfPath() : fieldPaths[emission]), prim.dataSource);
 
             return prim;
         }
 
         SdfPathVector GetChildPrimPaths(const SdfPath& path) const override
         {
-            if ((path == getMaterialPath()) || (path == getEmissionMaterialPath())) {
+            if ((path == getMaterialPath()) || (path == getEmissionMaterialPath()) || (path == getFireOnlyMaterialPath())) {
                 return SdfPathVector();
             }
             if (path == getScopePath()) {
-                return SdfPathVector { getMaterialPath(), getEmissionMaterialPath() };
+                return SdfPathVector { getMaterialPath(), getEmissionMaterialPath(), getFireOnlyMaterialPath() };
             }
             SdfPathVector children = _GetInputSceneIndex()->GetChildPrimPaths(path);
             if (path.IsAbsoluteRootPath() && (std::find(children.begin(), children.end(), getScopePath()) == children.end())) {
@@ -342,6 +356,7 @@ namespace {
                 added.emplace_back(getScopePath(), TfToken());
                 added.emplace_back(getMaterialPath(), HdPrimTypeTokens->material);
                 added.emplace_back(getEmissionMaterialPath(), HdPrimTypeTokens->material);
+                added.emplace_back(getFireOnlyMaterialPath(), HdPrimTypeTokens->material);
                 _SendPrimsAdded(added);
             } else {
                 _SendPrimsAdded(entries);
@@ -425,8 +440,9 @@ namespace {
         DefaultMaterialFilter(const HdSceneIndexBaseRefPtr& input,
                               const TfToken& shaderId)
             : HdSingleInputFilteringSceneIndexBase(input)
-            , _material(buildMaterial(shaderId, getMaterialPath(), false))
-            , _emissionMaterial(buildMaterial(shaderId, getEmissionMaterialPath(), true))
+            , _material(buildMaterial(shaderId, getMaterialPath(), false, 1.f))
+            , _emissionMaterial(buildMaterial(shaderId, getEmissionMaterialPath(), true, 1.f))
+            , _fireOnlyMaterial(buildMaterial(shaderId, getFireOnlyMaterialPath(), true, 0.f))
         {
             SetDisplayName("Natron: default material for unbound volumes");
         }
@@ -497,6 +513,7 @@ namespace {
 
         const HdContainerDataSourceHandle _material;
         const HdContainerDataSourceHandle _emissionMaterial;
+        const HdContainerDataSourceHandle _fireOnlyMaterial;
         mutable std::mutex _mutex;
         bool _announced = false;
         // Ordered, so that everything below a removed prim is one range.
@@ -522,19 +539,39 @@ namespace {
     }
 } // anonymous namespace
 
+namespace {
+    const char* const kEmissionNames[] = { "emission", "flame", "flames", "fire" };
+
+    bool
+    isEmissionName(const TfToken& name)
+    {
+        const std::string lower = TfStringToLower(name.GetString());
+        for (const char* candidate : kEmissionNames) {
+            if (lower == candidate) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+} // anonymous namespace
+
 TfToken
-chooseField(const std::vector<Field>& fields)
+chooseField(const std::vector<Field>& fields,
+            bool takeEmissionNames)
 {
     static const TfToken kDensity("density");
     std::vector<Field> ordered;
     for (const Field& field : fields) {
-        if (field.isLevelSet) {
+        if (field.isLevelSet || (field.name == kGeoVDBOnesGridName)) {
             continue;
         }
         if (field.name == kDensity) {
             return field.name;
         }
-        ordered.push_back(field);
+        if (takeEmissionNames || !isEmissionName(field.name)) {
+            ordered.push_back(field);
+        }
     }
     std::sort(ordered.begin(), ordered.end(), [](const Field& a, const Field& b) { return TfDictionaryLessThan()(a.name.GetString(), b.name.GetString()); });
     for (const Field& field : ordered) {
@@ -555,10 +592,9 @@ TfToken
 chooseEmissionField(const std::vector<Field>& fields,
                     const TfToken& densityField)
 {
-    static const char* const kNames[] = { "emission", "flames", "fire", "heat", "temperature" };
-    for (const char* name : kNames) {
+    for (const char* name : kEmissionNames) {
         for (const Field& field : fields) {
-            if (field.isLevelSet || (field.name == densityField) || !(isScalarFloat(field.dataType) || field.dataType.IsEmpty())) {
+            if (field.isLevelSet || (field.name == densityField) || (field.name == kGeoVDBOnesGridName) || !(isScalarFloat(field.dataType) || field.dataType.IsEmpty())) {
                 continue;
             }
             if (TfStringToLower(field.name.GetString()) == name) {
@@ -582,6 +618,14 @@ const SdfPath&
 getEmissionMaterialPath()
 {
     static const SdfPath path = getScopePath().AppendChild(TfToken("volumeFire"));
+
+    return path;
+}
+
+const SdfPath&
+getFireOnlyMaterialPath()
+{
+    static const SdfPath path = getScopePath().AppendChild(TfToken("volumeFireOnly"));
 
     return path;
 }

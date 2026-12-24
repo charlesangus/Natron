@@ -190,6 +190,24 @@ try:
     def viewer_ready():
         return gt.viewer_up() or view() is not None
 
+    def camera_listed():
+        c = bar_widget("sceneViewControl")
+        menu = c.menu() if c is not None else None
+        if menu is None:
+            return False
+        _held.append(menu)
+        menu.aboutToShow.emit()
+        return any(a.text().replace("&", "").startswith("/") for a in menu.actions())
+
+    def look_through_again(what):
+        # Connecting a Viewer input makes it input A, so the image is shown and the scene view,
+        # its stage emptied, drops the camera it looked through.
+        ok = yield ("until", camera_listed, POLL_TIMEOUT_S)
+        require(ok, "the view control lists the camera %s" % what)
+        looked = pick("/", prefix=True)
+        ok = yield ("until", lambda: bool(prop("natronSceneLookThrough")), POLL_TIMEOUT_S)
+        require(ok, "looking through the camera %s (%r)" % (what, looked))
+
     def steps():
         require(viewer.connectInput(0, constant), "connect the red Constant to Viewer input 1")
         require(viewer.connectInput(1, merge), "connect the scene to Viewer input 2")
@@ -342,6 +360,7 @@ try:
         key(Qt.Key_2)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene is shown with the Blur plate")
+        yield from look_through_again("with the Blur plate")
         pyviewer.seek(1)
         ok = yield ("until", lambda: prop("natronPlateSource") == blur.getScriptName()
                     and abs(float(prop("natronPlateFrame") or 0.0) - 1.0) < 0.5, POLL_TIMEOUT_S)
@@ -387,6 +406,7 @@ try:
         key(Qt.Key_2)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene is shown with the Constant plate")
+        yield from look_through_again("with the Constant plate")
         ok = yield ("until", plate_ready, POLL_TIMEOUT_S)
         check(ok, "the plate is the Constant again (%r)" % (prop("natronPlateSource"),))
         color.removeAnimation(1)

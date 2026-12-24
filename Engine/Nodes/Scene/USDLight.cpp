@@ -193,11 +193,13 @@ resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
 
 /**
  * @brief The light filters expression names; *skipped names the first prim that is no
- * LightFilter and how many were left out.
+ * LightFilter and how many were left out. inputsHoldFilters: whether the Filter inputs give the
+ * light filters of their own, so that matching none here does not leave it without any.
  **/
 bool
 resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
                const std::string& expression,
+               bool inputsHoldFilters,
                std::vector<PXR_NS::SdfPath>* targets,
                std::string* skipped,
                std::string* errorMessage)
@@ -213,7 +215,9 @@ resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
                        .arg(QString::fromStdString(firstSkipped))
                        .toStdString();
     } else if (targets->empty() && matchedOnStage) {
-        *skipped = EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters.").toStdString();
+        *skipped = (inputsHoldFilters ? EffectInstance::tr("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")
+                                      : EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters."))
+                       .toStdString();
     }
 
     return true;
@@ -855,7 +859,7 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
 
     if (authored) {
         std::vector<PXR_NS::SdfPath> filters;
-        if (!resolveFilters(stage, _filters.getExpression(), &filters, &filterWarning, &filterError)) {
+        if (!resolveFilters(stage, _filters.getExpression(), !inputFilters.empty(), &filters, &filterWarning, &filterError)) {
             *errorMessage = tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
 
             return false;
@@ -981,7 +985,9 @@ USDLight::renderScene(const SceneRenderActionArgs& args,
         anyInput = anyInput || !inputs.back().isEmpty();
     }
     SceneLightFilterGraft graft;
-    if (anyInput && !SceneNodeAuthoring::graftLightFilterInputs(inputs, inputContexts, primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
+    if (!anyInput) {
+        _graftMemo.forgetGrafts(SceneEvaluationContext::current().id);
+    } else if (!SceneNodeAuthoring::graftLightFilterInputs(inputs, inputContexts, primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
@@ -1029,8 +1035,13 @@ USDLight::renderScene(const SceneRenderActionArgs& args,
             warnings += QString::fromStdString(_filterWarning);
         }
     }
-    for (std::size_t input : graft.leftOutInputs) {
-        warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(input + 1);
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        // The graft skips empty scenes without listing them, though one connected (a disabled
+        // filter, say) holds no light filter all the same.
+        const bool leftOut = inputs[i].isEmpty() ? (bool)getInput(i) : (std::find(graft.leftOutInputs.begin(), graft.leftOutInputs.end(), (std::size_t)i) != graft.leftOutInputs.end());
+        if (leftOut) {
+            warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(i + 1);
+        }
     }
     if (!PrimSelector::isBlank(_filters.getExpression()) || anyInput) {
         for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {

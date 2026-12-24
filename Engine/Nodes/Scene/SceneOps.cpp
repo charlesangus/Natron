@@ -148,9 +148,6 @@ struct GraftSlot {
 
 // Evaluation contexts a node keeps a layer for at once: the renders' and a few viewers'.
 const std::size_t kSceneLayerMemoSlots = 4;
-// A light graft searches each of its inputs, so its memo holds the searches of several inputs
-// for each of the evaluation contexts kSceneLayerMemoSlots allows.
-const std::size_t kLightFilterSearchSlots = 16 * kSceneLayerMemoSlots;
 
 // What reparentRoots() last grafted for one evaluation context.
 struct GraftContext {
@@ -188,7 +185,7 @@ struct SceneGraftMemo::State {
         SceneLoadSetPtr loadSet;
         SceneGraftMemo::FoundLightFilters found;
     };
-    // Most recently used first, at most kLightFilterSearchSlots.
+    // Most recently used first, at most kSceneLayerMemoSlots for each input of the graft.
     std::list<LightFilterSlot> lightFilters;
     U64 lightFilterSearchCount = 0;
 
@@ -8240,6 +8237,14 @@ SceneGraftMemo::invalidate()
     _state->lightFilters.clear();
 }
 
+void
+SceneGraftMemo::forgetGrafts(U64 context)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    _state->contexts.remove_if([context](const GraftContext& entry) { return entry.context == context; });
+}
+
 U64
 SceneGraftMemo::getGraftLayerAuthorCount() const
 {
@@ -8326,6 +8331,7 @@ SceneGraftMemo::findLightFilters(const ScenePayload& input,
 void
 SceneGraftMemo::rememberLightFilters(const ScenePayload& input,
                                      const SceneLoadSetPtr& loadSet,
+                                     std::size_t inputCount,
                                      const FoundLightFilters& found)
 {
     std::lock_guard<std::mutex> lock(_state->mutex);
@@ -8335,7 +8341,8 @@ SceneGraftMemo::rememberLightFilters(const ScenePayload& input,
     slot.loadSet = loadSet;
     slot.found = found;
     _state->lightFilters.push_front(slot);
-    if (_state->lightFilters.size() > kLightFilterSearchSlots) {
+    // A light graft searches each of its inputs, for each evaluation context.
+    while (_state->lightFilters.size() > std::max<std::size_t>(inputCount, 1) * kSceneLayerMemoSlots) {
         _state->lightFilters.pop_back();
     }
     ++_state->lightFilterSearchCount;

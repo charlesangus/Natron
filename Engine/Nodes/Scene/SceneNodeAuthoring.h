@@ -399,7 +399,9 @@ void mapMaterialInputReach(SceneGraftMemo* memo,
  * filter took gets the first free "_<n>" suffix. A relationship target or connection of a filter
  * under another filter grafted from the same input moves to where that one landed; any other one
  * leaving the filter (its filterLink includes and excludes, a projector) is authored as the input
- * names it. An input holding no light filter is listed in graft->leftOutInputs. graft->filterPaths
+ * names it. A filter an earlier input holds at the same path on the same stack, one node
+ * connected to two inputs say, is neither grafted nor listed again. An input holding no light
+ * filter is listed in graft->leftOutInputs; an empty input is skipped without being listed. graft->filterPaths
  * are the grafted paths of the light filters found, as the light's light:filters relationship
  * lists them. inputContexts are the contexts the inputs were evaluated on
  * (getLightFilterInputContext()), index for index with inputs. Every graft entry records author as

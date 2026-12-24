@@ -182,6 +182,9 @@ public:
     // Forgets every memoized layer, so the next reparentRoots() authors them all again.
     void invalidate();
 
+    // Forgets what the last graft for the evaluation context grafted, as if none had run for it.
+    void forgetGrafts(U64 context);
+
     // How many graft layers reparentRoots() has authored with this memo.
     U64 getGraftLayerAuthorCount() const;
 
@@ -226,8 +229,10 @@ public:
     bool findLightFilters(const ScenePayload& input,
                           const SceneLoadSetPtr& loadSet,
                           FoundLightFilters* found) const;
+    // inputCount: how many inputs the graft searches; the memo keeps a few searches for each.
     void rememberLightFilters(const ScenePayload& input,
                               const SceneLoadSetPtr& loadSet,
+                              std::size_t inputCount,
                               const FoundLightFilters& found);
 
     // How many times a graft has searched an input's stage for light filters.

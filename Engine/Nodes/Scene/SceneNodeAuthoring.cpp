@@ -2192,6 +2192,7 @@ namespace {
     bool
     findLightFilters(const ScenePayload& input,
                      const SceneLoadSetPtr& loadSet,
+                     std::size_t inputCount,
                      SceneGraftMemo* memo,
                      SceneGraftMemo::FoundLightFilters* found,
                      std::string* errorMessage)
@@ -2217,7 +2218,7 @@ namespace {
                 }
             }
         }
-        memo->rememberLightFilters(input, loadSet, *found);
+        memo->rememberLightFilters(input, loadSet, inputCount, *found);
 
         return true;
     }
@@ -2247,6 +2248,8 @@ graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
     args.layerTag = layerTag;
     args.author = author;
     std::set<std::string> taken;
+    // The filters listed so far, by input and path on its stage.
+    std::vector<std::pair<std::size_t, PXR_NS::SdfPath>> listed;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         const SceneEvaluationContext& context = (i < inputContexts.size()) ? inputContexts[i] : SceneEvaluationContext::current();
         args.inputs.push_back(inputs[i]);
@@ -2255,7 +2258,7 @@ graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
             continue;
         }
         SceneGraftMemo::FoundLightFilters found;
-        if (!findLightFilters(inputs[i], context.loadSet, memo, &found, errorMessage)) {
+        if (!findLightFilters(inputs[i], context.loadSet, inputs.size(), memo, &found, errorMessage)) {
             return false;
         }
         // A load under any root can bring a filter in, or take one away.
@@ -2269,6 +2272,15 @@ graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
         std::vector<SceneGraftPrim> placed;
         for (const std::string& filterPath : found.filterPaths) {
             const PXR_NS::SdfPath filter(filterPath);
+            // One node connected to several inputs gives each the same filter, which the light
+            // applies once.
+            const bool duplicate = std::any_of(listed.begin(), listed.end(), [&](const std::pair<std::size_t, PXR_NS::SdfPath>& earlier) {
+                return (earlier.second == filter) && inputs[earlier.first].isSameStack(inputs[i]) && (inputs[earlier.first].getStackHash() == inputs[i].getStackHash());
+            });
+            if (duplicate) {
+                continue;
+            }
+            listed.push_back(std::make_pair(i, filter));
             // Depth first: a filter's ancestors come before it.
             const std::vector<SceneGraftPrim>::const_iterator outer = std::find_if(placed.begin(), placed.end(), [&filter](const SceneGraftPrim& prim) {
                 return filter.HasPrefix(prim.sourcePath);
@@ -2293,7 +2305,10 @@ graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
         args.grafts.insert(args.grafts.end(), placed.begin(), placed.end());
     }
 
-    if (!args.grafts.empty() && !SceneOps::graftPrims(args, memo, &graft->payload, NULL, NULL, errorMessage)) {
+    if (args.grafts.empty()) {
+        // Else the input contexts and reach would map through the last graft that placed any.
+        memo->forgetGrafts(SceneEvaluationContext::current().id);
+    } else if (!SceneOps::graftPrims(args, memo, &graft->payload, NULL, NULL, errorMessage)) {
         if (errorMessage->empty()) {
             *errorMessage = EffectInstance::tr("Could not place the Filter inputs under the light.").toStdString();
         }

@@ -347,11 +347,13 @@ public:
      * according to the position of the selected node and its inputs/outputs.
      * This is used when creating a node to position it correctly.
      * It will move the inputs / outputs slightly to fit this node into the nodegraph
-     * so they do not overlap.
+     * so they do not overlap. With connectToSelected false it is placed by the selected node but not
+     * connected to it, nor are the selected node's outputs moved onto it.
      **/
-    void moveNodesForIdealPosition(const NodeGuiPtr &n,
+    void moveNodesForIdealPosition(const NodeGuiPtr& n,
                                    const NodeGuiPtr& selected,
-                                   bool autoConnect);
+                                   bool autoConnect,
+                                   bool connectToSelected = true);
 
     /**
      * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node

@@ -132,7 +132,8 @@ them to the light in one step. A new connector appears as each one is connected.
 - A placed filter is a child of the light, so its transform is relative to the light and
   follows it.
 - Every light gets its own copy of a filter connected to it. To share one filter between
-  lights, merge it into the scene and name it in Filters instead.
+  lights, merge it into the scene and name it in Filters instead. A node connected to two
+  Filter inputs gives the light its filters once.
 - The light's `filters` relationship lists the Filters targets first, then the light
   filters of Filter1, Filter2 and so on, in the order each scene holds them. A filter
   already listed is not listed again.

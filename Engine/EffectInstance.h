@@ -706,8 +706,8 @@ public:
     }
 
     /**
-     * @brief Whether this node, just created in the node graph with selected the selected node,
-     * is connected to it there. A node whose inputs take only some kind of node declines the rest.
+     * @brief Whether this node, just created in the node graph while selected is the only
+     * selected node, is connected to it there. A node whose inputs take only some kind of node declines the rest.
      **/
     virtual bool acceptsAutoConnectWith(const NodePtr& /*selected*/) const WARN_UNUSED_RETURN
     {

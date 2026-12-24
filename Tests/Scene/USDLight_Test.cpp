@@ -55,6 +55,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCube.h"
@@ -62,6 +64,7 @@
 #include "Engine/Nodes/Scene/USDLightFilter.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -1214,7 +1217,7 @@ TEST_F(USDLightTest, FilterInputsWithTheSameRootNameAreRenamed)
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn_1")).IsA<PXR_NS::UsdLuxLightFilter>());
 }
 
-TEST_F(USDLightTest, ANestedFilterKeepsItsLeafNameAndItsLinksIntoItsScene)
+TEST_F(USDLightTest, AFilterAtANestedPathKeepsItsLeafNameAndItsLinksIntoItsScene)
 {
     NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
     NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/World/Filter");
@@ -1234,6 +1237,168 @@ TEST_F(USDLightTest, ANestedFilterKeepsItsLeafNameAndItsLinksIntoItsScene)
     EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).IsValid());
     EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(grafted) }), filtersOf(prim));
     EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/B") }), targetsOf(stage, grafted, "collection:filterLink:excludes"));
+}
+
+TEST_F(USDLightTest, AFilterNestedUnderAnotherFilterComesWithItAndIsListedAfterIt)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr outer = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    NodePtr inner = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn/Combine");
+    ASSERT_TRUE(light && merge && outer && inner);
+    setChoice(inner, kUSDLightFilterParamType, "CombineLightFilter");
+    KnobStringPtr members = knobOf<KnobString>(inner, USDLightFilter::getMoonRayKnobName("CombineLightFilter", "light_filters"));
+    ASSERT_TRUE(members != nullptr);
+    members->setValue(std::string("/Barn"));
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    ASSERT_TRUE(merge->connectInput(outer, 0));
+    ASSERT_TRUE(merge->connectInput(inner, 1));
+    ASSERT_TRUE(light->connectInput(merge, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Barn")).IsValid());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn")).IsA<PXR_NS::UsdLuxLightFilter>());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn/Combine")).IsA<PXR_NS::UsdLuxLightFilter>());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Combine")).IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn"), PXR_NS::SdfPath(lightPath + "/Barn/Combine") }), filtersOf(prim));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn") }), targetsOf(stage, lightPath + "/Barn/Combine", "moonray:light_filters"));
+}
+
+TEST_F(USDLightTest, OneFilterConnectedToTwoInputsIsPlacedAndListedOnce)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    NodePtr gobo = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Gobo");
+    ASSERT_TRUE(light && filter && gobo);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    ASSERT_TRUE(light->connectInput(filter, 0));
+    ASSERT_TRUE(light->connectInput(gobo, 1));
+    ASSERT_TRUE(light->connectInput(filter, 2));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn"), PXR_NS::SdfPath(lightPath + "/Gobo") }), filtersOf(prim));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn_1")).IsValid());
+    const std::string warning = warningOf(light);
+    EXPECT_EQ(std::string::npos, warning.find("holds no light filter")) << warning;
+}
+
+TEST_F(USDLightTest, AFiltersPatternMatchingNothingSaysTheFilterInputsStillApply)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    ASSERT_TRUE(light && filter);
+    KnobStringPtr filters = knobOf<KnobString>(light, kUSDLightParamFilters);
+    ASSERT_TRUE(filters != nullptr);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    filters->setValue(std::string("/Nothing/*"));
+    ASSERT_TRUE(light->connectInput(filter, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn") }), filtersOf(prim));
+    const std::string warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("the light has no filters")) << warning;
+
+    light->disconnectInput(0);
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_TRUE(filtersOf(prim).empty());
+    EXPECT_NE(std::string::npos, warningOf(light).find("so the light has no filters.")) << warningOf(light);
+}
+
+TEST_F(USDLightTest, AConnectedFilterInputWithAnEmptySceneIsLeftOutWithAWarning)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    NodePtr gobo = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Gobo");
+    ASSERT_TRUE(light && filter && gobo);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    filter->setNodeDisabled(true);
+    ScenePayload disabled;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, filter->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &disabled, &error)) << error;
+    EXPECT_TRUE(disabled.isEmpty());
+    ASSERT_TRUE(light->connectInput(filter, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_TRUE(filtersOf(prim).empty());
+    std::string warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Filter1 holds no light filter")) << warning;
+
+    ASSERT_TRUE(light->connectInput(gobo, 2));
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Gobo") }), filtersOf(prim));
+    warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Filter1 holds no light filter")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Filter2 holds")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Filter3 holds")) << warning;
+}
+
+namespace {
+ScenePayload
+stackOf(const std::string& body)
+{
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("USDLightTest");
+
+    EXPECT_TRUE(layer->ImportFromString("#usda 1.0\n" + body));
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 1);
+}
+
+SceneLoadSetPtr
+loadSetOf(const std::vector<SceneLoadSet::Entry>& entries)
+{
+    return std::make_shared<const SceneLoadSet>(entries);
+}
+} // anonymous namespace
+
+TEST_F(USDLightTest, FilterInputLoadSetsAndReachMapThroughTheLastGraft)
+{
+    const ScenePayload input = stackOf("def Xform \"World\"\n{\n    def LightFilter \"Barn\"\n    {\n        def Xform \"Card\"\n        {\n        }\n    }\n}\n");
+    SceneGraftMemo memo;
+    SceneLightFilterGraft graft;
+    std::string error;
+    const std::vector<SceneEvaluationContext> contexts(1, SceneEvaluationContext());
+    ASSERT_TRUE(SceneNodeAuthoring::graftLightFilterInputs({ input }, contexts, "/Key", "USDLightTest", NodePtr(), &memo, &graft, &error)) << error;
+    EXPECT_EQ(std::vector<std::string>({ std::string("/Key/Barn") }), graft.filterPaths);
+    EXPECT_EQ((U64)1, memo.getLightFilterSearchCount());
+
+    // The same stack on the same load set is not searched again.
+    ASSERT_TRUE(SceneNodeAuthoring::graftLightFilterInputs({ input }, contexts, "/Key", "USDLightTest", NodePtr(), &memo, &graft, &error)) << error;
+    EXPECT_EQ((U64)1, memo.getLightFilterSearchCount());
+
+    const SceneEvaluationContext underFilter(0, loadSetOf({ SceneLoadSet::Entry { std::string("/"), SceneLoadSet::eRuleAll }, SceneLoadSet::Entry { std::string("/Key/Barn/Card"), SceneLoadSet::eRuleNone } }));
+    const SceneLoadSetPtr mapped = SceneNodeAuthoring::getLightFilterInputContext(&memo, 0, underFilter, "/Key").loadSet;
+    ASSERT_TRUE(mapped != nullptr);
+    EXPECT_EQ(SceneLoadSet::eRuleNone, mapped->getRuleAt("/World/Barn/Card"));
+    EXPECT_EQ(SceneLoadSet::eRuleAll, mapped->getRuleAt("/World/Barn"));
+
+    // A rule under the light for a prim no graft placed may be for one the input brings in once
+    // read, so the input is read whole.
+    const SceneEvaluationContext unaccounted(0, loadSetOf({ SceneLoadSet::Entry { std::string("/"), SceneLoadSet::eRuleAll }, SceneLoadSet::Entry { std::string("/Key/Other"), SceneLoadSet::eRuleNone } }));
+    EXPECT_TRUE(SceneNodeAuthoring::getLightFilterInputContext(&memo, 0, unaccounted, "/Key").loadSet == nullptr);
+
+    std::vector<std::string> reach;
+    SceneNodeAuthoring::mapLightFilterInputReach(&memo, 0, "/Key", { std::string("/World"), std::string("/World/Barn/Card") }, &reach);
+    EXPECT_EQ(std::vector<std::string>({ std::string("/Key"), std::string("/Key/Barn/Card") }), reach);
+
+    // Once the input holds no filter, nothing maps through the graft it no longer makes.
+    const ScenePayload bare = stackOf("def Xform \"World\"\n{\n}\n");
+    ASSERT_TRUE(SceneNodeAuthoring::graftLightFilterInputs({ bare }, contexts, "/Key", "USDLightTest", NodePtr(), &memo, &graft, &error)) << error;
+    EXPECT_TRUE(graft.filterPaths.empty());
+    EXPECT_EQ(std::vector<std::size_t>({ (std::size_t)0 }), graft.leftOutInputs);
+    EXPECT_TRUE(SceneNodeAuthoring::getLightFilterInputContext(&memo, 0, underFilter, "/Key").loadSet == nullptr);
+    SceneNodeAuthoring::mapLightFilterInputReach(&memo, 0, "/Key", { std::string("/World/Barn/Card") }, &reach);
+    EXPECT_EQ(std::vector<std::string>({ std::string("/Key") }), reach);
 }
 
 TEST_F(USDLightTest, OnlyTheLightFiltersOfAFilterInputArePlacedUnderTheLight)

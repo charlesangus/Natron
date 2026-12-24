@@ -35,7 +35,7 @@ Three node graph interaction fixes from user feedback (2026-12-09): the cursor s
 
 ## Phase 869.2: Click selects one node
 
-- [ ] M869.P2.T1 — Collapse a multi-selection to the clicked node on a click without a drag
+- [x] M869.P2.T1 — Collapse a multi-selection to the clicked node on a click without a drag
   - files: `Gui/NodeGraph10.cpp` (`mousePressEvent` ~793, the left-button node/backdrop case ~904-930), `Gui/NodeGraph15.cpp` (`mouseReleaseEvent` ~1455, the `eEventStateDraggingNode` branch and its `!_hasMovedOnce` check ~1530), `Gui/NodeGraphPrivate.h`/`.cpp` (a field for the pressed item), `Gui/NodeGraph30.cpp` (`selectNode` ~564), a new `Tests/NodeGraphClickSelect_Test.cpp` modelled on `Tests/NodeGraphPickUp_Test.cpp`
   - approach: in the press handler, when the pressed node or backdrop is already selected, there is no modifier and the selection holds more than one item, remember it in `NodeGraphPrivate` and keep today's behaviour (the selection stays so a drag moves it all). In the release handler's `eEventStateDraggingNode` branch, when `!_hasMovedOnce` and a remembered item exists, call `selectNode(item, false)`. Clear the field on every release. Leave the Shift and Ctrl paths untouched. Make sure a double-click (press, release, double-click event) still opens the panel of the clicked node.
   - verify: the new gtest selects three nodes, clicks one (press and release at the same point) and checks only it is selected; repeats with a 20 px drag and checks all three moved and stay selected; Shift-click removes one; Ctrl-click keeps the selection; a backdrop click in a selection of a backdrop and two nodes leaves only the backdrop.

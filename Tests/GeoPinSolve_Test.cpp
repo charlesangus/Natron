@@ -487,3 +487,91 @@ TEST(GeoPinSolve, UnusableCameraIsReported)
     const std::vector<GeoPin> pins(3);
     EXPECT_EQ(geoPinSolve(camera, pins, GeoPinPose()).status, GeoPinSolveStatus::eInvalidCamera);
 }
+
+namespace {
+
+GeoPinCamera
+cameraWithPose(const GeoPinCamera& base,
+               const Vec3& eye,
+               const Vec3& target,
+               double focal)
+{
+    GeoPinCamera camera = lookAtCamera(eye, target);
+    camera.focalLength = focal;
+    camera.horizontalAperture = base.horizontalAperture;
+    camera.imageWidth = base.imageWidth;
+    camera.imageHeight = base.imageHeight;
+
+    return camera;
+}
+
+void
+expectCameraNear(const GeoPinCamera& actual,
+                 const GeoPinCamera& expected,
+                 double tolerance)
+{
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(actual.worldToCamera[r * 4 + c], expected.worldToCamera[r * 4 + c], tolerance) << "matrix " << r << "," << c;
+        }
+    }
+}
+
+} // anon namespace
+
+TEST(GeoPinSolve, CameraSolveRecoversPoseAndFocalFromSixPins)
+{
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        std::mt19937 rng(seed);
+        const GeoPinCamera base = standardCamera();
+        const GeoPinCamera truth = cameraWithPose(base, { 1.5 + 0.3 * seed, 2. - 0.2 * seed, 9. }, { 0.1, -0.2, 0. }, 42.);
+        const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+        const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 6));
+
+        GeoPinCamera start = cameraWithPose(base, { 1.2, 2.3, 9.4 }, { 0., 0., 0. }, 35.);
+        GeoPinSolveOptions options;
+        options.target = GeoPinSolveTarget::eCameraPose;
+        options.solveFocal = true;
+        const GeoPinSolveResult result = geoPinSolve(start, pins, object, options);
+        EXPECT_EQ(result.focal, GeoPinFocalStatus::eSolved) << "seed " << seed;
+        EXPECT_EQ(result.freeParameters, 6);
+        expectCameraNear(result.camera, truth, 1e-6);
+        EXPECT_NEAR(result.camera.focalLength / 42., 1., 1e-3) << "seed " << seed;
+        expectPoseNear(result.pose, object, 0.);
+        EXPECT_LT(result.rmsError, 1e-5);
+    }
+}
+
+TEST(GeoPinSolve, CameraSolveHoldsTheFocalWithThreePins)
+{
+    std::mt19937 rng(5);
+    const GeoPinCamera base = standardCamera();
+    const GeoPinCamera truth = cameraWithPose(base, { 2., 1.5, 9. }, { 0., 0., 0. }, base.focalLength);
+    const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+    const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 3));
+
+    GeoPinSolveOptions options;
+    options.target = GeoPinSolveTarget::eCameraPose;
+    options.solveFocal = true;
+    const GeoPinSolveResult result = geoPinSolve(base, pins, object, options);
+    EXPECT_EQ(result.focal, GeoPinFocalStatus::eHeldNeedsMorePins);
+    EXPECT_EQ(result.camera.focalLength, base.focalLength);
+    EXPECT_EQ(result.freeParameters, 6);
+    EXPECT_LT(result.rmsError, 1e-3);
+}
+
+TEST(GeoPinSolve, CameraSolveWithoutFocalLeavesItAlone)
+{
+    std::mt19937 rng(9);
+    const GeoPinCamera base = standardCamera();
+    const GeoPinCamera truth = cameraWithPose(base, { 2.5, 1., 8.5 }, { 0., 0., 0. }, base.focalLength);
+    const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+    const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 5));
+
+    GeoPinSolveOptions options;
+    options.target = GeoPinSolveTarget::eCameraPose;
+    const GeoPinSolveResult result = geoPinSolve(base, pins, object, options);
+    EXPECT_EQ(result.focal, GeoPinFocalStatus::eNotSolved);
+    EXPECT_EQ(result.camera.focalLength, base.focalLength);
+    expectCameraNear(result.camera, truth, 1e-6);
+}

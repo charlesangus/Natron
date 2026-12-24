@@ -905,7 +905,7 @@ future core work has solid ground to build on.
 | M822 | Viewer Renders After USD Reload | done | - | natron-executor-6 | E9 |  |  | [M822-viewer-renders-after-usd-reload.md](PLAN/MILESTONES/M822-viewer-renders-after-usd-reload.md) |
 | M823 | Viewer Presents Once Per Frame | todo | M626 |  | E9 | F60 |  | [M823-viewer-presents-once-per-frame.md](PLAN/MILESTONES/M823-viewer-presents-once-per-frame.md) |
 | M824 | Selection Halo Follows Placed Nodes | done | - | natron-executor-1 | E10 |  |  | [M824-selection-halo-follows-placed-nodes.md](PLAN/MILESTONES/M824-selection-halo-follows-placed-nodes.md) |
-| M825 | Icons For Remaining Native Nodes | doing | M655 | natron-executor-2 | E10 | F51 |  | [M825-icons-for-remaining-native-nodes.md](PLAN/MILESTONES/M825-icons-for-remaining-native-nodes.md) |
+| M825 | Icons For Remaining Native Nodes | doing | M655 | natron-executor-2 | E10 | F51 | response | [M825-icons-for-remaining-native-nodes.md](PLAN/MILESTONES/M825-icons-for-remaining-native-nodes.md) |
 | M826 | Raster In The Region Recorder | done | M472 | natron-executor-6 | E5 |  |  | [M826-raster-in-the-region-recorder.md](PLAN/MILESTONES/M826-raster-in-the-region-recorder.md) |
 | M827 | Edge Fill Follow-ups | todo | M595, M756 |  | E3 |  |  | [M827-edge-fill-follow-ups.md](PLAN/MILESTONES/M827-edge-fill-follow-ups.md) |
 | M828 | Lone Roto Bench Stalls | todo | M766 |  | E23 | F61 |  | [M828-lone-roto-bench-stalls.md](PLAN/MILESTONES/M828-lone-roto-bench-stalls.md) |
@@ -1238,6 +1238,8 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
+
+- **M825 - Icons For Remaining Native Nodes** (natron-executor-2, 2026-12-24): the 24 px and 64 px montages of the 37 new node icons were sent in chat, one file per family. Do you approve them? Known weak spots: Shuffle and ShuffleCopy differ only by three or four channel bars. Cryptomatte is in the stroked style, while the existing keyer icons are filled colour eyedroppers, which M949 - Keyer Node Icons redraws.
 - **M740 - GeoPin Object Solve:** screenshots of the pinned and solved cube were shared (2026-12-24; gate run 51652569391). Approve them? The gate's GUI script draws no plate behind the cube; say whether a plate-backed screenshot is needed before the merge into F47 - Geometry Pin Alignment.
 
 

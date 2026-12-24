@@ -31,6 +31,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <utility>
 
 #include "Engine/AppManager.h"
@@ -79,6 +80,7 @@ struct GeoViewerLayer::Slot {
         GeoDetailConstPtr detail;
         NodeWPtr sourceNode;
         U64 sourceHash = 0;
+        std::optional<Template> templateEntry;
         U64 order = 0;
         std::size_t bytes = 0;
     };
@@ -88,6 +90,7 @@ struct GeoViewerLayer::Slot {
     GeoDetailConstPtr detail = std::make_shared<const GeoDetail>();
     NodeWPtr sourceNode;
     U64 sourceHash = 0;
+    std::optional<Template> templateEntry;
     int frame = 0;
     bool hasFrame = false;
     std::map<int, Held> held;
@@ -136,6 +139,7 @@ GeoViewerLayer::serve(const GeoDetailConstPtr& detail)
     _slot->detail = detail ? detail : std::make_shared<const GeoDetail>();
     _slot->sourceNode.reset();
     _slot->sourceHash = 0;
+    _slot->templateEntry.reset();
     _slot->hasFrame = false;
     _slot->held.clear();
     _slot->served = true;
@@ -146,7 +150,8 @@ GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
                            int frame,
                            bool sequential,
                            const NodeWPtr& sourceNode,
-                           U64 sourceHash)
+                           U64 sourceHash,
+                           const std::optional<Template>& templateEntry)
 {
     {
         std::lock_guard<std::mutex> lock(_slot->mutex);
@@ -157,7 +162,9 @@ GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
         held.detail = detail ? detail : std::make_shared<const GeoDetail>();
         held.sourceNode = sourceNode;
         held.sourceHash = sourceHash;
+        held.templateEntry = templateEntry;
         if (!_slot->served) {
+            _slot->templateEntry = templateEntry;
             _slot->detail = held.detail;
             _slot->sourceNode = sourceNode;
             _slot->sourceHash = sourceHash;
@@ -196,6 +203,9 @@ GeoViewerLayer::showFrame(int frame)
     const U64 shownOrder = found->second.order;
     _slot->sourceNode = found->second.sourceNode;
     _slot->sourceHash = found->second.sourceHash;
+    const std::optional<Template> shownTemplate = found->second.templateEntry;
+    const GeoDetailConstPtr previousTemplate = _slot->templateEntry ? _slot->templateEntry->detail : GeoDetailConstPtr();
+    _slot->templateEntry = shownTemplate;
     _slot->held.erase(found);
     // Frames the timeline has passed are never shown by playback, so letting them sit would pin
     // them until the next non-sequential evaluation. The direction is read off the last frame shown.
@@ -209,7 +219,8 @@ GeoViewerLayer::showFrame(int frame)
             ++it;
         }
     }
-    const bool changed = (detail != _slot->detail) || !_slot->hasFrame || (_slot->frame != frame);
+    const GeoDetailConstPtr shownTemplateDetail = shownTemplate ? shownTemplate->detail : GeoDetailConstPtr();
+    const bool changed = (detail != _slot->detail) || (shownTemplateDetail != previousTemplate) || !_slot->hasFrame || (_slot->frame != frame);
     _slot->detail = detail;
     _slot->frame = frame;
     _slot->hasFrame = true;
@@ -300,10 +311,21 @@ GeoViewerLayer::getDetail(NodeWPtr* sourceNode,
     return _slot->detail;
 }
 
-GeoDetailConstPtr
-GeoViewerLayer::readDetail()
+std::optional<GeoViewerLayer::Template>
+GeoViewerLayer::getTemplate() const
 {
     std::lock_guard<std::mutex> lock(_slot->mutex);
+
+    return _slot->templateEntry;
+}
+
+GeoDetailConstPtr
+GeoViewerLayer::readDetail(NodeWPtr* sourceNode)
+{
+    std::lock_guard<std::mutex> lock(_slot->mutex);
+    if (sourceNode) {
+        *sourceNode = _slot->sourceNode;
+    }
     _slot->providedFrame = _slot->frame;
     _slot->hasProvidedFrame = _slot->hasFrame;
 

@@ -196,7 +196,7 @@ the result under Over by its alpha. Only a disconnected input reads zero pixels 
 
 ## Other knobs
 
-- **Set BBox** (`setBBox`): `union` (default) of B and every connected A input, their
+- **Set Bbox** (`setBbox`): `union` (default) of B and every connected A input, their
   `intersection`, `A` (the union of every connected A input) or `B`. An identity, or a mix of 0,
   gives B's region.
 - **Metadata From** (`metadataFrom`): `B` by default, or `A` (input 1, not A2 onwards). When the

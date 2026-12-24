@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/OverlayMapFetch.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -265,22 +266,31 @@ MapInput::createSizeAtBlackKnob(KnobHolder* holder,
 void
 MapInput::createKnobs(KnobHolder* holder,
                       const KnobPagePtr& page,
-                      const MapKnobHints& hints)
+                      const MapKnobHints& hints,
+                      const KnobGroupPtr& group)
 {
+    const auto add = [&](const KnobIPtr& knob) {
+        if (group) {
+            group->addKnob(knob);
+        } else {
+            page->addKnob(knob);
+        }
+    };
+
     KnobChannelSelectPtr channel = AppManager::createKnob<KnobChannelSelect>(holder, EffectInstance::tr("Map Channel"));
     channel->setName(kMapInputParamChannel);
     channel->setAnimationEnabled(false);
     channel->setDefaultValue(channel->encode(std::string(kNatronColorViewRGBA) + ".A"));
     channel->setHintToolTip(EffectInstance::tr("The channel of the Map input, in any of its layers, that scales the effect per "
                                                "pixel. A channel the input does not have, or None, reads 0."));
-    page->addKnob(channel);
+    add(channel);
     _channel = channel;
 
     KnobBoolPtr invert = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Invert Map"));
     invert->setName(kMapInputParamInvert);
     invert->setDefaultValue(false);
     invert->setHintToolTip(EffectInstance::tr("Use 1 - Map before Map Gamma and Map Response apply."));
-    page->addKnob(invert);
+    add(invert);
     _invert = invert;
 
     KnobChoicePtr response = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Map Response"));
@@ -296,7 +306,7 @@ MapInput::createKnobs(KnobHolder* holder,
     }
     response->setDefaultValue(0);
     response->setAddNewLine(false);
-    page->addKnob(response);
+    add(response);
     _response = response;
 
     KnobDoublePtr gamma = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Map Gamma"));
@@ -306,7 +316,7 @@ MapInput::createKnobs(KnobHolder* holder,
     gamma->setDisplayMinimum(0.2);
     gamma->setDisplayMaximum(5.);
     gamma->setHintToolTip(EffectInstance::tr(hints.gamma));
-    page->addKnob(gamma);
+    add(gamma);
     _gamma = gamma;
 } // MapInput::createKnobs
 
@@ -352,6 +362,50 @@ MapInput::resolveChannel(EffectInstance* effect,
     effect->getPresentLayers(time, view, inputNb, &present);
 
     return knob->resolve(present, layer, channel) && (*channel >= 0);
+}
+
+double
+MapOverlaySampler::value(const Point& p) const
+{
+    if (!_image) {
+        return _constant;
+    }
+    float raw = 0.f;
+    if (!_image->sample(p.x, p.y, &raw, _stretchEdges)) {
+        raw = 0.f;
+    }
+
+    return _params.remap(raw);
+}
+
+MapOverlaySampler
+MapInput::overlaySampler(const EffectInstancePtr& effect,
+                         int inputNb,
+                         double time,
+                         ViewIdx view) const
+{
+    MapOverlaySampler sampler;
+
+    if (!effect || !effect->getInput(inputNb)) {
+        return sampler;
+    }
+    sampler._params = bake(KnobReader(time, view));
+    OverlayMapFetch::Channel channel;
+    if (!resolveChannel(effect.get(), inputNb, time, view, &channel.layer, &channel.index)) {
+        sampler._constant = sampler._params.remap(0.f);
+
+        return sampler;
+    }
+    OverlayPointMap::Result result = OverlayPointMap::eUnmappable;
+    sampler._image = OverlayMapFetch::fetch(effect, inputNb, time, view, std::vector<OverlayMapFetch::Channel>(1, channel), &result);
+    if (!sampler._image) {
+        sampler._status = result;
+
+        return sampler;
+    }
+    sampler._stretchEdges = (stageInputEdgeMode(*effect, inputNb, time, view) == EdgeMode::Stretch);
+
+    return sampler;
 }
 
 bool

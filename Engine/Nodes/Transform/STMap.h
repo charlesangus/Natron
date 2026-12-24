@@ -47,12 +47,12 @@
 
 #define kSTMapParamChannelU "channelU"
 #define kSTMapParamChannelV "channelV"
-#define kSTMapParamUVOffset "uvOffset"
-#define kSTMapParamUVScale "uvScale"
+#define kSTMapParamUVOffset "UVOffset"
+#define kSTMapParamUVScale "UVScale"
 #define kSTMapParamWrapU "wrapU"
 #define kSTMapParamWrapV "wrapV"
 #define kSTMapParamFormatFrom "formatFrom"
-#define kSTMapParamUVAlpha "uvAlpha"
+#define kSTMapParamUVAlpha "UVAlpha"
 
 #define kSTMapWrapClamp "clamp"
 #define kSTMapWrapRepeat "repeat"
@@ -189,6 +189,22 @@ private:
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
+     * @brief The Source takes warps concatenated upstream, each wrapped coordinate taken on
+     * through them, when the stages never read the Source under the output pixel: no mask, a
+     * mix of 1 and every channel processed, as they would read the image upstream of the warps.
+     **/
+    virtual bool acceptsInverseWarpChain(int inputNb,
+                                         double time,
+                                         ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual double getInverseWarpChainFilterSupport(int inputNb,
+                                                    double time,
+                                                    ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::optional<EdgeMode> getConcatenationEdgeMode(double time,
+                                                             ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
      * @brief Accepts what the stages accept in float, when U and V resolve to one layer of 1 to 4
      * channels or to none, and so does the Map's channel.
      **/
@@ -223,13 +239,26 @@ private:
 
     void resolveUVChannels(double time, ViewIdx view, UVChannel* u, UVChannel* v);
 
-    // The stored alpha channel of the layer U is read from (V's when U has none), the map's
-    // validity; invalid when that layer stores no alpha.
+    // The alpha of the layer U is read from (V's when U has none), the map's validity: the stored
+    // A of a colour layer, or the fourth channel of any other 4-channel layer; invalid otherwise.
     static UVChannel uvAlphaChannel(const UVChannel& u, const UVChannel& v);
 
     // The Source rectangle U and V are normalized to and wrap in, in pixels at scale: its
     // format, or its region of definition when it has no format. False when it has neither.
     bool getSourceDomain(double time, ViewIdx view, const RenderScale& scale, RectI* domain);
+
+    /**
+     * @brief Inverse: the U and V of a small copy of the UV input at the point, bilinearly, moved
+     * by the Map and folded by the U and V wrap modes; unmappable where UV Alpha gates the pixel
+     * out. Forward: seeded from that copy scattered onto a grid over the Source, then polished by
+     * Newton.
+     **/
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual OverlayPointMap::Kind overlayMapKind(double time,
+                                                 ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobChannelSelectWPtr _channelU;
     KnobChannelSelectWPtr _channelV;

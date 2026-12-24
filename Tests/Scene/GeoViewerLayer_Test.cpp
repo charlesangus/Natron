@@ -333,6 +333,80 @@ TEST(GeoViewerLayer, TimeVaryingUpstreamUpdatesTheCopyEachFrame)
     EXPECT_TRUE(log.resynced.empty());
 }
 
+namespace {
+
+GeoViewerLayer::Template
+makeTemplate(const GeoDetailConstPtr& detail,
+             U64 hash)
+{
+    GeoViewerLayer::Template entry;
+    entry.detail = detail;
+    entry.hash = hash;
+
+    return entry;
+}
+
+} // namespace
+
+TEST(GeoViewerLayer, FramesShowTheirOwnTemplate)
+{
+    GeoViewerLayer viewer("viewer-test-template");
+    const GeoDetailConstPtr first = makeDetail(1.), second = makeDetail(2.), third = makeDetail(3.);
+    const GeoDetailConstPtr templateA = makeDetail(10.), templateB = makeDetail(20.);
+    EXPECT_FALSE(viewer.getTemplate().has_value());
+
+    viewer.serveFrame(first, 1, false, NodeWPtr(), 0, makeTemplate(templateA, 7));
+    // The first frame held is served at once, with its template.
+    ASSERT_TRUE(viewer.getTemplate().has_value());
+    EXPECT_EQ(viewer.getTemplate()->detail, templateA);
+    EXPECT_TRUE(viewer.showFrame(1));
+
+    // Playback holds frames ahead; the template waits with its frame and never lags it.
+    viewer.serveFrame(second, 2, true, NodeWPtr(), 0, makeTemplate(templateB, 8));
+    viewer.serveFrame(third, 3, true);
+    ASSERT_TRUE(viewer.getTemplate().has_value());
+    EXPECT_EQ(viewer.getTemplate()->detail, templateA);
+    EXPECT_TRUE(viewer.showFrame(2));
+    EXPECT_EQ(viewer.getDetail(), second);
+    ASSERT_TRUE(viewer.getTemplate().has_value());
+    EXPECT_EQ(viewer.getTemplate()->detail, templateB);
+    EXPECT_EQ(viewer.getTemplate()->hash, U64(8));
+    EXPECT_TRUE(viewer.showFrame(3));
+    EXPECT_EQ(viewer.getDetail(), third);
+    EXPECT_FALSE(viewer.getTemplate().has_value());
+}
+
+TEST(GeoViewerLayer, TemplateChangeAloneIsAChange)
+{
+    GeoViewerLayer viewer("viewer-test-template-change");
+    const GeoDetailConstPtr detail = makeDetail(1.);
+    viewer.serveFrame(detail, 1, false, NodeWPtr(), 0, makeTemplate(makeDetail(10.), 1));
+    EXPECT_TRUE(viewer.showFrame(1));
+    viewer.serveFrame(detail, 1, false, NodeWPtr(), 0, makeTemplate(makeDetail(11.), 2));
+    EXPECT_TRUE(viewer.showFrame(1));
+    viewer.serveFrame(detail, 1, false);
+    EXPECT_TRUE(viewer.showFrame(1));
+    EXPECT_FALSE(viewer.getTemplate().has_value());
+}
+
+TEST(GeoViewerLayer, NonSequentialServeDropsTheHeldTemplate)
+{
+    GeoViewerLayer viewer("viewer-test-template-drop");
+    const GeoDetailConstPtr first = makeDetail(1.), second = makeDetail(2.), third = makeDetail(3.);
+    const GeoDetailConstPtr templateA = makeDetail(10.), templateB = makeDetail(20.);
+    viewer.serveFrame(first, 1, false, NodeWPtr(), 0, makeTemplate(templateA, 1));
+    EXPECT_TRUE(viewer.showFrame(1));
+    viewer.serveFrame(second, 2, true, NodeWPtr(), 0, makeTemplate(templateA, 1));
+    // An edit outside playback outdates the frame held ahead, with the template held for it.
+    viewer.serveFrame(third, 5, false, NodeWPtr(), 0, makeTemplate(templateB, 2));
+    EXPECT_FALSE(viewer.showFrame(2));
+    ASSERT_TRUE(viewer.getTemplate().has_value());
+    EXPECT_EQ(viewer.getTemplate()->detail, templateA);
+    EXPECT_TRUE(viewer.showFrame(5));
+    ASSERT_TRUE(viewer.getTemplate().has_value());
+    EXPECT_EQ(viewer.getTemplate()->detail, templateB);
+}
+
 TEST(GeoViewerLayer, PlayedFramesWaitForTheTimeline)
 {
     GeoViewerLayer viewer("viewer-test-held");

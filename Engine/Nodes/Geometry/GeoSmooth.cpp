@@ -169,7 +169,7 @@ GeoSmooth::smooth(GeoDetailBuilder& builder,
 {
     const GeoDetail& detail = builder.detail();
     GeoElementMask selected;
-    if (!geoSelectElements(detail, eGeoAttribClassPoint, params.group, &selected, error)) {
+    if (!geoSelectGroupAs(detail, params.group, eGeoSelectionClassPoints, &selected, error)) {
         return false;
     }
     const std::string name = params.attribute.empty() ? std::string(GeoDetail::kPositionName) : params.attribute;
@@ -239,16 +239,8 @@ GeoSmooth::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoSmoothParamGroup);
-    group->setHintToolTip(tr("The points to smooth: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every point. Points outside the "
-                             "group stay put and act as boundary for the ones inside.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoSmoothParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to smooth. Points outside the group stay put and act as boundary for the ones inside."));
 
     KnobStringPtr attribute = createKnob<KnobString>(tr("Attribute").toStdString());
     attribute->setName(kGeoSmoothParamAttribute);
@@ -360,7 +352,7 @@ GeoSmooth::renderGeometry(const GeoRenderActionArgs& args,
                           std::string* errorMessage)
 {
     GeoSmoothParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.attribute = valueAt<std::string>(_attribute, p.attribute, args.time, args.view);
     const int method = valueAt<int>(_method, (int)p.method, args.time, args.view);
     if (method >= eGeoSmoothMethodLaplacian && method <= eGeoSmoothMethodTaubin) {

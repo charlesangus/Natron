@@ -40,9 +40,9 @@
 
 #define kVDBConvertParamGroup "group"
 #define kVDBConvertParamConvertTo "convertTo"
-#define kVDBConvertParamVDBClass "vdbClass"
-#define kVDBConvertParamVDBType "vdbType"
-#define kVDBConvertParamVDBPrecision "vdbPrecision"
+#define kVDBConvertParamVDBClass "VDBClass"
+#define kVDBConvertParamVDBType "VDBType"
+#define kVDBConvertParamVDBPrecision "VDBPrecision"
 #define kVDBConvertParamIsovalue "isovalue"
 #define kVDBConvertParamFogIsovalue "fogIsovalue"
 #define kVDBConvertParamPruneTolerance "pruneTolerance"

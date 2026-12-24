@@ -67,7 +67,6 @@ sampleOps()
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = nid(7);
     node->scriptName = "Blur1";
-    node->label = "Blur1";
     node->pluginID = "net.sf.cimg.CImgBlur";
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -77,7 +76,7 @@ sampleOps()
     ops.push_back(GraphOp(CreateNodeOp { std::string(), node }));
     ops.push_back(GraphOp(SetInputOp { nid(7), "Source", nid(3) }));
     ops.push_back(GraphOp(SetKnobOp { nid(7), "size", knobFromYaml("size: 4") }));
-    ops.push_back(GraphOp(RenameOp { nid(7), "Soft", std::string("Soft blur") }));
+    ops.push_back(GraphOp(RenameOp { nid(7), "Soft" }));
     ops.push_back(GraphOp(DeleteNodeOp { nid(3) }));
 
     return ops;

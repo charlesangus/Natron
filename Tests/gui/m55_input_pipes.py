@@ -37,12 +37,15 @@ initializeInputs...), never from a hover event. Selecting the node always reveal
 case (e) checks the deselected state directly.
 
 A group's subgraph NodeGraph is built with CreateNodeArgsPropSettingsOpened nodes exactly like the
-root graph, but Gui::createGroupGui() leaves it unparented from any tab whenever there is no
-already-focused graph pane to append it to (true throughout this script, since nothing here
-drives real OS focus) -- so before probing one, this script makes it momentarily visible by
-calling resize()/move()/show()/raise_() on the NodeGraph widget directly rather than by trying to
-reproduce the real Shift+double-click UI gesture, which needs Gui::getLastSelectedGraph() to
-already be non-null and is not reliable to drive synthetically.
+root graph. Gui::createGroupGui() leaves it unparented from any tab while no graph has had the
+keyboard focus, but closing a settings panel hands the focus to the root graph, and from then on
+every new Group's subgraph opens as a tab in the root graph's pane, becomes the current tab and
+the active graph (the one app.copySelectedNodes() reads its selection from). So the root graph is
+remembered at startup and brought back to the front after every Group is created, rather than
+taken to be whichever NodeGraph happens to be visible. Before probing a subgraph, this script makes
+it momentarily visible by calling resize()/move()/show()/raise_() on the NodeGraph widget directly
+rather than by trying to reproduce the real Shift+double-click UI gesture, which is not reliable to
+drive synthetically.
 
 Each pipe check runs three times -- now, after moving the mouse away from every node (clears any
 hover state left over from creating/connecting nodes), and after nudging the destination node by a
@@ -67,14 +70,15 @@ HIT_RATIO_FOR_PRESENT = 0.5
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
     import guitest as gt
     from guitest import check, report
 
     import faulthandler
+    import shiboken6
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
 
@@ -102,9 +106,49 @@ try:
                 return i
         return None
 
+    _root = []
+
+    def root_graph_widget():
+        """The root NodeGraph, shown or not. Before any Group exists it is the only NodeGraph,
+        which is when its address is remembered; it is found again by that address each time,
+        since a kept PySide wrapper does not outlive the widget lookups that made it."""
+        graphs = gt.widgets_of("NodeGraph")
+        if not _root:
+            if len(graphs) != 1:
+                return None
+            _root.append(shiboken6.getCppPointer(graphs[0])[0])
+        return next((g for g in graphs if shiboken6.getCppPointer(g)[0] == _root[0]), None)
+
     def root_graph():
-        graphs = [w for w in gt.widgets_of("NodeGraph") if w.isVisible()]
-        return graphs[0] if graphs else None
+        """The root NodeGraph while it is shown, else None."""
+        graph = root_graph_widget()
+        return graph if graph is not None and graph.isVisible() else None
+
+    def front_root_graph():
+        """Makes the root graph the current tab of its pane again. TabWidget::makeCurrentTab()
+        also makes it the active graph again, since the Group tab it replaces was the active one."""
+        graph = root_graph_widget()
+        if graph is None:
+            return
+        pane = graph.parentWidget()
+        while pane is not None and gt.class_name(pane) != "TabWidget":
+            pane = pane.parentWidget()
+        if pane is None:
+            return
+        bars = [b for b in pane.findChildren(QWidget) if gt.class_name(b) == "TabBar"]
+        if not bars:
+            return
+        for i in range(bars[0].count()):
+            if bars[0].tabText(i).lower().startswith("node graph"):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                return
+
+    def create_group(x, y):
+        group = create("Group", x, y)
+        QApplication.processEvents()
+        front_root_graph()
+        return group
 
     def group_graph(group_node):
         """The NodeGraph for group_node's subgraph, found by the objectName createGroupGui()
@@ -137,6 +181,7 @@ try:
         except RuntimeError:
             pass
         QApplication.processEvents()
+        front_root_graph()
 
     def box(effect):
         x, y = effect.getPosition()
@@ -438,7 +483,7 @@ try:
         # exposes 1 input before anything else is created; connecting to it and then adding one
         # more Input node gives the "one Input, then a second Input" shape under test.
         gt.section("a1-group-second-input")
-        group_a1 = create("Group", 0, 0)
+        group_a1 = create_group(0, 0)
         const_a1 = create("Constant", -300, 0)
         check(group_a1.getMaxInputCount() == 1, "a1: the Group starts with its built-in 1 input")
         connect(group_a1, 0, const_a1)
@@ -476,7 +521,7 @@ try:
 
         # ---- (b2) Copy a connected chain and paste it into a group graph.
         gt.section("b2-copy-paste-into-group")
-        group_b2 = create("Group", 1500, 0)
+        group_b2 = create_group(1500, 0)
         const_b2 = create("Constant", 1500, 400)
         blur_b2 = create("Blur", 1500, 600)
         connect(blur_b2, 0, const_b2)
@@ -529,7 +574,7 @@ try:
 
         # ---- (c2) Same as (c1), but the chain lives inside a group.
         gt.section("c2-delete-undo-in-group")
-        group_c2 = create("Group", 2700, 0)
+        group_c2 = create_group(2700, 0)
         src_c2 = create("Constant", 0, 0, group=group_c2)
         mid_c2 = create("Blur", 0, 250, group=group_c2)
         dst_c2 = create("Blur", 0, 500, group=group_c2)
@@ -654,7 +699,7 @@ try:
         # Connects into the Group's own built-in Output (see a1's comment above) rather than
         # creating a second one, so the reloaded lookup by exact name below is unambiguous.
         gt.section("b1-save-close-reload-group")
-        group_b1 = create("Group", 0, 900)
+        group_b1 = create_group(0, 900)
         const_b1 = create("Constant", 0, 900, group=group_b1)
         blur_b1 = create("Blur", 0, 1100, group=group_b1)
         output_b1 = next((n for n in group_b1.getChildren()

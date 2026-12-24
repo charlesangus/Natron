@@ -33,6 +33,8 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -250,6 +252,28 @@ RFVSet::getOverriddenContextVariables(int inputNb) const
     }
 
     return overridden;
+}
+
+void
+RFVSet::appendNodeContentHash(ContentHasher& h) const
+{
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const NodePtr node = getNode();
+    if (!project || !node) {
+        return;
+    }
+    const RFVDeclarationsConstPtr declared = RFV::getDeclarationSnapshot(this);
+    bool setsProjectVariable = false;
+    for (const RFV::VariableDeclaration& declaration : *declared) {
+        if (RFV::findDeclaredVariable(project.get(), declaration.name)) {
+            setsProjectVariable = true;
+            break;
+        }
+    }
+    if (setsProjectVariable && !node->getUpstreamPathVariableFiles()->empty()) {
+        h.appendU64(FileStampRegistry::sessionStamp());
+    }
 }
 
 NATRON_NAMESPACE_EXIT

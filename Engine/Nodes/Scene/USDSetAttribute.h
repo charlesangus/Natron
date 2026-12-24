@@ -53,8 +53,8 @@ NATRON_NAMESPACE_ENTER
  * @brief Authors one attribute, of any name and of a value type picked from a menu, on the prims a
  * pattern matches: custom attributes, and schema attributes USDEditPrim has no schema for. The
  * Value knob is rebuilt for the type. As a primvar, the attribute is primvars:<name> with constant
- * interpolation, holding the value as a one-element array, the shape of schema primvars such as
- * displayColor. An animated value is authored as time samples.
+ * interpolation: a scalar when new, and in the form of the prim's existing or schema-defined
+ * primvar otherwise (a one-element array for displayColor). An animated value is authored as time samples.
  **/
 class USDSetAttribute
     : public NativeEffectBase {

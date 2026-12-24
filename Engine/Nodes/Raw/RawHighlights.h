@@ -143,7 +143,7 @@ RawHighlightsModeEnum sanitiseRawHighlightsMode(RawHighlightsModeEnum mode,
  * settings, and each render blends the upsampled result over its window by the clipping mask.
  *
  * The clipping threshold shows the smaller of 1 and raw/linear_response_limit until Override
- * Clipping Threshold is on.
+ * Clip Override is on.
  *
  * The threshold is the clipping threshold times the white level (1 after RawPrepare); Inpaint
  * Opposed scales it by the white balance already applied, read from raw/wb_applied. Inpaint

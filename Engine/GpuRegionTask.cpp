@@ -123,6 +123,7 @@ const char* const kFallbackRefused = "GPU refused";
 const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackNoGpu = "no GPU";
 const char* const kFallbackTooLarge = "too large for the GPU";
+const char* const kFallbackRejected = "GPU result rejected";
 
 // Two layers with one ID can still differ in channel names.
 bool
@@ -382,6 +383,11 @@ struct Member {
     // For a task gpuRendersFullScale(): the level-0 slot the effect renders fullRect of, which is then box-downscaled
     // into outSlot at the task's level. Only that downscale reads it.
     int fullSlot = -1;
+
+    // The transforms the frame's request concatenated into the member's inputs, and, by input number, what
+    // renderGpu() is handed of them.
+    InputMatrixMapPtr transforms;
+    std::vector<GpuInputChain> inputChains;
     RectI fullRect;
 
     // What the member's prepareGpu() returned for this run, handed to each of its renderGpu() calls.
@@ -599,6 +605,9 @@ private:
         if (isAborted()) {
             return EffectInstance::eRenderRoIRetCodeAborted;
         }
+        if (!resultsAccepted()) {
+            return failed();
+        }
         bool stored;
         {
             const utilityProfile::Span storeTimed("gpu_region_store");
@@ -674,7 +683,10 @@ public:
 
         // Not even the thinnest strip of the region fits the buffers a kernel may bind.
         TooLarge,
-        DeviceError
+        DeviceError,
+
+        // A member's result check was set once the device work was done; failure() is the reason it gave.
+        Rejected
     };
 
     FailureKind failureKind() const
@@ -761,6 +773,67 @@ private:
         }
     }
 
+    // Copies the status words of the member's checks to host memory in the command buffer that writes them, for
+    // resultsAccepted() to read.
+    bool recordResultChecks(int memberTask,
+                            const std::vector<GpuResultCheck>& checks,
+                            gpu::GpuRecordContext& recorder)
+    {
+        if (checks.empty()) {
+            return true;
+        }
+        std::size_t words = 0;
+        for (const GpuResultCheck& check : checks) {
+            words += check.words;
+        }
+        const std::shared_ptr<gpu::GpuBuffer> readback = std::make_shared<gpu::GpuBuffer>();
+        const gpu::GpuStatus created = gpu::GpuBuffer::createStaging(recorder.device(), (VkDeviceSize)words * sizeof(std::uint32_t), gpu::kGpuBufferDefaultUsage, *readback);
+        if (!created) {
+            return failGpu(memberTask, "cannot allocate the read-back of its result checks", created);
+        }
+        // Work a stop leaves running still writes it after the run is gone.
+        recorder.hold(readback);
+        std::size_t firstWord = 0;
+        for (const GpuResultCheck& check : checks) {
+            const VkDeviceSize bytes = (VkDeviceSize)check.words * sizeof(std::uint32_t);
+            if (!recorder.copyBuffer(*check.status, 0, *readback, (VkDeviceSize)firstWord * sizeof(std::uint32_t), bytes)) {
+                failRecording(memberTask, recorder);
+
+                return false;
+            }
+            _resultChecks.push_back(PendingResultCheck { memberTask, readback, firstWord, check.words, check.reason, check.onReject });
+            firstWord += check.words;
+        }
+
+        return true;
+    }
+
+    // Only once every submission of the run has been waited for. A member whose check rejects is told, once, before
+    // the caller starts the CPU fallback; the first rejection is the run's failure.
+    bool resultsAccepted()
+    {
+        bool accepted = true;
+        std::vector<int> told;
+        for (const PendingResultCheck& check : _resultChecks) {
+            const gpu::GpuStatus visible = check.readback->invalidate((VkDeviceSize)check.firstWord * sizeof(std::uint32_t), (VkDeviceSize)check.words * sizeof(std::uint32_t));
+            if (!visible) {
+                return failGpu(check.task, "cannot read back its result checks", visible);
+            }
+            const std::uint32_t* words = static_cast<const std::uint32_t*>(check.readback->mapped()) + check.firstWord;
+            if (std::none_of(words, words + check.words, [](std::uint32_t word) { return word != 0; })) {
+                continue;
+            }
+            accepted = false;
+            fail(check.task, check.reason.empty() ? std::string(kFallbackRejected) : check.reason, FailureKind::Rejected);
+            if (check.onReject && (std::find(told.begin(), told.end(), check.task) == told.end())) {
+                told.push_back(check.task);
+                check.onReject();
+            }
+        }
+
+        return accepted;
+    }
+
     EffectInstance::RenderRoIRetCode failed()
     {
         drain();
@@ -815,7 +888,6 @@ private:
                               frameArgs ? frameArgs->isFrameVaryingOrAnimated : true,
                               task.key.time,
                               task.key.view,
-                              1.,
                               frameArgs && frameArgs->draftMode,
                               (mipmapLevel == 0) && !(effect && effect->pullsInputsAtScaleOne()));
 
@@ -1080,6 +1152,142 @@ private:
         return copies;
     }
 
+    // inputNb's entry of transforms, null when the input is fetched directly.
+    static const InputMatrix* concatenationOf(const InputMatrixMapPtr& transforms,
+                                              int inputNb)
+    {
+        if (!transforms) {
+            return nullptr;
+        }
+        const InputMatrixMap::const_iterator found = transforms->find(inputNb);
+
+        return ((found != transforms->end()) && found->second.newInputEffect) ? &found->second : nullptr;
+    }
+
+    // What effect reads of input inputNb over rect, in the pixels of the image its edge holds: for an input fetched
+    // through concatenated nodes, the effect's region pulled back through them as transformInputRois() pulls it
+    // back for the CPU, since the edge holds the image upstream of them.
+    static RectI inputRoIOf(NativeEffectBase* effect,
+                            const GpuQuery& q,
+                            const InputMatrixMapPtr& transforms,
+                            int inputNb,
+                            const RectI& rect)
+    {
+        const RectI direct = effect->getGpuInputRoI(inputNb, q.time, q.view, rect, q.mappedScale);
+        const InputMatrix* concatenation = concatenationOf(transforms, inputNb);
+        const EffectInstancePtr input = effect->getInput(inputNb);
+        if (!concatenation || direct.isNull() || !input) {
+            return direct;
+        }
+        const EffectInstancePtr source = concatenation->newInputEffect->getInput(concatenation->newInputNbToFetchFrom);
+        if (!source) {
+            return RectI();
+        }
+        const NodeMetadataConstPtr metadata = effect->getRenderMetadata(q.time, q.view);
+        const double inputPar = metadata ? metadata->getPixelAspectRatio(inputNb) : 1.;
+        const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+        const InputMatrixMapPtr single = std::make_shared<InputMatrixMap>();
+        single->insert(std::make_pair(inputNb, *concatenation));
+        RoIMap rois;
+        rois[input] = direct.toCanonical_noClipping(q.mappedScale.toMipmapLevel(), inputPar);
+        std::map<int, EffectInstancePtr> reroutes;
+        EffectInstance::transformInputRois(effect, single, q.time, q.view, par, q.mappedScale, &rois, &reroutes);
+        const RoIMap::const_iterator found = rois.find(source);
+        if ((found == rois.end()) || found->second.isNull()) {
+            return RectI();
+        }
+        const NodeMetadataConstPtr sourceMetadata = source->getRenderMetadata(q.time, q.view);
+
+        return found->second.toPixelEnclosing(q.mappedScale, sourceMetadata ? sourceMetadata->getPixelAspectRatio(-1) : 1.);
+    }
+
+    // Fills member's inputChains from its transforms: a map chain prepared over renderRect and packed for
+    // warpchain.slang. False, failing the region so that the CPU renders and reports it, for a chain that cannot
+    // be prepared, has a node with no GPU form or does not fit a scratch buffer.
+    bool planInputChains(Member* member)
+    {
+        member->inputChains.clear();
+        if (!member->transforms) {
+            return true;
+        }
+        NativeEffectBase* effect = member->effect;
+        const GpuQuery& q = member->query;
+        const NodeMetadataConstPtr metadata = effect->getRenderMetadata(q.time, q.view);
+        const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+        const RectD window = renderRectOf(*member).toCanonical_noClipping(q.mappedScale.toMipmapLevel(), par);
+        for (InputMatrixMap::const_iterator it = member->transforms->begin(); it != member->transforms->end(); ++it) {
+            const InputMatrix* concatenation = concatenationOf(member->transforms, it->first);
+            if (!concatenation || (it->first < 0)) {
+                continue;
+            }
+            if ((int)member->inputChains.size() <= it->first) {
+                member->inputChains.resize(it->first + 1);
+            }
+            GpuInputChain& chain = member->inputChains[it->first];
+            chain.source = concatenation->newInputEffect->getInput(concatenation->newInputNbToFetchFrom);
+            const InputMatrixMapPtr transforms = member->transforms;
+            const int inputNb = it->first;
+            chain.sourceRoI = [effect, q, transforms, inputNb](const RectI& rect) {
+                return inputRoIOf(effect, q, transforms, inputNb, rect);
+            };
+            if (!concatenation->warpChain) {
+                chain.cat = concatenation->cat;
+                if (!chain.cat) {
+                    return fail(member->task, "an input concatenates transforms the GPU path does not have");
+                }
+                continue;
+            }
+            if (!(concatenation->warpChain->getScale() == q.mappedScale)) {
+                return fail(member->task, "a warp concatenated into the node is at another scale than the GPU renders");
+            }
+            const InverseWarpChainConstPtr prepared = effect->getPreparedWarpChain(concatenation->warpChain, it->first, q.time, q.view, q.mappedScale, window);
+            if (!prepared || prepared->hasError()) {
+                return fail(member->task, prepared ? prepared->getError() : std::string("a warp concatenated into the node could not be prepared"));
+            }
+            std::shared_ptr<std::vector<uint32_t>> words = std::make_shared<std::vector<uint32_t>>();
+            if (!prepared->packGpu(words.get())) {
+                return fail(member->task, "a warp concatenated into the node has no GPU form");
+            }
+            if ((uint64_t)words->size() * sizeof(uint32_t) > q.maxScratchBytes) {
+                return fail(member->task, "a warp concatenated into the node does not fit a GPU scratch buffer");
+            }
+            chain.warpChain = prepared;
+            chain.gpuWords = words;
+            if (chain.source) {
+                // Pulling the node's region back again would prepare the chain over a window rounded
+                // otherwise, building its maps a second time, and read another region than the
+                // chain the GPU samples through.
+                const RectI preparedRect = renderRectOf(*member);
+                const NodeMetadataConstPtr sourceMetadata = chain.source->getRenderMetadata(q.time, q.view);
+                const double sourcePar = sourceMetadata ? sourceMetadata->getPixelAspectRatio(-1) : 1.;
+                chain.sourceRoI = [effect, q, transforms, inputNb, prepared, preparedRect, sourcePar](const RectI& rect) {
+                    if (rect == preparedRect) {
+                        return prepared->getSourcePixels(sourcePar);
+                    }
+
+                    return inputRoIOf(effect, q, transforms, inputNb, rect);
+                };
+            }
+        }
+
+        return true;
+    }
+
+    // inputRoIOf() through the chain planInputChains() prepared for inputNb, when it did.
+    static RectI chainInputRoIOf(const std::vector<GpuInputChain>& chains,
+                                 NativeEffectBase* effect,
+                                 const GpuQuery& q,
+                                 const InputMatrixMapPtr& transforms,
+                                 int inputNb,
+                                 const RectI& rect)
+    {
+        if ((inputNb >= 0) && (inputNb < (int)chains.size()) && chains[inputNb].sourceRoI) {
+            return chains[inputNb].sourceRoI(rect);
+        }
+
+        return inputRoIOf(effect, q, transforms, inputNb, rect);
+    }
+
     bool planInputs(const std::vector<std::pair<int, int>>& edges,
                     Member* member)
     {
@@ -1150,7 +1358,7 @@ private:
             if (_graph.tasks[edges[e].second].renderedRoI.isNull()) {
                 return fail(member->task, "an input renders an empty window");
             }
-            const RectI needed = effect->getGpuInputRoI(inputNb, member->query.time, member->query.view, renderRect, member->query.mappedScale);
+            const RectI needed = chainInputRoIOf(member->inputChains, effect, member->query, member->transforms, inputNb, renderRect);
             const int slot = readSlot(edges[e].second, layer, needed);
             if (slot < 0) {
                 return fail(member->task, "an input produced in the region is not in the layer the node reads");
@@ -1179,7 +1387,7 @@ private:
             if (!effect->getGpuExtraInputLayers(inputNb, member->plane, task.key.time, task.key.view, &layers)) {
                 return fail(member->task, "the node cannot read an input on the GPU");
             }
-            const RectI needed = effect->getGpuInputRoI(inputNb, member->query.time, member->query.view, renderRect, member->query.mappedScale);
+            const RectI needed = chainInputRoIOf(member->inputChains, effect, member->query, member->transforms, inputNb, renderRect);
             for (const ImageLayerDesc& layer : layers) {
                 const int slot = readSlot(inputTasks[inputNb], layer, needed);
                 if (slot < 0) {
@@ -1260,6 +1468,7 @@ private:
             _position[_region.members[i]] = (int)i;
         }
         _taskMembers.assign(_region.members.size(), std::vector<int>());
+        _taskEffects.assign(_region.members.size(), EffectInstancePtr());
         if (_region.members.empty() || !request) {
             return fail(NodePtr(), "the region has no member or no request");
         }
@@ -1271,6 +1480,12 @@ private:
             const FrameGraph::Task& task = _graph.tasks[taskIndex];
             if (!task.key.node || task.components.empty()) {
                 return fail(taskIndex, "the task renders no plane");
+            }
+            // A node deleted meanwhile drops its effect; every use below, and the members' raw effect pointers,
+            // rely on this reference outliving the run.
+            _taskEffects[i] = task.key.node->getEffectInstance();
+            if (!_taskEffects[i]) {
+                return fail(taskIndex, "the node is being deleted");
             }
 
             // Task::dependencies follows the request's edges, skipping those whose node is gone.
@@ -1311,7 +1526,7 @@ private:
                 continue;
             }
 
-            const EffectInstancePtr owner = task.key.node->getEffectInstance();
+            const EffectInstancePtr& owner = _taskEffects[i];
             NativeEffectBase* effect = dynamic_cast<NativeEffectBase*>(owner.get());
             if (!effect) {
                 return fail(taskIndex, "the node has no GPU path");
@@ -1368,7 +1583,8 @@ private:
                 } else if (!growFromDeviceTier(&member, &out) && task.servedFromCache) {
                     return fail(taskIndex, (_deviceGrowth != DeviceGrowth::None) ? "the device tier no longer holds the part of the output whose inputs the plan let go" : "a strip records an output grown from the device tier whole only, and the plan let go of inputs the rest of it reads");
                 }
-                if (!planInputs(edges, &member)) {
+                member.transforms = fvRequest ? fvRequest->globalData.transforms : InputMatrixMapPtr();
+                if (!planInputChains(&member) || !planInputs(edges, &member)) {
                     if (out.cachedPart) {
                         out.cachedPart->unpin();
                     }
@@ -2266,6 +2482,7 @@ private:
                    GpuRenderArgs* args) const
     {
         args->inputs.assign(member.nInputs, GpuImageView());
+        args->inputChains = member.inputChains;
         args->layerInputs.clear();
         args->contextInputs.clear();
         args->timedInputs.clear();
@@ -2480,6 +2697,8 @@ private:
                 args.outputRect = renderRectOf(member);
                 args.refinement = refinementOf(member);
                 args.prepared = member.prepared;
+                std::vector<GpuResultCheck> resultChecks;
+                args.resultChecks = &resultChecks;
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -2501,6 +2720,9 @@ private:
                 if (status != eStatusOK) {
                     failRecording(member.task, recorder);
 
+                    return EffectInstance::eRenderRoIRetCodeFailed;
+                }
+                if (!recordResultChecks(member.task, resultChecks, recorder)) {
                     return EffectInstance::eRenderRoIRetCodeFailed;
                 }
                 if ((member.fullSlot >= 0) && !recordFullScaleDownscale(member, recorder, out.layout.bounds)) {
@@ -2701,10 +2923,17 @@ private:
             const double time = member.query.time;
             const ViewIdx view = member.query.view;
             const std::vector<int> inputOfSlot = member.inputSlotInput;
+            const std::vector<double> timeOfSlot = member.inputSlotTime;
             const ParallelRenderArgsPtr contextArgs = member.contextArgs;
             const EffectInstancePtr owner = contextArgs ? effect->shared_from_this() : EffectInstancePtr();
-            stripMember.inputRoI = [effect, owner, contextArgs, time, view, scale, inputOfSlot](int k, const RectI& rect) {
+            const GpuQuery query = member.query;
+            const InputMatrixMapPtr transforms = member.transforms;
+            const std::vector<GpuInputChain> chains = member.inputChains;
+            stripMember.inputRoI = [effect, owner, contextArgs, time, view, scale, inputOfSlot, timeOfSlot, query, transforms, chains](int k, const RectI& rect) {
                 const ContextFrameArgsScope contextScope(owner, contextArgs);
+                if (transforms && (timeOfSlot[k] == time)) {
+                    return chainInputRoIOf(chains, effect, query, transforms, inputOfSlot[k], rect);
+                }
 
                 return effect->getGpuInputRoI(inputOfSlot[k], time, view, rect, scale);
             };
@@ -2930,7 +3159,7 @@ private:
     {
         const FrameGraph::Task& task = _graph.tasks[member.task];
         const NodePtr& node = task.key.node;
-        const EffectInstancePtr effect = node->getEffectInstance();
+        const EffectInstancePtr& effect = _taskEffects[_position[member.task]];
         const ParallelRenderArgsPtr frameArgs = _context->getArgs(NodeCtxKey(node, task.key.contextKey));
         const bool draft = node->isDraftModeUsed() && frameArgs && frameArgs->draftMode;
 
@@ -3326,6 +3555,8 @@ private:
             args.outputRect = rect;
             args.refinement = refinementOf(member);
             args.prepared = member.prepared;
+            std::vector<GpuResultCheck> resultChecks;
+            args.resultChecks = &resultChecks;
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 
@@ -3347,6 +3578,9 @@ private:
             if (status != eStatusOK) {
                 failRecording(member.task, recorder);
 
+                return EffectInstance::eRenderRoIRetCodeFailed;
+            }
+            if (!recordResultChecks(member.task, resultChecks, recorder)) {
                 return EffectInstance::eRenderRoIRetCodeFailed;
             }
             if ((member.fullSlot >= 0) && !recordFullScaleDownscale(member, recorder, outRect)) {
@@ -4209,6 +4443,8 @@ private:
 
     // By index in Region::members: the members of the task's planes, in _members.
     std::vector<std::vector<int>> _taskMembers;
+    // Indexed by region position: the effects the region renders, held for the whole run.
+    std::vector<EffectInstancePtr> _taskEffects;
     std::vector<Slot> _slots;
 
     // Buffers no later member of the submission being recorded reads, reused before a new one is acquired.
@@ -4292,6 +4528,17 @@ private:
     // By slot: the device image storeOutputs() made of it, and what makes the store or the viewer holding it evict it.
     std::vector<GpuDeviceImagePtr> _deviceImages;
     std::vector<std::function<void()>> _holderEvicts;
+
+    // The checks the members of every segment and strip recorded, the words of each in readback from firstWord on.
+    struct PendingResultCheck {
+        int task;
+        std::shared_ptr<gpu::GpuBuffer> readback;
+        std::size_t firstWord;
+        unsigned int words;
+        std::string reason;
+        std::function<void()> onReject;
+    };
+    std::vector<PendingResultCheck> _resultChecks;
     NodePtr _failedNode;
     std::string _failure;
     FailureKind _failureKind;
@@ -4429,7 +4676,7 @@ runGpuRegion(const FrameRenderContextPtr& context,
         report = &localReport;
     }
     const RenderStatsPtr& stats = context->getStats();
-    const char* reason = kFallbackNoGpu;
+    std::string reason = kFallbackNoGpu;
     std::string detail = "no GPU is available";
     int retries = 0;
     NodePtr node;
@@ -4513,6 +4760,10 @@ runGpuRegion(const FrameRenderContextPtr& context,
                 case RegionRun::FailureKind::TooLarge:
                     reason = kFallbackTooLarge;
                     break;
+                case RegionRun::FailureKind::Rejected:
+                    reason = detail;
+                    detail = kFallbackRejected;
+                    break;
                 default:
                     reason = kFallbackDeviceError;
                     break;
@@ -4561,7 +4812,7 @@ runGpuRegion(const FrameRenderContextPtr& context,
     if (stats) {
         stats->noteCpuFallback(reason);
     }
-    logRegion(node, QString::fromUtf8("GPU region rendered on the CPU (%1): %2").arg(QString::fromUtf8(reason), QString::fromUtf8(detail.c_str())));
+    logRegion(node, QString::fromUtf8("GPU region rendered on the CPU (%1): %2").arg(QString::fromUtf8(reason.c_str()), QString::fromUtf8(detail.c_str())));
 
     return renderMembersOnCpu(context, graph, region, leaseCpu, runtime, rootPlanes, report);
 }

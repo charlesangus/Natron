@@ -378,32 +378,25 @@ bool
 Beveller::select(std::vector<char>* processed,
                  std::string* errorMessage)
 {
-    GeoPolyBevelGroupTypeEnum type = _params.groupType;
-    if (type == eGeoPolyBevelGroupTypeGuess) {
-        type = eGeoPolyBevelGroupTypeEdges;
-        if (!isBlank(_params.group)) {
-            const GeoGroupTypeEnum allowed[] = { eGeoGroupTypeEdges, eGeoGroupTypePoints };
-            GeoGroupTypeEnum guessed = eGeoGroupTypeEdges;
-            if (!geoGuessGroupType(_src, _params.group, allowed, eGeoGroupTypeEdges, &guessed, errorMessage)) {
-                return false;
-            }
-            type = guessed == eGeoGroupTypePoints ? eGeoPolyBevelGroupTypePoints : eGeoPolyBevelGroupTypeEdges;
-        }
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(_src, _params.group, _params.groupType, GeoPolyBevel::groupRules(), &selection, errorMessage)) {
+        return false;
     }
-    _edgeMode = type == eGeoPolyBevelGroupTypeEdges;
+    if (selection.everything()) {
+        _edgeMode = _params.groupType != eGeoSelectionClassPoints;
+    } else {
+        _edgeMode = selection.groupClass() == eGeoSelectionClassEdges;
+    }
     const GeoHalfEdge& he = *_he;
     processed->assign(static_cast<std::size_t>(_src.elementOffsetSize(eGeoAttribClassPoint)), 0);
 
     if (_edgeMode) {
-        std::set<GeoEdge> edges;
-        if (!geoSelectEdges(_src, _params.group, &edges, errorMessage)) {
-            return false;
-        }
+        const std::vector<GeoEdge> edges = selection.edges(_src);
         _edgeBevelled.assign(he.edgeCount(), 0);
         const double flatCos = std::cos(_params.flatAngle * kPi / 180.);
         for (std::size_t i = 0; i < he.halfEdgeCount(); ++i) {
             const GeoHalfEdge::HalfEdge& h = he.halfEdge(static_cast<GeoHalfEdge::Id>(i));
-            if (h.edge < 0 || !edges.count(GeoEdge(h.source, h.target))) {
+            if (h.edge < 0 || !std::binary_search(edges.begin(), edges.end(), GeoEdge(h.source, h.target))) {
                 continue;
             }
             if (h.isNonManifold()) {
@@ -433,10 +426,7 @@ Beveller::select(std::vector<char>* processed,
         return true;
     }
 
-    GeoElementMask mask(processed->size(), 0);
-    if (!geoSelectElements(_src, eGeoAttribClassPoint, _params.group, &mask, errorMessage)) {
-        return false;
-    }
+    GeoElementMask mask = selection.points(_src);
     mask.resize(processed->size(), 0);
     for (std::size_t p = 0; p < mask.size(); ++p) {
         if (!mask[p] || he.outgoing(static_cast<GeoOffset>(p)).empty()) {
@@ -1476,6 +1466,14 @@ GeoPolyBevel::~GeoPolyBevel()
 {
 }
 
+const GeoGroupSelectionRules&
+GeoPolyBevel::groupRules()
+{
+    static const GeoGroupSelectionRules rules { { eGeoSelectionClassEdges, eGeoSelectionClassPoints }, eGeoSelectionClassEdges };
+
+    return rules;
+}
+
 const NodeSpec*
 GeoPolyBevel::nodeSpec() const
 {
@@ -1532,19 +1530,8 @@ GeoPolyBevel::initializeKnobs()
         return knob;
     };
 
-    _group = makeString(tr("Group"), kGeoPolyBevelParamGroup,
-                        tr("The edges or points to bevel, as a group pattern: edge paths such as p3-4-5, edge or point groups, element "
-                           "numbers, @attribute comparisons, ! and ^. Empty bevels every edge, or every point when Group Type is Points."),
-                        std::string());
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("edges", tr("Edges").toStdString(), tr("Round off the selected edges.").toStdString()));
-        options.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("Cut off the corners at the selected points.").toStdString()));
-        options.push_back(ChoiceOption("guess", tr("Guess").toStdString(),
-                                       tr("Edges when Group names edges or is empty, Points when it names points.").toStdString()));
-        _groupType = makeChoice(tr("Group Type"), kGeoPolyBevelParamGroupType, tr("What Group selects."), options,
-                                static_cast<int>(eGeoPolyBevelGroupTypeGuess));
-    }
+    _group.declare(this, parent, kGeoPolyBevelParamGroup, kGeoPolyBevelParamGroupType, groupRules(),
+                   tr("The edges to round off, or the points whose corners are cut off."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "offsetSeparator");
     _offset = makeDouble(tr("Offset"), kGeoPolyBevelParamOffset,
@@ -1666,7 +1653,8 @@ GeoPolyBevel::updateEnabled()
     };
     const int shape = choice(_profileShape, static_cast<int>(eGeoPolyBevelProfileShapeRound));
     enable(_flatAngle, on(_ignoreFlatEdges));
-    enable(_ignoreSharedPoints, choice(_groupType, static_cast<int>(eGeoPolyBevelGroupTypeGuess)) != static_cast<int>(eGeoPolyBevelGroupTypeEdges));
+    const KnobChoicePtr groupType = _group.typeKnob();
+    enable(_ignoreSharedPoints, !groupType || groupType->getEntry(groupType->getValue()).id != geoSelectionClassId(eGeoSelectionClassEdges));
     enable(_convexity, shape == static_cast<int>(eGeoPolyBevelProfileShapeRound));
     enable(_profileScale, shape == static_cast<int>(eGeoPolyBevelProfileShapeCustom));
     enable(_profileRamp, shape == static_cast<int>(eGeoPolyBevelProfileShapeCustom));
@@ -1688,7 +1676,7 @@ GeoPolyBevel::knobChanged(KnobI* k,
                           double /*time*/,
                           bool /*originatedFromMainThread*/)
 {
-    for (const KnobChoiceWPtr& weak : { _groupType, _profileShape }) {
+    for (const KnobChoiceWPtr& weak : { KnobChoiceWPtr(_group.typeKnob()), _profileShape }) {
         const KnobChoicePtr choice = weak.lock();
         if (choice && k == choice.get()) {
             updateEnabled();
@@ -1737,8 +1725,8 @@ GeoPolyBevel::readParams(double time,
 
         return value >= 0 && value < count ? value : fallback;
     };
-    text(_group, &p.group);
-    p.groupType = static_cast<GeoPolyBevelGroupTypeEnum>(option(_groupType, 3, static_cast<int>(p.groupType)));
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
     flag(_ignoreFlatEdges, &p.ignoreFlatEdges);
     number(_flatAngle, &p.flatAngle);
     flag(_ignoreSharedPoints, &p.ignoreSharedPoints);

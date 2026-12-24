@@ -68,6 +68,11 @@ public:
        available area of the screen holding the docked widget, frame included.*/
     void setWidget(QWidget* w, const QSize& minSize = QSize());
 
+    /*The two halves of setWidget: embedWidget only reparents w into the window, and
+       showEmbeddedWidget sizes the window to requestedSize (screen-clamped) and shows it.*/
+    void embedWidget(QWidget* w);
+    void showEmbeddedWidget(const QSize& requestedSize);
+
     void removeEmbeddedWidget();
 
     QWidget* getEmbeddedWidget() const

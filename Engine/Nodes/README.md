@@ -594,19 +594,22 @@ Files a port adds, per node (`<Dir>` is the node's directory under
       `.slang` file (see `blur.cmake`).
 - [ ] `Gui/Resources/Images/NativeNodes/<icon>.png`: the icon, globbed by
       `Gui/CMakeLists.txt`; the `NodeSpec` icon path names it.
-- [ ] `Engine/OfxRetired/<ofx-id>`: one marker per OFX ID the port retires, see
-      `Engine/OfxRetired/README.md`. The native node registers under its own plain
-      ID (see "IDs and versions"), never under the retired one.
+- [ ] The OFX plug-in the port replaces: delete it from its fork
+      (`charlesangus/openfx-misc` or `charlesangus/openfx-io`), then bump the fork's
+      pin in `tools/ci/local/deps/pins-assets.json`, which
+      `tools/ci/local/fetch-assets.sh` reads. The native node registers under its own
+      plain ID (see "IDs and versions"), never under the retired one. Add the old ID
+      and its replacement to `RetiredOfxIdsResolveToASingleNativeVersion` in
+      `Tests/Native/NativePluginList_Test.cpp`.
 - [ ] Any test that used a retired ID as a fixture moves to the test-only bundle
       in `Tests/OfxTestPlugins/`.
 
-Two tests catch a mistake here. `NativePluginList_Test` fails when a `.reg.inc`
+`NativePluginList_Test` catches a mistake here. It fails when a `.reg.inc`
 fragment is not registered (or registers a different class), when a native
-plug-in has no fragment, when two fragments share an ID, when a marker names an
-ID a native node registers, or names a replacement that is not a registered
-native plug-in. `OfxRetired_Test` fails when a marker names an ID no loaded OFX
-bundle provides (a typo), or when a retired ID is still registered as an OFX
-plug-in. Neither checks the doc, icon or kernel fragments.
+plug-in has no fragment, when two fragments share an ID, when a replaced OFX ID
+is still registered (the fork still ships it), or when its replacement is not a
+native plug-in registered once. It does not check the doc, icon or kernel
+fragments.
 
 ## Data kinds
 
@@ -629,9 +632,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   them only through `UsdIncludes.h`.
 - `eDataKindPolymorphic` -- on an input, "I accept any kind"; on an output,
   "I have no fixed kind of my own." For pass-through utility nodes (`Dot`, the
-  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that only
-  route their input to another time (`FrameHold`, `TimeOffset`, see "Polymorphic
-  time nodes" below), and for a source whose
+  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that
+  route their input to another time (`FrameHold`, `TimeOffset`, `Retime`,
+  `TimeWarp`, see "Polymorphic time nodes" below), and for a source whose
   kind follows one of its knobs (the native Read, see "Knob-driven source
   kinds" below), not for nodes that otherwise produce or transform data. Only
   nodes that override the kind
@@ -650,7 +653,7 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   `prepared`) travels as image metadata under the `raw/` keys
   (`Engine/Nodes/IO/RawMetadata.h`), not in the kind. There is no adapter
   between raw and image: the conversion is always a node in the graph. Raw
-  edges have their own Preferences colour (`edgeRawColor`).
+  edges have their own Preferences colour (`rawEdges`).
 - `eDataKindGeometry` -- native SOP-style geometry: a copy-on-write `GeoDetail`
   with one shared point pool, vertices and primitives indexing it, and
   detail/primitive/vertex/point attributes. Like Scene it is a different payload
@@ -661,7 +664,7 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
   colour preference (`native3DNodesColor`), except pipes leaving a node in the
-  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  VDB grouping, which take their own preference (`VDBEdges`) whatever kind
   they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
@@ -703,16 +706,31 @@ They render nothing: each render path asks `isIdentity()`, which answers from
 `route()`, and follows the answer to the Source at another time, so images,
 deep images and geometry (VDB volumes travel as geometry) all go through the
 same controls. `ImagePipelineSpec` allows a polymorphic output for a Route op
-only. A Source whose frame range is bounded (GeoFileCache's manual range, a
-Read's sequence) drives Reverse Input and Clip To Input Range; an unbounded one
-leaves them without effect, for every kind. A scene is refused, because the
-scene path stacks layers without evaluating them at a time, so routing one to
-another time would hand it on unchanged. The refusal goes through
-`EffectInstance::inputRefusesDataKind()`: a polymorphic input naming a kind it
-refuses is treated like a declared kind that does not match. The connection is
-refused at connection time, including through pass-throughs upstream. An edge
-that comes to carry the kind puts the node in error with the effect's own
-explanation. Evaluating the node as a scene fails.
+and for a Custom op that answers `route()` itself. A Source whose frame range
+is bounded (GeoFileCache's manual range, a Read's sequence) drives Reverse
+Input and Clip To Input Range; an unbounded one leaves them without effect, for
+every kind. A scene is refused, because the scene path stacks layers without
+evaluating them at a time, so routing one to another time would hand it on
+unchanged. The refusal goes through `EffectInstance::inputRefusesDataKind()`: a
+polymorphic input naming a kind it refuses is treated like a declared kind that
+does not match. The connection is refused at connection time, including through
+pass-throughs upstream. An edge that comes to carry the kind puts the node in
+error with the effect's own explanation. Evaluating the node as a scene fails.
+
+`Retime` and `TimeWarp` are Custom ops
+(`Engine/Nodes/Time/TimeSampledEffect.h`) with the same polymorphic Source and
+output and the same scene refusal. Their `route()` answers a single-frame
+sample of an image, deep image or raw data with the Source at that frame; a
+blend of images renders through `TimeBlend`, and a blend of deep images takes
+its heaviest frame, the only one it plans or reads. Geometry is routed on a single
+frame. A blend makes `route()` answer None and `renderGeometry()` read the
+Source at the sample's frames, pulled by
+the node itself (`pullsInputInRender()`), heaviest first and one at a time,
+into a `GeoTimeBlendAccumulator` (`Engine/Nodes/Time/GeoTimeBlend.h`), so a
+long Box holds the base frame and the running sums of the pages that change,
+never every frame it spans; the blend falls back to the heaviest frame when
+topology or attributes differ or a VDB volume is present. Every attribute, including a velocity
+`v`, passes through unchanged, so a velocity is rescaled downstream if needed; a blend shares the pages no frame changes.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides
@@ -1223,6 +1241,10 @@ that time, and GPU placement keeps the region going through it.
   may add
   `static constexpr bool kClipsSourceToRoI = true`, to read the source as zero
   outside the region of interest it was fetched for, as an OpenFX host shows it.
+  That region is enclosed at the source clip's pixel aspect ratio, and it is the
+  region the source is rendered for: pixel aspect is applied once, where the
+  node's region of interest answers, so a single-ratio node over a source of
+  another ratio reads the source's own pixels, never a cache-dependent strip.
   Position is the plain form; both run on the GPU. Crop is the full one: its offset is the
   translation `reformat` needs, its matte is the black border and the
   softness fade, and it clips the source to its region of interest.
@@ -1255,8 +1277,9 @@ A Custom node derives from `StagedImageEffect` directly, returns
 from `imagePipelineSpec()` (with `.op = OpKind::Custom`), and implements
 `isOpIdentity(time, scale, roi, view)` and `renderOp(args, plan)`. It still gets
 the layer knob, the stage knobs and the composed identities, and reads the mask,
-mix and divisor from the `StagePlan` instead of its own knobs. Keyer and
-ChromaKeyer are Custom nodes, as are the Raw nodes; Merge is a Composite op. A
+mix and divisor from the `StagePlan` instead of its own knobs. Keyer,
+ScreenKeyer and ColorDifferenceKeyer are Custom nodes, as are the Raw nodes;
+Merge is a Composite op. A
 Custom node is on the CPU
 unless it opts into the GPU by overriding three virtuals:
 `canRenderOpOnGpu(query)` (the answer may depend only on the query, the
@@ -1516,6 +1539,20 @@ through `runCompositeStep<Op>` (`Kernels/compositestep.slang`): it is dispatched
 once per further input, folding it into the result so far between two scratch
 buffers, and a finishing pass then blends and passes through. A Passes op names
 its GPU work in `PassList::gpu`; the placement test is `canRecordPassesGpu()`.
+A Passes op that produces a plane of its own from the source's colour (an edge
+mask, say) maps that plane to the colour layer with `opPassesSourceLayer()`; its
+recorder then sees the plane in `PassGpuIO::plane` and the source's component
+count in `PassGpuIO::sourceNComps`, and writes the plane whole, with no finish.
+
+GPU work that can tell its own result is not to be shown, a loop cut off by its
+iteration budget say, registers a status buffer and a reason from `renderGpu()`
+with `GpuRenderArgs::rejectResultIfSet()`. The region copies the words to host
+memory in the submission that writes them and reads them after the wait it makes
+anyway, before any member's output reaches the frame's store, another region, a
+cache or the viewer. A word that is not zero, in any strip, discards the whole
+region's result: its members render on the CPU, and `RenderStats` counts the
+fallback under the reason. Clear the words before the work that sets them, and
+fail the render when the call returns false, for then nobody reads them.
 
 Keep the C++ maths and its Slang twin in step: the same operand types and
 evaluation order, the twin in a Slang module beside the kernel (`gradeops.slang`
@@ -1661,7 +1698,8 @@ suite does. Each node parallelises its own render, within the thread budget
   `NativeSpatialFilterWindow_Test.cpp` holds them to 2e-2. The box family is a
   running sum in double whose rounding to float measured identical.
 - Resample ops and the Custom nodes with their own `renderOp()` (`Keyer`,
-  `ChromaKeyer`) and the generators split row bands the same way as point ops.
+  `ScreenKeyer`, `ColorDifferenceKeyer`) and the generators split row bands the
+  same way as point ops.
 
 Read an image's bounds with `Image::getBounds()` on the calling thread, before
 the bands start, and hand the rectangle to the band. `getBounds()` takes the
@@ -1749,10 +1787,10 @@ NaNs matches, as do equal infinities.
 | Class | `ParityTolerance` | Bound | Used for |
 |---|---|---|---|
 | Exact | `exact()` | 0 | generators, Position, Clamp, Invert, ErodeDilate, Merge's multiply-and-add Porter-Duff operators on the GPU, Crop without softness |
-| Arithmetic | `arithmetic()` | 1e-6 relative | Add, Multiply, Dissolve, Merge's conjoint-over and disjoint-over on the GPU |
-| Transcendental | `transcendental()` | 1e-5 relative | `pow`, trig, LUTs, HSL: Grade, Gamma, ColorCorrect, Saturation, Keyer, ChromaKeyer, ColorLookup, Merge blend modes on the GPU |
+| Arithmetic | `arithmetic()` | 1e-6 relative | Add, Multiply, Dissolve, ColorDifferenceKeyer, ScreenKeyer without its spatial steps, Merge's conjoint-over and disjoint-over on the GPU |
+| Transcendental | `transcendental()` | 1e-5 relative | `pow`, trig, LUTs, HSL: Grade, Gamma, ColorCorrect, Saturation, Keyer, ColorLookup, Merge blend modes on the GPU |
 | Resampling | `resampling()` | 1e-5 absolute | Transform, Reformat, Crop softness |
-| IIR | `iir()` | 1e-4 absolute | Blur, EdgeDetect, Transform motion blur |
+| IIR | `iir()` | 1e-4 absolute | Blur, EdgeDetect, Transform motion blur, ScreenKeyer's spatial steps |
 
 Each node's tolerance row (class, the constant its test uses, notes), measured
 exceptions and GPU notes live in that node's doc,

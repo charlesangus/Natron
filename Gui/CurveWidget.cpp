@@ -1921,7 +1921,7 @@ CurveWidget::pasteKeyFramesFromClipBoardToSelectedCurve()
         }
     }
     if (!curve) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must select a curve first.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must select a curve first.").toStdString());
 
         return;
     }
@@ -2016,7 +2016,7 @@ CurveWidget::loopSelectedCurve()
 
     CurveGuiPtr curve = ce->getSelectedCurve();
     if (!curve) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString());
 
         return;
     }
@@ -2059,7 +2059,7 @@ CurveWidget::negateSelectedCurve()
     }
     CurveGuiPtr curve = ce->getSelectedCurve();
     if (!curve) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString());
 
         return;
     }
@@ -2092,7 +2092,7 @@ CurveWidget::reverseSelectedCurve()
     }
     CurveGuiPtr curve = ce->getSelectedCurve();
     if (!curve) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must select a curve first in the view.").toStdString());
 
         return;
     }
@@ -2263,7 +2263,7 @@ CurveWidget::exportCurveToAscii()
             KnobIPtr knob = isKnobCurve->getInternalKnob();
             KnobStringBase* isString = dynamic_cast<KnobStringBase*>( knob.get() );
             if (isString) {
-                Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("String curves cannot be imported/exported.").toStdString() );
+                Notifications::warning(tr("Curve Editor").toStdString(), tr("String curves cannot be imported/exported.").toStdString());
 
                 return;
             }
@@ -2271,7 +2271,7 @@ CurveWidget::exportCurveToAscii()
         }
     }
     if ( curves.empty() ) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must have a curve on the editor first.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must have a curve on the editor first.").toStdString());
 
         return;
     }
@@ -2289,7 +2289,7 @@ CurveWidget::exportCurveToAscii()
             //double end = xstart + (count-1) * incr;
             if ( curves[i]->areKeyFramesTimeClampedToIntegers() &&
                  ( ( (int)incr != incr) || ( (int)xstart != xstart ) ) ) {
-                Dialogs::warningDialog( tr("Curve Export").toStdString(), tr("%1 doesn't support X values that are not integers.").arg( curves[i]->getName() ).toStdString() );
+                Notifications::warning(tr("Curve Export").toStdString(), tr("%1 doesn't support X values that are not integers.").arg(curves[i]->getName()).toStdString());
 
                 return;
             }
@@ -2339,7 +2339,7 @@ CurveWidget::importCurveFromAscii()
             KnobIPtr knob = isKnobCurve->getInternalKnob();
             KnobStringBase* isString = dynamic_cast<KnobStringBase*>( knob.get() );
             if (isString) {
-                Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("String curves cannot be imported/exported.").toStdString() );
+                Notifications::warning(tr("Curve Editor").toStdString(), tr("String curves cannot be imported/exported.").toStdString());
 
                 return;
             }
@@ -2348,7 +2348,7 @@ CurveWidget::importCurveFromAscii()
         }
     }
     if ( curves.empty() ) {
-        Dialogs::warningDialog( tr("Curve Editor").toStdString(), tr("You must have a curve on the editor first.").toStdString() );
+        Notifications::warning(tr("Curve Editor").toStdString(), tr("You must have a curve on the editor first.").toStdString());
 
         return;
     }
@@ -2357,7 +2357,7 @@ CurveWidget::importCurveFromAscii()
     if ( dialog.exec() ) {
         QString filePath = dialog.getFilePath();
         if ( !QFile::exists(filePath) ) {
-            Dialogs::warningDialog( tr("Curve Import").toStdString(), tr("File not found.").toStdString() );
+            Notifications::warning(tr("Curve Import").toStdString(), tr("File not found.").toStdString());
 
             return;
         }
@@ -2374,7 +2374,7 @@ CurveWidget::importCurveFromAscii()
             double xInt = std::floor(x);
             if ( curves[i]->areKeyFramesTimeClampedToIntegers() &&
                  ( ( incrInt != incr) || ( xInt != x) ) ) {
-                Dialogs::warningDialog( tr("Curve Import").toStdString(), tr("%1 doesn't support X values that are not integers.").arg( curves[i]->getName() ).toStdString() );
+                Notifications::warning(tr("Curve Import").toStdString(), tr("%1 doesn't support X values that are not integers.").arg(curves[i]->getName()).toStdString());
 
                 return;
             }
@@ -2398,14 +2398,14 @@ CurveWidget::importCurveFromAscii()
             }
             ///assert that the values count is greater than the number of curves provided by the user
             if ( values.size() < columns.size() ) {
-                Dialogs::errorDialog( tr("Curve Import").toStdString(), tr("The file contains less curves than what you selected.").toStdString() );
+                Notifications::error(tr("Curve Import").toStdString(), tr("The file contains less curves than what you selected.").toStdString());
 
                 return;
             }
 
             for (std::map<int, CurveGuiPtr>::const_iterator col = columns.begin(); col != columns.end(); ++col) {
                 if ( col->first >= (int)values.size() ) {
-                    Dialogs::errorDialog( tr("Curve Import").toStdString(), tr("One of the curve column index is not a valid index for the given file.").toStdString() );
+                    Notifications::error(tr("Curve Import").toStdString(), tr("One of the curve column index is not a valid index for the given file.").toStdString());
 
                     return;
                 }
@@ -2471,7 +2471,7 @@ CurveWidget::addKey(const CurveGuiPtr& curve, double xCurve, double yCurve)
     if ( (yCurve < yRange.min) || (yCurve > yRange.max) ) {
         QString err =  tr("Out of curve y range ") +
         QString::fromUtf8("[%1 - %2]").arg(yRange.min).arg(yRange.max);
-        Dialogs::warningDialog( "", err.toStdString() );
+        Notifications::warning("", err.toStdString());
 
         return;
     }

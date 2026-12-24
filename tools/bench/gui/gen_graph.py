@@ -48,7 +48,7 @@ EXPR_KNOBS = {
     COLORCORRECT: ("MasterSaturation", "MasterGain"),
     MERGE: ("mix",),
 }
-LABEL_KNOB = "userTextArea"
+LABEL_KNOB = "label"
 
 TOPOLOGIES = ("chain", "wide", "comp", "mixed")
 

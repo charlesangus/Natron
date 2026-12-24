@@ -1048,7 +1048,7 @@ Gui::exportGroupAsPythonScript(NodeCollection* collection)
     }
 
     if (!hasOutput) {
-        Dialogs::errorDialog( tr("Export").toStdString(), tr("To export as group, at least one Output node must exist.").toStdString() );
+        Notifications::error(tr("Export").toStdString(), tr("To export as group, at least one Output node must exist.").toStdString());
 
         return;
     }
@@ -1112,7 +1112,7 @@ Gui::addMenuEntry(const QString & menuGrouping,
     }
 
     std::string appID = getApp()->getAppIDString();
-    std::string script = "app = " + appID + "\n" + pythonFunction + "()\n";
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n" + pythonFunction + "()\n";
     QAction* action = _imp->findActionRecursive(0, _imp->menubar, grouping);
     ActionWithShortcut* aws = dynamic_cast<ActionWithShortcut*>(action);
     if (aws) {
@@ -1383,7 +1383,7 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
             const std::map<int, SequenceParsing::FileNameContent>& frames = sequence->getFrameIndexes();
             std::string readerPluginID = appPTR->getReaderPluginIDForFile(frames.empty() ? std::string() : frames.begin()->second.absoluteFileName(), getApp()->getProject());
             if ( readerPluginID.empty() ) {
-                Dialogs::errorDialog("Reader", "No plugin capable of decoding " + extLower + " was found.");
+                Notifications::error("Reader", "No plugin capable of decoding " + extLower + " was found.");
             } else {
 
 

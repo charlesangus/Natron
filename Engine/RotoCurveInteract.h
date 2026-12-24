@@ -30,6 +30,8 @@
 
 #include <list>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -42,17 +44,22 @@
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
 #include "Engine/EngineFwd.h"
+#include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayDrawListPen.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderEndWatch.h"
 #include "Engine/RotoDragRenderThrottle.h"
 #include "Engine/Transform.h"
 #include "Engine/UndoGesture.h"
+#include "Engine/ViewportSelection.h"
 #include "Global/Enums.h"
 #include "Global/KeySymbols.h"
 
 NATRON_NAMESPACE_ENTER
 
 class RotoObjectSelect;
+class OverlayDrawListPen;
+class ContentHasher;
 struct PluginActionShortcut;
 class RotoDragUndoCommand;
 
@@ -72,7 +79,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamToolbar "Toolbar"
 
 #define kRotoUIParamSelectionToolButton "SelectionToolButton"
-#define kRotoUIParamSelectionToolButtonLabel "Selection Tool"
+#define kRotoUIParamSelectionToolButtonLabel "Selection Tool Button"
 
 #define kRotoUIParamSelectAllToolButtonAction "SelectAllTool"
 #define kRotoUIParamSelectAllToolButtonActionLabel "Select All Tool"
@@ -88,11 +95,11 @@ class RotoDragUndoCommand;
 #define kRotoUIParamSelectShapesToolButtonActionHint "Only Shapes may be selected"
 
 #define kRotoUIParamSelectFeatherPointsToolButtonAction "SelectFeatherTool"
-#define kRotoUIParamSelectFeatherPointsToolButtonActionLabel "Select Feather Points Tool"
+#define kRotoUIParamSelectFeatherPointsToolButtonActionLabel "Select Feather Tool"
 #define kRotoUIParamSelectFeatherPointsToolButtonActionHint "Only Feather points may be selected"
 
 #define kRotoUIParamEditPointsToolButton "EditPointsToolButton"
-#define kRotoUIParamEditPointsToolButtonLabel "Points Edition Tool"
+#define kRotoUIParamEditPointsToolButtonLabel "Edit Points Tool Button"
 
 #define kRotoUIParamAddPointsToolButtonAction "AddPointsTool"
 #define kRotoUIParamAddPointsToolButtonActionLabel "Add Points Tool"
@@ -111,26 +118,26 @@ class RotoDragUndoCommand;
 #define kRotoUIParamSmoothPointsToolButtonActionHint "Smooth points on the shape"
 
 #define kRotoUIParamOpenCloseCurveToolButtonAction "OpenCloseShapeTool"
-#define kRotoUIParamOpenCloseCurveToolButtonActionLabel "Open/Close Shape Tool"
+#define kRotoUIParamOpenCloseCurveToolButtonActionLabel "Open Close Shape Tool"
 #define kRotoUIParamOpenCloseCurveToolButtonActionHint "Open or Close shapes"
 
 #define kRotoUIParamRemoveFeatherToolButtonAction "RemoveFeatherPointTool"
-#define kRotoUIParamRemoveFeatherToolButtonActionLabel "Remove Feather Tool"
+#define kRotoUIParamRemoveFeatherToolButtonActionLabel "Remove Feather Point Tool"
 #define kRotoUIParamRemoveFeatherToolButtonActionHint "Remove feather on points"
 
 #define kRotoUIParamBezierEditionToolButton "EditBezierToolButton"
-#define kRotoUIParamBezierEditionToolButtonLabel "Shapes Drawing Tool"
+#define kRotoUIParamBezierEditionToolButtonLabel "Edit Bezier Tool Button"
 
 #define kRotoUIParamDrawBezierToolButtonAction "DrawBezierTool"
-#define kRotoUIParamDrawBezierToolButtonActionLabel "Bezier Tool"
+#define kRotoUIParamDrawBezierToolButtonActionLabel "Draw Bezier Tool"
 #define kRotoUIParamDrawBezierToolButtonActionHint "Draw Bezier"
 
 #define kRotoUIParamDrawEllipseToolButtonAction "DrawEllipseTool"
-#define kRotoUIParamDrawEllipseToolButtonActionLabel "Ellipse Tool"
+#define kRotoUIParamDrawEllipseToolButtonActionLabel "Draw Ellipse Tool"
 #define kRotoUIParamDrawEllipseToolButtonActionHint "Draw Ellipse"
 
 #define kRotoUIParamDrawRectangleToolButtonAction "DrawRectangleTool"
-#define kRotoUIParamDrawRectangleToolButtonActionLabel "Rectangle Tool"
+#define kRotoUIParamDrawRectangleToolButtonActionLabel "Draw Rectangle Tool"
 #define kRotoUIParamDrawRectangleToolButtonActionHint "Draw Rectangle"
 
 #define kRotoUIParamOpenBezierToolButtonAction "OpenBezierTool"
@@ -141,7 +148,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamPointToolButtonActionLabel "Point Tool"
 #define kRotoUIParamPointToolButtonActionHint "Each click makes a curve of a single point"
 
-#define kRotoUIParamResetCloneOffset "resetCloneOffsetButton"
+#define kRotoUIParamResetCloneOffset "resetCloneOffset"
 #define kRotoUIParamResetCloneOffsetLabel "Reset Clone Offset"
 #define kRotoUIParamResetCloneOffsetHint "Reset the transform applied before cloning to identity"
 
@@ -157,19 +164,20 @@ class RotoDragUndoCommand;
 
 // The right click menu
 #define kRotoUIParamRightClickMenu kNatronOfxParamRightClickMenu
+#define kRotoUIParamRightClickMenuLabel "Natron Ofx Param Right Click Menu"
 
 // For all items
-#define kRotoUIParamRightClickMenuActionRemoveItems "removeItemsAction"
-#define kRotoUIParamRightClickMenuActionRemoveItemsLabel "Remove Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionRemoveItems "removeSelectedItems"
+#define kRotoUIParamRightClickMenuActionRemoveItemsLabel "Remove Selected Items"
 
-#define kRotoUIParamRightClickMenuActionCuspItems "cuspItemsAction"
-#define kRotoUIParamRightClickMenuActionCuspItemsLabel "Cusp Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionCuspItems "cuspSelectedItems"
+#define kRotoUIParamRightClickMenuActionCuspItemsLabel "Cusp Selected Items"
 
-#define kRotoUIParamRightClickMenuActionSmoothItems "SmoothItemsAction"
-#define kRotoUIParamRightClickMenuActionSmoothItemsLabel "Smooth Selected Item(s)"
+#define kRotoUIParamRightClickMenuActionSmoothItems "smoothSelectedItems"
+#define kRotoUIParamRightClickMenuActionSmoothItemsLabel "Smooth Selected Items"
 
-#define kRotoUIParamRightClickMenuActionRemoveItemsFeather "removeItemsFeatherAction"
-#define kRotoUIParamRightClickMenuActionRemoveItemsFeatherLabel "Remove Selected item(s) Feather"
+#define kRotoUIParamRightClickMenuActionRemoveItemsFeather "removeFeather"
+#define kRotoUIParamRightClickMenuActionRemoveItemsFeatherLabel "Remove Feather"
 
 #define kRotoUIParamRightClickMenuActionIncreaseFeather "increaseFeather"
 #define kRotoUIParamRightClickMenuActionIncreaseFeatherLabel "Increase Feather"
@@ -180,7 +188,7 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRightClickMenuActionIncreaseFeatherKeepTangentsHint "Moves the feather of the selected points (or of every point of the selected shapes) outwards by 10 screen pixels, leaving the feather tangents as they are"
 
 #define kRotoUIParamRightClickMenuActionLinkToTrack "linkToTrack"
-#define kRotoUIParamRightClickMenuActionLinkToTrackLabel "Link To Track..."
+#define kRotoUIParamRightClickMenuActionLinkToTrackLabel "Link To Track"
 #define kRotoUIParamRightClickMenuActionLinkToTrackHint "Makes the selected control points follow a track, keeping their offsets from the track at the current frame"
 
 #define kRotoUIParamRightClickMenuActionUnlinkTrack "unlinkTrack"
@@ -191,63 +199,63 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRightClickMenuActionUnlinkTrackAndBakeLabel "Unlink Track And Bake"
 #define kRotoUIParamRightClickMenuActionUnlinkTrackAndBakeHint "Stops the selected control points following their track, keying them where the track took them at every frame of its keyed range"
 
-#define kRotoUIParamRightClickMenuActionNudgeLeft "nudgeLeftAction"
+#define kRotoUIParamRightClickMenuActionNudgeLeft "nudgeLeft"
 #define kRotoUIParamRightClickMenuActionNudgeLeftLabel "Nudge Left"
 
-#define kRotoUIParamRightClickMenuActionNudgeRight "nudgeRightAction"
+#define kRotoUIParamRightClickMenuActionNudgeRight "nudgeRight"
 #define kRotoUIParamRightClickMenuActionNudgeRightLabel "Nudge Right"
 
-#define kRotoUIParamRightClickMenuActionNudgeBottom "nudgeBottomAction"
+#define kRotoUIParamRightClickMenuActionNudgeBottom "nudgeBottom"
 #define kRotoUIParamRightClickMenuActionNudgeBottomLabel "Nudge Bottom"
 
-#define kRotoUIParamRightClickMenuActionNudgeTop "nudgeTopAction"
+#define kRotoUIParamRightClickMenuActionNudgeTop "nudgeTop"
 #define kRotoUIParamRightClickMenuActionNudgeTopLabel "Nudge Top"
 
 // just for shapes
-#define kRotoUIParamRightClickMenuActionSelectAll "selectAllAction"
+#define kRotoUIParamRightClickMenuActionSelectAll "selectAll"
 #define kRotoUIParamRightClickMenuActionSelectAllLabel "Select All"
 
-#define kRotoUIParamRightClickMenuActionOpenClose "openCloseAction"
-#define kRotoUIParamRightClickMenuActionOpenCloseLabel "Open/Close Shape"
+#define kRotoUIParamRightClickMenuActionOpenClose "openCloseShape"
+#define kRotoUIParamRightClickMenuActionOpenCloseLabel "Open Close Shape"
 
-#define kRotoUIParamRightClickMenuActionLockShapes "lockShapesAction"
-#define kRotoUIParamRightClickMenuActionLockShapesLabel "Lock Shape(s)"
+#define kRotoUIParamRightClickMenuActionLockShapes "lockShapes"
+#define kRotoUIParamRightClickMenuActionLockShapesLabel "Lock Shapes"
 
-#define kRotoUIParamRightClickMenuActionShowInCurveEditor "showInCurveEditorAction"
-#define kRotoUIParamRightClickMenuActionShowInCurveEditorLabel "Show in Curve Editor"
+#define kRotoUIParamRightClickMenuActionShowInCurveEditor "showInCurveEditor"
+#define kRotoUIParamRightClickMenuActionShowInCurveEditorLabel "Show In Curve Editor"
 
-#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditor "removeFromCurveEditorAction"
-#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditorLabel "Remove from Curve Editor"
+#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditor "removeFromCurveEditor"
+#define kRotoUIParamRightClickMenuActionRemoveFromCurveEditorLabel "Remove From Curve Editor"
 
 // Viewer UI buttons
 
 // Roto
-#define kRotoUIParamAutoKeyingEnabled "autoKeyingEnabledButton"
-#define kRotoUIParamAutoKeyingEnabledLabel "Enable Auto-Keying"
+#define kRotoUIParamAutoKeyingEnabled "autoKeying"
+#define kRotoUIParamAutoKeyingEnabledLabel "Auto Keying"
 #define kRotoUIParamAutoKeyingEnabledHint "When activated any change made to a control point will set a keyframe at the current time"
 
-#define kRotoUIParamFeatherLinkEnabled "featherLinkEnabledButton"
-#define kRotoUIParamFeatherLinkEnabledLabel "Enable Feather-Link"
+#define kRotoUIParamFeatherLinkEnabled "featherLink"
+#define kRotoUIParamFeatherLinkEnabledLabel "Feather Link"
 #define kRotoUIParamFeatherLinkEnabledHint "Feather-link: When activated the feather points will follow the same" \
                                            " movement as their counter-part does"
 
-#define kRotoUIParamDisplayFeather "displayFeatherButton"
+#define kRotoUIParamDisplayFeather "displayFeather"
 #define kRotoUIParamDisplayFeatherLabel "Display Feather"
 #define kRotoUIParamDisplayFeatherHint "When checked, the feather curve applied to the shape(s) will be visible and editable"
 
-#define kRotoUIParamStickySelectionEnabled "stickySelectionEnabledButton"
-#define kRotoUIParamStickySelectionEnabledLabel "Enable Sticky Selection"
+#define kRotoUIParamStickySelectionEnabled "stickySelection"
+#define kRotoUIParamStickySelectionEnabledLabel "Sticky Selection"
 #define kRotoUIParamStickySelectionEnabledHint "Sticky-selection: When activated, " \
                                                " clicking outside of any shape will not clear the current selection"
 
-#define kRotoUIParamStickyBbox "stickyBboxButton"
-#define kRotoUIParamStickyBboxLabel "Enable Sticky Bounding Box"
+#define kRotoUIParamStickyBbox "stickyBoundingBox"
+#define kRotoUIParamStickyBboxLabel "Sticky Bounding Box"
 #define kRotoUIParamStickyBboxHint "Easy bounding box manipulation: When activated, "                              \
                                    " clicking inside of the bounding box of selected points will move the points." \
                                    "When deactivated, only clicking on the cross will move the points"
 
-#define kRotoUIParamRippleEdit "rippleEditButton"
-#define kRotoUIParamRippleEditLabel "Enable Ripple Edit"
+#define kRotoUIParamRippleEdit "rippleEdit"
+#define kRotoUIParamRippleEditLabel "Ripple Edit"
 #define kRotoUIParamRippleEditLabelHint "Ripple-edit: When activated, moving a control point"     \
                                         " will move it by the same amount for all the keyframes " \
                                         "it has"
@@ -266,15 +274,15 @@ class RotoDragUndoCommand;
 #define kRotoUIParamRippleRangeEndLabel "Ripple Range End"
 #define kRotoUIParamRippleRangeEndHint "Last frame of the ripple edit range (included)"
 
-#define kRotoUIParamAddKeyFrame "addKeyframeButton"
+#define kRotoUIParamAddKeyFrame "addKeyframe"
 #define kRotoUIParamAddKeyFrameLabel "Add Keyframe"
 #define kRotoUIParamAddKeyFrameHint "Set a keyframe at the current time for the selected shape(s), if any"
 
-#define kRotoUIParamRemoveKeyframe "removeKeyframeButton"
+#define kRotoUIParamRemoveKeyframe "removeKeyframe"
 #define kRotoUIParamRemoveKeyframeLabel "Remove Keyframe"
 #define kRotoUIParamRemoveKeyframeHint "Remove a keyframe at the current time for the selected shape(s), if any"
 
-#define kRotoUIParamShowTransform "showTransformButton"
+#define kRotoUIParamShowTransform "showTransformHandle"
 #define kRotoUIParamShowTransformLabel "Show Transform Handle"
 #define kRotoUIParamShowTransformHint "When unchecked, even if the Transform tab is visible in the settings panel, the transform handle will be hidden"
 
@@ -283,6 +291,131 @@ class RotoDragUndoCommand;
 typedef std::pair<BezierCPPtr, BezierCPPtr> SelectedCP;
 typedef std::list<SelectedCP> SelectedCPs;
 typedef std::list<RotoDrawableItemPtr> SelectedItems;
+
+/**
+ * @brief A list whose generation moves on with every change to it, so that what is derived from
+ * it can be kept until it changes. It hands out no mutable element or iterator: a change that
+ * bypassed the generation would not compile.
+ **/
+template <class T>
+class GenerationList {
+public:
+    typedef std::list<T> List;
+    typedef typename List::value_type value_type;
+    typedef typename List::size_type size_type;
+    typedef typename List::const_reference const_reference;
+    typedef typename List::const_iterator const_iterator;
+    typedef typename List::const_reverse_iterator const_reverse_iterator;
+
+    GenerationList()
+        : _list()
+        , _generation(0)
+    {
+    }
+
+    GenerationList& operator=(const List& list)
+    {
+        _list = list;
+        ++_generation;
+
+        return *this;
+    }
+
+    GenerationList& operator=(List&& list)
+    {
+        _list = std::move(list);
+        ++_generation;
+
+        return *this;
+    }
+
+    operator const List&() const
+    {
+        return _list;
+    }
+
+    const List& list() const
+    {
+        return _list;
+    }
+
+    // Different whenever the list may differ from what it was at an earlier read.
+    U64 generation() const
+    {
+        return _generation;
+    }
+
+    const_iterator begin() const
+    {
+        return _list.begin();
+    }
+
+    const_iterator end() const
+    {
+        return _list.end();
+    }
+
+    const_reverse_iterator rbegin() const
+    {
+        return _list.rbegin();
+    }
+
+    const_reverse_iterator rend() const
+    {
+        return _list.rend();
+    }
+
+    bool empty() const
+    {
+        return _list.empty();
+    }
+
+    size_type size() const
+    {
+        return _list.size();
+    }
+
+    const_reference front() const
+    {
+        return _list.front();
+    }
+
+    const_reference back() const
+    {
+        return _list.back();
+    }
+
+    void clear()
+    {
+        if (!_list.empty()) {
+            _list.clear();
+            ++_generation;
+        }
+    }
+
+    void push_back(const T& value)
+    {
+        _list.push_back(value);
+        ++_generation;
+    }
+
+    void push_back(T&& value)
+    {
+        _list.push_back(std::move(value));
+        ++_generation;
+    }
+
+    const_iterator erase(const_iterator position)
+    {
+        ++_generation;
+
+        return _list.erase(position);
+    }
+
+private:
+    List _list;
+    U64 _generation;
+};
 
 enum EventStateEnum {
     eEventStateNone = 0,
@@ -408,8 +541,9 @@ class RotoCurveInteract
     Q_DECLARE_TR_FUNCTIONS(RotoCurveInteract)
 
 public:
-    SelectedItems selectedItems;
-    SelectedCPs selectedCps;
+    // Kept as GenerationLists so that the overlay can keep what it derives from them.
+    GenerationList<RotoDrawableItemPtr> selectedItems;
+    GenerationList<SelectedCP> selectedCps;
     QRectF selectedCpsBbox;
     bool showCpsBbox;
     // A pivot the user placed for the selected points' transform box; it applies while the
@@ -525,6 +659,68 @@ public:
 private:
     EffectInstance* _host;
 
+    // What one of the curves lists was built from. The polygons are held so that a set freed and
+    // reallocated at the same address cannot look unchanged; an item that died invalidates the
+    // list, since another may since have taken its address.
+    struct CurvesOverlayRunHold {
+        std::vector<RotoDrawableItemWPtr> items;
+        std::vector<BezierOverlayPolygonsConstPtr> polygons;
+    };
+
+    // The curves in render order: a list per selected item, the only items a pen edit or a hover
+    // changes, and one per run of unselected items between them, so that dragging one shape
+    // neither rebuilds nor re-uploads the others. A run's list is found by the run it draws, so a
+    // change to the selection rebuilds only the runs it splits or merges.
+    OverlayDrawListRunCaches<CurvesOverlayRunHold> _curvesOverlay;
+    // What the host draws over all the curves.
+    OverlayDrawListCache _curvesExtrasOverlay;
+    unsigned long long _curvesOverlayRebuilds;
+    // The cursor the last hover asked the host for, which the host drops outside an interact action.
+    CursorEnum _hoverCursor;
+    unsigned long long _hoverTangentTests;
+
+    void setHoverCursor(CursorEnum cursor);
+
+    // What selectedCpsBbox was computed from on the last redraw that computed it. A shape's
+    // overlay polygons are the same object only while its time, geometry, GUI edits, track links
+    // and transform are, so with the same points, polygons and transform ids the box is the same.
+    // The polygons are held so that a set freed and reallocated at the same address cannot look
+    // unchanged.
+    struct SelectedCpsBoxKey {
+        bool valid = false;
+        double time = 0.;
+        U64 cpsGeneration = 0;
+        // One entry per run of selected points on one shape, in selectedCps order.
+        std::vector<BezierOverlayPolygonsConstPtr> polygons;
+        std::vector<U64> transformIds;
+    };
+
+    // What the curve walk read of a shape with selected points.
+    struct SelectedCpsWalkShape {
+        BezierOverlayPolygonsConstPtr polygons;
+        U64 transformId = 0;
+    };
+
+    SelectedCpsBoxKey _selectedCpsBoxKey;
+    // Filled by drawCurvesOverlay() for the drawOverlay() that follows it in the same pass.
+    std::unordered_map<const Bezier*, SelectedCpsWalkShape> _selectedCpsBoxWalkPolygons;
+    std::vector<BezierOverlayPolygonsConstPtr> _selectedCpsBoxPassPolygons;
+    std::vector<U64> _selectedCpsBoxPassTransformIds;
+    double _selectedCpsBoxPassTime;
+    bool _selectedCpsBoxPassKeyed;
+    bool _selectedCpsBoxPassCurrent;
+    unsigned long long _selectedCpsBoxComputes;
+
+    // Keys the box on what this pass's curve walk read, and says whether it still holds.
+    void keySelectedCpsBox(double time);
+
+    // What follows the pen and the viewport (tools, cursor, selection box).
+    OverlayDrawListCache _toolsOverlay;
+    // The tools' parts pinned to the viewport rather than to the image (the ripple border, the
+    // object select message), drawn without the overlay's path transform.
+    OverlayDrawListCache _toolsViewportOverlay;
+    OverlayDrawListCache _cloneSourceOverlay;
+
     // Renders requested from pen down to pen up, while a shape is dragged.
     RotoDragRenderThrottle _dragRender;
     RenderEndWatchPtr _dragRenderWatch;
@@ -614,7 +810,7 @@ public:
     /**
      * @brief Outlines the viewer in red while ripple edit is on, so an edit's reach is never a surprise.
      **/
-    void drawRippleEditBorder(double screenPixelRatio, const std::pair<double, double>& pixelScale);
+    void buildRippleEditBorder(OverlayDrawListPen& pen, const std::pair<double, double>& pixelScale);
 
     /**
      * @brief Creates the right-click menu choice and its actions on page.
@@ -674,23 +870,19 @@ public:
 
     QPointF getSelectedCpsBBOXCenter();
 
-    void drawSelectedCpsBBOX();
+    void buildSelectedCpsBBOX(OverlayDrawListPen& pen, const std::pair<double, double>& pixelScale);
 
-    void drawEllipse(double x,
-                     double y,
-                     double radiusX,
-                     double radiusY,
-                     int l,
-                     double r,
-                     double g,
-                     double b,
-                     double a);
+    /**
+     * @brief Adds an ellipse of canonical radii about (x, y), as 40 segments, in the pen's colour
+     * and line width. It follows the pen, so it never deforms with the image.
+     **/
+    static void buildEllipse(OverlayDrawListPen& pen, double x, double y, double radiusX, double radiusY);
 
     /// by default draws a vertical arrow, which can be rotated by rotate amount.
-    void drawArrow(double centerX, double centerY, double rotate, bool hovered, const std::pair<double, double>& pixelScale);
+    static void buildArrow(OverlayDrawListPen& pen, double centerX, double centerY, double rotate, bool hovered, const std::pair<double, double>& pixelScale);
 
-    /// same as drawArrow but the two ends will make an angle of 90 degrees
-    void drawBendedArrow(double centerX, double centerY, double rotate, bool hovered, const std::pair<double, double>& pixelScale);
+    /// same as buildArrow but the two ends will make an angle of 90 degrees
+    static void buildBendedArrow(OverlayDrawListPen& pen, double centerX, double centerY, double rotate, bool hovered, const std::pair<double, double>& pixelScale);
 
     /// Creates the Reset Clone Offset button, which sets cloneOffset back to 0, on page.
     KnobButtonPtr createResetCloneOffsetKnob(const KnobPagePtr& page);
@@ -720,16 +912,23 @@ public:
     bool dragBrushSize(const KnobDoublePtr& size, double dx, double dy);
 
     /**
-     * @brief Draws where a stroke painted from centre takes its source: a cross and a circle of
+     * @brief Adds where a stroke painted from centre takes its source: a cross and a circle of
      * radius around centre moved by offset, shadowed, and while cloneOffset is dragged a line
      * between the two.
+     **/
+    void buildCloneSource(OverlayDrawListPen& pen,
+                          const QPointF& centre,
+                          const std::pair<double, double>& offset,
+                          double radius,
+                          double opacity);
+
+    /**
+     * @brief Draws buildCloneSource() at once, for hosts that draw it beside their own overlay.
      **/
     void drawCloneSource(const QPointF& centre,
                          const std::pair<double, double>& offset,
                          double radius,
-                         double opacity,
-                         double screenPixelRatio,
-                         const std::pair<double, double>& viewportSize);
+                         double opacity);
 
     /// Starts item's life time on the timeline's current frame, as a new paint stroke's.
     void startLifeTimeAtCurrentFrame(const RotoDrawableItemPtr& item);
@@ -749,12 +948,98 @@ public:
     // there was one.
     bool abandonInsertedPointDrag();
 
-    void drawSelectedCp(double time,
-                        const BezierCPPtr& cp,
-                        double x, double y,
-                        const Transform::Matrix3x3& transform);
+    void buildSelectedCp(OverlayDrawListPen& pen,
+                         double time,
+                         const BezierCPPtr& cp,
+                         double x, double y,
+                         const Transform::Matrix3x3& transform);
 
-    std::pair<BezierCPPtr, BezierCPPtr> isNearbyFeatherBar(double time, const std::pair<double, double>& pixelScale, const QPointF& pos) const;
+    // The selection split by the shape it shows on, so that a shape's list hashes only the
+    // interact state drawn on it: with every shape selected, a hover or a point click on one shape
+    // then rebuilds that shape's list alone.
+    struct CurvesOverlaySelection {
+        std::unordered_set<const RotoDrawableItem*> items;
+        std::unordered_map<const Bezier*, std::vector<const SelectedCP*>> cps;
+        const Bezier* hoveredFeatherBar = nullptr;
+        const Bezier* draggedFeatherBar = nullptr;
+        const Bezier* draggedTangent = nullptr;
+
+        bool isSelected(const RotoDrawableItem* item) const
+        {
+            return items.find(item) != items.end();
+        }
+
+        const std::vector<const SelectedCP*>* cpsOf(const Bezier* bezier) const
+        {
+            std::unordered_map<const Bezier*, std::vector<const SelectedCP*>>::const_iterator found = cps.find(bezier);
+
+            return (found == cps.end()) ? nullptr : &found->second;
+        }
+    };
+
+    // The selection split as it is now. The split of the items and points is kept until either
+    // list changes; the hover and drag state is read again on every call.
+    const CurvesOverlaySelection& getCurvesOverlaySelection();
+
+    /**
+     * @brief How many times getCurvesOverlaySelection() split the selected items and points again,
+     * for tests.
+     **/
+    unsigned long long curvesOverlaySelectionBuildCount() const
+    {
+        return _curvesOverlaySelectionBuilds;
+    }
+
+private:
+    CurvesOverlaySelection _curvesOverlaySelection;
+    bool _curvesOverlaySelectionValid;
+    U64 _curvesOverlaySelectionItemsGeneration;
+    U64 _curvesOverlaySelectionCpsGeneration;
+    // The split is keyed by shape address, which another shape may take once one dies.
+    std::vector<BezierWPtr> _curvesOverlaySelectionShapes;
+    unsigned long long _curvesOverlaySelectionBuilds;
+
+public:
+    bool isDraggingOnePoint() const
+    {
+        return (selectedCps.size() == 1) && ((state == eEventStateDraggingSelectedControlPoints) || (state == eEventStateDraggingControlPoint));
+    }
+
+    // Everything buildCurveItemOverlay() draws item from, appending the polygons it reads.
+    void appendCurveItemSignature(double time,
+                                  bool featherVisible,
+                                  const RotoDrawableItemPtr& item,
+                                  const CurvesOverlaySelection& selection,
+                                  const std::pair<double, double>& pixelScale,
+                                  std::vector<BezierOverlayPolygonsConstPtr>* polygons,
+                                  std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
+                                  ContentHasher* hasher) const;
+
+    void buildCurveItemOverlay(double time,
+                               bool featherVisible,
+                               const RotoDrawableItemPtr& item,
+                               const CurvesOverlaySelection& selection,
+                               const std::pair<double, double>& pixelScale,
+                               OverlayDrawListPen& pen);
+
+    // Draws the items [first, last) as the list _curvesOverlay keeps for that run, rebuilding it
+    // only when their signature changed.
+    void drawCurvesOverlayRun(double time,
+                              bool featherVisible,
+                              const CurvesOverlaySelection& selection,
+                              const std::pair<double, double>& pixelScale,
+                              std::list<RotoDrawableItemPtr>::const_iterator first,
+                              std::list<RotoDrawableItemPtr>::const_iterator last,
+                              OverlaySupport* overlay,
+                              const OverlayDrawState& drawState);
+
+    // Everything buildToolsOverlay() draws from, cheap enough to digest on every redraw.
+    void appendToolsOverlaySignature(const std::pair<double, double>& pixelScale, ContentHasher* hasher) const;
+
+    void buildToolsOverlay(const std::pair<double, double>& pixelScale, OverlayDrawList* list, OverlayDrawList* viewportList);
+
+    // lookups as for Bezier::isPointOnCurve().
+    std::pair<BezierCPPtr, BezierCPPtr> isNearbyFeatherBar(double time, const std::pair<double, double>& pixelScale, const QPointF& pos, OverlayHitLookups* lookups = nullptr) const;
 
     bool isNearbySelectedCpsCrossHair(const QPointF& pos) const;
 
@@ -847,7 +1132,47 @@ public:
      **/
     virtual void removeCurve(const RotoDrawableItemPtr& curve);
 
-    // The host effect's overlay actions forward to these.
+    /**
+     * @brief Draws the curves and the host's buildOverlayExtras(), in the passive overlay too, from
+     * cached lists. The host calls it from its drawOverlay(), before drawOverlay().
+     **/
+    void drawCurvesOverlay(double time);
+
+    /**
+     * @brief How many of the curves lists drawCurvesOverlay() has rebuilt, for tests.
+     **/
+    unsigned long long curvesOverlayRebuildCount() const
+    {
+        return _curvesOverlayRebuilds;
+    }
+
+    /**
+     * @brief How many times computeSelectedCpsBBOX() has computed the box, for tests.
+     **/
+    unsigned long long selectedCpsBoxComputeCount() const
+    {
+        return _selectedCpsBoxComputes;
+    }
+
+    /**
+     * @brief The cursor the last onOverlayPenMotion() without an action under way chose, for tests.
+     **/
+    CursorEnum hoverCursor() const
+    {
+        return _hoverCursor;
+    }
+
+    /**
+     * @brief How many times onOverlayPenMotion() has asked a selected point whether a tangent
+     * handle is nearby, for tests.
+     **/
+    unsigned long long hoverTangentTestCount() const
+    {
+        return _hoverTangentTests;
+    }
+
+    // The host effect's overlay actions forward to these. drawOverlay() draws what goes over
+    // the curves: the paint previews and the tools.
     void drawOverlay(double time);
     bool onOverlayPenDown(double time, const QPointF& pos, double pressure, double timestamp, PenType pen);
     /**
@@ -856,6 +1181,11 @@ public:
      * drag is left to the viewer's pan.
      **/
     bool claimsAltPenDown(double time, const QPointF& pos);
+    /**
+     * @brief True when, with a selection tool, onOverlayPenDown would take a press at pos on an
+     * existing point, tangent handle, feather bar, shape or the selected points' box.
+     **/
+    bool pressPicksDrawnItem(double time, const QPointF& pos) const;
     /**
      * @brief Matches shiftDown, ctrlDown and altDown, counted from key events, to the modifiers
      * held at a pen press. A modifier release the viewer never receives (a window manager or
@@ -869,7 +1199,7 @@ public:
     bool onOverlayKeyUp(Key key);
     bool onOverlayFocusLost();
     void onViewportSelectionCleared();
-    void onViewportSelectionUpdated(const RectD& rectangle, bool onRelease);
+    void onViewportSelectionUpdated(const ViewportSelection& selection, bool onRelease);
 
 protected:
     // Paint hooks: no-ops here, RotoPaintInteract implements the paint roles and tools with them.
@@ -880,8 +1210,14 @@ protected:
     // Called by onToolChangedInternal() once tool is the selected tool.
     virtual void onToolSelected(const KnobButtonPtr& /*actionButton*/, RotoToolEnum /*tool*/) { }
 
-    // Draws the paint tool cursor, after the curves.
-    virtual void drawPaintToolOverlay(double /*screenPixelRatio*/, const std::pair<double, double>& /*viewportSize*/) { }
+    // Draws the paint tool's own OpenGL drawing (the stroke previews), after the curves and before the cursor.
+    virtual void drawPaintToolPreview() { }
+
+    // Adds the paint tool cursor, after the curves. Not called for the passive overlay.
+    virtual void buildPaintToolOverlay(OverlayDrawListPen& /*pen*/, const std::pair<double, double>& /*pixelScale*/) { }
+
+    // Appends to hasher everything buildPaintToolOverlay() draws from.
+    virtual void appendPaintToolOverlaySignature(ContentHasher* /*hasher*/) const { }
 
     // Whether the overlay draws curve and lets the pointer pick it.
     virtual bool isCurveShown(const BezierPtr& /*curve*/) const
@@ -892,11 +1228,15 @@ protected:
     // The colour the overlay draws an unlocked curve in.
     virtual void getCurveOverlayColor(const RotoDrawableItemPtr& item, double color[4]) const;
 
-    // Draws what the host adds over the curves, in the passive overlay too.
-    virtual void drawOverlayExtras(double /*time*/, double /*screenPixelRatio*/, const std::pair<double, double>& /*pixelScale*/) { }
+    // Adds what the host draws over the curves, in the passive overlay too, to its cached list.
+    virtual void buildOverlayExtras(double /*time*/, OverlayDrawListPen& /*pen*/) { }
+
+    // Appends to hasher everything buildOverlayExtras() draws from, so that the cached list is
+    // rebuilt when it changes.
+    virtual void appendOverlayExtrasSignature(double /*time*/, ContentHasher* /*hasher*/) const { }
 
     // The nearest shown curve within tolerance of pos, as RotoCurveContext::isNearbyBezier() finds it.
-    BezierPtr nearbyShownBezier(const QPointF& pos, double tolerance, int* index, double* t, bool* feather) const;
+    BezierPtr nearbyShownBezier(const QPointF& pos, double tolerance, int* index, double* t, bool* feather, OverlayHitLookups* lookups = nullptr) const;
 
     // Called first thing on pen down.
     virtual void onPenDownStarted(PenType /*pen*/) { }

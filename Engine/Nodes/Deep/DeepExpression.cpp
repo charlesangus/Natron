@@ -104,13 +104,13 @@ DeepExpression::initializeKnobs()
         _layerExpressions.push_back(knob);
     }
 
-    KnobStringPtr z = createKnob<KnobString>(QString::fromUtf8("Z"));
+    KnobStringPtr z = createKnob<KnobString>(tr("Expression Z"));
     z->setName(kDeepExpressionParamExpressionZ);
     z->setHintToolTip(tr("The expression giving every sample's front depth Z, or nothing to leave it as it is."));
     page->addKnob(z);
     _expressionZ = z;
 
-    KnobStringPtr zBack = createKnob<KnobString>(QString::fromUtf8("ZBack"));
+    KnobStringPtr zBack = createKnob<KnobString>(tr("Expression Z Back"));
     zBack->setName(kDeepExpressionParamExpressionZBack);
     zBack->setHintToolTip(tr("The expression giving every sample's back depth ZBack, or nothing to leave it as it is."));
     page->addKnob(zBack);

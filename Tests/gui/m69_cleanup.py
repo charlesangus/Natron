@@ -2202,7 +2202,7 @@ try:
         yield ("sleep", RENDER_MS)
         eye_labels = [w for w in gt.widgets_of("ColorPickerLabel") if w.isVisible()]
         if check(eye_labels, "the Grade's panel shows a colour picker"):
-            eye_names = ("blackPoint", "whitePoint", "black", "white", "multiply", "offset", "gamma")
+            eye_names = ("blackPoint", "whitePoint", "lift", "gain", "multiply", "offset", "gamma")
             eye_before = {}
             for n in eye_names:
                 p = eg.getParam(n)
@@ -2337,7 +2337,7 @@ try:
         check(before != after, "viewer gain and gamma changed what is on screen")
         labels = [w for w in gt.widgets_of("ColorPickerLabel") if w.isVisible()]
         picked_knob = None
-        names = ("blackPoint", "whitePoint", "black", "white", "multiply", "offset", "gamma")
+        names = ("blackPoint", "whitePoint", "lift", "gain", "multiply", "offset", "gamma")
         if check(labels, "the picking Grade's panel shows a colour picker"):
             values_before = {}
             for n in names:
@@ -2526,7 +2526,7 @@ try:
               "a plain drag of a broken tangent leaves the left tangent alone")
         gt.shot("roto-04b-broken-after-plain-drag.png")
 
-        smooth_button = roto2.getParam("SmoothItemsAction")
+        smooth_button = roto2.getParam("smoothSelectedItems")
         if check(smooth_button is not None, "the Roto node has its Smooth action"):
             smooth_button.trigger()
             yield ("sleep", SETTLE_MS)

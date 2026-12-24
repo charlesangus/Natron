@@ -38,6 +38,7 @@
 
 #include "Global/FloatingPointExceptions.h"
 
+#include "Engine/LargeBuffer.h"
 #include "Engine/LayerRegistry.h"
 #include "Engine/Nodes/IO/LayeredDocs/LayeredImageInput.h"
 #include "Engine/Nodes/IO/RawExtensions.h"
@@ -663,7 +664,7 @@ decode(const std::string& path,
     const int64_t dataX1 = spec.x;
     const int64_t dataX2 = (int64_t)spec.x + spec.width;
     const int64_t dataY2 = (int64_t)spec.y + spec.height;
-    std::vector<float> block;
+    LargeBuffer::Vector<float> block;
 
     if (spec.tile_width > 0 && spec.tile_height > 0) {
         const int64_t tw = spec.tile_width;
@@ -897,13 +898,24 @@ ImageMetadata
 attributeMetadata(const std::string& path,
                   const OIIO::ImageSpec& spec)
 {
+    return attributeMetadata(path, spec, std::string());
+}
+
+ImageMetadata
+attributeMetadata(const std::string& path,
+                  const OIIO::ImageSpec& spec,
+                  const std::string& keyPrefix)
+{
     ImageMetadata metadata;
     const bool openExr = isOpenExrPath(path);
 
     for (const OIIO::ParamValue& attribute : spec.extra_attribs) {
         const std::string key = keyOf(attribute.name().string(), openExr);
+        if (key.empty() || (key.compare(0, keyPrefix.size(), keyPrefix) != 0)) {
+            continue;
+        }
         ImageMetadata::Value value;
-        if (!key.empty() && valueOf(attribute, &value)) {
+        if (valueOf(attribute, &value)) {
             metadata.set(key, value);
         }
     }

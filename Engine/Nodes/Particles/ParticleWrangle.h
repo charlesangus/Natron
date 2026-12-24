@@ -29,8 +29,6 @@
 #include "Global/Macros.h"
 
 #include <functional>
-#include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -38,6 +36,7 @@
 #include "Engine/Kernel/KernelGpuCodegen.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
+#include "Engine/Nodes/Particles/ParticleKernelGpuForm.h"
 
 #define PLUGINID_NATRON_PARTICLEWRANGLE "ParticleWrangle"
 
@@ -113,17 +112,7 @@ private:
                                                 bool byPassCache,
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // A program's plan against geoKernelResidentGpuTarget() and its GPU compile.
-    struct Resident;
-
-    /**
-     * @brief The plan of @p program, made once per program and kept for later calls. The
-     * GPU compile of the plan is started separately, by gpuFormReady().
-     **/
-    std::shared_ptr<Resident> resident(const std::shared_ptr<const KernelProgram>& program) const;
-
-    mutable std::mutex _residentLock;
-    mutable std::shared_ptr<Resident> _resident;
+    ParticleKernelGpuForm _gpuForm;
 };
 
 NATRON_NAMESPACE_EXIT

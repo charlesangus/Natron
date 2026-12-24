@@ -63,12 +63,14 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoTemplates.h"
+#include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
@@ -300,9 +302,7 @@ TEST(PhotoExportPresets, BuiltInsAndJsonRoundTrip)
     own.fileNameTemplate = "{date}/{stem}_proof";
     own.conflict = PhotoExportPreset::eConflictSkip;
     own.matchViewer = false;
-    own.viewForSceneReferred = true;
     EXPECT_TRUE(builtIns[0].matchViewer) << "exports match the viewer by default";
-    EXPECT_FALSE(builtIns[0].viewForSceneReferred);
     PhotoExportPreset web = builtIns[0];
     web.builtIn = false;
     web.quality = 70;
@@ -793,6 +793,233 @@ TEST_F(PhotoExportFixture, CancelStopsPendingItems)
     EXPECT_EQ(job.itemCount(), job.itemsDone());
 }
 
+namespace {
+// Stands in for the render processes of a job: each launch makes a process that never starts, and
+// the test ends each one itself, so it decides when an output finishes and how.
+struct FakeRenders {
+    struct Render {
+        int item;
+        ProcessHandlerPtr process;
+        QString file;
+    };
+
+    int running = 0;
+    int peak = 0;
+    int launches = 0;
+    int ended = 0;
+    // Whether a launch happened while an earlier output was still running.
+    bool overlapped = false;
+    std::vector<int> launchOrder;
+    std::vector<Render> pending;
+    // The item whose launch fails before the launcher returns, if any.
+    int failSynchronously = -1;
+
+    void attach(PhotoExportJob& job)
+    {
+        job.setRenderLauncher([this](const AppInstancePtr&, OutputEffectInstance* writer, int frame) {
+            const ProcessHandlerPtr process = std::make_shared<ProcessHandler>(QString(), writer, frame, frame, 1);
+            if (running > 0) {
+                overlapped = true;
+            }
+            ++running;
+            ++launches;
+            peak = std::max(peak, running);
+            return process;
+        });
+        QObject::connect(&job, &PhotoExportJob::outputRenderStarted, &job,
+                         [this](int item, OutputEffectInstance*, int, const ProcessHandlerPtr& process, const QString& file) {
+                             launchOrder.push_back(item);
+                             Render r;
+                             r.item = item;
+                             r.process = process;
+                             r.file = file;
+                             pending.push_back(r);
+                         });
+    }
+
+    enum End {
+        eWritten,
+        eRenderFailed,
+        eFailedToStart,
+    };
+
+    void endOldest(End how)
+    {
+        const Render r = pending.front();
+        pending.erase(pending.begin());
+        --running;
+        ++ended;
+        switch (how) {
+        case eWritten: {
+            QFile out(r.file);
+            out.open(QIODevice::WriteOnly);
+            out.write("written");
+            out.close();
+            Q_EMIT r.process->processFinished(0);
+            break;
+        }
+        case eRenderFailed:
+            Q_EMIT r.process->processFinished(1);
+            break;
+        case eFailedToStart:
+            r.process->onProcessError(QProcess::FailedToStart);
+            break;
+        }
+    }
+};
+} // namespace
+
+TEST_F(PhotoExportFixture, OneRenderProcessRunsAtATimeByDefault)
+{
+    PhotoExportJob job(std::vector<PhotoExportItem>(), allPurposes(std::string(), PhotoExportPreset::eConflictUniqueName));
+    EXPECT_EQ(1, job.maxParallel());
+    EXPECT_EQ(1, PhotoExportJob::kDefaultMaxParallel);
+}
+
+// A queued output starts only once the one before it ends, whether it was written, failed or its
+// process never started, and the job finishes after the last.
+TEST_F(PhotoExportFixture, QueuedOutputStartsWhenThePreviousEnds)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::vector<PhotoExportItem> items;
+    for (int i = 0; i < 3; ++i) {
+        std::int64_t id = 0;
+        const std::string name = "Q" + std::to_string(i) + ".png";
+        addImage(name, &id);
+        items.push_back(templateItem(folder + "/" + name));
+    }
+    const std::string out = folder + "/out";
+    PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictUniqueName));
+    FakeRenders renders;
+    renders.attach(job);
+    std::vector<int> launchesWhenEnding;
+    QTimer driver;
+    driver.setInterval(10);
+    QObject::connect(&driver, &QTimer::timeout, &job, [&]() {
+        if (renders.pending.empty()) {
+            return;
+        }
+        launchesWhenEnding.push_back(renders.launches);
+        static const FakeRenders::End ends[] = { FakeRenders::eWritten, FakeRenders::eRenderFailed, FakeRenders::eFailedToStart };
+        renders.endOldest(ends[std::min(renders.ended, 2)]);
+    });
+    driver.start();
+    runJob(job);
+    driver.stop();
+
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_FALSE(renders.overlapped) << "an output started while the one before it was running";
+    EXPECT_EQ(1, renders.peak);
+    EXPECT_EQ(3, renders.launches);
+    EXPECT_EQ((std::vector<int> { 0, 1, 2 }), renders.launchOrder);
+    EXPECT_EQ((std::vector<int> { 1, 2, 3 }), launchesWhenEnding) << "each output waits for the one before it";
+    EXPECT_EQ(PhotoExportJob::eItemDone, job.item(0).state) << describe(job);
+    EXPECT_EQ(PhotoExportJob::eItemFailed, job.item(1).state) << describe(job);
+    EXPECT_EQ(PhotoExportJob::eItemFailed, job.item(2).state) << describe(job);
+    EXPECT_NE(std::string::npos, job.item(1).message.find("the render failed")) << describe(job);
+    EXPECT_NE(std::string::npos, job.item(2).message.find("failed to start")) << describe(job);
+    ASSERT_EQ((std::size_t)1, job.files().size()) << describe(job);
+    EXPECT_EQ(out + "/Q0.jpg", job.files()[0]);
+}
+
+// A process that fails to start inside the launcher fails its item, and the outputs queued behind
+// it still render.
+TEST_F(PhotoExportFixture, AFailedStartDoesNotStallTheQueue)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::vector<PhotoExportItem> items;
+    for (int i = 0; i < 3; ++i) {
+        std::int64_t id = 0;
+        const std::string name = "F" + std::to_string(i) + ".png";
+        addImage(name, &id);
+        items.push_back(templateItem(folder + "/" + name));
+    }
+    PhotoExportJob job(items, allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName));
+    int launches = 0;
+    std::vector<std::pair<ProcessHandlerPtr, QString>> started;
+    job.setRenderLauncher([&launches](const AppInstancePtr&, OutputEffectInstance* writer, int frame) {
+        const ProcessHandlerPtr process = std::make_shared<ProcessHandler>(QString(), writer, frame, frame, 1);
+        if (launches++ == 0) {
+            process->onProcessError(QProcess::FailedToStart);
+        }
+        return process;
+    });
+    QObject::connect(&job, &PhotoExportJob::outputRenderStarted, &job,
+                     [&started](int, OutputEffectInstance*, int, const ProcessHandlerPtr& process, const QString& file) {
+                         started.push_back(std::make_pair(process, file));
+                     });
+    QTimer driver;
+    driver.setInterval(10);
+    QObject::connect(&driver, &QTimer::timeout, &job, [&started]() {
+        if (started.empty()) {
+            return;
+        }
+        const std::pair<ProcessHandlerPtr, QString> r = started.front();
+        started.erase(started.begin());
+        QFile out(r.second);
+        out.open(QIODevice::WriteOnly);
+        out.write("written");
+        out.close();
+        Q_EMIT r.first->processFinished(0);
+    });
+    driver.start();
+    runJob(job);
+    driver.stop();
+
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_EQ(3, launches);
+    EXPECT_EQ(PhotoExportJob::eItemFailed, job.item(0).state) << describe(job);
+    EXPECT_NE(std::string::npos, job.item(0).message.find("failed to start")) << describe(job);
+    EXPECT_EQ(PhotoExportJob::eItemDone, job.item(1).state) << describe(job);
+    EXPECT_EQ(PhotoExportJob::eItemDone, job.item(2).state) << describe(job);
+    EXPECT_EQ((std::size_t)2, job.files().size()) << describe(job);
+}
+
+// However many outputs a job has, no more than its limit render at once, and it reaches the limit.
+TEST_F(PhotoExportFixture, NoMoreThanTheLimitRenderAtOnce)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::vector<PhotoExportItem> items;
+    for (int i = 0; i < 5; ++i) {
+        std::int64_t id = 0;
+        const std::string name = "L" + std::to_string(i) + ".png";
+        addImage(name, &id);
+        items.push_back(templateItem(folder + "/" + name));
+    }
+    const int limit = 2;
+    const int total = static_cast<int>(items.size());
+    PhotoExportJob job(items, allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName));
+    job.setMaxParallel(limit);
+    FakeRenders renders;
+    renders.attach(job);
+    QTimer driver;
+    driver.setInterval(10);
+    QObject::connect(&driver, &QTimer::timeout, &job, [&]() {
+        // Waits until as many outputs run as the job may start before ending one.
+        const int expected = std::min(limit, total - renders.ended);
+        if (renders.pending.empty() || (static_cast<int>(renders.pending.size()) < expected)) {
+            return;
+        }
+        renders.endOldest(FakeRenders::eWritten);
+    });
+    driver.start();
+    runJob(job);
+    driver.stop();
+
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_EQ(total, renders.launches);
+    EXPECT_EQ(limit, renders.peak);
+    EXPECT_EQ(total, job.itemsDone()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    EXPECT_EQ((std::size_t)total, job.files().size()) << describe(job);
+}
+
 TEST_F(PhotoExportFixture, ExportingARawImageNeverWritesItsBake)
 {
     QTemporaryDir dir;
@@ -998,9 +1225,37 @@ centrePixel(const std::string& path,
 }
 } // namespace
 
+namespace {
+struct ColourExports {
+    std::string working;
+    ProjectColorManagementPtr colorManagement;
+    std::string display;
+    std::string view;
+};
+
+// The project's working space, and the display and view a viewer of the project shows.
+void
+colourExports(const ProjectPtr& project,
+              ColourExports* out)
+{
+    out->colorManagement = project->getColorManagement();
+    ASSERT_TRUE(out->colorManagement != nullptr);
+    out->working = project->getWorkingColorSpace();
+    project->getDefaultDisplayView(&out->display, &out->view);
+    const std::vector<std::string> displays = out->colorManagement->getDisplays();
+    if (std::find(displays.begin(), displays.end(), out->display) == displays.end()) {
+        out->display = out->colorManagement->getDefaultDisplay();
+    }
+    const std::vector<std::string> views = out->colorManagement->getViews(out->display);
+    if (std::find(views.begin(), views.end(), out->view) == views.end()) {
+        out->view = out->colorManagement->getDefaultView(out->display);
+    }
+}
+} // namespace
+
 // Display-referred files hold what the viewer shows: the working-space pixels through the same
-// display processor. EXR stays scene-linear unless the preset bakes the view into it too.
-TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpegButNotExr)
+// display processor.
+TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpeg)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1012,10 +1267,11 @@ TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpegButNotExr
     ASSERT_EQ(std::string(), resolveExportItems(*catalog, std::vector<std::int64_t>(1, a), std::vector<std::int64_t>(), &items, &skipped));
     ASSERT_EQ((std::size_t)1, items.size());
 
-    const ProjectPtr project = getApp()->getProject();
-    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
-    ASSERT_TRUE(colorManagement != nullptr);
-    const std::string working = project->getWorkingColorSpace();
+    ColourExports colours;
+    colourExports(getApp()->getProject(), &colours);
+    if (HasFatalFailure()) {
+        return;
+    }
 
     auto exportAs = [&](const std::string& name, PhotoExportPreset preset, std::string* file) {
         preset.name = name;
@@ -1035,49 +1291,103 @@ TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpegButNotExr
     jpeg.quality = 100;
     ASSERT_TRUE(jpeg.matchViewer);
 
-    PhotoExportPreset exr;
-    exr.fileType = "exr";
-    exr.bitDepth = "32f";
+    PhotoExportPreset workingExr;
+    workingExr.fileType = "exr";
+    workingExr.bitDepth = "32f";
+    workingExr.colourspace = colours.working;
 
-    PhotoExportPreset workingExr = exr;
-    workingExr.colourspace = working;
-
-    PhotoExportPreset fromOutputExr = exr;
-    fromOutputExr.matchViewer = false;
-
-    PhotoExportPreset bakedExr = exr;
-    bakedExr.viewForSceneReferred = true;
-
-    std::string jpegFile, workingFile, exrFile, fromOutputFile, bakedFile;
+    std::string jpegFile, workingFile;
     exportAs("jpeg", jpeg, &jpegFile);
     exportAs("working", workingExr, &workingFile);
-    exportAs("exr", exr, &exrFile);
-    exportAs("fromOutput", fromOutputExr, &fromOutputFile);
-    exportAs("baked", bakedExr, &bakedFile);
     if (HasFatalFailure()) {
         return;
     }
 
     std::string error;
-    float workingRgb[3], jpegRgb[3], exrRgb[3], fromOutputRgb[3], bakedRgb[3];
+    float workingRgb[3], jpegRgb[3];
     ASSERT_TRUE(centrePixel(workingFile, workingRgb, &error)) << error;
     ASSERT_TRUE(centrePixel(jpegFile, jpegRgb, &error)) << error;
-    ASSERT_TRUE(centrePixel(exrFile, exrRgb, &error)) << error;
-    ASSERT_TRUE(centrePixel(fromOutputFile, fromOutputRgb, &error)) << error;
-    ASSERT_TRUE(centrePixel(bakedFile, bakedRgb, &error)) << error;
 
-    std::string display;
-    std::string view;
-    project->getDefaultDisplayView(&display, &view);
-    const std::vector<std::string> displays = colorManagement->getDisplays();
-    if (std::find(displays.begin(), displays.end(), display) == displays.end()) {
-        display = colorManagement->getDefaultDisplay();
+    const ProjectColorManagement::DisplayProcessorPtr shown = colours.colorManagement->getDisplayProcessor(colours.working, colours.display, colours.view, std::string(), &error);
+    ASSERT_TRUE(shown != nullptr) << error;
+    ASSERT_TRUE(shown->cpu != nullptr);
+    float shownRgb[3] = { workingRgb[0], workingRgb[1], workingRgb[2] };
+    shown->cpu->applyRGB(shownRgb);
+    for (int c = 0; c < 3; ++c) {
+        const int expected = (int)std::lround(std::min(std::max(shownRgb[c], 0.f), 1.f) * 255.f);
+        EXPECT_NEAR(expected, (int)std::lround(jpegRgb[c] * 255.f), 2)
+            << "channel " << c << " through display '" << colours.display << "' view '" << colours.view << "' from '" << colours.working << "'";
     }
-    const std::vector<std::string> views = colorManagement->getViews(display);
-    if (std::find(views.begin(), views.end(), view) == views.end()) {
-        view = colorManagement->getDefaultView(display);
+}
+
+// An EXR export without a colourspace is written in the space the config's file rules give an
+// .exr path, else the scene_linear role, and never through the viewer's view, whether the preset
+// matches the viewer or takes the output's colourspace.
+TEST_F(PhotoExportFixture, ExrExportsTakeTheConfigFileSpaceWithNoView)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0;
+    addImage("A.png", &a);
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, std::vector<std::int64_t>(1, a), std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+
+    ColourExports colours;
+    colourExports(getApp()->getProject(), &colours);
+    if (HasFatalFailure()) {
+        return;
     }
-    const ProjectColorManagement::DisplayProcessorPtr shown = colorManagement->getDisplayProcessor(working, display, view, std::string(), &error);
+    std::string fileSpace = IoColorSpace::fileRuleColorSpace(colours.colorManagement->getConfig(), folder + "/A.exr");
+    if (fileSpace.empty()) {
+        fileSpace = colours.colorManagement->resolveRoleOrName(OCIO_NAMESPACE::ROLE_SCENE_LINEAR);
+    }
+    ASSERT_FALSE(fileSpace.empty()) << "the config names no space for EXR files";
+
+    auto exportAs = [&](const std::string& name, PhotoExportPreset preset, std::string* file) {
+        preset.name = name;
+        preset.folderTemplate = folder + "/" + name;
+        preset.fileNameTemplate = "{stem}";
+        preset.fileType = "exr";
+        preset.bitDepth = "32f";
+        PhotoExportJob job(items, preset);
+        runJob(job);
+        ASSERT_TRUE(job.isFinished()) << name << " " << describe(job);
+        EXPECT_TRUE(job.errors().empty()) << name << " " << describe(job);
+        ASSERT_EQ((std::size_t)1, job.files().size()) << name << " " << describe(job);
+        *file = job.files()[0];
+    };
+
+    PhotoExportPreset working;
+    working.colourspace = colours.working;
+    PhotoExportPreset matching;
+    ASSERT_TRUE(matching.matchViewer);
+    PhotoExportPreset fromOutput;
+    fromOutput.matchViewer = false;
+
+    std::string workingFile, matchingFile, fromOutputFile;
+    exportAs("working", working, &workingFile);
+    exportAs("matching", matching, &matchingFile);
+    exportAs("fromOutput", fromOutput, &fromOutputFile);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    std::string error;
+    float workingRgb[3], matchingRgb[3], fromOutputRgb[3];
+    ASSERT_TRUE(centrePixel(workingFile, workingRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(matchingFile, matchingRgb, &error)) << error;
+    ASSERT_TRUE(centrePixel(fromOutputFile, fromOutputRgb, &error)) << error;
+
+    float expectedRgb[3] = { workingRgb[0], workingRgb[1], workingRgb[2] };
+    if (fileSpace != colours.working) {
+        const OCIO_NAMESPACE::ConstCPUProcessorRcPtr toFile = colours.colorManagement->getConversionProcessor(colours.working, fileSpace);
+        ASSERT_TRUE(toFile != nullptr) << colours.working << " to " << fileSpace;
+        toFile->applyRGB(expectedRgb);
+    }
+    const ProjectColorManagement::DisplayProcessorPtr shown = colours.colorManagement->getDisplayProcessor(colours.working, colours.display, colours.view, std::string(), &error);
     ASSERT_TRUE(shown != nullptr) << error;
     ASSERT_TRUE(shown->cpu != nullptr);
     float shownRgb[3] = { workingRgb[0], workingRgb[1], workingRgb[2] };
@@ -1085,12 +1395,9 @@ TEST_F(PhotoExportFixture, MatchingTheViewerAppliesTheDisplayViewToJpegButNotExr
 
     float viewDistance = 0.f;
     for (int c = 0; c < 3; ++c) {
-        const int expected = (int)std::lround(std::min(std::max(shownRgb[c], 0.f), 1.f) * 255.f);
-        EXPECT_NEAR(expected, (int)std::lround(jpegRgb[c] * 255.f), 2)
-            << "channel " << c << " through display '" << display << "' view '" << view << "' from '" << working << "'";
-        EXPECT_NEAR(shownRgb[c], bakedRgb[c], 1e-4f) << "channel " << c;
-        EXPECT_FLOAT_EQ(fromOutputRgb[c], exrRgb[c]) << "channel " << c << ": a matching EXR keeps its output's colourspace";
-        viewDistance += std::fabs(exrRgb[c] - shownRgb[c]);
+        EXPECT_NEAR(expectedRgb[c], matchingRgb[c], 1e-4f) << "channel " << c << " in '" << fileSpace << "' from '" << colours.working << "'";
+        EXPECT_NEAR(expectedRgb[c], fromOutputRgb[c], 1e-4f) << "channel " << c << " in '" << fileSpace << "' from '" << colours.working << "'";
+        viewDistance += std::fabs(matchingRgb[c] - shownRgb[c]);
     }
     EXPECT_GT(viewDistance, 0.05f) << "the EXR must not be written through the view";
 }

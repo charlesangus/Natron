@@ -48,7 +48,6 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QString>
-#include <QtCore/QThread>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -153,7 +152,7 @@ imageFileOf(const PhotoCatalog::ImageRow& row)
 bool
 PhotoExportPreset::operator==(const PhotoExportPreset& other) const
 {
-    return name == other.name && purposes == other.purposes && fileType == other.fileType && resize == other.resize && resizeValue == other.resizeValue && colourspace == other.colourspace && matchViewer == other.matchViewer && viewForSceneReferred == other.viewForSceneReferred && bitDepth == other.bitDepth && quality == other.quality && folderTemplate == other.folderTemplate && fileNameTemplate == other.fileNameTemplate && conflict == other.conflict && builtIn == other.builtIn;
+    return name == other.name && purposes == other.purposes && fileType == other.fileType && resize == other.resize && resizeValue == other.resizeValue && colourspace == other.colourspace && matchViewer == other.matchViewer && bitDepth == other.bitDepth && quality == other.quality && folderTemplate == other.folderTemplate && fileNameTemplate == other.fileNameTemplate && conflict == other.conflict && builtIn == other.builtIn;
 }
 
 RenderOutputOverrides
@@ -173,9 +172,7 @@ PhotoExportPreset::overrides(const std::string& folder) const
     if (!colourspace.empty()) {
         o.outputColourspace = colourspace;
     } else if (matchViewer) {
-        RenderOutputViewTransform view;
-        view.sceneReferredFiles = viewForSceneReferred;
-        o.viewTransform = view;
+        o.viewTransform = RenderOutputViewTransform();
     }
     if (!bitDepth.empty()) {
         o.bitDepth = bitDepth;
@@ -296,7 +293,6 @@ exportPresetsToJson(const std::vector<PhotoExportPreset>& presets)
         o.insert(QStringLiteral("resizeValue"), p.resizeValue);
         o.insert(QStringLiteral("colourspace"), fromStd(p.colourspace));
         o.insert(QStringLiteral("matchViewer"), p.matchViewer);
-        o.insert(QStringLiteral("viewForSceneReferred"), p.viewForSceneReferred);
         o.insert(QStringLiteral("bitDepth"), fromStd(p.bitDepth));
         o.insert(QStringLiteral("quality"), p.quality);
         o.insert(QStringLiteral("folderTemplate"), fromStd(p.folderTemplate));
@@ -362,7 +358,6 @@ exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* p
         p.resizeValue = o.value(QStringLiteral("resizeValue")).toInt(0);
         p.colourspace = stringField(o, "colourspace");
         p.matchViewer = o.value(QStringLiteral("matchViewer")).toBool(true);
-        p.viewForSceneReferred = o.value(QStringLiteral("viewForSceneReferred")).toBool(false);
         p.bitDepth = stringField(o, "bitDepth");
         p.quality = o.value(QStringLiteral("quality")).toInt(0);
         p.folderTemplate = stringField(o, "folderTemplate");
@@ -958,7 +953,8 @@ struct PhotoExportJob::Implementation {
     std::string viewerView;
     std::string viewerLook;
     std::string date;
-    int maxParallel = 1;
+    int maxParallel = kDefaultMaxParallel;
+    RenderLauncher launcher;
     bool started = false;
     bool finished = false;
     bool cancelled = false;
@@ -1173,11 +1169,8 @@ PhotoExportJob::Implementation::launch(const std::shared_ptr<WriterRun>& w)
     w->existed = before.exists();
     w->modifiedBefore = w->existed ? before.lastModified() : QDateTime();
 
-    std::list<AppInstance::RenderWork> works;
-    works.push_back(AppInstance::RenderWork(w->effect, run.frame, run.frame, 1, false));
     active.push_back(w);
-    app->startWritersRendering(eRenderModeBackground, works);
-    w->process = app->getRenderProcess(w->effect);
+    w->process = launcher(app, w->effect, run.frame);
     if (!w->process) {
         // Rendered in this process, or refused.
         writerFinished(w.get(), 0);
@@ -1280,17 +1273,19 @@ PhotoExportJob::Implementation::finishIfDone()
     Q_EMIT q->finished();
 }
 
-int
-PhotoExportJob::defaultMaxParallel()
+namespace {
+ProcessHandlerPtr
+launchBackgroundRender(const AppInstancePtr& app,
+                       OutputEffectInstance* writer,
+                       int frame)
 {
-    const int setting = appPTR->getCurrentSettings()->getNumberOfParallelRenders();
-    if (setting > 0) {
-        return setting;
-    }
+    std::list<AppInstance::RenderWork> works;
+    works.push_back(AppInstance::RenderWork(writer, frame, frame, 1, false));
+    app->startWritersRendering(eRenderModeBackground, works);
 
-    // A render process already uses every core for its own frame.
-    return std::max(1, std::min(4, QThread::idealThreadCount() / 4));
+    return app->getRenderProcess(writer);
 }
+} // namespace
 
 PhotoExportJob::PhotoExportJob(const std::vector<PhotoExportItem>& items, const PhotoExportPreset& preset, QObject* parent)
     : QObject(parent)
@@ -1299,7 +1294,7 @@ PhotoExportJob::PhotoExportJob(const std::vector<PhotoExportItem>& items, const 
     _imp->items = items;
     _imp->preset = preset;
     _imp->templatePath = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
-    _imp->maxParallel = defaultMaxParallel();
+    _imp->launcher = launchBackgroundRender;
     _imp->date = QDate::currentDate().toString(QStringLiteral("yyyyMMdd")).toStdString();
     _imp->status.resize(items.size());
     _imp->runs.resize(items.size());
@@ -1358,6 +1353,12 @@ int
 PhotoExportJob::maxParallel() const
 {
     return _imp->maxParallel;
+}
+
+void
+PhotoExportJob::setRenderLauncher(const RenderLauncher& launcher)
+{
+    _imp->launcher = launcher ? launcher : RenderLauncher(launchBackgroundRender);
 }
 
 void

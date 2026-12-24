@@ -44,7 +44,6 @@
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
-#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QFileDialog>
@@ -114,7 +113,6 @@ struct PhotoExportDialog::Implementation {
     QComboBox* resize = nullptr;
     QSpinBox* resizeValue = nullptr;
     QComboBox* colourspace = nullptr; ///< Match the viewer, From the output, then the config's spaces
-    QCheckBox* viewForSceneReferred = nullptr;
     QComboBox* bitDepth = nullptr;
     QSpinBox* quality = nullptr;
     QLineEdit* folder = nullptr;
@@ -172,7 +170,7 @@ void
 PhotoExportDialog::Implementation::showPreset(const PhotoExportPreset& p)
 {
     const QSignalBlocker b1(purposes), b2(fileType), b3(resize), b4(resizeValue), b5(colourspace), b6(bitDepth), b7(quality), b8(folder),
-        b9(fileName), b10(conflict), b11(viewForSceneReferred);
+        b9(fileName), b10(conflict);
     QStringList list;
     for (const std::string& purpose : p.purposes) {
         list << fromStd(purpose);
@@ -186,8 +184,6 @@ PhotoExportDialog::Implementation::showPreset(const PhotoExportPreset& p)
     } else {
         colourspace->setCurrentIndex(p.matchViewer ? kColourMatchViewerIndex : kColourFromOutputIndex);
     }
-    viewForSceneReferred->setChecked(p.viewForSceneReferred);
-    viewForSceneReferred->setEnabled(colourspace->currentIndex() == kColourMatchViewerIndex);
     selectData(bitDepth, fromStd(p.bitDepth));
     quality->setValue(p.quality);
     folder->setText(fromStd(p.folderTemplate));
@@ -216,7 +212,6 @@ PhotoExportDialog::Implementation::edited() const
     const int colourIndex = colourspace->currentIndex();
     p.matchViewer = colourIndex == kColourMatchViewerIndex;
     p.colourspace = (colourIndex > kColourFromOutputIndex) ? colourspace->currentData().toString().toStdString() : std::string();
-    p.viewForSceneReferred = viewForSceneReferred->isChecked();
     p.bitDepth = bitDepth->currentData().toString().toStdString();
     p.quality = quality->value();
     p.folderTemplate = folder->text().trimmed().toStdString();
@@ -472,16 +467,11 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     }
     _imp->colourspace->setToolTip(tr("The colourspace the files are written in. Match the Viewer writes JPEG, PNG, "
                                      "integer TIFF and other display-referred files through the display and view the "
-                                     "active viewer shows, so they look as the viewer shows them; EXR and other float "
-                                     "or log files keep their output's colourspace unless Bake the View into EXR is on. "
+                                     "active viewer shows, so they look as the viewer shows them. EXR and other float "
+                                     "files are never written through a view: they take the space the colour "
+                                     "configuration's file rules give them, else its scene-linear space. "
                                      "From the output uses each output's own colourspace."));
     form->addRow(tr("Colourspace"), _imp->colourspace);
-
-    _imp->viewForSceneReferred = new QCheckBox(tr("Bake the View into EXR"), this);
-    _imp->viewForSceneReferred->setObjectName(QStringLiteral("photoExportViewForSceneReferred"));
-    _imp->viewForSceneReferred->setToolTip(tr("Also write EXR and other float or log files through the viewer's display "
-                                              "and view, instead of keeping them scene-linear."));
-    form->addRow(QString(), _imp->viewForSceneReferred);
 
     _imp->bitDepth = new QComboBox(this);
     _imp->bitDepth->setObjectName(QStringLiteral("photoExportBitDepth"));
@@ -583,10 +573,6 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     for (QSpinBox* spin : { _imp->resizeValue, _imp->quality }) {
         QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), this, changed);
     }
-    QObject::connect(_imp->viewForSceneReferred, &QCheckBox::toggled, this, changed);
-    QObject::connect(_imp->colourspace, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
-        _imp->viewForSceneReferred->setEnabled(index == kColourMatchViewerIndex);
-    });
     QObject::connect(_imp->saveAs, &QPushButton::clicked, this, [this]() { _imp->saveAsNew(); });
     QObject::connect(_imp->remove, &QPushButton::clicked, this, [this]() { _imp->removePreset(); });
     QObject::connect(browse, &QToolButton::clicked, this, [this]() {

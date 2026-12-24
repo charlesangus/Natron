@@ -150,6 +150,11 @@ public:
     void setBackgroundThumbnailsEnabled(bool enabled);
     bool backgroundThumbnailsEnabled() const { return _renderer.backgroundEnabled(); }
 
+    /// While an export runs, background thumbnails stop as if the option were off and resume
+    /// afterward: their process would otherwise decode full-resolution images next to the export's
+    /// render process, competing with it for the cores and the memory.
+    void setExportRunning(bool running);
+
     /// Thumbnails still to make in the background: the background renders waiting or under way,
     /// the takes the scan has not reached yet and the regenerations not yet applied.
     int backgroundRemaining() const;
@@ -278,6 +283,7 @@ private:
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
     void scheduleScan(int delayMs);
     void resumeScan();
+    void applyBackgroundThumbnails();
     void scanTick();
     std::string applyRegenerations();
     std::string requestChangedTakes();
@@ -297,6 +303,8 @@ private:
     bool _loadQueued = false;
     bool _loading = false;
     bool _thumbnailReadsHeld = false;
+    bool _backgroundWanted = true;
+    bool _exportRunning = false;
     std::vector<PhotoCatalog::Change> _changesDuringLoad;
     QString _lastError;
 

@@ -652,6 +652,19 @@ ProgressTaskInfo::updateProgressBar(double totalProgress,
 }
 
 void
+ProgressTaskInfo::onProcessStarted()
+{
+    if (!_imp->statusItem || wasCanceled() || (_imp->status != eProgressTaskStatusQueued)) {
+        return;
+    }
+    _imp->statusItem->setTextColor(Qt::green);
+    _imp->status = eProgressTaskStatusRunning;
+    _imp->statusItem->setText(tr("Running"));
+    _imp->refreshButtons();
+    updateTaskBarProgress(_imp->status, _imp->progressPercent);
+}
+
+void
 ProgressTaskInfo::updateProgress(const int frame,
                                  double progress)
 {

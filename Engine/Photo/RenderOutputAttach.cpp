@@ -40,12 +40,14 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -464,6 +466,32 @@ attachReformat(const NodePtr& output,
 
     return chosen ? reformat : NodePtr();
 }
+bool
+writesFloatSamples(const NativeWrite& writer,
+                   const std::string& path)
+{
+    if (!writer.writesSceneReferredSamples()) {
+        return false;
+    }
+    const QString suffix = QString::fromStdString(path).section(QLatin1Char('.'), -1).toLower();
+
+    return (suffix != QLatin1String("dpx")) && (suffix != QLatin1String("cin"));
+}
+
+// The project's float file default is a per-project choice; an export of a float file instead
+// takes what the config itself names for that file.
+std::string
+floatFileColourspace(const ProjectPtr& project,
+                     const std::string& path)
+{
+    const ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (!colorManagement) {
+        return std::string();
+    }
+    const std::string ruled = IoColorSpace::fileRuleColorSpace(colorManagement->getConfig(), path);
+
+    return ruled.empty() ? colorManagement->resolveRoleOrName(OCIO_NAMESPACE::ROLE_SCENE_LINEAR) : ruled;
+}
 } // anonymous namespace
 
 std::vector<RenderOutputDescription>
@@ -550,11 +578,16 @@ attachOutputs(const ProjectPtr& project,
         // The file type comes from the extension and refreshes the bit depth menu, so the path goes first.
         writer->setOutputFilesForWriter(c.path);
         const std::string name = output->getFullyQualifiedName();
+        const std::shared_ptr<NativeWrite> nativeWriter = std::dynamic_pointer_cast<NativeWrite>(writer->getEffectInstance());
         std::string failure;
+        std::string colourspace = s.colourspace;
         if (!setChoice(writer, kNatronWriteParamBitDepth, s.bitDepth)) {
             failure = name + ": bit depth '" + s.bitDepth + "' is not available for " + s.fileType + " files";
-        } else if (!s.colourspace.empty() && !setChoice(writer, kNatronWriteParamColorspace, s.colourspace)) {
-            failure = name + ": colourspace '" + s.colourspace + "' is not available";
+        } else if (colourspace.empty() && nativeWriter && writesFloatSamples(*nativeWriter, c.path)) {
+            colourspace = floatFileColourspace(project, c.path);
+        }
+        if (failure.empty() && !colourspace.empty() && !setChoice(writer, kNatronWriteParamColorspace, colourspace)) {
+            failure = name + ": colourspace '" + colourspace + "' is not available";
         }
         if (!failure.empty()) {
             result.writers.clear();
@@ -576,8 +609,7 @@ attachOutputs(const ProjectPtr& project,
         if (quality && s.quality) {
             quality->setValue(*s.quality);
         }
-        const std::shared_ptr<NativeWrite> nativeWriter = std::dynamic_pointer_cast<NativeWrite>(writer->getEffectInstance());
-        if (overrides.viewTransform && s.colourspace.empty() && nativeWriter && (overrides.viewTransform->sceneReferredFiles || !nativeWriter->writesSceneReferredSamples())) {
+        if (overrides.viewTransform && s.colourspace.empty() && nativeWriter && !nativeWriter->writesSceneReferredSamples()) {
             if (!setChoice(writer, kNatronWriteParamOutputTransform, kNatronWriteOutputTransformDisplayView)) {
                 result.writers.clear();
                 result.files.clear();

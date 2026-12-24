@@ -47,9 +47,6 @@ struct RenderOutputViewTransform {
     std::string display; ///< empty takes the project's default display
     std::string view; ///< empty takes the project's default view
     std::string look; ///< empty applies no look
-    /// Also writes scene-referred files (float, or log DPX and Cineon) through it; otherwise they
-    /// keep the scene-referred colourspace.
-    bool sceneReferredFiles = false;
 };
 
 struct RenderOutputOverrides {
@@ -75,6 +72,9 @@ struct RenderOutputOverrides {
     std::optional<std::string> fileNameTemplate;
     /// When set, a Write whose colourspace neither these overrides nor its RenderOutput set writes
     /// a display-referred file through this display and view (NativeWrite's Display and View).
+    /// Scene-referred files never go through it: with no colourspace set, a float file (EXR) is
+    /// written in the colourspace the config's file rules give its path, else the scene_linear
+    /// role, and a log file keeps the Write's default.
     std::optional<RenderOutputViewTransform> viewTransform;
 };
 

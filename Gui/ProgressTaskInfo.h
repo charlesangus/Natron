@@ -152,6 +152,12 @@ public Q_SLOTS:
 
     void onProcessCanceled();
 
+    /**
+     * @brief A render process reports its first frame only once that frame is written, which for a
+     * single-frame render is when it ends, so the task shows Running from the moment it starts.
+     **/
+    void onProcessStarted();
+
     void getTableItems(std::vector<TableItem*>* items) const;
 
     void createCellWidgets();

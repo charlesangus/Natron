@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -71,10 +72,8 @@ struct PhotoExportPreset {
     std::string colourspace; ///< a colourspace menu id
     /// With no colourspace, display-referred files are written through the display and view the
     /// active viewer shows at export time; otherwise the RenderOutput's colourspace applies.
+    /// Scene-referred files never go through a view: see RenderOutputOverrides::viewTransform.
     bool matchViewer = true;
-    /// With matchViewer, scene-referred files (EXR and other float files, log DPX) are written
-    /// through the viewer's display and view too, instead of keeping their colourspace.
-    bool viewForSceneReferred = false;
     std::string bitDepth; ///< a bit depth id, as the Write's ("8i", "16i", "32f", ...)
     int quality = 0;
     std::string folderTemplate;
@@ -193,7 +192,8 @@ PhotoExportPlan planExport(const std::vector<PhotoExportItem>& items, const std:
 /**
  * @brief Exports items through a preset. Each item is loaded into a project of its own, given
  * Write nodes after its RenderOutputs for the preset's purposes, and each Write is rendered as a
- * background render process, at most maxParallel() at once. An item whose project has no
+ * background render process, at most maxParallel() at once. The next output starts as soon as one
+ * finishes, fails, crashes or fails to start. An item whose project has no
  * RenderOutput for any of the purposes is skipped, except that a default-template item none of
  * whose RenderOutputs carries a chosen purpose renders those without a purpose instead. The
  * "thumbnail" purpose is only exported when the preset names it.
@@ -235,8 +235,16 @@ public:
     /// How long rendering outputs have, once cancelled, to stop before their processes are killed.
     static constexpr int kCancelGraceMs = 1500;
 
-    /// The setting's number of parallel renders, or a quarter of the cores (1 to 4) when it guesses.
-    static int defaultMaxParallel();
+    /// One: a render process already spreads its frame over every core, and holds an image cache
+    /// of its own sized from the whole machine's memory, so several at once oversubscribe both.
+    static constexpr int kDefaultMaxParallel = 1;
+
+    /**
+     * @brief Starts the render of writer, a Write of app's project, at frame, and returns its
+     * render process, or null when the Write rendered in this process or was refused. The default
+     * starts a background render of app.
+     **/
+    typedef std::function<ProcessHandlerPtr(const AppInstancePtr& app, OutputEffectInstance* writer, int frame)> RenderLauncher;
 
     PhotoExportJob(const std::vector<PhotoExportItem>& items, const PhotoExportPreset& preset, QObject* parent = nullptr);
     ~PhotoExportJob() override;
@@ -249,6 +257,7 @@ public:
     void setViewerTransform(const std::string& display, const std::string& view, const std::string& look);
     void setMaxParallel(int count);
     int maxParallel() const;
+    void setRenderLauncher(const RenderLauncher& launcher);
 
     void start();
     void cancel();

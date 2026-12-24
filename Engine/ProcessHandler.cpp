@@ -113,6 +113,7 @@ ProcessHandler::ProcessHandler(const QString& projectPath,
     QObject::connect( _process, SIGNAL(readyReadStandardOutput()), this, SLOT(onStandardOutputBytesWritten()) );
     QObject::connect(_process, SIGNAL(readyReadStandardError()), this, SLOT(onStandardErrorBytesWritten()));
     QObject::connect(_process, &QProcess::errorOccurred, this, &ProcessHandler::onProcessError);
+    QObject::connect(_process, &QProcess::started, this, &ProcessHandler::processStarted);
     QObject::connect( _process, SIGNAL(finished(int,QProcess::ExitStatus)), this, SLOT(onProcessEnd(int,QProcess::ExitStatus)) );
 
 

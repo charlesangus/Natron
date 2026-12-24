@@ -585,6 +585,21 @@ PhotoLibraryModel::backgroundRemaining() const
 void
 PhotoLibraryModel::setBackgroundThumbnailsEnabled(bool enabled)
 {
+    _backgroundWanted = enabled;
+    applyBackgroundThumbnails();
+}
+
+void
+PhotoLibraryModel::setExportRunning(bool running)
+{
+    _exportRunning = running;
+    applyBackgroundThumbnails();
+}
+
+void
+PhotoLibraryModel::applyBackgroundThumbnails()
+{
+    const bool enabled = _backgroundWanted && !_exportRunning;
     if (enabled == _renderer.backgroundEnabled()) {
         return;
     }

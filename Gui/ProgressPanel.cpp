@@ -402,6 +402,7 @@ connectProcessSlots(ProgressTaskInfo* task,
     QObject::connect( task, SIGNAL(taskCanceled()), process, SLOT(onProcessCanceled()) );
     QObject::connect( process, SIGNAL(processCanceled()), task, SLOT(onProcessCanceled()) );
     QObject::connect( process, SIGNAL(frameRendered(int,double)), task, SLOT(onRenderEngineFrameComputed(int,double)) );
+    QObject::connect(process, SIGNAL(processStarted()), task, SLOT(onProcessStarted()));
     QObject::connect( process, SIGNAL(processFinished(int)), task, SLOT(onRenderEngineStopped(int)) );
 }
 

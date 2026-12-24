@@ -201,6 +201,9 @@ Q_SIGNALS:
 
     void frameRendered(int frame, double progress);
 
+    /// Emitted once the process is running, before it has loaded the project or rendered anything.
+    void processStarted();
+
     void processCanceled();
 
     /**

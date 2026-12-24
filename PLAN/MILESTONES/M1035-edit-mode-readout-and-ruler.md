@@ -64,18 +64,18 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 
 ## Phase 1035.3: Ruler
 
-- [ ] M1035.P3.T1 — Ruler tick maths
+- [x] M1035.P3.T1 — Ruler tick maths (1902d69b4b, m1035-edit-mode-readout-and-ruler)
   - files: new `Engine/EditModeRuler.{h,cpp}`, `Tests/EditModeRuler_Test.cpp`, the two source lists
   - approach: a pure function from kind, current value, start value, increment, gear, isInt and width in pixels to the visible ticks (position, major or minor, label) and the start mark's position, clamped to the edge with a direction flag when off the tape. Tape scale is the stroke's own rate at that gear, so tape pixels equal pointer pixels: linear for size and generic, logarithmic for scale. Major ticks fall on 1/2/5 × 10^n values at least a label's width apart.
   - verify: gtests cover each gear's tick spacing, int ticks, scale's log spacing and sign, a zero scale value, a huge and a tiny increment, and the clamped start mark.
   - size: M
-- [ ] M1035.P3.T2 — Ruler widget in the reveal and the widget cursor
+- [x] M1035.P3.T2 — Ruler widget in the reveal and the widget cursor (1902d69b4b, m1035-edit-mode-readout-and-ruler)
   - files: new `Gui/EditModeRulerWidget.{h,cpp}`, `Gui/ColorTrackballReveal.{h,cpp}`, `Gui/ValueModeDiscWidget.{h,cpp}`, `Gui/ValueKnobEditModeTarget.cpp`, `Gui/TransformGroupEditModeTarget.cpp`, `Tests/ColorTrackballReveal_Test.cpp`
   - approach: draw the approved look from T1's ticks. `ColorTrackballReveal::setValueKind` shows the ruler for size, scale and generic, and the disc otherwise; `relayout` handles a wide, short graphic with only the left and right pills at its ends, and keeps the needle on the press point. The target passes current and start values. Drop the size, scale and generic glyphs that nothing draws any more; keep the ones M1037 - Edit Mode Pie Menu uses as wedge icons. Switching kind in a transform group swaps the graphic in place.
   - verify: gtests check which widget each kind shows, that the needle sits on the press point (also at a screen corner), and the swap from rotate to scale in a group.
   - size: L
 
-- [ ] M1035.P3.T3 — Rotate uses the ruler, with a direction preference
+- [x] M1035.P3.T3 — Rotate uses the ruler, with a direction preference (1902d69b4b, m1035-edit-mode-readout-and-ruler)
   - files: `Gui/ValueKnobEditModeTarget.cpp`, `Gui/TransformGroupEditModeTarget.cpp`, the ruler widget, `Engine/Settings.{h,cpp}`, the edit-mode stroke code, `Tests/EditModeRuler_Test.cpp`, `Tests/SettingsColorTrackball_Test.cpp`
   - approach: (user, 2026-12-24) rotate shows the sliding ruler instead of the dial. New preference `editModeRotateClockwise`, label "Edit Mode Rotate Clockwise", on by default: moving the pointer up or right turns clockwise, i.e. reduces the rotation value; off restores the current direction. The ruler's tape follows the same direction.
   - verify: gtests for the stroke direction under both settings; the preference round-trips; the GUI script shows the ruler on a rotate knob.
@@ -83,12 +83,12 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 
 ## Phase 1035.4: Gear feedback
 
-- [ ] M1035.P4.T1 — Draw the gear into the round graphics
+- [x] M1035.P4.T1 — Draw the gear into the round graphics (1902d69b4b, m1035-edit-mode-readout-and-ruler)
   - files: `Gui/ValueModeDiscWidget.{h,cpp}`, `Gui/ColorModeDiscWidget.{h,cpp}`, `Gui/ColorTrackballReveal.{h,cpp}`, `Gui/EditModeController.cpp` (`setGear`), `Tests/ColorModeDiscWidget_Test.cpp`, `Tests/ColorTrackballReveal_Test.cpp`
   - approach: build the variant approved in P1.T2. The reveal gets `setGear(double)` from the controller's `setGear` and passes it to whichever graphic is up. Leave the hint block's gear text as it is. The C wheel is drawn by `ColorWheelWidget`, which the panel also uses, so draw its gear feedback in the reveal's overlay and never in the panel's wheel.
   - verify: gtests render each graphic at two gears and check the pixels differ, that the panel's wheel is unaffected, and that a modifier pressed mid-stroke updates the graphic without a pointer move.
   - size: M
-- [ ] M1035.P4.T2 — GUI script and screenshots
+- [x] M1035.P4.T2 — GUI script and screenshots (1902d69b4b, m1035-edit-mode-readout-and-ruler)
   - files: new `Tests/gui/m1035_edit_mode_readout.py`
   - approach: real events on a Blur `size`, a Transform (rotate, scale, translate), a Grade `gain` and an int knob. Read `trackballHudValue` before, during and after a stroke and after Ctrl+Z, in all three feedback styles; shoot the ruler and each graphic at ×1, ×0.1 and ×4.
   - verify: zero FAIL; the screenshots match the approved mockup by eye and are kept for the Feature's UAT.
@@ -97,6 +97,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — P3/P4 judgment calls (implementer): the ruler is compact whenever feedback is Widget cursor; the gear arc shows only in the reveal, not on the panel colour wheel; the arc widget covers the disc bottom half only (GUI scripts find the disc as the largest square child); the bottom pill moves below the arc; the rotate default flip changed m173 (rotate now -15) and m400 (pill text).
 - 2026-12-24 — P2 judgment calls (implementer): the value line stays at every hint level when no graphic is shown (Crosshair only), else that style would show no value; a folded knob locked to one dimension shows that dimension; collapsed parent groups still open so the knob is visible (only the knob twirl-open was removed).
 - 2026-12-24 — **Mockup round 4 approved (user).** The build follows build/m1035-mockup/render.py round 4 (in the m1035 worktree; scratch, kept until the milestone ships) as the visual reference, including Expert hiding the gear captions (segments stay lit).
 - 2026-12-24 — **Mockup round 3 feedback (user):** Advanced keeps the mode chips (QWERA for transform); Expert also drops the helper labels around the rulers and discs (Scale down/up etc.); the ruler visibly expands with extra ticks when geared slower and contracts when geared faster; rotate becomes a ruler instead of a dial, with an `editModeRotateClockwise` preference, on by default (up/right turns clockwise = reduces the value) (P3.T3).

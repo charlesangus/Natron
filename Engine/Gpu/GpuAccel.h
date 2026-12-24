@@ -133,6 +133,9 @@ public:
     static GpuStatus querySizes(GpuDevice& dev, const GpuTriangles& triangles, const GpuBlasOptions& options,
                                 GpuAccelSizes& out);
 
+    // The sizes of a structure over `boxCount` boxes, whose buffer need not exist yet.
+    static GpuStatus querySizes(GpuDevice& dev, uint32_t boxCount, const GpuBlasOptions& options, GpuAccelSizes& out);
+
     // Test override: caps every device's maxPrimitiveCount while non-zero.
     static void setMaxPrimitiveCountForTests(uint32_t count);
 

@@ -31,6 +31,7 @@
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "Engine/Nodes/Test/PortTestNode.h"
 #include "GeoRenderTestEffect.h"
+#include "GroupConnectorTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "InputChangedFetchTestEffect.h"
 #include "MultiplanarTestEffect.h"
@@ -50,6 +51,7 @@
 // that start a TestWatchdog.
 #include "TestWatchdog.h"
 #include "TwoPlaneTestEffect.h"
+#include "WarpChainTestEffects.h"
 
 using namespace NATRON_NAMESPACE;
 
@@ -160,6 +162,14 @@ registerGraphScalingTestPlugins()
 }
 
 void
+registerGroupConnectorTestPlugins()
+{
+    // A group input connector other than the stock Input, so Engine/NodeGroupConnector_Test.cpp
+    // can check that groups treat any connector the way they treat the stock one.
+    registerTestBuiltInPlugin<GroupConnectorTestEffect>();
+}
+
+void
 registerSceneTestPlugins()
 {
     // A scene source and a scene op, so Scene/SceneAction_Test.cpp can pull scenes through the
@@ -211,6 +221,15 @@ registerIdentityHopTestPlugins()
     registerTestBuiltInPlugin<DeepFrameValueTestEffect>();
     registerTestBuiltInPlugin<DeepViewSelfIdentityTestEffect>();
     registerTestBuiltInPlugin<DeepTimeShiftIdentityTestEffect>();
+}
+
+void
+registerWarpChainTestPlugins()
+{
+    // Registered so WarpChainConcat_Test.cpp can concatenate through map providers before any
+    // shipped node offers its inverse warp.
+    registerTestBuiltInPlugin<WarpChainTestProvider>();
+    registerTestBuiltInPlugin<WarpChainTestConsumer>();
 }
 
 void
@@ -349,7 +368,7 @@ GTEST_API_ int main(int argc, char **argv)
         args << QString::fromUtf8("--clear-cache");
         args << QString::fromUtf8("--clear-openfx-cache");
         args << QString::fromUtf8("--no-settings");
-        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStdOFXPluginsLocation=False");
+        args << QString::fromUtf8("--settings") << QString::fromUtf8("useStandardOFXPluginsLocation=False");
         CLArgs cl(args, true);
         if (!manager.load(argc, 0, cl)) {
             printf("Failed to load AppManager\n");
@@ -363,8 +382,10 @@ GTEST_API_ int main(int argc, char **argv)
     registerSceneTestPlugins();
     registerMultiplanarTestPlugins();
     registerGraphScalingTestPlugins();
+    registerGroupConnectorTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
+    registerWarpChainTestPlugins();
     registerSubPixelRoITestPlugins();
     registerFrameGraphBuildTestPlugins();
     registerNativeParityTestPlugins();

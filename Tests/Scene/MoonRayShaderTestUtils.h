@@ -26,7 +26,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -91,6 +93,20 @@ pixelSamples(int samples)
     return settings;
 }
 
+// Prints the last messages MoonRay logged. Its render processes are Arras children, so one killed
+// by a signal leaves only what Arras logged about it.
+inline void
+printMoonRayNotices(const std::vector<MoonRayAovs::Notice>& notices)
+{
+    const std::size_t kTail = 200;
+    const std::size_t first = (notices.size() > kTail) ? (notices.size() - kTail) : 0;
+    std::fprintf(stderr, "MoonRay log, last %zu of %zu messages:\n", notices.size() - first, notices.size());
+    for (std::size_t i = first; i < notices.size(); ++i) {
+        std::fprintf(stderr, "  [%d] %s\n", (int)notices[i].level, notices[i].text.c_str());
+    }
+    std::fflush(stderr);
+}
+
 class MoonRayShaderTest
     : public ShaderRenderTestUtils::ShaderRenderTest {
 protected:
@@ -114,6 +130,7 @@ protected:
     {
         _watchdog.start();
         TestWatchdog::setPhase("setup");
+        _log.reset(new MoonRayAovs::LogCapture);
         ShaderRenderTest::SetUp();
         TestWatchdog::setPhase("test body");
     }
@@ -123,8 +140,29 @@ protected:
         _watchdog.start();
         TestWatchdog::setPhase("teardown");
         ShaderRenderTest::TearDown();
+        reportMoonRayLog();
+        _log.reset();
         _watchdog.stop();
     }
+
+    // With the log captured, MoonRay prints nothing itself: a failed test, or a render process that
+    // died of a signal, gets the log here.
+    void reportMoonRayLog()
+    {
+        if (!_log) {
+            return;
+        }
+        const std::vector<MoonRayAovs::Notice> notices = _log->notices();
+        bool crashed = false;
+        for (std::size_t i = 0; i < notices.size() && !crashed; ++i) {
+            crashed = (notices[i].text.find("exited due to signal") != std::string::npos);
+        }
+        if (crashed || HasFailure()) {
+            printMoonRayNotices(notices);
+        }
+    }
+
+    std::unique_ptr<MoonRayAovs::LogCapture> _log;
 
     TestWatchdog _watchdog;
 };

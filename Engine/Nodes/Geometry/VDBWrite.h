@@ -29,13 +29,16 @@
 #include "Global/Macros.h"
 
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_VDBWRITE "VDBWrite"
@@ -59,7 +62,8 @@ enum VDBWriteCompressionEnum {
 
 struct VDBWriteParams {
     std::string group;
-    GeoGroupTypeEnum groupType = eGeoGroupTypeGuess;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     bool saveFloatAsHalf = false;
     VDBWriteCompressionEnum compression = eVDBWriteCompressionZip;
 };
@@ -153,8 +157,7 @@ private:
     void onRenderFinished(int retCode);
 
     KnobOutputFileWPtr _file;
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _saveFloatAsHalf;
     KnobChoiceWPtr _compression;
     KnobChoiceWPtr _frameRange;

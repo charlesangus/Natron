@@ -32,6 +32,9 @@
 #
 # Environment: NATRON_GUI_TEST_OUT (screenshots, results.txt and natron.log, default build/gui-test-out),
 # GUI_TEST_TIMEOUT (seconds, default 300), GUI_TEST_DISPLAY (default 79).
+#
+# Crash diagnosis, both off by default since they change timing: NATRON_GUI_GDB=1 runs Natron under
+# gdb and leaves an all-threads backtrace in natron.log; NATRON_GUI_MALLOC_CHECK=1 sets MALLOC_CHECK_=3.
 set -u
 
 if [ $# -lt 1 ]; then
@@ -250,6 +253,25 @@ PXR_PLUGINS_DIR="${SCRIPT%.py}.pxrplugins"
 if [ -d "$PXR_PLUGINS_DIR" ]; then
     export PXR_PLUGINPATH_NAME="$PXR_PLUGINS_DIR${PXR_PLUGINPATH_NAME:+:$PXR_PLUGINPATH_NAME}"
 fi
+# Environment a script needs from launch (the GPU context reads NATRON_GPU and NATRON_GPU_DEVICE
+# before any script runs) goes in <script>.environment: one NATRON_*=value per line, taken
+# literally, with blank lines and # comments skipped. Only NATRON_ names are taken, so that a
+# script cannot change what the runner itself relies on, such as PATH or LD_LIBRARY_PATH.
+ENV_FILE="${SCRIPT%.py}.environment"
+if [ -f "$ENV_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+            '' | '#'*) continue ;;
+        esac
+        name="${line%%=*}"
+        if [ "$name" = "$line" ] || ! [[ "$name" =~ ^NATRON_[A-Z0-9_]+$ ]]; then
+            echo "$ENV_FILE: not a NATRON_NAME=value line: $line" >&2
+            exit 2
+        fi
+        export "$name=${line#*=}"
+    done < "$ENV_FILE"
+fi
 
 if [ "$APPIMAGE" -eq 0 ] && [ ! -d "$OFX_PLUGIN_PATH" ]; then
     echo "OFX_PLUGIN_PATH $OFX_PLUGIN_PATH does not exist" >&2
@@ -260,6 +282,35 @@ fi
 # Natron on a write and turn any failure into a timeout.
 rm -f "${OUT:?}/results.txt" "${OUT:?}/bench_progress.oom" "${OUT:?}/native-stacks.txt" "${OUT:?}/modal.txt" \
     "${OUT:?}/screen.png" "${OUT:?}/watchdog.txt"
+
+# NATRON_GUI_MALLOC_CHECK=1 makes glibc abort at the first bad free instead of a later, unrelated
+# allocation. Off by default: the checking allocator changes the timing stall budgets and benches measure.
+if [ "${NATRON_GUI_MALLOC_CHECK:-0}" = 1 ]; then
+    export MALLOC_CHECK_=3
+fi
+# NATRON_GUI_GDB=1 runs Natron under gdb so a crash leaves an all-threads backtrace in natron.log.
+# Off by default: ptrace slows startup and changes timing. SIGTERM must reach Natron untouched so
+# the timeout still stops it; -return-child-result keeps Natron's exit status as ours.
+# AppRun and bin/Natron are shell scripts that end in exec, so gdb starts bash on the script and
+# follows each exec down to Natron.bin, keeping the environment the launchers set up.
+GDB_PREFIX=()
+GDB_LAUNCH=()
+if [ "${NATRON_GUI_GDB:-0}" = 1 ]; then
+    if command -v gdb > /dev/null 2>&1; then
+        GDB_PREFIX=(gdb -q -batch -return-child-result
+            -ex 'set pagination off'
+            -ex 'handle SIGPIPE nostop noprint pass'
+            -ex 'handle SIGTERM nostop noprint pass'
+            -ex run
+            -ex 'thread apply all bt 40'
+            --args)
+        if [ "$(head -c 4 "$NATRON" 2> /dev/null | od -An -c | tr -d ' ')" != '177ELF' ]; then
+            GDB_LAUNCH=(/bin/bash)
+        fi
+    else
+        echo "NATRON_GUI_GDB=1 but gdb is not installed; running without it" >&2
+    fi
+fi
 
 # The dump's budget plus time for its output to land before the kill. A timeout too short for the
 # full budget gets a proportionally shorter one; below 40 s there is no room for a dump at all.
@@ -274,7 +325,7 @@ if [ "$TIMEOUT" -le $((DUMP_LEAD + 30)) ]; then
 fi
 export GUI_TEST_TIMEOUT="$TIMEOUT" NATRON_GUI_TEST_DUMP_LEAD_S="$DUMP_LEAD"
 
-# The process to dump is the first descendant of timeout that is neither a shell nor a launcher:
+# The process to dump is the first descendant of timeout that is neither a shell, a launcher nor gdb:
 # an AppImage's AppRun and the bundle's shims are shell scripts that exec Natron.
 natron_process() {
     local queue=("$1") pid child exe
@@ -284,7 +335,7 @@ natron_process() {
         for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
             exe="$(readlink /proc/"$child"/exe 2>/dev/null)"
             case "${exe##*/}" in
-                ''|bash|sh|dash|timeout|AppRun) queue+=("$child") ;;
+                ''|bash|sh|dash|timeout|AppRun|gdb) queue+=("$child") ;;
                 *) echo "$child"; return 0 ;;
             esac
         done
@@ -317,7 +368,7 @@ grab_screen() {
 }
 
 # Natron's SIGTERM handler only asks the main thread to quit, so a hung one needs the SIGKILL too.
-timeout -k 30 "$TIMEOUT" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null &
+timeout -k 30 "$TIMEOUT" "${GDB_PREFIX[@]}" "${GDB_LAUNCH[@]}" "$NATRON" "$SCRIPT" > "$OUT/natron.log" 2>&1 < /dev/null &
 TIMEOUT_PID=$!
 if [ "$DUMP_LEAD" -gt 0 ]; then
     (

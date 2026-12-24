@@ -49,7 +49,9 @@
 #include "Native/OcioNodeTestSupport.h"
 #include "NativeParity.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -358,7 +360,7 @@ buildGpuChain(const AppInstancePtr& app,
     }
     addSlot(g, grade, 0, { source, other }, false);
     addSlot(g, blur, 0, { lookup, grade }, false);
-    const int white = addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    const int white = addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     const int multiply = addKnob(g, grade, kGradeParamMultiply, 1, { 1., 0.8, 1.25 });
     addKnob(g, blur, kBlurParamSize, 0, { 0., 1., 3. }, false);
     addKnob(g, other, kConstantParamColor, 0, { 0.3, 0.7 });
@@ -403,7 +405,7 @@ buildMixedDevices(const AppInstancePtr& app,
     v->set("rgba.G");
     addSlot(g, stmap, kSTMapInputUV, { uv, flat }, false);
     addSlot(g, iblur, kIBlurInputMap, { map, flat, uv });
-    addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     const int scale = addKnob(g, stmap, kSTMapParamUVScale, 0, { 1., 0.5, 1.5 });
     addKnob(g, flat, kConstantParamColor, 0, { 0.25, 0.6 });
     g->exprTargets = { scale };
@@ -539,7 +541,9 @@ protected:
 
         GpuContextOptions options;
         options.mode = GpuResolvedMode::Force;
+#ifdef NATRON_HAVE_GPU
         options.device = gputest::cpuFallbackSelector();
+#endif
         std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
         options.infoLog = [unavailable](const std::string& line) {
             *unavailable = line;
@@ -676,13 +680,13 @@ TEST_F(CacheStressGpuTest, LutSwapsReachTheGpuFrame)
                                        return setKnobValue(g.nodes[file], kOcioFileParamFile, root) || fail(error, "could not set the LUT file");
                                    })));
     edits.push_back(std::make_pair(std::string("grade white to 0.5"), Edit([grade](const StressGraph& g, std::string* error) {
-                                       return setKnobValues(g.nodes[grade], kGradeParamWhite, std::vector<double>(1, 0.5)) || fail(error, "could not set white");
+                                       return setKnobValues(g.nodes[grade], kGradeParamGain, std::vector<double>(1, 0.5)) || fail(error, "could not set white");
                                    })));
     edits.push_back(std::make_pair(std::string("file back to square.cube"), Edit([file, square](const StressGraph& g, std::string* error) {
                                        return setKnobValue(g.nodes[file], kOcioFileParamFile, square) || fail(error, "could not set the LUT file");
                                    })));
     edits.push_back(std::make_pair(std::string("grade white back to 1"), Edit([grade](const StressGraph& g, std::string* error) {
-                                       return setKnobValues(g.nodes[grade], kGradeParamWhite, std::vector<double>(1, 1.)) || fail(error, "could not set white");
+                                       return setKnobValues(g.nodes[grade], kGradeParamGain, std::vector<double>(1, 1.)) || fail(error, "could not set white");
                                    })));
     edits.push_back(std::make_pair(std::string("file to root.cube again"), Edit([file, root](const StressGraph& g, std::string* error) {
                                        return setKnobValue(g.nodes[file], kOcioFileParamFile, root) || fail(error, "could not set the LUT file");
@@ -739,7 +743,7 @@ TEST_F(CacheStressGpuTest, DiskCacheSourcesAreNotImportedByAddress)
     edits.push_back(std::make_pair(std::string("disk cache cleared"), clearDisk));
     edits.push_back(std::make_pair(std::string("source to (0.05, 0.9, 0.5)"), setColor(0.05, 0.9, 0.5)));
     edits.push_back(std::make_pair(std::string("grade white to 0.5"), Edit([grade](const StressGraph& g, std::string* error) {
-                                       return setKnobValues(g.nodes[grade], kGradeParamWhite, std::vector<double>(1, 0.5)) || fail(error, "could not set white");
+                                       return setKnobValues(g.nodes[grade], kGradeParamGain, std::vector<double>(1, 0.5)) || fail(error, "could not set white");
                                    })));
     edits.push_back(std::make_pair(std::string("disk cache cleared"), clearDisk));
     edits.push_back(std::make_pair(std::string("source back to (0.2, 0.4, 0.6)"), setColor(0.2, 0.4, 0.6)));

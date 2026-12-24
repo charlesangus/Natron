@@ -27,7 +27,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -117,12 +116,6 @@ bool
 isBlank(const std::string& text)
 {
     return text.find_first_not_of(" \t\r\n") == std::string::npos;
-}
-
-bool
-isPointPath(std::string_view term)
-{
-    return term.size() > 1 && term.front() == 'p' && std::isdigit((unsigned char)term[1]);
 }
 
 /** @brief Unit point normals by point offset from a numeric point N, or false when there is none. */
@@ -651,50 +644,34 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
 
     const GeoDetail input = builder.detail();
 
-    GeoGroupTypeEnum groupType = eGeoGroupTypePrimitives;
-    if (!isBlank(params.group)) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePrimitives, eGeoGroupTypeEdges };
-        if (!geoGuessGroupType(input, params.group, allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-            return false;
-        }
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(input, params.group, std::nullopt, GeoPolyExtrude::groupRules(), &selection, error)) {
+        return false;
     }
-    const bool edgeMode = groupType == eGeoGroupTypeEdges;
+    const bool edgeMode = !selection.everything() && selection.groupClass() == eGeoSelectionClassEdges;
 
-    for (std::string_view term : geoSplitPattern(params.group)) {
-        while (!term.empty() && (term.front() == '!' || term.front() == '^')) {
-            term.remove_prefix(1);
-        }
-        if (term.empty() || !geoIsValidAttribName(term)) {
-            continue;
-        }
-        if (edgeMode) {
-            if (!isPointPath(term) && !input.findEdgeGroup(term)) {
-                return fail("The geometry has no edge group named '" + std::string(term) + "'.");
-            }
-        } else if (!input.findGroup(eGeoAttribClassPrimitive, term)) {
-            return fail("The geometry has no primitive group named '" + std::string(term) + "'.");
-        }
-    }
     const bool splitting = params.useSplitGroup && params.divideInto == eGeoExtrudeDivideConnectedComponents && !isBlank(params.splitGroup);
     GeoElementMask mask;
     std::vector<GeoExtrudeFront> fronts;
     if (edgeMode) {
-        std::set<GeoEdge> edges;
-        if (!geoSelectEdges(input, params.group, &edges, error)) {
-            return false;
-        }
+        const std::vector<GeoEdge> selected = selection.edges(input);
+        const std::set<GeoEdge> edges(selected.begin(), selected.end());
         GeoElementMask splitPoints;
-        if (splitting && !geoSelectElements(input, eGeoAttribClassPoint, params.splitGroup, &splitPoints, error)) {
+        if (splitting && !geoSelectGroupAs(input, params.splitGroup, eGeoSelectionClassPoints, &splitPoints, error)) {
             return false;
         }
         fronts = geoExtrudeEdgeFronts(input, edges, splitPoints, params.divideInto);
     } else {
-        if (!geoSelectElements(input, eGeoAttribClassPrimitive, params.group, &mask, error)) {
-            return false;
-        }
+        mask = selection.primitives(input);
         std::set<GeoEdge> splitEdges;
-        if (splitting && !geoSelectEdges(input, params.splitGroup, &splitEdges, error)) {
-            return false;
+        if (splitting) {
+            const GeoGroupSelectionRules edgeRules { { eGeoSelectionClassEdges }, eGeoSelectionClassEdges };
+            GeoGroupSelection split;
+            if (!geoResolveGroupSelection(input, params.splitGroup, eGeoSelectionClassEdges, edgeRules, &split, error)) {
+                return false;
+            }
+            const std::vector<GeoEdge> edges = split.edges(input);
+            splitEdges.insert(edges.begin(), edges.end());
         }
         fronts = geoExtrudeFronts(input, mask, splitEdges, params.divideInto);
     }
@@ -703,7 +680,7 @@ GeoPolyExtrude::extrude(GeoDetailBuilder& builder,
             warnings->push_back(why);
         }
     };
-    if (!edgeMode && !isBlank(params.group)) {
+    if (!edgeMode && !selection.everything()) {
         GeoElementMask skipped(mask.size(), 0);
         bool anySkipped = false;
         input.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
@@ -1337,6 +1314,14 @@ GeoPolyExtrude::~GeoPolyExtrude()
 {
 }
 
+const GeoGroupSelectionRules&
+GeoPolyExtrude::groupRules()
+{
+    static const GeoGroupSelectionRules rules { { eGeoSelectionClassPrimitives, eGeoSelectionClassEdges }, eGeoSelectionClassPrimitives };
+
+    return rules;
+}
+
 const NodeSpec*
 GeoPolyExtrude::nodeSpec() const
 {
@@ -1490,12 +1475,8 @@ GeoPolyExtrude::initializeKnobs()
 
     page = createKnob<KnobPage>(tr("Extrusion").toStdString());
     parent = page;
-    _group = addString(tr("Group"), kGeoPolyExtrudeParamGroup,
-                       tr("The polygons or edges to extrude. Polygons are picked with a primitive group pattern: numbers and "
-                          "ranges (0-10, 0-20:2), group names, @attribute comparisons, ^ to remove from the selection and ! to "
-                          "invert a term. Edges are picked with point paths (p3-4-5) and edge group names, and extrude into "
-                          "sheets of side polygons. Empty for every polygon. A group name that does not exist is an error."),
-                       "");
+    _group.declare(this, parent, kGeoPolyExtrudeParamGroup, nullptr, groupRules(),
+                   tr("The polygons to extrude, or the edges to extrude into sheets of side polygons."));
     _divideInto = addChoice(tr("Divide Into"), kGeoPolyExtrudeParamDivideInto, tr("How the selected polygons gather into fronts that extrude together."),
                             { option("connectedComponents", tr("Connected Components"), tr("Polygons sharing an edge extrude as one front.")),
                               option("individualElements", tr("Individual Elements"), tr("Every polygon extrudes on its own.")) });
@@ -1503,8 +1484,10 @@ GeoPolyExtrude::initializeKnobs()
                              tr("Splits connected polygons or edges into separate fronts at Split Group."), false);
     _splitGroup = addString(tr("Split Group"), kGeoPolyExtrudeParamSplitGroup,
                             tr("Where fronts are split. Extruding polygons, the edges they are split along, as an edge group pattern: "
-                               "point paths (p3-4-5), edge group names and @attribute comparisons. Extruding edges, the points they "
-                               "are split at, as a point group pattern. Empty splits nothing."),
+                               "point paths (p3-4-5), edge group names and @attribute comparisons; a point group splits along the "
+                               "edges with both ends in it, a primitive group along its primitives' edges. Extruding edges, the "
+                               "points they are split at, as a point group pattern; an edge or primitive group splits at its points. "
+                               "Empty splits nothing."),
                             "");
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "extrusionSeparator");
@@ -1567,17 +1550,17 @@ GeoPolyExtrude::initializeKnobs()
     _pivotTranslate = addDouble(tr("Pivot Translate"), kGeoPolyExtrudeParamPivotTranslate, tr("The point the rotation and scale are about, in the front's own frame in Local space."), 3, 0.);
     _pivotRotation = addDouble(tr("Pivot Rotation"), kGeoPolyExtrudeParamPivotRotation, tr("Turns the axes the scale, rotation and move are along, in degrees, in Rotate Order."), 3, 0.);
 
-    const KnobGroupPtr preTransformGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Pre-Transform"), "preTransform", false);
+    const KnobGroupPtr preTransformGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Pre Transform"), "preTransform", false);
     parent = preTransformGroup;
-    _preTransformOrder = addChoice(tr("Pre-Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
+    _preTransformOrder = addChoice(tr("Pre Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
                                    tr("The order the pre-transform's scale, rotate and translate apply in. The pre-transform applies before the transform."),
                                    transformOrderOptions());
-    _preRotateOrder = addChoice(tr("Pre-Rotate Order"), kGeoPolyExtrudeParamPreRotateOrder, tr("The order the pre-transform's rotations apply in."),
+    _preRotateOrder = addChoice(tr("Pre Rotate Order"), kGeoPolyExtrudeParamPreRotateOrder, tr("The order the pre-transform's rotations apply in."),
                                 rotateOrderOptions());
-    _preTranslate = addDouble(tr("Pre-Translate"), kGeoPolyExtrudeParamPreTranslate, tr("The pre-transform's move along X, Y and Z."), 3, 0.);
-    _preRotate = addDouble(tr("Pre-Rotate"), kGeoPolyExtrudeParamPreRotate, tr("The pre-transform's rotations about X, Y and Z, in degrees."), 3, 0.);
-    _preScale = addDouble(tr("Pre-Scale"), kGeoPolyExtrudeParamPreScale, tr("The pre-transform's scale along X, Y and Z."), 3, 1.);
-    _preShear = addDouble(tr("Pre-Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
+    _preTranslate = addDouble(tr("Pre Translate"), kGeoPolyExtrudeParamPreTranslate, tr("The pre-transform's move along X, Y and Z."), 3, 0.);
+    _preRotate = addDouble(tr("Pre Rotate"), kGeoPolyExtrudeParamPreRotate, tr("The pre-transform's rotations about X, Y and Z, in degrees."), 3, 0.);
+    _preScale = addDouble(tr("Pre Scale"), kGeoPolyExtrudeParamPreScale, tr("The pre-transform's scale along X, Y and Z."), 3, 1.);
+    _preShear = addDouble(tr("Pre Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
 
     page = createKnob<KnobPage>(tr("Output").toStdString());
     parent = page;
@@ -1635,9 +1618,9 @@ GeoPolyExtrude::initializeKnobs()
     _cuspBackBoundary = addBool(tr("Cusp All Back Boundary Edges"), kGeoPolyExtrudeParamCuspBackBoundary,
                                 tr("Always gives the edges between the back and the sides separate normals."), true);
 
-    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "uvs", false);
+    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "UVs", false);
     parent = uvsGroup;
-    _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates for Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
+    _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates For Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
                                tr("Gives the side polygons texture coordinates laid out flat."), true);
     _uvStyle = addChoice(tr("Style"), kGeoPolyExtrudeParamUVStyle, tr("How the side texture coordinates are laid out."),
                          { option("rectangular", tr("Rectangular"), tr("Each side column is a rectangle as wide as its edge.")),
@@ -1681,9 +1664,9 @@ GeoPolyExtrude::initializeKnobs()
                              tr("The thickness from the back (left) to the front (right), scaled by twice the curve's value: 0.5 keeps it unchanged and 0.25 halves it."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "twistSeparator", tr("Twist"));
-    _rangeHalfWidth = addDouble(tr("Range Half-Width"), kGeoPolyExtrudeParamRangeHalfWidth,
+    _rangeHalfWidth = addDouble(tr("Range Half Width"), kGeoPolyExtrudeParamRangeHalfWidth,
                                 tr("The twist, in degrees, that the twist ramp's top and the twist attribute's 1 stand for."), 1, 180.);
-    _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half-Width, to the twist, where it has one."), true);
+    _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half Width, to the twist, where it has one."), true);
     _twistAttribute = addString(tr("Twist Attribute"), kGeoPolyExtrudeParamTwistAttribute, tr("The spine's twist attribute."), "twist");
     _useLocalTwistRamp = addBool(tr("Local Twist Ramp"), kGeoPolyExtrudeParamUseLocalTwistRamp, tr("Shapes the twist along the extrusion with Local Twist Ramp Curve."), true);
     _localTwistRamp = addRamp(tr("Local Twist Ramp Curve"), kGeoPolyExtrudeParamLocalTwistRampCurve,
@@ -1849,7 +1832,7 @@ GeoPolyExtrude::readParams(double time,
                            ViewSpec view) const
 {
     GeoPolyExtrudeParams p;
-    p.group = valueAt<std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.divideInto = choiceAt(_divideInto, p.divideInto, eGeoExtrudeDivideIndividualElements, time, view);
     p.useSplitGroup = valueAt<bool>(_useSplitGroup, p.useSplitGroup, time, view);
     p.splitGroup = valueAt<std::string>(_splitGroup, p.splitGroup, time, view);

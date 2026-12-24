@@ -129,14 +129,6 @@ bool geoEvalAttribCompare(const GeoAttribute& attribute, std::size_t offset, con
  **/
 std::string_view geoGroupAttributeName(std::string_view attributeName);
 
-/** @brief The element class a node's group pattern selects from. */
-enum GeoGroupTypeEnum {
-    eGeoGroupTypePoints = 0,
-    eGeoGroupTypePrimitives,
-    eGeoGroupTypeEdges,
-    eGeoGroupTypeGuess,
-};
-
 /** @brief Every distinct edge of the live polygons and polylines. */
 std::set<GeoEdge> geoAllEdges(const GeoDetail& detail);
 
@@ -150,22 +142,6 @@ bool geoSelectEdges(const GeoDetail& detail,
                     const std::string& pattern,
                     std::set<GeoEdge>* edges,
                     std::string* error);
-
-/**
- * @brief Resolves "guess from group": the class a group pattern names. An edge point path or
- * edge group means edges; a group name or glob means the class that has a matching group,
- * primitives before points before edges; "@attr" means the class of the attribute; numbers,
- * "*" and unknown names say nothing and a pattern that says nothing resolves to @p fallback
- * (the first of @p allowed when the fallback is not allowed). Returns false with @p error
- * naming the conflicting terms when the terms resolve to different classes, or the term whose
- * class is not in @p allowed.
- **/
-bool geoGuessGroupType(const GeoDetail& detail,
-                       std::string_view pattern,
-                       std::span<const GeoGroupTypeEnum> allowed,
-                       GeoGroupTypeEnum fallback,
-                       GeoGroupTypeEnum* type,
-                       std::string* error);
 
 /**
  * @brief Selects elements of a point, vertex or primitive class with a group pattern. Tokens

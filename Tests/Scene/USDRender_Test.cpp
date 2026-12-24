@@ -68,7 +68,9 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "FlatExrReader.h"
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -109,6 +111,7 @@
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -129,6 +132,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuPlacement.h"
 #include "Engine/GpuRegionStrips.h"
@@ -858,6 +862,113 @@ TEST_F(USDRenderNodeTest, ThePrimsResolutionIsTheFormat)
 }
 
 namespace {
+struct DisplaySourceAnswer {
+    bool offered = false;
+    int sceneInput = -1;
+    bool hasCamera = false;
+    // The camera found on the node's input scene at frame 1 with loadSet's payloads.
+    std::string cameraPath;
+    bool bound = false;
+};
+
+// What the node's display hook says at frame 1, asked off the main thread as the viewer does.
+DisplaySourceAnswer
+displaySourceOffTheMainThread(const EffectInstance* effect,
+                              const SceneLoadSetPtr& loadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none()))
+{
+    return std::async(std::launch::async, [effect, loadSet]() {
+        DisplaySourceAnswer answer;
+        SceneDisplaySource source;
+        source.sceneInput = -1;
+        answer.offered = effect->getSceneDisplaySource(1., ViewIdx(0), &source);
+        answer.sceneInput = source.sceneInput;
+        answer.hasCamera = bool(source.camera);
+        answer.bound = source.bindOutput.has_value();
+        const EffectInstancePtr input = effect->getInput(0);
+        ScenePayload scene;
+        std::string error;
+        const U64 contextId = SceneEvaluationContext::makeId();
+        if (input && (input->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), SceneEvaluationContext(contextId, loadSet)), &scene, &error) != EffectInstance::eRenderRoIRetCodeOk)) {
+            ADD_FAILURE() << error;
+        }
+        EffectInstance::retireSceneContextId(contextId);
+        if (source.camera) {
+            answer.cameraPath = source.camera(scene, loadSet);
+        }
+
+        return answer; }).get();
+}
+} // anonymous namespace
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraIsTheSettingsPrimsWithoutARender)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam2", kWidth, kHeight));
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_TRUE(answer.hasCamera);
+    EXPECT_EQ(std::string("/World/Cam2"), answer.cameraPath);
+    EXPECT_FALSE(answer.bound);
+
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+    EXPECT_EQ(std::string("/World/Cam"), displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraWithoutASettingsPrimIsTheFirstCamera)
+{
+    NodePtr reader = createReader(kFixture);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    connectNodes(reader, node, 0, true);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_EQ(std::string("/World/Cam"), answer.cameraPath);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutAnInputHasNoCamera)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(node != nullptr);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_TRUE(answer.cameraPath.empty());
+    EXPECT_FALSE(answer.bound);
+}
+
+// The first camera of a render loading every payload may sit in a payload the load set leaves
+// unloaded: none is given then, rather than a later camera, and none is loaded to find it.
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraWaitsForAnUnloadedPayloadBeforeTheFirstCamera)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string setPath = (dir.path() + QString::fromUtf8("/set.usda")).toStdString();
+    const std::string rootPath = (dir.path() + QString::fromUtf8("/root.usda")).toStdString();
+    {
+        std::FILE* set = std::fopen(setPath.c_str(), "w");
+        ASSERT_TRUE(set != nullptr);
+        std::fputs("#usda 1.0\n(\n    defaultPrim = \"Set\"\n)\n\ndef Xform \"Set\"\n{\n    def Camera \"Cam\"\n    {\n    }\n}\n", set);
+        std::fclose(set);
+        std::FILE* root = std::fopen(rootPath.c_str(), "w");
+        ASSERT_TRUE(root != nullptr);
+        std::fputs("#usda 1.0\n\ndef Xform \"A\" (\n    prepend payload = @./set.usda@\n)\n{\n}\n\ndef Xform \"World\"\n{\n    def Camera \"Cam\"\n    {\n    }\n}\n", root);
+        std::fclose(root);
+    }
+    NodePtr reader = createReader(rootPath.c_str());
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    connectNodes(reader, node, 0, true);
+    EXPECT_TRUE(displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath.empty());
+    EXPECT_EQ(std::string("/A/Cam"), displaySourceOffTheMainThread(node->getEffectInstance().get(), SceneLoadSet::everything()).cameraPath);
+}
+
+namespace {
 // The region of definition of node at time as a viewer request reads it on a render thread: a playback
 // frame when playback is set, a request already cancelled when cancelled is. The interaction flag
 // makes it a viewer's request, the tree's root being node rather than a viewer.
@@ -1557,7 +1668,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheAovSpecAndAnAovTickReadsItAgain
     KnobBool* tick = nullptr;
     for (const KnobIPtr& k : settings->getKnobs()) {
         KnobBool* b = dynamic_cast<KnobBool*>(k.get());
-        if (b && (k->getName().find("Aov") != std::string::npos)) {
+        if (b && (k->getName().find("AOVs") != std::string::npos)) {
             tick = b;
             break;
         }
@@ -2665,7 +2776,7 @@ protected:
         USDRenderRendererTest::SetUp();
         // Natron Utility too traces one ray through each pixel's centre, and Storm renders the cage,
         // which a level above 0 would refine on the Utility side. Storm has no reflections.
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivisionSurfaces, PXR_NS::VtValue(false) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         const char* samples = std::getenv("HDX_MSAA_SAMPLE_COUNT");
         ASSERT_TRUE(samples && (std::strcmp(samples, "1") == 0)) << "run this suite alone with HDX_MSAA_SAMPLE_COUNT=1, as ctest does";
     }
@@ -3450,10 +3561,44 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "the new seed was not rendered";
     EXPECT_EQ(first.primId.size(), reseeded.primId.size());
 
-    request.settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(1);
+    request.settings[kUtilitySettingSubdivisionSurfaces] = PXR_NS::VtValue(true);
     HydraRender::Result subdivided;
     ASSERT_TRUE(HydraRender::render(request, &subdivided, &error)) << error;
     EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount());
+    HydraRender::releaseAll();
+}
+
+// How points draw is chosen per frame, so changing the shape or the blend keeps the engine and draws a frame under it.
+TEST(USDRenderRenderers, ChangingThePointShapeOrBlendKeepsNatronUtilitysEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
+    ASSERT_TRUE(stage);
+    const int owner = 0;
+    HydraRender::Request request = referenceRequest(stage, 1., &owner);
+    request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
+    request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(1);
+    HydraRender::Result first;
+    std::string error;
+
+    ASSERT_TRUE(HydraRender::render(request, &first, &error)) << error;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    std::uint64_t renders = HydraRender::getEngineRenderCount();
+    const char* const changes[][2] = {
+        { kUtilitySettingPointShape, kUtilityPointShapeSphere },
+        { kUtilitySettingPointShape, kUtilityPointShapePixel },
+        { kUtilitySettingPointBlend, kUtilityPointBlendAdditive },
+    };
+
+    for (const auto& change : changes) {
+        request.settings[change[0]] = PXR_NS::VtValue(PXR_NS::TfToken(change[1]));
+        HydraRender::Result changed;
+        ASSERT_TRUE(HydraRender::render(request, &changed, &error)) << change[0] << " " << change[1] << ": " << error;
+        EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << change[0] << " " << change[1];
+        EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << change[0] << " " << change[1] << " was not rendered";
+        renders = HydraRender::getEngineRenderCount();
+    }
     HydraRender::releaseAll();
 }
 
@@ -5014,6 +5159,28 @@ class USDRenderViewerRefineTest
 protected:
     static constexpr int kRefineSamples = 64;
 
+    // Appends to passes what the test read after a viewer request: the pass, the time, the progress and
+    // whether the request still refines. Printed with NATRON_TEST_PROBE set, or with a failed final check.
+    static void probePass(std::string* passes,
+                          int pass,
+                          const USDRender::RefinementProgress& progress,
+                          bool refining)
+    {
+        const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
+        *passes += " [pass " + std::to_string(pass) + " " + std::to_string(ms) + " ms: " + std::to_string(progress.samples) + " of " + std::to_string(progress.targetSamples) + (progress.partial ? " partial" : " final") + (refining ? ", refining]" : ", done]");
+    }
+
+    static void printPasses(const char* test,
+                            const std::string& passes,
+                            bool failed)
+    {
+        if (failed || utilityProfile::probeEnabled()) {
+            std::printf("[  PROBE   ] %s read:%s\n", test, passes.c_str());
+            std::fflush(stdout);
+        }
+    }
+
     // A Cycles USDRender of the box at samples samples, stopping after timeLimit seconds where that is not 0; null
     // after a gtest failure.
     NodePtr createCyclesRender(const QTemporaryDir& tmp,
@@ -5186,13 +5353,17 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalS
     EXPECT_LT(progress.samples, kRefineSamples);
 
     int lastSamples = progress.samples;
+    std::string passes;
+    probePass(&passes, -1, progress, info->isRefining());
     for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
         info = renderForViewer(node);
         ASSERT_TRUE(bool(info));
         progress = render->refinementProgress();
+        probePass(&passes, pass, progress, info->isRefining());
         EXPECT_GE(progress.samples, lastSamples);
         lastSamples = progress.samples;
     }
+    printPasses("partial passes", passes, info->isRefining() || progress.partial || (progress.samples != kRefineSamples));
     EXPECT_FALSE(info->isRefining());
     EXPECT_FALSE(progress.partial);
     EXPECT_EQ(kRefineSamples, progress.samples);
@@ -5226,15 +5397,19 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestThroughAMergeRefinesAndCachesOnl
     EXPECT_GT(lastSamples, 0);
     EXPECT_LT(lastSamples, kRefineSamples);
 
+    std::string passes;
+    probePass(&passes, -1, render->refinementProgress(), info->isRefining());
     // Each request renders the next pass: no partial output of the Merge or the render was cached.
     for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
         const std::uint64_t renders = HydraRender::getEngineRenderCount();
         info = renderForViewer(merge);
         ASSERT_TRUE(bool(info));
+        probePass(&passes, pass, render->refinementProgress(), info->isRefining());
         EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "pass " << pass;
         EXPECT_GE(render->refinementProgress().samples, lastSamples);
         lastSamples = render->refinementProgress().samples;
     }
+    printPasses("through a merge", passes, info->isRefining() || (render->refinementProgress().samples != kRefineSamples));
     EXPECT_FALSE(info->isRefining());
     EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(viewed, info));
     EXPECT_EQ(kRefineSamples, render->refinementProgress().samples);
@@ -5807,6 +5982,11 @@ namespace {
 typedef HydraRender::ProgressiveRender ProgressiveRender;
 
 const std::chrono::seconds kProgressiveTimeout(60);
+// The first frame on a device compiles every Natron Utility kernel at the worker's low priority, which beside other
+// suites on llvmpipe has taken past 120 s: a render that keeps finishing kernels or samples is waited for, one that
+// holds still for kProgressiveStall, which covers the largest kernel's compile, is not.
+const std::chrono::seconds kProgressiveStall(240);
+const std::chrono::seconds kProgressiveConvergeLimit(480);
 
 // A progressive render of stage's root layer synced into a SceneStage, as the 3D viewer drives one. Its
 // worker outlives the render, holding the GPU runtime, so the destructor waits for it to end before the
@@ -5864,18 +6044,28 @@ startUtilityOnGpu(ProgressiveRender& render,
     render.setView(view);
 }
 
-// The converged frame of a restart at least as late as minRestart, null with *error set when the render fails
-// or does not converge in time.
+// The converged frame of a restart at least as late as minRestart, null with *error set when the render fails, holds
+// still for kProgressiveStall, with no kernel of runtime's built and no sample or frame of its own, or does not
+// converge within kProgressiveConvergeLimit.
 std::shared_ptr<const ProgressiveRender::Frame>
 convergedFrame(const ProgressiveRender& render,
+               const gpu::GpuRuntime& runtime,
                std::uint64_t minRestart,
                std::string* error)
 {
-    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + kProgressiveTimeout;
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    const Clock::time_point end = start + kProgressiveConvergeLimit;
+    Clock::time_point moved = start;
+    std::size_t kernels = runtime.pipelines().stats().kernelBuilds;
+    int samples = -1;
+    std::uint64_t frames = 0;
+    std::uint64_t restarts = 0;
 
-    while (std::chrono::steady_clock::now() < end) {
+    for (Clock::time_point now = start; now < end; now = Clock::now()) {
         const ProgressiveRender::Status status = render.getStatus();
         const std::shared_ptr<const ProgressiveRender::Frame> frame = render.getFrame();
+        const std::size_t built = runtime.pipelines().stats().kernelBuilds;
 
         if (!status.error.empty()) {
             *error = status.error;
@@ -5885,9 +6075,20 @@ convergedFrame(const ProgressiveRender& render,
         if (status.converged && frame && frame->converged && (frame->restart == status.restarts) && (status.restarts >= minRestart)) {
             return frame;
         }
+        if ((built != kernels) || (status.samples != samples) || (status.frames != frames) || (status.restarts != restarts)) {
+            kernels = built;
+            samples = status.samples;
+            frames = status.frames;
+            restarts = status.restarts;
+            moved = now;
+        } else if (now - moved >= kProgressiveStall) {
+            *error = "the render held still for " + std::to_string(kProgressiveStall.count()) + " s, " + std::to_string(kernels) + " kernels built, at " + std::to_string(samples) + " samples, frame " + std::to_string(frames) + " of restart " + std::to_string(restarts);
+
+            return std::shared_ptr<const ProgressiveRender::Frame>();
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    *error = "the render did not converge in " + std::to_string(kProgressiveTimeout.count()) + " s";
+    *error = "the render did not converge in " + std::to_string(kProgressiveConvergeLimit.count()) + " s";
 
     return std::shared_ptr<const ProgressiveRender::Frame>();
 }
@@ -5918,7 +6119,7 @@ TEST_F(USDRenderNodeTest, FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersG
     gpu.runtime()->pool().trim();
     startUtilityOnGpu(render, stage, &owner);
 
-    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, *gpu.runtime(), 1, &error);
 
     ASSERT_TRUE(bool(first)) << error;
     ASSERT_TRUE(bool(first->deviceColor)) << "the frame is not on the GPU";
@@ -5948,7 +6149,7 @@ TEST_F(USDRenderNodeTest, FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersG
 
     render.invalidate();
 
-    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, first->restart + 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, *gpu.runtime(), first->restart + 1, &error);
 
     ASSERT_TRUE(bool(again)) << error;
     EXPECT_TRUE(bool(again->deviceColor)) << "the render after Free GPU Memory is not on the GPU";
@@ -5978,7 +6179,7 @@ TEST_F(USDRenderNodeTest, AConvergedProgressiveNatronUtilityRenderLetsALostGpuRe
     HydraRender::releaseAll();
     startUtilityOnGpu(render, stage, &owner);
 
-    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> first = convergedFrame(render, *gpu.runtime(), 1, &error);
 
     ASSERT_TRUE(bool(first)) << error;
     ASSERT_TRUE(bool(first->deviceColor)) << "the frame is not on the GPU";
@@ -6006,7 +6207,7 @@ TEST_F(USDRenderNodeTest, AConvergedProgressiveNatronUtilityRenderLetsALostGpuRe
 
     render.invalidate();
 
-    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, first->restart + 1, &error);
+    const std::shared_ptr<const ProgressiveRender::Frame> again = convergedFrame(render, *gpu.runtime(), first->restart + 1, &error);
 
     ASSERT_TRUE(bool(again)) << error;
     EXPECT_TRUE(bool(again->deviceColor)) << "the render after the recovery is not on the GPU";

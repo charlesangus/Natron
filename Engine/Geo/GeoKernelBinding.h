@@ -213,6 +213,14 @@ GeoKernelRunResult geoKernelRunDense(const KernelProgram& program,
                                      const GeoKernelDenseBody& body,
                                      std::string& declined);
 
+/**
+ * @brief Whether a kernel running over runOver on detail, as its input 0, finds the attribute name
+ * when it reads @name: on its own class, or on the class a read falls back to.
+ **/
+bool geoKernelFindsAttribute(const GeoDetail& detail,
+                             GeoAttribClassEnum runOver,
+                             std::string_view name);
+
 /** @brief Whether a program compiled against GeoKernelBinding reads @Frame or @Time. */
 bool geoKernelReadsTime(const KernelProgram& program);
 

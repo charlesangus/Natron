@@ -34,6 +34,7 @@
 
 #include <QGraphicsScene>
 #include <QHBoxLayout>
+#include <QStatusBar>
 
 #ifdef DEBUG
 #include "Global/FloatingPointExceptions.h"
@@ -59,6 +60,7 @@
 #include "Gui/Histogram.h"
 #include "Gui/LiveSessionPresenceTracker.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NotificationButton.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/Splitter.h"
@@ -129,6 +131,7 @@ Gui::setupUi()
     _imp->createLiveSessionUsersPanelGui();
     _imp->createGeoSpreadsheetPanelGui();
     _imp->createAssetGalleryPanelGui();
+    _imp->createMessagesPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.
     _imp->createPropertiesBinGui();
 
@@ -141,6 +144,8 @@ Gui::setupUi()
 
     _imp->_errorLog = new LogWindow(0);
     _imp->_errorLog->hide();
+
+    statusBar()->addPermanentWidget(new NotificationButton(this, statusBar()));
 
     createDefaultLayoutInternal(false);
     noteDefaultLayout();
@@ -157,6 +162,8 @@ Gui::setupUi()
     //the same action also clears the ofx plugins caches, they are not the same cache but are used to the same end
 
     QObject::connect( project.get(), SIGNAL(projectNameChanged(QString,bool)), this, SLOT(onProjectNameChanged(QString,bool)) );
+    QObject::connect(project.get(), SIGNAL(mergeConflictsChanged()), this, SLOT(refreshMergeConflictBadges()));
+    QObject::connect(project.get(), SIGNAL(loaded()), this, SLOT(onProjectLoadedForMerge()));
     QObject::connect(getApp().get(), SIGNAL(liveSessionChanged()), this, SLOT(onLiveSessionChanged()));
     QObject::connect(getApp().get(), SIGNAL(liveSessionMessage(QString)), this, SLOT(onLiveSessionMessage(QString)));
     QObject::connect(getApp().get(), SIGNAL(liveSessionEnded(QString)), this, SLOT(onLiveSessionEnded(QString)));

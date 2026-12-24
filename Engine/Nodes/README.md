@@ -653,7 +653,7 @@ fragments.
   `prepared`) travels as image metadata under the `raw/` keys
   (`Engine/Nodes/IO/RawMetadata.h`), not in the kind. There is no adapter
   between raw and image: the conversion is always a node in the graph. Raw
-  edges have their own Preferences colour (`edgeRawColor`).
+  edges have their own Preferences colour (`rawEdges`).
 - `eDataKindGeometry` -- native SOP-style geometry: a copy-on-write `GeoDetail`
   with one shared point pool, vertices and primitives indexing it, and
   detail/primitive/vertex/point attributes. Like Scene it is a different payload
@@ -664,7 +664,7 @@ fragments.
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
   colour preference (`native3DNodesColor`), except pipes leaving a node in the
-  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  VDB grouping, which take their own preference (`VDBEdges`) whatever kind
   they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
@@ -1277,8 +1277,9 @@ A Custom node derives from `StagedImageEffect` directly, returns
 from `imagePipelineSpec()` (with `.op = OpKind::Custom`), and implements
 `isOpIdentity(time, scale, roi, view)` and `renderOp(args, plan)`. It still gets
 the layer knob, the stage knobs and the composed identities, and reads the mask,
-mix and divisor from the `StagePlan` instead of its own knobs. Keyer and
-ChromaKeyer are Custom nodes, as are the Raw nodes; Merge is a Composite op. A
+mix and divisor from the `StagePlan` instead of its own knobs. Keyer,
+ScreenKeyer and ColorDifferenceKeyer are Custom nodes, as are the Raw nodes;
+Merge is a Composite op. A
 Custom node is on the CPU
 unless it opts into the GPU by overriding three virtuals:
 `canRenderOpOnGpu(query)` (the answer may depend only on the query, the
@@ -1538,6 +1539,20 @@ through `runCompositeStep<Op>` (`Kernels/compositestep.slang`): it is dispatched
 once per further input, folding it into the result so far between two scratch
 buffers, and a finishing pass then blends and passes through. A Passes op names
 its GPU work in `PassList::gpu`; the placement test is `canRecordPassesGpu()`.
+A Passes op that produces a plane of its own from the source's colour (an edge
+mask, say) maps that plane to the colour layer with `opPassesSourceLayer()`; its
+recorder then sees the plane in `PassGpuIO::plane` and the source's component
+count in `PassGpuIO::sourceNComps`, and writes the plane whole, with no finish.
+
+GPU work that can tell its own result is not to be shown, a loop cut off by its
+iteration budget say, registers a status buffer and a reason from `renderGpu()`
+with `GpuRenderArgs::rejectResultIfSet()`. The region copies the words to host
+memory in the submission that writes them and reads them after the wait it makes
+anyway, before any member's output reaches the frame's store, another region, a
+cache or the viewer. A word that is not zero, in any strip, discards the whole
+region's result: its members render on the CPU, and `RenderStats` counts the
+fallback under the reason. Clear the words before the work that sets them, and
+fail the render when the call returns false, for then nobody reads them.
 
 Keep the C++ maths and its Slang twin in step: the same operand types and
 evaluation order, the twin in a Slang module beside the kernel (`gradeops.slang`
@@ -1683,7 +1698,8 @@ suite does. Each node parallelises its own render, within the thread budget
   `NativeSpatialFilterWindow_Test.cpp` holds them to 2e-2. The box family is a
   running sum in double whose rounding to float measured identical.
 - Resample ops and the Custom nodes with their own `renderOp()` (`Keyer`,
-  `ChromaKeyer`) and the generators split row bands the same way as point ops.
+  `ScreenKeyer`, `ColorDifferenceKeyer`) and the generators split row bands the
+  same way as point ops.
 
 Read an image's bounds with `Image::getBounds()` on the calling thread, before
 the bands start, and hand the rectangle to the band. `getBounds()` takes the
@@ -1771,10 +1787,10 @@ NaNs matches, as do equal infinities.
 | Class | `ParityTolerance` | Bound | Used for |
 |---|---|---|---|
 | Exact | `exact()` | 0 | generators, Position, Clamp, Invert, ErodeDilate, Merge's multiply-and-add Porter-Duff operators on the GPU, Crop without softness |
-| Arithmetic | `arithmetic()` | 1e-6 relative | Add, Multiply, Dissolve, Merge's conjoint-over and disjoint-over on the GPU |
-| Transcendental | `transcendental()` | 1e-5 relative | `pow`, trig, LUTs, HSL: Grade, Gamma, ColorCorrect, Saturation, Keyer, ChromaKeyer, ColorLookup, Merge blend modes on the GPU |
+| Arithmetic | `arithmetic()` | 1e-6 relative | Add, Multiply, Dissolve, ColorDifferenceKeyer, ScreenKeyer without its spatial steps, Merge's conjoint-over and disjoint-over on the GPU |
+| Transcendental | `transcendental()` | 1e-5 relative | `pow`, trig, LUTs, HSL: Grade, Gamma, ColorCorrect, Saturation, Keyer, ColorLookup, Merge blend modes on the GPU |
 | Resampling | `resampling()` | 1e-5 absolute | Transform, Reformat, Crop softness |
-| IIR | `iir()` | 1e-4 absolute | Blur, EdgeDetect, Transform motion blur |
+| IIR | `iir()` | 1e-4 absolute | Blur, EdgeDetect, Transform motion blur, ScreenKeyer's spatial steps |
 
 Each node's tolerance row (class, the constant its test uses, notes), measured
 exceptions and GPU notes live in that node's doc,

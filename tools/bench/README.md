@@ -59,7 +59,7 @@ Results land in `build/bench/results-<tag>.jsonl`, logs in `build/bench/logs/`.
 ### Expression evaluation
 
 Three topologies measure Python knob expressions, each a CheckerBoard followed by N Grades in
-series whose Gain (`white`, dimension 0) is an expression:
+series whose Gain (`gain`, dimension 0) is an expression:
 
 | Topology | Expressions |
 |---|---|
@@ -252,12 +252,12 @@ every number. Kinds (`BENCH_KINDS`, run in this order):
 | `bc` | one session on the primed cache: the frame (`first`), `BENCH_RERENDERS` (default 4) re-renders of it after a small knob change (`b`), then a jump to `BENCH_JUMP_FRAME` (`c`) |
 | `playback` | `BENCH_PLAYBACK_FRAMES` (default 4) frames as one range in a fresh process; secondary |
 
-Cases: each of `BENCH_NODES` (default `erode40 blur100 ck xf`; `xfmb blur25 iir25 iir100 erode6` also
+Cases: each of `BENCH_NODES` (default `erode40 blur100 sk xf`; `xfmb blur25 iir25 iir100 erode6` also
 exist) alone (`node`) and between two Grades (`gxg`) at every size in `BENCH_SIZES` (default `uhd 7680x4320
 16384x16384 24576x24576`), then the comps in `BENCH_COMPS` (default the three in `comps/`) at
 `BENCH_COMP_SIZES` (default `uhd 7680x4320`). The 8K comps add a project format in-process; the comps'
 own coordinates (ramp points, box sizes) stay UHD-sized. The knob that changes between re-renders is the
-node's own (Transform scale, Blur size, Erode size, ChromaKeyer acceptanceAngle), or the first Grade's
+node's own (Transform scale, Blur size, Erode size, ScreenKeyer screenGain), or the first Grade's
 multiply if the node lacks it; for comps it is `fg_grade1`, `glow_thresh` or `plate_grade`.
 
 - The AppImage runs under `env -u LD_LIBRARY_PATH` with `--appimage-extract-and-run`
@@ -566,7 +566,7 @@ outputs of an identical scene run before it.
 | `BENCH_ROTO_RES` | `2k uhd` | 2K_DCP (2048x1080) and UHD_4K (3840x2160) |
 | `BENCH_ROTO_STROKES` | `50 300` | stroke projects to render; empty for none |
 | `BENCH_FRAMES` | `12` | frames per scenario |
-| `BENCH_THREADS` | unset | `--setting noRenderThreads=N`, recorded as `settings` |
+| `BENCH_THREADS` | unset | `--setting renderThreads=N`, recorded as `settings` |
 | `BENCH_LABEL` | empty | free text in every record |
 | `BENCH_ROTO_PROFILE` | `0` | `1` writes `NATRON_ROTO_RENDER_PROFILE` per scenario to `<out>/profile/` |
 | `BENCH_PLATES_DIR`, `BENCH_ROTO_STROKES_DIR` | `build/bench/fixtures` | plates and stroke projects |

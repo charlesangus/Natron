@@ -108,7 +108,7 @@ Shuffle::initializeKnobs()
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
     const bool copy = isCopy();
 
-    KnobLayerSelectPtr in1 = createKnob<KnobLayerSelect>(tr("In 1"));
+    KnobLayerSelectPtr in1 = createKnob<KnobLayerSelect>(tr("In1"));
     configureLayerSelect(in1, kShuffleParamIn1, true, false);
     in1->setHintToolTip(copy
                             ? tr("The layer the first slot reads from input 1.")
@@ -117,7 +117,7 @@ Shuffle::initializeKnobs()
     page->addKnob(in1);
     _in1 = in1;
 
-    KnobLayerSelectPtr in2 = createKnob<KnobLayerSelect>(tr("In 2"));
+    KnobLayerSelectPtr in2 = createKnob<KnobLayerSelect>(tr("In2"));
     configureLayerSelect(in2, kShuffleParamIn2, true, !copy);
     in2->setHintToolTip(copy
                             ? tr("The layer the second slot reads from input 2, or None.")
@@ -125,16 +125,16 @@ Shuffle::initializeKnobs()
     page->addKnob(in2);
     _in2 = in2;
 
-    KnobLayerSelectPtr out1 = createKnob<KnobLayerSelect>(tr("Out 1"));
+    KnobLayerSelectPtr out1 = createKnob<KnobLayerSelect>(tr("Out1"));
     configureLayerSelect(out1, kShuffleParamOut1, false, false);
     out1->setHintToolTip(tr("The first layer this node writes. Choosing \"New layer...\" creates a project layer."));
     page->addKnob(out1);
     _out1 = out1;
 
-    KnobLayerSelectPtr out2 = createKnob<KnobLayerSelect>(tr("Out 2"));
+    KnobLayerSelectPtr out2 = createKnob<KnobLayerSelect>(tr("Out2"));
     configureLayerSelect(out2, kShuffleParamOut2, true, true);
-    out2->setHintToolTip(tr("The second layer this node writes, or None. The same layer as Out 1, or a colour layer "
-                            "sharing a channel with Out 1's (alpha with rgba), counts as None; rgb and alpha merge."));
+    out2->setHintToolTip(tr("The second layer this node writes, or None. The same layer as Out1, or a colour layer "
+                            "sharing a channel with Out1's (alpha with rgba), counts as None; rgb and alpha merge."));
     page->addKnob(out2);
     _out2 = out2;
 
@@ -166,7 +166,7 @@ Shuffle::initializeKnobs()
     _mapping = mapping;
 
     if (copy) {
-        KnobChoicePtr bbox = createKnob<KnobChoice>(tr("BBox"));
+        KnobChoicePtr bbox = createKnob<KnobChoice>(tr("Bbox"));
         bbox->setName(kShuffleCopyParamBBox);
         bbox->setAnimationEnabled(false);
         std::vector<ChoiceOption> choices;

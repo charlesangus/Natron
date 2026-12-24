@@ -62,6 +62,7 @@
 #include "Engine/Project.h"
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
@@ -472,6 +473,15 @@ findPreviousOfItemInLayer(RotoLayer* layer,
         }
     }
 
+    {
+        RotoCurveContextPtr context = layer->getContext();
+        NodePtr host = context ? context->getNode() : NodePtr();
+        EffectInstancePtr hostEffect = host ? host->getEffectInstance() : EffectInstancePtr();
+        if (hostEffect && hostEffect->isPaintTreeRoot(*layer)) {
+            return 0;
+        }
+    }
+
     //Item was still not found, find in great parent layer
     RotoLayerPtr parentLayer = layer->getParentLayer();
     if (!parentLayer) {
@@ -575,6 +585,10 @@ RotoDrawableItem::rotoKnobChanged(const KnobIPtr& knob,
 #endif
     else if (knob == _imp->sourceColor) {
         refreshNodesConnections();
+        // A host may start the whole tree elsewhere when a stroke clones what lies under it.
+        if (const RotoCurveContextPtr context = getContext()) {
+            context->onStructureChanged();
+        }
     } else if (knob == _imp->effectStrength) {
         double strength = _imp->effectStrength->getValue();
         switch (type) {
@@ -837,6 +851,12 @@ RotoDrawableItem::isFrameInvariant() const
     if (!isGloballyActivated()) {
         return true;
     }
+    // Such a context draws every item at every frame (isActivated()), whatever its lifetime,
+    // which for a paint stroke defaults to a single frame.
+    const RotoCurveContextPtr context = getContext();
+    if (context && context->getIgnoreItemLifetimes()) {
+        return true;
+    }
     const KnobIPtr lifetimeKnobs[] = { _imp->lifeTime, _imp->lifeTimeFrame, _imp->activated };
     for (const KnobIPtr& knob : lifetimeKnobs) {
         bool hasExpression = false;
@@ -882,7 +902,8 @@ RotoDrawableItem::refreshNodesConnections()
         return;
     }
     RotoDrawableItem* previous = findPreviousInHierarchy();
-    NodePtr rotoPaintInput =  getContext()->getNode()->getInput(0);
+    EffectInstancePtr hostEffect = getContext()->getNode()->getEffectInstance();
+    NodePtr rotoPaintInput = hostEffect->getPaintTreeSourceFor(*this);
     NodePtr upstreamNode = previous ? previous->getMergeNode() : rotoPaintInput;
     RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(this);
     RotoStrokeType type;
@@ -942,7 +963,7 @@ RotoDrawableItem::refreshNodesConnections()
         if ( ( (type == eRotoStrokeTypeReveal) ||
                ( type == eRotoStrokeTypeClone) ) && ( reveal_i > 0) ) {
             shouldUseUpstreamForReveal = false;
-            revealInput = getContext()->getNode()->getInput(reveal_i - 1);
+            revealInput = hostEffect->getPaintTreeRevealSource(*this, reveal_i);
         }
         if (!revealInput && shouldUseUpstreamForReveal) {
             if (type != eRotoStrokeTypeSolid) {
@@ -1203,6 +1224,12 @@ RotoDrawableItem::isActivated(double time) const
 {
     if ( !isGloballyActivated() ) {
         return false;
+    }
+    {
+        const RotoCurveContextPtr context = getContext();
+        if (context && context->getIgnoreItemLifetimes()) {
+            return true;
+        }
     }
     try {
         RotoPaintItemLifeTimeTypeEnum lifetime = (RotoPaintItemLifeTimeTypeEnum)_imp->lifeTime->getValue();
@@ -1573,6 +1600,61 @@ RotoDrawableItem::getTransformAtTime(double time,
     getLocalTransformAtTime(time, &local);
     context->composeItemTransform(*this, time, local, matrix);
 }
+
+U64
+RotoDrawableItem::getOverlayTransformAtTime(double time,
+                                            Transform::Matrix3x3* matrix) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    // Ids are unique across items, so a caller hashing several items' ids never sees two
+    // different matrices under one id.
+    static std::atomic<U64> lastId(0);
+
+    RotoCurveContextPtr context = getContext();
+    // Generations are read before any knob: a change made meanwhile moves them past the ones
+    // stored, so the next call evaluates again.
+    const U64 knobsGeneration = _imp->knobsGeneration->load(std::memory_order_acquire);
+    bool memoizable = context && context->composesOnlyLayerTransforms() && _imp->transformFollows.get(_imp->transformKnobs, knobsGeneration);
+    const bool layersOwnTransforms = memoizable && context->layersOwnTransforms();
+    RotoDrawableItemPrivate::LayerGenerations& layers = _imp->overlayTransformLayersScratch;
+    layers.clear();
+    if (layersOwnTransforms) {
+        for (RotoLayerPtr layer = getParentLayer(); layer; layer = layer->getParentLayer()) {
+            const U64 layerGeneration = layer->getKnobsGeneration();
+            if (!layer->transformFollowsKnobsContent(layerGeneration)) {
+                memoizable = false;
+                break;
+            }
+            layers.push_back(std::make_pair(RotoLayerWPtr(layer), layerGeneration));
+        }
+    }
+    if (!memoizable) {
+        _imp->overlayTransformValid = false;
+        getTransformAtTime(time, matrix);
+
+        return ++lastId;
+    }
+
+    bool hit = _imp->overlayTransformValid && (_imp->overlayTransformTime == time) && (_imp->overlayTransformKnobsGeneration == knobsGeneration) && (_imp->overlayTransformLayersOwnTransforms == layersOwnTransforms) && (_imp->overlayTransformLayers.size() == layers.size());
+    for (std::size_t i = 0; hit && (i < layers.size()); ++i) {
+        const std::pair<RotoLayerWPtr, U64>& stored = _imp->overlayTransformLayers[i];
+        // A layer freed and another made at its address must not match: the stored one has expired.
+        hit = (stored.second == layers[i].second) && (stored.first.lock() == layers[i].first.lock());
+    }
+    if (!hit) {
+        getTransformAtTime(time, &_imp->overlayTransform);
+        _imp->overlayTransformValid = true;
+        _imp->overlayTransformTime = time;
+        _imp->overlayTransformKnobsGeneration = knobsGeneration;
+        _imp->overlayTransformLayersOwnTransforms = layersOwnTransforms;
+        _imp->overlayTransformLayers.swap(layers);
+        _imp->overlayTransformId = ++lastId;
+    }
+    *matrix = _imp->overlayTransform;
+
+    return _imp->overlayTransformId;
+} // RotoDrawableItem::getOverlayTransformAtTime
 
 void
 RotoDrawableItem::getLocalTransformAtTime(double time,

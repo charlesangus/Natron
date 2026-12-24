@@ -22,30 +22,22 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 import guitest as gt
 from guitest import check
 import knob_edit_common as cm
+import notification_common as nc
 
-from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QTextEdit
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QPlainTextEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
 USER_PAGE = "userNatron"
 VARIABLES_TAB = "Variables"
 USER_TAB = "User"
-VARIABLES_PAGE = "rfvPage"
-VARIABLES_GROUP = "rfvVariables"
-VARIABLES_HEADER = "Variables"
+VARIABLES_PAGE = "variables"
+VARIABLES_GROUP = "projectVariables"
+VARIABLES_HEADER = "Project Variables"
 
-
-def modal_message_box():
-    w = QApplication.activeModalWidget()
-    return w if w is not None and gt.class_name(w) in ("MessageBox", "QMessageBox") else None
-
-
-def dialog_text(dialog):
-    texts = [l.text() for l in dialog.findChildren(QLabel) if l.text()]
-    texts += [e.toPlainText() for e in dialog.findChildren(QTextEdit) if e.toPlainText()]
-    return "\n".join(texts)
+NOTIFY_TIMEOUT_S = 5.0
 
 
 def project_panel():
@@ -240,26 +232,20 @@ def steps():
     check(parent_of("float1") == VARIABLES_GROUP,
           "an add next to a variable joins the group (parent %r)" % parent_of("float1"))
 
-    # The refusal shows a modal error dialog, so the add runs from a timer and the step closes it.
-    refusal = {"returned": False}
-
-    def add_button():
-        try:
-            cm.add(PROJ, "Button")
-        finally:
-            refusal["returned"] = True
-
-    QTimer.singleShot(0, add_button)
-    ok = yield ("until", lambda: refusal["returned"] or modal_message_box() is not None, 5.0)
-    dialog = modal_message_box()
-    check(ok and dialog is not None, "adding a Button on the Variables page shows an error dialog")
-    if dialog is not None:
-        text = dialog_text(dialog)
-        check("holds only parameters that hold a value" in text,
-              "the error dialog says the Variables page holds only parameters that hold a value (%r)" % text)
-        dialog.reject()
-    ok = yield ("until", lambda: refusal["returned"], 5.0)
-    gt.require(ok and QApplication.activeModalWidget() is None, "the error dialog closed")
+    yield from nc.clear_history()
+    cm.add(PROJ, "Button")
+    gt.require(QApplication.activeModalWidget() is None,
+               "adding a Button on the Variables page raises no modal dialog (%r)" % QApplication.activeModalWidget())
+    ok = yield ("until", lambda: nc.unread_text() == "1", NOTIFY_TIMEOUT_S)
+    check(ok, "the refusal posts one notification (button shows %r)" % nc.unread_text())
+    yield from nc.open_history()
+    rows = nc.cards()
+    titles = [r["notificationTitle"] for r in rows]
+    texts = [r["notificationMessage"] or "" for r in rows]
+    check(titles == ["Add parameter"], "the notification is titled Add parameter (got %r)" % (titles,))
+    check(len(texts) == 1 and "holds only parameters that hold a value" in texts[0],
+          "the notification says the Variables page holds only parameters that hold a value (%r)" % (texts,))
+    yield from nc.close_history()
     check(project_param(PROJ, "button1") is None, "a Button is refused on the Variables page")
     page_children = cm.child_names(PROJ, VARIABLES_PAGE)
     check(page_children == [VARIABLES_GROUP],

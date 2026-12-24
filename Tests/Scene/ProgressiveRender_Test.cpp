@@ -80,6 +80,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/MoonRayTestProcesses.h"
 #include "Tests/TestWatchdog.h"
@@ -329,6 +330,43 @@ meanLevelDifference(const ProgressiveRender::Frame& a,
     return sum / count;
 }
 
+// Whether a and b differ by no more than a half's step at their magnitude: what rounding to a half
+// and the order MoonRay sums its samples in can account for.
+bool
+withinHalfStep(float a,
+               float b)
+{
+    if (a == b) {
+        return true;
+    }
+    if (!std::isfinite(a) || !std::isfinite(b)) {
+        return false;
+    }
+    int exponent = 0;
+    (void)std::frexp(std::max(std::fabs(a), std::fabs(b)), &exponent);
+    // A half has 10 mantissa bits; its smallest step is 2^-24.
+    const float step = std::ldexp(1.f, std::max(exponent - 11, -24));
+
+    return std::fabs(a - b) <= step;
+}
+
+// Whether two frames hold the same colour and alpha, bit for bit.
+bool
+samePixels(const ProgressiveRender::Frame& a,
+           const ProgressiveRender::Frame& b)
+{
+    if ((a.width != b.width) || (a.height != b.height) || (a.rgba.size() != b.rgba.size())) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.rgba.size(); ++i) {
+        if (a.rgba[i].bits() != b.rgba[i].bits()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // A layer of grids meshes of size by size quads, children of parent, at most half a unit from
 // its origin.
 PXR_NS::SdfLayerRefPtr
@@ -538,6 +576,7 @@ protected:
         EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
         _stage.reset();
         HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, std::map<std::string, PXR_NS::VtValue>());
         BaseTest::TearDown();
         _watchdog.stop();
     }
@@ -835,6 +874,64 @@ protected:
             << "the headlight stays with Render Everything on";
         // Less the engines the worker makes again when a delegate is slow to show a restart.
         EXPECT_EQ(builds + (_render->getStatus().unseenRemakes - remakesBefore), HydraRender::getEngineBuildCount());
+    }
+
+    /**
+     * The view's headlight on, off, on and off again over the near cube lit by the red key alone.
+     * Each frame with it off is lit red by the key, not merely dimmer than the headlit one: a
+     * delegate that left the stage's lights out after the headlight would show black. Each frame
+     * with it on is lit white, unless the delegate has no light to put at the camera and renders
+     * the stage's lights anyway.
+     **/
+    void checkHeadlightToggles(const char* renderer)
+    {
+        ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), renderer));
+        if (std::string(renderer) == kMoonRayRendererId) {
+            // MoonRay's pixel samples 8.
+            _render->setMaxSamples(64);
+        }
+        sync(withKey(_base));
+        const int c = kSize / 2;
+        const auto centre = [c](const ProgressiveRender::Frame& frame, int channel) {
+            return meanOver(frame, c - 2, c + 2, c - 2, c + 2, channel, std::function<bool(int, int)>());
+        };
+        const std::shared_ptr<const ProgressiveRender::Frame> keyOnly = lastWhenDone(0);
+        ASSERT_TRUE(bool(keyOnly));
+        const float keyRed = centre(*keyOnly, 0);
+        ASSERT_GT(keyRed, 0.02f) << "the key light does not light the near cube";
+        ASSERT_LT(centre(*keyOnly, 1), 0.1f * keyRed) << "something other than the red key lights the near cube";
+
+        ProgressiveRender::View lit = _view;
+        lit.headlight = true;
+        for (int round = 0; round < 2; ++round) {
+            std::size_t mark = publishedCount();
+            _render->setView(lit);
+            const std::shared_ptr<const ProgressiveRender::Frame> on = lastWhenDone(mark);
+            ASSERT_TRUE(bool(on));
+            const ProgressiveRender::Status onStatus = _render->getStatus();
+            ASSERT_TRUE(onStatus.headlightAsked);
+            const float onRed = centre(*on, 0);
+            const float onGreen = centre(*on, 1);
+            if (onStatus.headlight) {
+                EXPECT_GT(onGreen, 0.01f) << "round " << round << ": the light on the near cube is not the white headlight";
+            } else {
+                EXPECT_GT(onRed, 0.5f * keyRed) << "round " << round << ": the key does not light the near cube";
+            }
+
+            mark = publishedCount();
+            _render->setView(_view);
+            const std::shared_ptr<const ProgressiveRender::Frame> off = lastWhenDone(mark);
+            ASSERT_TRUE(bool(off));
+            EXPECT_FALSE(_render->getStatus().headlightAsked);
+            EXPECT_FALSE(_render->getStatus().headlight);
+            const float offRed = centre(*off, 0);
+            const float offGreen = centre(*off, 1);
+            std::printf("[          ] round %d, the near cube's red and green: %g %g by the key, %g %g headlight on, %g %g headlight off\n",
+                        round, keyRed, centre(*keyOnly, 1), onRed, onGreen, offRed, offGreen);
+            EXPECT_GT(offRed, 0.02f) << "round " << round << ": the near cube is unlit with the headlight off";
+            EXPECT_GT(offRed, 0.5f * keyRed) << "round " << round << ": the key light does not light the near cube after the headlight";
+            EXPECT_LT(offGreen, 0.1f * offRed) << "round " << round << ": the headlight stays with it off";
+        }
     }
 
     // Waits for the render to finish from the mark-th frame on, and gives its last frame's prims.
@@ -1848,6 +1945,32 @@ TEST_F(ProgressiveRenderTest, AHeadlightStandsInForHiddenLightsOnMoonRay)
     checkHeadlight(kMoonRayRendererId);
 }
 
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnCycles)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kRenderDelegateCyclesId);
+}
+
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnMoonRay)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    checkHeadlightToggles(kMoonRayRendererId);
+}
+
+// Direct light alone, one sample a pixel on the CPU: the key's distant light needs no more.
+TEST_F(ProgressiveRenderTest, TheStageLightsComeBackAfterTheHeadlightOnNatronUtility)
+{
+    RenderDelegates::Delegate utility;
+    ASSERT_TRUE(RenderDelegates::find(kRenderDelegateUtilityId, &utility)) << "Natron Utility is not registered";
+    ASSERT_TRUE(utility.available) << utility.error;
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) }, { kUtilitySettingDevice, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu)) } });
+    checkHeadlightToggles(kRenderDelegateUtilityId);
+}
+
 namespace {
 // The next worker pass, once armed, held up for sleepMs inside the worker's engine lock as a slow
 // delegate call would be, and whether it still is.
@@ -2637,6 +2760,153 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
     EXPECT_EQ(1, last.samples);
     EXPECT_FALSE(last.converged);
     EXPECT_EQ(kMaxSamples, last.maxSamples);
+}
+
+// A MoonRay render publishes a frame only for a pass that brought a new image from its session:
+// each frame before the last carries a larger image count than the one before it, within the one
+// session, so a message with statistics alone publishes nothing. A new image can still hold the
+// beauty of the one before it, as MoonRay sends some before new samples land in it, so only most
+// consecutive frames must differ. The count is gone once the frame is complete, which can come a
+// pass before MoonRay says it converged: the last image is then published without a count, ahead
+// of the converged frame. That final frame is the image a one-shot render of the same scene gives.
+TEST_F(ProgressiveRenderTest, AMoonRayRenderPublishesOnlyPassesThatCarryANewImage)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kMaxSamples = 2;
+    // The threads start() gives the render.
+    const int kThreads = 2;
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(16);
+    settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(16);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
+    ASSERT_TRUE(start(settings, kMoonRayRendererId));
+    _render->setMaxSamples(kMaxSamples);
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(0, &frames));
+    ASSERT_FALSE(frames.empty());
+    const ProgressiveRender::Status status = _render->getStatus();
+    EXPECT_EQ(1u, status.engines) << "the session was made again";
+
+    const ProgressiveRender::Frame& last = *frames.back();
+    ASSERT_TRUE(last.converged);
+    std::size_t refining = 0;
+    std::size_t pairs = 0;
+    std::size_t identical = 0;
+    int previousCount = -1;
+    bool complete = false;
+    std::cout << "[   NOTE   ] image count per frame:";
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const ProgressiveRender::Frame& frame = *frames[i];
+        std::cout << " " << frame.imageCount;
+        EXPECT_EQ(last.restart, frame.restart) << "frame " << i;
+        if (frame.converged) {
+            EXPECT_EQ(frames.size() - 1, i) << "a converged frame before the last";
+            continue;
+        }
+        if ((i > 0) && (frame.imageCount >= 0)) {
+            ++pairs;
+            identical += samePixels(frame, *frames[i - 1]) ? 1 : 0;
+        }
+        if (frame.imageCount < 0) {
+            EXPECT_GE(previousCount, 0) << "frame " << i << " has no image count and none came before it";
+            complete = true;
+            continue;
+        }
+        EXPECT_FALSE(complete) << "frame " << i << " has an image count after a frame without one";
+        ++refining;
+        EXPECT_GT(frame.imageCount, previousCount) << "frame " << i;
+        previousCount = frame.imageCount;
+    }
+    std::cout << std::endl;
+    std::cout << "[   NOTE   ] " << identical << " of " << pairs << " consecutive counted frames show the same image" << std::endl;
+    EXPECT_GE(refining, 2u) << "too few frames before the last to tell images apart";
+    EXPECT_LE(2 * identical, pairs) << "most consecutive frames show what the frame before them did";
+    EXPECT_FALSE(samePixels(*frames.front(), last)) << "the first frame already shows the final image";
+
+    static int owner = 0;
+    HydraRender::Request request;
+    request.owner = &owner;
+    request.scene = _base;
+    request.time = _view.time;
+    request.frustum = _view.frustum;
+    request.width = _view.width;
+    request.height = _view.height;
+    request.headlight = _view.headlight;
+    request.showRender = _view.showRender;
+    request.showProxy = _view.showProxy;
+    request.showGuides = _view.showGuides;
+    request.renderer = kMoonRayRendererId;
+    request.threads = kThreads;
+    request.settings = settings;
+    request.settings[MoonRaySettings::samplesKey()] = PXR_NS::VtValue(MoonRaySettings::pixelSamplesFor(kMaxSamples));
+    // One MoonRay session at a time.
+    _listened = nullptr;
+    _render.reset();
+    EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+    HydraRender::Result result;
+    std::string error;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered) << error;
+    ASSERT_EQ(last.rgba.size(), result.rgba.size());
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < last.rgba.size(); ++i) {
+        const float progressive = (float)last.rgba[i];
+        const float oneShot = result.rgba[i];
+        const bool same = withinHalfStep(progressive, oneShot);
+        if (!same && (differing == 0)) {
+            ADD_FAILURE() << "value " << i << ": " << progressive << " in the final frame, " << oneShot << " in the one-shot render";
+        }
+        differing += same ? 0 : 1;
+    }
+    EXPECT_EQ(0u, differing) << "the final frame differs from the one-shot render";
+}
+
+// A view of a new size keeps the MoonRay engine, whose session goes on reporting the progress and
+// images of the frame of the old size until one of the new size arrives: no frame of the old size
+// is published, nor an error that it is not the size asked for, and the frame refines to
+// convergence at the new size.
+TEST_F(ProgressiveRenderTest, AMoonRayViewOfANewSizePublishesOnlyFramesOfThatSize)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(16);
+    settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(16);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
+    ASSERT_TRUE(start(settings, kMoonRayRendererId));
+    _render->setMaxSamples(2);
+    ASSERT_TRUE(waitUntil([this]() { return !_published.empty() && !_published.back()->converged; }, "a frame of the old size still refining"));
+
+    const ProgressiveRender::Status before = _render->getStatus();
+    const std::size_t mark = publishedCount();
+    const int kNewSize = 2 * kSize;
+    _view.width = kNewSize;
+    _view.height = kNewSize;
+    _render->setView(_view);
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(mark, &frames));
+    ASSERT_FALSE(frames.empty());
+    const std::size_t pixels = (std::size_t)kNewSize * (std::size_t)kNewSize;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const ProgressiveRender::Frame& frame = *frames[i];
+        // A pass of the old view may be published just after the mark, ahead of the restart.
+        if (frame.restart != frames.back()->restart) {
+            continue;
+        }
+        EXPECT_EQ(kNewSize, frame.width) << "frame " << i;
+        EXPECT_EQ(kNewSize, frame.height) << "frame " << i;
+        EXPECT_EQ(pixels * 4, frame.rgba.size()) << "frame " << i;
+    }
+    EXPECT_TRUE(frames.back()->converged);
+    // A stall watch firing on a slow runner makes the engine again too, which says nothing of the size change.
+    const ProgressiveRender::Status after = _render->getStatus();
+    const std::size_t remakes = (after.stallRemakes - before.stallRemakes) + (after.unseenRemakes - before.unseenRemakes) + (after.mismatchRemakes - before.mismatchRemakes);
+    std::printf("[   NOTE   ] %zu frames at the new size, %zu engines made, %zu of them remakes\n", frames.size(), (std::size_t)(after.engines - before.engines), remakes);
+    EXPECT_EQ(remakes, (std::size_t)(after.engines - before.engines)) << "the size change made the engine again, so the old frame was never in its buffers";
 }
 
 // MoonRay reports no reset counts: an edit restarts its render in place, and its frames are

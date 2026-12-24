@@ -1656,33 +1656,6 @@ TEST_F(RenderSchedulerTest, AnEarlierEntryServesATaskThatWouldNotStoreOne)
     EXPECT_FLOAT_EQ(6.f, rootPixel(run, 0, 0));
 }
 
-#if NATRON_ENABLE_TRIMAP
-// Another render's marker isn't a cached image: that render can still abort and leave the region to this one.
-TEST_F(RenderSchedulerTest, ARegionBeingRenderedElsewhereKeepsItsDependencies)
-{
-    appPTR->clearAllCaches();
-    std::vector<NodePtr> nodes;
-    ASSERT_TRUE(buildChain(3, &nodes));
-
-    FrameRun plan;
-    std::string error;
-    ASSERT_TRUE(prepareFrame(nodes.back(), 1., false, &plan, &error)) << error;
-    const ImagePtr entry = storeOutput(nodes[1], plan, 5.f);
-    ASSERT_TRUE(bool(entry));
-    entry->markForRendered(RectI(0, 0, kCountingTestSize, kCountingTestSize / 2));
-    entry->markForRendering(RectI(0, kCountingTestSize / 2, kCountingTestSize, kCountingTestSize));
-
-    FrameRun run;
-    ASSERT_TRUE(prepareFrame(nodes.back(), 1., false, &run, &error, true)) << error;
-    EXPECT_EQ(3u, run.numTasks);
-    const FrameGraph::Task* task = findTask(run.graph, nodes[1]);
-    ASSERT_TRUE(task != nullptr);
-    EXPECT_FALSE(task->servedFromCache);
-
-    appPTR->removeFromNodeCache(entry);
-}
-#endif
-
 #ifdef NATRON_HAVE_GPU
 // An entry only on the device serves its task, and the plan neither promotes it nor counts it as used. A device is
 // needed to hold the image, so without one the test is skipped, or fails when NATRON_TEST_REQUIRE_GPU=1.

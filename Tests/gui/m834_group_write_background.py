@@ -134,7 +134,7 @@ try:
         write = app.createWriter(os.path.join(section_dir(name), "frame.####.png"), group)
         require(write is not None, "create the %s Write" % name)
         write.setPosition(x, y)
-        write.setLabel(name + "Write")
+        write.setScriptName(name + "Write")
         write.getParam("frameRange").setValue(2)
         write.getParam("firstFrame").setValue(1)
         write.getParam("lastFrame").setValue(FRAMES)
@@ -159,11 +159,11 @@ try:
 
     def render_in_background(name, write):
         panel = panel_of(write)
-        found = yield ("until", lambda: knob_widget(panel, "startRender", "QPushButton") is not None, POLL_TIMEOUT_S)
+        found = yield ("until", lambda: knob_widget(panel, "render", "QPushButton") is not None, POLL_TIMEOUT_S)
         require(found, "found the %s Write panel's Render button" % name)
         seen = {}
         driver = drive_render_dialog(seen)
-        knob_widget(panel, "startRender", "QPushButton").click()
+        knob_widget(panel, "render", "QPushButton").click()
         driver.stop()
         check(seen.get("dialog", False), "%s: the Render button opened the Render dialog" % name)
         check(seen.get("background", False), "%s: the dialog's background box was checked" % name)

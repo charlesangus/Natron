@@ -96,13 +96,13 @@ takes this node's source, data type and layer.
 - One group per installed renderer that Natron knows the AOVs of (Cycles AOVs,
   MoonRay AOVs, Storm AOVs, ...), with a switch per AOV. The list is the
   renderer's own when its delegate publishes one, else the AOVs Natron knows it
-  renders. A switch's script name is the renderer's prefix, `Aov` and the AOV's
-  name without the renderer's namespace (`cyclesAovAo` for `cycles:ao`,
-  `cyclesAovDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAovP`).
+  renders. A switch's script name is the renderer's prefix, `AOVs` and the AOV's
+  name without the renderer's namespace (`cyclesAOVsAO` for `cycles:ao`,
+  `cyclesAOVsDiffuseDirect` for `cycles:diffuse_direct`, `moonrayAOVsP`).
 - A ticked AOV is authored in the renderer's namespace (`cycles:normal`,
   `moonray:P`), so other renderers leave it out: ticks for several renderers
   can sit on one node, and each render takes only its own.
-- Custom AOVs (`customAovs`): a table of RenderVars the groups do not list, one
+- Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an
   AOV in a renderer's namespace (`moonray:albedo`), which only that renderer
   renders. Source Type is `raw`, `primvar` or `lpe`; empty is `raw`. Data Type
@@ -172,10 +172,11 @@ with no settings says only that.
   - Clamping: the brightness limits on samples, against fireflies.
   - Caustics: reflective and refractive caustics, and Filter Glossy.
   - Fast GI: the approximation of distant indirect light.
-- Lights: Match Light Levels, Use Light Tree and Light Sampling Threshold.
-  Match Light Levels, on by default, lights the scene as brightly as Storm
-  does for the same lights and exposure. Off, dome lights are about 3.14 times
-  brighter and distant lights 4 times brighter.
+- Lights: Light Unit Parity, Use Light Tree and Light Sampling Threshold.
+  Light Unit Parity, on by default, lights the scene at the levels the lights'
+  USD intensity, exposure and normalization describe. Off, light values pass
+  to Cycles unchanged: dome lights are about 3.14 times brighter and distant
+  lights 4 times brighter.
 - Volumes: ray marching and its steps.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are diced.
 - Path Guiding: this build of Cycles has no path guiding, so these controls
@@ -223,6 +224,10 @@ with no settings says only that.
   ray; lower merges more of them and gives smaller deep images, with a coarser
   fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
+  Light Unit Parity, on by default, lights normalized lights at the levels
+  their USD intensity describes. Off, light values pass to MoonRay unchanged,
+  and it lights them at its own levels: normalized distant lights about 3.14
+  times brighter, and normalized area lights far brighter still.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,
   so closed glass loses its exit surface and no longer refracts.
@@ -234,13 +239,42 @@ with no settings says only that.
 - Logging: log levels and writing the scene to an RDLA file.
 - Other Settings: every other setting MoonRay declares.
 
-### Storm and other renderers
+### Storm
+
+The Storm tab starts with a Settings group of Natron's own Storm settings,
+which USDRender reads from the prim:
+
+- Samples (`stormSamples`, authored as `storm:samples`): 1 by default. How many
+  passes Storm renders and averages into each frame, each sampling its pixels
+  at another place within them, which smooths the edges of what it draws. At 1
+  the frame is one pass through pixel centres. The last pass samples the pixel
+  centres, and the depth, primId and other AOVs are that pass's alone: only
+  the colour is averaged.
+- Motion Blur (`stormMotionBlur`, authored as `storm:motionBlur`): off by
+  default. Spreads Storm's passes over the render camera's shutter, its
+  `shutter:open` to `shutter:close` around the frame, which USDCamera sets with
+  Shutter and Shutter Position. Samples is the one count for both: each pass is
+  at its own time within the shutter and samples its pixels at its own place,
+  so Samples 8 is 8 passes, not 8 per time. The pass nearest the frame gives
+  the depth, primId and other AOVs. Motion Blur needs Samples above 1. A closed
+  shutter (Shutter Close not after Shutter Open) blurs nothing and USDRender
+  warns of it. With Disable Motion Blur on, the passes stay at the frame, only
+  smoothing edges, and there is no warning.
+
+The settings Storm declares follow in groups chosen from their names, as for
+the other renderers below: Volumes, Lights and Performance.
+
+Storm's Lights group also holds Light Unit Parity (`stormLightUnitParity`), on
+by default, which lights normalized sphere lights at the levels their USD
+intensity describes. Off, light values pass to Storm unchanged, and it lights a
+normalized sphere light 4 times brighter.
+
+### Other renderers
 
 These tabs have no hand-picked groups. Each setting goes in a group chosen from
 its name, and only groups with a setting appear: Denoise, Path Guiding, Volumes,
 Bounces, Clamping, Lights, Sampling, Filtering, Motion, Performance and Logging.
-A setting whose name matches none of them goes in Other Settings. Storm, for
-example, has Volumes, Lights and Performance.
+A setting whose name matches none of them goes in Other Settings.
 
 ### Script names and attributes
 

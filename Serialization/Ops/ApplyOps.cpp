@@ -351,9 +351,6 @@ namespace {
                 return OpResult::invalid("the script name \"" + op.scriptName + "\" is empty or taken");
             }
             found->node->scriptName = op.scriptName;
-            if (op.label) {
-                found->node->label = *op.label;
-            }
 
             return OpResult();
         }
@@ -395,11 +392,86 @@ namespace {
             return OpResult();
         }
 
+        static void collectUserNames(const GroupKnobSerialization& group,
+                                     std::set<std::string>* names,
+                                     bool* duplicate)
+        {
+            if (!names->insert(group.name).second) {
+                *duplicate = true;
+            }
+            for (const GroupKnobChildSerialization& child : group.children) {
+                if (child.isGroup) {
+                    if (!child.group.isRFVGroup) {
+                        collectUserNames(child.group, names, duplicate);
+                    }
+                } else if (!names->insert(child.knob.name).second) {
+                    *duplicate = true;
+                }
+            }
+        }
+
+        OpResult applyProjectUserKnobs(const SetUserKnobsOp& op)
+        {
+            std::set<std::string> taken;
+            for (const KnobSerialization& knob : _project->projectKnobs) {
+                taken.insert(knob.name);
+            }
+            GroupKnobSerialization* current = findProjectVariablesGroup(_project);
+            if (current) {
+                for (const GroupKnobChildSerialization& child : current->children) {
+                    if (!child.isGroup) {
+                        taken.insert(child.knob.name);
+                    }
+                }
+            }
+            const std::list<GroupKnobSerialization> pages = projectUserPagesWithoutVariablesGroup(op.userPages);
+            std::set<std::string> names;
+            bool duplicate = false;
+            for (const GroupKnobSerialization& page : pages) {
+                collectUserNames(page, &names, &duplicate);
+            }
+            if (duplicate) {
+                return OpResult::invalid("a project user page or knob name is used twice");
+            }
+            for (const std::string& name : names) {
+                if (name.empty()) {
+                    return OpResult::invalid("a project user page or knob is unnamed");
+                }
+                if (taken.count(name)) {
+                    return OpResult::invalid("the project user page or knob " + name + " has the name of a project parameter or variable");
+                }
+            }
+
+            GroupKnobSerialization variablesGroup;
+            const bool hadVariables = current != nullptr;
+            if (hadVariables) {
+                variablesGroup = *current;
+            }
+            _project->userPages = pages;
+            _project->pagesOrder = op.pagesOrder;
+            const bool variablesPage = std::any_of(pages.begin(), pages.end(), [](const GroupKnobSerialization& page) {
+                return page.name == "variables";
+            });
+            // A save keeps the group, even empty, on a Variables page that holds other knobs.
+            if (hadVariables || variablesPage) {
+                GroupKnobSerialization* group = getOrCreateProjectVariablesGroup(_project);
+                if (hadVariables) {
+                    *group = variablesGroup;
+                }
+            }
+            dropEmptyProjectVariablesPage(_project);
+
+            return OpResult();
+        }
+
         OpResult applyOne(const SetUserKnobsOp& op)
         {
-            const IndexedNode* found = find(op.nodeId);
+            if (!op.nodeId) {
+                return applyProjectUserKnobs(op);
+            }
+            const IndexedNode* found = find(*op.nodeId);
             if (!found) {
-                return missing(op.nodeId);
+                return missing(*op.nodeId);
             }
             found->node->userPages = op.userPages;
             found->node->pagesOrder = op.pagesOrder;
@@ -427,6 +499,18 @@ namespace {
             }
             found->node->hasTrackerContext = op.tracker.has_value();
             found->node->trackerContext = op.tracker.value_or(TrackerContextSerialization());
+
+            return OpResult();
+        }
+
+        OpResult applyOne(const SetOriginOp& op)
+        {
+            const IndexedNode* found = find(op.nodeId);
+            if (!found) {
+                return missing(op.nodeId);
+            }
+            found->node->origin.templateKey = op.templateKey;
+            found->node->origin.nodeId = op.templateKey.empty() ? std::string() : op.templateNodeId;
 
             return OpResult();
         }

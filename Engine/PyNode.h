@@ -367,14 +367,9 @@ public:
     bool setScriptName(const QString& scriptName);
 
     /**
-     * @brief Returns the name of the Effect as displayed on the GUI
+     * @brief The script name, as displayed on the GUI.
      **/
     QString getLabel() const;
-
-    /**
-     * @brief Set the name of the Effect as used on the GUI
-     **/
-    void setLabel(const QString& name);
 
     /**
      * @brief Returns the ID of the plug-in embedded into the Effect
@@ -496,10 +491,16 @@ public:
     bool isNodeSelected() const;
 
     /**
-     * @brief The error or warning the node currently shows (without the label prefix the
-     * viewer adds), or an empty string if it shows none.
+     * @brief The error, warning or info message the node currently shows (without the label
+     * prefix the viewer adds), or an empty string if it shows none.
      **/
     QString getPersistentMessage() const;
+
+    /**
+     * @brief The type of the message getPersistentMessage() returns; eMessageTypeInfo when the
+     * node shows none.
+     **/
+    Natron::MessageTypeEnum getPersistentMessageType() const;
 
     /**
      * @brief Get the user page param. Note that user created params (with the function above) may only be added to user created pages,

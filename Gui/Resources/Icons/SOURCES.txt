@@ -5,6 +5,7 @@ lucide/arrow-left.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf7
 lucide/arrow-right-to-line.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/arrow-right.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/arrow-up.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
+lucide/bell.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/bold.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/box.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/brush-cleaning.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
@@ -199,6 +200,13 @@ natron/lighting-scene.svg | Natron custom ("lighting-scene", light bulb) | GPL-2
 natron/link-cursor.svg | Natron custom ("link-cursor", arrow tip at the hotspot with a black halo) | GPL-2.0-or-later
 natron/link-mult-cursor.svg | Natron custom ("link-mult-cursor", link-cursor plus a small x) | GPL-2.0-or-later
 natron/look-through.svg | Natron custom ("look-through", eye at the top left over a movie camera at the bottom right) | GPL-2.0-or-later
+natron/kernel-arithmetic.svg | Natron custom ("kernel-arithmetic", plus, times and equals signs) | GPL-2.0-or-later
+natron/kernel-constant.svg | Natron custom ("kernel-constant", a plain outline square) | GPL-2.0-or-later
+natron/kernel-context.svg | Natron custom ("kernel-context", a two-prong plug with a cable) | GPL-2.0-or-later
+natron/kernel-logic.svg | Natron custom ("kernel-logic", a branching path from one source to two outputs) | GPL-2.0-or-later
+natron/kernel-noise.svg | Natron custom ("kernel-noise", scattered dots of varying size) | GPL-2.0-or-later
+natron/kernel-trigonometry.svg | Natron custom ("kernel-trigonometry", a sine wave over its axis) | GPL-2.0-or-later
+natron/kernel-vector.svg | Natron custom ("kernel-vector", an arrow from the origin of two axes) | GPL-2.0-or-later
 natron/loop.svg | Natron custom ("loop", begin and end blocks joined by a link, with a return arrow from end to begin) | GPL-2.0-or-later
 natron/marker-break.svg | Natron custom ("marker-break", four-point star key marker) | GPL-2.0-or-later
 natron/marker-c.svg | Natron custom ("marker-c", ring with a C inside) | GPL-2.0-or-later
@@ -255,6 +263,7 @@ natron/select-curves.svg | Natron custom ("select-curves", pointer arrow beside 
 natron/select-feather.svg | Natron custom ("select-feather", pointer arrow with a dashed-outline point) | GPL-2.0-or-later
 natron/select-points.svg | Natron custom ("select-points", pointer arrow with a solid control point) | GPL-2.0-or-later
 natron/show-grid.svg | Natron custom ("show-grid", ground grid in perspective with heavy X, Y and Z axes from its centre) | GPL-2.0-or-later
+natron/show-visualisers.svg | Natron custom ("show-visualisers", framed square with three rows of dashes, a ramp read as bars) | GPL-2.0-or-later
 natron/smooth-s.svg | Natron custom ("smooth-s", a stroked letter S) | GPL-2.0-or-later
 natron/snap.svg | Natron custom ("snap", a magnet) | GPL-2.0-or-later
 natron/tint-backfaces.svg | Natron custom ("tint-backfaces", tinted face seen from behind) | GPL-2.0-or-later

@@ -51,13 +51,11 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/GPUContextPool.h"
 #include "Engine/Image.h"
 #include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
-#include "Engine/OSGLContext.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
@@ -1565,10 +1563,11 @@ EffectInstance::getInputsRoIsFunctor(bool useTransforms,
                                      const NodePtr& /*callerNode*/,
                                      const NodePtr& /*treeRoot*/,
                                      const RectD& canonicalRenderWindow,
-                                     FrameRequestMap& requests)
+                                     FrameRequestMap& requests,
+                                     const RenderContextPtr& rootContext)
 {
-    // The root renders under the empty context.
-    const std::vector<RequestPassItem> roots(1, makeVisitItem(node, RenderContextPtr(), time, view, originalMipmapLevel, canonicalRenderWindow));
+    // The root renders under rootContext, the empty context when null.
+    const std::vector<RequestPassItem> roots(1, makeVisitItem(node, rootContext, time, view, originalMipmapLevel, canonicalRenderWindow));
 
     return runRequestPass(useTransforms, roots, requests, 0);
 } // EffectInstance::getInputsRoIsFunctor
@@ -1763,7 +1762,8 @@ EffectInstance::computeRequestPass(double time,
                                    unsigned int mipmapLevel,
                                    const RectD& renderWindow,
                                    const NodePtr& treeRoot,
-                                   FrameRequestMap& request)
+                                   FrameRequestMap& request,
+                                   const RenderContextPtr& rootContext)
 {
     bool doTransforms = appPTR->getCurrentSettings()->isTransformConcatenationEnabled();
     StatusEnum stat = getInputsRoIsFunctor(doTransforms,
@@ -1774,7 +1774,8 @@ EffectInstance::computeRequestPass(double time,
                                            treeRoot,
                                            treeRoot,
                                            renderWindow,
-                                           request);
+                                           request,
+                                           rootContext);
 
     if (stat == eStatusFailed) {
         return stat;
@@ -2600,19 +2601,9 @@ ParallelRenderArgsSetter::ParallelRenderArgsSetter(double time,
 {
     assert(treeRoot);
 
-    OSGLContextPtr glContext;
-    if (setUpstreamArgs) {
-        try {
-            glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
-        } catch (const std::exception& /*e*/) {
-        }
-    }
-
-    _openGLContext = glContext;
-
     ArgsInstallSequence installSequence;
     buildArgsMap(time, view, isRenderUserInteraction, isSequential, abortInfo, treeRoot, textureIndex, timeline,
-                 activeRotoPaintNode, isAnalysis, draftMode, stats, setUpstreamArgs, glContext, &_installedArgs, &installSequence, &nodes);
+                 activeRotoPaintNode, isAnalysis, draftMode, stats, setUpstreamArgs, &_installedArgs, &installSequence, &nodes);
     FrameArgsToken::Pushes pushes;
     pushes.reserve(installSequence.size());
     for (ArgsInstallSequence::const_iterator it = installSequence.begin(); it != installSequence.end(); ++it) {
@@ -2635,7 +2626,6 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                                        bool draftMode,
                                        const RenderStatsPtr& stats,
                                        bool setUpstreamArgs,
-                                       const OSGLContextPtr& glContext,
                                        std::map<NodePtr, ParallelRenderArgsPtr>* out,
                                        ArgsInstallSequence* installSequence,
                                        NodesList* collectedNodes)
@@ -2711,7 +2701,7 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
         {
             U64 nodeHash = node->getHashValue();
             nodeArgs = liveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash,
-                                                              abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
+                                                              abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
             add(node, nodeArgs);
         }
         if (setUpstreamArgs && it->second.recursed) {
@@ -2726,7 +2716,7 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
             (*it2)->getOutputs_mt_safe(outputs);
             int visitsCounter = (int)outputs.size();
 
-            add(*it2, (*it2)->getEffectInstance()->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, visitsCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, activeRotoPaintNode && (*it2)->isDuringPaintStrokeCreation(), NodesList(), (*it2)->getCurrentRenderThreadSafety(), (*it2)->getCurrentOpenGLRenderSupport(), draftMode, stats));
+            add(*it2, (*it2)->getEffectInstance()->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, visitsCounter, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, activeRotoPaintNode && (*it2)->isDuringPaintStrokeCreation(), NodesList(), (*it2)->getCurrentRenderThreadSafety(), (*it2)->getCurrentOpenGLRenderSupport(), draftMode, stats));
         }
 
         if ( node->isMultiInstance() ) {
@@ -2742,7 +2732,7 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                 assert(childLiveInstance);
                 RenderSafetyEnum childSafety = (*it2)->getCurrentRenderThreadSafety();
                 PluginOpenGLRenderSupport childGlSupport = (*it2)->getCurrentOpenGLRenderSupport();
-                add(*it2, childLiveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, false, NodesList(), childSafety, childGlSupport, draftMode, stats));
+                add(*it2, childLiveInstance->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), textureIndex, timeline, isAnalysis, false, NodesList(), childSafety, childGlSupport, draftMode, stats));
             }
         }
     }
@@ -2835,20 +2825,10 @@ ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
 ParallelRenderArgsSetter::ParallelRenderArgsSetter(const std::shared_ptr<std::map<NodePtr, ParallelRenderArgsPtr>>& args)
     : argsMap(args)
 {
-    // Ensure this thread gets an OpenGL context for the render of the frame
-    OSGLContextPtr glContext;
-
-    try {
-        glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
-        _openGLContext = glContext;
-    } catch (...) {
-    }
-
     if (args) {
         FrameArgsToken::Pushes pushes;
         pushes.reserve(argsMap->size());
         for (std::map<NodePtr, ParallelRenderArgsPtr>::iterator it = argsMap->begin(); it != argsMap->end(); ++it) {
-            it->second->openGLContext = glContext;
             pushes.push_back(std::make_pair(it->first->getEffectInstance().get(), it->second));
         }
         _tokens.push_back(FrameArgsToken(pushes));
@@ -2867,12 +2847,6 @@ ParallelRenderArgsSetter::~ParallelRenderArgsSetter()
     while (!_tokens.empty()) {
         _tokens.pop_back();
     }
-
-    OSGLContextPtr glContext = _openGLContext.lock();
-    if (glContext) {
-        // This render is going to end, release the OpenGL context so that another frame render may use it
-        appPTR->getGPUContextPool()->releaseGLContextFromRender(glContext);
-    }
 }
 
 ParallelRenderArgs::ParallelRenderArgs()
@@ -2886,7 +2860,6 @@ ParallelRenderArgs::ParallelRenderArgs()
     , visitsCount(0)
     , rotoPaintNodes()
     , stats()
-    , openGLContext()
     , textureIndex(0)
     , currentThreadSafety(eRenderSafetyInstanceSafe)
     , currentOpenglSupport(ePluginOpenGLRenderSupportNone)

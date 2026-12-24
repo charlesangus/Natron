@@ -65,7 +65,7 @@ CLANG_DIAG_ON(deprecated)
 #define kDisableNodeKnobName "disableNode"
 #define kLifeTimeNodeKnobName "nodeLifeTime"
 #define kEnableLifeTimeNodeKnobName "enableNodeLifeTime"
-#define kUserLabelKnobName "userTextArea"
+#define kUserLabelKnobName "label"
 #define kEnableMaskKnobName "enableMask"
 #define kEnableInputKnobName "enableInput"
 #define kMaskChannelKnobName "maskChannel"
@@ -78,6 +78,7 @@ CLANG_DIAG_ON(deprecated)
 #define kUnPremultByChannelPluginKnobName "unPremultByChannel"
 #define kInputChannelKnobName "inputChannel"
 #define kEnablePreviewKnobName "enablePreview"
+#define kTemplateDisplayKnobName "templateDisplay"
 #define kNodeParamChannelSet "channels"
 #define kNodeParamChannelSetLabel "Channels"
 #define kNodeParamLayerSelect "layer"
@@ -373,6 +374,14 @@ public:
     U64 getStoredBaseContentHash() const;
 
     /**
+     * @brief The content hash with each connected input folded in as inputHash gives it instead of
+     * by its stored hash, so a caller can ask what the node's hash would be over other input
+     * hashes. Refreshes the dirty hashes first; inputHash runs with hash recomputation suspended,
+     * so the hashes it reads are the stored ones. MT-safe.
+     **/
+    U64 computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const;
+
+    /**
      * @brief Digest of the render-hashed knobs by name, memoized until the effect's knobs content
      * generation moves. hasExpression is set if any knob, hashed or not, has an expression.
      * Scene nodes key their memoized layer on it (SceneLayerMemo): unlike the content hash, it
@@ -575,6 +584,31 @@ public:
      **/
     bool adoptNodeId(const std::string& id, QString* refusal);
 
+    /**
+     * @brief The template import the node came from, by its key in the project's template list,
+     * and the ID of the node in that template; both empty for a node the artist made. Saved with
+     * the project and the clipboard, never with a preset. MT-safe.
+     **/
+    std::string getOriginTemplate() const;
+    std::string getOriginNode() const;
+    void setOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Takes the origin saved with the node. A project load always does; a paste or a
+     * duplicate does only when no other active node of the project has that origin, so the copy of
+     * a template node is the artist's own node and the template keeps merging into the original.
+     * A node pasted from another shot keeps its origin, so a merge given that template's base
+     * still finds it.
+     **/
+    void restoreSerializedOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Exchanges the persistent IDs and origins of a and b, which must belong to the same
+     * project. Group from selection and ungroup make copies of the nodes they move, and the copies
+     * take over the originals' identities so a template merge still finds them.
+     **/
+    static void swapIdentity(const NodePtr& a, const NodePtr& b);
+
 private:
     static bool claimCacheID(const std::string& cacheID);
     static void releaseCacheID(const std::string& cacheID);
@@ -601,6 +635,20 @@ public:
 
     /*Returns in viewers the list of all the viewers connected to this node*/
     void hasViewersConnected(std::list<ViewerInstance* >* viewers) const;
+
+    /**
+     * @brief Registers a viewer node that shows what this node outputs without being downstream of
+     * it, as one previewing it. Walks downstream of this node (hasViewersConnected(), the render
+     * and abort walks of an edit) reach it as if it were an output, and marking this node's hash
+     * dirty marks it. Held weakly; adding one twice adds it once. MT-safe.
+     **/
+    void addOffGraphViewer(const NodePtr& viewer);
+    void removeOffGraphViewer(const Node* viewer);
+
+    /**
+     * @brief Appends the live viewers addOffGraphViewer() registered. MT-safe.
+     **/
+    void appendOffGraphViewers(std::vector<NodePtr>* viewers) const;
 
     /**
      * @brief False when no walk downstream of this node can reach a viewer: it is not one, and no
@@ -989,6 +1037,9 @@ public:
     void setCurrentCanTransform(bool support);
     bool getCurrentCanTransform() const;
 
+    void setCurrentCanInverseWarp(bool support);
+    bool getCurrentCanInverseWarp() const;
+
     void setCurrentSupportTiles(bool support);
     bool getCurrentSupportTiles() const;
 
@@ -1112,7 +1163,7 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
-        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
     };
 
@@ -1197,8 +1248,6 @@ public:
     void noteSettingsPanelVisibility(bool visible);
 
     bool isSettingsPanelMinimized() const;
-
-    void onOpenGLEnabledKnobChangedOnProject(bool activated);
 
 private:
     // queueWhileRendering false applies the edit to the real inputs even while a render holds the node.
@@ -1412,6 +1461,13 @@ public:
        @param reconnect If set to true Natron will attempt to re-connect disconnected output to an input of this node
        @param hideGui When true, the node gui will be notified so it gets hidden
      */
+    /**
+     * @brief The input whose source a delete with reconnection connects this node's readers to,
+     * or -1 when it disconnects them: the one connected input that is not optional, or the one
+     * connected optional input when none that is not optional is connected.
+     **/
+    int getInputReconnectedOnDelete() const;
+
     void deactivate(const std::list<NodePtr> & outputsToDisconnect = std::list<NodePtr>(),
                     bool disconnectAll = true,
                     bool reconnect = true,
@@ -1469,6 +1525,30 @@ public:
 
     bool isPreviewEnabled() const;
 
+    /**
+     * @brief Whether this node's geometry is drawn as the template wireframe behind the viewed geometry.
+     * False for a node without the knob, which only geometry nodes have. MT-safe.
+     **/
+    bool isTemplateDisplayEnabled() const;
+
+    bool hasTemplateDisplayKnob() const;
+
+    /**
+     * @brief Writes the template flag on this node alone, without clearing the flag on the rest of its group.
+     * Does nothing on a node without the knob. NodeCollection::setTemplateNode() is the call that keeps one
+     * flagged node per group. With @p renderViewers false the caller renders the group's geometry viewers
+     * itself, once after all its writes. Returns whether the flag changed.
+     **/
+    bool setTemplateDisplayValue(bool enabled, bool renderViewers = true);
+
+    // Renders the viewers of this node's group that show geometry, since the flag is hash-exempt and no edit reaches them.
+    void renderGeometryViewersOfGroup();
+
+private:
+    // Clears the template flag restored on this node when another node of its group already holds it.
+    void yieldRestoredTemplateFlag();
+
+public:
     /**
      * @brief Makes a small 8bits preview image of size width x height of format ARGB32.
      * Pre-condition:
@@ -1748,13 +1828,6 @@ public:
     bool tryLock(const ImagePtr& entry);
     void unlock(const ImagePtr& entry);
 
-
-    /**
-     * @brief DO NOT EVER USE THIS FUNCTION. This is provided for compatibility with plug-ins that
-     * do not respect the OpenFX specification.
-     **/
-    ImagePtr getImageBeingRendered(double time, unsigned int mipmapLevel, ViewIdx view);
-
     void beginInputEdition();
 
     /**
@@ -1897,6 +1970,15 @@ public:
     void initializeInputs();
 
     /**
+     * @brief Rearranges the connected inputs: slot i takes what slot sourceSlots[i] held, and is
+     * left empty for an index of -1 or out of range. The number of slots becomes
+     * sourceSlots.size(). A group calls it when its input connectors are inserted, removed or
+     * reordered, so each connection stays with the connector it was made to. The caller calls
+     * initializeInputs() afterwards. Main thread only.
+     **/
+    void reorderInputSlots(const std::vector<int>& sourceSlots);
+
+    /**
      * @brief Forwarded to the live effect instance
      **/
     void initializeKnobs(bool loadingSerialization);
@@ -1971,8 +2053,12 @@ public:
 
     bool hasAnimatedKnob() const;
 
-
-    void setNodeIsRendering(std::list<NodeWPtr>& nodes);
+    /**
+     * @brief Marks this node and its inputs as rendering. With started, the render is marked as
+     * started (AbortableRenderInfo::markStarted()) at each node before the node counts it.
+     **/
+    void setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                            const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
     void unsetNodeIsRendering();
 
     /**
@@ -2019,6 +2105,46 @@ public:
 
     bool isForceCachingEnabled() const;
 
+    enum ExecutionEnum {
+        eExecutionAuto = 0,
+        eExecutionCpu = 1,
+        eExecutionGpu = 2
+    };
+
+    /**
+     * @brief This node's own Execution setting; Auto when the node has no such knob. Safe from any thread.
+     **/
+    ExecutionEnum getExecution() const;
+
+    /**
+     * @brief The setting that applies: this node's own unless it is Auto, in which case the nearest enclosing
+     * Group's that is not. Safe from any thread.
+     **/
+    ExecutionEnum getEffectiveExecution() const;
+
+    /**
+     * @brief Records why placement kept this node, forced onto the GPU, on the CPU; empty clears it. Safe from any
+     * render thread. Emits forcedGpuFallbackChanged(), and descendantForcedGpuFallbackChanged() on each enclosing
+     * Group's node, when getForcedGpuFallbackText() changes.
+     **/
+    void setForcedGpuPlacementFallback(const std::string& reason);
+
+    /**
+     * @brief Like setForcedGpuPlacementFallback(), for a fallback found while rendering, such as an exhausted device
+     * or a lost one.
+     **/
+    void setForcedGpuRuntimeFallback(const std::string& reason);
+
+    /**
+     * @brief "forced GPU, ran CPU: " and the placement reason, else the runtime one; empty when there is neither.
+     * Safe from any thread.
+     **/
+    std::string getForcedGpuFallbackText() const;
+
+    /**
+     * @brief Clears both fallback records unless the effective Execution is GPU.
+     **/
+    void clearForcedGpuFallbacksUnlessGpu();
 
     /**
      * @brief Declares to Python all parameters as attribute of the variable representing this node.
@@ -2056,8 +2182,9 @@ public:
      **/
     std::string getFullyQualifiedName() const;
 
-    void setLabel(const std::string& label);
-
+    /**
+     * @brief The script name; see getScriptName().
+     **/
     const std::string& getLabel() const;
     std::string getLabel_mt_safe() const;
     std::string getBeforeRenderCallback() const;
@@ -2588,6 +2715,12 @@ public:
 
     void refreshIdentityState();
 
+    /**
+     * @brief Emits overlayMapChanged(). Safe from any thread: the signal is queued to receivers
+     * living on other threads.
+     **/
+    void notifyOverlayMapChanged();
+
     bool getHideInputsKnobValue() const;
     void setHideInputsKnobValue(bool hidden);
 
@@ -2911,6 +3044,12 @@ Q_SIGNALS:
 
     void refreshIdentityStateRequested();
 
+    /**
+     * @brief The way this node maps overlay points between its inputs and its output changed
+     * without a knob or input change, for example when an asynchronous map image finished.
+     **/
+    void overlayMapChanged();
+
     void availableViewsChanged();
 
     void layerSelectionChanged();
@@ -2961,7 +3100,6 @@ Q_SIGNALS:
 
     void canRedoChanged(bool);
 
-    void labelChanged(QString);
     void scriptNameChanged(QString);
     void inputEdgeLabelChanged(int, QString);
 
@@ -2996,6 +3134,17 @@ Q_SIGNALS:
 
     void previewKnobToggled();
 
+    void templateDisplayChanged();
+
+    void executionChanged();
+
+    // Emitted from the thread that recorded the fallback, which is often a render thread: connect it queued.
+    void forcedGpuFallbackChanged();
+
+    // Emitted on a Group's node when a descendant's fallback text changes, or a node with one is added or removed;
+    // from any thread, like forcedGpuFallbackChanged().
+    void descendantForcedGpuFallbackChanged();
+
     void disabledKnobToggled(bool disabled);
 
     void streamWarningsChanged();
@@ -3025,7 +3174,8 @@ private:
 
     std::string makeCacheInfo() const;
 
-    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes);
+    void setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                    const AbortableRenderInfoPtr& started);
 
     /**
      * @brief Sets ok to whether this node's hash depends on input's, as hashDependsOn() with no
@@ -3150,8 +3300,9 @@ class RenderingFlagSetter
     std::list<NodeWPtr> nodes;
 
 public:
-
-    RenderingFlagSetter(const NodePtr& n);
+    /** @brief started: the render setting the flag, marked as started once it holds each node. */
+    explicit RenderingFlagSetter(const NodePtr& n,
+                                 const AbortableRenderInfoPtr& started = AbortableRenderInfoPtr());
 
     ~RenderingFlagSetter();
 };

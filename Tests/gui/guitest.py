@@ -17,8 +17,8 @@ import time
 import traceback
 
 import NatronEngine
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QPointF, QThread, QTimer
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
@@ -52,11 +52,26 @@ def check(ok, label):
     return ok
 
 
+def _stop_present_threads():
+    """os._exit can cut a 3D view's presenting thread off mid-swap, which can leave the display
+    without GLX for the next client. Destroying the window's surface joins that thread first."""
+    app = QGuiApplication.instance()
+    if app is None or QThread.currentThread() is not app.thread():
+        return
+    for window in QGuiApplication.allWindows():
+        if window.metaObject().className().endswith("ScenePresentWindow"):
+            window.destroy()
+
+
 def finish():
     for name, passed, failed in _sections:
         report("SECTION %s: %d passed, %d failed" % (name, passed, failed))
     report("SUMMARY %d failure(s)" % len(_failures))
     _results.close()
+    try:
+        _stop_present_threads()
+    except Exception:
+        traceback.print_exc()
     os._exit(1 if _failures else 0)
 
 
@@ -218,6 +233,14 @@ def plugin_problem(plugin_id):
         os.environ.get("OFX_PLUGIN_PATH"))
 
 
+def node_error(node):
+    """The error or warning node shows, or "" when it shows none or only an info report."""
+    message = node.getPersistentMessage() or ""
+    if message and node.getPersistentMessageType() == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo:
+        return ""
+    return message
+
+
 def class_name(w):
     return w.metaObject().className().split("::")[-1]
 
@@ -312,6 +335,35 @@ def viewer_centre_colour(offset=(0, 0)):
     image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
     c = image.pixelColor(centre.x() + offset[0], centre.y() + offset[1])
     return (c.red(), c.green(), c.blue())
+
+
+WHITE_MIN = 235
+
+
+def is_white(c):
+    return c is not None and min(c.red(), c.green(), c.blue()) >= WHITE_MIN
+
+
+def grab_view(graph):
+    QApplication.processEvents()
+    return graph.viewport().grab().toImage()
+
+
+def device_scale(graph, image):
+    return abs(graph.transform().m11()) * image.devicePixelRatio()
+
+
+def to_device(graph, image, scene_x, scene_y):
+    """Where a scene point falls in the grab, in fractional image pixels."""
+    p = graph.viewportTransform().map(QPointF(scene_x, scene_y))
+    ratio = image.devicePixelRatio()
+    return p.x() * ratio, p.y() * ratio
+
+
+def pixel(image, x, y):
+    if x < 0 or y < 0 or x >= image.width() or y >= image.height():
+        return None
+    return QColor(image.pixel(x, y))
 
 
 def shot(name):

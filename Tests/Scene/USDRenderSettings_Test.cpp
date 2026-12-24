@@ -72,6 +72,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
@@ -450,7 +451,9 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRenderModeChangesTheHashAndShowsRaste
     EXPECT_NE(hash, render->getHashValue()) << "Raster Samples left the hash";
 }
 
-// Storm declares few settings, each placed by its name: volumes, lights and performance, all open.
+// Storm's page starts with Natron's own Storm settings; Storm declares few settings, each placed by
+// its name: volumes, lights and performance, all open. Light Unit Parity, Natron's own, joins its
+// lights.
 TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
 {
     NodePtr node = settings(NodePtr());
@@ -465,6 +468,7 @@ TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
         { "volumeRaymarchingStepSizeLighting", "Volumes" },
         { "volumeMaxTextureMemoryPerField", "Volumes" },
         { "maxLights", "Lights" },
+        { "natron:matchLightLevels", "Lights" },
         { "enableTinyPrimCulling", "Performance" },
     };
     const std::string prefix = knobs->page(id) ? knobs->page(id)->getName() : std::string();
@@ -487,6 +491,24 @@ TEST_F(USDRenderSettingsTest, StormSettingsAreGroupedByTheirNames)
     }
     for (const std::string& name : { "Sampling", "Denoise", "Bounces", "PathGuiding", "OtherSettings" }) {
         EXPECT_FALSE(bool(node->getKnobByName(prefix + name))) << name;
+    }
+    const std::map<std::string, std::string> natron = {
+        { kStormSettingSamples, "Samples" },
+        { kStormSettingMotionBlur, "Motion Blur" },
+    };
+    for (const std::pair<const std::string, std::string>& e : natron) {
+        KnobIPtr k = knobs->knob(id, e.first);
+        ASSERT_TRUE(bool(k)) << e.first;
+        EXPECT_EQ(e.second, k->getLabel()) << e.first;
+        KnobIPtr group = k->getParentKnob();
+        ASSERT_TRUE(bool(group)) << e.first;
+        EXPECT_EQ(prefix + "Settings", group->getName()) << e.first;
+        EXPECT_EQ(e.first, RenderSettingsPrim::attributeName(id, e.first));
+    }
+    for (const RenderSettingsKnobs::CuratedSetting& s : StormSettings::curated().settings) {
+        EXPECT_FALSE(s.tooltip.empty()) << s.key;
+        EXPECT_EQ(std::string::npos, s.tooltip.find("\xE2\x80\x94")) << s.key;
+        EXPECT_EQ('.', s.tooltip.empty() ? '\0' : s.tooltip.back()) << s.key;
     }
 }
 
@@ -535,11 +557,9 @@ expectExplains(const std::string& what,
 
 std::string
 groupLabel(const std::string& prefix,
-           std::string name)
+           const std::string& name)
 {
-    name[0] = (char)std::toupper((unsigned char)name[0]);
-
-    return RenderSettingsKnobs::labelFromScriptName(prefix + name, prefix);
+    return RenderSettingsKnobs::labelFromScriptName(prefix + RenderSettingsKnobs::scriptWord(name), prefix);
 }
 } // anon namespace
 
@@ -1044,9 +1064,9 @@ TEST_F(USDRenderSettingsTest, TheAovChecklistAuthorsRenderVars)
     ASSERT_TRUE(RenderSettingsTestUtils::configure(node, "/Cam", 64, 32));
     const std::string cyclesPrefix = RenderSettingsKnobs::scriptPrefix(kRenderDelegateCyclesId);
     const std::string moonRayPrefix = RenderSettingsKnobs::scriptPrefix(kMoonRayRendererId);
-    KnobGroup* cyclesGroup = knob<KnobGroup>(node, (cyclesPrefix + "Aovs").c_str());
-    KnobBool* normal = knob<KnobBool>(node, (cyclesPrefix + "AovNormal").c_str());
-    KnobBool* beauty = knob<KnobBool>(node, (moonRayPrefix + "AovBeauty").c_str());
+    KnobGroup* cyclesGroup = knob<KnobGroup>(node, (cyclesPrefix + "AOVs").c_str());
+    KnobBool* normal = knob<KnobBool>(node, (cyclesPrefix + "AOVsNormal").c_str());
+    KnobBool* beauty = knob<KnobBool>(node, (moonRayPrefix + "AOVsBeauty").c_str());
     KnobRenderVars* custom = knob<KnobRenderVars>(node, kUSDRenderSettingsParamCustomAovs);
     ASSERT_TRUE(cyclesGroup && normal && beauty && custom);
     EXPECT_EQ(std::string("Normal"), normal->getLabel());
@@ -1207,11 +1227,11 @@ TEST_F(USDRenderSettingsTest, ChecklistTicksAreNamedWithoutTheRenderersNamespace
     ASSERT_TRUE(bool(node));
     const std::string prefix = RenderSettingsKnobs::scriptPrefix(kRenderDelegateCyclesId);
     const std::vector<std::pair<std::string, std::string>> expected = {
-        { "AovAo", "AO" },
-        { "AovDiffuseDirect", "Diffuse Direct" },
-        { "AovNormal", "Normal" },
-        { "AovLightgroupKey", "Lightgroup Key" },
-        { "AovPrimvarsSt", "Primvars St" },
+        { "AOVsAO", "AO" },
+        { "AOVsDiffuseDirect", "Diffuse Direct" },
+        { "AOVsNormal", "Normal" },
+        { "AOVsLightgroupKey", "Lightgroup Key" },
+        { "AOVsPrimvarsSt", "Primvars St" },
     };
     for (const std::pair<std::string, std::string>& tick : expected) {
         KnobBool* k = knob<KnobBool>(node, (prefix + tick.first).c_str());
@@ -1220,9 +1240,9 @@ TEST_F(USDRenderSettingsTest, ChecklistTicksAreNamedWithoutTheRenderersNamespace
             EXPECT_EQ(tick.second, k->getLabel()) << prefix + tick.first;
         }
     }
-    EXPECT_TRUE(node->getKnobByName(prefix + "AovCyclesAo") == nullptr);
+    EXPECT_TRUE(node->getKnobByName(prefix + "AOVsCyclesAO") == nullptr);
 
-    KnobBool* ao = knob<KnobBool>(node, (prefix + "AovAo").c_str());
+    KnobBool* ao = knob<KnobBool>(node, (prefix + "AOVsAO").c_str());
     ASSERT_TRUE(ao != nullptr);
     ao->setValue(true);
     SceneQueryPool::Lease lease;
@@ -1284,7 +1304,7 @@ TEST_F(USDRenderSettingsTest, AovEditsRefreshTheLayerMenuOfAViewerDownstream)
     NodePtr node = settings(cam);
     ASSERT_TRUE(bool(node));
     ASSERT_TRUE(RenderSettingsTestUtils::configure(node, "/Cam", 64, 32));
-    KnobBool* normal = knob<KnobBool>(node, (RenderSettingsKnobs::scriptPrefix(kRenderDelegateCyclesId) + "AovNormal").c_str());
+    KnobBool* normal = knob<KnobBool>(node, (RenderSettingsKnobs::scriptPrefix(kRenderDelegateCyclesId) + "AOVsNormal").c_str());
     KnobRenderVars* custom = knob<KnobRenderVars>(node, kUSDRenderSettingsParamCustomAovs);
     ASSERT_TRUE(normal && custom);
 
@@ -1427,6 +1447,7 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheChosenCameraOnl
     EXPECT_FALSE(shutterClose->isAnimationEnabled());
     EXPECT_FALSE(shutterOpen->isEnabled(0));
     EXPECT_FALSE(shutterClose->isEnabled(0));
+    knob<KnobChoice>(cam, kUSDCameraParamShutterPosition)->setValue((int)eUSDCameraShutterPositionCustom);
     knob<KnobDouble>(cam, kUSDCameraParamShutterOpen)->setValue(0.1);
     knob<KnobDouble>(cam, kUSDCameraParamShutterClose)->setValue(0.2);
 

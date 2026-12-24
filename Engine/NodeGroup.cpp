@@ -48,7 +48,6 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Curve.h"
 #include "Engine/GraphEditRecorder.h"
-#include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
@@ -83,11 +82,28 @@ namespace {
 
 std::atomic<U64> gNodeNameScans { 0 };
 
-enum NodeNameKindEnum {
-    eNodeNameKindScriptName = 0,
-    eNodeNameKindLabel,
-    eNodeNameKindCount
-};
+int
+groupInputOrderOf(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    return effect ? effect->getGroupInputOrder() : -1;
+}
+
+// A connector without a key comes after every keyed one.
+bool
+groupInputOrderLess(int a,
+                    int b)
+{
+    if (a < 0) {
+        return false;
+    }
+    if (b < 0) {
+        return true;
+    }
+
+    return a < b;
+}
 
 // How the numbered names a search tries are made: base, base_2, base_3, ... or base1, base2, ...
 enum NodeNamePatternEnum {
@@ -95,18 +111,6 @@ enum NodeNamePatternEnum {
     eNodeNamePatternAppended,
     eNodeNamePatternCount
 };
-
-std::string
-getNodeName(const Node* node,
-            NodeNameKindEnum kind)
-{
-    switch (kind) {
-    case eNodeNameKindScriptName:
-        return node->getScriptName_mt_safe();
-    default:
-        return node->getLabel_mt_safe();
-    }
-}
 
 // Trim underscore followed by digits at the end of baseName (see #732).
 void
@@ -178,9 +182,9 @@ struct NodeCollectionPrivate
     int namingBatches;
     bool namingIndexBuilt;
     std::unordered_set<const Node*> namingMembers;
-    std::unordered_map<std::string, std::vector<NodeWPtr>> namingIndex[eNodeNameKindCount];
+    std::unordered_map<std::string, std::vector<NodeWPtr>> namingIndex;
     // For a base, a number below which every numbered name was found taken by some node.
-    std::unordered_map<std::string, int> namingHints[eNodeNameKindCount][eNodeNamePatternCount];
+    std::unordered_map<std::string, int> namingHints[eNodeNamePatternCount];
 
     NodeCollectionPrivate(const AppInstancePtr& app)
         : app(app)
@@ -195,19 +199,17 @@ struct NodeCollectionPrivate
 
     void indexNodeNames(const NodePtr& node)
     {
-        for (int k = 0; k < eNodeNameKindCount; ++k) {
-            const std::string name = getNodeName(node.get(), (NodeNameKindEnum)k);
-            if (name.empty()) {
-                continue;
-            }
-            std::vector<NodeWPtr>& candidates = namingIndex[k][name];
-            bool indexed = false;
-            for (std::size_t i = 0; i < candidates.size() && !indexed; ++i) {
-                indexed = candidates[i].lock() == node;
-            }
-            if (!indexed) {
-                candidates.push_back(node);
-            }
+        const std::string name = node->getScriptName_mt_safe();
+        if (name.empty()) {
+            return;
+        }
+        std::vector<NodeWPtr>& candidates = namingIndex[name];
+        bool indexed = false;
+        for (std::size_t i = 0; i < candidates.size() && !indexed; ++i) {
+            indexed = candidates[i].lock() == node;
+        }
+        if (!indexed) {
+            candidates.push_back(node);
         }
     }
 
@@ -228,23 +230,20 @@ struct NodeCollectionPrivate
     {
         namingIndexBuilt = false;
         namingMembers.clear();
-        for (int k = 0; k < eNodeNameKindCount; ++k) {
-            namingIndex[k].clear();
-            for (int p = 0; p < eNodeNamePatternCount; ++p) {
-                namingHints[k][p].clear();
-            }
+        namingIndex.clear();
+        for (int p = 0; p < eNodeNamePatternCount; ++p) {
+            namingHints[p].clear();
         }
     }
 
     // Lowers the hints a name given up may be below.
-    void freeName(NodeNameKindEnum kind,
-                  const std::string& name)
+    void freeName(const std::string& name)
     {
         if (name.empty()) {
             return;
         }
         for (int p = 0; p < eNodeNamePatternCount; ++p) {
-            std::unordered_map<std::string, int>& hints = namingHints[kind][p];
+            std::unordered_map<std::string, int>& hints = namingHints[p];
             if (hints.empty()) {
                 continue;
             }
@@ -260,21 +259,20 @@ struct NodeCollectionPrivate
     }
 
     // As the scans below: whether an activated node other than caller has the name.
-    bool isNameTaken(NodeNameKindEnum kind,
-                     const std::string& name,
+    bool isNameTaken(const std::string& name,
                      const Node* caller)
     {
         if (namingBatches > 0) {
             buildNamingIndexIfNeeded();
-            std::unordered_map<std::string, std::vector<NodeWPtr>>::iterator found = namingIndex[kind].find(name);
-            if (found == namingIndex[kind].end()) {
+            std::unordered_map<std::string, std::vector<NodeWPtr>>::iterator found = namingIndex.find(name);
+            if (found == namingIndex.end()) {
                 return false;
             }
             std::vector<NodeWPtr>& candidates = found->second;
             bool taken = false;
             for (std::size_t i = 0; i < candidates.size();) {
                 NodePtr node = candidates[i].lock();
-                if (!node || !namingMembers.count(node.get()) || (getNodeName(node.get(), kind) != name)) {
+                if (!node || !namingMembers.count(node.get()) || (node->getScriptName_mt_safe() != name)) {
                     candidates[i] = candidates.back();
                     candidates.pop_back();
                     continue;
@@ -285,7 +283,7 @@ struct NodeCollectionPrivate
                 ++i;
             }
             if (candidates.empty()) {
-                namingIndex[kind].erase(found);
+                namingIndex.erase(found);
             }
 
             return taken;
@@ -293,7 +291,7 @@ struct NodeCollectionPrivate
 
         ++gNodeNameScans;
         for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-            if ((it->get() != caller) && (*it)->isActivated() && (getNodeName(it->get(), kind) == name)) {
+            if ((it->get() != caller) && (*it)->isActivated() && ((*it)->getScriptName_mt_safe() == name)) {
                 return true;
             }
         }
@@ -302,21 +300,20 @@ struct NodeCollectionPrivate
     }
 
     // The first free numbered name from base, starting past the numbers found taken before.
-    std::string findNumberedName(NodeNameKindEnum kind,
-                                 NodeNamePatternEnum pattern,
+    std::string findNumberedName(NodeNamePatternEnum pattern,
                                  const std::string& base,
                                  const Node* caller)
     {
         int no = 1;
         if (namingBatches > 0) {
-            std::unordered_map<std::string, int>::const_iterator found = namingHints[kind][pattern].find(base);
-            if (found != namingHints[kind][pattern].end()) {
+            std::unordered_map<std::string, int>::const_iterator found = namingHints[pattern].find(base);
+            if (found != namingHints[pattern].end()) {
                 no = found->second;
             }
             // The caller's own name is free to it, though it was found taken for another node.
             if (caller && (no > 1)) {
                 std::vector<std::pair<std::string, int>> sources;
-                getNumberedNameSources(getNodeName(caller, kind), pattern, &sources);
+                getNumberedNameSources(caller->getScriptName_mt_safe(), pattern, &sources);
                 for (std::size_t i = 0; i < sources.size(); ++i) {
                     if ((sources[i].first == base) && (sources[i].second < no)) {
                         no = sources[i].second;
@@ -325,12 +322,12 @@ struct NodeCollectionPrivate
             }
         }
         std::string name = makeNumberedName(base, pattern, no);
-        while (isNameTaken(kind, name, caller)) {
+        while (isNameTaken(name, caller)) {
             ++no;
             name = makeNumberedName(base, pattern, no);
         }
         if (namingBatches > 0) {
-            namingHints[kind][pattern][base] = no;
+            namingHints[pattern][base] = no;
         }
 
         return name;
@@ -340,8 +337,8 @@ struct NodeCollectionPrivate
     NodePtr findIndexedNode(const std::string& name)
     {
         buildNamingIndexIfNeeded();
-        std::unordered_map<std::string, std::vector<NodeWPtr>>::const_iterator found = namingIndex[eNodeNameKindScriptName].find(name);
-        if (found == namingIndex[eNodeNameKindScriptName].end()) {
+        std::unordered_map<std::string, std::vector<NodeWPtr>>::const_iterator found = namingIndex.find(name);
+        if (found == namingIndex.end()) {
             return NodePtr();
         }
         for (const NodeWPtr& candidate : found->second) {
@@ -453,8 +450,7 @@ NodeCollection::removeNode(const Node* node)
                 _imp->nodes.erase(it);
                 if (_imp->namingBatches > 0) {
                     _imp->namingMembers.erase(node);
-                    _imp->freeName(eNodeNameKindScriptName, node->getScriptName_mt_safe());
-                    _imp->freeName(eNodeNameKindLabel, node->getLabel_mt_safe());
+                    _imp->freeName(node->getScriptName_mt_safe());
                 }
                 break;
             }
@@ -740,6 +736,37 @@ NodeCollection::clearNodesInternal(bool blocking)
 }
 
 void
+NodeCollection::setTemplateNode(const NodePtr& node)
+{
+    const NodesList nodes = getNodes();
+    NodePtr changed;
+    for (const NodePtr& other : nodes) {
+        if ((other != node) && other->setTemplateDisplayValue(false, false)) {
+            changed = other;
+        }
+    }
+    if (node && node->setTemplateDisplayValue(true, false)) {
+        changed = node;
+    }
+    if (changed) {
+        changed->renderGeometryViewersOfGroup();
+    }
+}
+
+NodesList
+NodeCollection::getTemplateNodes() const
+{
+    NodesList flagged;
+    for (const NodePtr& node : getNodes()) {
+        if (node->isTemplateDisplayEnabled()) {
+            flagged.push_back(node);
+        }
+    }
+
+    return flagged;
+}
+
+void
 NodeCollection::clearNodesBlocking()
 {
     quitAnyProcessingForAllNodes_blocking();
@@ -813,7 +840,7 @@ NodeCollection::checkNodeName(const Node* node,
 
     QMutexLocker l(&_imp->nodesMutex);
     *nodeName = appendDigit ? makeNumberedName(cpy, eNodeNamePatternAppended, 1) : cpy;
-    if (!_imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node)) {
+    if (!_imp->isNameTaken(*nodeName, node)) {
         if (!projectParamNames.count(*nodeName)) {
             return;
         }
@@ -825,8 +852,8 @@ NodeCollection::checkNodeName(const Node* node,
 
         return;
     }
-    *nodeName = _imp->findNumberedName(eNodeNameKindScriptName, eNodeNamePatternAppended, cpy, node);
-    for (int no = 2; projectParamNames.count(*nodeName) || _imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node); ++no) {
+    *nodeName = _imp->findNumberedName(eNodeNamePatternAppended, cpy, node);
+    for (int no = 2; projectParamNames.count(*nodeName) || _imp->isNameTaken(*nodeName, node); ++no) {
         *nodeName = makeNumberedName(cpy, eNodeNamePatternAppended, no);
     }
 } // NodeCollection::checkNodeName
@@ -1204,40 +1231,29 @@ NodeCollection::fixRelativeFilePaths(const std::string& projectPathName,
 }
 
 bool
-NodeCollection::checkIfNodeLabelExists(const std::string & n,
-                                       const Node* caller) const
-{
-    QMutexLocker k(&_imp->nodesMutex);
-
-    return _imp->isNameTaken(eNodeNameKindLabel, n, caller);
-}
-
-bool
 NodeCollection::checkIfNodeNameExists(const std::string & n,
                                       const Node* caller) const
 {
     QMutexLocker k(&_imp->nodesMutex);
 
-    return _imp->isNameTaken(eNodeNameKindScriptName, n, caller);
+    return _imp->isNameTaken(n, caller);
 }
 
 std::string
 NodeCollection::findAvailableNodeName(const std::string& n,
-                                      bool label,
                                       const Node* caller) const
 {
-    const NodeNameKindEnum kind = label ? eNodeNameKindLabel : eNodeNameKindScriptName;
-    const std::set<std::string> reserved = label ? std::set<std::string>() : appDeclaredProjectParamNames(this);
+    const std::set<std::string> reserved = appDeclaredProjectParamNames(this);
     QMutexLocker k(&_imp->nodesMutex);
 
-    if (!_imp->isNameTaken(kind, n, caller) && !reserved.count(n)) {
+    if (!_imp->isNameTaken(n, caller) && !reserved.count(n)) {
         return n;
     }
     std::string baseName = n;
     trimNumber(baseName);
 
-    std::string name = _imp->findNumberedName(kind, eNodeNamePatternUnderscore, baseName, caller);
-    for (int no = 2; reserved.count(name) || _imp->isNameTaken(kind, name, caller); ++no) {
+    std::string name = _imp->findNumberedName(eNodeNamePatternUnderscore, baseName, caller);
+    for (int no = 2; reserved.count(name) || _imp->isNameTaken(name, caller); ++no) {
         name = makeNumberedName(baseName, eNodeNamePatternUnderscore, no);
     }
 
@@ -1265,8 +1281,7 @@ NodeCollection::NamingBatch::~NamingBatch()
 
 void
 NodeCollection::notifyNodeNamesChanged(const NodePtr& node,
-                                       const std::string& oldScriptName,
-                                       const std::string& oldLabel)
+                                       const std::string& oldScriptName)
 {
     QMutexLocker k(&_imp->nodesMutex);
 
@@ -1274,10 +1289,7 @@ NodeCollection::notifyNodeNamesChanged(const NodePtr& node,
         return;
     }
     if (oldScriptName != node->getScriptName_mt_safe()) {
-        _imp->freeName(eNodeNameKindScriptName, oldScriptName);
-    }
-    if (oldLabel != node->getLabel_mt_safe()) {
-        _imp->freeName(eNodeNameKindLabel, oldLabel);
+        _imp->freeName(oldScriptName);
     }
     if (_imp->namingIndexBuilt && _imp->namingMembers.count(node.get())) {
         _imp->indexNodeNames(node);
@@ -1292,8 +1304,7 @@ NodeCollection::notifyNodeNamesFreed(const Node* node)
     if (_imp->namingBatches == 0) {
         return;
     }
-    _imp->freeName(eNodeNameKindScriptName, node->getScriptName_mt_safe());
-    _imp->freeName(eNodeNameKindLabel, node->getLabel_mt_safe());
+    _imp->freeName(node->getScriptName_mt_safe());
 }
 
 U64
@@ -1541,21 +1552,9 @@ NodeGroup::isInputOptional(int inputNb) const
     if (!effect) {
         return false;
     }
-    GroupInput* input = dynamic_cast<GroupInput*>( effect.get() );
+    assert(actsAsGroupInput(effect.get()));
 
-    assert(input);
-    if (!input) {
-        return false;
-    }
-    KnobIPtr knob = input->getKnobByName(kNatronGroupInputIsOptionalParamName);
-    assert(knob);
-    if (!knob) {
-        return false;
-    }
-    KnobBool* isBool = dynamic_cast<KnobBool*>( knob.get() );
-    assert(isBool);
-
-    return isBool ? isBool->getValue() : false;
+    return actsAsGroupInput(effect.get()) && effect->isGroupInputOptional();
 }
 
 bool
@@ -1585,20 +1584,9 @@ NodeGroup::isInputMask(int inputNb) const
             return false;
         }
     }
-    GroupInput* input = dynamic_cast<GroupInput*>( n->getEffectInstance().get() );
+    EffectInstancePtr effect = n->getEffectInstance();
 
-    if (!input) {
-        return false;
-    }
-    KnobIPtr knob = input->getKnobByName(kNatronGroupInputIsMaskParamName);
-    assert(knob);
-    if (!knob) {
-        return false;
-    }
-    KnobBool* isBool = dynamic_cast<KnobBool*>( knob.get() );
-    assert(isBool);
-
-    return isBool ? isBool->getValue() : false;
+    return actsAsGroupInput(effect.get()) && effect->isGroupInputMask();
 }
 
 void
@@ -1637,8 +1625,7 @@ NodeGroup::notifyNodeDeactivated(const NodePtr& node)
 
     {
         QMutexLocker k(&_imp->nodesLock);
-        GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-        if (isInput) {
+        if (actsAsGroupInput(node->getEffectInstance().get())) {
             bool found = false;
             for (U32 i = 0; i < _imp->inputs.size(); ++i) {
                 NodePtr input = _imp->inputs[i].lock();
@@ -1647,8 +1634,14 @@ NodeGroup::notifyNodeDeactivated(const NodePtr& node)
 
                     thisNode->disconnectInput(i);
 
-
+                    std::vector<int> sourceSlots;
+                    for (U32 j = 0; j < _imp->inputs.size(); ++j) {
+                        if (j != i) {
+                            sourceSlots.push_back((int)j);
+                        }
+                    }
                     _imp->inputs.erase(_imp->inputs.begin() + i);
+                    thisNode->reorderInputSlots(sourceSlots);
                     thisNode->initializeInputs();
                     found = true;
                     break;
@@ -1698,13 +1691,32 @@ NodeGroup::notifyNodeActivated(const NodePtr& node)
     }
 
     NodePtr thisNode = getNode();
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const bool isInput = actsAsGroupInput(effect.get());
 
+    if (isInput) {
+        assignGroupInputOrder(node);
+    }
     {
         QMutexLocker k(&_imp->nodesLock);
-        GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
         if (isInput) {
-            _imp->inputs.push_back(node);
-            _imp->guiInputs.push_back(node);
+            const int order = effect->getGroupInputOrder();
+            std::size_t position = _imp->inputs.size();
+            for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+                if (groupInputOrderLess(order, groupInputOrderOf(_imp->inputs[i].lock()))) {
+                    position = i;
+                    break;
+                }
+            }
+            if (position < _imp->inputs.size()) {
+                std::vector<int> sourceSlots;
+                for (std::size_t i = 0; i <= _imp->inputs.size(); ++i) {
+                    sourceSlots.push_back((i < position) ? (int)i : ((i == position) ? -1 : (int)i - 1));
+                }
+                thisNode->reorderInputSlots(sourceSlots);
+            }
+            _imp->inputs.insert(_imp->inputs.begin() + position, node);
+            _imp->guiInputs = _imp->inputs;
             thisNode->initializeInputs();
         }
         GroupOutput* isOutput = dynamic_cast<GroupOutput*>( node->getEffectInstance().get() );
@@ -1743,11 +1755,85 @@ NodeGroup::notifyInputMaskStateChanged(const NodePtr& /*node*/)
 }
 
 void
+NodeGroup::assignGroupInputOrder(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const int order = effect->getGroupInputOrder();
+    int highest = -1;
+    bool taken = false;
+    {
+        QMutexLocker k(&_imp->nodesLock);
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            const NodePtr input = _imp->inputs[i].lock();
+            if (!input || (input == node)) {
+                continue;
+            }
+            const int other = groupInputOrderOf(input);
+            highest = std::max(highest, other);
+            taken = taken || ((order >= 0) && (other == order));
+        }
+    }
+    if ((order < 0) || taken) {
+        effect->setGroupInputOrder(highest + 1);
+    }
+}
+
+void
+NodeGroup::notifyInputOrderChanged(const NodePtr& node)
+{
+    NodePtr thisNode = getNode();
+
+    {
+        QMutexLocker k(&_imp->nodesLock);
+        std::vector<int> sourceSlots;
+        bool tracked = false;
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            sourceSlots.push_back((int)i);
+            tracked = tracked || (_imp->inputs[i].lock() == node);
+        }
+        if (!tracked) {
+            return;
+        }
+        std::vector<int> orders;
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            orders.push_back(groupInputOrderOf(_imp->inputs[i].lock()));
+        }
+        std::stable_sort(sourceSlots.begin(), sourceSlots.end(), [&orders](int a, int b) {
+            return groupInputOrderLess(orders[a], orders[b]);
+        });
+        bool moved = false;
+        for (std::size_t i = 0; i < sourceSlots.size(); ++i) {
+            moved = moved || (sourceSlots[i] != (int)i);
+        }
+        if (!moved) {
+            return;
+        }
+        std::vector<NodeWPtr> reordered;
+        for (std::size_t i = 0; i < sourceSlots.size(); ++i) {
+            reordered.push_back(_imp->inputs[sourceSlots[i]]);
+        }
+        _imp->inputs = reordered;
+        _imp->guiInputs = reordered;
+        thisNode->reorderInputSlots(sourceSlots);
+        thisNode->initializeInputs();
+    }
+    LoopEnd::onGraphChanged();
+    const NodesWList& outputs = thisNode->getOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        if (!output) {
+            continue;
+        }
+        int idx = output->getInputIndex(thisNode.get());
+        assert(idx != -1);
+        output->onInputChanged(idx);
+    }
+}
+
+void
 NodeGroup::notifyNodeNameChanged(const NodePtr& node)
 {
-    GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-
-    if (isInput) {
+    if (actsAsGroupInput(node->getEffectInstance().get())) {
         getNode()->initializeInputs();
     }
     // A group with a result of its own may name what it produces after the nodes inside.
@@ -3472,7 +3558,6 @@ exportGroupInternal(int indentLevel,
             // see https://github.com/MrKepzie/Natron/issues/1452
             WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setScriptName(") + ESC( (*it)->getScriptName_mt_safe() ) + QString::fromUtf8(")") );
         }
-        WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setLabel(") + ESC( (*it)->getLabel_mt_safe() ) + QString::fromUtf8(")") );
         double x, y;
         (*it)->getPosition(&x, &y);
         double w, h;
@@ -3503,8 +3588,8 @@ exportGroupInternal(int indentLevel,
             for (std::list<NodePtr> ::iterator it2 = children.begin(); it2 != children.end(); ++it2) {
                 if ( (*it2)->isActivated() ) {
                     WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode = ") + nodeNameInScript + QString::fromUtf8(".createChild()") );
-                    WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setScriptName(\"") + QString::fromUtf8( (*it2)->getScriptName_mt_safe().c_str() ) + QString::fromUtf8("\")") );
-                    WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setLabel(\"") + QString::fromUtf8( (*it2)->getLabel_mt_safe().c_str() ) + QString::fromUtf8("\")") );
+                    WRITE_INDENT(indentLevel);
+                    WRITE_STRING(QString::fromUtf8("lastNode.setScriptName(\"") + QString::fromUtf8((*it2)->getScriptName_mt_safe().c_str()) + QString::fromUtf8("\")"));
                     exportAllNodeKnobs(indentLevel, *it2, ts);
                     WRITE_INDENT(indentLevel); WRITE_STRING( nodeNameInScript + QString::fromUtf8(".") + QString::fromUtf8( (*it2)->getScriptName_mt_safe().c_str() ) + QString::fromUtf8(" = lastNode") );
                     WRITE_INDENT(indentLevel); WRITE_STRING("del lastNode");

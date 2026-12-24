@@ -24,13 +24,13 @@ Nodes built from a network of other nodes (`NetworkBuilder` subclasses, for exam
 
 ## Phase 922.1: Fix once in the core
 
-- [ ] M922.P1.T1 — Move the Node page after a NetworkBuilder's own pages
+- [x] M922.P1.T1 — Move the Node page after a NetworkBuilder's own pages (ce1a35d7a1)
   - files: `Engine/Node.cpp` (`initializeKnobs` ~5279, `initializeDefaultKnobs` ~5113), `Engine/Nodes/Geometry/GeoKernelGraph.cpp` (`initializeKnobs` ~208, on the M482 branch), `Engine/Nodes/Network/Kernel/KernelGroup.cpp` if it has the workaround
   - approach: after the `effectIsGroup` plugin-knob call, if the effect is a `NetworkBuilder`, move the Node page's entry in the knob list to follow the last page the builder created, using the same knob-list calls GeoKernelGraph uses. Drop GeoKernelGraph's special case in the same change (once M482 is merged, or in the M482 branch if it is still open; coordinate through the plan, not by editing that branch here).
   - verify: new gtest in `Tests/Scene/USDMaterialBuilder_Test.cpp`: creating a USDMaterialBuilder, the first knob in its list is its Controls page (`getKnobs()` order, first `KnobPage`), and the Node page is still present with its Export as PyPlug button. A second case with a generic NetworkBuilder test double if one exists. The bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - size: M
 
-- [ ] M922.P1.T2 — GUI check: builder panels open on Controls
+- [x] M922.P1.T2 — GUI check: builder panels open on Controls (ce1a35d7a1)
   - files: new `Tests/gui/m922_networkbuilder_panel_page.py`
   - approach: create a USDMaterialBuilder (and a GeoKernelGraph once M482 is in), open each panel, and check that the current tab is Controls by reading the tab widget's current index through the panel's Python-visible page list or the test harness helper that other scripts use. Take one Xvfb screenshot per node for the user (share each as its own file).
   - verify: passes under Xvfb locally or through a remote `--gui` gate run.

@@ -70,6 +70,8 @@
 #include "Engine/Optics/Prescription.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RenderScheduler.h"
+#include "Engine/TLSHolder.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -3362,7 +3364,15 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         LensRunTally tally(fixedWords * sizeof(uint32_t), limit);
         const BokehShapeParams shape = params.shape;
         const uint64_t imageHash = image ? BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height) : 0;
-        parallelForOnGlobalPool((int)count, appPTR->getNCPUsAvailableForEffect(), [&](int item) {
+        RenderCancellation cancel(io.aborted);
+        const std::function<bool()> cancelled = [&cancel]() { return cancel.check(); };
+        int nThreads = appPTR->getNCPUsAvailableForEffect();
+        std::shared_ptr<void> threadLease;
+        if (AppTLS::isRunningScheduledTask()) {
+            // A region task runs with a budget of one thread, which would build every kernel in turn on it.
+            threadLease = appPTR->getRenderScheduler()->leaseCpuThreads(&nThreads);
+        }
+        parallelForCancellable((int)count, nThreads, cancel, [&](int item) {
             if (tally.over()) {
                 return;
             }
@@ -3379,7 +3389,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             radii(params, context, sliceList[k].coc, lens.groupScale(group), &rx, &ry);
             if (traced) {
                 const std::pair<double, double> r(rx, ry);
-                built[(std::size_t)item] = tracedSliceRuns(params, context, *table, lens, *cache, sliceList[k], r, group, i, j);
+                built[(std::size_t)item] = tracedSliceRuns(params, context, *table, lens, *cache, sliceList[k], r, group, i, j, cancelled);
                 if (built[(std::size_t)item]) {
                     int capX = 0;
                     int capY = 0;
@@ -3394,7 +3404,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             }
             tally.add(k, built[(std::size_t)item]);
         });
-        if (tally.over()) {
+        threadLease.reset();
+        if (cancel.check() || tally.over()) {
             return eStatusFailed;
         }
         for (std::size_t k = 0; k < sliceList.size(); ++k) {

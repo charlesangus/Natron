@@ -470,6 +470,9 @@ struct PassGpuIO {
     EdgeMode maskEdgeMode = EdgeMode::Black;
     // GpuRenderArgs::continuationState, for an effect whose GPU path renders after its render continuation.
     std::shared_ptr<const void> continuationState;
+    // True once the render is aborted, for a recorder doing long host work before its dispatches; only asked on the
+    // recording thread. Empty where nothing aborts the recording.
+    std::function<bool()> aborted;
 
     explicit PassGpuIO(gpu::GpuRecordContext& ctx)
         : context(ctx)

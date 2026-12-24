@@ -54,6 +54,7 @@
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/FrontFilterKnobs.h"
+#include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
@@ -1079,7 +1080,99 @@ TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
     EXPECT_LT(result.largestBatchWork, 2 * kBatchWork) << "a command buffer held a whole gather";
     EXPECT_LE(result.liveAfter, result.liveBefore) << "the aborted render still holds pool buffers";
 }
+
+// The GPU builds every traced kernel on the host before its first dispatch, which at large sizes
+// takes minutes: an abort once the first kernel is built stops the build, leaving kernels for the
+// next frame to build.
+TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+    // An aspect ratio no other case uses, so that none of its kernels is in the shared cache.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 1.37 }));
+    ASSERT_TRUE(rendersOnGpu(zdefocus));
+
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+    const std::size_t before = cache->buildCount();
+    const AbortedFrameResult result = renderFrameAbortedWhen(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, [&cache, before]() {
+        return cache->buildCount() > before;
+    });
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    ASSERT_TRUE(result.fired) << "the frame built no traced kernel";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_FALSE(result.hasPlanes);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    const std::size_t builtBeforeTheAbortEnded = cache->buildCount();
+
+    const EndToEndResult clean = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime);
+    ASSERT_TRUE(clean.ok) << clean.error;
+    EXPECT_TRUE(clean.ranInRegion(zdefocus));
+    EXPECT_GT(cache->buildCount(), builtBeforeTheAbortEnded) << "the aborted frame built every kernel";
+    ASSERT_EQ(clean.cpu.size(), clean.gpu.size());
+    const ImageDiff diff = compareImages(clean.cpu, clean.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
 #endif // NATRON_HAVE_GPU
+
+// The traced kernels the GPU builds on as many threads as the scheduler leases it are the ones a
+// single thread builds, so the frame is the same to the bit.
+TEST_F(NativeZDefocusGpuTest, TracedKernelsBuiltOnOneThreadGiveTheSamePixelsAsOnMany)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 1.23 }));
+
+    struct ThreadsPerEffectGuard {
+        int saved = 0;
+        ThreadsPerEffectGuard()
+        {
+            int toRender = 0;
+            appPTR->getNThreadsSettings(&toRender, &saved);
+        }
+        ~ThreadsPerEffectGuard()
+        {
+            appPTR->setNThreadsPerEffect(saved);
+        }
+    } guard;
+
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+    LensTrace::LensTableCache& tables = LensTrace::LensTableCache::global();
+    std::vector<float> frames[2];
+    for (int pass = 0; pass < 2; ++pass) {
+        appPTR->setNThreadsPerEffect((pass == 0) ? 1 : guard.saved);
+        // A table traced again has a new serial, so its kernels are built afresh rather than read
+        // from the shared cache.
+        tables.clear();
+        const std::size_t before = cache->buildCount();
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << result.error;
+        EXPECT_TRUE(result.ranInRegion(zdefocus)) << "pass " << pass;
+        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << "pass " << pass;
+        EXPECT_GT(cache->buildCount(), before) << "pass " << pass << " built no kernel";
+        frames[pass] = result.gpu;
+    }
+    ASSERT_EQ(frames[0].size(), frames[1].size());
+    ASSERT_FALSE(frames[0].empty());
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < frames[0].size(); ++i) {
+        differing += (std::bit_cast<std::uint32_t>(frames[0][i]) != std::bit_cast<std::uint32_t>(frames[1][i])) ? 1 : 0;
+    }
+    EXPECT_EQ(0u, differing);
+}
 
 // Opt-in with NATRON_ZDEFOCUS_4K=1: a 4K traced render at Max Size 256 runs wholly on the GPU,
 // with no CPU fallback, and matches the CPU render within the parity bound.

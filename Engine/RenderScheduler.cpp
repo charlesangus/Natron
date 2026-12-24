@@ -1265,6 +1265,12 @@ RenderScheduler::leaseCpuFallback(int* budget)
     });
 }
 
+std::shared_ptr<void>
+RenderScheduler::leaseCpuThreads(int* budget)
+{
+    return leaseCpuFallback(budget);
+}
+
 std::size_t
 RenderScheduler::getBytesBudget() const
 {

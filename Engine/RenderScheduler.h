@@ -672,6 +672,13 @@ public:
     static int computeTaskBudget(int poolMax, int running, int ready, int cores, int perEffect);
 
     /**
+     * @brief For a region that does host work of its own while it records, which its budget of one thread would run
+     * serially: counts the caller as a running CPU task until the token it returns is released, and sets *budget to
+     * the threads such a task would get at that moment, as a region's CPU fallback is leased them.
+     **/
+    std::shared_ptr<void> leaseCpuThreads(int* budget);
+
+    /**
      * @brief The global pool priority the tasks of a frame of this priority run at.
      **/
     static int runnablePriority(Priority priority);

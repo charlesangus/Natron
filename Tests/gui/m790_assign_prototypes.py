@@ -273,7 +273,7 @@ try:
                 hits.setdefault(picked[0] if len(picked) == 1 else "", []).append(p)
             yield ("sleep", 0)
         expected = ["%s<%d>" % (INSTANCER, i) for i in range(9)]
-        check(sorted(k for k in hits if k) == sorted(expected), "the grid finds the nine instances and nothing else (%r)"
+        check(sorted(k for k in hits if k) == sorted(expected + [BALL]), "the grid finds the nine instances and the ball, nothing else (%r)"
               % sorted(k for k in hits if k))
         require(all(e in hits for e in expected) and "" in hits, "every instance was found")
         centres = dict((i, centre_of(hits[expected[i]])) for i in range(9))

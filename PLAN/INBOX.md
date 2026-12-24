@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-2. M922 - NetworkBuilder Panels Open On Controls gate 1 (run 51571157225, ce1a35d7a1): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.49 s vs 1 s) failed and passed on retry.
 - **2026-12-24 · test-failure · refs M641** — from natron-executor-3. M641 - Quiet Info Messages gate 51581879834 (review-round fixes): Tests/gui/m641_quiet_info_messages.py 45/47 — after the clean render USDToGeo1's info report (skipped /World/Plain) is not stored on the node (message empty). Real failure, fix in progress. ctest 1703/1703.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 4 (run 51568666813): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
 

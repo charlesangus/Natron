@@ -195,7 +195,7 @@ try:
         QApplication.processEvents()
 
     def show_with_panel(node):
-        yield from show_with_panel(node)
+        show(node)
         ok = yield from gt.wait_viewer_interface(node)
         gt.require(ok, "the viewer interface of %s is up" % node.getLabel())
 

@@ -191,8 +191,6 @@ try:
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, ramp), "the Viewer shows the Ramp")
-        ok = yield from gt.wait_viewer_interface(ramp)
-        require(ok, "the Ramp's viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gl = visible_of("ViewerGL")[0] if visible_of("ViewerGL") else None

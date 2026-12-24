@@ -143,11 +143,17 @@ expectedValue(int x,
     return (float)(x + kSize * y) + 0.25f * (float)plane + 0.5f * (float)channel;
 }
 
+constexpr double kNoWatchTime = -1e300;
+
 struct RenderControl {
     // Render calls wait in render() until this many are in it at once; 0 lets them run straight away.
     std::atomic<int> latchTarget { 0 };
     std::atomic<int> inFlight { 0 };
     std::atomic<int> maxInFlight { 0 };
+    // Frame times to watch; render() calls at them are counted in inFlightAt, and bothTimesInFlight is set once a call at each is in render() together.
+    std::atomic<double> watchTime[2] { { kNoWatchTime }, { kNoWatchTime } };
+    std::atomic<int> inFlightAt[2] { { 0 }, { 0 } };
+    std::atomic<bool> bothTimesInFlight { false };
     std::atomic<int> entered { 0 };
     std::atomic<bool> released { false };
     std::atomic<bool> latchTimedOut { false };
@@ -163,6 +169,9 @@ struct RenderControl {
     {
         latchTarget = 0;
         maxInFlight = 0;
+        watchTime[0] = kNoWatchTime;
+        watchTime[1] = kNoWatchTime;
+        bothTimesInFlight = false;
         entered = 0;
         released = false;
         latchTimedOut = false;
@@ -531,17 +540,36 @@ private:
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         struct InFlight {
-            InFlight()
+            explicit InFlight(double t)
+                : time(t)
             {
                 const int now = ++control().inFlight;
                 ++control().entered;
                 int seen = control().maxInFlight.load();
                 while ((now > seen) && !control().maxInFlight.compare_exchange_weak(seen, now)) {
                 }
+                for (int i = 0; i < 2; ++i) {
+                    if (time == control().watchTime[i].load()) {
+                        ++control().inFlightAt[i];
+                    }
+                }
+                if ((control().inFlightAt[0].load() > 0) && (control().inFlightAt[1].load() > 0)) {
+                    control().bothTimesInFlight = true;
+                }
             }
 
-            ~InFlight() { --control().inFlight; }
-        } inFlight;
+            ~InFlight()
+            {
+                for (int i = 0; i < 2; ++i) {
+                    if (time == control().watchTime[i].load()) {
+                        --control().inFlightAt[i];
+                    }
+                }
+                --control().inFlight;
+            }
+
+            double time;
+        } inFlight(args.time);
 
         waitAtLatch([this]() { return aborted(); });
 
@@ -606,25 +634,7 @@ registerConcurrentPlanesOnce()
 {
     static std::once_flag once;
 
-    std::call_once(once, []() {
-        EffectInstancePtr node(ConcurrentPlanesTestEffect::BuildEffect(NodePtr()));
-        std::map<std::string, void (*)()> functions;
-
-        functions.insert(std::make_pair("BuildEffect", (void (*)())&ConcurrentPlanesTestEffect::BuildEffect));
-        LibraryBinary* binary = new LibraryBinary(functions);
-
-        std::list<std::string> grouping;
-        node->getPluginGrouping(&grouping);
-        QStringList qgrouping;
-        for (std::list<std::string>::iterator it = grouping.begin(); it != grouping.end(); ++it) {
-            qgrouping.push_back(QString::fromUtf8(it->c_str()));
-        }
-
-        Plugin* p = appPTR->registerPlugin(QString(), qgrouping, QString::fromUtf8(node->getPluginID().c_str()), QString::fromUtf8(node->getPluginLabel().c_str()),
-                                           QString::fromUtf8(""), QStringList(), node->isReader(), node->isWriter(), binary, node->renderThreadSafety() == eRenderSafetyUnsafe, node->getMajorVersion(), node->getMinorVersion(), false);
-        p->setLabelWithoutSuffix(Plugin::makeLabelWithoutSuffix(p->getPluginLabel()));
-        p->setOpenGLRenderSupport(node->supportsOpenGLRender());
-    });
+    std::call_once(once, []() { registerTestEffect<ConcurrentPlanesTestEffect>(); });
 }
 
 class PoolSizeGuard {
@@ -1151,8 +1161,6 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
     DisableUnreachableRAMPurging noPurge;
     PoolSizeGuard pool(kPoolSize);
 
-    const int width = kLatchedWidth;
-    const int height = kLatchedHeight;
     const double viewerTime = 2.;
     const double writerTime = 7.;
     NodePtr source = createNode(QString::fromUtf8(kTestPluginIDLatchedRgba));
@@ -1160,7 +1168,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
     ASSERT_TRUE(source && grade);
     ASSERT_TRUE(setKnobValues(grade, kGradeParamGamma, { 1.2, 1.2, 1.2, 1.2 }));
     connectNodes(source, grade, 0, true);
-    const RectI roi(0, 0, width, height);
+    const RectI roi(0, 0, kLatchedWidth, kLatchedHeight);
 
     const auto readPixels = [&roi](const FrameRun& run, std::vector<float>* pixels) {
         const std::map<ImageLayerDesc, ImagePtr> planes = run.future->getRootPlanes();
@@ -1183,7 +1191,6 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
 
     std::vector<float> reference;
     {
-        control().reset();
         FrameRun alone;
         std::string error;
         ASSERT_TRUE(prepareFrame(grade, viewerTime, roi, true, false, &alone, &error)) << error;
@@ -1199,6 +1206,8 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
         clearCaches({ source, grade });
         control().reset();
         control().latchTarget = 2;
+        control().watchTime[0] = viewerTime;
+        control().watchTime[1] = writerTime;
 
         FrameRun viewer;
         FrameRun writer;
@@ -1215,8 +1224,8 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
         const EffectInstance::RenderRoIRetCode writerCode = writer.future->wait();
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, viewerCode);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, writerCode);
-        EXPECT_FALSE(control().latchTimedOut.load()) << "the viewer and writer renders never overlapped: " << renderState();
-        EXPECT_EQ(2, control().maxInFlight.load()) << "the viewer and writer renders did not overlap: " << renderState();
+        ASSERT_FALSE(control().latchTimedOut.load()) << "the viewer and writer renders never overlapped: " << renderState();
+        ASSERT_TRUE(control().bothTimesInFlight.load()) << "the viewer's and the writer's frames were never in render() at once: " << renderState();
 
         std::vector<float> viewerPixels;
         std::vector<float> writerPixels;

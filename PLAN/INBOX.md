@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes gate 2 (run 51652490618, 4014605a0b): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (38506 ms), passed on retry.
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51633854734, fb189fe8cb): Build · release failed linking Tests/Tests — `collect2: ld terminated with signal 9 [Killed]` (runner OOM). Reran failed jobs.
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M907 - Main GUI Script Failures gate 6 (run 51640958217, edb3a01b54): `Tests/gui/m600_viewer_playback.py` failed 2 of 43 (skipped frames; mean frame 51.8 ms vs 46 ms budget on CI llvmpipe). Same two checks failed on the main baseline gate (52.0 ms); timing on software GL, not code.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M895 - Pyro Toolsets gate 1 (run 51635169489, bc9371d9f9): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).

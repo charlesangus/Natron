@@ -3,7 +3,7 @@
 Give every renderer one integration object that holds its facts and behaviour, and move every lookup outside the render loop onto it. Today `isCycles()`, `isMoonRay()`, `isStorm()` and `kRenderDelegateUtilityId` checks are spread over about 20 files, so a renderer the code doesn't know silently gets missing or wrong behaviour. This milestone adds the interface, the registry and a generic integration for unknown renderers, then converts settings, AOVs, support warnings and scene index registration. Behaviour does not change for the four bundled renderers. Line numbers are from origin/main 15c739c11a (2026-12-23); re-check them at claim.
 
 The interface, in `Engine/Nodes/Scene/Renderers/`:
-- `RendererTraits`: plain data. Settings namespaces, samples key, depth convention (window depth or view distance, and the miss value), depth and normal AOV names, normal space, instance-id offset, whether it draws through GL, whether its engine may be destroyed on another thread, highlight cap, deep AOV name and id encoding, volume limits, shader target, material render contexts, whether implicit surfaces need tessellating.
+- `RendererTraits`: plain data. Settings namespaces, samples key, depth convention (window depth or view distance, and the miss value), depth and normal AOV names, normal space, instance-id offset, whether it draws through GL, whether its engine may be destroyed on another thread, highlight cap, deep AOV name and id encoding, volume limits, shader target, material render contexts, whether implicit surfaces need tessellating, and the name USD's scene index registry knows the renderer by.
 - `RendererIntegration`: virtual hooks over the traits, whose base class is the generic renderer. Hydra's own conventions are the defaults.
 - `RendererIntegrations::of(id)`: never null, returns a stable reference, MT-safe.
 
@@ -17,12 +17,14 @@ The interface, in `Engine/Nodes/Scene/Renderers/`:
 - `HydraRenderImpl.cpp`, `USDRender.cpp`, `HydraHandoff.cpp`: M1044 - Render Loop Integrations.
 - Gui and the CI check: M1045 - Viewer Renderer Traits.
 - Data files: M1046 - Renderer Data Files.
+- Shading written by nodes: M1050 - Node Shading Through Integrations. Lights: M1051 - Lights Through Integrations.
 - A binary adapter interface for vendors: none (user, 2026-12-24).
 - Running renderers out of process so a crash can't take the app down: none (user, 2026-12-24).
 
 **Edge cases:**
 - An id with no installed plug-in gets the generic integration; `RenderDelegates::unavailableMessage()` still reports it.
 - Node headers and test mains built under `Py_LIMITED_API` can't include USD (`RenderDelegates.h` says so), so the traits header stays free of USD types, or a USD-free accessor stays in `RenderDelegates.h`.
+- Scene indices are registered by display name, not id: Storm's is `"GL"` and MoonRay's `"Moonray"`, each spelled out in several files. The registry name becomes one trait those files read, and two plug-ins sharing a display name log a warning.
 - `RendererIntegrations::of()` may be called before the plug-in list exists, so making an integration must never load a plug-in.
 
 **Assumptions:**

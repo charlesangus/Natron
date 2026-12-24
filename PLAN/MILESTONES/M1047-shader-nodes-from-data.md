@@ -8,7 +8,7 @@ Let a renderer's data file bring its own shader nodes. A file can point at a sha
 - Shader targets registered at run time: type table, conversions, colour, label and menu group.
 - Output terminals and material settings per registered target.
 - An optional preview mapping for the renderer's surfaces.
-- A renderer's native material context surviving the USD write nodes.
+- Material builder presets supplied by the renderer.
 
 **Out:**
 - Built-in MaterialX translation to a new renderer's native shaders; a renderer that takes MaterialX reads the `mtlx` output itself (user, 2026-12-24).
@@ -41,8 +41,8 @@ Let a renderer's data file bring its own shader nodes. A file can point at a sha
 ## Phase 1047.2: Materials
 
 - [ ] M1047.P2.T1 — Output terminals per registered target
-  - files: `Engine/Nodes/Scene/Shaders/ShaderOutput.{h,cpp}`, `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Engine/Nodes/Scene/USDWriteFiles.cpp`, `Tests/Scene/ShaderOutput_Test.cpp`
-  - approach: build `shaderOutputTerminals()` from the registered targets, adding new ones after the bundled ones, with labels and types from the target. The builder authors each on its material render context. Replace the fixed `{"cycles", "moonray"}` list at `USDWriteFiles.cpp:814` with the registered contexts. The Output node's description must read correctly with any set of renderers.
+  - files: `Engine/Nodes/Scene/Shaders/ShaderOutput.{h,cpp}`, `Engine/Nodes/Scene/USDMaterialBuilder.cpp`, `Tests/Scene/ShaderOutput_Test.cpp`
+  - approach: build `shaderOutputTerminals()` from the registered targets, adding new ones after the bundled ones, with labels and types from the target. The builder authors each on its material render context. Replace the target list at `USDMaterialBuilder.cpp:69` with the registered targets. The Output node's description must read correctly with any set of renderers.
   - verify: `ShaderOutput_Test` and `USDMaterialBuilder*` tests pass unchanged; a network of the test renderer's shaders reaches it, as its stats show.
   - size: L
 
@@ -58,9 +58,15 @@ Let a renderer's data file bring its own shader nodes. A file can point at a sha
   - verify: existing tests pass unchanged; a test renderer surface gives the mapped preview colour in Storm.
   - size: M
 
+- [ ] M1047.P2.T5 — Material builder presets from the integrations
+  - files: `Gui/Resources/PyPlugs/initGui.py`, `Engine/Nodes/Scene/Shaders/ShaderManifest.{h,cpp}`, `Engine/PyAppInstance.{h,cpp}`, `Engine/Nodes/Scene/Renderers/RendererDataFile.cpp`
+  - approach: the preset menu lists four builders by hand (`initGui.py:120-126`). Each shader target instead names its presets (label, object name, surface shader, Output port), a Python call returns them, and the script builds the menu from that. Data files can add presets. An early return from the new binding must not lose the Python error.
+  - verify: the menu shows the same four entries in the same order, checked by the existing GUI script; the test renderer's preset makes a builder with its shader connected.
+  - size: M
+
 - [ ] M1047.P2.T4 — Document the shader section
   - files: `Engine/Nodes/Scene/docs/adding-a-renderer.md`, `Engine/Nodes/docs/shader-manifest.md`, `Engine/Nodes/Scene/docs/USDMaterialBuilder.md`
-  - approach: document the `shaders` and `preview` keys and the manifest format for third parties, with the test renderer's files as the worked example.
+  - approach: document the `shaders`, `presets` and `preview` keys and the manifest format for third parties, with the test renderer's files as the worked example.
   - verify: the documentation gtest that checks every loader key is described passes with the new keys.
   - size: M
 

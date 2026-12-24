@@ -5,7 +5,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 ## Scope
 
 **In:**
-- A Light Group knob (string, empty = none) on USDLight, authoring `inputs:cycles:lightgroup`, which Cycles and Utility both read, plus MoonRay's mapping from P1.T1.
+- A Light Group knob (string, empty = none) on USDLight, authoring the neutral `inputs:lightgroup`, which Utility reads, plus Cycles' `inputs:cycles:lightgroup` and MoonRay's mapping from P1.T1.
 - USDRenderSettings lists the light groups found on its input stage as tickable AOVs per renderer (`cycles:lightgroup:<g>`, `lightgroup:<g>` for Utility, MoonRay's LPE form), alongside M256's checklist.
 - A MoonRay fork change if P1.T1 finds no way to label a light from USD.
 - Docs, ctest coverage, an Xvfb GUI script with screenshots at 1920x1080.
@@ -34,7 +34,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
   - size: M
 - [ ] M781.P1.T2 — hdMoonray reads the light group as the light's label (only if P1.T1 needs it)
   - files: hdMoonray fork light sync, openmoonray super-repo submodule pointer, `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`), `Tests/Scene/USDRenderMoonRay_Test.cpp`
-  - approach: Map `inputs:cycles:lightgroup` (or a `moonray:label` input if one is closer to upstream) onto the RDL light's `label`. Commit to the hdMoonray fork's Natron branch, bump the submodule in `charlesangus/openmoonray` `natron/v2026.29.1`, and re-pin per `tools/ci/local/README.md`. If P1.T1 found an existing path, check this task off as not needed and record that.
+  - approach: Map `inputs:lightgroup` (or a `moonray:label` input if one is closer to upstream) onto the RDL light's `label`. Commit to the hdMoonray fork's Natron branch, bump the submodule in `charlesangus/openmoonray` `natron/v2026.29.1`, and re-pin per `tools/ci/local/README.md`. If P1.T1 found an existing path, check this task off as not needed and record that.
   - verify: on the rebuilt image, P1.T1's test passes with the group attribute alone.
   - size: M
 
@@ -42,7 +42,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 
 - [ ] M781.P2.T1 — Light Group knob on USDLight
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
-  - approach: A `lightGroup` string knob ("Light Group") after the common inputs, on every type, authoring `inputs:cycles:lightgroup` when non-empty, plus the MoonRay attribute from P1.T1 if it differs. Not animatable.
+  - approach: A `lightGroup` string knob ("Light Group") after the common inputs, on every type, authoring `inputs:lightgroup` and `inputs:cycles:lightgroup` when non-empty, plus the MoonRay attribute from P1.T1 if it differs. Write them through one function, which M1051 - Lights Through Integrations later moves into the renderers' integrations. Not animatable.
   - verify: ctest USDLight: empty authors nothing; a name authors the attribute(s); a Cycles render with two grouped lights gives two `cycles:lightgroup:*` layers that sum to the beauty's direct light.
   - size: M
 - [ ] M781.P2.T2 — Stage light groups in the USDRenderSettings AOV checklist
@@ -60,3 +60,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
   - size: M
 
 **Verification gate:** build and ctest green (USDLight, USDRenderSettings, USDRenderCycles, USDRenderMoonRay with `NATRON_TEST_REQUIRE_MOONRAY=1`, Utility AOV tests) on the image carrying any new MoonRay pin; the M781 GUI script passes under Xvfb with screenshots approved by the user.
+
+## Decisions
+
+- 2026-12-24 — `inputs:lightgroup` is the shared attribute, with each renderer's own written beside it (user): a renderer's private name shouldn't be the format every other renderer reads.

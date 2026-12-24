@@ -1,11 +1,11 @@
 # M1048 - MaterialX Projection And Volumes
 
-Give renderers without a hand-written version of USDProject3D and USDVolumeMaterial one written in MaterialX, and let data-file renderers use live node textures. Today both nodes author shading for Storm, Cycles and MoonRay only, so any other renderer gets a default surface with no warning. Line numbers are from origin/main 15c739c11a (2026-12-23); re-check them at claim.
+Give renderers with no shading hook of their own a MaterialX version of USDProject3D and USDVolumeMaterial, and let data-file renderers use live node textures. Today both nodes author shading for Storm, Cycles and MoonRay only, so any other renderer gets a default surface with no warning. Line numbers are from origin/main 15c739c11a (2026-12-23); re-check them at claim.
 
 ## Scope
 
 **In:**
-- A MaterialX projection network and a MaterialX volume network, authored beside the native ones.
+- A MaterialX projection network and a MaterialX volume network, written from the neutral descriptions of M1050 - Node Shading Through Integrations beside the native ones.
 - Live textures in a data-file renderer's texture inputs, when it reads images through OpenImageIO.
 - A node warning naming each renderer in use that can't show the node's result.
 
@@ -15,7 +15,7 @@ Give renderers without a hand-written version of USDProject3D and USDVolumeMater
 - Projection for a renderer that takes neither MaterialX nor a native network.
 
 **Edge cases:**
-- Storm also reads the `mtlx` context and may prefer it over the universal output both nodes use for it now. The Storm network must therefore also be authored where Storm looks first, and a test must prove Storm's image is unchanged.
+- Storm reads the `glslfx` and `mtlx` contexts before the universal one, which USDProject3D uses for it now. Storm's projection hook must therefore write `glslfx`, and a test must prove Storm's image is unchanged.
 - A material with a native Cycles or MoonRay network keeps it: `MtlxSceneIndex` already leaves an authored native context alone.
 - Anything MaterialX can't express (per-stop volume emission ramps, for example) is approximated, and named in the node's warning only when that renderer is used.
 
@@ -26,16 +26,16 @@ Give renderers without a hand-written version of USDProject3D and USDVolumeMater
 ## Phase 1048.1: Projection
 
 - [ ] M1048.P1.T1 — MaterialX network for camera projection
-  - files: `Engine/Nodes/Scene/USDProject3D.cpp`, `Engine/Nodes/Scene/SceneProjectionCameras.{h,cpp}`, `Tests/Scene/USDProject3DMtlx_Test.cpp` (new), `Tests/CMakeLists.txt`
-  - approach: add a `MtlxNetwork` beside `CyclesNetwork` (`:222`) and `MoonRayNetwork` (`:428`), with the same projector maths from standard nodedefs (position, geompropvalue for the per-placement frame and reference points, dot products, image) and an unlit surface on the `mtlx` context. Match the frustum, backface and outside-the-frame behaviour of the Cycles version. Author Storm's network where Storm looks first.
+  - files: `Engine/Nodes/Scene/Renderers/MtlxShading.{h,cpp}` (new), `Engine/Nodes/Scene/Renderers/StormIntegration.cpp`, `Engine/Nodes/Scene/USDProject3D.cpp`, `Tests/Scene/USDProject3DMtlx_Test.cpp` (new), `Tests/CMakeLists.txt`
+  - approach: write the projection description as MaterialX, with the same projector maths as the Cycles hook from standard nodedefs (position, geompropvalue for the per-placement frame and reference points, dot products, image) and an unlit surface on the `mtlx` context. Match the frustum, backface and outside-the-frame behaviour of the Cycles version. Move Storm's network to the `glslfx` output.
   - verify: gtest — with the native Cycles network removed, Cycles renders the MaterialX one within a small tolerance of the native image, for a moving camera, an instanced mesh and a deforming mesh; Storm's image reference is unchanged.
   - size: L
 
 ## Phase 1048.2: Volumes
 
 - [ ] M1048.P2.T1 — MaterialX network for volume materials
-  - files: `Engine/Nodes/Scene/USDVolumeMaterial.{h,cpp}`, `Tests/Scene/USDVolumeMaterialMtlx_Test.cpp` (new), `Tests/CMakeLists.txt`
-  - approach: beside the per-renderer branches (`:505-625`), author a MaterialX volume with density, colour, absorption, anisotropy and emission from the named grids. Use the volume nodedefs the Cycles backend maps. If it can't read a grid through geompropvalue, test on the authored network and record the gap here. Keep Storm on its own network, as for projection.
+  - files: `Engine/Nodes/Scene/Renderers/MtlxShading.{h,cpp}`, `Engine/Nodes/Scene/USDVolumeMaterial.cpp`, `Tests/Scene/USDVolumeMaterialMtlx_Test.cpp` (new), `Tests/CMakeLists.txt`
+  - approach: write the volume description as a MaterialX volume with density, colour, absorption, anisotropy and emission from the named grids. Use the volume nodedefs the Cycles backend maps. If it can't read a grid through geompropvalue, test on the authored network and record the gap here. Keep Storm on its own network, as for projection.
   - verify: gtest — the authored network passes MaterialX validation and binds the right grid names; with the native network removed, Cycles draws a visible volume of similar density; Storm's, Cycles' and MoonRay's own references are unchanged.
   - size: L
 

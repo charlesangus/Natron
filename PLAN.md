@@ -756,7 +756,7 @@ future core work has solid ground to build on.
 | M642 | Pause At Loop Wrap | done | - | natron-executor-3 | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |
 | M643 | AdjustBBox Zero Pixels Fix | done | - | natron-executor-4 | E3 |  | | [M643-adjustbbox-zero-pixels-fix.md](PLAN/MILESTONES/M643-adjustbbox-zero-pixels-fix.md) |
 | M644 | MoonRay Subdivision Holes | todo | M554 |  | E9 | F55 | | [M644-moonray-subdivision-holes.md](PLAN/MILESTONES/M644-moonray-subdivision-holes.md) |
-| M645 | Aurora Delegate Evaluation | todo | M1045, M1046, M1048 |  | E34 |  | | [M645-aurora-delegate-evaluation.md](PLAN/MILESTONES/M645-aurora-delegate-evaluation.md) |
+| M645 | Aurora Delegate Evaluation | todo | M1052 |  | E34 |  | | [M645-aurora-delegate-evaluation.md](PLAN/MILESTONES/M645-aurora-delegate-evaluation.md) |
 | M646 | Template Node And Versioning | done | M103, M104 | | E12 | F33 | | [M646-template-node-and-versioning.md](PLAN/MILESTONES/M646-template-node-and-versioning.md) |
 | M647 | Template Compare Layout | done | M104 | | E12 | F33 | | [M647-template-compare-layout.md](PLAN/MILESTONES/M647-template-compare-layout.md) |
 | M648 | Cycles Live Volume Refresh | done | M554 | | E9 | F1 | | [M648-cycles-live-volume-refresh.md](PLAN/MILESTONES/M648-cycles-live-volume-refresh.md) |
@@ -1097,9 +1097,9 @@ future core work has solid ground to build on.
 | M1035 | Edit Mode Readout And Ruler | todo | M1034 |  | E10 | F65 |  | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
 | M1036 | Knob Label Gestures | todo | M1034 |  | E10 | F65 |  | [M1036-knob-label-gestures.md](PLAN/MILESTONES/M1036-knob-label-gestures.md) |
 | M1037 | Edit Mode Pie Menu | todo | M1034 |  | E10 | F65 |  | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |
-| M1038 | Storm Light Filters | todo | M779 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
-| M1039 | Cycles Light Filters | todo | M779 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
-| M1040 | Nucleon Utility Light Filters | todo | M779 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
+| M1038 | Storm Light Filters | todo | M1051 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
+| M1039 | Cycles Light Filters | todo | M1051 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
+| M1040 | Nucleon Utility Light Filters | todo | M1051 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
 | M1041 | USD Light Filter Follow-Ups | todo | M779 |  | E27 |  |  | [M1041-usd-light-filter-follow-ups.md](PLAN/MILESTONES/M1041-usd-light-filter-follow-ups.md) |
 | M1042 | Renderer Integration Registry | todo | - |  | E34 | F66 |  | [M1042-renderer-integration-registry.md](PLAN/MILESTONES/M1042-renderer-integration-registry.md) |
 | M1043 | Test Renderer | todo | M1042 |  | E34 | F66 |  | [M1043-test-renderer.md](PLAN/MILESTONES/M1043-test-renderer.md) |
@@ -1107,8 +1107,11 @@ future core work has solid ground to build on.
 | M1045 | Viewer Renderer Traits | todo | M1044 |  | E34 | F66 |  | [M1045-viewer-renderer-traits.md](PLAN/MILESTONES/M1045-viewer-renderer-traits.md) |
 | M1046 | Renderer Data Files | todo | M1044 |  | E34 | F66 |  | [M1046-renderer-data-files.md](PLAN/MILESTONES/M1046-renderer-data-files.md) |
 | M1047 | Shader Nodes From Data | todo | M1046 |  | E34 | F66 |  | [M1047-shader-nodes-from-data.md](PLAN/MILESTONES/M1047-shader-nodes-from-data.md) |
-| M1048 | MaterialX Projection And Volumes | todo | M1046 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
+| M1048 | MaterialX Projection And Volumes | todo | M1046, M1050 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
 | M1049 | Search Path Colour File Gaps | todo |  |  |  |  |  | [M1049-search-path-colour-file-gaps.md](PLAN/MILESTONES/M1049-search-path-colour-file-gaps.md) |
+| M1050 | Node Shading Through Integrations | todo | M1042, M1043 |  | E34 | F66 |  | [M1050-node-shading-through-integrations.md](PLAN/MILESTONES/M1050-node-shading-through-integrations.md) |
+| M1051 | Lights Through Integrations | todo | M1046, M567, M778, M779, M781, M782 |  | E34 | F66 |  | [M1051-lights-through-integrations.md](PLAN/MILESTONES/M1051-lights-through-integrations.md) |
+| M1052 | Renderer Capabilities And Conformance | todo | M1045, M1047, M1048, M1050, M1051 |  | E34 | F66 |  | [M1052-renderer-capabilities-and-conformance.md](PLAN/MILESTONES/M1052-renderer-capabilities-and-conformance.md) |
 
 # Epics
 
@@ -1218,7 +1221,7 @@ future core work has solid ground to build on.
 | F63 | Keyer Follow-ups | open |  |  | feature/f63-keyer-follow-ups | Add the Polyhedral Keyer and make keyers handle infinite and NaN pixels, accepted in one UAT. |
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | open |  |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
-| F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
+| F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
 

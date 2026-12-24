@@ -11,6 +11,7 @@ Take renderer names out of the GUI, then make CI reject new ones. `Gui/SceneView
 **Out:**
 - Merging Storm's GL drawing path with the background path. Storm keeps its own path, chosen by a trait.
 - New viewer features.
+- Checking for renderer strings such as `"cycles_math"`: M1052 - Renderer Capabilities And Conformance widens the check once the nodes are clean.
 
 **Edge cases:**
 - Storm-only features (live paint, the native geometry scene index, paced filling) each test their own named capability, so another GL renderer doesn't get them by accident.

@@ -1194,7 +1194,7 @@ LensDistortion::sceneModel(double time,
     const AppInstancePtr app = getApp();
     const double framesPerSecond = app ? app->getProjectFrameRate() : 0.;
     const SceneLensSource::Resolved resolved = SceneLensSource::resolveInput(getInput(kLensDistortionInputScene), time, view, framesPerSecond,
-                                                                             _camera.getPath(), lensId, frame, &_sceneCache);
+                                                                             _camera.getPath(), lensId, frame, &_sceneCache, [this]() { return aborted(); });
     switch (resolved.status) {
     case SceneLensSource::Resolved::eStatusModel:
         postSceneMessage(eMessageTypeWarning, resolved.message);

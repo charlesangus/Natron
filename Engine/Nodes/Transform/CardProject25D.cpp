@@ -1158,13 +1158,16 @@ CardProject25D::buildProjection(const Scenes& scenes,
                                 std::string* error)
 {
     const double fps = getApp()->getProjectFrameRate();
+    const std::function<bool()> isAborted = [this]() { return aborted(); };
+    const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet;
     std::string usedPath;
     std::string cameraError;
     CardProjectMath::Camera render;
     render.frame = frames.output;
     if (!GeoCameraProjection::worldToFrame(scenes.render, settings.renderPath, sampleTime, fps, frameAspect(frames.output), settings.fitMode,
-                                           &render.worldToFrame, &usedPath, &cameraError)) {
-        *error = tr("Render Camera %1 does not resolve: %2").arg(describePath(settings.renderPath)).arg(QString::fromStdString(cameraError)).toStdString();
+                                           &render.worldToFrame, &usedPath, &cameraError, loadSet, isAborted)) {
+        *error = aborted() ? std::string()
+                           : tr("Render Camera %1 does not resolve: %2").arg(describePath(settings.renderPath)).arg(QString::fromStdString(cameraError)).toStdString();
 
         return false;
     }
@@ -1173,8 +1176,9 @@ CardProject25D::buildProjection(const Scenes& scenes,
     CardProjectMath::Camera projector;
     projector.frame = frames.source;
     if (!GeoCameraProjection::worldToFrame(scenes.projection, path, projectionTime, fps, frameAspect(frames.source), settings.fitMode,
-                                           &projector.worldToFrame, &usedPath, &cameraError)) {
-        *error = tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
+                                           &projector.worldToFrame, &usedPath, &cameraError, loadSet, isAborted)) {
+        *error = aborted() ? std::string()
+                           : tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
 
         return false;
     }
@@ -1264,7 +1268,12 @@ CardProject25D::resolveLenses(const Scenes& scenes,
             continue;
         }
         const SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(*side.scene, side.time, fps, side.path, side.lensId, side.frame,
-                                                                                 settings.fitMode, &_lensCache);
+                                                                                 settings.fitMode, &_lensCache, [this]() { return aborted(); });
+        if (resolved.aborted) {
+            error->clear();
+
+            return false;
+        }
         switch (resolved.status) {
         case SceneLensSource::Resolved::eStatusModel:
             *side.active = true;

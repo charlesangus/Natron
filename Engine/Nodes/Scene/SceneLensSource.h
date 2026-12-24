@@ -30,6 +30,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -83,6 +84,9 @@ struct Resolved {
     };
 
     Status status = eStatusPassThrough;
+    // With eStatusError and no message: the caller's render was aborted, which is no error of the
+    // lens. Never cached, as the render replacing it resolves again.
+    bool aborted = false;
     // Set with eStatusMaps. resolveInput() fills liveTextures and frame of maps; after
     // resolveScene() they are the caller's to fill.
     SceneLensMaps::Request maps;
@@ -109,7 +113,9 @@ private:
  * @brief The lens lensId (a SceneLens menu id) names on the camera at cameraPath, or the first
  * camera when cameraPath is empty, in the scene sceneInput gives at time and view, over frame.
  * A missing input, scene or camera, the None choice, a camera with no lens, a lens that is gone
- * and a lens whose model is "none" all pass through. Any thread; evaluates the scene.
+ * and a lens whose model is "none" all pass through. Any thread; evaluates the scene. aborted is
+ * SceneQueryPool::borrow()'s: a render passes its own so that a stage build it waits for does not
+ * hold its abort off.
  **/
 Resolved resolveInput(const EffectInstancePtr& sceneInput,
                       double time,
@@ -118,7 +124,8 @@ Resolved resolveInput(const EffectInstancePtr& sceneInput,
                       const std::string& cameraPath,
                       const std::string& lensId,
                       const LensModels::Frame& frame,
-                      Cache* cache);
+                      Cache* cache,
+                      const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief resolveInput() on an evaluated @p scene. With @p fitMode a HydraRender::FitModeEnum, the
@@ -132,7 +139,8 @@ Resolved resolveScene(const ScenePayload& scene,
                       const std::string& lensId,
                       const LensModels::Frame& frame,
                       int fitMode,
-                      Cache* cache);
+                      Cache* cache,
+                      const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The context a menu refresh searches a scene input on, from the viewer's: what it loads

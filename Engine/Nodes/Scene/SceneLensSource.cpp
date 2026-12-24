@@ -292,7 +292,8 @@ resolveInput(const EffectInstancePtr& sceneInput,
              const std::string& cameraPath,
              const std::string& lensId,
              const LensModels::Frame& frame,
-             Cache* cache)
+             Cache* cache,
+             const std::function<bool()>& aborted)
 {
     Resolved resolved;
     if (!sceneInput) {
@@ -308,11 +309,12 @@ resolveInput(const EffectInstancePtr& sceneInput,
         fail((code == EffectInstance::eRenderRoIRetCodeAborted) ? std::string()
                                                                 : (error.empty() ? std::string("The Scene input failed to evaluate.") : error),
              &resolved);
+        resolved.aborted = (code == EffectInstance::eRenderRoIRetCodeAborted);
 
         return resolved;
     }
 
-    resolved = resolveScene(scene, time, framesPerSecond, cameraPath, lensId, frame, -1, cache);
+    resolved = resolveScene(scene, time, framesPerSecond, cameraPath, lensId, frame, -1, cache, aborted);
     if (resolved.status == Resolved::eStatusMaps) {
         resolved.maps.frame = time;
         resolved.maps.liveTextures = SceneOps::getLiveTextures(scene);
@@ -329,7 +331,8 @@ resolveScene(const ScenePayload& scene,
              const std::string& lensId,
              const LensModels::Frame& frame,
              int fitMode,
-             Cache* cache)
+             Cache* cache,
+             const std::function<bool()>& aborted)
 {
     Resolved resolved;
     if (scene.isEmpty()) {
@@ -359,7 +362,13 @@ resolveScene(const ScenePayload& scene,
     }
 
     std::string error;
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, &error);
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, &error, aborted);
+    if (lease.wasAborted()) {
+        fail(std::string(), &resolved);
+        resolved.aborted = true;
+
+        return resolved;
+    }
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
         fail(error.empty() ? std::string("USD could not compose the camera's scene.") : error, &resolved);

@@ -56,6 +56,7 @@
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 #include "Tests/Scene/SceneTestAuthoring.h"
+#include "Tests/Scene/SlowScenePayloads.h"
 
 NATRON_NAMESPACE_USING
 
@@ -542,129 +543,7 @@ TEST(SceneStageStop, AStopBeforeSyncLeavesThePayloadUnchanged)
 }
 
 namespace {
-typedef std::chrono::steady_clock Clock;
-
-const std::chrono::milliseconds kCancelBound(500);
-// Twice the bound, so that an abort lands well inside the build however the machine's speed varies.
-const std::chrono::milliseconds kMinCompose(1000);
-const std::chrono::milliseconds kAbortAfter(20);
-const std::chrono::seconds kTimeout(120);
-const int kFirstArcs = 1024;
-const int kMaxArcs = 1 << 19;
-const int kGeosPerArc = 4;
-
-long long
-toMs(Clock::duration duration)
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
-}
-
-bool
-waitUntil(const std::function<bool()>& condition)
-{
-    const Clock::time_point deadline = Clock::now() + kTimeout;
-
-    while (!condition()) {
-        if (Clock::now() > deadline) {
-            return false;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-
-    return true;
-}
-
-// In-memory /World/P_<i> prims, each with a payload arc to its own prim of one content layer, as
-// many as it takes for a LoadAll stage to compose them in at least kMinCompose on this machine.
-class SlowPayloads {
-public:
-    static const SlowPayloads& get()
-    {
-        // Leaked: its layers must not be destroyed after OpenUSD's own statics.
-        static const SlowPayloads* payloads = new SlowPayloads;
-
-        return *payloads;
-    }
-
-    ScenePayload payload;
-    int arcs;
-    Clock::duration composeTime;
-
-    std::string describe() const
-    {
-        std::ostringstream text;
-
-        text << arcs << " payload arcs compose in " << toMs(composeTime) << " ms, under the " << kMinCompose.count()
-             << " ms the abort tests need to abort mid-build";
-
-        return text.str();
-    }
-
-    // Whether stage composes every arc's payload.
-    ::testing::AssertionResult isComplete(const PXR_NS::UsdStageRefPtr& stage) const
-    {
-        if (!stage) {
-            return ::testing::AssertionFailure() << "no stage";
-        }
-        for (int i : { 0, arcs / 2, arcs - 1 }) {
-            const std::string path = "/World/P_" + std::to_string(i);
-            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
-            if (!prim || !prim.IsLoaded()) {
-                return ::testing::AssertionFailure() << path << " is not loaded";
-            }
-            if (!stage->GetPrimAtPath(PXR_NS::SdfPath(path + "/Geo_" + std::to_string(kGeosPerArc - 1)))) {
-                return ::testing::AssertionFailure() << path << " lacks its payload's prims";
-            }
-        }
-
-        return ::testing::AssertionSuccess();
-    }
-
-private:
-    SlowPayloads()
-        : arcs(kFirstArcs)
-        , composeTime(Clock::duration::zero())
-    {
-        for (U64 attempt = 1;; ++attempt) {
-            author(attempt);
-            const Clock::time_point start = Clock::now();
-            {
-                SceneStage stage(PXR_NS::UsdStage::LoadAll);
-                stage.sync(payload);
-                composeTime = Clock::now() - start;
-            }
-            if ((composeTime >= kMinCompose) || (arcs >= kMaxArcs)) {
-                break;
-            }
-            arcs *= 2;
-        }
-    }
-
-    void author(U64 attempt)
-    {
-        _content = PXR_NS::SdfLayer::CreateAnonymous("slow_content.usda");
-        _root = PXR_NS::SdfLayer::CreateAnonymous("slow_root.usda");
-        {
-            PXR_NS::SdfChangeBlock block;
-            const PXR_NS::SdfPrimSpecHandle world = PXR_NS::SdfPrimSpec::New(_root, "World", PXR_NS::SdfSpecifierDef, "Xform");
-            for (int i = 0; i < arcs; ++i) {
-                const std::string name = "P_" + std::to_string(i);
-                const PXR_NS::SdfPrimSpecHandle target = PXR_NS::SdfPrimSpec::New(_content, name, PXR_NS::SdfSpecifierDef, "Xform");
-                for (int g = 0; g < kGeosPerArc; ++g) {
-                    const PXR_NS::SdfPrimSpecHandle geo = PXR_NS::SdfPrimSpec::New(target, "Geo_" + std::to_string(g), PXR_NS::SdfSpecifierDef, "Cube");
-                    const PXR_NS::SdfAttributeSpecHandle size = PXR_NS::SdfAttributeSpec::New(geo, "size", PXR_NS::SdfValueTypeNames->Double);
-                    size->SetDefaultValue(PXR_NS::VtValue(1. + g));
-                }
-                const PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfPrimSpec::New(world, name, PXR_NS::SdfSpecifierDef, "Xform");
-                prim->GetPayloadList().Prepend(PXR_NS::SdfPayload(_content->GetIdentifier(), PXR_NS::SdfPath("/" + name)));
-            }
-        }
-        payload = SceneOps::appendLayer(ScenePayload(), _root, 0x9650000 + attempt);
-    }
-
-    PXR_NS::SdfLayerRefPtr _content;
-    PXR_NS::SdfLayerRefPtr _root;
-};
+using namespace SlowSceneTest;
 
 std::function<bool()>
 abortingAt(Clock::time_point when)

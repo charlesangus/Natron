@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,9 @@ namespace GeoCameraProjection {
  * The stage loads @p loadSet's payloads, widened by those on the way to @p cameraPath when it
  * is given; the first camera is looked for among what @p loadSet loads. The default is the set
  * of the evaluation running on the calling thread, every payload outside one.
+ *
+ * @p aborted is SceneQueryPool::borrow()'s: once it answers true while the stage is built, this
+ * fails with *errorMessage untouched.
  **/
 bool worldToFrame(const ScenePayload& scene,
                   const std::string& cameraPath,
@@ -63,7 +67,8 @@ bool worldToFrame(const ScenePayload& scene,
                   std::array<double, 16>* matrix,
                   std::string* usedPath,
                   std::string* errorMessage,
-                  const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet);
+                  const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet,
+                  const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The camera worldToFrame() resolves, as the matrices taking points given in its own
@@ -81,7 +86,8 @@ bool cameraMatrices(const ScenePayload& scene,
                     std::array<double, 16>* cameraToFrame,
                     std::string* usedPath,
                     std::string* errorMessage,
-                    const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet);
+                    const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet,
+                    const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The path of every camera @p loadSet's payloads hold, in traversal order, so that a menu

@@ -28,7 +28,7 @@ Code facts (`origin/main` 15c739c11a, 2026-12-23): about 60 files match `GlobalM
   - approach: shortcut id `colorTrackball` becomes `editMode`, with the description "Edit Mode on the Selected, Hovered or Last-Touched Knob". The preference becomes script name `editModeFeedback`, label "Edit Mode Feedback", with its tooltip reworded to "Edit Mode". Undo labels read "Edit Mode C" and so on. ColorWarp's help and docs say "Edit Mode". Grep all of `Gui`, `Engine`, `Documentation` and `Tests/gui` case-insensitively for "global mode" and "global trackball".
   - verify: `git grep -niE "global (trackball )?mode" -- Engine Gui Documentation Tests/gui` returns nothing user-facing; `syntax-check.py` is clean on the touched files.
   - size: M
-- [ ] M1034.P1.T2 — Call the panel's mode Knob Edit Mode in the UI
+- [x] M1034.P1.T2 — Call the panel's mode Knob Edit Mode in the UI (faafea3078, m1034-edit-mode-rename)
   - files: `Gui/DockablePanel.cpp` (pencil tooltip ~332, menu items ~1951, ~1962), `Gui/NodeSettingsPanel.cpp` (~193), `Gui/KnobEditMode.cpp` (~1753), `Gui/KnobWidgetDnD.cpp` (~294-296), `Tests/gui/m373_edit_mode.py` (`EDIT_ITEM`), `Tests/gui/m70_rfv.py` (`MANAGE_ITEM`), `Tests/gui/knob_edit_common.py`
   - approach: the checkable "Edit parameters" menu item becomes "Knob Edit Mode", the pencil's tooltip starts with "Knob Edit Mode: ", and the drag hints say "a panel in Knob Edit Mode". Update the scripts that look the item up by text. Leave the class and its API alone.
   - verify: `git grep -n "Edit parameters" -- Gui Tests/gui` returns nothing; `m373_edit_mode.py` and `m70_rfv.py` pass in the gate.
@@ -48,3 +48,4 @@ Code facts (`origin/main` 15c739c11a, 2026-12-23): about 60 files match `GlobalM
 
 - 2026-12-23 — **Global mode is renamed Edit Mode, and the panel's mode Knob Edit Mode (user):** the user preferred these to "Adjust Mode", "Drag Mode", "Scrub Mode" and "Dial Mode".
 - 2026-12-23 — Code identifiers follow the UI name (planner): a feature called Edit Mode built from `GlobalMode*` classes would mislead later work, and the fork has no compatibility to keep.
+- 2026-12-24 — The undo label "Edit parameters of <node>" (Engine/PythonUndoCommands.cpp, checked by Tests/UserKnobEdit_Test.cpp) stays (PM): it names the action of editing parameters, not the panel's mode, so P1.T2's verify grep is read as covering the menu item only.

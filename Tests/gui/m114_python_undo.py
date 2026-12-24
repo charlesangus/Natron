@@ -114,13 +114,20 @@ try:
     # ---- panels ----------------------------------------------------------------------------
 
     def panel_of(name):
-        """The settings panel of the node with that script name, found by the label in its
-        header's name field."""
+        """The open settings panel of the node with that script name, found by the label in its
+        header's name field. A node destroyed with an undo command keeps its closed panel, still
+        named after it, and a later node can reuse that name; allWidgets() is unordered, so only
+        a visible panel is taken."""
         node = app.getNode(name)
         if node is None:
             return None
         label = node.getLabel()
         for p in gt.widgets_of("NodeSettingsPanel"):
+            try:
+                if not p.isVisible():
+                    continue
+            except RuntimeError:
+                continue
             for le in p.findChildren(QLineEdit):
                 if gt.class_name(le) == "LineEdit" and le.text() == label:
                     return p
@@ -359,6 +366,7 @@ try:
 
         cb_before = snapshot(cb)
         crop_before = app.getNode(cb).getParam(CROP).get()
+        yield ("until", lambda: panel_of(cb) is not None, POLL_TIMEOUT_S)
         gt.require(show_page(cb, "Controls"), "showed the Controls page of " + cb)
         yield ("sleep", SETTLE_MS)
         yield from type_into_panel(cb, 6)

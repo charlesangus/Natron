@@ -77,10 +77,12 @@ def write_scene(directory):
 
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QModelIndex, Qt
     from PySide6.QtWidgets import QComboBox, QLabel, QTabWidget, QTableView, QToolButton, QTreeView, QWidget
 
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    PRIM_PATH_ROLE = Qt.UserRole + 1
+
+    from guitest import OUT, check, fetch_rows, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     fixture_dir = os.path.realpath(os.path.join(OUT, "m337_spreadsheet_geo"))
     scene_path = write_scene(fixture_dir)
@@ -358,28 +360,37 @@ try:
             return (str(sg.property("natronSceneGraphNode") or "") == node.getScriptName()
                     and not sg.property("natronSceneGraphSwitching"))
 
+        def root_rows():
+            """The tree's top-level rows, asking the model for those it reads lazily."""
+            try:
+                m = hold(tree.model())
+                fetch_rows(m, QModelIndex())
+                return m.rowCount()
+            except RuntimeError:
+                return 0
+
         ok = yield ("until", lambda: follows(grid), POLL_TIMEOUT_S)
         require(ok, "the Scene Graph follows the viewed grid (node %r)" % (scene_graph().property("natronSceneGraphNode"),))
         yield ("sleep", SETTLE_MS)
-        check(tree.model().rowCount() == 0,
-              "native geometry is not listed in the Scene Graph until converted to USD (got %d rows)" % (tree.model().rowCount(),))
+        check(root_rows() == 0,
+              "native geometry is not listed in the Scene Graph until converted to USD (got %d rows)" % (root_rows(),))
 
         to_usd = make("GeoToUSD")
         to_usd.setPosition(200, 240)
         require(to_usd.connectInput(0, grid), "connect the GeoToUSD to the grid")
         view_node(to_usd)
-        ok = yield ("until", lambda: follows(to_usd) and tree.model().rowCount() > 0, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: follows(to_usd) and root_rows() > 0, POLL_TIMEOUT_S)
         if not ok:
             sg = scene_graph()
             report("NOTE scene graph panel: %s, root rows %d" % (", ".join(
                 "%s=%r" % (n, sg.property("natronSceneGraph" + n))
-                for n in ("Follow", "Node", "Pinned", "HasScene", "Switching", "ResetCount")), tree.model().rowCount()))
+                for n in ("Follow", "Node", "Pinned", "HasScene", "Switching", "ResetCount")), root_rows()))
         require(ok, "the Scene Graph lists the grid's scene once converted by the GeoToUSD")
         converted_root = "/" + to_usd.getScriptName()
-        top = str(tree.model().index(0, 0).data(Qt.ToolTipRole) or "")
+        top = str(tree.model().index(0, 0).data(PRIM_PATH_ROLE) or "")
         check(top == converted_root, "the Scene Graph's top prim is the GeoToUSD's root %r (got %r)" % (converted_root, top))
         tree.setCurrentIndex(tree.model().index(0, 0))
-        path = str(tree.model().index(0, 0).data(Qt.ToolTipRole) or "")
+        path = str(tree.model().index(0, 0).data(PRIM_PATH_ROLE) or "")
         sg_sheet = sg_child(QWidget, SCENE_GRAPH_SPREADSHEET)
         sg_message = sg_child(QLabel, SCENE_GRAPH_SPREADSHEET + "Message")
         require(sg_sheet is not None and sg_message is not None, "the Scene Graph Spreadsheet tab has its table")

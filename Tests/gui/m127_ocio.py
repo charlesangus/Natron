@@ -321,19 +321,25 @@ try:
         gt.shot("ocio-panels.png")
 
         # A different view must change the picture.
+        # getOption() gives ids, not labels, so the project default's entry does not say which
+        # view it resolves to, and one of the named views is that same view. Raw differs from
+        # any tone-mapped default, so it is tried first; then the others until one changes it.
         view = param(display, "view")
-        labels = options_of(view)
-        default_name = labels[0]
-        if default_name.startswith("Project default (") and default_name.endswith(")"):
-            default_name = default_name[len("Project default ("):-1]
-        others = [i for i in range(1, len(labels)) if labels[i] != default_name]
-        gt.require(bool(others), "the view menu has a view other than the default %r" % default_name, repr(labels))
-        view.set(labels[others[0]])
-        yield ("sleep", SETTLE_MS * 3)
-        other = viewer_crop()
-        diff = changed_pixels(shown, other)
+        ids = options_of(view)
+        named = [v for v in ids if v != "projectDefault"]
+        gt.require(len(named) >= 2, "the view menu has at least two named views", repr(ids))
+        tried = []
+        diff = -1
+        for name in sorted(named, key=lambda v: v != "Raw"):
+            view.set(name)
+            yield ("sleep", SETTLE_MS * 3)
+            diff = changed_pixels(shown, viewer_crop())
+            tried.append("%s: %d" % (name, diff))
+            if diff >= CHANGED_PIXELS_MIN:
+                break
         check(diff >= CHANGED_PIXELS_MIN,
-              "choosing view %r changes the picture (%d sampled pixels differ)" % (labels[others[0]], diff))
+              "choosing a view other than the default changes the picture (sampled pixels differing, per view: %s)"
+              % ", ".join(tried))
         gt.close_all_panels()
         connect(viewer, 0, checker)
         destroy_all([display, space, checker])

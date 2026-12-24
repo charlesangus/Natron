@@ -18,8 +18,8 @@ TimeLineGui::keyframeMarkerTimes() and, after every step, compares them with the
   - floating: a floating panel shows its keys alongside the top docked panel's, and still follows
     its own visible page;
   - close: closing the panels clears the markers;
-  - sub-tabs: a CornerPin keyed on its To and From sub-tabs, which share one page, shows only the
-    keys of the sub-tab in view, and none while another page is shown.
+  - sub-tabs: a CornerPin keyed on its To Points and From Points sub-tabs, which share one page,
+    shows only the keys of the sub-tab in view, and none while another page is shown.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots of the timeline and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -500,20 +500,20 @@ try:
         require(ok, "the CornerPin keys are set", "%r, %r" % (key_times(to1), key_times(from1)))
         yield from open_panel(pin)
         pin_page = show_first_page(pin)
-        show_subtab(pin, "To")
-        yield from expect("CornerPin on its To sub-tab", PIN_TO_KEYS)
+        show_subtab(pin, "To Points")
+        yield from expect("CornerPin on its To Points sub-tab", PIN_TO_KEYS)
         timeline_shot("m455-cornerpin-to-subtab.png")
-        show_subtab(pin, "From")
-        yield from expect("CornerPin on its From sub-tab", PIN_FROM_KEYS)
+        show_subtab(pin, "From Points")
+        yield from expect("CornerPin on its From Points sub-tab", PIN_FROM_KEYS)
         timeline_shot("m455-cornerpin-from-subtab.png")
-        show_subtab(pin, "To")
-        yield from expect("CornerPin back on its To sub-tab", PIN_TO_KEYS)
+        show_subtab(pin, "To Points")
+        yield from expect("CornerPin back on its To Points sub-tab", PIN_TO_KEYS)
         show_page(pin, "Node")
         yield from expect("CornerPin on its Node page", [])
-        show_subtab(pin, "From")
-        yield from expect("CornerPin's From sub-tab switched while its Node page shows", [])
+        show_subtab(pin, "From Points")
+        yield from expect("CornerPin's From Points sub-tab switched while its Node page shows", [])
         show_page(pin, pin_page)
-        yield from expect("CornerPin back on its %s page, on the From sub-tab" % pin_page, PIN_FROM_KEYS)
+        yield from expect("CornerPin back on its %s page, on the From Points sub-tab" % pin_page, PIN_FROM_KEYS)
         yield from close_panel(pin)
         yield from expect("the CornerPin closed", [])
         faulthandler.cancel_dump_traceback_later()

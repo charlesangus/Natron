@@ -121,7 +121,14 @@ try:
         if guis:
             _held.append(guis[0])
             guis[0].activateWindow()
+        # With input A freed the scene viewport is hidden, so the key goes to the viewer tab,
+        # which receives the input-selection shortcuts either way.
         v = view()
+        if v is None:
+            tabs = [w for w in widgets_of("ViewerTab") if w.isVisible()]
+            require(bool(tabs), "a visible viewer tab receives the key")
+            _held.append(tabs[0])
+            v = tabs[0]
         v.setFocus()
         QApplication.processEvents()
         QTest.keyClick(v, k, modifiers)

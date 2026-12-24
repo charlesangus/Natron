@@ -110,7 +110,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
   - verify: ctest ProjectColorManagement_Test: no tail gives the same cache ID as before; two tails whose cubes have equal size and min/max give different pixels and cache IDs (the collision case); the same tail returns the cached object; the 8-bit path is within one code value of the exact one.
   - size: L
 
-- [ ] M1028.P2.T4 — Refuse misread profiles in OCIOFileTransform
+- [x] M1028.P2.T4 — Refuse misread profiles in OCIOFileTransform
   - files: Engine/Nodes/OCIO/OCIOFileTransform.cpp (`transform` ~68), Engine/Nodes/OCIO/docs/ (the node's page), the node's existing test or new Tests/Native/OCIOFileTransformIcc_Test.cpp
   - approach: For `.icc`, `.icm` and `.pf` files, inspect with `IccProfile` first. Matrix profiles go to OCIO as today. A hybrid, LUT or unsupported profile sets a node error that says which kind it is and that the node reads matrix profiles only. Cache the inspection by path, size and modification time, so a render does not reparse the file. Reload clears it.
   - verify: ctest: a matrix profile gives the same pixels as before; the hybrid gives an error instead of matrix pixels; replacing the file and pressing Reload switches between the two outcomes.

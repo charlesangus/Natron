@@ -45,13 +45,19 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 
 ## Phase 965.2: Consumers pass the abort
 
-- [ ] M965.P2.T1 — Pass `aborted()` at render-time borrows and treat an abort as an abort
+- [x] M965.P2.T1 — Pass `aborted()` at render-time borrows and treat an abort as an abort
   - files: `Engine/Nodes/Scene/USDRender.cpp` (~1104-1110, ~1163-1172, ~2431), `GeoCameraProjection.cpp` (~63, ~174), `USDLensDistortion.cpp` (~438), `SceneLensSource.{h,cpp}` (~114, ~128, ~362; add an `aborted` argument, skip the cache on abort), `Engine/Nodes/Transform/LensDistortion.cpp` (~1196), `Engine/Nodes/Transform/CardProject25D.cpp` (~1266)
   - approach: pass `[this]() { return aborted(); }`. When the lease was aborted, return the render's aborted status with no persistent message and no cached `Resolved`.
   - verify: USDRender and LensDistortion tests that abort a render during a slow stage load and check it returns within the bound and posts no error. Same gtest constraints. `--ctest-regex "SceneQueryPool|USDRender_|LensDistortion"`.
   - size: M
 
-**Verification gate:** one remote `build.sh fast --tests --ctest-regex "SceneQueryPool|SceneLoadSet|USDRender|LensDistortion|GeoCameraProjection|USDLensDistortion"` green, then PR CI green (debug asserts).
+- [ ] M965.P2.T2 — Remaining render-time borrows pass `aborted()`
+  - files: `Engine/Nodes/Scene/DeepWorldPosition.cpp`, `GeoUVProject.cpp`, `ParticleRender.cpp`, `USDProjectUV.cpp`, `Engine/Nodes/Transform/CardProject25D.cpp` (other `worldToFrame`/`cameraMatrices` callers, ~849, ~2672), `GeoCameraProjection::cameraPaths` if a render calls it
+  - approach: same as P2.T1 — pass the render's `aborted()` into each render-time `borrow` (directly or via the GeoCameraProjection/SceneLensSource `aborted` arguments); on an aborted lease return the aborted status, post no message, cache nothing. Authoring/menu borrows keep the default.
+  - verify: P2.T1's gate; syntax check of touched TUs.
+  - size: M
+
+**Verification gate:** one remote `build.sh fast --tests --ctest-regex "SceneQueryPool|SceneLoadSet|SceneStage|USDRender|LensDistortion|GeoCameraProjection|USDLensDistortion|LiveTexture|USDWrite|CardProject|DeepWorldPosition|GeoUVProject|ParticleRender|USDProjectUV"` green, then PR CI green (debug asserts).
 
 ## Decisions
 

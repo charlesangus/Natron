@@ -1020,7 +1020,7 @@ future core work has solid ground to build on.
 | M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | done | - | natron-executor-7 | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |
 | M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
-| M965 | Cancellable Scene Stage Borrowing | todo | - |  | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
+| M965 | Cancellable Scene Stage Borrowing | doing | - | natron-executor-4 | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
 | M966 | Graph VDB Map Export Follow-ups | todo | M897 |  | E22 |  |  | [M966-graph-vdb-map-export-follow-ups.md](PLAN/MILESTONES/M966-graph-vdb-map-export-follow-ups.md) |
 | M967 | Project Path Change Invalidates Anchored Nodes | todo | M569 |  | E27 |  |  | [M967-project-path-change-invalidates-anchored-nodes.md](PLAN/MILESTONES/M967-project-path-change-invalidates-anchored-nodes.md) |
 | M968 | hdMoonray Releases Dropped Volume Maps | todo | M897 |  | E22 |  |  | [M968-hdmoonray-releases-dropped-volume-maps.md](PLAN/MILESTONES/M968-hdmoonray-releases-dropped-volume-maps.md) |
@@ -1071,7 +1071,7 @@ future core work has solid ground to build on.
 | M1007 | GeoKernelGraph Refreshes Uncooked | todo | M488 |  | E25 |  |  | [M1007-geokernelgraph-refreshes-uncooked.md](PLAN/MILESTONES/M1007-geokernelgraph-refreshes-uncooked.md) |
 | M1008 | Scene Render Errors Reach evaluateScene | todo | - |  | E9 |  |  | [M1008-scene-render-errors-reach-evaluatescene.md](PLAN/MILESTONES/M1008-scene-render-errors-reach-evaluatescene.md) |
 | M1009 | Viewer Render Survives Input Deletion | todo | - |  | E14 |  |  | [M1009-viewer-render-survives-input-deletion.md](PLAN/MILESTONES/M1009-viewer-render-survives-input-deletion.md) |
-| M1010 | Scene Projection Lens Check Samples | todo | - |  | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
+| M1010 | Scene Projection Lens Check Samples | doing | - | natron-executor-4 | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
 | M1011 | SDF Viewer Display Fixes | done | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
 | M1012 | USD Light Link Script Row Waits | todo | - |  | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
 | M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |

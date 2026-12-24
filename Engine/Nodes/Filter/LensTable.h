@@ -563,6 +563,12 @@ namespace LensTrace {
         int darkEntriesInFrame(double halfWidthMm, double halfHeightMm) const;
         // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
         bool gridsFromTracer() const { return _gridsFromTracer; }
+        // How many points (field map samples and entries) the gridTracer solved, how many it failed
+        // that the build then searched for itself, and how many of those the build could solve. The
+        // lobe pattern tables have their own.
+        int pointsFromTracer() const { return _tracerPoints; }
+        int pointsRetried() const { return _retriedPoints; }
+        int pointsMissed() const { return _missedPoints; }
 
     private:
         friend struct LensTableBuilder;
@@ -613,6 +619,7 @@ namespace LensTrace {
         std::vector<uint8_t> _entryFailed, _entryDark;
         int countEntries(const std::vector<uint8_t>& flags, const std::function<bool(double, double)>& inside) const;
         bool _gridsFromTracer = false;
+        int _tracerPoints = 0, _retriedPoints = 0, _missedPoints = 0;
         double _absMax = 0., _relEnd = 0.;
         // With phaseSlopes: the reach before the phase image widens it, and the largest slope component.
         double _plainAbsMax = 0., _plainRelEnd = 0., _slopeMax = 0.;

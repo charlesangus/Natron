@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -41,6 +42,8 @@
 
 using namespace Natron::Optics;
 using Natron::LensTrace::KernelLookup;
+using Natron::LensTrace::LensGridJob;
+using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
@@ -165,6 +168,62 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
             }
         }
     }
+}
+
+// The lobe tables' bundles are not mirror symmetric, so the build searches for their chief rays before
+// it calls the tracer. Past the image circle that search fails and would only fail again, while a point
+// only the tracer gave up on may still be found.
+TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.fieldRadiusMm = 60.;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3.;
+    std::shared_ptr<const LensTable> plain = build(lens, p);
+    int tasks = 0, searched = 0, notFound = 0;
+    std::string error;
+    std::shared_ptr<const LensTable> retried = LensTable::build(
+        lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+            for (const LensGridJob::Task& t : job.tasks) {
+                ++tasks;
+                searched += !t.symmetric;
+                notFound += !t.symmetric && !t.chiefFound;
+            }
+            points->assign(job.tasks.size(), LensGridPoint());
+
+            return true;
+        });
+    ASSERT_TRUE(plain != nullptr);
+    ASSERT_TRUE(retried != nullptr) << error;
+    ASSERT_GT(notFound, 0);
+    ASSERT_GT(searched, notFound);
+
+    const LensTable* const a[] = { plain.get(), plain->lobePattern(0), plain->lobePattern(1) };
+    const LensTable* const b[] = { retried.get(), retried->lobePattern(0), retried->lobePattern(1) };
+    int retries = 0;
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(a[i] != nullptr);
+        ASSERT_TRUE(b[i] != nullptr);
+        EXPECT_EQ(0, a[i]->pointsRetried());
+        EXPECT_EQ(0, b[i]->pointsFromTracer());
+        EXPECT_EQ(a[i]->failedChief(), b[i]->failedChief());
+        EXPECT_EQ(a[i]->failedEntries(), b[i]->failedEntries());
+        EXPECT_GT(b[i]->pointsMissed(), 0);
+        retries += b[i]->pointsRetried();
+        for (double u : a[i]->uAxis()) {
+            for (double rho : a[i]->rhoAxis()) {
+                TracedKernel x, y;
+                a[i]->kernel(u, rho, 1, &x);
+                b[i]->kernel(u, rho, 1, &y);
+                EXPECT_EQ(x.valid, y.valid) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.shift, y.shift) << "table " << i << " u " << u << " rho " << rho;
+            }
+        }
+    }
+    EXPECT_EQ(tasks - notFound, retries);
 }
 
 TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)

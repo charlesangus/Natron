@@ -208,6 +208,21 @@ traceMeridian(const TraceSystem& system,
     return true;
 }
 
+// A build solves for itself whatever the tracer fails, so a kernel that solves nothing still gives the
+// CPU's table: only the counts tell the two apart.
+void
+expectSolvedByTracer(const LensTable& table,
+                     const std::string& where)
+{
+    EXPECT_GT(table.pointsFromTracer(), 0) << where;
+    EXPECT_EQ(0, table.pointsMissed()) << where << ": of " << table.pointsRetried() << " points the tracer failed";
+    for (int i = 0; i < 2; ++i) {
+        if (const LensTable* lobes = table.lobePattern(i)) {
+            expectSolvedByTracer(*lobes, where + " lobe pattern " + std::to_string(i));
+        }
+    }
+}
+
 } // namespace
 
 TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
@@ -255,6 +270,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         ASSERT_TRUE(gpu != nullptr) << info.id << ": " << error;
         EXPECT_FALSE(cpu->gridsFromTracer()) << info.id;
         ASSERT_TRUE(gpu->gridsFromTracer()) << info.id;
+        expectSolvedByTracer(*gpu, info.id);
         EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << info.id;
         EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << info.id;
         for (int c = 0; c < 3; ++c) {
@@ -453,6 +469,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     ASSERT_TRUE(gpu != nullptr) << error;
     ASSERT_TRUE(cpu->fieldGrid());
     ASSERT_TRUE(gpu->gridsFromTracer());
+    expectSolvedByTracer(*gpu, "anamorphic grid");
     EXPECT_EQ(cpu->failedChief(), gpu->failedChief());
     EXPECT_EQ(cpu->failedSample(), gpu->failedSample());
 
@@ -566,6 +583,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
         ASSERT_TRUE(gpu != nullptr) << c.name << ": " << error;
         ASSERT_TRUE(gpu->gridsFromTracer()) << c.name;
+        expectSolvedByTracer(*gpu, c.name);
         EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << c.name;
         EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << c.name;
         ASSERT_EQ(cpu->profileRings(), gpu->profileRings()) << c.name;
@@ -742,6 +760,7 @@ TEST(LensTableGpu, PupilPhaseMatchesTheCpuBake)
     const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
     ASSERT_TRUE(gpu != nullptr) << error;
     ASSERT_TRUE(gpu->gridsFromTracer());
+    expectSolvedByTracer(*gpu, "pupil phase");
     double worst = 0.;
     for (double u : cpu->uAxis()) {
         for (double rho : { 0.5, 1. }) {

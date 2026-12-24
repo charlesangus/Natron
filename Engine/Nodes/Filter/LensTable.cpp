@@ -1882,7 +1882,7 @@ namespace LensTrace {
             // Where the last chief ray solved crosses the plane z = zAim. Far off axis the paraxial
             // aim of a wide angle lens misses a surface, its pupil having moved with the field, while
             // the ray through the last solved one's crossing gets through from a nearby object point.
-            double lastAimX = 0., lastAimY = 0., lastX = 0.;
+            double lastAimX = 0., lastX = 0.;
             bool lastAim = false;
             // Behind a front anamorphic attachment the real chief ray's pupil crossing runs far from
             // both paraxial pupils, and only a narrow fan of slopes from a wide object point traces at
@@ -2261,12 +2261,14 @@ namespace LensTrace {
         const int nChannels = lastChannel - firstChannel + 1;
         const int grid = kCoarseGrid;
         const int meshN = tab->_meshN;
-        std::atomic<int> failChief(0), failSample(0), failFit(0);
+        std::atomic<int> failChief(0), failSample(0), failFit(0), retried(0), missed(0);
         std::atomic<bool> stopped(false);
         // Filled when gridTracer traced every task (map samples first, then entries, both channel by
         // channel), which then stand in for the sampler's.
         std::vector<LensGridPoint> gridPoints;
         LensGridJob job;
+        // Per task of job, the failure of the sampler's own chief ray search, or 0.
+        std::vector<uint8_t> searchFailed;
         const auto fromTracer = [&](int task, int c, double u, bool wantGrid, PointRays* out) -> int {
             const LensGridPoint& pt = gridPoints[task];
             if (pt.status != 0) {
@@ -2317,14 +2319,19 @@ namespace LensTrace {
             int r;
             r = gridPoints.empty() ? 1 : fromTracer(task, c, u, true, &pr);
             // The grid tracer gives up on a long search for the chief ray and has no narrowing coarse
-            // grid: what it fails the sampler retries.
-            if (r != 0) {
+            // grid: what it fails the sampler retries, unless the sampler's own search, which would
+            // only run the same way again, is what failed.
+            if (!searchFailed.empty() && searchFailed[task] != 0) {
+                r = searchFailed[task];
+            } else if (r != 0) {
+                retried += gridPoints.empty() ? 0 : 1;
                 pr = PointRays();
                 if (tab->_fieldGrid) {
                     r = tab->_sampler(c, u, tab->_field[ir % nF] * p.fieldRadiusMm, tab->_field[ir / nF] * p.fieldRadiusMm, grid, kBakeReach, &pr);
                 } else {
                     r = tab->_sampler(c, u, tab->_rho[ir] * p.fieldRadiusMm, 0., grid, kBakeReach, &pr);
                 }
+                missed += (gridPoints.empty() || r != 0) ? 0 : 1;
             }
             const size_t at = ((size_t)c * nU + iu) * nR + ir;
             // Out of the lens's reach rather than failed: the kernel stays invalid.
@@ -2454,9 +2461,11 @@ namespace LensTrace {
                                               : fromTracer(task, c, 0., c == 1, &pr);
             }
             if (m.result != 0 && !gridPoints.empty()) {
+                ++retried;
                 pr = PointRays();
                 pr.plain = true;
                 m.result = tab->_sampler(c, 0., alongY ? 0. : mapHeight(i), alongY ? mapHeight(i) : 0., c == 1 && !alongY ? grid : 0, kBakeReach, &pr);
+                missed += m.result == 0 ? 1 : 0;
             }
             m.objX = pr.objX;
             m.objD = pr.objD;
@@ -2540,6 +2549,7 @@ namespace LensTrace {
                     }
                 }
             }
+            searchFailed.assign(job.tasks.size(), 0);
             std::atomic<size_t> nextGiven(0);
             std::vector<std::thread> solvers;
             for (int w = 0, n = std::clamp((int)std::thread::hardware_concurrency(), 1, 16); w < n && !given.empty(); ++w) {
@@ -2551,7 +2561,9 @@ namespace LensTrace {
                         const Given& one = given[i];
                         LensGridJob::Task& t = job.tasks[one.task];
                         PointRays pr;
-                        if (tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr) != 0) {
+                        const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
+                        if (failure != 0) {
+                            searchFailed[one.task] = (uint8_t)failure;
                             continue;
                         }
                         t.chiefFound = true;
@@ -2586,6 +2598,7 @@ namespace LensTrace {
                 gridPoints.clear();
             }
             tab->_gridsFromTracer = !gridPoints.empty();
+            tab->_tracerPoints = (int)std::count_if(gridPoints.begin(), gridPoints.end(), [](const LensGridPoint& pt) { return pt.status == 0; });
         }
         const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
         std::vector<std::thread> pool;
@@ -2625,6 +2638,8 @@ namespace LensTrace {
         tab->_failChief = failChief;
         tab->_failSample = failSample;
         tab->_failFit = failFit;
+        tab->_retriedPoints = retried;
+        tab->_missedPoints = missed;
         if (!p.colour) {
             for (const int c : { 0, 2 }) {
                 std::copy(tab->_k->begin() + nU * nR, tab->_k->begin() + 2 * nU * nR, tab->_k->begin() + (size_t)c * nU * nR);

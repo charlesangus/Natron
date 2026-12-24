@@ -1292,8 +1292,12 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         ss << ")\n";
         std::string err;
         std::string output;
-        // The nodes the script builds undo with the container's creation, not one by one.
-        UndoSuppressGuard noUndo(shared_from_this());
+        // The nodes a group's script builds undo with the container's creation, not one by one. A
+        // toolset has no container, so its nodes are recorded into the creation's step instead.
+        std::unique_ptr<UndoSuppressGuard> noUndo;
+        if (!istoolsetScript) {
+            noUndo.reset(new UndoSuppressGuard(shared_from_this()));
+        }
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
             Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {

@@ -350,6 +350,8 @@ GeoPinTool::checkSetup()
     }
     const SetupKey key = currentKey();
     if (_keyRequested && (key == _requestedKey)) {
+        syncCamera();
+
         return;
     }
     _requestedKey = key;
@@ -501,7 +503,23 @@ GeoPinTool::currentParams() const
 {
     GeoPinNode* pin = effect();
 
-    return pin ? pin->getTransformParams(_frame, ViewSpec(0)) : GeoTransformParams();
+    return pin ? pin->getSurfaceParams(_frame, ViewSpec(0)) : GeoTransformParams();
+}
+
+void
+GeoPinTool::syncCamera()
+{
+    GeoPinNode* pin = effect();
+    if (!pin || !_setup || (_setup->mode != eGeoPinModeCamera) || (_setup->frame != _frame)) {
+        return;
+    }
+    const GeoPinCamera camera = GeoPinNode::cameraOf(*_setup, pin->getCameraParams(_frame, ViewSpec(0)));
+    if ((camera.worldToCamera == _setup->camera.worldToCamera) && (camera.focalLength == _setup->camera.focalLength)) {
+        return;
+    }
+    _setup->camera = camera;
+    applyView();
+    _view->update();
 }
 
 std::vector<GeoPinEntry>
@@ -770,6 +788,7 @@ GeoPinTool::startSolve()
     const GeoPinSetup setup = *_setup;
     const GeoTransformParams params = currentParams();
     const bool solveScale = pinNode->getSolveScale();
+    const bool solveFocal = pinNode->getSolveFocalLength();
     const std::vector<GeoPinEntry> pins = shownPins();
     const std::shared_ptr<std::atomic<bool>> abort = std::make_shared<std::atomic<bool>>(false);
     _solveAbort = abort;
@@ -777,13 +796,15 @@ GeoPinTool::startSolve()
     const double frame = _frame;
     _solveRunning = true;
     _solveAgain = false;
-    _solveWatcher->setFuture(QtConcurrent::run([setup, params, solveScale, pins, abort, generation, frame]() {
+    _solveWatcher->setFuture(QtConcurrent::run([setup, params, solveScale, solveFocal, pins, abort, generation, frame]() {
         SolveRun run;
         run.generation = generation;
         run.params = params;
         run.solveScale = solveScale;
+        run.mode = setup.mode;
+        run.toWorld = setup.toWorld;
         run.frame = frame;
-        run.result = GeoPinNode::solvePins(setup, params, solveScale, pins, abort.get(), &run.solvedIds, &run.goneIds);
+        run.result = GeoPinNode::solvePins(setup, params, solveScale, solveFocal, pins, abort.get(), &run.solvedIds, &run.goneIds);
 
         return run;
     }));
@@ -799,10 +820,14 @@ GeoPinTool::onSolveDone()
     _solveRunning = false;
     GeoPinNode* pinNode = effect();
     if (pinNode && (run.frame == _frame)) {
-        if (solved(run.result.status) && pinNode->applyPose(run.frame, run.params, run.result.pose, run.solveScale)) {
-            ++_solveCount;
+        if (solved(run.result.status)) {
+            const bool applied = (run.mode == eGeoPinModeCamera) ? pinNode->applyCamera(run.frame, run.toWorld, run.result) : pinNode->applyPose(run.frame, run.params, run.result.pose, run.solveScale);
+            if (applied) {
+                ++_solveCount;
+            }
         }
         _lastSolve = run;
+        syncCamera();
     }
     if (_solveAgain) {
         startSolve();
@@ -875,6 +900,12 @@ GeoPinTool::commitGesture()
         }
         if (!behind.empty()) {
             notes.push_back(toolText("At frame %1, pins %2 are behind the camera and were left out.").arg(_frame).arg(joinIds(behind)));
+        }
+        if (_lastSolve->result.focal == GeoPinFocalStatus::eHeldNeedsMorePins) {
+            notes.push_back(toolText("At frame %1, the focal length was held: solving it needs %2 pins, %3 were used.")
+                                .arg(_frame)
+                                .arg(kMinPinsForFocal)
+                                .arg(_lastSolve->result.usedPins));
         }
     }
     const std::string text = GeoPinNode::encodePins(pins);
@@ -981,6 +1012,8 @@ GeoPinTool::draw(QPainter& painter)
         hud = _setupError.empty() ? toolText("GeoPin: reading the inputs") : toolText("GeoPin: %1").arg(QString::fromStdString(_setupError));
     } else if (_lastSolve && !solved(_lastSolve->result.status) && (_lastSolve->result.status != GeoPinSolveStatus::eCancelled)) {
         hud = toolText("GeoPin: the solve failed (%1)").arg(statusName(_lastSolve->result.status));
+    } else if (_setup->mode == eGeoPinModeCamera) {
+        hud = toolText("GeoPin: click the surface to add a pin, drag a pin to solve the camera, Delete removes the selected pin");
     } else {
         hud = toolText("GeoPin: click the surface to add a pin, drag a pin to solve, Delete removes the selected pin");
     }

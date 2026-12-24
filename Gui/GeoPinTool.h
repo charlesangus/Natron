@@ -157,6 +157,8 @@ private:
         std::vector<int> goneIds;
         GeoTransformParams params;
         bool solveScale = false;
+        GeoPinModeEnum mode = eGeoPinModeGeometry;
+        GeoMatrix4 toWorld;
         double frame = 0.;
     };
 
@@ -184,6 +186,8 @@ private:
     std::vector<GeoPinEntry> shownPins() const;
     GeoPinNode* effect() const;
     GeoTransformParams currentParams() const;
+    // Follows the camera knobs, which move the Camera mode camera without changing the setup key.
+    void syncCamera();
     int pinAt(const QPointF& pos) const;
     void touched();
 

@@ -2266,7 +2266,7 @@ ViewerTab::refreshPlateControls()
     const bool on = _imp->viewerValue<bool>(kViewerParamPlateEnabled, false);
     enabled->setChecked(on);
     enabled->setDown(on);
-    const int count = _imp->viewerNode->getNInputs();
+    const int count = _imp->viewerNode->getNode()->getNInputs();
     if (input->count() != count) {
         input->clear();
         for (int i = 0; i < count; ++i) {

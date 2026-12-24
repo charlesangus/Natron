@@ -1271,6 +1271,10 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         takeClickFocus();
         e->accept();
     } else {
+        const bool isModifier = (key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta);
+        if (isModifier && !(_imp->viewer->isColorSpaceInsetUnderPointer() && !colorSpaceKeepsKey())) {
+            gui->setModifierKeyEventViewer(this);
+        }
         handleUnCaughtKeyPressEvent(e);
         QWidget::keyPressEvent(e);
     }
@@ -1288,6 +1292,10 @@ ViewerTab::keyReleaseEvent(QKeyEvent* e)
     if (notifyOverlaysKeyUp(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         _imp->viewer->redraw();
     } else {
+        const int key = e->key();
+        if ((key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta)) {
+            getGui()->setModifierKeyEventViewer(this);
+        }
         handleUnCaughtKeyUpEvent(e);
         QWidget::keyReleaseEvent(e);
     }

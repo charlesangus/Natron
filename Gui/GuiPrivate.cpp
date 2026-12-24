@@ -286,6 +286,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , currentPanelFocusEventRecursion(0)
     , keyPressEventHasVisitedFocusWidget(false)
     , keyUpEventHasVisitedFocusWidget(false)
+    , modifierKeyEventViewer(0)
     , applicationConsoleVisible(true)
 {
 }

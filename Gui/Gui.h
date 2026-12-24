@@ -630,6 +630,9 @@ public:
 
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);
+    // A viewer passing a modifier key event on to the Gui calls this first, so that the Gui does not
+    // hand the same press or release to a viewer's overlays a second time.
+    void setModifierKeyEventViewer(ViewerTab* viewer);
 
     /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
     /// on any keyboard, including French AZERTY (where numbers are shifted)

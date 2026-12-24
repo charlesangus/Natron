@@ -57,7 +57,7 @@ T = 1.0
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Qt
-    from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
+    from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QAbstractButton, QApplication, QMainWindow
 
     import guitest as gt
@@ -681,6 +681,11 @@ try:
         after = [point(bez, i)[:2] for i in range(4)]
         k = (after[1][0] - after[0][0]) / (corners[1][0] - corners[0][0])
         report("NOTE pivot scale k=%.4f" % k)
+        if abs(k - 1.0) <= 0.02:
+            # A rotate-mode corner drag turns the square instead; the top edge's angle tells the two apart.
+            turn = math.degrees(math.atan2(after[1][1] - after[0][1], after[1][0] - after[0][0]))
+            under = QApplication.widgetAt(QCursor.pos())
+            report("NOTE top edge turned %.2f deg; widget under the pointer %s" % (turn, type(under).__name__ if under else None))
         check(abs(k - 1.0) > 0.02, "the corner drag scaled the square")
         if abs(k - 1.0) > 0.02:
             fx = (after[0][0] - k * corners[0][0]) / (1 - k)

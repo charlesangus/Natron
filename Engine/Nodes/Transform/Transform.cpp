@@ -516,7 +516,7 @@ TransformNode::onInputChanged(int inputNo)
     KnobBoolPtr centerChanged = this->op().centerChanged.lock();
     const int source = this->getSourceInput();
 
-    if ((inputNo != source) || !this->getInput(source) || !centerChanged || centerChanged->getValue()) {
+    if ((inputNo != source) || !this->getInput(source) || !centerChanged || centerChanged->getValue() || this->getApp()->isApplyingGraphOps()) {
         return;
     }
     resetCenter(this->getApp()->getTimeLine()->currentFrame());

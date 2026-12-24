@@ -193,6 +193,12 @@ RenderContextName::choiceLabels(const std::string& name)
 }
 
 RenderContextName
+RenderContextName::udimTile()
+{
+    return RenderContextName("udim", "tile");
+}
+
+RenderContextName
 RenderContextName::fileStamps()
 {
     return RenderContextName("fileStamps", std::string());

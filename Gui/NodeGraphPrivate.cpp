@@ -45,6 +45,7 @@
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/NodeClipBoard.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGui.h"
 #include "Gui/ThemedIcon.h"
 
@@ -67,6 +68,7 @@ NodeGraphPrivate::NodeGraphPrivate(NodeGraph* p,
     , _nodeRoot(NULL)
     , _loopBlocks(NULL)
     , _gpuRegions(NULL)
+    , _diffOverlay(NULL)
     , lowDetailEdgeLayer(NULL)
     , lowDetailNodeLayer(NULL)
     , _cacheSizeText(NULL)
@@ -198,6 +200,17 @@ NodeGraphPrivate::editSelectionFromSelectionRectangle(bool addToSelection)
         }
     }
 
+    if (_diffOverlay) {
+        std::set<std::string> ghosts;
+        if (addToSelection) {
+            ghosts = _diffOverlay->selectedGhostIds();
+        }
+        for (const std::string& id : _diffOverlay->ghostIdsWithin(selection)) {
+            ghosts.insert(id);
+        }
+        _diffOverlay->setGhostSelection(ghosts);
+    }
+
     if (!addToSelection) {
         replaceSelection(inside);
 
@@ -233,7 +246,8 @@ NodeGraphPrivate::setNodesBendPointsVisible(bool visible)
         const std::vector<Edge*> & edges = (*it)->getInputsArrows();
         for (std::vector<Edge*>::const_iterator it2 = edges.begin(); it2 != edges.end(); ++it2) {
             if (visible) {
-                if ( !(*it2)->isOutputEdge() && (*it2)->hasSource() && ( (*it2)->line().length() > 50 ) ) {
+                const double length = (*it2)->isPipe() ? (*it2)->getPipePath().length() : (*it2)->line().length();
+                if (!(*it2)->isOutputEdge() && (*it2)->hasSource() && (length > 50)) {
                     (*it2)->setBendPointVisible(visible);
                 }
             } else {

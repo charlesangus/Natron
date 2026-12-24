@@ -439,6 +439,37 @@ TEST(KernelParserTest, OutputArgumentsBindAttributesForWriting)
     }
 }
 
+TEST(KernelParserTest, UserFunctionArgumentsBindForWritingOnlyWhenWritten)
+{
+    const struct {
+        const char* source;
+        bool write;
+    } cases[] = {
+        { "vector same(const vector c) { return c; } vector r = same(@Cd);", false },
+        { "vector same(vector c) { return c; } vector r = same(@Cd);", false },
+        { "float size(vector c) { return length(c); } float r = size(@Cd);", false },
+        { "float size(vector c) { return length(c); } float twice(vector v) { return 2 * size(v); } float r = twice(@Cd);", false },
+        { "void set1(vector c) { c = 1; } set1(@Cd);", true },
+        { "void set1(vector c) { c.x += 1; } set1(@Cd);", true },
+        { "void set1(vector c) { c = 1; } void pass(vector v) { set1(v); } pass(@Cd);", true },
+        { "void pass(vector v) { set1(v); } void set1(vector c) { c = 1; } pass(@Cd);", true },
+        { "void set1(vector c) { c = 1; } void both(vector a, b) { set1(a); set1(b); } vector t = 0; both(t, @Cd);", true },
+        { "void cast1(vector d) { int n; int hit = probe(0, {0, 1, 0}, n, d); } cast1(@Cd);", true },
+        { "void f(float a) { a = 1; } void f(vector c) { float x = c.x; } f(@Cd);", true },
+    };
+    for (const auto& t : cases) {
+        Compiled c;
+        compile(t.source, c);
+        ASSERT_TRUE(c.ok) << t.source << "\n"
+                          << c.error.message;
+        ASSERT_EQ(1u, c.binding.requests.size()) << t.source;
+        EXPECT_EQ(t.write, c.binding.requests[0].write) << t.source;
+        const KernelProgramBinding* cd = c.program.findBinding("Cd");
+        ASSERT_NE(nullptr, cd) << t.source;
+        EXPECT_TRUE(!cd->written || t.write) << t.source;
+    }
+}
+
 TEST(KernelParserTest, OutputArgumentsMustBeWritablePlacesOfTheirType)
 {
     expectError("vector d;\nint hit = probe(0, @P, 3, d);", 2, "3,", "must be a variable or an attribute");
@@ -561,7 +592,10 @@ TEST(KernelParserTest, KernelDirectoryIncludesNoGeometryHeaders)
     const std::filesystem::path kernel = std::filesystem::path(NATRON_TESTS_ENGINE_DIR) / "Kernel";
     std::vector<std::filesystem::path> files;
     for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(kernel)) {
-        files.push_back(entry.path());
+        const std::string extension = entry.path().extension().string();
+        if (extension == ".h" || extension == ".hpp" || extension == ".cpp" || extension == ".cc" || extension == ".inl") {
+            files.push_back(entry.path());
+        }
     }
     ASSERT_GE(files.size(), 6u);
 

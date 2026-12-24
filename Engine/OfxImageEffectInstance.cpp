@@ -1167,10 +1167,11 @@ OfxImageEffectInstance::newMemoryInstance(size_t nBytes)
     bool allocated = ret->alloc(nBytes);
 
     if ( ( (nBytes != 0) && !ret->getPtr() ) || !allocated ) {
-        Dialogs::errorDialog( tr("Out of memory").toStdString(),
-                              tr("%1 failed to allocate memory (%2).")
-                              .arg( QString::fromUtf8( getOfxEffectInstance()->getNode()->getLabel_mt_safe().c_str() ) )
-                              .arg( printAsRAM(nBytes) ).toStdString() );
+        Notifications::error(tr("Out of memory").toStdString(),
+                             tr("%1 failed to allocate memory (%2).")
+                                 .arg(QString::fromUtf8(getOfxEffectInstance()->getNode()->getLabel_mt_safe().c_str()))
+                                 .arg(printAsRAM(nBytes))
+                                 .toStdString());
     }
 
     return ret;

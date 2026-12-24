@@ -56,10 +56,12 @@ struct ExportReport {
  * into with settings, with the time samples of [settings.firstFrame, settings.lastFrame]: bakes
  * the projections, exports the live textures when settings.exportLiveTextures is set, writes the
  * files weakest first, removes the stale sidecars of an earlier layered write and reloads the
- * layers already open on the files written. False, with report->error, when it cannot; a failure
- * before the files are written leaves the earlier ones whole. When aborted returns true before
- * then it stops, false with report->aborted; once the first file is written it finishes, as the
- * files only make a scene together. aborted is called on the calling thread. The caller checks
+ * layers already open on the files written. With settings.textureBake.enabled, bakes the
+ * projections onto meshes with UVs of their own into the files it names first. False, with
+ * report->error, when it cannot; a failure before the files are written leaves the earlier ones
+ * whole. When aborted returns true before then it stops, false with report->aborted; once the
+ * first file is written it finishes, as the files only make a scene together. aborted is called on
+ * the calling thread, and during the texture bake from the bake's threads too. The caller checks
  * the USD runtime.
  **/
 bool writeScene(const ScenePayload& scene,

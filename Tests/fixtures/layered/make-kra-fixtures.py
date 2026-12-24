@@ -215,6 +215,29 @@ def main(out):
             ("mergedimage.png", png(256, 64, 3, (0, 0, 0))),
         ],
     )
+    write_kra(
+        os.path.join(out, "groups.kra"),
+        "groups",
+        "RGBA",
+        4,
+        2,
+        """   <layer name="Pass" nodetype="grouplayer" filename="layer5" x="0" y="0" opacity="128" visible="1" compositeop="normal" passthrough="1">
+    <layers>
+     <layer name="Over" nodetype="paintlayer" filename="layer4" x="0" y="0" opacity="255" visible="1" compositeop="normal" channelflags="1110" colorspacename="RGBA"/>
+    </layers>
+   </layer>
+   <layer name="Solo" nodetype="grouplayer" filename="layer3" x="0" y="0" opacity="255" visible="1" compositeop="normal" passthrough="0" channelflags="1110">
+    <layers>
+     <layer name="Inside" nodetype="paintlayer" filename="layer2" x="0" y="0" opacity="255" visible="1" compositeop="normal" colorspacename="RGBA"/>
+    </layers>
+   </layer>
+   <layer name="Background" nodetype="paintlayer" filename="layer1" x="0" y="0" opacity="255" visible="1" compositeop="normal" colorspacename="RGBA"/>""",
+        [
+            ("layer4", device(4, [(0, 0, solid(bgra8, (255, 0, 0, 255)), True)])),
+            ("layer2", device(4, [(0, 0, solid(bgra8, (0, 0, 255, 255)), True)])),
+            ("layer1", device(4, [(0, 0, tile_pixels(bgra8, lambda x, y: (64, 64, 64, 255) if x < 2 else (0, 0, 0, 0)), True)])),
+        ],
+    )
     write_kra(os.path.join(out, "cmyk.kra"), "cmyk", "CMYK", 2, 2, "", [])
 
 

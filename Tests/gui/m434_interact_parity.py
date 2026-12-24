@@ -376,12 +376,10 @@ try:
         yield ("sleep", SETTLE_MS)
 
     def scene_roto(t):
-        for cmd in roto_curve(t):
-            yield cmd
+        yield from roto_curve(t)
 
     def scene_rotodrag(t):
-        for cmd in roto_curve(t):
-            yield cmd
+        yield from roto_curve(t)
         pts = held.pop("roto_points")
         drag_canonical(pts[1][0], pts[1][1], 18.0, 12.0)
         yield ("sleep", RENDER_MS)
@@ -444,8 +442,7 @@ try:
         yield ("sleep", RENDER_MS)
 
     def scene_trackerselected(t):
-        for cmd in scene_tracker(t):
-            yield cmd
+        yield from scene_tracker(t)
         click_canonical(*anchored(-60.0, 0.0))
         yield ("sleep", SETTLE_MS)
 
@@ -476,14 +473,12 @@ try:
         yield ("sleep", RENDER_MS)
 
     def scene_transformhover(t):
-        for cmd in scene_transform(t):
-            yield cmd
+        yield from scene_transform(t)
         hover_canonical(*held["anchor"])
         yield ("sleep", SETTLE_MS)
 
     def scene_transformdrag(t):
-        for cmd in scene_transform(t):
-            yield cmd
+        yield from scene_transform(t)
         drag_canonical(held["anchor"][0], held["anchor"][1], 25.0, 15.0)
         yield ("sleep", RENDER_MS)
 
@@ -584,14 +579,12 @@ try:
         for scene in SCENES:
             gt.section(scene)
             park_cursor()
-            for cmd in SCENE_STEPS[scene](t):
-                yield cmd
+            yield from SCENE_STEPS[scene](t)
             if not held.pop("keep_cursor", False):
                 park_cursor()
             yield ("sleep", SETTLE_MS)
             gt.shot("m434-parity-%s.png" % scene)
-            for cmd in judge(scene):
-                yield cmd
+            yield from judge(scene)
             held.pop("roto_points", None)
             clear_scene()
             yield ("sleep", SETTLE_MS)

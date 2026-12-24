@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -185,4 +186,107 @@ TEST(GeoUVView, UdimTileNumbering)
     EXPECT_EQ(1012, geoUDIMTileNumber(1, 1));
     EXPECT_EQ(0, geoUDIMTileNumber(10, 0));
     EXPECT_EQ(0, geoUDIMTileNumber(0, -1));
+}
+
+namespace {
+GeoUVViewData
+stretchQuad(float uScale,
+            bool degenerate3D = false)
+{
+    const std::int32_t counts[1] = { 4 };
+    const std::int32_t indices[4] = { 0, 1, 2, 3 };
+    const float uv[8] = { 0.f, 0.f, uScale, 0.f, uScale, 1.f, 0.f, 1.f };
+    const float pos[12] = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 0.f };
+    const float flat[12] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+    GeoUVMeshInput in;
+    in.faceVertexCounts = counts;
+    in.faceVertexIndices = indices;
+    in.values = uv;
+    in.positions = degenerate3D ? std::span<const float>(flat) : std::span<const float>(pos);
+    return geoExtractUVView(in);
+}
+} // anonymous namespace
+
+TEST(GeoUVView, IsometricUVHasNoStretch)
+{
+    const GeoUVViewData data = stretchQuad(1.f);
+    ASSERT_EQ(2u, data.triangleAreaRatio.size());
+    ASSERT_EQ(2u, data.triangleAngleDistortion.size());
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_NEAR(1.f, data.triangleAreaRatio[i], 1e-4f);
+        EXPECT_NEAR(0.f, data.triangleAngleDistortion[i], 1e-2f);
+    }
+}
+
+TEST(GeoUVView, NonUniformUVScaleKeepsMeanRatioButDistortsAngles)
+{
+    const GeoUVViewData data = stretchQuad(2.f);
+    ASSERT_EQ(2u, data.triangleAreaRatio.size());
+    EXPECT_NEAR(1.f, data.triangleAreaRatio[0], 1e-4f);
+    EXPECT_NEAR(1.f, data.triangleAreaRatio[1], 1e-4f);
+    EXPECT_GT(data.triangleAngleDistortion[0], 1.f);
+    EXPECT_GT(data.triangleAngleDistortion[1], 1.f);
+}
+
+TEST(GeoUVView, AreaRatioIsRelativeToTheMeshAverage)
+{
+    // Two unit-area 3D triangles; the second has twice the uv area of the first.
+    const std::int32_t counts[2] = { 3, 3 };
+    const std::int32_t indices[6] = { 0, 1, 2, 3, 4, 5 };
+    const float uv[12] = { 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 2.f, 0.f, 4.f, 0.f, 2.f, 1.f };
+    const float pos[18] = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 5.f, 0.f, 0.f, 6.f, 0.f, 0.f, 5.f, 1.f, 0.f };
+    GeoUVMeshInput in;
+    in.faceVertexCounts = counts;
+    in.faceVertexIndices = indices;
+    in.values = uv;
+    in.positions = pos;
+    const GeoUVViewData data = geoExtractUVView(in);
+    ASSERT_EQ(2u, data.triangleAreaRatio.size());
+    EXPECT_NEAR(1.f / 1.5f, data.triangleAreaRatio[0], 1e-4f);
+    EXPECT_NEAR(2.f / 1.5f, data.triangleAreaRatio[1], 1e-4f);
+}
+
+TEST(GeoUVView, DegenerateTrianglesGetFiniteValues)
+{
+    const GeoUVViewData data = stretchQuad(1.f, true);
+    ASSERT_EQ(2u, data.triangleAreaRatio.size());
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_TRUE(std::isfinite(data.triangleAreaRatio[i]));
+        EXPECT_TRUE(std::isfinite(data.triangleAngleDistortion[i]));
+        EXPECT_EQ(kStretchDegenerateAreaRatio, data.triangleAreaRatio[i]);
+        EXPECT_EQ(kStretchDegenerateAngleDegrees, data.triangleAngleDistortion[i]);
+    }
+}
+
+TEST(GeoUVView, NoPositionsLeavesStretchEmpty)
+{
+    UsdLikeMesh mesh;
+    const GeoUVViewData data = geoExtractUVView(mesh.input(eGeoUVInterpolationFaceVarying, true));
+    EXPECT_TRUE(data.triangleAreaRatio.empty());
+    EXPECT_TRUE(data.triangleAngleDistortion.empty());
+}
+
+TEST(GeoUVView, DetailPathReadsPositions)
+{
+    const GeoUVViewData data = geoExtractUVView(grid(true));
+    ASSERT_EQ(data.triangleCount(), data.triangleAreaRatio.size());
+    for (std::size_t i = 0; i < data.triangleCount(); ++i) {
+        EXPECT_NEAR(1.f, data.triangleAreaRatio[i], 1e-3f);
+        EXPECT_NEAR(0.f, data.triangleAngleDistortion[i], 1e-2f);
+    }
+}
+
+TEST(GeoUVView, StretchRamps)
+{
+    const GeoStretchColor white = geoStretchAreaColor(1.f);
+    EXPECT_NEAR(1.f, white.r, 1e-5f);
+    EXPECT_NEAR(1.f, white.b, 1e-5f);
+    const GeoStretchColor red = geoStretchAreaColor(2.f);
+    EXPECT_NEAR(1.f, red.r, 1e-5f);
+    EXPECT_NEAR(0.f, red.g, 1e-5f);
+    const GeoStretchColor blue = geoStretchAreaColor(0.5f);
+    EXPECT_NEAR(0.f, blue.r, 1e-5f);
+    EXPECT_NEAR(1.f, blue.b, 1e-5f);
+    EXPECT_NEAR(1.f, geoStretchAngleColor(0.f).g, 1e-5f);
+    EXPECT_NEAR(0.f, geoStretchAngleColor(90.f).g, 1e-5f);
 }

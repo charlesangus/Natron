@@ -58,7 +58,31 @@ struct GeoUVMeshInput {
     int stride = 2;
     std::span<const std::int32_t> indices;
     GeoUVInterpolationEnum interpolation = eGeoUVInterpolationFaceVarying;
+    // Optional point positions, three floats per point, indexed by faceVertexIndices. Needed for
+    // the stretch metrics; a corner whose point is out of range makes its triangles degenerate.
+    std::span<const float> positions;
 };
+
+// Stretch metric ramps. Area ratio is log2-mapped: kStretchAreaLog2Range (+-1, i.e. 2x or 0.5x the
+// mesh average) is full red (stretched) or full blue (compressed). Angle distortion in degrees
+// goes white to full red at kStretchAngleFullDegrees.
+constexpr float kStretchAreaLog2Range = 1.f;
+constexpr float kStretchAngleFullDegrees = 45.f;
+// Stored for a triangle that is degenerate in 3D (area ratio), or in either space (angle).
+constexpr float kStretchDegenerateAreaRatio = 1024.f;
+constexpr float kStretchDegenerateAngleDegrees = 180.f;
+
+struct GeoStretchColor {
+    float r = 1.f;
+    float g = 1.f;
+    float b = 1.f;
+};
+
+/** @brief Blue (compressed) - white (1) - red (stretched); a non-positive or non-finite ratio is full blue or red as it tends. */
+GeoStretchColor geoStretchAreaColor(float areaRatio);
+
+/** @brief White (0) to red (kStretchAngleFullDegrees and above). */
+GeoStretchColor geoStretchAngleColor(float angleDegrees);
 
 /**
  * @brief The uv layout of a mesh, ready to upload. Faces with fewer than three corners, with a
@@ -73,6 +97,12 @@ struct GeoUVViewData {
     // Six floats per triangle, each polygon a fan from its first corner; triangleFace is its face id.
     std::vector<float> triangles;
     std::vector<std::int32_t> triangleFace;
+    // Per triangle, only filled when 3D positions were available (otherwise both are empty).
+    // Area ratio is (uv area / 3D area) over the mesh's total uv area / total 3D area, so 1 means
+    // no area distortion; angle distortion is the largest absolute difference in degrees between
+    // a corner angle in 3D and in uv. A degenerate triangle gets the kStretchDegenerate* values.
+    std::vector<float> triangleAreaRatio;
+    std::vector<float> triangleAngleDistortion;
     // Ascending UDIM numbers (1001 + u_tile + 10 * v_tile) whose tile a face's uv bounds touch.
     std::vector<std::int32_t> udimTiles;
 

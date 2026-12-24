@@ -36,14 +36,94 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 using UV = std::array<float, 2>;
+using P3 = std::array<double, 3>;
+
+struct Tri2 {
+    double x[3];
+    double y[3];
+};
+
+double
+area2D(const Tri2& t)
+{
+    return 0.5 * std::abs((t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]));
+}
+
+double
+area3D(const P3& a,
+       const P3& b,
+       const P3& c)
+{
+    const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+
+    return 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+}
+
+// Corner angles in radians from the three edge lengths (law of cosines), which is dimension independent.
+std::array<double, 3>
+cornerAngles(double lenA,
+             double lenB,
+             double lenC)
+{
+    auto angle = [](double opposite,
+                    double s1,
+                    double s2) {
+        const double cosine = (s1 * s1 + s2 * s2 - opposite * opposite) / (2. * s1 * s2);
+
+        return std::acos(std::clamp(cosine, -1., 1.));
+    };
+
+    return { angle(lenA, lenB, lenC), angle(lenB, lenA, lenC), angle(lenC, lenA, lenB) };
+}
+
+// Below this a triangle has no usable shape; relative to nothing on purpose, uv and 3D scales differ.
+const double kMinArea = 1e-24;
+
+std::array<double, 3>
+edgeLengths3D(const P3& a,
+              const P3& b,
+              const P3& c)
+{
+    auto dist = [](const P3& p,
+                   const P3& q) {
+        return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+    };
+
+    return { dist(b, c), dist(a, c), dist(a, b) };
+}
+
+std::array<double, 3>
+edgeLengths2D(const Tri2& t)
+{
+    auto dist = [&](int i,
+                    int j) {
+        return std::hypot(t.x[i] - t.x[j], t.y[i] - t.y[j]);
+    };
+
+    return { dist(1, 2), dist(0, 2), dist(0, 1) };
+}
+
+bool
+finite3(const P3& p)
+{
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
 
 // Bounds the tile loops against absurd uv values.
 const int kMaxVTile = 1000;
 
 class Builder {
 public:
+    explicit Builder(bool withPositions)
+        : _withPositions(withPositions)
+    {
+    }
+
     void addFace(std::int32_t faceId,
-                 const std::vector<UV>& corners)
+                 const std::vector<UV>& corners,
+                 const std::vector<P3>& positions)
     {
         const std::size_t n = corners.size();
         if (n < 3) {
@@ -63,6 +143,9 @@ public:
                 _out.triangles.push_back((*c)[1]);
             }
             _out.triangleFace.push_back(faceId);
+            if (_withPositions) {
+                addStretch(corners, positions, 0, i, i + 1);
+            }
         }
         addTiles(corners);
     }
@@ -70,11 +153,86 @@ public:
     GeoUVViewData finish()
     {
         _out.udimTiles.assign(_tiles.begin(), _tiles.end());
+        if (_withPositions) {
+            finishStretch();
+        }
 
         return std::move(_out);
     }
 
 private:
+    struct RawStretch {
+        double uvArea = 0.;
+        double area3D = 0.;
+        bool usable = false;
+    };
+
+    void addStretch(const std::vector<UV>& corners,
+                    const std::vector<P3>& positions,
+                    std::size_t i0,
+                    std::size_t i1,
+                    std::size_t i2)
+    {
+        const std::size_t idx[3] = { i0, i1, i2 };
+        Tri2 t;
+        P3 p[3];
+        bool finitePositions = positions.size() == corners.size();
+        for (int k = 0; k < 3; ++k) {
+            t.x[k] = corners[idx[k]][0];
+            t.y[k] = corners[idx[k]][1];
+            if (finitePositions) {
+                p[k] = positions[idx[k]];
+                finitePositions = finite3(p[k]);
+            }
+        }
+        RawStretch raw;
+        float angle = kStretchDegenerateAngleDegrees;
+        if (finitePositions) {
+            raw.uvArea = area2D(t);
+            raw.area3D = area3D(p[0], p[1], p[2]);
+            const bool uvOk = raw.uvArea > kMinArea;
+            const bool posOk = raw.area3D > kMinArea;
+            raw.usable = uvOk && posOk;
+            if (raw.usable) {
+                const std::array<double, 3> l3 = edgeLengths3D(p[0], p[1], p[2]);
+                const std::array<double, 3> a3 = cornerAngles(l3[0], l3[1], l3[2]);
+                const std::array<double, 3> l2 = edgeLengths2D(t);
+                const std::array<double, 3> a2 = cornerAngles(l2[0], l2[1], l2[2]);
+                double worst = 0.;
+                for (int k = 0; k < 3; ++k) {
+                    worst = std::max(worst, std::abs(a3[k] - a2[k]));
+                }
+                angle = (float)(worst * 180. / M_PI);
+            }
+        }
+        _raw.push_back(raw);
+        _degenerate3D.push_back(!finitePositions || raw.area3D <= kMinArea);
+        _out.triangleAngleDistortion.push_back(angle);
+    }
+
+    void finishStretch()
+    {
+        double totalUV = 0.;
+        double total3D = 0.;
+        for (const RawStretch& r : _raw) {
+            if (r.usable) {
+                totalUV += r.uvArea;
+                total3D += r.area3D;
+            }
+        }
+        const double mean = ((totalUV > 0.) && (total3D > 0.)) ? totalUV / total3D : 1.;
+        _out.triangleAreaRatio.resize(_raw.size());
+        for (std::size_t i = 0; i < _raw.size(); ++i) {
+            float ratio;
+            if (_raw[i].usable) {
+                ratio = (float)std::min((_raw[i].uvArea / _raw[i].area3D) / mean, (double)kStretchDegenerateAreaRatio);
+            } else {
+                ratio = _degenerate3D[i] ? kStretchDegenerateAreaRatio : 0.f;
+            }
+            _out.triangleAreaRatio[i] = ratio;
+        }
+    }
+
     void addSegment(std::int32_t faceId,
                     const UV& a,
                     const UV& b)
@@ -118,6 +276,9 @@ private:
     }
 
     GeoUVViewData _out;
+    bool _withPositions;
+    std::vector<RawStretch> _raw;
+    std::vector<bool> _degenerate3D;
     std::set<std::array<float, 4>> _seen;
     std::set<std::int32_t> _tiles;
 };
@@ -143,6 +304,35 @@ readUV(const GeoAttribute& attribute,
 }
 } // anonymous namespace
 
+GeoStretchColor
+geoStretchAreaColor(float areaRatio)
+{
+    float t = 1.f;
+    if (std::isnan(areaRatio) || (areaRatio <= 0.f)) {
+        t = -1.f;
+    } else if (!std::isinf(areaRatio)) {
+        t = std::clamp(std::log2(areaRatio) / kStretchAreaLog2Range, -1.f, 1.f);
+    }
+    GeoStretchColor c;
+    if (t < 0.f) {
+        c.r = c.g = 1.f + t;
+    } else {
+        c.g = c.b = 1.f - t;
+    }
+
+    return c;
+}
+
+GeoStretchColor
+geoStretchAngleColor(float angleDegrees)
+{
+    const float t = std::isnan(angleDegrees) ? 1.f : std::clamp(angleDegrees / kStretchAngleFullDegrees, 0.f, 1.f);
+    GeoStretchColor c;
+    c.g = c.b = 1.f - t;
+
+    return c;
+}
+
 std::int32_t
 geoUDIMTileNumber(int uTile,
                   int vTile)
@@ -157,7 +347,9 @@ geoUDIMTileNumber(int uTile,
 GeoUVViewData
 geoExtractUVView(const GeoUVMeshInput& mesh)
 {
-    Builder builder;
+    const bool withPositions = mesh.positions.size() >= 3;
+    const std::size_t positionCount = mesh.positions.size() / 3;
+    Builder builder(withPositions);
     const int stride = std::max(mesh.stride, 2);
     const std::size_t valueRows = mesh.values.size() / (std::size_t)stride;
     const bool indexed = !mesh.indices.empty();
@@ -183,12 +375,14 @@ geoExtractUVView(const GeoUVMeshInput& mesh)
 
     std::size_t cornerStart = 0;
     std::vector<UV> corners;
+    std::vector<P3> positions;
     for (std::size_t f = 0; f < mesh.faceVertexCounts.size(); ++f) {
         const std::int32_t count = mesh.faceVertexCounts[f];
         if ((count < 0) || (cornerStart + (std::size_t)count > mesh.faceVertexIndices.size())) {
             break;
         }
         corners.clear();
+        positions.clear();
         bool ok = true;
         for (std::int32_t k = 0; k < count && ok; ++k) {
             const std::size_t corner = cornerStart + (std::size_t)k;
@@ -201,11 +395,21 @@ geoExtractUVView(const GeoUVMeshInput& mesh)
             ok = ok && rowToUV(slot, &uv);
             if (ok) {
                 corners.push_back(uv);
+                if (withPositions) {
+                    const std::int32_t point = mesh.faceVertexIndices[corner];
+                    const double nan = std::nan("");
+                    if ((point >= 0) && ((std::size_t)point < positionCount)) {
+                        const float* q = mesh.positions.data() + (std::size_t)point * 3;
+                        positions.push_back({ q[0], q[1], q[2] });
+                    } else {
+                        positions.push_back({ nan, nan, nan });
+                    }
+                }
             }
         }
         cornerStart += (std::size_t)count;
         if (ok) {
-            builder.addFace((std::int32_t)f, corners);
+            builder.addFace((std::int32_t)f, corners, positions);
         }
     }
 
@@ -226,20 +430,23 @@ geoExtractUVView(const GeoDetail& detail,
         return GeoUVViewData();
     }
 
-    Builder builder;
+    Builder builder(true);
     std::vector<UV> corners;
+    std::vector<P3> positions;
     detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
         if (detail.primitiveType(primitive) != eGeoPrimitivePolygon) {
             return;
         }
         const GeoVertexRange range = detail.primitiveVertices(primitive);
         corners.clear();
+        positions.clear();
         for (GeoOffset k = 0; k < range.count; ++k) {
             const GeoOffset vertex = range.start + k;
             const GeoOffset element = onPoints ? detail.vertexPoint(vertex) : vertex;
             corners.push_back(readUV(*uv, (std::size_t)element));
+            positions.push_back(detail.pointPosition(detail.vertexPoint(vertex)));
         }
-        builder.addFace((std::int32_t)primitive, corners);
+        builder.addFace((std::int32_t)primitive, corners, positions);
     });
 
     return builder.finish();

@@ -560,6 +560,14 @@ NodeGraph::isDrawingLockedVeil() const
     return !isGroup->isSubGraphEditable() || !isGroup->getNode()->hasPyPlugBeenEdited();
 }
 
+bool
+NodeGraph::isGroupEdited() const
+{
+    NodeGroup* isGroup = dynamic_cast<NodeGroup*>(getGroup().get());
+
+    return !isGroup || isGroup->getNode()->hasPyPlugBeenEdited();
+}
+
 void
 NodeGraph::paintEvent(QPaintEvent* e)
 {

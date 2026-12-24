@@ -492,13 +492,7 @@ viewerInputForKey(const char* group,
 void
 NodeGraph::keyPressEvent(QKeyEvent* e)
 {
-    NodeCollectionPtr collection = getGroup();
-    NodeGroup* isGroup = dynamic_cast<NodeGroup*>( collection.get() );
-    bool groupEdited = true;
-
-    if (isGroup) {
-        groupEdited = isGroup->getNode()->hasPyPlugBeenEdited();
-    }
+    const bool groupEdited = isGroupEdited();
 
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)e->key();

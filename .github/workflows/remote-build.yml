@@ -3,14 +3,13 @@ name: Remote build
 # The "what ran" part is format('build{0}{1}{2}{3}{4}{5}', ...) where each
 # conditional fragment carries its own leading ", ", so no trailing separator
 # can appear. A from_run dispatch builds nothing and replaces the list.
-run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
+run-name: ${{ github.event_name == 'schedule' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
 
 on:
-  # A push run builds fast with no tests and no AppImage; it exists to
-  # keep main's fast ccache entry warm for branch runs to fall back on.
-  push:
-    branches:
-      - main
+  # A scheduled run builds main fast with no tests and no AppImage; it exists
+  # to keep main's fast ccache entry warm for branch runs to restore.
+  schedule:
+    - cron: '7 4 * * *'
   workflow_dispatch:
     inputs:
       preset:
@@ -170,8 +169,8 @@ jobs:
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: ${{ (inputs.preset || 'fast') == 'fast' && '2G' || '3G' }}
-      # An empty secret (fork PRs) or an empty value here leaves ccache local-only; push runs have no inputs.
-      CCACHE_REMOTE_STORAGE: ${{ (inputs.remote_ccache || github.event_name == 'push') && secrets.CCACHE_REMOTE_STORAGE || '' }}
+      # An empty secret (fork PRs) or an empty value here leaves ccache local-only; scheduled runs have no inputs.
+      CCACHE_REMOTE_STORAGE: ${{ (inputs.remote_ccache || github.event_name == 'schedule') && secrets.CCACHE_REMOTE_STORAGE || '' }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
@@ -432,8 +431,10 @@ jobs:
           compression-level: 1
           retention-days: 1
 
+      # Only main saves, as in ci.yml: branch runs share objects through the
+      # remote ccache, and per-branch entries exhaust the cache budget.
       - name: Save ccache
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}

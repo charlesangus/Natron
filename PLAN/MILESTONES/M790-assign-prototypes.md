@@ -27,7 +27,7 @@ References (2026-12-05):
 
 ## Phase 790.1: Node
 
-- [ ] M790.P1.T1 — USDAssignPrototypes
+- [x] M790.P1.T1 — USDAssignPrototypes (af86dede93, milestone/m790-assign-prototypes)
   - files: `Engine/Nodes/Scene/USDAssignPrototypes.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDAssignPrototypes.md` (new), `Engine/CMakeLists.txt`, `Tests/USDAssignPrototypes_Test.cpp` (new)
   - approach: Every knob above. Rewrite `protoIndices` for the selected instances (time samples at `getSampleFrames()` when the input varies) and append the new prototype targets. For native instances, author the new reference with `instanceable` kept. Layer offsets come from Frame Offset and Time Scale.
   - verify: gtests. By Instance `/inst[2 4]` to a referenced file makes those two use the new prototype index while the rest are unchanged. By Prototype switches all of prototype 0. Frame Offset 10 authors the offset on the new prototype's reference. Native Instances retarget.
@@ -42,3 +42,4 @@ References (2026-12-05):
 
 ## Decisions
 - 2026-12-05 — Reopens M576's "Assign Prototypes: not chosen" (user, grill).
+- 2026-12-24 — Implementation: an added New Prototype Index knob (By Prototype needs the index to replace and the one to switch to); Prototype Name empty = source prim's name; one Instances knob for By Instance and Native Instances; instance selector syntax `/inst<2 4>`; Second Input prototypes are never reused (anonymous stack layer); Hide Source Primitive keeps the new prototype visible.

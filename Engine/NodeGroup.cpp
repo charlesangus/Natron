@@ -1352,20 +1352,22 @@ NodeCollection::recomputeFrameRangeForAllReaders(int* firstFrame,
 void
 NodeCollection::forceComputeInputDependentDataOnAllTrees()
 {
-    NodesList nodes;
-
-    getNodes_recursive(nodes, true);
-    std::list<Project::NodesTree> trees;
-    Project::extractTreesFromNodes(nodes, trees);
-
-    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        (*it)->markAllInputRelatedDataDirty();
+    NodesList list;
+    getNodes_recursive(list, true);
+    std::vector<NodePtr> nodes(list.begin(), list.end());
+    // A group's consumers outside it read its output, so they are refreshed with it.
+    if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(this)) {
+        NodePtr container = isGroup->getNode();
+        if (container) {
+            nodes.push_back(container);
+            Node::appendNodesDownstream(&nodes);
+        }
     }
-
-    std::list<Node*> markedNodes;
-    for (std::list<Project::NodesTree>::iterator it = trees.begin(); it != trees.end(); ++it) {
-        it->output.node->forceRefreshAllInputRelatedData();
+    for (const NodePtr& node : nodes) {
+        node->markAllInputRelatedDataDirty();
     }
+    // Trees share their upstream nodes, so all of them are refreshed in one pass.
+    Node::refreshInputRelatedDataOf(nodes);
 }
 
 struct NodeGroupPrivate

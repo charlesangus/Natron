@@ -134,6 +134,14 @@ GeoMatrix4 geoCopyPointTransform(const GeoDetail& target,
                                  const std::array<double, 3>* implicitNormal);
 
 /**
+ * @brief The implicit normal of each point offset of @p target that geoCopyPointTransform()
+ * takes when Use Implicit Normal is on: the normalized vertex N of the point's vertices, else the
+ * area-weighted normals of the polygons around it. Empty when no point needs one, as when the
+ * target has N, orient or transform, or has no primitives.
+ **/
+std::vector<std::array<double, 3>> geoCopyImplicitPointNormals(const GeoDetail& target);
+
+/**
  * @brief Appends to @p output one copy of the part of @p source in the source group per target
  * point in the target group; with the piece attribute, only the source elements whose value
  * matches the target point's. Expanded copies carry the source's attributes and groups, with

@@ -48,6 +48,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/InstanceOverlap.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -80,10 +81,14 @@ struct Lcg {
 /**
  * 500 instances of a unit cube in a 10 x 10 x 10 volume, turned about random axes and scaled
  * 0.5 to 1.5, so that many of them overlap. Each carries a vertex primvar tint whose red is its
- * index, to check per-instance arrays stay in step.
+ * index, to check per-instance arrays stay in step. Animated positions are sampled at frames 1
+ * and 2, the second 100 along x; authored ids are 1000 plus the index. extra is added to the
+ * instancer as it is.
  **/
 std::string
-cubesScene()
+cubesScene(const std::string& extra = std::string(),
+           bool animated = false,
+           bool authorIds = false)
 {
     Lcg random = { 7 };
     std::ostringstream positions;
@@ -91,12 +96,20 @@ cubesScene()
     std::ostringstream scales;
     std::ostringstream tints;
     std::ostringstream protoIndices;
+    std::ostringstream moved;
+    std::ostringstream ids;
     positions.precision(9);
+    moved.precision(9);
     orientations.precision(9);
     scales.precision(9);
     for (std::size_t i = 0; i < kInstanceCount; ++i) {
         const char* separator = (i == 0) ? "" : ", ";
-        positions << separator << "(" << random.next() * 10. << ", " << random.next() * 10. << ", " << random.next() * 10. << ")";
+        const double x = random.next() * 10.;
+        const double y = random.next() * 10.;
+        const double z = random.next() * 10.;
+        positions << separator << "(" << x << ", " << y << ", " << z << ")";
+        moved << separator << "(" << x + 100. << ", " << y << ", " << z << ")";
+        ids << separator << 1000 + i;
         double q[4] = { random.next() - 0.5, random.next() - 0.5, random.next() - 0.5, random.next() - 0.5 };
         const double length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]) + 1e-9;
         orientations << separator << "(" << q[0] / length << ", " << q[1] / length << ", " << q[2] / length << ", " << q[3] / length << ")";
@@ -111,9 +124,11 @@ cubesScene()
            "        rel prototypes = </World/Protos/Box>\n"
            "        int[] protoIndices = ["
         + protoIndices.str() + "]\n"
-                               "        point3f[] positions = ["
-        + positions.str() + "]\n"
-                            "        quath[] orientations = ["
+        + (animated ? "        point3f[] positions.timeSamples = {\n            1: [" + positions.str() + "],\n            2: [" + moved.str() + "],\n        }\n"
+                    : "        point3f[] positions = [" + positions.str() + "]\n")
+        + (authorIds ? "        int64[] ids = [" + ids.str() + "]\n" : std::string())
+        + extra
+        + "        quath[] orientations = ["
         + orientations.str() + "]\n"
                                "        float3[] scales = ["
         + scales.str() + "]\n"
@@ -204,10 +219,11 @@ overlappingPairs(const std::vector<Box>& boxes)
 
 template <typename T>
 T
-valueOf(const PXR_NS::UsdAttribute& attribute)
+valueOf(const PXR_NS::UsdAttribute& attribute,
+        double time = 1.)
 {
     T value;
-    EXPECT_TRUE(attribute.Get(&value, PXR_NS::UsdTimeCode(1.))) << attribute.GetPath().GetString();
+    EXPECT_TRUE(attribute.Get(&value, PXR_NS::UsdTimeCode(time))) << attribute.GetPath().GetString();
 
     return value;
 }
@@ -425,4 +441,112 @@ TEST_F(USDInstanceOverlapTest, OutputGroupKeepsEveryInstance)
     }
     EXPECT_GT(flagged, (std::size_t)0);
     EXPECT_EQ((std::size_t)0, overlappingPairs(kept));
+}
+
+TEST_F(USDInstanceOverlapTest, CustomPerInstanceArraysStayInStep)
+{
+    setProjectRange(1, 1);
+    std::ostringstream weights;
+    for (std::size_t i = 0; i < kInstanceCount; ++i) {
+        weights << ((i == 0) ? "" : ", ") << i;
+    }
+    const NodePtr input = readUsda(cubesScene("        float[] weight = [" + weights.str() + "]\n        float[] lookup = [1, 2, 3]\n"));
+    const NodePtr node = overlapNode(input);
+    KnobChoicePtr priority = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kUSDInstanceOverlapParamPriority));
+    KnobStringPtr attribute = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUSDInstanceOverlapParamPriorityAttribute));
+    ASSERT_TRUE(bool(priority));
+    ASSERT_TRUE(bool(attribute));
+    priority->setValue((int)InstanceOverlap::Priority::Descending);
+    attribute->setValue(std::string("weight"));
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    ASSERT_TRUE(bool(instancer));
+    const PXR_NS::VtInt64Array ids = valueOf<PXR_NS::VtInt64Array>(instancer.GetIdsAttr());
+    ASSERT_LT(ids.size(), kInstanceCount);
+    const PXR_NS::VtFloatArray weight = valueOf<PXR_NS::VtFloatArray>(instancer.GetPrim().GetAttribute(PXR_NS::TfToken("weight")));
+    ASSERT_EQ(ids.size(), weight.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        EXPECT_EQ((float)ids[i], weight[i]) << i;
+    }
+    EXPECT_EQ((std::int64_t)kInstanceCount - 1, *std::max_element(ids.cbegin(), ids.cend()));
+    EXPECT_EQ((std::size_t)3, valueOf<PXR_NS::VtFloatArray>(instancer.GetPrim().GetAttribute(PXR_NS::TfToken("lookup"))).size());
+}
+
+TEST_F(USDInstanceOverlapTest, AnimatedArraysAreFilteredAtEverySample)
+{
+    setProjectRange(1, 1);
+    const NodePtr input = readUsda(cubesScene(std::string(), true, true));
+    const PXR_NS::UsdStageRefPtr before = composed(input);
+    ASSERT_TRUE(bool(before));
+    const PXR_NS::UsdGeomPointInstancer source(before->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    ASSERT_TRUE(bool(source));
+    const PXR_NS::VtVec3fArray first = valueOf<PXR_NS::VtVec3fArray>(source.GetPositionsAttr(), 1.);
+    const PXR_NS::VtVec3fArray second = valueOf<PXR_NS::VtVec3fArray>(source.GetPositionsAttr(), 2.);
+    ASSERT_EQ(kInstanceCount, first.size());
+    ASSERT_EQ(kInstanceCount, second.size());
+
+    const PXR_NS::UsdStageRefPtr stage = composed(overlapNode(input));
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    ASSERT_TRUE(bool(instancer));
+    const PXR_NS::VtInt64Array ids = valueOf<PXR_NS::VtInt64Array>(instancer.GetIdsAttr());
+    ASSERT_LT(ids.size(), kInstanceCount);
+    ASSERT_GT(ids.size(), (std::size_t)20);
+    EXPECT_EQ((std::size_t)0, overlappingPairs(worldBoxes(stage)));
+    const PXR_NS::VtVec3fArray keptFirst = valueOf<PXR_NS::VtVec3fArray>(instancer.GetPositionsAttr(), 1.);
+    const PXR_NS::VtVec3fArray keptSecond = valueOf<PXR_NS::VtVec3fArray>(instancer.GetPositionsAttr(), 2.);
+    ASSERT_EQ(ids.size(), keptFirst.size());
+    ASSERT_EQ(ids.size(), keptSecond.size());
+    ASSERT_EQ(ids.size(), valueOf<PXR_NS::VtVec3fArray>(instancer.GetScalesAttr()).size());
+    const PXR_NS::VtVec3fArray tints = valueOf<PXR_NS::VtVec3fArray>(instancer.GetPrim().GetAttribute(PXR_NS::TfToken("primvars:tint")));
+    ASSERT_EQ(ids.size(), tints.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const std::int64_t index = ids[i] - 1000;
+        ASSERT_GE(index, 0);
+        ASSERT_LT(index, (std::int64_t)kInstanceCount);
+        EXPECT_EQ(first[(std::size_t)index], keptFirst[i]) << i;
+        EXPECT_EQ(second[(std::size_t)index], keptSecond[i]) << i;
+        EXPECT_EQ((float)index, tints[i][0]) << i;
+    }
+}
+
+TEST_F(USDInstanceOverlapTest, HideInsteadNamesAuthoredIds)
+{
+    setProjectRange(1, 1);
+    const NodePtr input = readUsda(cubesScene(std::string(), false, true));
+    const PXR_NS::UsdStageRefPtr removed = composed(overlapNode(input));
+    ASSERT_TRUE(bool(removed));
+    const std::set<std::int64_t> kept = idsOf(valueOf<PXR_NS::VtInt64Array>(PXR_NS::UsdGeomPointInstancer(removed->GetPrimAtPath(PXR_NS::SdfPath("/World/inst"))).GetIdsAttr()));
+    std::set<std::int64_t> losers;
+    for (std::int64_t id = 1000; id < 1000 + (std::int64_t)kInstanceCount; ++id) {
+        if (kept.find(id) == kept.end()) {
+            losers.insert(id);
+        }
+    }
+    ASSERT_FALSE(losers.empty());
+    ASSERT_FALSE(kept.empty());
+
+    const NodePtr node = overlapNode(input);
+    KnobBoolPtr hide = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kUSDInstanceOverlapParamHideInstead));
+    ASSERT_TRUE(bool(hide));
+    hide->setValue(true);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    ASSERT_TRUE(bool(instancer));
+    EXPECT_EQ(losers, idsOf(valueOf<PXR_NS::VtInt64Array>(instancer.GetInvisibleIdsAttr())));
+    EXPECT_EQ(kInstanceCount, valueOf<PXR_NS::VtInt64Array>(instancer.GetIdsAttr()).size());
+    EXPECT_EQ(kept.size(), worldBoxes(stage).size());
+}
+
+TEST_F(USDInstanceOverlapTest, IdsOfAnotherLengthAreAnError)
+{
+    setProjectRange(1, 1);
+    const NodePtr node = overlapNode(readUsda(cubesScene("        int64[] ids = [0, 1, 2]\n")));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("ids")) << error;
 }

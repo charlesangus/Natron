@@ -96,7 +96,7 @@ InstanceOverlap::Prototype geoInstanceOverlapPrototype(const GeoDetailConstPtr& 
 /**
  * @brief Removes the overlapping points of @p points, or pushes them apart, treating each point
  * as a copy of one of @p prototypes placed exactly as GeoCopyToPoints places an expanded copy
- * (geoCopyPointTransform() with target orientations on). The integer variant point attribute,
+ * (geoCopyPointTransform() with target orientations and implicit normals on). The integer variant point attribute,
  * else the piece one, numbers the prototype of each point; without either every point takes the
  * first. Push re-projects the moved points onto the closest point of @p surface when it is given
  * and has polygons. Fails, with *errorMessage set, for an attribute priority whose attribute is

@@ -24,7 +24,7 @@ A Prototype with no geometry, and a point with a `pscale` or `scale` of 0, never
   - Oriented Box (default): the Prototype's bounding box, turned and scaled with the copy.
   - Sphere: the sphere about the bounding box centre through the Prototype's farthest point, scaled by the copy's largest scale.
   - Footprint: a circle across the **Up Axis** through the copy's farthest point; height is ignored, for spacing tree canopies.
-  - Convex Hull: the convex hull of the Prototype's points, turned and scaled with the copy.
+  - Convex Hull: the convex hull of the Prototype's points, turned and scaled with the copy. A hull of more than 128 points is reduced to 128 of them; copies then count as overlapping up to the largest distance of a dropped point from the reduced hull apart (about two percent of the size of a dense scanned rock), and a real overlap is never missed.
 - **Padding**: how far apart copies must stay, in world units.
 - **Up Axis** (Footprint): X, Y (default) or Z.
 - **Mode**:

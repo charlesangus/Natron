@@ -52,7 +52,12 @@ NATRON_NAMESPACE_ENTER
  * - Footprint: a circle in the plane normal to the up axis around the instance's shape centre,
  *   through the farthest projected point of the transformed prototype; height is ignored.
  * - Convex Hull: the convex hull of the prototype points (of the bounds corners without points),
- *   tested by GJK distance.
+ *   tested by GJK distance. A hull of more than kMaxHullVertices vertices is reduced to that many
+ *   of its vertices, and the largest distance of a dropped vertex from the reduced hull is added
+ *   to the distance threshold: an overlap is never missed, and hulls that come closer than that
+ *   distance (under the instance's stretch) may count as overlapping. It is about two percent of
+ *   the radius for a dense scanned rock and at most about five percent for a smooth round shape.
+ *   Footprints use the reduced hull and distance too.
  *
  * Two instances overlap when their shapes come closer than the padding. Boxes, spheres and
  * footprints are grown by half the padding on every side for that; hulls compare their GJK
@@ -62,15 +67,18 @@ NATRON_NAMESPACE_ENTER
  * whose linear map is all zero (a scale of 0) or holds a non-finite value, or whose position is
  * not finite never collides, never moves and is always kept.
  *
- * Broad phase is a uniform grid with cells as wide as the largest shape, so the cost is linear in
- * the instance count for even densities. Results depend only on the inputs and the seed, never on
- * the number of threads.
+ * Broad phase bins the instances by size into levels a factor of two apart, each with its own
+ * uniform grid, so a few large shapes among many small ones cost no more than their own
+ * neighbours; the cost is near linear in the instance count for even densities whatever the
+ * spread of sizes. Results depend only on the inputs and the seed, never on the number of threads.
  **/
 class InstanceOverlap {
 public:
     typedef std::array<double, 3> Vec3;
     // Row major, applied to column vectors: world = position + linear * local.
     typedef std::array<double, 9> Mat3;
+
+    static constexpr std::size_t kMaxHullVertices = 128;
 
     enum class Shape {
         OrientedBox,
@@ -171,6 +179,8 @@ public:
         // iteration, whether the Leftover Action removed them or kept them. Empty for Remove.
         std::vector<std::uint32_t> leftovers;
         int iterationsRun = 0;
+        // How many pairs passed to the bounding-sphere test, a measure of the broad-phase cost.
+        std::uint64_t pairsTested = 0;
         // When set, the other members hold no result.
         bool aborted = false;
     };

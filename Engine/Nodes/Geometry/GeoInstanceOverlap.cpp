@@ -179,10 +179,11 @@ removeGeoInstanceOverlaps(GeoDetailBuilder& points,
     if (priority) {
         priorityValues.resize(n);
     }
+    const std::vector<Vec3> implicitNormals = geoCopyImplicitPointNormals(detail);
     double buffer[GeoAttribute::kMaxTupleSize];
     for (std::size_t i = 0; i < n; ++i) {
         const GeoOffset point = offsets[i];
-        const GeoMatrix4 m = geoCopyPointTransform(detail, point, true, nullptr);
+        const GeoMatrix4 m = geoCopyPointTransform(detail, point, true, implicitNormals.empty() ? nullptr : &implicitNormals[(std::size_t)point]);
         InstanceOverlap::Instance& instance = instances[i];
         instance.position = { m[3], m[7], m[11] };
         instance.linear = { m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10] };

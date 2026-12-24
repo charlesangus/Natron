@@ -277,7 +277,8 @@ struct InstanceEdit {
     bool moves = false;
 };
 
-// The keep mask and offsets of the elements of an array read at time.
+// The keep mask and offsets of the elements of an array read at time. A default value is one the
+// instancer has at the solve time, so it goes by the ids then.
 bool
 elementsAt(const PXR_NS::UsdGeomPointInstancer& instancer,
            const InstanceEdit& edit,
@@ -285,7 +286,7 @@ elementsAt(const PXR_NS::UsdGeomPointInstancer& instancer,
            std::vector<bool>* keep,
            std::vector<PXR_NS::GfVec3f>* offsets)
 {
-    if (!edit.hasIds) {
+    if (!edit.hasIds || time.IsDefault()) {
         *keep = edit.keep;
         *offsets = edit.offsets;
 
@@ -308,25 +309,11 @@ elementsAt(const PXR_NS::UsdGeomPointInstancer& instancer,
     return true;
 }
 
-/**
- * Reads attribute at each of its time samples, or its default when it has none, keeping only the
- * kept elements when remove is set and offsetting each element when positions is set. False with
- * *errorMessage set when an array does not hold stride values per instance.
- **/
-bool
-editAttribute(const PXR_NS::UsdGeomPointInstancer& instancer,
-              const PXR_NS::UsdAttribute& attribute,
-              const InstanceEdit& edit,
-              std::size_t stride,
-              bool remove,
-              bool positions,
-              AuthoredAttribute* out,
-              std::string* errorMessage)
+// The times an attribute's values are read and authored at: its time samples, or its default when
+// it has none.
+std::vector<PXR_NS::UsdTimeCode>
+readTimesOf(const PXR_NS::UsdAttribute& attribute)
 {
-    out->prim = instancer.GetPath();
-    out->name = attribute.GetName();
-    out->typeName = attribute.GetTypeName();
-    out->variability = attribute.GetVariability();
     std::vector<double> times;
     attribute.GetTimeSamples(&times);
     std::vector<PXR_NS::UsdTimeCode> reads;
@@ -336,7 +323,62 @@ editAttribute(const PXR_NS::UsdGeomPointInstancer& instancer,
     for (double time : times) {
         reads.push_back(PXR_NS::UsdTimeCode(time));
     }
-    for (const PXR_NS::UsdTimeCode& time : reads) {
+
+    return reads;
+}
+
+/**
+ * Whether an array attribute that no schema names holds one value per instance: at some read its
+ * length is the instance count then. Lookup tables and other arrays never that long are left as
+ * they are.
+ **/
+bool
+holdsOnePerInstance(const PXR_NS::UsdGeomPointInstancer& instancer,
+                    const PXR_NS::UsdAttribute& attribute,
+                    const InstanceEdit& edit)
+{
+    for (const PXR_NS::UsdTimeCode& time : readTimesOf(attribute)) {
+        PXR_NS::VtValue value;
+        if (!attribute.Get(&value, time) || !value.IsArrayValued()) {
+            continue;
+        }
+        std::vector<bool> keep;
+        std::vector<PXR_NS::GfVec3f> offsets;
+        if (elementsAt(instancer, edit, time, &keep, &offsets) && (value.GetArraySize() == keep.size())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Reads attribute at each of its time samples, or its default when it has none, keeping only the
+ * kept elements when remove is set and offsetting each element when positions is set. False with
+ * *errorMessage set when an array does not hold stride values per instance, and with it empty
+ * when aborted.
+ **/
+bool
+editAttribute(const PXR_NS::UsdGeomPointInstancer& instancer,
+              const PXR_NS::UsdAttribute& attribute,
+              const InstanceEdit& edit,
+              std::size_t stride,
+              bool remove,
+              bool positions,
+              const std::function<bool()>& aborted,
+              AuthoredAttribute* out,
+              std::string* errorMessage)
+{
+    out->prim = instancer.GetPath();
+    out->name = attribute.GetName();
+    out->typeName = attribute.GetTypeName();
+    out->variability = attribute.GetVariability();
+    for (const PXR_NS::UsdTimeCode& time : readTimesOf(attribute)) {
+        if (aborted && aborted()) {
+            errorMessage->clear();
+
+            return false;
+        }
         PXR_NS::VtValue value;
         if (!attribute.Get(&value, time)) {
             continue;
@@ -431,7 +473,12 @@ solveInstancer(const PXR_NS::UsdStageRefPtr& stage,
     InstanceEdit edit;
     edit.count = count;
     PXR_NS::VtInt64Array ids;
-    edit.hasIds = instancer.GetIdsAttr().HasAuthoredValue() && instancer.GetIdsAttr().Get(&ids, context.time) && (ids.size() == count);
+    edit.hasIds = instancer.GetIdsAttr().HasAuthoredValue();
+    if (edit.hasIds && (!instancer.GetIdsAttr().Get(&ids, context.time) || (ids.size() != count))) {
+        *errorMessage = EffectInstance::tr("The ids of %1 do not hold one id for each of its %2 instances.").arg(name).arg((qulonglong)count).toStdString();
+
+        return false;
+    }
     const std::vector<bool> visible = instancer.ComputeMaskAtTime(context.time, edit.hasIds ? &ids : nullptr);
 
     const PXR_NS::GfMatrix4d world = instancer.ComputeLocalToWorldTransform(context.time);
@@ -591,6 +638,27 @@ solveInstancer(const PXR_NS::UsdStageRefPtr& stage,
             const std::size_t stride = (std::size_t)std::max(1, primvar.GetElementSize());
             arrays.emplace_back(primvar.IsIndexed() ? primvar.GetIndicesAttr() : primvar.GetAttr(), stride);
         }
+        // Any other array as long as the instances, such as a Priority Attribute, goes with them.
+        std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> handled;
+        for (const std::pair<PXR_NS::UsdAttribute, std::size_t>& array : arrays) {
+            handled.insert(array.first.GetName());
+        }
+        handled.insert(PXR_NS::UsdGeomTokens->extent);
+        handled.insert(PXR_NS::UsdGeomTokens->invisibleIds);
+        handled.insert(PXR_NS::UsdGeomTokens->xformOpOrder);
+        for (const PXR_NS::UsdAttribute& attribute : instancer.GetPrim().GetAuthoredAttributes()) {
+            if (context.aborted && context.aborted()) {
+                errorMessage->clear();
+
+                return false;
+            }
+            const PXR_NS::TfToken& attributeName = attribute.GetName();
+            if ((handled.find(attributeName) != handled.end()) || (attributeName.GetString().rfind("primvars:", 0) == 0)
+                || !attribute.GetTypeName().IsArray() || !attribute.HasAuthoredValue() || !holdsOnePerInstance(instancer, attribute, edit)) {
+                continue;
+            }
+            arrays.emplace_back(attribute, 1);
+        }
     } else if (positions.HasAuthoredValue()) {
         arrays.emplace_back(positions, 1);
     }
@@ -601,7 +669,7 @@ solveInstancer(const PXR_NS::UsdStageRefPtr& stage,
             return false;
         }
         AuthoredAttribute authored;
-        if (!editAttribute(instancer, array.first, edit, array.second, edit.removes, array.first == positions, &authored, errorMessage)) {
+        if (!editAttribute(instancer, array.first, edit, array.second, edit.removes, array.first == positions, context.aborted, &authored, errorMessage)) {
             return false;
         }
         solve->attributes.push_back(std::move(authored));

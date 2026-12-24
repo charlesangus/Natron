@@ -41,12 +41,22 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoCopyToPoints.h"
 #include "Engine/Nodes/Geometry/GeoInstanceOverlap.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -324,6 +334,17 @@ intersectingPairs(const std::vector<CopiedBox>& boxes)
 
     return pairs;
 }
+
+std::vector<Vec3>
+positionsOf(const GeoDetail& detail)
+{
+    std::vector<Vec3> positions;
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
+        positions.push_back(detail.pointPosition(point));
+    });
+
+    return positions;
+}
 } // anonymous namespace
 
 TEST(GeoInstanceOverlap, RemoveLeavesNoIntersectingCopies)
@@ -395,6 +416,12 @@ TEST(GeoInstanceOverlap, PushKeepsPointsOnTheSurface)
     EXPECT_GT(report.moved, 0u);
     EXPECT_EQ(0u, report.removed);
     EXPECT_EQ(scattered.pointCount(), result.pointCount());
+    const std::size_t before = intersectingPairs(copiedBoxes(copyBoxes(scattered)));
+    const std::size_t after = intersectingPairs(copiedBoxes(copyBoxes(result)));
+    EXPECT_LT(after * 2, before);
+    if (after > 0) {
+        EXPECT_GT(report.leftovers, 0u);
+    }
     result.pointMap().forEachLive([&](GeoIndex, GeoOffset point) {
         const Vec3 p = result.pointPosition(point);
         EXPECT_NEAR(0., p[2], 1e-5);
@@ -403,6 +430,28 @@ TEST(GeoInstanceOverlap, PushKeepsPointsOnTheSurface)
         EXPECT_GE(p[1], -1e-5);
         EXPECT_LE(p[1], 10. + 1e-5);
     });
+}
+
+TEST(GeoInstanceOverlap, PushThenRemoveLeavesNoIntersectingCopies)
+{
+    const GeoDetail surface = plane(10.);
+    const GeoDetail scattered = scatteredPoints(surface);
+    GeoDetailBuilder points { GeoDetail(scattered) };
+    GeoInstanceOverlapParams params;
+    params.mode = InstanceOverlap::Mode::Push;
+    params.iterations = 5;
+    GeoInstanceOverlapReport report;
+    std::string error;
+    const std::vector<GeoDetailConstPtr> prototypes = twoBoxPrototypes();
+    ASSERT_TRUE(removeGeoInstanceOverlaps(points, prototypes, &surface, params, &report, &error)) << error;
+    const GeoDetail result = points.finish();
+
+    EXPECT_GT(report.moved, 0u);
+    EXPECT_LE(report.removed, report.leftovers);
+    EXPECT_EQ((GeoIndex)(scattered.pointCount() - (GeoIndex)report.removed), result.pointCount());
+    const std::vector<CopiedBox> after = copiedBoxes(copyBoxes(result));
+    ASSERT_EQ((std::size_t)result.pointCount(), after.size());
+    EXPECT_EQ(0u, intersectingPairs(after));
 }
 
 TEST(GeoInstanceOverlap, AttributePriorityNeedsTheAttribute)
@@ -420,7 +469,163 @@ TEST(GeoInstanceOverlap, AttributePriorityNeedsTheAttribute)
 
 class GeoInstanceOverlapNodeTest
     : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr make(const char* pluginId)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginId));
+        EXPECT_TRUE(node != NULL) << pluginId;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    // A GeoPrimitive of the given shape, with every component of the size knob set to size.
+    NodePtr primitive(GeoShapeEnum shape,
+                      const char* sizeKnob,
+                      int dimensions,
+                      double size)
+    {
+        NodePtr node = make(PLUGINID_NATRON_GEOPRIMITIVE);
+        if (!node) {
+            return node;
+        }
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoPrimitiveParamType));
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(sizeKnob));
+        EXPECT_TRUE(type != NULL);
+        EXPECT_TRUE(knob != NULL) << sizeKnob;
+        if (type && knob) {
+            type->setValue((int)shape);
+            for (int d = 0; d < dimensions; ++d) {
+                knob->setValue(size, ViewSpec::all(), d);
+            }
+        }
+
+        return node;
+    }
+
+    GeoDetailConstPtr pull(const NodePtr& node)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1.,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0), false), &detail, &error))
+            << error;
+
+        return detail;
+    }
+
+    std::vector<NodePtr> _nodes;
 };
+
+TEST_F(GeoInstanceOverlapNodeTest, CooksTheConnectedPrototypesAndSurface)
+{
+    const NodePtr grid = primitive(eGeoShapeGrid, kGeoPrimitiveParamGridSize, 2, 10.);
+    const NodePtr small = primitive(eGeoShapeCube, kGeoPrimitiveParamCubeSize, 3, 0.5);
+    const NodePtr large = primitive(eGeoShapeCube, kGeoPrimitiveParamCubeSize, 3, 1.5);
+    const NodePtr scatter = make(PLUGINID_NATRON_GEOSCATTER);
+    const NodePtr overlap = make(PLUGINID_NATRON_GEOINSTANCEOVERLAP);
+    ASSERT_TRUE(grid && small && large && scatter && overlap);
+    connectNodes(grid, scatter, 0, true);
+    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(scatter->getKnobByName(kGeoScatterParamCount));
+    KnobDoublePtr pscale = std::dynamic_pointer_cast<KnobDouble>(scatter->getKnobByName(kGeoScatterParamPscale));
+    ASSERT_TRUE(count != NULL);
+    ASSERT_TRUE(pscale != NULL);
+    count->setValue(400);
+    pscale->setValue(1.);
+    connectNodes(scatter, overlap, 0, true);
+    connectNodes(grid, overlap, 1, true);
+    connectNodes(small, overlap, 3, true);
+
+    const GeoDetailConstPtr scattered = pull(scatter);
+    const GeoDetailConstPtr surface = pull(grid);
+    const GeoDetailConstPtr smallCube = pull(small);
+    const GeoDetailConstPtr largeCube = pull(large);
+    ASSERT_TRUE(scattered && surface && smallCube && largeCube);
+    ASSERT_EQ(400, scattered->pointCount());
+
+    // Prototype1 alone is connected, so it is the first prototype every point copies.
+    const GeoDetailConstPtr smallOut = pull(overlap);
+    ASSERT_TRUE(smallOut != NULL);
+    GeoDetailBuilder expected { GeoDetail(*scattered) };
+    GeoInstanceOverlapReport report;
+    std::string error;
+    const std::vector<GeoDetailConstPtr> smallPrototypes { smallCube };
+    ASSERT_TRUE(removeGeoInstanceOverlaps(expected, smallPrototypes, nullptr, GeoInstanceOverlapParams(), &report, &error)) << error;
+    const GeoDetail expectedSmall = expected.finish();
+    EXPECT_GT(report.removed, 0u);
+    EXPECT_EQ(expectedSmall.pointCount(), smallOut->pointCount());
+    EXPECT_EQ(positionsOf(expectedSmall), positionsOf(*smallOut));
+    for (const char* name : { "pscale", "N" }) {
+        EXPECT_EQ(scattered->findAttribute(eGeoAttribClassPoint, name) != nullptr, smallOut->findAttribute(eGeoAttribClassPoint, name) != nullptr) << name;
+    }
+
+    connectNodes(large, overlap, 2, true);
+    const GeoDetailConstPtr largeOut = pull(overlap);
+    ASSERT_TRUE(largeOut != NULL);
+    EXPECT_LT(largeOut->pointCount(), smallOut->pointCount());
+
+    KnobDoublePtr padding = std::dynamic_pointer_cast<KnobDouble>(overlap->getKnobByName(kGeoInstanceOverlapParamPadding));
+    ASSERT_TRUE(padding != NULL);
+    padding->setValue(1.);
+    const GeoDetailConstPtr padded = pull(overlap);
+    ASSERT_TRUE(padded != NULL);
+    EXPECT_LT(padded->pointCount(), largeOut->pointCount());
+
+    padding->setValue(0.);
+    KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(overlap->getKnobByName(kGeoInstanceOverlapParamMode));
+    KnobChoicePtr leftovers = std::dynamic_pointer_cast<KnobChoice>(overlap->getKnobByName(kGeoInstanceOverlapParamLeftoverAction));
+    ASSERT_TRUE(mode != NULL);
+    ASSERT_TRUE(leftovers != NULL);
+    mode->setValue((int)InstanceOverlap::Mode::Push);
+    leftovers->setValue((int)InstanceOverlap::LeftoverAction::Keep);
+    const GeoDetailConstPtr pushed = pull(overlap);
+    ASSERT_TRUE(pushed != NULL);
+    ASSERT_EQ(scattered->pointCount(), pushed->pointCount());
+    EXPECT_NE(positionsOf(*scattered), positionsOf(*pushed));
+    Vec3 lo = positionsOf(*surface).front();
+    Vec3 hi = lo;
+    for (const Vec3& p : positionsOf(*surface)) {
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = std::min(lo[a], p[a]);
+            hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    EXPECT_NEAR(lo[1], hi[1], 1e-6);
+    for (const Vec3& p : positionsOf(*pushed)) {
+        EXPECT_NEAR(lo[1], p[1], 1e-4);
+        EXPECT_GE(p[0], lo[0] - 1e-4);
+        EXPECT_LE(p[0], hi[0] + 1e-4);
+        EXPECT_GE(p[2], lo[2] - 1e-4);
+        EXPECT_LE(p[2], hi[2] + 1e-4);
+    }
+}
 
 TEST_F(GeoInstanceOverlapNodeTest, KnobsAndInputs)
 {

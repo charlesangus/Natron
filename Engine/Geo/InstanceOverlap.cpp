@@ -26,6 +26,7 @@
 #include "InstanceOverlap.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -218,7 +219,14 @@ forChunks(std::size_t count,
 
 struct Hull {
     std::vector<Vec3> vertices;
+    // Distinct outward face normals; only filled when asked for.
     std::vector<Vec3> normals;
+    // Of a solid hull: its triangles, as numbers into vertices, with their outward planes n.x = d.
+    std::vector<std::array<std::uint32_t, 3>> triangles;
+    std::vector<Vec3> triangleNormals;
+    std::vector<double> triangleOffsets;
+    // A flat hull lists its vertices around its outline, so each neighbours the next.
+    bool ring = false;
 };
 
 void
@@ -237,7 +245,8 @@ addDistinctNormal(std::vector<Vec3>& normals,
 Hull
 planarHull(const std::vector<Vec3>& pts,
            const Vec3& n,
-           const Vec3& u)
+           const Vec3& u,
+           bool wantNormals)
 {
     const Vec3 w = cross(n, u);
     std::vector<std::size_t> order(pts.size());
@@ -277,15 +286,18 @@ planarHull(const std::vector<Vec3>& pts,
     chain.resize(k > 1 ? k - 1 : k);
 
     Hull hull;
-    hull.normals.push_back(n);
-    hull.normals.push_back(neg(n));
+    hull.ring = true;
+    if (wantNormals) {
+        hull.normals.push_back(n);
+        hull.normals.push_back(neg(n));
+    }
     for (std::size_t i = 0; i < chain.size(); ++i) {
         const Vec3& a = pts[chain[i]];
         const Vec3& b = pts[chain[(i + 1) % chain.size()]];
         hull.vertices.push_back(a);
         const Vec3 outward = cross(sub(b, a), n);
         const double l = length(outward);
-        if (l > 0.) {
+        if (wantNormals && (l > 0.)) {
             addDistinctNormal(hull.normals, mul(outward, 1. / l));
         }
     }
@@ -300,7 +312,7 @@ public:
     {
     }
 
-    Hull build()
+    Hull build(bool wantNormals)
     {
         Hull hull;
         if (_pts.empty()) {
@@ -358,8 +370,10 @@ public:
         if (best <= _eps) {
             hull.vertices.push_back(_pts[i0]);
             hull.vertices.push_back(_pts[i1]);
-            hull.normals.push_back(dir);
-            hull.normals.push_back(neg(dir));
+            if (wantNormals) {
+                hull.normals.push_back(dir);
+                hull.normals.push_back(neg(dir));
+            }
 
             return hull;
         }
@@ -375,7 +389,7 @@ public:
             }
         }
         if (best <= _eps) {
-            return planarHull(_pts, n, dir);
+            return planarHull(_pts, n, dir, wantNormals);
         }
 
         const std::array<std::size_t, 4> simplex { i0, i1, i2, i3 };
@@ -473,14 +487,24 @@ public:
                 continue;
             }
             used.insert(used.end(), f.v.begin(), f.v.end());
-            if (length2(f.n) > 0.) {
+            if (wantNormals && (length2(f.n) > 0.)) {
                 addDistinctNormal(hull.normals, f.n);
             }
         }
         std::sort(used.begin(), used.end());
         used.erase(std::unique(used.begin(), used.end()), used.end());
+        std::unordered_map<std::size_t, std::uint32_t> number;
         for (std::size_t i : used) {
+            number[i] = std::uint32_t(hull.vertices.size());
             hull.vertices.push_back(_pts[i]);
+        }
+        for (const Face& f : _faces) {
+            if (!f.alive) {
+                continue;
+            }
+            hull.triangles.push_back({ number[f.v[0]], number[f.v[1]], number[f.v[2]] });
+            hull.triangleNormals.push_back(f.n);
+            hull.triangleOffsets.push_back(f.d);
         }
 
         return hull;
@@ -741,6 +765,361 @@ closestOnSimplex(Simplex& s)
     }
 }
 
+// An upper bound on the distance from p to the convex hull of vertices: GJK's last point lies in
+// the hull, so its distance is never short of the true one.
+double
+distanceToHull(const std::vector<Vec3>& vertices,
+               const Vec3& p)
+{
+    auto support = [&](const Vec3& d) {
+        std::size_t best = 0;
+        double bestValue = -std::numeric_limits<double>::infinity();
+        for (std::size_t k = 0; k < vertices.size(); ++k) {
+            const double value = dot(d, vertices[k]);
+            if (value > bestValue) {
+                bestValue = value;
+                best = k;
+            }
+        }
+
+        return sub(vertices[best], p);
+    };
+    Simplex s;
+    s.p[0] = sub(vertices[0], p);
+    s.n = 1;
+    Vec3 v = s.p[0];
+    for (int iteration = 0; iteration < 64; ++iteration) {
+        const double vv = length2(v);
+        if (!(vv > 0.)) {
+            return 0.;
+        }
+        const Vec3 w = support(neg(v));
+        if (vv - dot(v, w) <= 1e-12 * vv) {
+            break;
+        }
+        bool repeated = false;
+        for (int k = 0; k < s.n; ++k) {
+            repeated = repeated || (s.p[k] == w);
+        }
+        if (repeated) {
+            break;
+        }
+        s.p[s.n++] = w;
+        v = closestOnSimplex(s);
+        if (s.n == 4) {
+            return 0.;
+        }
+    }
+
+    return std::sqrt(length2(v));
+}
+
+/**
+ * Up to InstanceOverlap::kMaxHullVertices vertices of a solid hull, picked in rounds: the extreme
+ * vertices along 26 directions first, then for each face of the hull picked so far the vertex
+ * farthest outside it. Returns false when the picked vertices span no solid.
+ **/
+bool
+reduceHull(const Hull& full,
+           double radius,
+           Hull& reduced,
+           double& margin)
+{
+    constexpr std::uint32_t kNone = ~std::uint32_t(0);
+    const std::size_t budget = InstanceOverlap::kMaxHullVertices;
+    const std::vector<Vec3>& v = full.vertices;
+    std::vector<std::uint8_t> chosen(v.size(), 0);
+    std::vector<std::uint32_t> picks;
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                if ((dx == 0) && (dy == 0) && (dz == 0)) {
+                    continue;
+                }
+                const Vec3 d { double(dx), double(dy), double(dz) };
+                std::uint32_t best = 0;
+                for (std::uint32_t k = 1; k < v.size(); ++k) {
+                    if (dot(d, v[k]) > dot(d, v[best])) {
+                        best = k;
+                    }
+                }
+                if (!chosen[best]) {
+                    chosen[best] = 1;
+                    picks.push_back(best);
+                }
+            }
+        }
+    }
+    const double tolerance = 1e-9 * radius;
+    for (;;) {
+        std::vector<Vec3> points;
+        points.reserve(picks.size());
+        for (std::uint32_t k : picks) {
+            points.push_back(v[k]);
+        }
+        reduced = QuickHull(std::move(points)).build(false);
+        if (reduced.triangles.empty()) {
+            return false;
+        }
+        if (picks.size() >= budget) {
+            break;
+        }
+        const std::size_t faces = reduced.triangles.size();
+        std::vector<std::pair<double, std::uint32_t>> farthest(faces, { tolerance, kNone });
+        for (std::uint32_t k = 0; k < v.size(); ++k) {
+            if (chosen[k]) {
+                continue;
+            }
+            double excess = -std::numeric_limits<double>::infinity();
+            std::size_t face = 0;
+            for (std::size_t f = 0; f < faces; ++f) {
+                const double e = dot(reduced.triangleNormals[f], v[k]) - reduced.triangleOffsets[f];
+                if (e > excess) {
+                    excess = e;
+                    face = f;
+                }
+            }
+            if (excess > farthest[face].first) {
+                farthest[face] = { excess, k };
+            }
+        }
+        std::vector<std::pair<double, std::uint32_t>> additions;
+        for (const std::pair<double, std::uint32_t>& f : farthest) {
+            if (f.second != kNone) {
+                additions.push_back(f);
+            }
+        }
+        if (additions.empty()) {
+            break;
+        }
+        std::sort(additions.begin(), additions.end(), [](const std::pair<double, std::uint32_t>& a, const std::pair<double, std::uint32_t>& b) {
+            return (a.first != b.first) ? (a.first > b.first) : (a.second < b.second);
+        });
+        for (const std::pair<double, std::uint32_t>& a : additions) {
+            if (picks.size() >= budget) {
+                break;
+            }
+            chosen[a.second] = 1;
+            picks.push_back(a.second);
+        }
+    }
+    margin = 0.;
+    for (std::uint32_t k = 0; k < v.size(); ++k) {
+        if (!chosen[k]) {
+            margin = std::max(margin, distanceToHull(reduced.vertices, v[k]));
+        }
+    }
+
+    return true;
+} // reduceHull
+
+// Each vertex's neighbours along the hull's edges, sorted; empty when the hull has no edges to
+// walk, which makes support queries scan every vertex.
+void
+hullAdjacency(const Hull& hull,
+              std::vector<std::uint32_t>& starts,
+              std::vector<std::uint32_t>& adjacency)
+{
+    const std::size_t n = hull.vertices.size();
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;
+    if (!hull.triangles.empty()) {
+        for (const std::array<std::uint32_t, 3>& t : hull.triangles) {
+            for (int k = 0; k < 3; ++k) {
+                edges.push_back({ t[k], t[(k + 1) % 3] });
+                edges.push_back({ t[(k + 1) % 3], t[k] });
+            }
+        }
+    } else if (hull.ring && (n >= 3)) {
+        for (std::uint32_t k = 0; k < n; ++k) {
+            const std::uint32_t next = std::uint32_t((k + 1) % n);
+            edges.push_back({ k, next });
+            edges.push_back({ next, k });
+        }
+    } else {
+        return;
+    }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    starts.assign(n + 1, 0);
+    for (const std::pair<std::uint32_t, std::uint32_t>& e : edges) {
+        ++starts[e.first + 1];
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        starts[k + 1] += starts[k];
+    }
+    adjacency.resize(edges.size());
+    for (std::size_t k = 0; k < edges.size(); ++k) {
+        adjacency[k] = edges[k].second;
+    }
+}
+
+/**
+ * Instances binned by bounding radius into levels a factor of two apart, each level with a grid of
+ * cells twice its largest radius, which holds the level's own instances, and a second grid of the
+ * same cells holding every smaller instance. An instance finds the neighbours of its own size and
+ * smaller in its own level and the larger ones in theirs, so every pair whose spheres touch is seen
+ * once from each side and no cell is crowded by shapes much smaller than it.
+ **/
+class BroadPhase {
+public:
+    BroadPhase(const std::vector<Vec3>& centres,
+               const std::vector<double>& radii)
+        : _levelOf(centres.size(), kNoLevel)
+    {
+        const std::size_t n = centres.size();
+        double smallest = std::numeric_limits<double>::infinity();
+        double largest = 0.;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (usable(centres[i], radii[i]) && (radii[i] > 0.)) {
+                smallest = std::min(smallest, radii[i]);
+                largest = std::max(largest, radii[i]);
+            }
+        }
+        if (!(largest > 0.)) {
+            return;
+        }
+        // Radii far below the largest share the lowest level rather than adding empty ones.
+        const double base = std::max(smallest, std::ldexp(largest, -40));
+        std::vector<int> level(n, -1);
+        int top = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!usable(centres[i], radii[i])) {
+                continue;
+            }
+            int l = 0;
+            if (radii[i] > base) {
+                l = std::max(0, int(std::ceil(std::log2(radii[i] / base))));
+                while (std::ldexp(base, l) < radii[i]) {
+                    ++l;
+                }
+                while ((l > 0) && (std::ldexp(base, l - 1) >= radii[i])) {
+                    --l;
+                }
+            }
+            level[i] = l;
+            top = std::max(top, l);
+        }
+        std::vector<int> rank(top + 1, -1);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (level[i] >= 0) {
+                rank[level[i]] = 0;
+            }
+        }
+        std::vector<int> occupied;
+        for (int l = 0; l <= top; ++l) {
+            if (rank[l] == 0) {
+                rank[l] = int(occupied.size());
+                occupied.push_back(l);
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (level[i] >= 0) {
+                _levelOf[i] = std::uint8_t(rank[level[i]]);
+            }
+        }
+        _grids.resize(2 * occupied.size());
+        for (std::size_t t = 0; t < occupied.size(); ++t) {
+            const double cell = 2. * std::ldexp(base, occupied[t]);
+            build(_grids[2 * t], centres, cell, [&](std::size_t i) { return std::size_t(_levelOf[i]) == t; });
+            if (t > 0) {
+                build(_grids[2 * t + 1], centres, cell, [&](std::size_t i) { return std::size_t(_levelOf[i]) < t; });
+            }
+        }
+    }
+
+    struct Grid {
+        std::unique_ptr<GeoHashGrid> grid;
+        // The instance of each grid entry.
+        std::vector<std::uint32_t> ids;
+    };
+
+    bool empty() const
+    {
+        return _grids.empty();
+    }
+
+    const std::vector<Grid>& grids() const
+    {
+        return _grids;
+    }
+
+    /** @brief Calls f(g) for the grids holding every possible neighbour of instance i. */
+    template <typename F>
+    void forEachQueryGrid(std::size_t i,
+                          F&& f) const
+    {
+        const std::uint8_t t = _levelOf[i];
+        if (t == kNoLevel) {
+            return;
+        }
+        if (_grids[2 * t + 1].grid) {
+            f(2 * std::size_t(t) + 1);
+        }
+        for (std::size_t u = t; 2 * u < _grids.size(); ++u) {
+            f(2 * u);
+        }
+    }
+
+    /** @brief Calls f(g) for the grids instance i is an entry of. */
+    template <typename F>
+    void forEachHomeGrid(std::size_t i,
+                         F&& f) const
+    {
+        const std::uint8_t t = _levelOf[i];
+        if (t == kNoLevel) {
+            return;
+        }
+        f(2 * std::size_t(t));
+        for (std::size_t u = std::size_t(t) + 1; 2 * u < _grids.size(); ++u) {
+            f(2 * u + 1);
+        }
+    }
+
+    /** @brief Calls f(j) for every instance j that might touch instance i, i included. */
+    template <typename F>
+    void forEachNear(std::size_t i,
+                     const Vec3& centre,
+                     F&& f) const
+    {
+        forEachQueryGrid(i, [&](std::size_t g) {
+            const Grid& grid = _grids[g];
+            grid.grid->forEachNear(centre, [&](std::uint32_t entry) {
+                f(grid.ids[entry]);
+            });
+        });
+    }
+
+private:
+    static constexpr std::uint8_t kNoLevel = 0xff;
+
+    static bool usable(const Vec3& centre,
+                       double radius)
+    {
+        return isFinite(centre) && std::isfinite(radius) && (radius >= 0.);
+    }
+
+    template <typename Member>
+    static void build(Grid& out,
+                      const std::vector<Vec3>& centres,
+                      double cell,
+                      const Member& member)
+    {
+        std::vector<Vec3> positions;
+        for (std::size_t i = 0; i < centres.size(); ++i) {
+            if (member(i)) {
+                out.ids.push_back(std::uint32_t(i));
+                positions.push_back(centres[i]);
+            }
+        }
+        if (!positions.empty()) {
+            out.grid = std::make_unique<GeoHashGrid>(std::span<const Vec3>(positions), cell);
+        }
+    }
+
+    std::vector<std::uint8_t> _levelOf;
+    std::vector<Grid> _grids;
+};
+
 struct BoxFrame {
     std::array<Vec3, 3> axes;
     std::array<double, 3> half;
@@ -751,11 +1130,22 @@ struct InstanceOverlap::PrototypeShape {
     bool empty = true;
     Vec3 centre { 0., 0., 0. };
     Vec3 half { 0., 0., 0. };
-    // The largest distance from the centre to a sample.
+    // The largest distance from the centre to a vertex of the full hull.
     double radius = 0.;
-    // Hull vertices, or the bounds corners.
+    // The vertices of the hull, reduced when it has too many, or the bounds corners.
     std::vector<Vec3> samples;
+    // Each sample's neighbours along the hull edges, as ranges of adjacency; empty when none.
+    std::vector<std::uint32_t> adjacencyStarts;
+    std::vector<std::uint32_t> adjacency;
+    // Distinct outward face normals of the sample hull, and the least and greatest dot product of
+    // each with a sample.
     std::vector<Vec3> normals;
+    std::vector<double> normalLo;
+    std::vector<double> normalHi;
+    // How far a vertex of the full hull may lie outside the hull of the samples.
+    double margin = 0.;
+    // The samples' greatest distance from the centre, plus the margin.
+    double reducedRadius = 0.;
 };
 
 class InstanceOverlap::Solver {
@@ -780,16 +1170,14 @@ public:
         if (owner._shape == Shape::OrientedBox) {
             _boxes.resize(n);
         }
+        if (owner._shape == Shape::ConvexHull) {
+            _margins.assign(n, 0.);
+        }
         forChunks(n, 4096, _threads, [&](std::size_t begin, std::size_t end) {
             for (std::size_t i = begin; i < end; ++i) {
                 setup(i);
             }
         });
-        for (std::size_t i = 0; i < n; ++i) {
-            if (_active[i]) {
-                _maxRadius = std::max(_maxRadius, _radii[i]);
-            }
-        }
         updateCentres();
     }
 
@@ -837,15 +1225,9 @@ public:
         });
     }
 
-    // Cells at least as wide as the largest pair of radii, so every overlapping pair shares a cell
-    // or neighbouring cells; null when no shape has any extent and so nothing can overlap.
-    std::unique_ptr<GeoHashGrid> makeGrid() const
+    BroadPhase broadPhase() const
     {
-        if (!(_maxRadius > 0.) || !std::isfinite(_maxRadius)) {
-            return std::unique_ptr<GeoHashGrid>();
-        }
-
-        return std::make_unique<GeoHashGrid>(std::span<const Vec3>(_centres), 2. * _maxRadius);
+        return BroadPhase(_centres, _radii);
     }
 
     bool overlap(std::size_t i,
@@ -919,13 +1301,11 @@ public:
             }
 
             return boxSat(i, j, true, normal, depth);
-        case Shape::ConvexHull:
-            if (!hullsWithin(i, j)) {
-                return false;
-            }
-            hullSeparation(i, j, coincident ? randomDirection(i, j, iteration) : mul(d, 1. / dist), normal, depth);
+        case Shape::ConvexHull: {
+            const Vec3 direction = coincident ? randomDirection(i, j, iteration) : mul(d, 1. / dist);
 
-            return true;
+            return hullContact(i, j, coincident, direction, normal, depth);
+        }
         }
 
         return false;
@@ -983,8 +1363,11 @@ private:
             break;
         }
         case Shape::Sphere:
+            _radii[i] = proto.radius * largestStretch(m) + halfPad;
+            break;
         case Shape::ConvexHull:
             _radii[i] = proto.radius * largestStretch(m) + halfPad;
+            _margins[i] = proto.margin * largestStretch(m);
             break;
         case Shape::Footprint: {
             double r2 = 0.;
@@ -993,7 +1376,7 @@ private:
                 v[_up] = 0.;
                 r2 = std::max(r2, length2(v));
             }
-            _radii[i] = std::sqrt(r2) + halfPad;
+            _radii[i] = std::sqrt(r2) + proto.margin * largestStretch(m) + halfPad;
             break;
         }
         }
@@ -1087,39 +1470,60 @@ private:
         return true;
     } // boxSat
 
+    // The sample of hull i farthest along a world direction, walking the hull edges from hint, which
+    // is left on the answer so the next query along a nearby direction starts close to it.
     Vec3 hullSupport(std::size_t i,
-                     const Vec3& direction) const
+                     const Vec3& direction,
+                     std::uint32_t& hint) const
     {
         const Instance& in = _instances[i];
-        const std::vector<Vec3>& samples = _owner._prototypes[in.prototype].samples;
+        const PrototypeShape& proto = _owner._prototypes[in.prototype];
+        const std::vector<Vec3>& samples = proto.samples;
         const Vec3 local = applyTransposed(in.linear, direction);
-        std::size_t best = 0;
-        double bestValue = -std::numeric_limits<double>::infinity();
-        for (std::size_t k = 0; k < samples.size(); ++k) {
-            const double v = dot(local, samples[k]);
-            if (v > bestValue) {
-                bestValue = v;
-                best = k;
+        std::uint32_t at = hint < samples.size() ? hint : 0;
+        if (proto.adjacencyStarts.empty()) {
+            double bestValue = -std::numeric_limits<double>::infinity();
+            for (std::uint32_t k = 0; k < samples.size(); ++k) {
+                const double v = dot(local, samples[k]);
+                if (v > bestValue) {
+                    bestValue = v;
+                    at = k;
+                }
+            }
+        } else {
+            double bestValue = dot(local, samples[at]);
+            for (;;) {
+                std::uint32_t next = at;
+                for (std::uint32_t e = proto.adjacencyStarts[at]; e < proto.adjacencyStarts[at + 1]; ++e) {
+                    const std::uint32_t k = proto.adjacency[e];
+                    const double v = dot(local, samples[k]);
+                    if (v > bestValue) {
+                        bestValue = v;
+                        next = k;
+                    }
+                }
+                if (next == at) {
+                    break;
+                }
+                at = next;
             }
         }
+        hint = at;
 
-        return add(_positions[i], transformed(in.linear, samples[best]));
+        return add(_positions[i], transformed(in.linear, samples[at]));
     }
 
-    double hullExtent(std::size_t i,
-                      const Vec3& direction) const
-    {
-        return dot(direction, hullSupport(i, direction));
-    }
-
-    // GJK on the Minkowski difference: whether the hulls come closer than the padding.
+    // GJK on the Minkowski difference: whether the sample hulls come closer than the padding plus
+    // what the reduction of each may have cut off.
     bool hullsWithin(std::size_t i,
                      std::size_t j) const
     {
-        const double threshold = _padding > 0. ? _padding : 1e-12 * (_radii[i] + _radii[j]);
+        const double reach = _padding + _margins[i] + _margins[j];
+        const double threshold = reach > 0. ? reach : 1e-12 * (_radii[i] + _radii[j]);
         const double threshold2 = threshold * threshold;
+        std::uint32_t hintI = 0, hintJ = 0;
         auto support = [&](const Vec3& dir) {
-            return sub(hullSupport(i, dir), hullSupport(j, neg(dir)));
+            return sub(hullSupport(i, dir, hintI), hullSupport(j, neg(dir), hintJ));
         };
         Vec3 start = sub(_centres[i], _centres[j]);
         if (!(length2(start) > 0.)) {
@@ -1157,6 +1561,245 @@ private:
         return length2(v) < threshold2;
     }
 
+    /**
+     * The push that separates hulls i and j, normal from i to j: GJK finds their distance, and when
+     * they intersect, the expanding polytope search on the Minkowski difference finds the least
+     * translation; the padding and both reduction margins are added either way. False when they are
+     * no closer than those. Centres that coincide use a seeded direction instead.
+     **/
+    bool hullContact(std::size_t i,
+                     std::size_t j,
+                     bool coincident,
+                     const Vec3& direction,
+                     Vec3& normal,
+                     double& depth) const
+    {
+        const double reach = _padding + _margins[i] + _margins[j];
+        const double threshold = reach > 0. ? reach : 1e-12 * (_radii[i] + _radii[j]);
+        const double threshold2 = threshold * threshold;
+        const double tiny = 1e-12 * (_radii[i] + _radii[j]);
+        std::uint32_t hintI = 0, hintJ = 0;
+        auto support = [&](const Vec3& dir) {
+            return sub(hullSupport(i, dir, hintI), hullSupport(j, neg(dir), hintJ));
+        };
+        Vec3 start = sub(_centres[i], _centres[j]);
+        if (!(length2(start) > 0.)) {
+            start = { 1., 0., 0. };
+        }
+        Simplex s;
+        s.p[0] = support(start);
+        s.n = 1;
+        Vec3 v = s.p[0];
+        bool intersecting = false;
+        for (int iteration = 0; iteration < 128; ++iteration) {
+            const double vv = length2(v);
+            if (vv <= tiny * tiny) {
+                intersecting = true;
+                break;
+            }
+            const Vec3 w = support(neg(v));
+            const double vw = dot(v, w);
+            if ((vw > 0.) && (vw * vw >= threshold2 * vv)) {
+                return false;
+            }
+            bool repeated = vv - vw <= 1e-12 * vv;
+            for (int k = 0; k < s.n; ++k) {
+                repeated = repeated || (s.p[k] == w);
+            }
+            if (repeated) {
+                break;
+            }
+            s.p[s.n++] = w;
+            v = closestOnSimplex(s);
+            if (s.n == 4) {
+                intersecting = true;
+                break;
+            }
+        }
+        if (!intersecting) {
+            const double vv = length2(v);
+            if (!(vv < threshold2)) {
+                return false;
+            }
+            if (coincident) {
+                normal = direction;
+                depth = std::max(0., axisOverlap(i, j, direction) + reach);
+
+                return true;
+            }
+            const double l = std::sqrt(vv);
+            normal = mul(v, -1. / l);
+            depth = std::max(0., reach - l);
+
+            return true;
+        }
+        if (coincident) {
+            normal = direction;
+            depth = std::max(0., axisOverlap(i, j, direction) + reach);
+
+            return true;
+        }
+        double penetration = 0.;
+        if (!expandPolytope(s, support, tiny, 1e-7 * (_radii[i] + _radii[j]), normal, penetration)) {
+            hullSeparation(i, j, direction, normal, depth);
+
+            return true;
+        }
+        depth = penetration + reach;
+
+        return true;
+    } // hullContact
+
+    // How far the sample hulls of i and j overlap along a unit direction from i to j.
+    double axisOverlap(std::size_t i,
+                       std::size_t j,
+                       const Vec3& n) const
+    {
+        std::uint32_t hintI = 0, hintJ = 0;
+
+        return dot(n, hullSupport(i, n, hintI)) - dot(n, hullSupport(j, neg(n), hintJ));
+    }
+
+    /**
+     * Grows the simplex GJK ended on into a tetrahedron around the origin, then repeatedly pushes
+     * out the polytope face nearest the origin to the support point along its normal until that
+     * gains no more than the accuracy; the face's normal and distance are then the least
+     * translation, short by at most the accuracy. False when the
+     * Minkowski difference is flat, so no tetrahedron exists.
+     **/
+    template <typename Support>
+    static bool expandPolytope(Simplex s,
+                               const Support& support,
+                               double tiny,
+                               double accuracy,
+                               Vec3& normal,
+                               double& penetration)
+    {
+        const std::array<Vec3, 6> axes { { { 1., 0., 0. }, { -1., 0., 0. }, { 0., 1., 0. }, { 0., -1., 0. }, { 0., 0., 1. }, { 0., 0., -1. } } };
+        auto distinct = [&](const Vec3& w) {
+            for (int k = 0; k < s.n; ++k) {
+                if (length2(sub(w, s.p[k])) <= tiny * tiny) {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        if (s.n == 1) {
+            for (const Vec3& a : axes) {
+                const Vec3 w = support(a);
+                if (distinct(w)) {
+                    s.p[s.n++] = w;
+                    break;
+                }
+            }
+        }
+        if (s.n == 2) {
+            const Vec3 e = sub(s.p[1], s.p[0]);
+            for (const Vec3& a : axes) {
+                const Vec3 dir = cross(e, a);
+                if (!(length2(dir) > 0.)) {
+                    continue;
+                }
+                const Vec3 w = support(dir);
+                if (length2(cross(sub(w, s.p[0]), e)) > tiny * tiny * length2(e)) {
+                    s.p[s.n++] = w;
+                    break;
+                }
+            }
+        }
+        if (s.n == 3) {
+            const Vec3 n = cross(sub(s.p[1], s.p[0]), sub(s.p[2], s.p[0]));
+            for (const Vec3& dir : { n, neg(n) }) {
+                const Vec3 w = support(dir);
+                if (std::abs(dot(sub(w, s.p[0]), n)) > tiny * std::sqrt(length2(n))) {
+                    s.p[s.n++] = w;
+                    break;
+                }
+            }
+        }
+        if (s.n != 4) {
+            return false;
+        }
+
+        struct Face {
+            std::array<std::uint32_t, 3> v;
+            Vec3 n;
+            double d;
+            bool alive;
+        };
+        std::vector<Vec3> points(s.p.begin(), s.p.end());
+        std::vector<Face> faces;
+        auto addFace = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+            const Vec3 n = cross(sub(points[b], points[a]), sub(points[c], points[a]));
+            const double l = length(n);
+            Face f { { a, b, c }, { 0., 0., 0. }, std::numeric_limits<double>::infinity(), true };
+            if (l > 0.) {
+                f.n = mul(n, 1. / l);
+                f.d = dot(f.n, points[a]);
+            }
+            faces.push_back(f);
+        };
+        const std::array<std::array<std::uint32_t, 4>, 4> tetra { { { 0, 1, 2, 3 }, { 0, 3, 1, 2 }, { 0, 2, 3, 1 }, { 1, 3, 2, 0 } } };
+        for (const std::array<std::uint32_t, 4>& t : tetra) {
+            const Vec3 n = cross(sub(points[t[1]], points[t[0]]), sub(points[t[2]], points[t[0]]));
+            if (dot(n, sub(points[t[3]], points[t[0]])) > 0.) {
+                addFace(t[0], t[2], t[1]);
+            } else {
+                addFace(t[0], t[1], t[2]);
+            }
+        }
+
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> horizon;
+        std::size_t best = 0;
+        for (int iteration = 0; iteration < 128; ++iteration) {
+            best = faces.size();
+            for (std::size_t f = 0; f < faces.size(); ++f) {
+                if (faces[f].alive && ((best == faces.size()) || (faces[f].d < faces[best].d))) {
+                    best = f;
+                }
+            }
+            if ((best == faces.size()) || !std::isfinite(faces[best].d)) {
+                return false;
+            }
+            const Vec3 w = support(faces[best].n);
+            const double gain = dot(w, faces[best].n) - faces[best].d;
+            if (gain <= accuracy) {
+                break;
+            }
+            const std::uint32_t added = std::uint32_t(points.size());
+            points.push_back(w);
+            horizon.clear();
+            for (Face& f : faces) {
+                if (!f.alive || !(dot(f.n, w) - f.d > 0.)) {
+                    continue;
+                }
+                f.alive = false;
+                for (int k = 0; k < 3; ++k) {
+                    const std::pair<std::uint32_t, std::uint32_t> e { f.v[k], f.v[(k + 1) % 3] };
+                    const auto reverse = std::find(horizon.begin(), horizon.end(), std::make_pair(e.second, e.first));
+                    if (reverse != horizon.end()) {
+                        horizon.erase(reverse);
+                    } else {
+                        horizon.push_back(e);
+                    }
+                }
+            }
+            for (const std::pair<std::uint32_t, std::uint32_t>& e : horizon) {
+                addFace(e.first, e.second, added);
+            }
+        }
+        normal = faces[best].n;
+        penetration = std::max(0., faces[best].d);
+
+        return true;
+    } // expandPolytope
+
+    /**
+     * The least overlap of the two hulls' extents over the centre direction and the face normals of
+     * both. A hull's extent along its own face normal comes from the prototype's precomputed range:
+     * the world normal u = cof(L) n / |cof(L) n| gives u . L p = det(L) / |cof(L) n| * (n . p).
+     **/
     void hullSeparation(std::size_t i,
                         std::size_t j,
                         const Vec3& centreDirection,
@@ -1165,16 +1808,15 @@ private:
     {
         double best = std::numeric_limits<double>::infinity();
         Vec3 bestAxis = centreDirection;
-        auto tryAxis = [&](const Vec3& axis) {
-            const double l = length(axis);
-            if (!(l > 0.)) {
-                return;
-            }
-            const Vec3 n = mul(axis, 1. / l);
-            const double maxA = hullExtent(i, n), minA = -hullExtent(i, neg(n));
-            const double maxB = hullExtent(j, n), minB = -hullExtent(j, neg(n));
-            const double forward = maxA - minB;
-            const double backward = maxB - minA;
+        std::uint32_t hints[2][2] = { { 0, 0 }, { 0, 0 } };
+        auto supportRange = [&](int side, const Vec3& n, double& lo, double& hi) {
+            const std::size_t k = side == 0 ? i : j;
+            hi = dot(n, hullSupport(k, n, hints[side][0]));
+            lo = -dot(neg(n), hullSupport(k, neg(n), hints[side][1]));
+        };
+        auto consider = [&](const Vec3& n, double loA, double hiA, double loB, double hiB) {
+            const double forward = hiA - loB;
+            const double backward = hiB - loA;
             if (forward <= backward) {
                 if (forward < best) {
                     best = forward;
@@ -1185,15 +1827,47 @@ private:
                 bestAxis = neg(n);
             }
         };
-        tryAxis(centreDirection);
-        for (std::size_t k : { i, j }) {
+        {
+            const double l = length(centreDirection);
+            if (l > 0.) {
+                const Vec3 n = mul(centreDirection, 1. / l);
+                double loA, hiA, loB, hiB;
+                supportRange(0, n, loA, hiA);
+                supportRange(1, n, loB, hiB);
+                consider(n, loA, hiA, loB, hiB);
+            }
+        }
+        for (int side = 0; side < 2; ++side) {
+            const std::size_t k = side == 0 ? i : j;
             const Instance& in = _instances[k];
-            for (const Vec3& n : _owner._prototypes[in.prototype].normals) {
-                tryAxis(applyCofactor(in.linear, n));
+            const PrototypeShape& proto = _owner._prototypes[in.prototype];
+            const Mat3& m = in.linear;
+            const double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+            for (std::size_t f = 0; f < proto.normals.size(); ++f) {
+                const Vec3 axis = applyCofactor(m, proto.normals[f]);
+                const double l = length(axis);
+                if (!(l > 0.)) {
+                    continue;
+                }
+                const Vec3 n = mul(axis, 1. / l);
+                const double scale = det / l;
+                const double base = dot(n, _positions[k]);
+                double ownLo = base + scale * proto.normalLo[f];
+                double ownHi = base + scale * proto.normalHi[f];
+                if (ownLo > ownHi) {
+                    std::swap(ownLo, ownHi);
+                }
+                double otherLo, otherHi;
+                supportRange(1 - side, n, otherLo, otherHi);
+                if (side == 0) {
+                    consider(n, ownLo, ownHi, otherLo, otherHi);
+                } else {
+                    consider(n, otherLo, otherHi, ownLo, ownHi);
+                }
             }
         }
         normal = bestAxis;
-        depth = std::max(0., best + _padding);
+        depth = std::max(0., best + _padding + _margins[i] + _margins[j]);
     }
 
     const InstanceOverlap& _owner;
@@ -1202,13 +1876,14 @@ private:
     std::uint32_t _seed;
     int _threads;
     int _up;
-    double _maxRadius = 0.;
     std::vector<Vec3> _positions;
     std::vector<std::uint8_t> _active;
     std::vector<Vec3> _offsets;
     std::vector<Vec3> _centres;
     std::vector<double> _radii;
     std::vector<BoxFrame> _boxes;
+    // Per instance, the prototype's hull reduction margin under the instance's stretch.
+    std::vector<double> _margins;
 };
 
 namespace {
@@ -1216,97 +1891,102 @@ namespace {
  * Keeps the instances of @p order in turn unless one conflicts with an instance kept before it,
  * which is the sequential greedy result. Blocks of the order are first tested in parallel against
  * the instances kept by earlier blocks; only the survivors are then tested, in order, against the
- * ones kept earlier in their own block. Each cell's kept instances fill the cell's own range of
- * the grid's entries, so a test reads only kept instances however dense the cell is.
+ * ones kept earlier in their own block. A kept instance is recorded in every broad-phase grid it is
+ * an entry of, each cell's kept instances filling the cell's own range of the entries, so a test
+ * reads only kept instances however dense the cell is.
  **/
 template <typename Conflict>
 bool
-greedyKeep(const GeoHashGrid& grid,
+greedyKeep(const BroadPhase& broad,
            const std::vector<Vec3>& centres,
            const std::vector<double>& radii,
            const std::vector<std::uint32_t>& order,
            const Conflict& conflict,
            int threads,
            const std::function<bool()>& abortRequested,
-           std::vector<std::uint8_t>& removed)
+           std::vector<std::uint8_t>& removed,
+           std::uint64_t& pairsTested)
 {
-    constexpr std::uint32_t kNone = ~std::uint32_t(0);
-    const std::vector<std::uint32_t>& starts = grid.cellStarts();
-    const std::vector<std::uint32_t>& entries = grid.entries();
-    const std::size_t cellCount = grid.cellCount();
-
-    auto forEachNeighbourCell = [&](std::size_t c, auto&& f) {
-        const std::array<std::int64_t, 3> xyz = grid.cellOf(centres[entries[starts[c]]]);
-        for (std::int64_t dx = -1; dx <= 1; ++dx) {
-            for (std::int64_t dy = -1; dy <= 1; ++dy) {
-                for (std::int64_t dz = -1; dz <= 1; ++dz) {
-                    const std::size_t cell = grid.findCell(GeoHashGrid::cellKey(xyz[0] + dx, xyz[1] + dy, xyz[2] + dz));
-                    if (cell != GeoHashGrid::kNoCell) {
-                        f(std::uint32_t(cell));
-                    }
-                }
-            }
-        }
-    };
-    // Everything a query reads about a cell, together, since cells are visited in random order.
     struct Cell {
-        std::uint32_t start = 0;
         std::uint32_t keptCount = 0;
-        std::uint32_t neighbourBegin = 0;
-        std::uint32_t neighbourEnd = 0;
         std::uint32_t blockStamp = 0;
         std::uint32_t blockBase = 0;
     };
-    std::vector<Cell> cells(cellCount);
-    forChunks(cellCount, 1024, threads, [&](std::size_t begin, std::size_t end) {
-        for (std::size_t c = begin; c < end; ++c) {
-            std::uint32_t count = 0;
-            forEachNeighbourCell(c, [&](std::uint32_t) {
-                ++count;
-            });
-            cells[c].start = starts[c];
-            cells[c].neighbourEnd = count;
-        }
-    });
-    std::uint32_t neighbourTotal = 0;
-    for (Cell& cell : cells) {
-        cell.neighbourBegin = neighbourTotal;
-        neighbourTotal += cell.neighbourEnd;
-        cell.neighbourEnd = neighbourTotal;
-    }
-    std::vector<std::uint32_t> neighbours(neighbourTotal);
-    forChunks(cellCount, 1024, threads, [&](std::size_t begin, std::size_t end) {
-        for (std::size_t c = begin; c < end; ++c) {
-            std::uint32_t at = cells[c].neighbourBegin;
-            forEachNeighbourCell(c, [&](std::uint32_t cell) {
-                neighbours[at++] = cell;
-            });
-        }
-    });
-
-    std::vector<std::uint32_t> cellOfInstance(centres.size(), kNone);
-    for (std::size_t c = 0; c < cellCount; ++c) {
-        for (std::uint32_t k = starts[c]; k < starts[c + 1]; ++k) {
-            cellOfInstance[entries[k]] = std::uint32_t(c);
-        }
-    }
-
     // The bounding sphere sits beside the instance number so most rejections read no other memory.
     struct Kept {
         Vec3 centre;
         double radius;
         std::uint32_t instance;
     };
-    auto conflicts = [&](std::uint32_t i, const Kept& k) {
-        const Vec3 d = sub(k.centre, centres[i]);
-        const double reach = k.radius + radii[i];
-
-        return (length2(d) < reach * reach) && conflict(i, k.instance);
+    struct GridState {
+        std::vector<Cell> cells;
+        std::vector<Kept> kept;
     };
-    std::vector<Kept> kept(entries.size());
+    const std::vector<BroadPhase::Grid>& grids = broad.grids();
+    std::vector<GridState> states(grids.size());
+    for (std::size_t g = 0; g < grids.size(); ++g) {
+        if (grids[g].grid) {
+            states[g].cells.resize(grids[g].grid->cellCount());
+            states[g].kept.resize(grids[g].grid->size());
+        }
+    }
+    auto forEachCellNear = [&](const GeoHashGrid& grid, const Vec3& centre, auto&& f) {
+        const std::array<std::int64_t, 3> xyz = grid.cellOf(centre);
+        for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            for (std::int64_t dy = -1; dy <= 1; ++dy) {
+                for (std::int64_t dz = -1; dz <= 1; ++dz) {
+                    const std::size_t cell = grid.findCell(GeoHashGrid::cellKey(xyz[0] + dx, xyz[1] + dy, xyz[2] + dz));
+                    if ((cell != GeoHashGrid::kNoCell) && !f(cell)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    };
+    // Whether instance i conflicts with a kept instance of the cells around it; with sameBlock,
+    // only with those kept earlier in the current block.
+    auto hitsKept = [&](std::uint32_t i, std::uint32_t block, bool sameBlock, std::uint64_t& tested) {
+        bool hit = false;
+        broad.forEachQueryGrid(i, [&](std::size_t g) {
+            if (hit) {
+                return;
+            }
+            const GeoHashGrid& grid = *grids[g].grid;
+            const std::vector<std::uint32_t>& starts = grid.cellStarts();
+            const GridState& state = states[g];
+            forEachCellNear(grid, centres[i], [&](std::size_t c) {
+                const Cell& cell = state.cells[c];
+                std::uint32_t first = 0;
+                if (sameBlock) {
+                    if (cell.blockStamp != block) {
+                        return true;
+                    }
+                    first = cell.blockBase;
+                }
+                for (std::uint32_t s = starts[c] + first, e = starts[c] + cell.keptCount; s < e; ++s) {
+                    const Kept& k = state.kept[s];
+                    ++tested;
+                    const Vec3 d = sub(k.centre, centres[i]);
+                    const double reach = k.radius + radii[i];
+                    if ((length2(d) < reach * reach) && conflict(i, k.instance)) {
+                        hit = true;
+
+                        return false;
+                    }
+                }
+
+                return true;
+            });
+        });
+
+        return hit;
+    };
 
     const std::size_t blockSize = 16384;
     std::vector<std::uint8_t> rejected(blockSize);
+    std::vector<std::uint64_t> chunkTested;
     std::uint32_t block = 0;
     for (std::size_t blockStart = 0; blockStart < order.size(); blockStart += blockSize) {
         if (abortRequested && abortRequested()) {
@@ -1314,54 +1994,36 @@ greedyKeep(const GeoHashGrid& grid,
         }
         ++block;
         const std::size_t blockEnd = std::min(order.size(), blockStart + blockSize);
-        forChunks(blockEnd - blockStart, 256, threads, [&](std::size_t begin, std::size_t end) {
+        const std::size_t chunk = 256;
+        chunkTested.assign((blockEnd - blockStart + chunk - 1) / chunk, 0);
+        forChunks(blockEnd - blockStart, chunk, threads, [&](std::size_t begin, std::size_t end) {
+            std::uint64_t tested = 0;
             for (std::size_t k = begin; k < end; ++k) {
-                const std::uint32_t i = order[blockStart + k];
-                const std::uint32_t c = cellOfInstance[i];
-                bool hit = false;
-                if (c != kNone) {
-                    for (std::uint32_t n = cells[c].neighbourBegin; !hit && n < cells[c].neighbourEnd; ++n) {
-                        const Cell& cell = cells[neighbours[n]];
-                        for (std::uint32_t s = cell.start, e = cell.start + cell.keptCount; s < e; ++s) {
-                            if (conflicts(i, kept[s])) {
-                                hit = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                rejected[k] = hit ? 1 : 0;
+                rejected[k] = hitsKept(order[blockStart + k], block, false, tested) ? 1 : 0;
             }
+            chunkTested[begin / chunk] += tested;
         });
+        for (std::uint64_t t : chunkTested) {
+            pairsTested += t;
+        }
         for (std::size_t k = blockStart; k < blockEnd; ++k) {
             const std::uint32_t i = order[k];
-            const std::uint32_t c = cellOfInstance[i];
-            if (c == kNone) {
-                continue;
-            }
-            bool hit = rejected[k - blockStart] != 0;
-            for (std::uint32_t n = cells[c].neighbourBegin; !hit && n < cells[c].neighbourEnd; ++n) {
-                const Cell& cell = cells[neighbours[n]];
-                if (cell.blockStamp != block) {
-                    continue;
-                }
-                for (std::uint32_t s = cell.start + cell.blockBase, e = cell.start + cell.keptCount; s < e; ++s) {
-                    if (conflicts(i, kept[s])) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-            if (hit) {
+            if (rejected[k - blockStart] || hitsKept(i, block, true, pairsTested)) {
                 removed[i] = 1;
                 continue;
             }
-            Cell& home = cells[c];
-            if (home.blockStamp != block) {
-                home.blockStamp = block;
-                home.blockBase = home.keptCount;
-            }
-            kept[home.start + home.keptCount++] = Kept { centres[i], radii[i], i };
+            broad.forEachHomeGrid(i, [&](std::size_t g) {
+                const GeoHashGrid& grid = *grids[g].grid;
+                const std::array<std::int64_t, 3> xyz = grid.cellOf(centres[i]);
+                const std::size_t c = grid.findCell(GeoHashGrid::cellKey(xyz[0], xyz[1], xyz[2]));
+                GridState& state = states[g];
+                Cell& home = state.cells[c];
+                if (home.blockStamp != block) {
+                    home.blockStamp = block;
+                    home.blockBase = home.keptCount;
+                }
+                state.kept[grid.cellStarts()[c] + home.keptCount++] = Kept { centres[i], radii[i], i };
+            });
         }
     }
 
@@ -1507,14 +2169,48 @@ InstanceOverlap::InstanceOverlap(std::span<const Prototype> prototypes,
                                    (corner & 4) ? in.boundsMax[2] : in.boundsMin[2] });
             }
         }
-        Hull hull = QuickHull(std::move(points)).build();
-        out.samples = std::move(hull.vertices);
-        out.normals = std::move(hull.normals);
+        Hull hull = QuickHull(std::move(points)).build(false);
         double r2 = 0.;
-        for (const Vec3& s : out.samples) {
-            r2 = std::max(r2, length2(sub(s, out.centre)));
+        for (const Vec3& v : hull.vertices) {
+            r2 = std::max(r2, length2(sub(v, out.centre)));
         }
         out.radius = std::sqrt(r2);
+        if ((hull.vertices.size() > kMaxHullVertices) && !hull.triangles.empty()) {
+            Hull reduced;
+            double margin = 0.;
+            if (reduceHull(hull, out.radius, reduced, margin)) {
+                hull = std::move(reduced);
+                out.margin = margin;
+            }
+        }
+        if (hull.triangles.empty()) {
+            std::vector<Vec3> vertices = hull.vertices;
+            hull = QuickHull(std::move(vertices)).build(true);
+        } else {
+            for (const Vec3& n : hull.triangleNormals) {
+                if (length2(n) > 0.) {
+                    addDistinctNormal(hull.normals, n);
+                }
+            }
+        }
+        hullAdjacency(hull, out.adjacencyStarts, out.adjacency);
+        out.samples = std::move(hull.vertices);
+        out.normals = std::move(hull.normals);
+        for (const Vec3& n : out.normals) {
+            double lo = std::numeric_limits<double>::infinity();
+            double hi = -lo;
+            for (const Vec3& v : out.samples) {
+                lo = std::min(lo, dot(n, v));
+                hi = std::max(hi, dot(n, v));
+            }
+            out.normalLo.push_back(lo);
+            out.normalHi.push_back(hi);
+        }
+        double reduced2 = 0.;
+        for (const Vec3& v : out.samples) {
+            reduced2 = std::max(reduced2, length2(sub(v, out.centre)));
+        }
+        out.reducedRadius = std::sqrt(reduced2) + out.margin;
     }
 }
 
@@ -1579,12 +2275,12 @@ InstanceOverlap::run(std::span<const Instance> instances,
     }
 
     if (options.mode == Mode::Remove) {
-        const std::unique_ptr<GeoHashGrid> grid = solver.makeGrid();
-        if (grid) {
+        const BroadPhase broad = solver.broadPhase();
+        if (!broad.empty()) {
             const auto conflict = [&](std::size_t i, std::size_t j) {
                 return solver.overlap(i, j);
             };
-            if (!greedyKeep(*grid, solver.centres(), solver.radii(), priorityOrder(candidates, options), conflict, threads, abortRequested, result.removed)) {
+            if (!greedyKeep(broad, solver.centres(), solver.radii(), priorityOrder(candidates, options), conflict, threads, abortRequested, result.removed, result.pairsTested)) {
                 return abortedResult();
             }
         }
@@ -1592,6 +2288,33 @@ InstanceOverlap::run(std::span<const Instance> instances,
 
         return result;
     }
+
+    // Visits the candidates in blocks, each split across the threads, polling for an abort between
+    // blocks on this thread only; returns false on an abort.
+    const std::size_t sweepBlock = 65536;
+    const std::size_t sweepChunk = 1024;
+    std::vector<std::uint64_t> chunkTested;
+    auto sweep = [&](const std::function<void(std::uint32_t, std::uint64_t&)>& visit) {
+        for (std::size_t blockStart = 0; blockStart < candidates.size(); blockStart += sweepBlock) {
+            if (abortRequested && abortRequested()) {
+                return false;
+            }
+            const std::size_t blockEnd = std::min(candidates.size(), blockStart + sweepBlock);
+            chunkTested.assign((blockEnd - blockStart + sweepChunk - 1) / sweepChunk, 0);
+            forChunks(blockEnd - blockStart, sweepChunk, threads, [&](std::size_t begin, std::size_t end) {
+                std::uint64_t tested = 0;
+                for (std::size_t k = begin; k < end; ++k) {
+                    visit(candidates[blockStart + k], tested);
+                }
+                chunkTested[begin / sweepChunk] += tested;
+            });
+            for (std::uint64_t t : chunkTested) {
+                result.pairsTested += t;
+            }
+        }
+
+        return true;
+    };
 
     const double tolerance = std::max(0., options.tolerance);
     std::vector<Vec3>& positions = solver.positions();
@@ -1601,31 +2324,32 @@ InstanceOverlap::run(std::span<const Instance> instances,
         if (abortRequested && abortRequested()) {
             return abortedResult();
         }
-        const std::unique_ptr<GeoHashGrid> grid = solver.makeGrid();
-        if (!grid) {
+        const BroadPhase broad = solver.broadPhase();
+        if (broad.empty()) {
             break;
         }
         const std::vector<Vec3>& centres = solver.centres();
-        forChunks(candidates.size(), 1024, threads, [&](std::size_t begin, std::size_t end) {
-            for (std::size_t k = begin; k < end; ++k) {
-                const std::uint32_t i = candidates[k];
-                Vec3 sum { 0., 0., 0. };
-                bool hit = false;
-                grid->forEachNear(centres[i], [&](std::uint32_t j) {
-                    if (j == i) {
-                        return;
-                    }
-                    Vec3 normal;
-                    double depth;
-                    if (solver.contact(i, j, std::uint32_t(iteration), normal, depth) && (depth > 0.)) {
-                        sum = sub(sum, mul(normal, 0.5 * (depth + tolerance)));
-                        hit = true;
-                    }
-                });
-                push[i] = sum;
-                pushed[i] = hit ? 1 : 0;
-            }
+        const bool swept = sweep([&](std::uint32_t i, std::uint64_t& tested) {
+            Vec3 sum { 0., 0., 0. };
+            bool hit = false;
+            broad.forEachNear(i, centres[i], [&](std::uint32_t j) {
+                if (j == i) {
+                    return;
+                }
+                ++tested;
+                Vec3 normal;
+                double depth;
+                if (solver.contact(i, j, std::uint32_t(iteration), normal, depth) && (depth > 0.)) {
+                    sum = sub(sum, mul(normal, 0.5 * (depth + tolerance)));
+                    hit = true;
+                }
+            });
+            push[i] = sum;
+            pushed[i] = hit ? 1 : 0;
         });
+        if (!swept) {
+            return abortedResult();
+        }
         bool any = false;
         for (std::uint32_t i : candidates) {
             any = any || (pushed[i] != 0);
@@ -1650,8 +2374,8 @@ InstanceOverlap::run(std::span<const Instance> instances,
         result.iterationsRun = iteration + 1;
     }
 
-    const std::unique_ptr<GeoHashGrid> grid = solver.makeGrid();
-    if (grid) {
+    const BroadPhase broad = solver.broadPhase();
+    if (!broad.empty()) {
         const std::uint32_t finalIteration = std::uint32_t(std::max(0, options.iterations));
         const auto leftover = [&](std::size_t i, std::size_t j) {
             Vec3 normal;
@@ -1661,25 +2385,26 @@ InstanceOverlap::run(std::span<const Instance> instances,
         };
         const std::vector<Vec3>& centres = solver.centres();
         std::vector<std::uint8_t> isLeftover(n, 0);
-        forChunks(candidates.size(), 1024, threads, [&](std::size_t begin, std::size_t end) {
-            for (std::size_t k = begin; k < end; ++k) {
-                const std::uint32_t i = candidates[k];
-                bool hit = false;
-                grid->forEachNear(centres[i], [&](std::uint32_t j) {
-                    if (!hit && (j != i)) {
-                        hit = leftover(i, j);
-                    }
-                });
-                isLeftover[i] = hit ? 1 : 0;
-            }
+        const bool swept = sweep([&](std::uint32_t i, std::uint64_t& tested) {
+            bool hit = false;
+            broad.forEachNear(i, centres[i], [&](std::uint32_t j) {
+                if (!hit && (j != i)) {
+                    ++tested;
+                    hit = leftover(i, j);
+                }
+            });
+            isLeftover[i] = hit ? 1 : 0;
         });
+        if (!swept) {
+            return abortedResult();
+        }
         for (std::uint32_t i : candidates) {
             if (isLeftover[i]) {
                 result.leftovers.push_back(i);
             }
         }
         if ((options.leftoverAction == LeftoverAction::Remove) && !result.leftovers.empty()) {
-            if (!greedyKeep(*grid, centres, solver.radii(), priorityOrder(result.leftovers, options), leftover, threads, abortRequested, result.removed)) {
+            if (!greedyKeep(broad, centres, solver.radii(), priorityOrder(result.leftovers, options), leftover, threads, abortRequested, result.removed, result.pairsTested)) {
                 return abortedResult();
             }
         }

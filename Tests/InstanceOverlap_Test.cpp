@@ -407,7 +407,7 @@ TEST(InstanceOverlap, SphereFootprintAndHullShapes)
     }
     EXPECT_FALSE(hulls.overlaps(at(0., 0., 0.), moved));
 
-    // A dense point cloud reduces to its hull without changing the answers.
+    // A dense point cloud keeps its answers away from contact, within the hull reduction margin.
     Random random(5);
     std::vector<Vec3> cloud;
     for (int i = 0; i < 2000; ++i) {
@@ -419,8 +419,124 @@ TEST(InstanceOverlap, SphereFootprintAndHullShapes)
     const std::vector<Prototype> rocks { Prototype::fromPoints(cloud) };
     const InstanceOverlap rockHulls(rocks, InstanceOverlap::Shape::ConvexHull);
     EXPECT_TRUE(rockHulls.overlaps(at(0., 0., 0.), at(1.6, 0., 0.)));
-    EXPECT_FALSE(rockHulls.overlaps(at(0., 0., 0.), at(2.01, 0., 0.)));
-    EXPECT_FALSE(rockHulls.overlaps(at(0., 0., 0.), at(1.45, 1.45, 0.)));
+    EXPECT_FALSE(rockHulls.overlaps(at(0., 0., 0.), at(2.1, 0., 0.)));
+    EXPECT_FALSE(rockHulls.overlaps(at(0., 0., 0.), at(1.5, 1.5, 0.)));
+}
+
+TEST(InstanceOverlap, SkewedSizesMatchBruteForce)
+{
+    const std::vector<Prototype> prototypes { unitBox() };
+    const InstanceOverlap overlap(prototypes);
+    Random random(23);
+    std::vector<Instance> instances;
+    std::vector<double> pscales;
+    for (int i = 0; i < 6000; ++i) {
+        const bool boulder = (i % 1200) == 7;
+        const double pscale = boulder ? random.range(3., 5.) : random.range(0.05, 0.15);
+        pscales.push_back(pscale);
+        instances.push_back(Instance::fromOrientScale({ random.range(0., 10.), random.range(0., 10.), random.range(0., 10.) },
+                                                      random.orientation(), { 1., 1., 1. }, pscale, 0));
+    }
+    InstanceOverlap::Options options;
+    options.priority = InstanceOverlap::Priority::Descending;
+    options.priorityValues = pscales;
+    const InstanceOverlap::Result result = overlap.run(instances, options);
+    ASSERT_EQ(result.removed.size(), instances.size());
+
+    std::vector<std::size_t> order(instances.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return (pscales[a] != pscales[b]) ? (pscales[a] > pscales[b]) : (a < b);
+    });
+    std::vector<std::uint8_t> expected(instances.size(), 0);
+    std::vector<std::size_t> kept;
+    for (std::size_t i : order) {
+        bool hit = false;
+        for (std::size_t k : kept) {
+            if ((distance(instances[i].position, instances[k].position) < boxReach(instances[i]) + boxReach(instances[k])) && overlap.overlaps(instances[i], instances[k])) {
+                hit = true;
+                break;
+            }
+        }
+        if (hit) {
+            expected[i] = 1;
+        } else {
+            kept.push_back(i);
+        }
+    }
+    EXPECT_EQ(result.removed, expected);
+    int removed = 0;
+    for (std::uint8_t r : expected) {
+        removed += r;
+    }
+    EXPECT_GT(removed, 500);
+    // One grid sized for the boulders would put most pebbles in each other's neighbourhood,
+    // millions of tests.
+    EXPECT_LT(result.pairsTested, std::uint64_t(20 * instances.size()));
+
+    options.maxThreads = 1;
+    const InstanceOverlap::Result serial = overlap.run(instances, options);
+    EXPECT_EQ(serial.removed, result.removed);
+
+    InstanceOverlap::Options push;
+    push.mode = InstanceOverlap::Mode::Push;
+    push.iterations = 3;
+    push.seed = 4;
+    const InstanceOverlap::Result pushed = overlap.run(instances, push);
+    EXPECT_EQ(pushed.iterationsRun, 3);
+    EXPECT_LT(pushed.pairsTested, std::uint64_t(4 * 20 * instances.size()));
+    push.maxThreads = 1;
+    const InstanceOverlap::Result pushedSerial = overlap.run(instances, push);
+    EXPECT_EQ(pushedSerial.positions, pushed.positions);
+    EXPECT_EQ(pushedSerial.leftovers, pushed.leftovers);
+}
+
+TEST(InstanceOverlap, DenseHullsAreReducedConservatively)
+{
+    // Points spread evenly over the unit sphere, so the true hull is the unit ball to within 1e-3.
+    std::vector<Vec3> sphere;
+    const int count = 4000;
+    const double golden = 3.14159265358979323846 * (3. - std::sqrt(5.));
+    for (int k = 0; k < count; ++k) {
+        const double z = 1. - (2. * k + 1.) / count;
+        const double r = std::sqrt(1. - z * z);
+        sphere.push_back({ r * std::cos(golden * k), r * std::sin(golden * k), z });
+    }
+    const std::vector<Prototype> prototypes { Prototype::fromPoints(sphere) };
+    const InstanceOverlap hulls(prototypes, InstanceOverlap::Shape::ConvexHull);
+
+    Random random(31);
+    int reported = 0;
+    for (int pair = 0; pair < 2000; ++pair) {
+        const double sa = random.range(0.5, 1.5), sb = random.range(0.5, 1.5);
+        const Instance a = Instance::fromOrientScale({ 0., 0., 0. }, random.orientation(), { 1., 1., 1. }, sa, 0);
+        const double z = random.range(-1., 1.), phi = random.range(0., 6.283185307179586);
+        const double d = (sa + sb) * random.range(0.9, 1.12);
+        const double rxy = std::sqrt(1. - z * z);
+        const Instance b = Instance::fromOrientScale({ d * rxy * std::cos(phi), d * rxy * std::sin(phi), d * z }, random.orientation(), { 1., 1., 1. }, sb, 0);
+        const bool hit = hulls.overlaps(a, b);
+        if (d < 0.998 * (sa + sb)) {
+            EXPECT_TRUE(hit) << "pair " << pair << " at " << d / (sa + sb);
+        }
+        if (d > 1.07 * (sa + sb)) {
+            EXPECT_FALSE(hit) << "pair " << pair << " at " << d / (sa + sb);
+        }
+        if (!hit) {
+            continue;
+        }
+        ++reported;
+        Vec3 normal;
+        double depth = 0.;
+        ASSERT_TRUE(hulls.contact(a, b, 0., normal, depth));
+        Instance moved = b;
+        for (int k = 0; k < 3; ++k) {
+            moved.position[k] += normal[k] * (depth + 1e-9);
+        }
+        EXPECT_FALSE(hulls.overlaps(a, moved)) << "pair " << pair;
+    }
+    EXPECT_GT(reported, 500);
 }
 
 TEST(InstanceOverlap, PushSeparatesSpheresOnAPlane)

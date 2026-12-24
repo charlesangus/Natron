@@ -192,6 +192,7 @@ set(Tests_SOURCES
     IdentityHop_Test.cpp
     InstanceOverlap_Test.cpp
     Image_Test.cpp
+    KernelCatalogue_Test.cpp
     KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp

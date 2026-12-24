@@ -105,7 +105,7 @@ Existing pieces:
     - An anchor with the same name in another Group adopts nothing.
   - size: M
 
-- [ ] M900.P1.T4 — Anchor name suggestion
+- [x] M900.P1.T4 — Anchor name suggestion
   - files: `Engine/Anchor.h`, `Engine/Anchor.cpp`, `Tests/Engine/AnchorLink_Test.cpp`
   - approach:
     - Add a static `Anchor::suggestName(const NodePtr& source)`.

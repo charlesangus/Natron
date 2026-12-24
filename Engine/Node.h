@@ -2570,6 +2570,24 @@ public:
     static U64 getUpstreamStampWalkVisitCount();
 
     /**
+     * @brief The number of times a node's input-related data has been refreshed since startup. For
+     * tests.
+     **/
+    static U64 getInputRelatedDataRefreshCount();
+
+    /**
+     * @brief Refreshes the input-related data of the dirty nodes among nodes and of their dirty
+     * inputs, each once and after all of its inputs. Main thread only.
+     **/
+    static void refreshInputRelatedDataOf(const std::vector<NodePtr>& nodes);
+
+    /**
+     * @brief Appends to nodes, once each, every node downstream of the nodes already in it,
+     * following group, precomp and builder redirections.
+     **/
+    static void appendNodesDownstream(std::vector<NodePtr>* nodes);
+
+    /**
      * @brief While one lives on this thread, the walks finding the outputs whose renders to abort
      * share what they visited, so deactivating many nodes walks what is downstream of them once.
      * Open one only around removing nodes: connecting a node inside it would hide the new output.
@@ -2942,21 +2960,23 @@ private:
 
     void refreshCreatedViews(KnobI* knob, bool silent);
 
-    void refreshInputRelatedDataRecursiveInternal(std::set<Node*>& markedNodes);
-
-    void refreshInputRelatedDataRecursive();
-
     void refreshAllInputRelatedData(bool canChangeValues);
-
-    void markInputRelatedDataDirtyRecursive();
-
-    void markInputRelatedDataDirtyRecursiveInternal(std::list<Node*>& markedNodes, bool recurse);
 
     bool refreshAllInputRelatedData(bool hasSerializationData, const std::vector<NodeWPtr>& inputs);
 
-    bool refreshInputRelatedDataInternal(bool domarking, std::set<Node*>& markedNodes);
+    // The pass of refreshInputRelatedDataOf() over roots, skipping and adding to done the nodes it
+    // refreshes. With deferRotoTrees, the nodes of the paint tree of a RotoPaint in the pass are
+    // left to that RotoPaint's refresh, which dirties them again.
+    static void refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
+                                               bool wholeRotoTrees,
+                                               bool deferRotoTrees,
+                                               std::set<const Node*>* done);
 
-    // Like refreshInputRelatedDataInternal(), except that a viewer only refreshes the inputs it
+    // A RotoPaint's paint tree reads the RotoPaint's own state: dirties it and refreshes the bottom
+    // Merge, what is below it, and with wholeTree every other node of the tree.
+    void refreshRotoPaintTreeInputRelatedData(bool wholeTree, std::set<const Node*>* done);
+
+    // Refreshes this node after its dirty inputs, except that a viewer only refreshes the inputs it
     // shows: its hash folds in only those, so the others are not read through it.
     bool refreshShownInputRelatedData(std::set<Node*>& visited);
     static void refreshInputRelatedDataAfterInputChanges(const std::vector<NodePtr>& edited);

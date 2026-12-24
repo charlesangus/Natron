@@ -3,14 +3,13 @@ name: Remote build
 # The "what ran" part is format('build{0}{1}{2}{3}{4}{5}', ...) where each
 # conditional fragment carries its own leading ", ", so no trailing separator
 # can appear. A from_run dispatch builds nothing and replaces the list.
-run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
+run-name: ${{ github.event_name == 'schedule' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
 
 on:
-  # A push run builds fast with no tests and no AppImage; it exists to
-  # keep main's fast ccache entry warm for branch runs to fall back on.
-  push:
-    branches:
-      - main
+  # A scheduled run builds main fast with no tests and no AppImage; it exists
+  # to keep main's fast ccache entry warm for branch runs to restore.
+  schedule:
+    - cron: '7 4 * * *'
   workflow_dispatch:
     inputs:
       preset:
@@ -113,12 +112,12 @@ on:
         type: boolean
         default: false
       measure_link_memory:
-        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>); builds a plain -g baseline tree first, which adds a full build'
+        description: 'Debug or release preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-<preset>-<sha>); a tree configured with the low-memory option builds a plain -g baseline tree first, which adds a full build'
         required: false
         type: boolean
         default: false
       measure_split_dwarf:
-        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (adds another full build)'
+        description: 'With measure_link_memory: also build a -gsplit-dwarf tree of the preset and measure its Tests link (adds another full build)'
         required: false
         type: boolean
         default: false
@@ -170,13 +169,13 @@ jobs:
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: ${{ (inputs.preset || 'fast') == 'fast' && '2G' || '3G' }}
-      # An empty secret (fork PRs) or an empty value here leaves ccache local-only; push runs have no inputs.
-      CCACHE_REMOTE_STORAGE: ${{ (inputs.remote_ccache || github.event_name == 'push') && secrets.CCACHE_REMOTE_STORAGE || '' }}
+      # An empty secret (fork PRs) or an empty value here leaves ccache local-only; scheduled runs have no inputs.
+      CCACHE_REMOTE_STORAGE: ${{ (inputs.remote_ccache || github.event_name == 'schedule') && secrets.CCACHE_REMOTE_STORAGE || '' }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # The debug Tests link peaks near 6.5 GB even with split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY), so two at once beside the compiles would still crowd the runner. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
+      # The Tests link peaks near 7 GB even with split DWARF and mold (NATRON_LINK_LOW_MEMORY, debug and release), so two at once beside the compiles would still crowd the runner.
       NATRON_LINK_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '1' || '' }}
     outputs:
       tree: ${{ steps.upload_tree.outcome }}
@@ -288,21 +287,21 @@ jobs:
       # measured. Measurement only, so its failure leaves the job's result alone.
       - name: Measure Tests link memory
         if: >-
-          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+          !cancelled() && inputs.measure_link_memory && inputs.preset != 'fast'
         continue-on-error: true
         env:
           BUILD_DIR: ${{ steps.build.outputs.build_dir }}
           SPLIT_DWARF: ${{ inputs.measure_split_dwarf && '1' || '' }}
         run: >-
-          tools/ci/local/measure-link-memory.sh --build-dir "${BUILD_DIR:-build/$PRESET}"
+          tools/ci/local/measure-link-memory.sh --build-type "$PRESET" --build-dir "${BUILD_DIR:-build/$PRESET}"
           --out build/link-memory ${SPLIT_DWARF:+--split-dwarf}
 
       - name: Upload Tests link memory table
         if: >-
-          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+          !cancelled() && inputs.measure_link_memory && inputs.preset != 'fast'
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: link-memory-debug-${{ github.sha }}
+          name: link-memory-${{ inputs.preset }}-${{ github.sha }}
           path: |
             build/link-memory/link-memory.md
             build/link-memory/logs
@@ -396,20 +395,27 @@ jobs:
       # A tar because artifacts drop the executable bit. Object files and static archives are
       # only build inputs, and Testing/ holds this job's golden-recording run. An extra-argument
       # build packs its real tree next to the build/<preset> link, which tar stores as a link.
-      # A debug tree's .dwo files must ship: with -gsplit-dwarf they hold its debug info.
+      # A debug tree's .dwo files must ship: with -gsplit-dwarf they hold its debug info. A release
+      # tree's total ~11 GB and nothing downstream reads them, so they stay behind unless
+      # debug_symbols asks for them: stage-bundle.sh packs them into the symbols with dwp.
       - name: Pack build tree
         if: >-
           (inputs.tests || (inputs.appimage && inputs.preset != 'debug'))
           && !cancelled() && steps.build.outcome == 'success'
         env:
           BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+          KEEP_DWO: ${{ inputs.debug_symbols }}
         run: |
           trees=("build/$PRESET")
           real="build/$(basename "$BUILD_DIR")"
           if [[ "$real" != "build/$PRESET" ]]; then
             trees+=("$real")
           fi
-          tar -cf build-tree.tar --exclude='*.o' --exclude='*.a' --exclude="$real/Testing" "${trees[@]}"
+          excludes=(--exclude='*.o' --exclude='*.a' --exclude="$real/Testing")
+          if [[ "$PRESET" != debug && "$KEEP_DWO" != true ]]; then
+            excludes+=(--exclude='*.dwo')
+          fi
+          tar -cf build-tree.tar "${excludes[@]}" "${trees[@]}"
           ls -lh build-tree.tar
 
       - name: Upload build tree
@@ -425,8 +431,10 @@ jobs:
           compression-level: 1
           retention-days: 1
 
+      # Only main saves, as in ci.yml: branch runs share objects through the
+      # remote ccache, and per-branch entries exhaust the cache budget.
       - name: Save ccache
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}

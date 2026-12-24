@@ -79,7 +79,35 @@ public:
         return _local;
     }
 
-    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    // Called while a project or node tree loads too, so a loaded or pasted link follows its source.
+    virtual void onInputConnectionChanged(int inputNo) OVERRIDE FINAL;
+    virtual void onInputSourceDeleted(int inputNo, const std::string& sourceName) OVERRIDE FINAL;
+    virtual void onEffectCreated(bool mayCreateFileDialog, const CreateNodeArgs& args) OVERRIDE FINAL;
+
+    /**
+     * @brief What a disconnected Link records of the anchor it lost, and its colour, so that an
+     * undo can make it that orphan again after an anchor adopted it.
+     **/
+    struct OrphanState {
+        std::string anchorId;
+        std::string anchorName;
+        bool hasColor = false;
+        double r = 0., g = 0., b = 0.;
+    };
+
+    OrphanState getOrphanState() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Disconnects the link and gives it back state, warning that its anchor no longer exists.
+     * Does nothing on a Local Link.
+     **/
+    void restoreOrphan(const OrphanState& state);
+
+    /**
+     * @brief Connects a disconnected Link to the live Anchor of its group holding its anchor ID.
+     * Returns false, changing nothing, when link is not such a Link or no anchor holds the ID.
+     **/
+    static bool reconnectToAnchor(const NodePtr& link);
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -90,6 +118,7 @@ private:
     void setTileLabel(const std::string& text);
     void syncColor(const Node& source);
     void dropListeners();
+    std::string sourceKind() const;
 
     bool _local;
     NodeWPtr _source;

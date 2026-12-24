@@ -1,3 +1,22 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
 // "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
@@ -7,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,12 +46,15 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Link.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
+
+#include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_USING
 
@@ -71,6 +94,61 @@ protected:
                  const NodePtr& output)
     {
         return getApp()->getProject()->connectNodes(0, input, output);
+    }
+
+    // What the node graph's paste and duplicate do with a copied node, short of restoring its
+    // connections.
+    NodePtr pasteCopyOf(const NodePtr& source)
+    {
+        Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
+        source->toSerialization(serialization.get());
+
+        CreateNodeArgs args(serialization->pluginID, source->getGroup());
+        args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, serialization);
+        args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMajorVersion, 0);
+        args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMinorVersion, 1);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+        return getApp()->createNode(args);
+    }
+
+    bool saveAndReload(const QTemporaryDir& tmp)
+    {
+        ProjectPtr project = getApp()->getProject();
+        const QString dirPath = tmp.path() + QLatin1Char('/');
+        const QString fileName = QString::fromUtf8("anchor-link.ntpz");
+        QString savedFilePath;
+
+        if (!project->saveProject(dirPath, fileName, &savedFilePath)) {
+            return false;
+        }
+        project->reset(false, true);
+
+        return project->loadProject(dirPath, fileName);
+    }
+
+    static void setStringKnob(const NodePtr& node,
+                              const char* name,
+                              const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+
+        if (knob) {
+            knob->setValue(value);
+        }
+    }
+
+    static QString persistentMessage(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return message;
     }
 
     static std::string stringKnob(const NodePtr& node,
@@ -472,6 +550,13 @@ TEST(AnchorStem, StripsFrameTokens)
     EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.1001.exr"));
 }
 
+TEST(AnchorStem, KeepsAShotOrElementNumberAfterAnUnderscore)
+{
+    EXPECT_EQ(std::string("shot_010"), Anchor::stemFromPath("shot_010.exr"));
+    EXPECT_EQ(std::string("plate_2"), Anchor::stemFromPath("plate_2.exr"));
+    EXPECT_EQ(std::string("shot_010"), Anchor::stemFromPath("shot_010.1001.exr"));
+}
+
 TEST(AnchorStem, StripsATrailingVersion)
 {
     EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate_v003.exr"));
@@ -547,4 +632,168 @@ TEST_F(AnchorLinkTest, ASuggestedNameIsMadeUniqueAmongTheGroupsNodes)
     ASSERT_NE(taken, nullptr);
     taken->setScriptName("Sky_2");
     EXPECT_EQ(std::string("Sky_3"), Anchor::suggestName(source));
+}
+
+TEST_F(AnchorLinkTest, AnAnchorCreatedWithAnOrphansNameAdoptsItWithoutARename)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    anchor->deactivate();
+    ASSERT_TRUE(link->getRealInput(0) == nullptr);
+
+    CreateNodeArgs args(PLUGINID_NATRON_ANCHOR, getApp()->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Plate");
+    NodePtr replacement = getApp()->createNode(args);
+    ASSERT_NE(replacement, nullptr);
+    ASSERT_EQ(std::string("Plate"), replacement->getScriptName());
+
+    EXPECT_EQ(replacement, link->getRealInput(0));
+    EXPECT_EQ(stringKnob(replacement, kAnchorParamAnchorId), stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkSavedOrphanedReloadsOrphaned)
+{
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(link, nullptr);
+    setStringKnob(link, kAnchorParamAnchorId, "lost-id");
+    setStringKnob(link, kLinkParamAnchorName, "Plate");
+    const std::string linkName = link->getScriptName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(saveAndReload(tmp));
+
+    NodePtr reloaded = getApp()->getProject()->getNodeByName(linkName);
+    ASSERT_NE(reloaded, nullptr);
+    EXPECT_TRUE(reloaded->getRealInput(0) == nullptr);
+    EXPECT_EQ(std::string("lost-id"), stringKnob(reloaded, kAnchorParamAnchorId));
+    EXPECT_EQ(std::string("Plate"), stringKnob(reloaded, kLinkParamAnchorName));
+    ASSERT_TRUE(reloaded->hasPersistentMessage());
+    EXPECT_EQ(QString::fromUtf8("Anchor Plate no longer exists"), persistentMessage(reloaded));
+
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(anchor, nullptr);
+    anchor->setScriptName("Plate");
+    EXPECT_EQ(anchor, reloaded->getRealInput(0));
+    EXPECT_FALSE(reloaded->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, AReloadedLinkFollowsItsAnchorsRename)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+    const std::string anchorName = anchor->getScriptName();
+    const std::string linkName = link->getScriptName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(saveAndReload(tmp));
+
+    NodePtr anchor2 = getApp()->getProject()->getNodeByName(anchorName);
+    NodePtr link2 = getApp()->getProject()->getNodeByName(linkName);
+    ASSERT_NE(anchor2, nullptr);
+    ASSERT_NE(link2, nullptr);
+    ASSERT_EQ(anchor2, link2->getRealInput(0));
+    EXPECT_FALSE(link2->hasPersistentMessage());
+
+    anchor2->setScriptName("Renamed");
+    EXPECT_EQ(std::string("Renamed"), stringKnob(link2, kLinkParamAnchorName));
+    EXPECT_EQ(std::string(kArrowPrefix) + "Renamed", stringKnob(link2, kUserLabelKnobName));
+}
+
+TEST_F(AnchorLinkTest, RestoringAnOrphanStateUndoesAnAdoption)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    const std::string oldId = stringKnob(anchor, kAnchorParamAnchorId);
+    anchor->deactivate();
+    ASSERT_TRUE(link->getRealInput(0) == nullptr);
+
+    Link* effect = dynamic_cast<Link*>(link->getEffectInstance().get());
+    ASSERT_NE(effect, nullptr);
+    const Link::OrphanState state = effect->getOrphanState();
+    EXPECT_EQ(oldId, state.anchorId);
+    EXPECT_EQ(std::string("Plate"), state.anchorName);
+
+    NodePtr other = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(other, nullptr);
+    other->setScriptName("Plate");
+    ASSERT_EQ(other, link->getRealInput(0));
+    ASSERT_NE(oldId, stringKnob(link, kAnchorParamAnchorId));
+
+    effect->restoreOrphan(state);
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_EQ(oldId, stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_EQ(std::string("Plate"), stringKnob(link, kLinkParamAnchorName));
+    EXPECT_EQ(QString::fromUtf8("Anchor Plate no longer exists"), persistentMessage(link));
+
+    other->setScriptName("Other");
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_EQ(std::string("Plate"), stringKnob(link, kLinkParamAnchorName));
+}
+
+TEST_F(AnchorLinkTest, APastedAnchorTakesAFreshIdAndACutOneKeepsIts)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(anchor, nullptr);
+    const std::string id = stringKnob(anchor, kAnchorParamAnchorId);
+    ASSERT_FALSE(id.empty());
+
+    NodePtr copy = pasteCopyOf(anchor);
+    ASSERT_NE(copy, nullptr);
+    const std::string copyId = stringKnob(copy, kAnchorParamAnchorId);
+    EXPECT_FALSE(copyId.empty());
+    EXPECT_NE(id, copyId);
+    EXPECT_EQ(id, stringKnob(anchor, kAnchorParamAnchorId));
+
+    copy->deactivate();
+    NodePtr pasted = pasteCopyOf(copy);
+    ASSERT_NE(pasted, nullptr);
+    EXPECT_EQ(copyId, stringKnob(pasted, kAnchorParamAnchorId));
+}
+
+TEST_F(AnchorLinkTest, ALinkPastedAloneReconnectsToItsAnchor)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+
+    NodePtr copy = pasteCopyOf(link);
+    ASSERT_NE(copy, nullptr);
+    ignore_result(Link::reconnectToAnchor(copy));
+    EXPECT_EQ(anchor, copy->getRealInput(0));
+    EXPECT_EQ(stringKnob(anchor, kAnchorParamAnchorId), stringKnob(copy, kAnchorParamAnchorId));
+    EXPECT_FALSE(copy->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkPastedWithoutALiveAnchorStaysOrphaned)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    anchor->deactivate();
+
+    NodePtr copy = pasteCopyOf(link);
+    ASSERT_NE(copy, nullptr);
+    EXPECT_FALSE(Link::reconnectToAnchor(copy));
+    EXPECT_TRUE(copy->getRealInput(0) == nullptr);
+    EXPECT_EQ(QString::fromUtf8("Anchor Plate no longer exists"), persistentMessage(copy));
 }

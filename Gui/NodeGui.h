@@ -844,6 +844,9 @@ protected:
 
     virtual bool wantsLabelWrap() const { return true; }
 
+    // Whether a tile whose label does not wrap still widens to fit it on one line.
+    virtual bool widensToUnwrappedLabel() const { return false; }
+
     // The name the name item shows above the label; empty leaves the script name off the tile.
     virtual QString tileName(const QString& scriptName) const { return scriptName; }
 

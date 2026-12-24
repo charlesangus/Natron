@@ -1,3 +1,22 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
 // "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
@@ -11,6 +30,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -113,11 +133,41 @@ Link::followSource(const NodePtr& source)
     syncColor(*source);
 }
 
-void
-Link::onInputChanged(int inputNo)
+std::string
+Link::sourceKind() const
 {
-    EffectInstance::onInputChanged(inputNo);
+    return _local ? "Source " : "Anchor ";
+}
 
+void
+Link::onEffectCreated(bool /*mayCreateFileDialog*/,
+                      const CreateNodeArgs& /*args*/)
+{
+    // A load or a paste restores the stored name before this runs. A link that was connected when
+    // it was saved or copied is connected again once every node exists, which clears the warning,
+    // so the warning only remains on a link that was an orphan, or whose anchor was not copied
+    // with it and is not live here.
+    KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+
+    if (_local || !name || name->getValue().empty() || getNode()->getRealInput(0)) {
+        return;
+    }
+    _sourceName = name->getValue();
+    warnLostSource(sourceKind() + _sourceName + " no longer exists");
+}
+
+void
+Link::onInputSourceDeleted(int /*inputNo*/,
+                           const std::string& /*sourceName*/)
+{
+    if (!_sourceName.empty() && !getNode()->getRealInput(0)) {
+        warnLostSource(sourceKind() + _sourceName + " no longer exists");
+    }
+}
+
+void
+Link::onInputConnectionChanged(int inputNo)
+{
     NodePtr source = getNode()->getRealInput(inputNo);
     const NodePtr previous = _source.lock();
 
@@ -128,10 +178,10 @@ Link::onInputChanged(int inputNo)
             return;
         }
         dropListeners();
-        const std::string kind = _local ? "Source " : "Anchor ";
-        if (!previous) {
+        const std::string kind = sourceKind();
+        // A disconnect queued behind a render lands after its source was deactivated.
+        if (!previous || !previous->isActivated()) {
             warnLostSource(kind + _sourceName + " no longer exists");
-
             return;
         }
         // A deliberate disconnect leaves the source alive, so the first message stands unless the
@@ -141,26 +191,22 @@ Link::onInputChanged(int inputNo)
             if (!getNode()->getRealInput(0)) {
                 setPersistentMessage(eMessageTypeWarning, kind + _sourceName + " no longer exists");
             } }, Qt::SingleShotConnection);
-
         return;
     }
     dropListeners();
     if (!_local && (source->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
         return;
     }
-
     if (_warned) {
         _warned = false;
         clearPersistentMessage(false);
     }
     followSource(source);
-
     const NodeWPtr weak = source;
     _renamed = QObject::connect(source.get(), &Node::scriptNameChanged, this, [this](const QString& newName) {
         _sourceName = newName.toStdString();
         if (_local) {
             setTileLabel("Local: " + _sourceName);
-
             return;
         }
         KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
@@ -177,6 +223,84 @@ Link::onInputChanged(int inputNo)
             }
         });
     }
+}
+
+Link::OrphanState
+Link::getOrphanState() const
+{
+    OrphanState state;
+    KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+    const NodePtr node = getNode();
+
+    state.anchorId = id ? id->getValue() : std::string();
+    state.anchorName = name ? name->getValue() : std::string();
+    state.hasColor = node->hasUserColor();
+    if (state.hasColor) {
+        node->getUserColor(&state.r, &state.g, &state.b);
+    }
+
+    return state;
+}
+
+void
+Link::restoreOrphan(const OrphanState& state)
+{
+    if (_local) {
+        return;
+    }
+    const NodePtr node = getNode();
+
+    if (node->getRealInput(0)) {
+        node->disconnectInput(0);
+    }
+    dropListeners();
+    _source.reset();
+    _sourceName = state.anchorName;
+
+    KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+    if (id) {
+        id->setValue(state.anchorId);
+    }
+    if (name) {
+        name->setValue(state.anchorName);
+    }
+    setTileLabel(std::string(kArrow) + " " + state.anchorName);
+    if (state.hasColor) {
+        node->setColor(state.r, state.g, state.b);
+    } else {
+        node->resetColor();
+    }
+    if (!state.anchorName.empty()) {
+        warnLostSource(sourceKind() + state.anchorName + " no longer exists");
+    }
+}
+
+bool
+Link::reconnectToAnchor(const NodePtr& link)
+{
+    if (!link || (link->getPluginID() != PLUGINID_NATRON_LINK) || link->getRealInput(0)) {
+        return false;
+    }
+    const NodeCollectionPtr group = link->getGroup();
+    KnobStringPtr id = std::dynamic_pointer_cast<KnobString>(link->getKnobByName(kAnchorParamAnchorId));
+
+    if (!group || !id || id->getValue().empty()) {
+        return false;
+    }
+    const NodesList nodes = group->getNodes();
+    for (const NodePtr& candidate : nodes) {
+        if (!candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+            continue;
+        }
+        KnobStringPtr anchorId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
+        if (anchorId && (anchorId->getValue() == id->getValue())) {
+            return NodeCollection::connectNodes(0, candidate, link);
+        }
+    }
+
+    return false;
 }
 
 NATRON_NAMESPACE_EXIT

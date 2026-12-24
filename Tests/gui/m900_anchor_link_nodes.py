@@ -1,15 +1,16 @@
 """A GUI test of Anchor, Link and Local Link nodes: creating an anchor from a Read in a Backdrop, the
 hidden link edge, renames and recolours reaching the link, refused duplicate names, deleting and
-restoring an anchor, re-adoption by name, a Local Link on a Grade, and a viewer on a link.
+restoring an anchor, re-adoption by name and its undo, a Local Link on a Grade, and a viewer on a link.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
-    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
+    docker exec natron-dev bash -c 'cd <checkout> && \\
         NATRON_GUI_TEST_OUT=build/m900-anchors/out GUI_TEST_TIMEOUT=300 \\
         Tests/gui/run-gui-test.sh Tests/gui/m900_anchor_link_nodes.py <AppImage or build/fast/App/Natron>'
 
 Shots: m900_1_anchor_created.png, m900_2_edge_hidden.png, m900_2_edge_shown.png,
 m900_3_renamed.png, m900_4_duplicate_refused.png, m900_5_anchor_deleted.png,
-m900_5_anchor_restored.png, m900_6_readopted.png, m900_7_local_link.png, m900_8_viewer.png.
+m900_5_anchor_restored.png, m900_6_readopted.png, m900_6_rename_adoption_undone.png, m900_7_local_link.png,
+m900_8_viewer.png.
 """
 import os
 import sys
@@ -30,6 +31,7 @@ BACKDROP_NAME = "Hero"
 PLATE_STEM = "plate"
 PLATE_COLOUR = (180, 70, 30)
 RENAMED = "Plate_Renamed"
+SPARE = "Spare"
 RECOLOUR = (30, 200, 90)
 COLOUR_SLACK = 0.02
 PIXEL_SLACK = 8
@@ -39,8 +41,8 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, Qt
     from PySide6.QtGui import QColor, QImage, QKeyEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import (QApplication, QColorDialog, QDialog, QDialogButtonBox, QLabel, QLineEdit,
-                                   QMainWindow, QPushButton)
+    from PySide6.QtWidgets import (QApplication, QColorDialog, QDialog, QDialogButtonBox, QGraphicsTextItem, QLabel,
+                                   QLineEdit, QMainWindow, QPushButton)
 
     import guitest as gt
     from guitest import check, report, require
@@ -91,6 +93,12 @@ try:
         a.trigger()
         QApplication.processEvents()
 
+    def redo():
+        a = edit_menu_action("redo")
+        require(a is not None and a.isEnabled(), "an enabled redo action is in the Edit menu")
+        a.trigger()
+        QApplication.processEvents()
+
     def children(plugin_id):
         return [n for n in app.getChildren() if n.getPluginID() == plugin_id]
 
@@ -120,6 +128,31 @@ try:
             if item.data(2) == "classicEdge" and item.data(5) == full and int(item.data(4)) == 0:
                 return item.isVisible()
         return None
+
+    def link_pen(node):
+        """The pen of node's revealed input edge as "dashed #rrggbb", "" when it is not revealed."""
+        full = node.getScriptName()
+        for item in root_graph().scene().items():
+            if item.data(2) == "classicEdge" and item.data(5) == full and int(item.data(4)) == 0:
+                return item.data(6) or ""
+        return None
+
+    def hex_colour(rgb):
+        return QColor.fromRgbF(*rgb[0:3]).name()
+
+    def label_fits_tile(node):
+        """(label width, tile width) in scene units for node's tile text, or None when no item shows it."""
+        label = value(node, "label") or node.getLabel()
+        tile_width = node.getSize()[0]
+        for item in root_graph().scene().items():
+            if isinstance(item, QGraphicsTextItem) and item.isVisible() and label and label in item.toPlainText():
+                return (item.sceneBoundingRect().width(), tile_width)
+        return None
+
+    def check_label_fits(node, what):
+        widths = label_fits_tile(node)
+        check(widths is not None and widths[0] <= widths[1] + 1,
+              "%s's label fits its tile (label, tile widths %r)" % (what, widths))
 
     def close_to(a, b):
         return a is not None and b is not None and all(abs(x - y) <= COLOUR_SLACK for x, y in zip(a, b))
@@ -190,9 +223,9 @@ try:
         if shortcut is not None:
             QTest.keyClick(graph, shortcut[0], shortcut[1])
             ok = yield ("until", lambda: find_dialog(title) is not None, 3.0)
+            check(ok, "the shortcut opens the %r dialog" % title)
             if ok:
                 return True
-            report("NOTE the shortcut opened no %r dialog; invoking the slot instead" % title)
         QMetaObject.invokeMethod(graph, slot)
         ok = yield ("until", lambda: find_dialog(title) is not None, 5.0)
         require(ok, "the %r dialog opens" % title)
@@ -277,6 +310,9 @@ try:
         check(value(link, "label") == "→ " + anchor_name, "the link's tile reads '-> %s' (got %r)" % (anchor_name, value(link, "label")))
         check(close_to(link.getColor(), anchor.getColor()), "the link has the anchor's colour")
         frame_graph()
+        yield ("sleep", SETTLE_MS)
+        check_label_fits(link, "the link")
+        check_label_fits(anchor, "the anchor")
         gt.shot("m900_1_anchor_created.png")
 
         gt.section("2 link edge")
@@ -287,6 +323,9 @@ try:
         select(app.getNode(anchor_name))
         ok = yield ("until", lambda: edge_visible(app.getNode(link_name)) is True, 5.0)
         check(ok, "the link's input edge is shown when the anchor is selected (got %r)" % edge_visible(app.getNode(link_name)))
+        expected_pen = "dashed " + hex_colour(app.getNode(anchor_name).getColor())
+        check(link_pen(app.getNode(link_name)) == expected_pen,
+              "the revealed link edge is drawn %r (got %r)" % (expected_pen, link_pen(app.getNode(link_name))))
         gt.shot("m900_2_edge_shown.png")
         select(app.getNode(link_name))
         ok = yield ("until", lambda: edge_visible(app.getNode(link_name)) is True, 5.0)
@@ -346,6 +385,8 @@ try:
         check("no longer exists" in message and anchor_name in message, "the link warns about the missing anchor (got %r)" % message)
         check(value(link, "anchorName") == anchor_name and value(link, "anchorId") == anchor_id, "the link keeps its anchorName and anchorId")
         frame_graph()
+        yield ("sleep", SETTLE_MS)
+        check_label_fits(link, "the orphaned link")
         gt.shot("m900_5_anchor_deleted.png")
         undo()
         ok = yield ("until", lambda: app.getNode(anchor_name) is not None, 10.0)
@@ -378,6 +419,44 @@ try:
         check(close_to(link.getColor(), new_anchor.getColor()), "the re-adopted link has the new anchor's colour")
         frame_graph()
         gt.shot("m900_6_readopted.png")
+
+        gt.section("6b undoing a rename that re-adopted")
+        readopted_id = new_id
+        readopted_colour = link.getColor()
+        select(app.getNode(anchor_name))
+        yield from delete_selected()
+        ok = yield ("until", lambda: app.getNode(anchor_name) is None, 10.0)
+        require(ok, "the anchor was deleted a third time")
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(read_name), name=SPARE)
+        check(app.getNode(link_name).getInput(0) is None, "an anchor of another name adopts nothing")
+        select(app.getNode(SPARE))
+        yield from run_command("createAnchor", "Edit Anchor")
+        dialog_set_name("Edit Anchor", anchor_name)
+        dialog_press("Edit Anchor", QDialogButtonBox.Ok)
+        ok = yield ("until", lambda: app.getNode(anchor_name) is not None and app.getNode(link_name).getInput(0) is not None, POLL_TIMEOUT_S)
+        require(ok, "renaming %s to %s re-adopts the orphaned link" % (SPARE, anchor_name))
+        yield ("sleep", SETTLE_MS)
+        undo()
+        ok = yield ("until", lambda: app.getNode(SPARE) is not None and app.getNode(link_name).getInput(0) is None, 10.0)
+        check(ok, "undoing the rename gives the anchor its old name and orphans the link again")
+        yield ("sleep", SETTLE_MS)
+        link = app.getNode(link_name)
+        message = link.getPersistentMessage() or ""
+        check("no longer exists" in message and anchor_name in message, "the link warns about its missing anchor again (got %r)" % message)
+        check(value(link, "anchorName") == anchor_name, "the link's anchorName is back to %r (got %r)" % (anchor_name, value(link, "anchorName")))
+        check(value(link, "anchorId") == readopted_id, "the link's anchorId is back (got %r)" % (value(link, "anchorId"),))
+        check(value(link, "label") == "→ " + anchor_name, "the link's tile is back to '-> %s' (got %r)" % (anchor_name, value(link, "label")))
+        check(close_to(link.getColor(), readopted_colour), "the link's colour is back (got %r)" % (link.getColor(),))
+        frame_graph()
+        gt.shot("m900_6_rename_adoption_undone.png")
+        redo()
+        ok = yield ("until", lambda: app.getNode(anchor_name) is not None and app.getNode(link_name).getInput(0) is not None, 10.0)
+        check(ok, "redoing the rename re-adopts the link")
+        yield ("sleep", SETTLE_MS)
+        link = app.getNode(link_name)
+        check(link.getInput(0) is not None and link.getInput(0).getScriptName() == anchor_name, "the link is fed by the renamed anchor")
+        check(not (link.getPersistentMessage() or ""), "the re-adopted link has no warning (got %r)" % (link.getPersistentMessage(),))
 
         gt.section("7 local link")
         grade_name = grade.getScriptName()

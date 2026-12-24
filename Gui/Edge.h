@@ -207,6 +207,13 @@ public:
     // it again after a rename.
     void refreshScriptData();
 
+    // Scripts read the pen a Link's or Local Link's revealed input edge is drawn with as
+    // "dashed #rrggbb", and "" while it is not revealed. The owner calls it whenever the edge's
+    // visibility is recomputed.
+    void refreshLinkPenData();
+
+    static const int kLinkPenDataKey = 6;
+
     bool isOutputEdge() const;
 
     static QColor selectionColorWithAlpha(int alpha = 255);

@@ -25,8 +25,10 @@
 
 #include "NodeGraph.h"
 
+#include <list>
 #include <memory>
 #include <string>
+#include <utility>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -41,6 +43,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Anchor.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Link.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Settings.h"
@@ -177,15 +180,50 @@ public:
 
     virtual void undo() OVERRIDE FINAL
     {
+        // Before the rename back, which the adopted links would otherwise follow.
+        for (const Adopted& adopted : _adopted) {
+            const NodePtr link = adopted.link.lock();
+            Link* effect = link ? dynamic_cast<Link*>(link->getEffectInstance().get()) : nullptr;
+            if (effect) {
+                effect->restoreOrphan(adopted.state);
+            }
+        }
+        _adopted.clear();
         apply(_oldName, _oldColor);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
+        const NodeGuiPtr node = _node.lock();
+        const NodeCollectionPtr group = node ? node->getNode()->getGroup() : NodeCollectionPtr();
+        std::list<std::pair<NodeWPtr, Link::OrphanState>> orphans;
+
+        // The rename may adopt orphaned links, which the undo must make orphans again.
+        if (group) {
+            const NodesList nodes = group->getNodes();
+            for (const NodePtr& candidate : nodes) {
+                Link* link = dynamic_cast<Link*>(candidate->getEffectInstance().get());
+                if (link && !link->isLocal() && candidate->isActivated() && !candidate->getRealInput(0)) {
+                    orphans.push_back(std::make_pair(NodeWPtr(candidate), link->getOrphanState()));
+                }
+            }
+        }
         apply(_newName, _newColor);
+        _adopted.clear();
+        for (const std::pair<NodeWPtr, Link::OrphanState>& orphan : orphans) {
+            const NodePtr link = orphan.first.lock();
+            if (node && link && (link->getRealInput(0) == node->getNode())) {
+                _adopted.push_back(Adopted { orphan.first, orphan.second });
+            }
+        }
     }
 
 private:
+    struct Adopted {
+        NodeWPtr link;
+        Link::OrphanState state;
+    };
+
     void apply(const QString& name,
                const QColor& color)
     {
@@ -207,6 +245,7 @@ private:
     NodeGuiWPtr _node;
     QString _oldName, _newName;
     QColor _oldColor, _newColor;
+    std::list<Adopted> _adopted;
 };
 
 AnchorDialog::NameValidator

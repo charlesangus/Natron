@@ -52,6 +52,7 @@ private:
     }
 
     virtual bool wantsLabelWrap() const OVERRIDE FINAL { return false; }
+    virtual bool widensToUnwrappedLabel() const OVERRIDE FINAL { return true; }
     virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
     // The script name would only repeat the arrow and the source's name.
     virtual QString tileName(const QString& /*scriptName*/) const OVERRIDE FINAL { return QString(); }

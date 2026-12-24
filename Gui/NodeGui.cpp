@@ -1754,6 +1754,10 @@ NodeGui::adjustSizeToContent(int* w,
             _nameItem->setTextWidth(contentWidth);
             labelWrapped = true;
         }
+    } else if (widensToUnwrappedLabel()) {
+        _nameItem->setTextWidth(-1);
+        const qreal padding = 2. * _nameItem->document()->documentMargin();
+        *w = std::max(*w, (int)std::ceil(_nameItem->document()->idealWidth() + padding) + getPluginIconWidth());
     }
 
     QRectF labelBbox = _nameItem->boundingRect();
@@ -2648,6 +2652,7 @@ NodeGui::refreshEdgesVisility()
             _inputEdges[i]->setVisible(edgesVisibility[i]);
             hasChanged = true;
         }
+        _inputEdges[i]->refreshLinkPenData();
     }
     if (hasChanged) {
         update();

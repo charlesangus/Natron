@@ -49,6 +49,7 @@ private:
     }
 
     virtual bool wantsLabelWrap() const OVERRIDE FINAL { return false; }
+    virtual bool widensToUnwrappedLabel() const OVERRIDE FINAL { return true; }
     virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
     virtual double tileFontScale() const OVERRIDE FINAL { return 2.; }
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;

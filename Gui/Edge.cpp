@@ -499,7 +499,7 @@ static bool
 isLinkEdgeRevealed(const NodeGuiPtr& dst,
                    const NodeGuiPtr& src)
 {
-    return isLinkNode(dst) && (dst->getIsSelected() || (src && src->getIsSelected()));
+    return isLinkNode(dst) && src && (dst->getIsSelected() || src->getIsSelected());
 }
 
 bool
@@ -521,8 +521,9 @@ Edge::computeVisibility() const
         return false;
     }
 
-    if (!_imp->isOutputEdge && isLinkNode(dst)) {
-        return isLinkEdgeRevealed(dst, _imp->source.lock());
+    // A link without a source falls through to the dangling-edge rules of any other input.
+    if (!_imp->isOutputEdge && isLinkNode(dst) && _imp->source.lock() && !isLinkEdgeRevealed(dst, _imp->source.lock())) {
+        return false;
     }
 
     if (!_imp->isOutputEdge && dst->isConnectorCarried(_imp->inputNb) && dst->getNode()->isInputVisible(_imp->inputNb)) {
@@ -572,6 +573,7 @@ Edge::refreshState()
             setVisible(visible);
         }
     }
+    refreshLinkPenData();
 }
 
 void
@@ -622,6 +624,19 @@ Edge::refreshScriptData()
     setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
     setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
     setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+}
+
+void
+Edge::refreshLinkPenData()
+{
+    const NodeGuiPtr dst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    QString description;
+
+    if (isVisible() && isLinkEdgeRevealed(dst, _imp->source.lock())) {
+        const QPen drawn = getDrawnPen();
+        description = QString::fromUtf8(drawn.style() == Qt::SolidLine ? "solid " : "dashed ") + drawn.color().name();
+    }
+    setData(kLinkPenDataKey, description);
 }
 
 void

@@ -1,3 +1,22 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
 // "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
@@ -31,7 +50,9 @@ Anchor::stemFromPath(const std::string& path)
     }
 
     static const std::regex extension("\\.[A-Za-z0-9]{1,5}$");
-    static const std::regex frame("([._]?(#+|%0?\\d*d|\\$F\\d*))$|[._]\\d+$");
+    // A bare number counts as a frame only after a dot: after an underscore it is usually a shot or
+    // element number, as in comp_010.
+    static const std::regex frame("([._]?(#+|%0?\\d*d|\\$F\\d*))$|\\.\\d+$");
     static const std::regex version("[._][vV]\\d+$");
     const std::string withoutExtension = std::regex_replace(stem, extension, "");
 
@@ -101,17 +122,25 @@ Anchor::suggestName(const NodePtr& source)
     }
 
     // The anchor does not exist yet, so every node counts as taking a name. checkNodeName also refuses names that collide with a group or project parameter.
-    for (int n = 1;; ++n) {
-        const std::string candidate = (n == 1) ? base : base + "_" + std::to_string(n);
-        std::string name;
-        try {
-            group->checkNodeName(nullptr, candidate, false, true, &name);
-        } catch (const std::exception&) {
-            continue;
-        }
+    // A base that no suffix can make acceptable would otherwise be retried forever.
+    const int maxAttempts = 10000;
+    for (const std::string& stem : { base, std::string("Anchor") }) {
+        for (int n = 1; n <= maxAttempts; ++n) {
+            const std::string candidate = (n == 1) ? stem : stem + "_" + std::to_string(n);
+            std::string name;
+            try {
+                group->checkNodeName(nullptr, candidate, false, true, &name);
+            } catch (const std::exception&) {
+                continue;
+            }
 
-        return name;
+            return name;
+        }
     }
+    std::string name;
+    group->initNodeName("Anchor", &name);
+
+    return name;
 }
 
 NodePtr
@@ -160,15 +189,42 @@ Anchor::initializeKnobs()
     page->addKnob(id);
 }
 
+bool
+Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
+{
+    const NodePtr self = getNode();
+    const AppInstancePtr app = self->getApp();
+    NodesList nodes;
+
+    if (!app || !app->getProject()) {
+        return false;
+    }
+    app->getProject()->getActiveNodesExpandGroups(&nodes);
+    for (const NodePtr& node : nodes) {
+        if ((node == self) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+            continue;
+        }
+        KnobStringPtr other = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kAnchorParamAnchorId));
+        if (other && (other->getValue() == id)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void
 Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
                         const CreateNodeArgs& /*args*/)
 {
-    // Loading and undoing a delete restore the saved value before this runs, so only an anchor
-    // that never had an ID gets one.
+    // A load or a paste restores the saved ID before this runs. A pasted or duplicated copy shares
+    // it with the live anchor it was copied from and so takes a new one, while a project load, or a
+    // paste of an anchor that was cut, keeps it: the ID is unique among the project's live anchors.
     KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    const AppInstancePtr app = getNode()->getApp();
+    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
 
-    if (id && id->getValue().empty()) {
+    if (id && (id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue())))) {
         id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
     }
     adoptOrphanedLinks();

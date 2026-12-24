@@ -94,6 +94,7 @@ protected:
 
 private:
     void adoptOrphanedLinks();
+    bool isIdHeldByAnotherAnchor(const std::string& id) const WARN_UNUSED_RETURN;
 };
 
 NATRON_NAMESPACE_EXIT

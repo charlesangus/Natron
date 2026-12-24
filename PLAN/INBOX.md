@@ -1,4 +1,5 @@
 ## Pending
+- M294 - ZDefocus Engine Revisit VM run 2 (RTX 3060, 19 cores, .local/vast/runs/cloud-gpu-20261224T165807Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted again (GPU dispatch > 60 s); the traced 4K bench finished no frame in 900 s on GPU or CPU; thin-lens branch is slower than main (GPU 8.8 vs 6.9 s/frame; CPU frame 6 at 15 m focus 103 s vs 11.9 s). Being diagnosed on the M294 lane.
 - **2026-12-24 · flake · refs M908, M641** — from natron-executor-3. M641 - Quiet Info Messages gate 6: USDRenderMoonRayTest failed then passed on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes gate 1 (run 51617137852, 2dda58a8f5): USDRenderMoonRayTest passed only on retry (MoonRay abort flake).
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 6 (run 51615313502, 7167b4acf7): USDRenderMoonRayTest passed only on retry (MoonRay abort flake).

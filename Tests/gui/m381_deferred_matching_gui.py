@@ -338,6 +338,29 @@ try:
             return True
         return step
 
+    def report_scene_graph_rows():
+        p = panel()
+        if p is None:
+            report("NOTE scene graph: no visible panel")
+            return
+        names = ("Follow", "Node", "Pinned", "HasScene", "Switching", "ResetCount", "StageEditCount",
+                 "StageNotices", "Unfolding", "Restoring", "FilterBusy", "TimersActive")
+        report("NOTE scene graph panel: %s" % ", ".join("%s=%r" % (n, p.property("natronSceneGraph" + n)) for n in names))
+        t = tree()
+        m = t.model() if t is not None else None
+        if m is None:
+            report("NOTE scene graph: no tree model")
+            return
+        for path in ("/", WORLD, BLOCK0, TARGET):
+            index = QModelIndex() if path == "/" else find(path)
+            if path != "/" and not index.isValid():
+                report("NOTE scene graph row %s: not found" % path)
+                continue
+            children = [str(m.index(r, 0, index).data(PATH_ROLE)) for r in range(min(m.rowCount(index), 4))]
+            report("NOTE scene graph row %s: state %r, expanded %r, hasChildren %r, canFetchMore %r, rows %d, first %r"
+                   % (path, index.data(STATE_ROLE) if index.isValid() else None, t.isExpanded(index) if index.isValid() else None,
+                      m.hasChildren(index), m.canFetchMore(index), m.rowCount(index), children))
+
     def pivot():
         p = edit.getParam("pivot")
         return tuple(float(p.getValue(d)) for d in range(3))
@@ -431,6 +454,8 @@ try:
         ok = yield ("until", lambda: panel() is not None and panel().isVisible() and find(WORLD).isValid(), POLL_TIMEOUT_S)
         require(ok, "the Scene Graph panel lists /World")
         ok = yield ("until", lambda: opened(WORLD, BLOCK0)() and state(TARGET) == STATE_UNLOADED, POLL_TIMEOUT_S)
+        if not ok:
+            report_scene_graph_rows()
         require(ok, "the target building's row is listed as unloaded (state %r)" % (state(TARGET),))
         target_row = find(TARGET)
         target_tree = tree()

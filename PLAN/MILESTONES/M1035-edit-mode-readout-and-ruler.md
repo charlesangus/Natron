@@ -80,6 +80,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — **Mockup round 1 feedback (user):** gear feedback uses variant B (segmented arc with the active gear lit), adapted as needed for the scale ruler too. The numerical readout goes in its own box between the graphic and the hint block, for the discs and the ruler. Mockup revised before approval.
 
 - 2026-12-23 — **One-axis knobs get a sliding ruler (user):** a tape under a fixed needle, value above, mark at the start value. Rotate keeps a dial; translate, skew and centre keep a 2D pad.
 - 2026-12-23 — **Gearing should be more visual on the disc graphics too (user).** The form is chosen from the P1.T1 mockups.

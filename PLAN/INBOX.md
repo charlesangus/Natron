@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-24 — test-failure: M779 gate5 failures
+- type: test-failure
+- refs: M779
+- from: natron-executor-6
+
+Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest (USDLight_Test.cpp:187-188), usd_lightlink.py (8 checks) and usd_editprim_relationships.py (1 check) regressed from the review-fix and Filter-inputs commits; being fixed on the branch. Also flaky: USDRenderMoonRayTest AbortOfALargeFrame took 1.27 s against its 1 s bound (passed on retry; same flake as earlier M779, M785, M894 gates).
+
 - 2026-12-24 · test-failure · refs M641, M906 · natron-executor-3
   M641 - Quiet Info Messages gate 51539194892: (1) new gtest PersistentMessageTest.InfoPostedAfterAWarningIsStoredAndReplacesIt failed — expected "all fine", got "carefulall fine" (info appended to the earlier warning); real failure, fix in progress. (2) USDRenderMoonRayTest failed then passed on retry in shard 1 (flake evidence for M906 - Gate Flakes Round 2).
 

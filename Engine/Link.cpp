@@ -7,6 +7,7 @@
 #include "Link.h"
 
 #include "Engine/Anchor.h"
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"

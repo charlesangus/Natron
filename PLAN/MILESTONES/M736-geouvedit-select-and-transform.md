@@ -54,7 +54,7 @@ Code (2026-12-03):
 
 ## Phase 736.2: Interaction
 
-- [ ] M736.P2.T1 — UV-space picking
+- [x] M736.P2.T1 — UV-space picking (3bccc2f189, milestone/m736-geouvedit-select-and-transform)
   - files: `Engine/Geo/GeoUVView.{h,cpp}`, `Tests/GeoUVView_Test.cpp`
   - approach: CPU picking on M735's UV buffers: nearest point/vertex within a pixel radius, nearest edge,
     face containing the point, island of that face (via `GeoUVIslands`), and box selection for each

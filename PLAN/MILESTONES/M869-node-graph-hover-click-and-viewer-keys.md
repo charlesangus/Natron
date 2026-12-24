@@ -51,6 +51,12 @@ Three node graph interaction fixes from user feedback (2026-12-09): the cursor s
   - verify: the new gtest builds Read → Blur → Grade with a side Constant; selecting all four and pressing `1` pipes Grade to input 1; selecting Read and Constant (unconnected) pipes whichever sits lower on the graph; two equal-y unconnected nodes pick the left one; a selection holding only a viewer does nothing, as today; Shift+2 pipes the pick to B.
   - size: M
 
+- [ ] M869.P3.T2 — GUI script for the hover cursor, click-select and viewer keys
+  - files: new `Tests/gui/m869_node_graph_hover_click.py`, modelled on an existing node-graph GUI script under `Tests/gui/`
+  - approach: in the live GUI, move the mouse over a node, a pipe and empty canvas and check the viewport cursor is the crosshair (and again after dragging a node and releasing over it); select three nodes, click one and check only it stays selected, then drag one and check all three moved and stay selected; select Read → Blur → Grade plus a Constant and press `1`, checking Grade is piped to viewer input 1. Save a screenshot of the crosshair over a node and one over a pipe, one file each.
+  - verify: the gate's `--gui Tests/gui/m869_node_graph_hover_click.py` passes and writes the two screenshots.
+  - size: M
+
 **Phase 869.3 gate:** `NodeGraphViewerKeyPick*` and `NodeGraphConnect*` green.
 
 **Verification gate:** `NodeGraph*` gtests green on release and debug; an Xvfb GUI check with screenshots shared with the user (`SendUserFile`, one file each) of the crosshair over a node and over a pipe; PR CI green.

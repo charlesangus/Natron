@@ -21386,7 +21386,8 @@ SceneViewport::staleWork() const
     // A frame for the camera alone is left out, as is another delegate's refinement: neither
     // stands for work on what the view shows.
     const bool storm = (imp.renderer.getActiveRendererId() == kRenderDelegateStormId);
-    if (drawable && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
+    // The paused render of the UV view never finishes, so it is no work to wait for.
+    if (drawable && !imp.uvMode && (imp.renderer.needsBackgroundFrame() || (imp.drawJobsQueued > 0) || (storm && (!imp.renderer.isFillComplete() || imp.renderer.isUploadingBudgetBoxes())))) {
         return eStaleWorkRendering;
     }
 

@@ -106,7 +106,8 @@ nodeData(const char* identifier,
         .Build();
 }
 
-// A UsdPreviewSurface named surface under the material, its diffuseColor read from output of node.
+// A UsdPreviewSurface, its diffuseColor read from output of node. Nodes are keyed by their full
+// path, as the connections and the surface terminal name them.
 HdDataSourceBaseHandle
 surfaceNode(const SdfPath& node,
             const TfToken& output)
@@ -143,7 +144,7 @@ buildMaterialData()
 {
     const SdfPath& material = SceneDisplayOverride::getMaterialPath();
     const SdfPath reader = material.AppendChild(TfToken("displayColorReader"));
-    const TfToken names[] = { TfToken("surface"), reader.GetNameToken() };
+    const TfToken names[] = { material.AppendChild(TfToken("surface")).GetToken(), reader.GetToken() };
     const HdDataSourceBaseHandle nodes[] = {
         surfaceNode(reader, TfToken("result")),
         nodeData("UsdPrimvarReader_float3", HdRetainedContainerDataSource::New(TfToken("varname"), parameter(VtValue(HdTokens->displayColor))), HdContainerDataSourceHandle())
@@ -224,7 +225,7 @@ buildCheckerMaterialData()
         parameter(VtValue(GfVec4f(0.35f, 0.35f, 0.35f, 1.f)))
     };
     const HdDataSourceBaseHandle st = connection(reader, TfToken("result"));
-    const TfToken names[] = { TfToken("surface"), texture.GetNameToken(), reader.GetNameToken() };
+    const TfToken names[] = { material.AppendChild(TfToken("surface")).GetToken(), texture.GetToken(), reader.GetToken() };
     const HdDataSourceBaseHandle nodes[] = {
         surfaceNode(texture, TfToken("rgb")),
         nodeData("UsdUVTexture", HdRetainedContainerDataSource::New(4, textureNames, textureValues), HdRetainedContainerDataSource::New(TfToken("st"), HdRetainedSmallVectorDataSource::New(1, &st))),

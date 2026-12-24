@@ -51,6 +51,10 @@ CHECKER_MARGIN = 25
 MIN_CHECKER_SQUARE_PX = 8
 MIN_CHECKER_EDGES = 4
 POLAR_PROJECTION = 1
+# The card lies in the plane through the polar projection's centre, where every point has one of
+# two longitudes and the faces fold flat. Moving the projection behind the card gives a layout
+# whose faces have area, stretched most at the middle and least at the corners.
+POLAR_OFFSET_Z = -0.25
 CHROMA_MARGIN = 60
 MIN_CHROMATIC_PIXELS = 200
 TEXTURE_INPUT = 2
@@ -553,6 +557,7 @@ try:
         checker = checker_button()
         check(checker is not None and checker.isCheckable() and not checker.isEnabled(), "the Checker button is disabled in UV mode")
         param(project2, "projection").setValue(POLAR_PROJECTION)
+        param(project2, "translate").set(0., 0., POLAR_OFFSET_Z)
         ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
         key(Qt.Key_F)
@@ -577,6 +582,7 @@ try:
         check(prop("natronSceneUVStretchMode") == "off", "Stretch Off sets the mode (%r)" % (prop("natronSceneUVStretchMode"),))
         check(chromatic_pixels() < MIN_CHROMATIC_PIXELS, "Stretch Off clears the colours again")
         param(project2, "projection").setValue(0)
+        param(project2, "translate").set(0., 0., 0.)
         ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
 
@@ -590,6 +596,13 @@ try:
         check(texture_width() == 0 and str(prop("natronSceneUVTextureSource", "")) == "",
               "no UV texture is fetched before one is chosen (%r)" % (prop("natronSceneUVTextureSource"),))
         require(viewer.connectInput(TEXTURE_INPUT - 1, red), "connect the Constant to viewer input %d" % TEXTURE_INPUT)
+        # Connecting an input makes it the viewer's A side; the UV view needs the scene on A.
+        py_viewer = hold(app.getViewer(viewer.getScriptName()))
+        require(py_viewer is not None, "the Viewer has a Python viewer")
+        py_viewer.setAInput(0)
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        check(ok, "the uv layout shows again with the scene on A (%r, %r)" % (py_viewer.getAInput(), prop("natronSceneViewMode")))
+        require(ok, "the uv view is back")
         yield settle()
         pick_uv_texture(str(TEXTURE_INPUT))
         ok = yield ("until", lambda: texture_width() > 0, POLL_TIMEOUT_S)
@@ -647,6 +660,7 @@ try:
         stretch = stretch_button()
         check(stretch is not None and stretch.isEnabled(), "the Stretch button is enabled in 3D")
         param(project2, "projection").setValue(POLAR_PROJECTION)
+        param(project2, "translate").set(0., 0., POLAR_OFFSET_Z)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
         key(Qt.Key_F)
@@ -668,6 +682,7 @@ try:
         ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) <= RESTORE_TOLERANCE, POLL_TIMEOUT_S)
         check(ok, "Stretch Off restores the centre's colour in 3D (%r vs %r)" % (centre_colour(), off_colour))
         param(project2, "projection").setValue(0)
+        param(project2, "translate").set(0., 0., 0.)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
 

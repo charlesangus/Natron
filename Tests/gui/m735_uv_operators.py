@@ -319,7 +319,10 @@ try:
         return extent[2] - extent[0], extent[3] - extent[1]
 
     def show(node, label, expected_triangles=None):
-        require(viewer.connectInput(0, node), "connect the Viewer to " + label)
+        current = viewer.getInput(0)
+        # The Viewer refuses to reconnect an input to the node it already shows.
+        if current is None or current.getScriptName() != node.getScriptName():
+            require(viewer.connectInput(0, node), "connect the Viewer to " + label)
         yield ("sleep", QUIET_MS)
         if expected_triangles is None:
             ok = yield ("until", lambda: uv_ready() and triangles() > MIN_SPHERE_TRIANGLES, POLL_TIMEOUT_S)

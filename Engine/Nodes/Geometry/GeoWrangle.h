@@ -38,6 +38,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Nodes/Geometry/GeoKernelCook.h"
@@ -97,7 +98,8 @@ inline constexpr InputSpec kGeoWrangleInputs[] = {
 };
 
 class GeoWrangle
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public KernelSourceDiagnoser {
 public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOWRANGLE,
@@ -135,6 +137,10 @@ public:
      * thread only.
      **/
     std::vector<std::string> createParameters();
+
+    /** @brief Compiles source over the Run Over class with the user parameters, as a cook would. */
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;

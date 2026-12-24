@@ -299,6 +299,34 @@ VolumeWrangle::compile(const std::string& snippet,
     return compiled;
 }
 
+bool
+VolumeWrangle::diagnoseKernelSource(const std::string& source,
+                                    KernelCompileError& error) const
+{
+    std::vector<GeoVolumeKernelLayout> layouts;
+    {
+        std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
+        layouts = _cookedLayouts;
+    }
+    // A cook that bound no grids runs nothing, which would hide every error.
+    if (layouts.empty()) {
+        layouts.push_back(permissiveLayout());
+    }
+    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    if (!geoWrangleCheckParameterNames(*this, source, parameters, &error)) {
+        return false;
+    }
+    for (const GeoVolumeKernelLayout& layout : layouts) {
+        const GeoVolumeKernelBinding binding(layout, &parameters);
+        KernelProgram program;
+        if (!kernelCompile(source, binding, program, error)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 Route
 VolumeWrangle::route(double time,
                      ViewIdx /*view*/)
@@ -356,6 +384,10 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
 
     std::vector<std::string> notes;
     const std::vector<GeoVolumeKernelLayout> layouts = geoVolumeKernelLayouts(*inputs[0], selection(), &notes);
+    {
+        std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
+        _cookedLayouts = layouts;
+    }
 
     GeoVolumeKernelRunOptions options;
     options.frame = args.time;

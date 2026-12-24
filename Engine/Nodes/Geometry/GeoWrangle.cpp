@@ -427,6 +427,22 @@ GeoWrangle::kernelSetup(double time,
     (void)setupKernel(time, view, setup);
 }
 
+bool
+GeoWrangle::diagnoseKernelSource(const std::string& source,
+                                 KernelCompileError& error) const
+{
+    // The geometry binding never looks at the input's data, so no cooked input is needed, and
+    // compiling outside _cook leaves its cached program as the cook made it.
+    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    if (!geoWrangleCheckParameterNames(*this, source, parameters, &error)) {
+        return false;
+    }
+    const GeoKernelBinding binding(runOver(), &parameters);
+    KernelProgram program;
+
+    return kernelCompile(source, binding, program, error);
+}
+
 Route
 GeoWrangle::route(double time,
                   ViewIdx /*view*/)

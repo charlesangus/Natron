@@ -39,6 +39,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -63,7 +64,8 @@ inline constexpr InputSpec kVolumeWrangleInputs[] = {
 };
 
 class VolumeWrangle
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public KernelSourceDiagnoser {
 public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_VOLUMEWRANGLE,
@@ -92,6 +94,13 @@ public:
 
     /** @brief As geoWrangleCreateParameters() for the node's snippet. Main thread only. */
     std::vector<std::string> createParameters();
+
+    /**
+     * @brief Compiles source against each run the last cook made over the input's grids, or,
+     * before any cook or when it bound no grids, against a layout binding every name.
+     **/
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     struct Compiled {
@@ -134,6 +143,10 @@ private:
     // One entry per layout key: Bind Each To Density compiles the snippet once per grid type.
     mutable std::mutex _compiledLock;
     mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
+
+    // The runs of the last cook, kept apart from the compile cache so a diagnosis never fills it.
+    mutable std::mutex _cookedLayoutsLock;
+    std::vector<GeoVolumeKernelLayout> _cookedLayouts;
 
     // Bumped by every edit, which stops a run started before it even when the render carries no
     // abort information.

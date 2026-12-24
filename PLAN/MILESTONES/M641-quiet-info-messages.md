@@ -35,7 +35,7 @@
   - verify: a gtest posts a warning and then an info message on a node and expects the info stored (`hasPersistentMessage`, type info) with the warning gone. Batch mode behaves as before. The nodes' existing message tests pass.
   - size: M
 
-- [ ] M641.P1.T4 — GUI check: a clean render after a warning clears the warning
+- [x] M641.P1.T4 — GUI check: a clean render after a warning clears the warning (abe01714ac, m641-quiet-info-messages)
   - files: `Tests/gui/m641_quiet_info_messages.py` (new)
   - approach: under Xvfb, pick a node from T1's list that posts a warning and later an info message (for example USDToGeo with an unreadable and then a readable input). Make it warn, check the node shows the warning, fix the input so it renders cleanly, and check the warning is cleared with no modal dialog open.
   - verify: the script passes under Xvfb on the milestone build.

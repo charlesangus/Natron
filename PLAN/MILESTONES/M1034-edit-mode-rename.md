@@ -36,7 +36,7 @@ Code facts (`origin/main` 15c739c11a, 2026-12-23): about 60 files match `GlobalM
 
 ## Phase 1034.2: Code names
 
-- [ ] M1034.P2.T1 — Rename the feature's identifiers and files
+- [x] M1034.P2.T1 — Rename the feature's identifiers and files (8f0a0196bb, m1034-edit-mode-rename)
   - files: `Engine/GlobalModeKind.{h,cpp}`, `Engine/GlobalModeStroke.{h,cpp}`, `Engine/ColorWheelMath.{h,cpp}`, `Engine/KnobTypes.h` (comment), `Gui/ColorTrackballGlobalMode.{h,cpp}`, `Gui/GlobalModeTarget.h`, `Gui/ColorGlobalModeHook.h`, `Gui/ValueKnobGlobalModeTarget.{h,cpp}`, `Gui/TransformGroupGlobalModeTarget.{h,cpp}`, every user of them, `Global/Enums.h` (`NATRON_PIXMAP_COLOR_GLOBAL_TRACKBALL`), `mainstyle.qss`, `Tests/*GlobalMode*`, the source lists in `Engine/CMakeLists.txt`, `Gui/CMakeLists.txt` and `Tests/CMakeLists.txt`
   - approach: a scripted `git mv` plus replace, in this order: `ColorTrackballGlobalMode` → `EditModeController`; then `GlobalMode` → `EditMode`, `globalMode` → `editMode`, `GLOBALMODE` → `EDITMODE`, `GLOBAL_TRACKBALL` → `EDIT_MODE`. So `ColorGlobalModeTarget` → `ColorEditModeTarget`, `eGlobalModeKindSize` → `eEditModeKindSize`, `GlobalModeKind.h` → `EditModeKind.h`. Reword comments that say "global mode". Rename the GUI scripts `m173_value_global_mode.py` and `m399_tab_after_global_mode.py` and any gate lists naming them. Run the format hook afterwards, since include order changes. Never use a bare `s/Global/Edit/`.
   - verify: `git grep -nE "GlobalMode|globalMode|GLOBAL_TRACKBALL"` returns nothing; `syntax-check.py` is clean on every touched translation unit; the diff is renames and replaced names only.

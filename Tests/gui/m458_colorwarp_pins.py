@@ -263,6 +263,8 @@ try:
         require(ok, "opened the ColorWarp's settings panel")
         ok = yield ("until", lambda: visible_viewer() is not None, POLL_TIMEOUT_S)
         require(ok, "a viewer is on screen")
+        ok = yield from gt.wait_viewer_interface(warp)
+        require(ok, "the ColorWarp's viewer interface is up")
         require(pin_list(warp) is not None, "the settings panel holds the pin list")
         # The identity checks below compare against this, so it must be the rendered input, not the empty viewer.
         ok = yield ("until", lambda: (viewer_colour() or (0, 0, 0)) != (0, 0, 0), POLL_TIMEOUT_S)

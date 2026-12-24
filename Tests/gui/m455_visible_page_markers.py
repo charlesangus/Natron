@@ -311,6 +311,8 @@ try:
                                                         key_times(translate)))
         ok = yield ("until", lambda: panel_of(roto) is not None, POLL_TIMEOUT_S)
         require(ok, "the Roto's panel is open")
+        ok = yield from gt.wait_viewer_interface(roto)
+        require(ok, "the Roto viewer interface is up")
         yield ("sleep", RENDER_MS)
         select_row(roto, bez)
 

@@ -210,6 +210,8 @@ try:
 
         gt.section("setup Roto")
         node, ctx = open_node(viewer, "Roto", None)
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the Roto viewer interface is up")
         bez = make_shape(ctx, CENTRE_X, CENTRE_Y, HALF, HANDLE)
         key_homography(bez)
         gl, vmap = yield from calibrated()
@@ -220,6 +222,8 @@ try:
         plate = keep(app.createNode("Roto"))
         require(plate is not None, "create the plate Roto")
         node, ctx = open_node(viewer, "SplineWarp", plate)
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the SplineWarp viewer interface is up")
         warp = keep(node.getSplineWarp())
         require(warp is not None, "the SplineWarp has links")
         source = make_shape(ctx, SOURCE_X, SOURCE_Y, SOURCE_HALF, SOURCE_HALF / 3.0)

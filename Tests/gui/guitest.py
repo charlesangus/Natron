@@ -297,6 +297,23 @@ def viewer_up():
     return any(w.isVisible() for w in widgets_of("ViewerGL"))
 
 
+POLL_TIMEOUT_S = 20.0
+
+
+def viewer_interface_ready():
+    tabs = widgets_of("ViewerTab")
+    return bool(tabs) and all(t.property("natronPanelViewerReady") is True for t in tabs)
+
+
+def wait_viewer_interface(node):
+    """Waits until the viewer toolbar a node's panel adds one event-loop step after it opens is in
+    place; adding it re-fits the viewer zoom, so a press or measurement made earlier lands wrong.
+    Use as `yield from wait_viewer_interface(node)`; returns whether it came up in time."""
+    ok = yield ("until", viewer_interface_ready, POLL_TIMEOUT_S)
+    check(ok, "the viewer interface of %s is up within %ds" % (node.getScriptName(), POLL_TIMEOUT_S))
+    return ok
+
+
 FETCH_MORE_LIMIT = 256
 
 

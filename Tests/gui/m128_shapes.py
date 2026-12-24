@@ -117,7 +117,7 @@ try:
                 report("NOTE showSelectedNodeSettingsPanel was not invoked (attempt %d)" % (attempt + 1))
             ok = yield ("until", lambda: node_panel(node) is not None, POLL_TIMEOUT_S / 2)
             if ok:
-                return True
+                return (yield from gt.wait_viewer_interface(node))
             report("NOTE %s's settings panel did not open (attempt %d)" % (node.getScriptName(), attempt + 1))
         return False
 

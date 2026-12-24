@@ -739,6 +739,8 @@ try:
         open_panel(warp)
         ok = yield ("until", lambda: panel_of(warp) is not None and panel_of(roto) is not None, POLL_TIMEOUT_S)
         gt.require(ok, "%s: the Roto and SplineWarp panels are both open" % label)
+        ok = yield from gt.wait_viewer_interface(warp)
+        gt.require(ok, "%s: the SplineWarp viewer interface is up" % label)
         yield ("sleep", RENDER_MS)
         yield from wait_cue_clear(label)
 
@@ -800,6 +802,8 @@ try:
         open_panel(roto)
         ok = yield ("until", lambda: panel_of(roto) is not None and panel_of(warp) is not None, POLL_TIMEOUT_S)
         gt.require(ok, "%s: reopened the Roto panel with the SplineWarp panel open" % label)
+        ok = yield from gt.wait_viewer_interface(roto)
+        gt.require(ok, "%s: the Roto viewer interface is up" % label)
         yield ("sleep", SETTLE_MS)
         activate()
         key(Qt.Key_Q)

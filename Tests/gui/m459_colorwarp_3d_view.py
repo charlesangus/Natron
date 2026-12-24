@@ -368,6 +368,8 @@ try:
         require(ok, "opened the ColorWarp's settings panel")
         ok = yield ("until", lambda: visible_viewer() is not None, POLL_TIMEOUT_S)
         require(ok, "a viewer is on screen")
+        ok = yield from gt.wait_viewer_interface(warp)
+        require(ok, "the ColorWarp's viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gt.section("toggle")

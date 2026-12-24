@@ -984,6 +984,16 @@ NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
     }
 } // NodeGui::ensurePanelCreated
 
+// Lets GUI test scripts wait for the viewer interface the panel adds one event-loop step after it opens.
+static void
+setViewerTabsPanelReady(Gui* gui, bool ready)
+{
+    std::list<ViewerTab*> tabs = gui->getViewersList_mt_safe();
+    for (std::list<ViewerTab*>::iterator it = tabs.begin(); it != tabs.end(); ++it) {
+        (*it)->setProperty("natronPanelViewerReady", ready);
+    }
+}
+
 void
 NodeGui::ensurePanelCreatedFloating()
 {
@@ -1044,6 +1054,9 @@ NodeGui::buildPanel(bool reselect)
     // The viewer interface reflows the viewer, which costs a heavy node's toolbar tens of milliseconds:
     // an open panel is shown before it. The selection below must not install it either.
     _panelViewerStepPending = (_settingsPanel != 0);
+    if (_panelViewerStepPending) {
+        setViewerTabsPanelReady(gui, false);
+    }
     {
         NodeCreationStageLog::Scope finishStage("panelTailFinish");
         // Ensure panel for all children if multi-instance
@@ -1136,6 +1149,7 @@ NodeGui::runPanelViewerStep()
     }
     NodeCreationStageLog::Scope stage("panelTailViewerInterface");
     _graph->getGui()->setNodeViewerInterface(shared_from_this());
+    setViewerTabsPanelReady(_graph->getGui(), true);
 }
 
 void

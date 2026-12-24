@@ -205,6 +205,8 @@ try:
         QMetaObject.invokeMethod(node_graph_view(), "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(tracker) is not None, POLL_TIMEOUT_S)
         require(ok, "open the Tracker's settings panel")
+        ok = yield from gt.wait_viewer_interface(tracker)
+        require(ok, "the Tracker's viewer interface is up")
         panel = panel_of(tracker)
         state["tracker_panel"] = panel
         tables = [w for w in panel.findChildren(QWidget) if gt.class_name(w) == "TableView" and w.isVisible()]

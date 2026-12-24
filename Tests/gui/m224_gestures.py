@@ -939,6 +939,8 @@ try:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, roto), "the Viewer shows the Roto")
         QApplication.processEvents()
+        ok = yield from gt.wait_viewer_interface(roto)
+        require(ok, "the Roto viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gl = viewer_gl()

@@ -464,6 +464,8 @@ try:
         if rp is None or ctx is None:
             return "could not create a RotoPaint"
         rp.setScriptName("ClientPaint")
+        ok = yield from gt.wait_viewer_interface(rp)
+        require(ok, "the RotoPaint viewer interface is up")
         yield ("sleep", 1000)
         gl = rg.viewer_gl()
         if gl is None:

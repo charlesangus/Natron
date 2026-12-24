@@ -151,6 +151,8 @@ try:
         QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
         require(ok, "open %s's settings panel" % node.getLabel())
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the viewer interface of %s is up" % node.getLabel())
         yield ("sleep", SETTLE_MS)
 
     def knob_boxes(panel, name):

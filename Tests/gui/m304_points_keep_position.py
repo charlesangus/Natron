@@ -368,6 +368,8 @@ try:
         require(node is not None, "create Roto", gt.plugin_problem("Roto"))
         require(ctx is not None, "Roto has a roto context")
         _keep["node"] = node
+        ok = yield from gt.wait_viewer_interface(node)
+        require(ok, "the Roto viewer interface is up")
         seek(1)
         # Built unviewed: a shape keyed during a render is the bug under test, not a baseline.
         viewer.disconnectInput(0)

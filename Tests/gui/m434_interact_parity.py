@@ -194,6 +194,11 @@ try:
         gt.require(viewer.connectInput(0, node), "the viewer shows %s" % node.getLabel())
         QApplication.processEvents()
 
+    def show_with_panel(node):
+        yield from show_with_panel(node)
+        ok = yield from gt.wait_viewer_interface(node)
+        gt.require(ok, "the viewer interface of %s is up" % node.getLabel())
+
     def clear_scene():
         viewer = held["viewer_node"]
         if viewer.getInput(0) is not None:
@@ -361,7 +366,7 @@ try:
         ax, ay = held["anchor"]
         pts = circle_points(ax, ay, 70.0, 6)
         make_curve(roto, pts, circle_points(ax, ay, 85.0, 6), t)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
         # The Roto viewer starts on the Bezier drawing tool; Q switches to selection.
         QApplication.sendEvent(held["gl"], QKeyEvent(QEvent.KeyPress, Qt.Key_Q, Qt.NoModifier))
@@ -387,7 +392,7 @@ try:
         gt.require(node.connectInput(0, bg), "the Constant feeds the RotoPaint")
         gt.require(node.getRotoContext() is not None, "the RotoPaint node has a roto context")
         param(node, "strokeSize").setValue(4.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
         events = 24
         path = []
@@ -435,7 +440,7 @@ try:
             centre = param(track, "centerPoint")
             centre.set(*anchored(dx, 0.0))
             items.extend((track, centre))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_trackerselected(t):
@@ -458,7 +463,7 @@ try:
         link = sw.link(src, dst)
         gt.require(link is not None, "linked the source curve to the destination")
         held["scene_items"].append(link)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_transform(t):
@@ -467,7 +472,7 @@ try:
         gt.require(node.connectInput(0, bg), "the Constant feeds the Transform")
         param(node, "center").set(*held["anchor"])
         param(node, "rotate").setValue(20.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_transformhover(t):
@@ -489,7 +494,7 @@ try:
         corners = ((-80.0, -70.0), (90.0, -60.0), (70.0, 80.0), (-90.0, 60.0))
         for i, (dx, dy) in enumerate(corners):
             param(node, "to%d" % (i + 1)).set(*anchored(dx, dy))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_position(t):
@@ -497,7 +502,7 @@ try:
         node = create("Position", 0, 0)
         gt.require(node.connectInput(0, bg), "the Constant feeds the Position")
         param(node, "translate").set(*held["anchor"])
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_rectangle(t):
@@ -511,14 +516,14 @@ try:
         extent.setValue(index)
         param(node, "bottomLeft").set(*anchored(-80.0, -60.0))
         param(node, "size").set(160.0, 120.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_ramp(t):
         node = create("Ramp", 0, 0)
         param(node, "point0").set(*anchored(-80.0, -50.0))
         param(node, "point1").set(*anchored(80.0, 50.0))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     SCENE_STEPS = {

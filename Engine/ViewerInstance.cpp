@@ -5112,7 +5112,10 @@ ViewerInstance::getInputDisplayContext(const EffectInstancePtr& input,
 void
 ViewerInstance::onViewerDisplayReadersChanged()
 {
-    markHashDirty();
+    const NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
     Q_EMIT clipPreferencesChanged();
 }
 

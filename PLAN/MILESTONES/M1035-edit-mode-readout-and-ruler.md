@@ -51,6 +51,17 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
   - verify: gtests check the text for a folded and a locked 2D knob, an int, a transform group's skew pair and a colour with alpha, the update after `moveStroke`, and that the block's width does not shrink during a stroke.
   - size: M
 
+- [ ] M1035.P2.T2 — Hint Display preference for the hint block
+  - files: `Engine/Settings.{h,cpp}` (Edit Mode group), `Gui/ColorTrackballHud.{h,cpp}`, the `fillHudState` implementations, `Tests/ColorTrackballHud_Test.cpp`, `Tests/SettingsColorTrackball_Test.cpp`
+  - approach: (user, 2026-12-24) a choice preference `editModeHintDisplay`, label "Edit Mode Hint Display", in the Edit Mode prefs: Basic (default, everything as now), Advanced (only the knob name and the mode hint line), Expert (only the knob name). The readout box is unaffected. The hint block no longer highlights the active gear in its key line (the graphic shows the gear).
+  - verify: gtests lay out the block at each level and check which lines are present; the preference round-trips through save and restore.
+  - size: M
+- [ ] M1035.P2.T3 — Edit Mode no longer twirls the knob open
+  - files: `Gui/EditModeController.cpp`, the targets that unfold or expand a knob on entry, the GUI scripts that assert it
+  - approach: (user, 2026-12-24) entering Edit Mode must not unfold the knob's dimensions or expand its twirl in the panel; it was disruptive in practice. Remove that behaviour and the tests that expect it; dimension locks keep working on folded knobs.
+  - verify: a GUI check that entering and leaving Edit Mode leaves the knob's folded state unchanged; the existing edit-mode GUI scripts pass after updating any assertion of the old unfold.
+  - size: M
+
 ## Phase 1035.3: Ruler
 
 - [ ] M1035.P3.T1 — Ruler tick maths
@@ -80,6 +91,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — **Mockup round 2 feedback (user):** the gear readout under the disc and ruler gains the ×0.01 (Ctrl+Shift) segment; drop the active-gear highlight from the hint block; add a Hint Display preference with Basic / Advanced (knob name + mode hint) / Expert (knob name only) levels (P2.T2); Edit Mode stops twirling the knob open (P2.T3).
 - 2026-12-24 — **Mockup round 1 feedback (user):** gear feedback uses variant B (segmented arc with the active gear lit), adapted as needed for the scale ruler too. The numerical readout goes in its own box between the graphic and the hint block, for the discs and the ruler. Mockup revised before approval.
 
 - 2026-12-23 — **One-axis knobs get a sliding ruler (user):** a tape under a fixed needle, value above, mark at the start value. Rotate keeps a dial; translate, skew and centre keep a 2D pad.

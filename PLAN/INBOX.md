@@ -1,5 +1,8 @@
 ## Pending
 
+- 2026-12-24 · test-failure · refs M641 · natron-executor-3
+  M641 - Quiet Info Messages gate 51525948567: new Tests/gui/m641_quiet_info_messages.py failed "[cooks] the USDRender cook writes an image" — the test scene had no camera ("The input scene has no camera to render through."). Test bug; fix in progress on m641-quiet-info-messages.
+
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M596 - Remove Old User Knob Dialogs gate 2 (run 51510649104, 942f45f500): `Backends/NatronUtilityAovFilm` failed on shard 2 and passed only on retry.
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
 

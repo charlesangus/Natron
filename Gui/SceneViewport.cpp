@@ -19383,6 +19383,9 @@ SceneViewport::setScene(const ScenePayload& payload,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.

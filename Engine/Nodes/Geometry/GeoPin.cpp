@@ -348,6 +348,7 @@ GeoPinNode::initializeKnobs()
                                 "to its transform ops.")
                                  .toStdString());
     primPath->setAnimationEnabled(false);
+    primPath->setPrimPathHint(KnobString::ePrimPathHintPath);
     page->addKnob(primPath);
     _primPath = primPath;
 
@@ -357,6 +358,7 @@ GeoPinNode::initializeKnobs()
                                   "scene's first camera.")
                                    .toStdString());
     cameraPath->setAnimationEnabled(false);
+    cameraPath->setPrimPathHint(KnobString::ePrimPathHintPath);
     page->addKnob(cameraPath);
     _cameraPath = cameraPath;
 
@@ -1117,6 +1119,12 @@ GeoPinNode::knobChanged(KnobI* k,
     }
 
     return true;
+}
+
+StatusEnum
+GeoPinNode::render(const RenderActionArgs& /*args*/)
+{
+    return eStatusFailed;
 }
 
 StatusEnum

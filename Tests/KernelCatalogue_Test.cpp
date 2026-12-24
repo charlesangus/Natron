@@ -168,9 +168,10 @@ TEST(KernelCatalogue, ClampOverloads)
 {
     const KernelCatalogueFunction* f = KernelCatalogue::instance().function("clamp");
     ASSERT_NE(f, nullptr);
-    ASSERT_EQ(f->overloads.size(), std::size_t(3));
-    const KernelBaseType expected[] = { KernelBaseType::eInt, KernelBaseType::eFloat, KernelBaseType::eVector };
-    for (std::size_t i = 0; i < 3; ++i) {
+    ASSERT_EQ(f->overloads.size(), std::size_t(5));
+    const KernelBaseType expected[] = { KernelBaseType::eInt, KernelBaseType::eFloat, KernelBaseType::eVector,
+                                        KernelBaseType::eVector2, KernelBaseType::eVector4 };
+    for (std::size_t i = 0; i < 5; ++i) {
         const KernelCatalogueOverload& o = f->overloads[i];
         EXPECT_EQ(o.result, KernelType(expected[i]));
         ASSERT_EQ(o.params.size(), std::size_t(3));

@@ -5,8 +5,17 @@
       "label": "Geometry",
       "aliases": ["particles"],
       "variables": [
-        { "name": "ptnum", "type": "int", "description": "Index of the point being processed." },
-        { "name": "numpt", "type": "int", "description": "Number of points in the geometry." }
+        { "name": "ptnum", "type": "int", "description": "Number of the point being processed. In a vertex run it is the point the vertex uses; in a primitive or detail run it is -1. Removals are deferred, so it keeps the input numbering for the whole run." },
+        { "name": "primnum", "type": "int", "description": "Number of the primitive being processed. In a vertex run it is the primitive the vertex belongs to; in a point or detail run it is -1." },
+        { "name": "vtxnum", "type": "int", "description": "Number of the vertex being processed. It is -1 unless the run is over vertices." },
+        { "name": "elemnum", "type": "int", "description": "Number of the element being processed, in whichever class the run is over. For a detail run it is 0." },
+        { "name": "numpt", "type": "int", "description": "Number of points in the input geometry." },
+        { "name": "numprim", "type": "int", "description": "Number of primitives in the input geometry." },
+        { "name": "numvtx", "type": "int", "description": "Number of vertices in the input geometry." },
+        { "name": "numelem", "type": "int", "description": "Number of elements of the class the run is over; 1 for a detail run." },
+        { "name": "Frame", "type": "float", "description": "The current frame number." },
+        { "name": "Time", "type": "float", "description": "The current time in seconds." },
+        { "name": "TimeInc", "type": "float", "description": "The time between one frame and the next, in seconds." }
       ]
     },
     {
@@ -49,14 +58,32 @@
     { "name": "bsdf", "description": "Reserved for a shading type, which is not supported." }
   ],
   "attributes": [
-    { "name": "P", "type": "vector", "description": "Position of a point." }
+    { "name": "P", "type": "vector", "description": "Position of a point." },
+    { "name": "N", "type": "vector", "description": "Surface normal." },
+    { "name": "v", "type": "vector", "description": "Velocity, in units per second." },
+    { "name": "Cd", "type": "vector", "description": "Diffuse colour, as red, green and blue." },
+    { "name": "uv", "type": "vector", "description": "Texture coordinates; the third component is unused by flat maps." },
+    { "name": "up", "type": "vector", "description": "Up direction used to orient an element." },
+    { "name": "accel", "type": "vector", "description": "Acceleration, in units per second squared." },
+    { "name": "rest", "type": "vector", "description": "Rest position, kept so that values can follow a surface as it moves." },
+    { "name": "force", "type": "vector", "description": "Force applied to a point." },
+    { "name": "scale", "type": "vector", "description": "Scale along each axis." },
+    { "name": "pivot", "type": "vector", "description": "Pivot position that rotation and scale act around." },
+    { "name": "trans", "type": "vector", "description": "Translation." },
+    { "name": "center", "type": "vector", "description": "Centre position of an element." },
+    { "name": "w", "type": "vector", "description": "A free vector attribute with no fixed meaning. It is named so it can carry a vector between nodes." },
+    { "name": "orient", "type": "vector4", "description": "Orientation as a quaternion (x, y, z, w)." },
+    { "name": "rot", "type": "vector4", "description": "Rotation as a quaternion (x, y, z, w)." },
+    { "name": "id", "type": "int", "description": "Stable identifier of a point or particle, kept when other points are added or removed." },
+    { "name": "name", "type": "string", "description": "Name of an element, such as the name of a piece of geometry." },
+    { "name": "instance", "type": "string", "description": "Name of the geometry an element stands for when instanced." }
   ],
   "functions": [
     {
       "name": "removepoint",
       "contexts": ["geometry"],
       "category": "Geometry",
-      "summary": "Marks a point for removal when the run finishes.",
+      "summary": "Marks a point for removal when the run finishes. The removal is deferred: for the rest of the run the point keeps its number and stays visible to point(), nearpoint() and the like, and @ptnum, @numpt and every other element number are unchanged. The remaining points are renumbered after the run. Vertices that used the point are removed from their primitives, and a primitive left with too few vertices is removed too. Only input 0 can be edited.",
       "overloads": [
         {
           "result": "int",
@@ -68,6 +95,1129 @@
         }
       ],
       "example": "removepoint(0, ptnum);"
+    },
+    {
+      "name": "point",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Reads a point attribute value from an input geometry. Reads the geometry as it was when the run started: points, primitives or attributes added or changed by the run are not visible to it. A missing attribute, an element number out of range or a component the attribute does not have reads as zero or an empty string. Reading an array or dictionary attribute, or a string attribute as a number or the reverse, stops the run with an error.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a float. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Reads the value as an integer. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a two component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a four component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 3x3 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 4x4 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        },
+        {
+          "result": "string",
+          "contexts": ["geometry"],
+          "description": "Reads a string attribute. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the point attribute." },
+            { "name": "point", "type": "int", "description": "Number of the point to read." }
+          ]
+        }
+      ],
+      "example": "vector p = point(0, \"P\", ptnum);"
+    },
+    {
+      "name": "prim",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Reads a primitive attribute value from an input geometry. Reads the geometry as it was when the run started: points, primitives or attributes added or changed by the run are not visible to it. A missing attribute, an element number out of range or a component the attribute does not have reads as zero or an empty string. Reading an array or dictionary attribute, or a string attribute as a number or the reverse, stops the run with an error.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a float. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Reads the value as an integer. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a two component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a four component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 3x3 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 4x4 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        },
+        {
+          "result": "string",
+          "contexts": ["geometry"],
+          "description": "Reads a string attribute. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the primitive attribute." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to read." }
+          ]
+        }
+      ],
+      "example": "int n = prim(0, \"count\", primnum);"
+    },
+    {
+      "name": "vertex",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Reads a vertex attribute value from an input geometry. Reads the geometry as it was when the run started: points, primitives or attributes added or changed by the run are not visible to it. A missing attribute, an element number out of range or a component the attribute does not have reads as zero or an empty string. Reading an array or dictionary attribute, or a string attribute as a number or the reverse, stops the run with an error.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a float. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Reads the value as an integer. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a two component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a four component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 3x3 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 4x4 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        },
+        {
+          "result": "string",
+          "contexts": ["geometry"],
+          "description": "Reads a string attribute. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the vertex attribute." },
+            { "name": "vertex", "type": "int", "description": "Number of the vertex to read." }
+          ]
+        }
+      ],
+      "example": "vector uv = vertex(0, \"uv\", vtxnum);"
+    },
+    {
+      "name": "detail",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Reads a detail attribute value, the single value that belongs to the whole geometry. Reads the geometry as it was when the run started: points, primitives or attributes added or changed by the run are not visible to it. A missing attribute, an element number out of range or a component the attribute does not have reads as zero or an empty string. Reading an array or dictionary attribute, or a string attribute as a number or the reverse, stops the run with an error.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a float. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Reads the value as an integer. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a two component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a four component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 3x3 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "contexts": ["geometry"],
+          "description": "Reads the value as a 4x4 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        },
+        {
+          "result": "string",
+          "contexts": ["geometry"],
+          "description": "Reads a string attribute. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the detail attribute." }
+          ]
+        }
+      ],
+      "example": "float scale = detail(0, \"scale\");"
+    },
+    {
+      "name": "npoints",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Returns the number of points in an input geometry.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns 0 when the input is missing.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to count." }
+          ]
+        }
+      ],
+      "example": "int n = npoints(0);"
+    },
+    {
+      "name": "nprimitives",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Returns the number of primitives in an input geometry.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns 0 when the input is missing.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to count." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nvertices",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Returns the number of vertices in an input geometry.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns 0 when the input is missing.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to count." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nearpoint",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Finds the point of an input geometry nearest to a position.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the number of the nearest point, or -1 when the geometry has no points.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to search around." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the number of the nearest point within the distance, or -1 when there is none.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to search around." },
+            { "name": "maxdistance", "type": "float", "description": "Furthest distance to accept, inclusive." }
+          ]
+        }
+      ],
+      "example": "int near = nearpoint(1, @P, 0.5);"
+    },
+    {
+      "name": "nearpoints",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Finds the points of an input geometry within a distance of a position, nearest first.",
+      "overloads": [
+        {
+          "result": "int[]",
+          "contexts": ["geometry"],
+          "description": "Returns the numbers of every point within the radius, nearest first.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to search around." },
+            { "name": "radius", "type": "float", "description": "Furthest distance to accept, inclusive." }
+          ]
+        },
+        {
+          "result": "int[]",
+          "contexts": ["geometry"],
+          "description": "Returns at most the given number of points, keeping the nearest.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to search around." },
+            { "name": "radius", "type": "float", "description": "Furthest distance to accept, inclusive." },
+            { "name": "maxcount", "type": "int", "description": "How many points to keep. Zero or less keeps all of them." }
+          ]
+        }
+      ],
+      "example": "int close[] = nearpoints(1, @P, 0.5, 8);"
+    },
+    {
+      "name": "xyzdist",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Measures the distance from a position to the closest point on the surface of an input geometry. The query considers polygon primitives only.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Returns the distance, or -1 when there is no surface.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Also writes the primitive and its parametric coordinates.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "primitive", "type": "int", "output": true, "description": "Receives the number of the closest primitive, or -1 on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the closest point on that primitive; z is 0. Zero on a miss." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Also writes the primitive and its parametric coordinates, ignoring surface further than the distance.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "primitive", "type": "int", "output": true, "description": "Receives the number of the closest primitive, or -1 on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the closest point on that primitive; z is 0. Zero on a miss." },
+            { "name": "maxdistance", "type": "float", "description": "Furthest distance to accept." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group and writes the primitive and its parametric coordinates.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "primitive", "type": "int", "output": true, "description": "Receives the number of the closest primitive, or -1 on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the closest point on that primitive; z is 0. Zero on a miss." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group, writes the primitive and its parametric coordinates, and ignores surface further than the distance.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to measure against." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "primitive", "type": "int", "output": true, "description": "Receives the number of the closest primitive, or -1 on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the closest point on that primitive; z is 0. Zero on a miss." },
+            { "name": "maxdistance", "type": "float", "description": "Furthest distance to accept." }
+          ]
+        }
+      ],
+      "example": "int hitprim; vector hituv;\nfloat d = xyzdist(1, @P, hitprim, hituv);"
+    },
+    {
+      "name": "intersect",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Finds where a ray first hits the surface of an input geometry. The ray runs from the origin to origin plus direction, so the length of the direction is the length of the ray. The query considers polygon primitives only.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the number of the primitive hit, or -1 when the ray misses.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to intersect." },
+            { "name": "origin", "type": "vector", "description": "Start of the ray." },
+            { "name": "direction", "type": "vector", "description": "Direction and length of the ray." },
+            { "name": "position", "type": "vector", "output": true, "description": "Receives the hit position, or origin plus direction on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the hit on the primitive; z is 0. Zero on a miss." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to intersect." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "origin", "type": "vector", "description": "Start of the ray." },
+            { "name": "direction", "type": "vector", "description": "Direction and length of the ray." },
+            { "name": "position", "type": "vector", "output": true, "description": "Receives the hit position, or origin plus direction on a miss." },
+            { "name": "uv", "type": "vector", "output": true, "description": "Receives the parametric coordinates of the hit on the primitive; z is 0. Zero on a miss." }
+          ]
+        }
+      ],
+      "example": "vector hitpos; vector hituv;\nint hitprim = intersect(1, @P, {0, -1, 0}, hitpos, hituv);"
+    },
+    {
+      "name": "minpos",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Finds the closest point on the surface of an input geometry to a position. The query considers polygon primitives only.",
+      "overloads": [
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Returns the closest surface position, or the position itself when there is no surface.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Ignores surface further than the distance; returns the position itself when none is left.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "maxdistance", "type": "float", "description": "Furthest distance to accept." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Restricts the surface to a primitive group and ignores surface further than the distance.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to search." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of a primitive group to restrict the search to. An empty name means every primitive; a group that does not exist matches no primitive." },
+            { "name": "position", "type": "vector", "description": "Position to measure from." },
+            { "name": "maxdistance", "type": "float", "description": "Furthest distance to accept." }
+          ]
+        }
+      ],
+      "example": "@P = minpos(1, @P);"
+    },
+    {
+      "name": "primuv",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Interpolates an attribute at a position given by parametric coordinates on a primitive.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a float. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as an integer. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "vector2",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a two component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "vector4",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a four component vector. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "matrix3",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a 3x3 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        },
+        {
+          "result": "matrix",
+          "contexts": ["geometry"],
+          "description": "Interpolates the attribute as a 4x4 matrix. The context picks the result type.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to read." },
+            { "name": "attribute", "type": "string", "constant": true, "description": "Name of the attribute to interpolate. Vertex attributes are looked up first, then point, primitive and detail attributes." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "uv", "type": "vector", "description": "Parametric coordinates on the primitive, as the closest-point queries return them." }
+          ]
+        }
+      ],
+      "example": "int hitprim; vector hituv;\nxyzdist(1, @P, hitprim, hituv);\nvector n = primuv(1, \"N\", hitprim, hituv);"
+    },
+    {
+      "name": "inpointgroup",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Tests whether a point belongs to a point group.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns 1 when the point is in the group, otherwise 0. A group that does not exist, or a point number out of range, gives 0.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to test." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the point group." },
+            { "name": "point", "type": "int", "description": "Number of the point to test." }
+          ]
+        }
+      ],
+      "example": "if (inpointgroup(0, \"keep\", ptnum)) { }"
+    },
+    {
+      "name": "inprimgroup",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Tests whether a primitive belongs to a primitive group.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns 1 when the primitive is in the group, otherwise 0. A group that does not exist, or a primitive number out of range, gives 0.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to test." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the primitive group." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to test." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "setpointgroup",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Changes the membership of a point in a point group. The change is queued and applied when the run finishes, after new points and primitives are added and before anything is removed. The group is created even when no element joins it. Group changes can only be written to input 0, and the element may be a number returned by addpoint or addprim.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Sets the membership of the point to the value. Returns the point number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the point group." },
+            { "name": "point", "type": "int", "description": "Number of the point." },
+            { "name": "value", "type": "int", "description": "Non-zero puts the element in the group; zero takes it out." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Applies the value to the point with the given mode. Returns the point number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the point group." },
+            { "name": "point", "type": "int", "description": "Number of the point." },
+            { "name": "value", "type": "int", "description": "Non-zero to apply the mode to the element; zero leaves it unchanged." },
+            { "name": "mode", "type": "string", "constant": true, "description": "How to apply the value: \"set\" (the default form), \"add\", \"remove\" or \"toggle\". With add, remove and toggle a zero value leaves the element unchanged." }
+          ]
+        }
+      ],
+      "example": "setpointgroup(0, \"keep\", ptnum, 1);"
+    },
+    {
+      "name": "setprimgroup",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Changes the membership of a primitive in a primitive group. The change is queued and applied when the run finishes, after new points and primitives are added and before anything is removed. The group is created even when no element joins it. Group changes can only be written to input 0, and the element may be a number returned by addpoint or addprim.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Sets the membership of the primitive to the value. Returns the primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the primitive group." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "value", "type": "int", "description": "Non-zero puts the element in the group; zero takes it out." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Applies the value to the primitive with the given mode. Returns the primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "group", "type": "string", "constant": true, "description": "Name of the primitive group." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive." },
+            { "name": "value", "type": "int", "description": "Non-zero to apply the mode to the element; zero leaves it unchanged." },
+            { "name": "mode", "type": "string", "constant": true, "description": "How to apply the value: \"set\" (the default form), \"add\", \"remove\" or \"toggle\". With add, remove and toggle a zero value leaves the element unchanged." }
+          ]
+        }
+      ],
+      "example": "setprimgroup(0, \"keep\", primnum, 1);"
+    },
+    {
+      "name": "addpoint",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Adds a point to the geometry when the run finishes. The new element gets a provisional number that other topology calls in the same run can use, such as addprim or addvertex, but it is not its final index. It cannot be read back during the run, because reads see the geometry as it was when the run started.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a point at a position; its other attributes take their defaults. Returns the provisional point number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "position", "type": "vector", "description": "Position of the new point." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a copy of an existing point with all of its point attributes. Returns the provisional point number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "source", "type": "int", "description": "Number of an existing point, or one added by this run, to copy." }
+          ]
+        }
+      ],
+      "example": "int p = addpoint(0, @P + {0, 1, 0});"
+    },
+    {
+      "name": "addprim",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Adds a polygon or polyline primitive when the run finishes. The new element gets a provisional number that other topology calls in the same run can use, such as addprim or addvertex, but it is not its final index. It cannot be read back during the run, because reads see the geometry as it was when the run started. A point may be an existing point number or one returned by addpoint.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds an empty primitive to fill with addvertex. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through an array of points. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "points", "type": "int[]", "description": "Numbers of the points the primitive visits, in order. Points that cannot be found are skipped." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 1 point listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 2 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 3 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 4 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." },
+            { "name": "point4", "type": "int", "description": "Number of point 4 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 5 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." },
+            { "name": "point4", "type": "int", "description": "Number of point 4 of the primitive." },
+            { "name": "point5", "type": "int", "description": "Number of point 5 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 6 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." },
+            { "name": "point4", "type": "int", "description": "Number of point 4 of the primitive." },
+            { "name": "point5", "type": "int", "description": "Number of point 5 of the primitive." },
+            { "name": "point6", "type": "int", "description": "Number of point 6 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 7 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." },
+            { "name": "point4", "type": "int", "description": "Number of point 4 of the primitive." },
+            { "name": "point5", "type": "int", "description": "Number of point 5 of the primitive." },
+            { "name": "point6", "type": "int", "description": "Number of point 6 of the primitive." },
+            { "name": "point7", "type": "int", "description": "Number of point 7 of the primitive." }
+          ]
+        },
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Adds a primitive through 8 points listed one by one. Returns the provisional primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "type", "type": "string", "constant": true, "description": "Kind of primitive: \"poly\" or \"polyline\". Any other value stops the run." },
+            { "name": "point1", "type": "int", "description": "Number of point 1 of the primitive. Points that cannot be found are skipped." },
+            { "name": "point2", "type": "int", "description": "Number of point 2 of the primitive." },
+            { "name": "point3", "type": "int", "description": "Number of point 3 of the primitive." },
+            { "name": "point4", "type": "int", "description": "Number of point 4 of the primitive." },
+            { "name": "point5", "type": "int", "description": "Number of point 5 of the primitive." },
+            { "name": "point6", "type": "int", "description": "Number of point 6 of the primitive." },
+            { "name": "point7", "type": "int", "description": "Number of point 7 of the primitive." },
+            { "name": "point8", "type": "int", "description": "Number of point 8 of the primitive." }
+          ]
+        }
+      ],
+      "example": "int a = addpoint(0, {0, 0, 0});\nint b = addpoint(0, {1, 0, 0});\naddprim(0, \"polyline\", a, b);"
+    },
+    {
+      "name": "addvertex",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Appends a point to a primitive added by this run. The new element gets a provisional number that other topology calls in the same run can use, such as addprim or addvertex, but it is not its final index. It cannot be read back during the run, because reads see the geometry as it was when the run started. An existing primitive cannot grow; naming one stops the run with an error.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the provisional vertex number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "primitive", "type": "int", "description": "Number of a primitive returned by addprim in this run." },
+            { "name": "point", "type": "int", "description": "Number of the point to append. A point that cannot be found is skipped." }
+          ]
+        }
+      ],
+      "example": "int p = addprim(0, \"poly\");\naddvertex(0, p, 0);"
+    },
+    {
+      "name": "removeprim",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Marks a primitive for removal when the run finishes. Like removepoint, the removal is deferred: the run keeps seeing the primitive and its numbering.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the number of the primitive that was queued for removal.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive to remove." },
+            { "name": "removepoints", "type": "int", "description": "Non-zero also removes the points that no remaining primitive uses afterwards; zero leaves the points in place." }
+          ]
+        }
+      ],
+      "example": "removeprim(0, primnum, 1);"
+    },
+    {
+      "name": "setprimvertex",
+      "contexts": ["geometry"],
+      "category": "Geometry",
+      "summary": "Points a vertex of a primitive at a different point when the run finishes.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Returns the primitive number.",
+          "params": [
+            { "name": "geometry", "type": "int", "constant": true, "description": "Input number of the geometry to edit. Only input 0 can be edited." },
+            { "name": "primitive", "type": "int", "description": "Number of the primitive, existing or added by this run." },
+            { "name": "vertex", "type": "int", "description": "Position of the vertex within that primitive, counting from 0. A position out of range is ignored." },
+            { "name": "point", "type": "int", "description": "Number of the point the vertex should use. A point that cannot be found leaves the vertex unchanged." }
+          ]
+        }
+      ],
+      "example": "setprimvertex(0, primnum, 0, ptnum);"
+    },
+    {
+      "name": "ch",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Reads a number parameter of the node running the kernel as a float. ch and chf are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
+        }
+      ],
+      "example": "float amount = ch(\"amount\");"
+    },
+    {
+      "name": "chf",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Reads a number parameter of the node running the kernel as a float. chf and ch are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "chi",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Reads a number parameter of the node running the kernel as an integer, rounding to the nearest. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "int",
+          "contexts": ["geometry"],
+          "description": "Rounds the first component of the parameter to the nearest integer.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
+        }
+      ],
+      "example": "int count = chi(\"count\");"
+    },
+    {
+      "name": "chv",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Reads a number parameter of the node running the kernel as a vector. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "vector",
+          "contexts": ["geometry"],
+          "description": "Components the parameter does not have read as zero.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
+        }
+      ],
+      "example": "vector offset = chv(\"offset\");"
+    },
+    {
+      "name": "chs",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Reads a text parameter of the node running the kernel. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "string",
+          "contexts": ["geometry"],
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
+        }
+      ],
+      "example": "string label = chs(\"label\");"
+    },
+    {
+      "name": "chramp",
+      "contexts": ["geometry"],
+      "category": "Parameter",
+      "summary": "Evaluates a ramp parameter of the node running the kernel at a position along the ramp. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
+      "overloads": [
+        {
+          "result": "float",
+          "contexts": ["geometry"],
+          "description": "Returns the ramp's value at the position.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
+            { "name": "position", "type": "float", "description": "Position along the ramp to evaluate." }
+          ]
+        }
+      ],
+      "example": "float w = chramp(\"falloff\", @P.y);"
     },
     {
       "name": "sin",

@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 3 (run 51594765313, f32ccb205b): ctest shard 1 was killed with exit 137 (runner OOM or kill) and printed no result line. Shard 2 passed apart from `USDRenderMoonRayTest`, which passed on retry. Re-ran the failed jobs.
 
 ### 2026-12-24 — test-failure: MoonRay retry flake on M411 gate4
 - type: test-failure

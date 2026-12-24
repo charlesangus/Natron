@@ -1,0 +1,490 @@
+"""A GUI test of copy, cut, paste and duplicate with Anchor, Link and Local Link nodes: a Link pasted
+alone reconnects to its anchor, an Anchor copied alone pastes as a Link to it, a cut Anchor keeps its
+anchorId and its links, an Anchor pasted with its Link gets a new anchorId and the Link follows it, a Local
+Link pasted alone reconnects to its source, a Link pasted into a new project connects by anchor name, and
+duplicating an Anchor alone makes a Link.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
+    docker exec natron-dev bash -c 'cd <checkout> && \\
+        NATRON_GUI_TEST_OUT=build/m901-paste/out GUI_TEST_TIMEOUT=300 \\
+        Tests/gui/run-gui-test.sh Tests/gui/m901_anchor_paste.py <AppImage or build/fast/App/Natron>'
+
+Shots: m901_1_link_pasted.png, m901_2_anchor_pasted_as_link.png, m901_3_anchor_cut_pasted.png,
+m901_4_anchor_and_link_pasted.png, m901_5_local_link_pasted.png, m901_6_link_pasted_new_project.png,
+m901_7_anchor_duplicated.png.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 20.0
+SETTLE_MS = 500
+STARTUP_TIMEOUT_S = 60.0
+WATCHDOG_S = 280
+
+ANCHOR_ID = "fr.inria.built-in.Anchor"
+LINK_ID = "fr.inria.built-in.Link"
+LOCAL_LINK_ID = "fr.inria.built-in.LocalLink"
+
+PLATE_STEM = "plate"
+PLATE_COLOUR = (180, 70, 30)
+ANCHOR_NAME = "Plate"
+COLOUR_SLACK = 0.02
+
+try:
+    import NatronEngine
+    from PySide6.QtCore import QEvent, QMetaObject, Qt
+    from PySide6.QtGui import QColor, QImage, QKeyEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import (QApplication, QColorDialog, QDialog, QDialogButtonBox, QGraphicsTextItem, QLabel,
+                                   QLineEdit, QMainWindow, QPushButton)
+
+    import guitest as gt
+    from guitest import check, report, require
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible() and gt.class_name(w) == "Gui":
+                return w
+        return None
+
+    def root_graph():
+        graphs = [w for w in gt.widgets_of("NodeGraph") if w.isVisible()]
+        return graphs[0] if graphs else None
+
+    def activate():
+        """Typing into a panel or a dialog leaves the main window inactive, which drops shortcuts and
+        graph clicks."""
+        win = main_window()
+        win.activateWindow()
+        win.raise_()
+        ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
+        require(ok, "the main window is active")
+        root_graph().setFocus()
+        QApplication.processEvents()
+
+    def send_key(widget, key, modifiers=Qt.NoModifier):
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, modifiers))
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, key, modifiers))
+        QApplication.processEvents()
+
+    def edit_menu_action(prefix):
+        win = main_window()
+        for act in win.menuBar().actions():
+            menu = gt.menu_of(act)
+            if menu is not None and act.text().lower().startswith("edit"):
+                for a in menu.actions():
+                    if a.text().lower().startswith(prefix):
+                        return a
+        return None
+
+    def undo():
+        a = edit_menu_action("undo")
+        require(a is not None and a.isEnabled(), "an enabled undo action is in the Edit menu")
+        a.trigger()
+        QApplication.processEvents()
+
+    def redo():
+        a = edit_menu_action("redo")
+        require(a is not None and a.isEnabled(), "an enabled redo action is in the Edit menu")
+        a.trigger()
+        QApplication.processEvents()
+
+    def children(plugin_id):
+        return [n for n in app.getChildren() if n.getPluginID() == plugin_id]
+
+    def value(node, name):
+        p = node.getParam(name)
+        return p.getValue() if p is not None else None
+
+    def select(*nodes):
+        app.clearSelection()
+        app.setSelection(list(nodes))
+        QApplication.processEvents()
+
+    def frame_graph():
+        QApplication.processEvents()
+        graph = root_graph()
+        if graph is not None:
+            try:
+                QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+            except Exception:
+                report("NOTE could not centre the graph on its nodes")
+        QApplication.processEvents()
+
+    def edge_visible(node):
+        """Whether the input edge of node is drawn, or None when the graph has no such edge."""
+        full = node.getScriptName()
+        for item in root_graph().scene().items():
+            if item.data(2) == "classicEdge" and item.data(5) == full and int(item.data(4)) == 0:
+                return item.isVisible()
+        return None
+
+    def link_pen(node):
+        """The pen of node's revealed input edge as "dashed #rrggbb", "" when it is not revealed."""
+        full = node.getScriptName()
+        for item in root_graph().scene().items():
+            if item.data(2) == "classicEdge" and item.data(5) == full and int(item.data(4)) == 0:
+                return item.data(6) or ""
+        return None
+
+    def hex_colour(rgb):
+        return QColor.fromRgbF(*rgb[0:3]).name()
+
+    def label_fits_tile(node):
+        """(label width, tile width) in scene units for node's tile text, or None when no item shows it."""
+        label = value(node, "label") or node.getLabel()
+        tile_width = node.getSize()[0]
+        for item in root_graph().scene().items():
+            if isinstance(item, QGraphicsTextItem) and item.isVisible() and label and label in item.toPlainText():
+                return (item.sceneBoundingRect().width(), tile_width)
+        return None
+
+    def check_label_fits(node, what):
+        widths = label_fits_tile(node)
+        check(widths is not None and widths[0] <= widths[1] + 1,
+              "%s's label fits its tile (label, tile widths %r)" % (what, widths))
+
+    def close_to(a, b):
+        return a is not None and b is not None and all(abs(x - y) <= COLOUR_SLACK for x, y in zip(a, b))
+
+    def qcolour(rgb):
+        return tuple(c / 255.0 for c in rgb)
+
+    # ---- the Anchor dialog --------------------------------------------------------------------
+
+    def find_dialog(title):
+        for w in QApplication.topLevelWidgets():
+            try:
+                if isinstance(w, QDialog) and w.isVisible() and w.windowTitle() == title:
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def dialog_name(title):
+        d = find_dialog(title)
+        return d.findChildren(QLineEdit)[0].text() if d is not None else None
+
+    def dialog_set_name(title, text):
+        d = find_dialog(title)
+        field = d.findChildren(QLineEdit)[0]
+        field.setText(text)
+        QApplication.processEvents()
+
+    def dialog_press(title, button):
+        d = find_dialog(title)
+        box = d.findChildren(QDialogButtonBox)[0]
+        box.button(button).click()
+        QApplication.processEvents()
+
+    def dialog_error(title):
+        d = find_dialog(title)
+        if d is None:
+            return None
+        for label in d.findChildren(QLabel):
+            if "e05050" in label.styleSheet() and label.isVisible():
+                return label.text()
+        return ""
+
+    def dialog_pick_colour(title, rgb):
+        d = find_dialog(title)
+        buttons = [b for b in d.findChildren(QPushButton) if not b.text() and b.isVisible()]
+        require(len(buttons) == 1, "the dialog has one colour button (found %d)" % len(buttons))
+        buttons[0].click()
+        picker = None
+
+        def picker_up():
+            return any(isinstance(w, QColorDialog) and w.isVisible() for w in QApplication.topLevelWidgets())
+
+        ok = yield ("until", picker_up, 5.0)
+        require(ok, "the colour picker opens")
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QColorDialog) and w.isVisible():
+                picker = w
+        picker.setCurrentColor(QColor(*rgb))
+        picker.accept()
+        picker = None
+        yield ("sleep", 200)
+
+    def run_command(slot, title, shortcut=None):
+        """Starts a graph command and waits for its dialog; a shortcut, when given, is tried first."""
+        yield from activate()
+        graph = root_graph()
+        if shortcut is not None:
+            QTest.keyClick(graph, shortcut[0], shortcut[1])
+            ok = yield ("until", lambda: find_dialog(title) is not None, 3.0)
+            check(ok, "the shortcut opens the %r dialog" % title)
+            if ok:
+                return True
+        QMetaObject.invokeMethod(graph, slot)
+        ok = yield ("until", lambda: find_dialog(title) is not None, 5.0)
+        require(ok, "the %r dialog opens" % title)
+        return False
+
+    def create_anchor_on(node, name=None, shortcut=None):
+        """Create Anchor on node, accepting the suggestion or typing name; returns the final name."""
+        select(node)
+        yield from run_command("createAnchor", "Create Anchor", shortcut)
+        suggested = dialog_name("Create Anchor")
+        if name is not None:
+            dialog_set_name("Create Anchor", name)
+        final = name if name is not None else suggested
+        dialog_press("Create Anchor", QDialogButtonBox.Ok)
+        ok = yield ("until", lambda: app.getNode(final) is not None and find_dialog("Create Anchor") is None, POLL_TIMEOUT_S)
+        require(ok, "the anchor %s exists" % final)
+        yield ("sleep", SETTLE_MS)
+        return suggested
+
+
+    def ids(plugin_id):
+        return set(n.getScriptName() for n in children(plugin_id))
+
+    def make_plate():
+        folder = os.path.join(gt.OUT, "m901-plate")
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        path = os.path.join(folder, "%s_v001.png" % PLATE_STEM)
+        image = QImage(512, 512, QImage.Format_RGB32)
+        image.fill(QColor(*PLATE_COLOUR))
+        require(image.save(path), "wrote the plate image")
+        return path
+
+    def input_name(node):
+        src = node.getInput(0)
+        return src.getScriptName() if src is not None else None
+
+    def lay_out(names, x, y):
+        """Moves the pasted nodes apart from the originals so the screenshot shows each one."""
+        for i, name in enumerate(sorted(names)):
+            n = app.getNode(name)
+            if n is not None:
+                n.setPosition(x + i * 160, y)
+        QApplication.processEvents()
+
+    def copy_selection():
+        yield from activate()
+        QTest.keyClick(root_graph(), Qt.Key_C, Qt.ControlModifier)
+        QMetaObject.invokeMethod(root_graph(), "copySelectedNodes")
+        QApplication.processEvents()
+        yield ("sleep", 200)
+
+    def cut_selection(names):
+        """Cuts the selection and waits until every node in names is gone."""
+        yield from activate()
+        QTest.keyClick(root_graph(), Qt.Key_X, Qt.ControlModifier)
+        ok = yield ("until", lambda: all(app.getNode(n) is None for n in names), 3.0)
+        if not ok:
+            QMetaObject.invokeMethod(root_graph(), "cutSelectedNodes")
+            ok = yield ("until", lambda: all(app.getNode(n) is None for n in names), 5.0)
+        require(ok, "the cut removed %r" % (sorted(names),))
+        yield ("sleep", SETTLE_MS)
+
+    def paste(expect_new):
+        """Pastes with nothing selected and returns the script names of the nodes it added; the shortcut
+        is tried first, then the slot."""
+        select()
+        yield from activate()
+        before = set(n.getScriptName() for n in app.getChildren())
+
+        def added():
+            return set(n.getScriptName() for n in app.getChildren()) - before
+
+        QTest.keyClick(root_graph(), Qt.Key_V, Qt.ControlModifier)
+        ok = yield ("until", lambda: len(added()) >= expect_new, 3.0)
+        if not ok:
+            QMetaObject.invokeMethod(root_graph(), "pasteNodeClipBoards")
+            ok = yield ("until", lambda: len(added()) >= expect_new, 5.0)
+        require(ok, "the paste added %d node(s) (got %r)" % (expect_new, sorted(added())))
+        yield ("sleep", SETTLE_MS)
+        return added()
+
+    def new_link_to(added, anchor):
+        """The one Link among added that is fed by anchor, or None."""
+        found = [n for n in added if app.getNode(n).getPluginID() == LINK_ID and input_name(app.getNode(n)) == anchor]
+        return app.getNode(found[0]) if len(found) == 1 else None
+
+    def steps():
+        ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the node graph is up")
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+
+        gt.section("setup")
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
+        read = app.createReader(make_plate(), None, props)
+        require(read is not None, "create a Read of the plate")
+        read.setPosition(0, 0)
+        read_name = read.getScriptName()
+        grade = app.createNode("Grade", -1, None, props)
+        require(grade is not None, "create a Grade", gt.plugin_problem("Grade"))
+        grade.setPosition(700, 0)
+        require(grade.connectInput(0, read), "the Read feeds the Grade")
+        grade_name = grade.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(read_name), name=ANCHOR_NAME)
+        anchor = app.getNode(ANCHOR_NAME)
+        anchor_id = value(anchor, "anchorId")
+        require(bool(anchor_id), "the anchor has an anchorId")
+        require(len(children(LINK_ID)) == 1, "the anchor came with one link")
+        link_name = children(LINK_ID)[0].getScriptName()
+        check(input_name(app.getNode(link_name)) == ANCHOR_NAME, "the original link is fed by the anchor")
+        frame_graph()
+
+        gt.section("1 link copied and pasted alone")
+        select(app.getNode(link_name))
+        yield from copy_selection()
+        added = yield from paste(1)
+        pasted = new_link_to(added, ANCHOR_NAME)
+        check(pasted is not None, "the pasted link is fed by the original anchor (added %r)" % (sorted(added),))
+        if pasted is not None:
+            check(value(pasted, "anchorId") == anchor_id, "the pasted link carries the anchor's id (got %r)" % (value(pasted, "anchorId"),))
+            check(not (pasted.getPersistentMessage() or ""), "the pasted link has no warning (got %r)" % (pasted.getPersistentMessage(),))
+        check(len(children(ANCHOR_ID)) == 1, "no second anchor appeared (found %d)" % len(children(ANCHOR_ID)))
+        lay_out(added, 0, 400)
+        frame_graph()
+        gt.shot("m901_1_link_pasted.png")
+
+        gt.section("2 anchor copied alone becomes a link")
+        links_before = ids(LINK_ID)
+        select(app.getNode(ANCHOR_NAME))
+        yield from copy_selection()
+        added = yield from paste(1)
+        check(len(children(ANCHOR_ID)) == 1, "no second anchor was made (found %d)" % len(children(ANCHOR_ID)))
+        check(len(ids(LINK_ID) - links_before) == 1, "one new link was made (got %r)" % (sorted(ids(LINK_ID) - links_before),))
+        pasted = new_link_to(added, ANCHOR_NAME)
+        check(pasted is not None, "the new link is fed by the original anchor (added %r)" % (sorted(added),))
+        if pasted is not None:
+            check(value(pasted, "anchorId") == anchor_id, "the new link carries the anchor's id")
+        lay_out(added, 300, 400)
+        frame_graph()
+        gt.shot("m901_2_anchor_pasted_as_link.png")
+
+        gt.section("3 cut and pasted anchor moves")
+        all_links = ids(LINK_ID)
+        select(app.getNode(ANCHOR_NAME))
+        yield from cut_selection([ANCHOR_NAME])
+        added = yield from paste(1)
+        anchors = children(ANCHOR_ID)
+        check(len(anchors) == 1 and added == set(a.getScriptName() for a in anchors),
+              "the paste restored exactly the one anchor (added %r)" % (sorted(added),))
+        if anchors:
+            moved = anchors[0]
+            check(value(moved, "anchorId") == anchor_id, "the cut anchor kept its anchorId (got %r)" % (value(moved, "anchorId"),))
+            check(input_name(moved) == read_name, "the moved anchor is fed by the Read")
+            moved_name = moved.getScriptName()
+            ok = yield ("until", lambda: all(input_name(app.getNode(n)) == moved_name for n in all_links), 10.0)
+            check(ok, "every link stays connected to the moved anchor")
+            for n in sorted(all_links):
+                check(not (app.getNode(n).getPersistentMessage() or ""),
+                      "link %s has no warning after the move (got %r)" % (n, app.getNode(n).getPersistentMessage()))
+            lay_out(added, 0, 200)
+        frame_graph()
+        gt.shot("m901_3_anchor_cut_pasted.png")
+        anchor_name = children(ANCHOR_ID)[0].getScriptName()
+
+        gt.section("4 anchor and link copied together")
+        old_links = ids(LINK_ID)
+        select(app.getNode(anchor_name), app.getNode(link_name))
+        yield from copy_selection()
+        added = yield from paste(2)
+        new_anchors = [n for n in added if app.getNode(n).getPluginID() == ANCHOR_ID]
+        new_links = [n for n in added if app.getNode(n).getPluginID() == LINK_ID]
+        check(len(new_anchors) == 1 and len(new_links) == 1, "one anchor and one link were pasted (added %r)" % (sorted(added),))
+        if len(new_anchors) == 1 and len(new_links) == 1:
+            new_anchor = app.getNode(new_anchors[0])
+            new_link = app.getNode(new_links[0])
+            new_id = value(new_anchor, "anchorId")
+            check(bool(new_id) and new_id != anchor_id, "the pasted anchor has a different anchorId (%r against %r)" % (new_id, anchor_id))
+            check(input_name(new_link) == new_anchors[0], "the pasted link is fed by the pasted anchor (got %r)" % (input_name(new_link),))
+            check(value(new_link, "anchorId") == new_id, "the pasted link carries the new anchorId (got %r)" % (value(new_link, "anchorId"),))
+            check(value(app.getNode(anchor_name), "anchorId") == anchor_id, "the original anchor keeps its anchorId")
+            check(all(input_name(app.getNode(n)) == anchor_name for n in old_links),
+                  "the original links still follow the original anchor")
+        lay_out(added, 600, 400)
+        frame_graph()
+        gt.shot("m901_4_anchor_and_link_pasted.png")
+
+        gt.section("5 local link copied and pasted alone")
+        select(app.getNode(grade_name))
+        yield from activate()
+        QMetaObject.invokeMethod(root_graph(), "createLocalLink")
+        ok = yield ("until", lambda: len(children(LOCAL_LINK_ID)) == 1, 5.0)
+        require(ok, "Create Local Link made a Local Link")
+        yield ("sleep", SETTLE_MS)
+        local_name = children(LOCAL_LINK_ID)[0].getScriptName()
+        select(app.getNode(local_name))
+        yield from copy_selection()
+        added = yield from paste(1)
+        pasted = [app.getNode(n) for n in added if app.getNode(n).getPluginID() == LOCAL_LINK_ID]
+        check(len(pasted) == 1, "a local link was pasted (added %r)" % (sorted(added),))
+        if pasted:
+            check(input_name(pasted[0]) == grade_name, "the pasted local link is fed by the Grade (got %r)" % (input_name(pasted[0]),))
+            check(not (pasted[0].getPersistentMessage() or ""), "the pasted local link has no warning (got %r)" % (pasted[0].getPersistentMessage(),))
+        lay_out(added, 900, 300)
+        frame_graph()
+        gt.shot("m901_5_local_link_pasted.png")
+
+        gt.section("7 duplicate")
+        links_before = ids(LINK_ID)
+        anchors_before = ids(ANCHOR_ID)
+        select(app.getNode(anchor_name))
+        yield from activate()
+        QMetaObject.invokeMethod(root_graph(), "duplicateSelectedNodes")
+        ok = yield ("until", lambda: len(ids(LINK_ID) - links_before) == 1, 5.0)
+        check(ok, "duplicating an anchor alone made a link")
+        yield ("sleep", SETTLE_MS)
+        check(ids(ANCHOR_ID) == anchors_before, "duplicating an anchor alone made no second anchor")
+        made = ids(LINK_ID) - links_before
+        dup = new_link_to(made, anchor_name)
+        check(dup is not None, "the duplicate link is fed by the anchor (made %r)" % (sorted(made),))
+        lay_out(made, 450, 200)
+        frame_graph()
+        gt.shot("m901_7_anchor_duplicated.png")
+
+        gt.section("6 link pasted into a new project")
+        select(app.getNode(link_name))
+        yield from copy_selection()
+        copied_name = anchor_name
+        require(app.saveProjectAs(os.path.join(gt.OUT, "m901_source.ntpz")), "save, so the reset does not ask to save")
+        require(app.resetProject(), "reset the project")
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the root graph is up after the reset")
+        gt.close_all_panels()
+        check(len(app.getChildren()) == 0, "the new project is empty (found %d nodes)" % len(app.getChildren()))
+        constant = app.createNode("Constant", -1, None, props)
+        require(constant is not None, "create a Constant", gt.plugin_problem("Constant"))
+        constant.setPosition(0, 0)
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(constant.getScriptName()), name=copied_name)
+        target = app.getNode(copied_name)
+        target_id = value(target, "anchorId")
+        check(bool(target_id) and target_id != anchor_id, "the new project's anchor has its own anchorId (%r)" % (target_id,))
+        added = yield from paste(1)
+        pasted = [app.getNode(n) for n in added if app.getNode(n).getPluginID() == LINK_ID]
+        check(len(pasted) == 1, "a link was pasted (added %r)" % (sorted(added),))
+        if pasted:
+            check(input_name(pasted[0]) == copied_name, "the pasted link connected to the anchor of the same name (got %r)" % (input_name(pasted[0]),))
+            check(value(pasted[0], "anchorId") == target_id, "the pasted link took the new project's anchorId (got %r)" % (value(pasted[0], "anchorId"),))
+            check(not (pasted[0].getPersistentMessage() or ""), "the pasted link has no warning (got %r)" % (pasted[0].getPersistentMessage(),))
+        lay_out(added, 300, 300)
+        frame_graph()
+        gt.shot("m901_6_link_pasted_new_project.png")
+
+    gt.run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

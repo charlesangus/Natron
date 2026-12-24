@@ -38,8 +38,10 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QRect>
 #include <QSize>
 #include <QString>
 CLANG_DIAG_ON(deprecated)
@@ -243,6 +245,18 @@ struct ViewerGL::Implementation
     QStringList persistentMessages;
     int persistentMessageType;
     bool displayPersistentMessage;
+    bool persistentMessagesCollapsed;
+    // Collapsed banner width in widget pixels; 0 when there is none.
+    int persistentMessageCollapsedWidth = 0;
+    // In widget pixels: the chevron when expanded, the whole small banner when collapsed.
+    QRect persistentMessageToggleRect;
+    // Set by a press on the toggle, so that its release and any drag stay with the banner.
+    bool persistentMessageToggleCapture = false;
+    // Whether the press a double click follows toggled the banner.
+    bool persistentMessageLastPressToggled = false;
+    bool persistentMessageToggleCursorShown = false;
+    bool hadCursorBeforeToggleHover = false;
+    QCursor cursorBeforeToggleHover;
     TextRenderer textRenderer;
     // One renderer per draw list, so that each keeps its uploaded geometry while its list is
     // unchanged. Renderers whose list was not drawn in the last overlay pass are dropped.

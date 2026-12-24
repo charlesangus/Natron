@@ -1324,6 +1324,11 @@ Settings::initializeKnobsViewers()
                                      "finishes just after the cue appears does not make it flicker. Nothing is drawn during playback."));
     _viewersTab->addKnob(_staleCueHold);
 
+    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
+    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
+    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
+    _viewersTab->addKnob(_viewerMessagesCollapsed);
+
     _autoProxyWhenScrubbingTimeline = AppManager::createKnob<KnobBool>(this, tr("Auto Proxy Scrubbing"));
     _autoProxyWhenScrubbingTimeline->setName("autoProxyScrubbing");
     _autoProxyWhenScrubbingTimeline->setHintToolTip(tr("When checked, the viewer drafts while the timeline is scrubbed or a "
@@ -2215,6 +2220,7 @@ Settings::setDefaultValues()
     _staleCueStyle->setDefaultValue((int)eStaleCueStyleCornerDot);
     _staleCueDelay->setDefaultValue(400);
     _staleCueHold->setDefaultValue(500);
+    _viewerMessagesCollapsed->setDefaultValue(false);
     _autoProxyWhenScrubbingTimeline->setDefaultValue(true);
     _autoProxyLevel->setDefaultValue(1);
     _viewerMipRounding->setDefaultValue(0);
@@ -3090,6 +3096,12 @@ StaleCueStyleEnum
 Settings::getStaleCueStyle() const
 {
     return (StaleCueStyleEnum)_staleCueStyle->getValue();
+}
+
+bool
+Settings::isViewerMessagesCollapsed() const
+{
+    return _viewerMessagesCollapsed->getValue();
 }
 
 int

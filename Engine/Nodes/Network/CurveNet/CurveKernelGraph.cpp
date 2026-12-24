@@ -350,9 +350,9 @@ CurveKernelGraph::populateNewGraph()
     };
     std::vector<NodePtr> inputs;
     for (int i = 0; i < context.getInputCount(); ++i) {
-        const NodePtr input = create(kernelContextPluginId(context, KernelContextPlugin::GraphInput), "Input" + std::to_string(i));
+        const std::string label = context.getInputLabel(i);
+        const NodePtr input = create(kernelContextPluginId(context, KernelContextPlugin::GraphInput), label.empty() ? "Input" + std::to_string(i) : label);
         if (input) {
-            input->setLabel(context.getInputLabel(i));
             inputs.push_back(input);
         }
     }

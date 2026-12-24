@@ -33,7 +33,7 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 
 ## Phase 902.1: Jumps and history
 
-- [ ] M902.P1.T1 — Node graph view history
+- [x] M902.P1.T1 — Node graph view history (e30be7d780)
   - files: `Gui/NodeGraph.h`, `Gui/NodeGraphPrivate.h`, `Gui/NodeGraph40.cpp`, `Gui/NodeGraph15.cpp` (navigator press), `Gui/NodeGraph45.cpp` (Find Node), `Gui/SceneBreadcrumbBar.cpp` (show in graph), `Gui/ActionShortcuts.h`, `Gui/ActionShortcuts.cpp`, `Gui/NodeGraph35.cpp`
   - approach:
     - Add to `NodeGraph` a `pushViewHistory()` that stores the visible scene rect and zoom, and `navigateBack()` / `navigateForward()` that restore them, keeping 50 entries per graph.
@@ -92,3 +92,4 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-18 — Back/Forward history records every programmatic move, including Find Node, Frame All, show in graph and navigator clicks, but never manual pan or zoom (user).
 - 2026-12-18 — A jump frames the anchor plus its upstream tree, with a per-anchor Jump To Anchor Only toggle (user).
 - 2026-12-18 — The picker lists anchors and labelled Backdrops at the current graph level only (user).
+- 2026-12-24 — Back and Forward are Alt+Left and Alt+Right in the node graph group, which has no clash. The scene breadcrumb push was dropped: "Show In Scene Graph" opens the Scene Graph panel and never moves the node graph view, so it has nothing to record. Every `centerOnItem` and `centerOnAllNodes` call pushes, including the load-time frame-all and Find Node steps.

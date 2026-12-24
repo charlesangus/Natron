@@ -171,6 +171,10 @@ struct PinCost {
 struct PriorCost {
     double weight;
     double inverseDepth;
+    double rotationCentre[3] = { 0., 0., 0. };
+    double translationCentre[3] = { 0., 0., 0. };
+    double logScaleCentre = 0.;
+    double logFocalCentre = 0.;
 
     template <typename T>
     bool operator()(const T* const rotation,
@@ -180,11 +184,11 @@ struct PriorCost {
                     T* residual) const
     {
         for (int i = 0; i < 3; ++i) {
-            residual[i] = T(weight) * rotation[i];
-            residual[3 + i] = T(weight * inverseDepth) * translation[i];
+            residual[i] = T(weight) * (rotation[i] - T(rotationCentre[i]));
+            residual[3 + i] = T(weight * inverseDepth) * (translation[i] - T(translationCentre[i]));
         }
-        residual[6] = T(weight) * logScale[0];
-        residual[7] = T(weight) * logFocal[0];
+        residual[6] = T(weight) * (logScale[0] - T(logScaleCentre));
+        residual[7] = T(weight) * (logFocal[0] - T(logFocalCentre));
 
         return true;
     }
@@ -230,6 +234,13 @@ holdParameters(ceres::Problem& problem,
 
 // Bounds the focal solve to a factor of this either way of the initial focal length.
 const double kFocalRange = 10.;
+
+// A prior pulls every parameter it touches, so on its own it biases the well-pinned ones too, and
+// the near-ambiguity between focal length and depth turns that small pull into a visible error.
+// Re-solving with the prior moved to the last solution shrinks the bias along a direction the pins
+// determine with strength s by (w / s)^2 per pass, while a direction the pins leave free (s near
+// zero) keeps what the prior settled.
+const int kPriorRecentringPasses = 3;
 
 void
 fillResiduals(const GeoPinCamera& camera,
@@ -380,8 +391,9 @@ geoPinSolve(const GeoPinCamera& camera,
         cost->in = in;
         problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PinCost, 2, 3, 3, 1, 1>(cost), nullptr, rotation, translation, logScale, logFocal);
     }
+    PriorCost* prior = nullptr;
     if (options.priorWeight > 0.) {
-        PriorCost* prior = new PriorCost;
+        prior = new PriorCost;
         prior->weight = options.priorWeight;
         prior->inverseDepth = 1. / std::max(-centre.z(), minDepth);
         problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PriorCost, 8, 3, 3, 1, 1>(prior), nullptr, rotation, translation, logScale, logFocal);
@@ -435,6 +447,21 @@ geoPinSolve(const GeoPinCamera& camera,
     ceres::Solver::Summary summary;
     ceres::Solve(solverOptions, &problem, &summary);
     result.iterations = summary.num_successful_steps + summary.num_unsuccessful_steps;
+    bool reachedConvergence = summary.termination_type == ceres::CONVERGENCE;
+    for (int pass = 0; prior && pass < kPriorRecentringPasses && summary.IsSolutionUsable(); ++pass) {
+        if (options.abort && options.abort->load(std::memory_order_relaxed)) {
+            break;
+        }
+        for (int k = 0; k < 3; ++k) {
+            prior->rotationCentre[k] = rotation[k];
+            prior->translationCentre[k] = translation[k];
+        }
+        prior->logScaleCentre = logScale[0];
+        prior->logFocalCentre = logFocal[0];
+        ceres::Solve(solverOptions, &problem, &summary);
+        result.iterations += summary.num_successful_steps + summary.num_unsuccessful_steps;
+        reachedConvergence = reachedConvergence && summary.termination_type == ceres::CONVERGENCE;
+    }
 
     if (options.abort && options.abort->load(std::memory_order_relaxed)) {
         result.status = GeoPinSolveStatus::eCancelled;
@@ -448,7 +475,7 @@ geoPinSolve(const GeoPinCamera& camera,
 
         return result;
     }
-    result.status = summary.termination_type == ceres::CONVERGENCE ? GeoPinSolveStatus::eConverged : GeoPinSolveStatus::eIterationLimit;
+    result.status = reachedConvergence ? GeoPinSolveStatus::eConverged : GeoPinSolveStatus::eIterationLimit;
 
     Mat3 deltaRotation;
     ceres::AngleAxisToRotationMatrix(rotation, ceres::RowMajorAdapter3x3(deltaRotation.data()));

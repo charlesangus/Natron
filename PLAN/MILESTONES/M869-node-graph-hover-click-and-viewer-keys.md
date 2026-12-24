@@ -22,6 +22,8 @@ Three node graph interaction fixes from user feedback (2026-12-09): the cursor s
 ## Decisions
 
 - 2026-12-24 — The hover-cursor choice is a pure helper (`Gui/NodeGraphHoverCursor.h`) tested by gtest; the repo has no QTest harness for a live `NodeGraph`, so the real cursor over a node, a pipe and after a drag is checked by the gate's Xvfb GUI script instead (execution deviation from P1.T1's verify).
+- 2026-12-24 — Review round 1 (PR #787): the hover-cursor helper `Gui/NodeGraphHoverCursor.h` and its gtest were dropped. The cursor choice is a one-line ternary in `NodeGraph20.cpp`, and the GUI script checks the real cursor, so this supersedes the decision above. The Phase 869.1 gate now means the `NodeGraph*` tests plus that script.
+- 2026-12-24 — A node drag now starts only past the system drag distance, so a click with a slight wobble collapses the selection instead of nudging it. Movement held back before the threshold is applied in one step when the drag starts. This applies to every node drag, including a Dot made from a bend point.
 
 ## Phase 869.1: Crosshair on hover
 

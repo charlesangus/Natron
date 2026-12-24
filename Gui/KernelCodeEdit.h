@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <QFrame>
+#include <QPair>
 
 #include "Gui/GuiFwd.h"
 #include "Gui/ScriptTextEdit.h"
@@ -105,6 +106,24 @@ public:
     static int minimumAutoLines();
     static int maximumAutoLines();
 
+    /**
+     * @brief The font size every kernel editor shares, in points; 0 while none was chosen and the
+     * script editor's size applies. Setting it stores it in the user settings and updates the
+     * editors that exist.
+     **/
+    static int sharedFontSize();
+    static void setSharedFontSize(int size);
+
+    /**
+     * @brief The document positions of the bracket at the cursor and of its partner, or -1 for both
+     * when the cursor is not next to a bracket that has one. Brackets inside strings and comments
+     * are ignored.
+     **/
+    QPair<int, int> matchedBrackets() const
+    {
+        return QPair<int, int>(_matchedBracket, _matchedPartner);
+    }
+
 Q_SIGNALS:
 
     void editingFinished();
@@ -113,12 +132,18 @@ Q_SIGNALS:
 
 protected:
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
+    virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;
 
 private:
     void updateHeight();
     void applyEditorFont();
     void commitIfChanged();
     bool autoIndentOnReturn();
+    bool autoCloseOnKey(const QString& typed);
+    bool deleteEmptyPair();
+    void toggleLineComment();
+    void zoomFont(int step);
+    void updateBracketMatch();
 
     virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
@@ -140,6 +165,8 @@ private:
     bool _hasChanged;
     bool _settingText;
     int _explicitHeight;
+    int _matchedBracket;
+    int _matchedPartner;
     KnobWidgetDnDPtr _dnd;
 };
 

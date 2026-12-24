@@ -1075,6 +1075,7 @@ future core work has solid ground to build on.
 | M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  |  |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
 | M1014 | Blackbody Colour In The Working Space | todo |  |  |  |  |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | todo |  |  | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
+| M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
 
 # Epics
 

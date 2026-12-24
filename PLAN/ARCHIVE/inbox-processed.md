@@ -3951,3 +3951,9 @@ Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b):
 - **2026-12-23 · test failure · refs none** — from natron-executor-5. M488 - Curve Operators And Curve VOP gate 15 (run 51389386373, F32-based bcccb59659): `Tests/gui/node_icons_present.py` fails on pre-existing issues unrelated to M488: [native plug-ins] PLUGINID_KERNEL_* and PLUGINID_NATRON_GEOKERNELGRAPH are registered via layout.pluginId, not NodeSpec, and the script doesn't exempt them; [menu icons] CardProject25D and Cryptomatte have no menu icon. Needs a fix milestone or an owner.
 
 - **2026-12-23 · test failure · refs M864** — from natron-executor-5. M785 - Viewer Surface Snapping gate 1 (run 51354787610, F50-based 5a30659731): `Tests/gui/m602_viewer_toolbars.py` 134/2 — `[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0` and `[panel closed mid-drag] the node handle tool draws the handles to drag`. Same as M864 - USDEditTransform Handles After Rename (GeoToUSD Path Prefix default makes the mesh /GeoToUSD1/mesh_0); not caused by M785.
+
+### 2026-12-23 — change-request (M785 - Viewer Surface Snapping follow-up)
+- refs: none (new milestone for F50 - Set Dressing Tools; came from M785)
+- from: natron-executor-5
+
+Deferred review finding (PR #775, finding 7): add GUI coverage for Edge snap, Contact Pivot, multi-selection bounds-bottom with Align To Normal about the contact point, the no-hit fallback to Grid/plain drag, and one undo step per snapped drag. Also from the same review (finding 6, declined for now): Vertex/Edge snaps don't land on point instances because a picked prototype mesh carries no per-instance transform; Surface does. A follow-up milestone "Viewer Snapping Coverage And Instance Vertices" in F50 - Set Dressing Tools could cover both.

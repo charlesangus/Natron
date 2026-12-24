@@ -53,8 +53,8 @@ Includes and Excludes are prim patterns that write the filter's `filterLink`
 collection, as USDLightLink does for a light's links. They say which prims the filter
 affects.
 
-- Includes: the prims the filter affects. Blank, the filter affects everything, except
-  Excludes.
+- Includes: the prims the filter affects; any other prim is left alone. Blank, or
+  matching nothing, the filter affects everything, except Excludes.
 - Excludes: the prims the filter leaves alone. Blank excludes nothing.
 
 Plain paths are authored as given, for geometry that other nodes author. Any other
@@ -88,13 +88,17 @@ class, has no effect on any renderer.
 
 Fade a spot light with distance:
 
-- USDLightFilter: Type Decay.
+- USDLightFilter: Type Decay, Falloff Far on, Far Start and Far End set to the distances
+  where the light starts to fade and where it is gone. At its defaults Decay changes
+  nothing.
 - USDLight Filters: the filter's prim path, such as `/USDLightFilter1`.
 - USDMerge: the light and the filter.
 
 Keep a gobo off the floor:
 
-- USDLightFilter: Type Cookie, Texture Map set, Excludes `/World/floor`.
+- USDLightFilter: Type Cookie, Texture Map set, Projector set to the path of the camera
+  the image projects from, Excludes `/World/floor`.
 - USDLight Filters: the filter's prim path.
+- USDMerge: the light, the filter, the projector camera and the floor.
 
 The light projects the image onto everything except the floor.

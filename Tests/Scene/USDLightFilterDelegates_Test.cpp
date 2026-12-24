@@ -876,6 +876,11 @@ TEST_F(USDLightFilterDelegates, TheConstantsMatchWhatEachDelegateRenders)
                                                                                             << table;
         EXPECT_STREQ(verdictName(expectedVerdict(RenderDelegates::honoursFilterLinks(m.id))), verdictName(m.filterLink)) << m.name << "'s filterLink; measured:\n"
                                                                                                                          << table;
+        EXPECT_STREQ(verdictName(expectedVerdict(RenderDelegates::honoursFilterLinks(m.id))), verdictName(m.expression)) << m.name << "'s filterLink membership expression; measured:\n"
+                                                                                                                         << table;
+        // No schema declares the typed form's type name, so the adapter plug-in makes nothing of it.
+        EXPECT_STREQ(verdictName(typedAvailable ? eVerdictIgnored : eVerdictUnavailable), verdictName(m.typed)) << m.name << "'s typed light filter; measured:\n"
+                                                                                                                << table;
         // A plain filter has no parameters of its own, so it changes no render.
         EXPECT_STREQ(verdictName(eVerdictIgnored), verdictName(m.plain)) << m.name << "'s plain light filter; measured:\n"
                                                                          << table;
@@ -895,11 +900,14 @@ TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
         Frame unfilteredFrame;
         Frame filteredFrame;
         Frame linkedFrame;
+        Frame includedFrame;
 
         if (!setFiltered(graph, false) || !renderGraphFresh(delegate, graph, &unfilteredFrame)
             || !setFiltered(graph, true) || !renderGraphFresh(delegate, graph, &filteredFrame)
             || !setString(graph.filter, kUSDLightFilterParamExcludes, "/World/B") || !renderGraphFresh(delegate, graph, &linkedFrame)
-            || !setString(graph.filter, kUSDLightFilterParamExcludes, std::string())) {
+            || !setString(graph.filter, kUSDLightFilterParamExcludes, std::string())
+            || !setString(graph.filter, kUSDLightFilterParamIncludes, "/World/A") || !renderGraphFresh(delegate, graph, &includedFrame)
+            || !setString(graph.filter, kUSDLightFilterParamIncludes, std::string())) {
             HydraRender::releaseAllCpuEngines();
             continue;
         }
@@ -907,8 +915,9 @@ TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
         const Levels unfiltered = levelsOf(unfilteredFrame);
         const Levels filtered = levelsOf(filteredFrame);
         const Levels linked = levelsOf(linkedFrame);
+        const Levels included = levelsOf(includedFrame);
         const std::string table = levelsRow(delegate.name, "nodes, unfiltered", unfiltered) + levelsRow(delegate.name, "nodes, decay", filtered)
-            + levelsRow(delegate.name, "nodes, decay excluding B", linked);
+            + levelsRow(delegate.name, "nodes, decay excluding B", linked) + levelsRow(delegate.name, "nodes, decay including A", included);
         printRow(table);
 
         EXPECT_GT(unfiltered.ballA, kLitLevel) << delegate.name << ": ball A is not lit";
@@ -922,13 +931,18 @@ TEST_F(USDLightFilterDelegates, NodeAuthoredFiltersRenderAsTheConstantsSay)
         if (filters) {
             EXPECT_STREQ(verdictName(expectedVerdict(links)), verdictName(linkVerdict(unfiltered, linked))) << delegate.name << "'s Excludes from the nodes; measured:\n"
                                                                                                             << table;
+            EXPECT_STREQ(verdictName(expectedVerdict(links)), verdictName(linkVerdict(unfiltered, included))) << delegate.name << "'s Includes from the nodes; measured:\n"
+                                                                                                              << table;
             if (links) {
                 EXPECT_TRUE(unchanged(linked.ballB, unfiltered.ballB)) << delegate.name << ": the excluded ball B is filtered; measured:\n"
                                                                        << table;
+                EXPECT_TRUE(unchanged(included.ballB, unfiltered.ballB)) << delegate.name << ": ball B, outside Includes, is filtered; measured:\n"
+                                                                         << table;
             }
         } else {
             EXPECT_LE(worstPixel(unfilteredFrame, filteredFrame), kSamePixel) << delegate.name << " ignores light filters, yet the nodes' filter changed its render";
             EXPECT_LE(worstPixel(unfilteredFrame, linkedFrame), kSamePixel) << delegate.name << " ignores light filters, yet the nodes' linked filter changed its render";
+            EXPECT_LE(worstPixel(unfilteredFrame, includedFrame), kSamePixel) << delegate.name << " ignores light filters, yet the nodes' included filter changed its render";
         }
         HydraRender::releaseAllCpuEngines();
     }

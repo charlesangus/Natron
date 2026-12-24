@@ -292,6 +292,18 @@ bool getPrimPath(const KnobStringPtr& knob,
                  PXR_NS::SdfPath* path,
                  std::string* errorMessage);
 
+/**
+ * @brief The prims expression names, for a relationship's targets. A union of plain paths is taken as
+ * given, since the targets usually come from nodes merged downstream; any other pattern is matched
+ * against stage, the node's own, and sets *matchedOnStage. Blank names nothing. Returns false with
+ * *errorMessage set when expression does not parse.
+ **/
+bool resolveRelationshipTargets(const PXR_NS::UsdStageRefPtr& stage,
+                                const std::string& expression,
+                                std::vector<PXR_NS::SdfPath>* targets,
+                                bool* matchedOnStage,
+                                std::string* errorMessage);
+
 // Whether any dimension of knob has keyframes or an expression.
 bool isAnimated(const KnobIPtr& knob);
 

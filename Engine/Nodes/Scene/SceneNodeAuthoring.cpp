@@ -1934,6 +1934,33 @@ getPrimPath(const KnobStringPtr& knob,
 }
 
 bool
+resolveRelationshipTargets(const PXR_NS::UsdStageRefPtr& stage,
+                           const std::string& expression,
+                           std::vector<PXR_NS::SdfPath>* targets,
+                           bool* matchedOnStage,
+                           std::string* errorMessage)
+{
+    *matchedOnStage = false;
+    if (PrimSelector::isBlank(expression)) {
+        return true;
+    }
+    PrimSelector::Reach reach;
+    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
+        return false;
+    }
+    if (reach.literalOnly) {
+        for (const std::string& literal : reach.literals) {
+            targets->push_back(PXR_NS::SdfPath(literal));
+        }
+
+        return true;
+    }
+    *matchedOnStage = true;
+
+    return SceneOps::selectPrims(stage, expression, targets, errorMessage);
+}
+
+bool
 isAnimated(const KnobIPtr& knob)
 {
     if (!knob) {

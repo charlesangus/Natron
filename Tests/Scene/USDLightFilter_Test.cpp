@@ -228,7 +228,31 @@ TEST_F(USDLightFilterTest, PlainIncludePathsAreAuthoredAsGiven)
     EXPECT_EQ(PXR_NS::SdfPath("/World/GeoA"), includes[0]);
     EXPECT_EQ(PXR_NS::SdfPath("/World/GeoB"), includes[1]);
     EXPECT_TRUE(linkTargets(prim, "collection:filterLink:excludes").empty());
+    const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI();
+    bool includeRoot = true;
+    EXPECT_TRUE(collection.GetIncludeRootAttr().Get(&includeRoot));
+    EXPECT_FALSE(includeRoot);
+    const PXR_NS::UsdCollectionMembershipQuery membership = collection.ComputeMembershipQuery();
+    EXPECT_TRUE(membership.IsPathIncluded(PXR_NS::SdfPath("/World/GeoA")));
+    EXPECT_TRUE(membership.IsPathIncluded(PXR_NS::SdfPath("/World/GeoB/Mesh")));
+    EXPECT_FALSE(membership.IsPathIncluded(PXR_NS::SdfPath("/World/GeoC")));
+    EXPECT_FALSE(membership.IsPathIncluded(PXR_NS::SdfPath("/World")));
     EXPECT_EQ(std::string(kFilterAndLinks), messageOf(node));
+}
+
+TEST_F(USDLightFilterTest, IncludesMatchingNothingKeepTheIncludeRoot)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    ASSERT_TRUE(bool(node));
+    stringKnob(node, kUSDLightFilterParamIncludes)->setValue(std::string("/Nothing/*"));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/" + node->getScriptName_mt_safe()));
+    ASSERT_TRUE(bool(prim));
+    bool includeRoot = false;
+    EXPECT_TRUE(PXR_NS::UsdLuxLightFilter(prim).GetFilterLinkCollectionAPI().GetIncludeRootAttr().Get(&includeRoot));
+    EXPECT_TRUE(includeRoot);
 }
 
 TEST_F(USDLightFilterTest, PlainExcludeWithBlankIncludesLeavesTheIncludeRoot)

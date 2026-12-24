@@ -282,39 +282,6 @@ findMoonRayClass(const std::string& id)
     return nullptr;
 }
 
-/**
- * @brief The prims expression names, for a filterLink relationship. A union of plain paths is taken
- * as given, since the geometry usually comes from nodes merged downstream; any other pattern is
- * matched against the node's own stage. Returns false with *errorMessage set when expression does
- * not parse.
- **/
-bool
-resolveLinkTargets(const PXR_NS::UsdStageRefPtr& stage,
-                   const std::string& expression,
-                   std::vector<PXR_NS::SdfPath>* targets,
-                   bool* matchedOnStage,
-                   std::string* errorMessage)
-{
-    *matchedOnStage = false;
-    if (PrimSelector::isBlank(expression)) {
-        return true;
-    }
-    PrimSelector::Reach reach;
-    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
-        return false;
-    }
-    if (reach.literalOnly) {
-        for (const std::string& literal : reach.literals) {
-            targets->push_back(PXR_NS::SdfPath(literal));
-        }
-
-        return true;
-    }
-    *matchedOnStage = true;
-
-    return SceneOps::selectPrims(stage, expression, targets, errorMessage);
-}
-
 void
 appendLine(std::string* text,
            const std::string& line)
@@ -381,7 +348,7 @@ authorMoonRayClass(const MoonRayClass& moonRayClass,
             std::vector<PXR_NS::SdfPath> targets;
             bool matchedOnStage = false;
             std::string linkError;
-            if (!resolveLinkTargets(stage, selector->second.getExpression(), &targets, &matchedOnStage, &linkError)) {
+            if (!SceneNodeAuthoring::resolveRelationshipTargets(stage, selector->second.getExpression(), &targets, &matchedOnStage, &linkError)) {
                 *errorMessage = EffectInstance::tr("%1: %2").arg(label).arg(QString::fromStdString(linkError)).toStdString();
 
                 return false;
@@ -489,7 +456,7 @@ USDLightFilter::initializeKnobs()
     _transform.create(this, transformGroup);
 
     _includes.create(this, page, kUSDLightFilterParamIncludes, tr("Includes"),
-                     tr("The prims the filter affects (the filterLink collection's includes). Blank leaves the filter "
+                     tr("The prims the filter affects, and only them (the filterLink collection's includes). Blank leaves the filter "
                         "affecting everything. Plain paths are authored as given, for geometry other nodes author; a "
                         "pattern is matched against this node's own stage."));
     _excludes.create(this, page, kUSDLightFilterParamExcludes, tr("Excludes"),
@@ -697,7 +664,7 @@ USDLightFilter::authorLayer(const SceneLayerEdit& edit,
         std::vector<PXR_NS::SdfPath> targets;
         bool matchedOnStage = false;
         std::string linkError;
-        if (!resolveLinkTargets(stage, link.selector->getExpression(), &targets, &matchedOnStage, &linkError)) {
+        if (!SceneNodeAuthoring::resolveRelationshipTargets(stage, link.selector->getExpression(), &targets, &matchedOnStage, &linkError)) {
             *errorMessage = tr("%1: %2").arg(tr(link.label)).arg(QString::fromStdString(linkError)).toStdString();
 
             return false;
@@ -713,6 +680,12 @@ USDLightFilter::authorLayer(const SceneLayerEdit& edit,
         const PXR_NS::UsdRelationship rel = link.isInclude ? collection.CreateIncludesRel() : collection.CreateExcludesRel();
         if (!rel || !rel.SetTargets(targets)) {
             *errorMessage = tr("USD could not author the filter link %1 at %2.").arg(tr(link.label)).arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+        // The schema's includeRoot fallback is true, which would keep every prim in the collection.
+        if (link.isInclude && !collection.CreateIncludeRootAttr(PXR_NS::VtValue(false))) {
+            *errorMessage = tr("USD could not author the filter link include root at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
 
             return false;
         }
@@ -742,7 +715,7 @@ USDLightFilter::renderScene(const SceneRenderActionArgs& /*args*/,
         std::lock_guard<std::mutex> guard(_warningLock);
         warning = _warning;
     }
-    const bool linked = !_includes.getExpression().empty() || !_excludes.getExpression().empty();
+    const bool linked = !PrimSelector::isBlank(_includes.getExpression()) || !PrimSelector::isBlank(_excludes.getExpression());
     for (const std::string& line : describeIgnoringRenderers(linked)) {
         warning += (warning.empty() ? std::string() : std::string("\n")) + line;
     }

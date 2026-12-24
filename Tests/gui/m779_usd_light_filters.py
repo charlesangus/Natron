@@ -275,12 +275,21 @@ try:
             manifest_path)
     with open(manifest_path) as manifest_file:
         manifest_nodes = json.load(manifest_file)["nodes"]
-    class_attributes = {n["id"]: [a["name"] for a in n["attributes"] if a["name"] not in SKIPPED_ATTRIBUTES]
-                        for n in manifest_nodes}
+    def knob_units(node):
+        units = []
+        for a in node["attributes"]:
+            if a["name"] in SKIPPED_ATTRIBUTES:
+                continue
+            unit = (a.get("structure") or {}).get("name") or a["name"]
+            if unit not in units:
+                units.append(unit)
+        return units
+
+    class_attributes = {n["id"]: knob_units(n) for n in manifest_nodes}
 
     def own_knobs(class_id):
         """The knobs of class_id's attributes that exist on the node. A ramp's attributes share one
-        knob named after the ramp, so an attribute without a knob of its own is left out."""
+        knob named after the ramp; any other attribute without a knob of its own is left out."""
         found = set()
         for attribute in class_attributes[class_id]:
             plain, prefixed = candidates(class_id, attribute)
@@ -317,7 +326,6 @@ try:
         class_ids = sorted(class_attributes)
         expected = {c: own_knobs(c) for c in class_ids}
         universe = set().union(*expected.values())
-        base = {p.getScriptName() for p in light_filter.getParams() if p.getIsVisible()}
         for type_id, _ in SHOT_TYPES:
             check(type_id in ids, "Type has %r" % type_id)
 
@@ -326,7 +334,7 @@ try:
             QApplication.processEvents()
             yield ("sleep", 200)
             if index == 0:
-                shown = {n for n in universe if visible(n) and n not in base}
+                shown = {n for n in universe if visible(n)}
                 check(not shown, "%s shows no MoonRay knobs (%r)" % (type_id, sorted(shown)))
                 continue
             matches = [c for c in class_ids if c == type_id]
@@ -337,7 +345,7 @@ try:
             check(bool(want), "%s has knobs of its own (%d)" % (type_id, len(want)))
             missing = sorted(n for n in want if not visible(n))
             check(not missing, "%s shows its own knobs (hidden: %r)" % (type_id, missing))
-            leaked = sorted(n for n in universe - want if visible(n) and n not in base)
+            leaked = sorted(n for n in universe - want if visible(n))
             check(not leaked, "%s hides the knobs of the other types (shown: %r)" % (type_id, leaked))
 
         gt.section("filter_panel")

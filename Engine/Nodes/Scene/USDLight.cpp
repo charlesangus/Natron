@@ -129,11 +129,8 @@ colorAt(const KnobColorPtr& knob)
 }
 
 /**
- * @brief Resolves a prim expression against the node's own layer for a relationship. A union of
- * plain paths is taken as given, since the targets usually come from other nodes merged downstream;
- * a path that is on stage but fails accepts is skipped, and any other pattern is matched on stage.
- * *skippedCount and *firstSkipped report what was left out. Returns false with *errorMessage set
- * when expression does not parse.
+ * @brief SceneNodeAuthoring::resolveRelationshipTargets() with each path that is on stage but fails
+ * accepts skipped. *skippedCount and *firstSkipped report what was left out.
  **/
 bool
 resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
@@ -142,22 +139,12 @@ resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
                   std::vector<PXR_NS::SdfPath>* targets,
                   std::size_t* skippedCount,
                   std::string* firstSkipped,
+                  bool* matchedOnStage,
                   std::string* errorMessage)
 {
     *skippedCount = 0;
-    if (PrimSelector::isBlank(expression)) {
-        return true;
-    }
-    PrimSelector::Reach reach;
-    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
-        return false;
-    }
     std::vector<PXR_NS::SdfPath> candidates;
-    if (reach.literalOnly) {
-        for (const std::string& literal : reach.literals) {
-            candidates.push_back(PXR_NS::SdfPath(literal));
-        }
-    } else if (!SceneOps::selectPrims(stage, expression, &candidates, errorMessage)) {
+    if (!SceneNodeAuthoring::resolveRelationshipTargets(stage, expression, &candidates, matchedOnStage, errorMessage)) {
         return false;
     }
 
@@ -189,7 +176,8 @@ resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
 {
     std::size_t skippedCount = 0;
     std::string firstSkipped;
-    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, errorMessage)) {
+    bool matchedOnStage = false;
+    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
         return false;
     }
     if (skippedCount > 0) {
@@ -214,13 +202,16 @@ resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
 {
     std::size_t skippedCount = 0;
     std::string firstSkipped;
-    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, targets, &skippedCount, &firstSkipped, errorMessage)) {
+    bool matchedOnStage = false;
+    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
         return false;
     }
     if (skippedCount > 0) {
         *skipped = EffectInstance::tr("Filters matches %n prim(s) that are not light filters, starting with %1; the light leaves them out of its filters.", "", (int)skippedCount)
                        .arg(QString::fromStdString(firstSkipped))
                        .toStdString();
+    } else if (targets->empty() && matchedOnStage) {
+        *skipped = EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters.").toStdString();
     }
 
     return true;
@@ -965,7 +956,7 @@ USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
             warnings += QString::fromStdString(_filterWarning);
         }
     }
-    if (!_filters.getExpression().empty()) {
+    if (!PrimSelector::isBlank(_filters.getExpression())) {
         for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
             warnings += QString::fromStdString(line);
         }

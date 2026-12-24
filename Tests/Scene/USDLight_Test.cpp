@@ -767,6 +767,18 @@ TEST_F(USDLightTest, FiltersBecomeLightFiltersRelationshipTargets)
         EXPECT_NE(std::string::npos, warning.find("Renderers that ignore light filters: Storm, Natron Utility, Cycles.")) << warning;
         EXPECT_EQ(std::string::npos, warning.find("MoonRay")) << warning;
 
+        filters->setValue(std::string("/Nothing/*"));
+        prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        targets.clear();
+        EXPECT_FALSE(PXR_NS::UsdLuxLightAPI(prim).GetFiltersRel().GetTargets(&targets) && !targets.empty());
+        const std::string noMatch = warningOf(light);
+        EXPECT_NE(std::string::npos, noMatch.find("Filters matches no light filter on this node's stage")) << noMatch;
+
+        filters->setValue(std::string("   "));
+        (void)composeLight(light, &stage);
+        EXPECT_FALSE(light->hasPersistentMessage());
+
         filters->setValue(std::string());
         (void)composeLight(light, &stage);
         EXPECT_FALSE(light->hasPersistentMessage());

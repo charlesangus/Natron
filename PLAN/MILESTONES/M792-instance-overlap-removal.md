@@ -53,12 +53,12 @@ Code (origin/main, 2026-12-05):
 
 ## Phase 792.2: Nodes
 
-- [ ] M792.P2.T1 — GeoInstanceOverlap
+- [x] M792.P2.T1 — GeoInstanceOverlap (d422475cfa)
   - files: `Engine/Nodes/Geometry/GeoInstanceOverlap.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoInstanceOverlap.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoInstanceOverlap_Test.cpp` (new)
   - approach: Knobs as listed. Read the prototype inputs, match variants as GeoCopyToPoints does, run the helper, then delete points or write a group. Push uses `GeoBVH` on the optional surface input.
   - verify: gtest. A GeoScatter of 1000 points with random `pscale` plus two box prototypes, Remove mode: GeoCopyToPoints of the result has no intersecting boxes.
   - size: M
-- [ ] M792.P2.T2 — USDInstanceOverlap
+- [x] M792.P2.T2 — USDInstanceOverlap (d422475cfa)
   - files: `Engine/Nodes/Scene/USDInstanceOverlap.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDInstanceOverlap.md` (new), `Engine/CMakeLists.txt`, `Tests/USDInstanceOverlap_Test.cpp` (new)
   - approach: Knobs as listed plus Instancer, Collision Pattern, Collision Purpose and Hide Instead. Prototype bounds come from `UsdGeomBBoxCache`. Push re-projects through `SceneRayCaster`. It authors pruned or moved arrays in its own layer.
   - verify: gtest. A 500-instance instancer of overlapping cubes: after Remove no pair overlaps. With Hide Instead, `invisibleIds` holds the losers.
@@ -71,3 +71,4 @@ Code (origin/main, 2026-12-05):
 - 2026-12-05 — Remove or Push modes (user, grill).
 - 2026-12-05 — Both geometry and USD nodes over one shared helper (user, grill).
 - 2026-12-24 — Helper API: Shape and Up Axis are constructor arguments (shapes built once); Instance takes a general 3x3 linear part plus `fromOrientScale`; Push ignores priority and moves pairs apart equally; hull push depth is approximate (face normals + centre direction), not exact minimum depth.
+- 2026-12-24 — Nodes: GeoInstanceOverlap inputs are Points 0, Surface 1, Prototypes 2..17 (variant, else piece, picks the n-th connected prototype input). USDInstanceOverlap solves once at the project range's first frame and applies the result to every time sample by id; hidden/inactive instances never collide; Remove on an instancer without ids writes ids of the kept instances; mismatched array lengths are an error; Output Group is a per-instance int primvar; each selected instancer is solved separately.

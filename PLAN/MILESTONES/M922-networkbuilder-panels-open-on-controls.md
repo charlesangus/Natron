@@ -42,3 +42,4 @@ Nodes built from a network of other nodes (`NetworkBuilder` subclasses, for exam
 ## Decisions
 
 - 2026-12-14 — Planner default: fix once in `Node::initializeKnobs` (the inbox offered "apply the same to USDMaterialBuilder (or fix it once in Node::initializeKnobs)"); fall back to per-node only if P1.T1 finds a hard dependency on the Node page being first.
+- 2026-12-24 — PR #800 review round 1 (Claude; Codex quota spent): 3 findings (1 minor, 2 nits), all fixed in 80965c9ab7 on milestone/m922-networkbuilder-panels-open-on-controls. The Node page is now appended last, a test covers a builder with no pages of its own, and the page-label loop is a shared test helper.

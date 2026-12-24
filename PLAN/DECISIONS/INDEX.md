@@ -180,3 +180,4 @@
 - 2026-12-18 — merge-when-main-moved-disjointly: green PR merges without re-CI if main moved only in files the lane does not touch → DECISIONS/2026-12-18-merge-when-main-moved-disjointly.md
 - 2026-12-20 — kernel-catalogue-single-source: kernel builtins documented once in a bundled JSON catalogue, ctest-enforced; docs, highlighting, completion and signature help read it → DECISIONS/2026-12-20-kernel-catalogue-single-source.md
 - 2026-12-23 — open-display-transform-integration: port OpenDRT/Tesseract/Chromagnon/look tools/Gamut+Log converters as prefixed native nodes in F64; viewer process (M1017) lands first, then re-evaluate the OpenDRT route → DECISIONS/2026-12-23-open-display-transform-integration.md
+- 2026-12-23 — photo-print-colour-management-report: proposed output recipes on Render Output with separate file and proof profiles, lcms2 baking cubes for OCIO; awaiting the user's answers → DECISIONS/2026-12-23-photo-print-colour-management-report.md

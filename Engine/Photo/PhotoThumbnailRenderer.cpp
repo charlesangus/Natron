@@ -53,6 +53,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Photo/PhotoCatalog.h"
@@ -189,6 +190,8 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
 
 PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
 {
+    // An owner holding the renderer as a member would be called back with its other members gone.
+    blockSignals(true);
     _hashCancel->store(true);
     if (_worker) {
         QProcess* process = _worker->process;
@@ -332,6 +335,34 @@ PhotoThumbnailRenderer::clearBackground()
     if (_stage != eIdle && _activeRequest.background) {
         cancelActiveBackground();
     }
+}
+
+void
+PhotoThumbnailRenderer::cancelAll()
+{
+    ++_generation;
+    _hashCancel->store(true);
+    _hashCancel = std::make_shared<std::atomic<bool>>(false);
+    _queue.clear();
+    _queued.clear();
+    _backgroundQueue.clear();
+    _backgroundPending.clear();
+    _deferred.clear();
+    _activeRequestedAgain = false;
+    _stage = eIdle;
+    _pumpTimer.stop();
+    _idleTimer.stop();
+    unwatchJob();
+    retireWorker(true);
+    if (!_pendingStores.empty()) {
+        schedulePump(kBusyRetryMs);
+    }
+}
+
+int
+PhotoThumbnailRenderer::pendingCount() const
+{
+    return static_cast<int>(_queue.size() + _backgroundPending.size() + _deferred.size()) + (_stage != eIdle ? 1 : 0);
 }
 
 int
@@ -813,9 +844,27 @@ PhotoThumbnailRenderer::workerArguments(const QString& serverName, int renderThr
     QStringList arguments;
     arguments << QStringLiteral("--") + QString::fromUtf8(kPhotoThumbnailWorkerSwitch) << serverName
               << QStringLiteral("--setting") << QStringLiteral("renderThreads=%1").arg(renderThreads)
+              << QStringLiteral("--setting") << QStringLiteral("maxRAMPercent=%1").arg(workerRamPercent(getSystemTotalRAM()))
               << QStringLiteral("--setting") << QStringLiteral("GPUComputeMode=\"off\"");
 
     return arguments;
+}
+
+int
+PhotoThumbnailRenderer::workerRamPercent(std::uint64_t totalRam)
+{
+    if (totalRam == 0) {
+        return 1;
+    }
+    const std::uint64_t percent = kWorkerCacheBytes * 100ULL / totalRam;
+
+    return static_cast<int>(std::max<std::uint64_t>(1, std::min<std::uint64_t>(100, percent)));
+}
+
+int
+PhotoThumbnailRenderer::workerRenderThreads()
+{
+    return std::max(1, QThread::idealThreadCount() / 2);
 }
 
 QString
@@ -865,8 +914,7 @@ PhotoThumbnailRenderer::startWorker()
         program = nice;
         arguments << QStringLiteral("-n") << QStringLiteral("19") << executable;
     }
-    const int threads = std::max(1, QThread::idealThreadCount() - 1);
-    arguments << workerArguments(serverName, threads) << _extraArguments;
+    arguments << workerArguments(serverName, workerRenderThreads()) << _extraArguments;
 
     worker->process = new QProcess(this);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -888,6 +936,7 @@ PhotoThumbnailRenderer::startWorker()
     });
     _worker = std::move(worker);
     ++_workerStarts;
+    Q_EMIT workerChanged();
     // A program that cannot start reports it from inside start(), which retires the worker.
     _worker->process->start(program, arguments);
 
@@ -918,6 +967,7 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
     QProcess* process = worker->process;
     if (process->state() == QProcess::NotRunning) {
         process->deleteLater();
+        Q_EMIT workerChanged();
 
         return;
     }
@@ -933,6 +983,7 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
             }
         });
     }
+    Q_EMIT workerChanged();
 }
 
 bool
@@ -987,7 +1038,7 @@ PhotoThumbnailRenderer::dispatch()
 void
 PhotoThumbnailRenderer::sendJob()
 {
-    _lastJobThreads = _activeRequest.background ? 1 : std::max(1, QThread::idealThreadCount() - 1);
+    _lastJobThreads = _activeRequest.background ? 1 : workerRenderThreads();
     QByteArray line = "JOB\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\t" + encode(_activeResolved.file) + "\t" + encode(_jobOutput) + "\t" + QByteArray::number(kLongEdge) + "\t" + QByteArray::number(_lastJobThreads) + "\n";
     _worker->socket->write(line);
     ++_jobsSent;

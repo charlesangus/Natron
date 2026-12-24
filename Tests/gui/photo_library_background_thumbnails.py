@@ -14,7 +14,11 @@ imports them (which records their takes) and rescans, with the grid never scroll
   - saving a take with a visibly different graph refreshes its tile with no interaction;
   - the Library menu's Background Thumbnails action and the photoBackgroundThumbnails Preferences knob
     follow each other; with the option off, Regenerate Thumbnails on a tile that is not on screen
-    renders nothing, and turning the option on renders it; with it on, Regenerate renders it again.
+    renders nothing, and turning the option on renders it; with it on, Regenerate renders it again;
+  - while thumbnails render, the Progress panel shows exactly one "Stills Library Thumbnails" task
+    counting them; cancelling it kills the child, renders nothing more and unchecks Background
+    Thumbnails while the Preferences knob keeps its value; the task goes once the work is done and the
+    child has exited on idle.
 
 Shots: photo-library-bg-fill.png (mid-fill), photo-library-bg-complete.png, photo-library-bg-bottom.png
 (tiles that were never on screen), photo-library-bg-before-edit.png, photo-library-bg-after-edit.png,
@@ -59,6 +63,9 @@ MIN_BRIGHTNESS_STEP = 40
 HUE_TOLERANCE = 25
 MIN_SATURATION_SPREAD = 40
 NICE_FIELD = 19
+THUMBNAIL_TASK = "Stills Library Thumbnails"
+PROGRESS_CONTROLS_COLUMN = 3
+WORKER_GONE_TIMEOUT_S = 15.0
 ROLE_BASE = 0x0100 + 1
 FILE_NAME_ROLE = ROLE_BASE + 2
 
@@ -68,7 +75,7 @@ try:
     from PySide6.QtCore import QMetaObject, QItemSelectionModel
     from PySide6.QtGui import QAction, QColor, QImage
     from PySide6.QtWidgets import (QApplication, QGraphicsView, QLabel, QListView, QListWidget, QMenu,
-                                   QTabWidget, QToolButton, QWidget)
+                                   QTabWidget, QToolButton, QTreeView, QWidget)
 
     import guitest as gt
     from guitest import check, report, require
@@ -101,6 +108,32 @@ try:
             if a.text().replace("&", "").split("\t")[0] == text:
                 return a
         return None
+
+    def thumbnail_task_rows():
+        """(table view, row) of every Progress panel row named THUMBNAIL_TASK. The panel wrappers
+        are held: an item view's wrapper dies with a temporary parent wrapper."""
+        rows = []
+        for progress in gt.widgets_of("ProgressPanel"):
+            hold(progress)
+            for table in progress.findChildren(QTreeView):
+                hold(table)
+                items = table.model()
+                if items is None:
+                    continue
+                for row in range(items.rowCount()):
+                    if items.index(row, 0).data() == THUMBNAIL_TASK:
+                        rows.append((table, row))
+        return rows
+
+    def thumbnail_task_cancel_button():
+        rows = thumbnail_task_rows()
+        if len(rows) != 1:
+            return None
+        table, row = rows[0]
+        controls = table.indexWidget(table.model().index(row, PROGRESS_CONTROLS_COLUMN))
+        if controls is None:
+            return None
+        return hold(controls.findChild(QWidget, "progressTaskCancelButton"))
 
     def image_name(folder, i):
         return os.path.join(folder, "img_%03d.jpg" % i)
@@ -278,6 +311,9 @@ try:
                 "the grid has rows below the first page (%d rows, %d on screen)" % (model.rowCount(), len(first_page)))
         require(bar.value() == 0, "the grid is not scrolled")
         gt.shot("photo-library-bg-fill.png")
+        ok = yield ("until", lambda: len(thumbnail_task_rows()) == 1, FILL_START_TIMEOUT_S)
+        check(ok, "the Progress panel shows one %r task while the fill runs (%d rows)" % (THUMBNAIL_TASK, len(thumbnail_task_rows())))
+        check(panel.property("natronPhotoLibraryThumbnailTask") is True, "the panel reports its thumbnail task")
 
         gaps = []
         worker = None
@@ -431,6 +467,41 @@ try:
         check(ok, "Regenerate Thumbnails renders the take again (%d to %d)" % (rendered_before, rendered()))
         view.clearSelection()
 
+        gt.section("the Progress panel task cancels the thumbnails")
+        # Only tiles off screen are regenerated, so the cancel below runs with the on-screen tiles
+        # still asking for their thumbnails.
+        selection = view.selectionModel()
+        for row in range(model.rowCount()):
+            if not on_screen(row):
+                selection.select(model.index(row, 0), QItemSelectionModel.Select)
+        yield ("sleep", SETTLE_MS)
+        regenerate.trigger()
+        ok = yield ("until", lambda: find_worker() is not None and thumbnail_task_cancel_button() is not None, FILL_START_TIMEOUT_S)
+        require(ok, "the background renders show as one %r task (%d rows, worker %r)"
+                % (THUMBNAIL_TASK, len(thumbnail_task_rows()), find_worker()))
+        knob_before = knob.getValue()
+        thumbnail_task_cancel_button().click()
+        ok = yield ("until", lambda: find_worker() is None, WORKER_GONE_TIMEOUT_S)
+        check(ok, "cancelling the task stops the child (%r)" % (find_worker(),))
+        check(not background.isChecked(), "cancelling the task unchecks Background Thumbnails")
+        check(knob.getValue() == knob_before, "the Preferences knob keeps its value (%r)" % knob.getValue())
+        check(not thumbnail_task_rows(), "the task is off the Progress panel")
+        check(remaining() == 0, "nothing is left queued (%r)" % status.text())
+        rendered_before = rendered()
+        yield ("sleep", OFF_QUIET_MS)
+        check(rendered() == rendered_before, "nothing renders after the cancel (%d to %d)" % (rendered_before, rendered()))
+        check(find_worker() is None, "no child starts again after the cancel")
+        view.viewport().update()
+        yield ("sleep", OFF_QUIET_MS)
+        check(find_worker() is None, "tiles on screen do not restart the child after the cancel")
+        check(rendered() == rendered_before, "tiles on screen render nothing after the cancel (%d to %d)" % (rendered_before, rendered()))
+        view.clearSelection()
+        background.trigger()
+        yield ("sleep", SETTLE_MS)
+        check(background.isChecked() and knob.getValue() is True, "Background Thumbnails turns back on")
+        ok = yield ("until", lambda: rendered() > rendered_before, TILE_TIMEOUT_S)
+        check(ok, "turning it back on resumes the renders (%d to %d)" % (rendered_before, rendered()))
+
         gt.section("responsiveness while scrolling")
         regenerate.trigger()
         ok = yield ("until", lambda: remaining() > 0, FILL_START_TIMEOUT_S)
@@ -521,6 +592,13 @@ try:
         check(seen_stopped, "the child was stopped while the viewer rendered")
         ok = yield ("until", lambda: (lambda w: w is None or w[1] != "T")(find_worker()), VIEWER_TIMEOUT_S)
         check(ok, "the child runs again once the viewer is done")
+
+        gt.section("the Progress panel task ends with the work")
+        ok = yield ("until", lambda: remaining() == 0 and idle() and find_worker() is None
+                    and not thumbnail_task_rows(), FILL_TIMEOUT_S)
+        check(ok, "the task leaves the Progress panel once the child exits on idle (%d rows, worker %r)"
+              % (len(thumbnail_task_rows()), find_worker()))
+        check(panel.property("natronPhotoLibraryThumbnailTask") is False, "the panel reports no thumbnail task")
 
         faulthandler.cancel_dump_traceback_later()
 

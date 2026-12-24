@@ -159,6 +159,21 @@ public:
     /// the takes the scan has not reached yet and the regenerations not yet applied.
     int backgroundRemaining() const;
 
+    /// Whether thumbnails are being made: the renderer's child is alive, or visible or background
+    /// work is waiting. Ends once the work is done and the child has exited on idle.
+    bool thumbnailWorkActive() const { return _thumbnailWorkActive; }
+    /// Thumbnails rendered or failed since the work became active.
+    int thumbnailWorkDone() const { return _thumbnailWorkDone; }
+    /// thumbnailWorkDone() plus the work known to be left.
+    int thumbnailWorkTotal() const;
+
+    /// Stops every thumbnail render now, kills the renderer's child, forgets the queued work and
+    /// turns background thumbnails off until setBackgroundThumbnailsEnabled(true). The saved
+    /// preference is the owner's and is left alone. Until the user turns background thumbnails on
+    /// again or regenerates thumbnails, no tile asks the renderer for anything either; tiles keep
+    /// the preview or placeholder they have.
+    void cancelThumbnailWork();
+
     /// Drops the stored thumbnails of the takes the rows show (an image row stands for all the takes of
     /// its image) and renders them again: the shown take of a row for which visible returns true as a
     /// visible request, the others through the background scan, which runs only while background
@@ -211,6 +226,9 @@ Q_SIGNALS:
 
     /// backgroundRemaining() changed.
     void backgroundChanged();
+
+    /// thumbnailWorkActive(), thumbnailWorkDone() or thumbnailWorkTotal() changed.
+    void thumbnailWorkChanged();
 
 private:
     struct Row {
@@ -288,6 +306,8 @@ private:
     std::string applyRegenerations();
     std::string requestChangedTakes();
     void updateBackgroundCount();
+    void updateThumbnailWork();
+    void countThumbnailWorkDone();
 
     PhotoCatalog* _catalog = nullptr;
     PhotoCatalogSubscription _subscription;
@@ -342,6 +362,7 @@ private:
     std::int64_t _scanCountCursor = 0;
     bool _scanCounted = true;
     bool _regenerationDropped = false;
+    bool _thumbnailWorkSuppressed = false;
     struct Regeneration {
         std::int64_t imageId = 0;
         std::int64_t takeId = -1; ///< -1 for every take of the image
@@ -350,6 +371,10 @@ private:
     std::deque<Regeneration> _regenerations;
     std::set<std::int64_t> _takesChangedImages;
     int _backgroundReported = 0;
+    bool _thumbnailWorkActive = false;
+    int _thumbnailWorkDone = 0;
+    int _thumbnailWorkTotalReported = 0;
+    int _thumbnailWorkDoneReported = 0;
 };
 
 NATRON_NAMESPACE_EXIT

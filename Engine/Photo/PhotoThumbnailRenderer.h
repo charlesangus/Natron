@@ -85,7 +85,7 @@ NATRON_NAMESPACE_ENTER
  *
  * Background requests fill in thumbnails nobody is looking at. They wait in their own queue,
  * oldest first, and one is served only when no visible request waits. The child renders a
- * background job on one thread and a visible one on all but one of the machine's threads. A
+ * background job on one thread and a visible one on workerRenderThreads(). A
  * visible request that arrives during a background render lets it run for the preempt grace
  * period, so the short jobs that make up most of a fill are not thrown away, then kills the child
  * and puts the background request at the back of its queue, without counting it as a death, so
@@ -131,6 +131,14 @@ public:
     /// reported for the requests dropped.
     void clearBackground();
 
+    /// Forgets every request, visible and background, and kills the child at once, whatever it is
+    /// doing. Nothing is reported for the requests dropped; renders already finished are still
+    /// stored. A later request starts a new child.
+    void cancelAll();
+
+    /// Requests waiting, set aside or being worked on, visible and background alike.
+    int pendingCount() const;
+
     /// Background requests waiting, including those set aside while a viewer renders.
     int backgroundQueued() const;
 
@@ -167,6 +175,19 @@ public:
     /// server it connects to, and the settings it runs with. Every setting named here must exist.
     static QStringList workerArguments(const QString& serverName, int renderThreads);
 
+    /// The RAM the child's image cache may hold. A thumbnail renders one image at kLongEdge, so the
+    /// cache only serves reuse within that one render: room for a full-resolution float RGBA frame
+    /// of a high-resolution camera is enough, and a budget sized off the machine's RAM is not needed.
+    static constexpr std::uint64_t kWorkerCacheBytes = 1024ULL * 1024ULL * 1024ULL;
+
+    /// The maxRAMPercent the child runs with on a machine with totalRam bytes: kWorkerCacheBytes
+    /// rounded down to a whole percent, at least 1 since the setting takes whole percents only.
+    static int workerRamPercent(std::uint64_t totalRam);
+
+    /// Render threads of the child and of a visible job: half the machine's threads, at least one,
+    /// so the child leaves the rest to the user's own work.
+    static int workerRenderThreads();
+
     /// The cache key of a take file, "viewedTake:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
     /// A cancel that turns true stops the read between chunks, with *error set.
@@ -195,6 +216,9 @@ public:
     qint64 workerPid() const;
 
 Q_SIGNALS:
+    /// A child was started or ended: workerRunning() changed.
+    void workerChanged();
+
     /// A rendered thumbnail, from the catalog or just rendered. requestedTakeId is the take as
     /// requested, takeId the take it was made from.
     void thumbnailReady(qlonglong imageId, qlonglong requestedTakeId, qlonglong takeId, const QByteArray& jpeg);

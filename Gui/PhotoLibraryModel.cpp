@@ -82,6 +82,7 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailReady, this, [this](qlonglong imageId, qlonglong requestedTakeId, qlonglong, const QByteArray& jpeg) {
         onRenderedBytes(imageId, requestedTakeId, jpeg);
         setProperty("natronPhotoLibraryRendered", _renderer.renderCount());
+        countThumbnailWorkDone();
         updateBackgroundCount();
         if (_scanActive && _renderer.backgroundQueued() <= kScanLowWater) {
             scheduleScan(0);
@@ -96,6 +97,7 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error, bool retryable) {
         onRenderFailed(imageId, requestedTakeId, error, retryable);
         setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
+        countThumbnailWorkDone();
         updateBackgroundCount();
         if (_scanActive && _renderer.backgroundQueued() <= kScanLowWater) {
             scheduleScan(0);
@@ -103,6 +105,7 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     });
     _scanTimer.setSingleShot(true);
     connect(&_scanTimer, &QTimer::timeout, this, [this]() { scanTick(); });
+    connect(&_renderer, &PhotoThumbnailRenderer::workerChanged, this, [this]() { updateThumbnailWork(); });
 }
 
 PhotoLibraryModel::~PhotoLibraryModel()
@@ -585,6 +588,9 @@ PhotoLibraryModel::backgroundRemaining() const
 void
 PhotoLibraryModel::setBackgroundThumbnailsEnabled(bool enabled)
 {
+    if (enabled) {
+        _thumbnailWorkSuppressed = false;
+    }
     _backgroundWanted = enabled;
     applyBackgroundThumbnails();
 }
@@ -617,6 +623,7 @@ PhotoLibraryModel::regenerateThumbnails(const std::vector<int>& rows, const std:
     if (!_catalog) {
         return;
     }
+    _thumbnailWorkSuppressed = false;
     for (const int rowIndex : rows) {
         if (rowIndex < 0 || rowIndex >= static_cast<int>(_rows.size())) {
             continue;
@@ -831,11 +838,59 @@ void
 PhotoLibraryModel::updateBackgroundCount()
 {
     const int remaining = backgroundRemaining();
-    if (remaining == _backgroundReported) {
+    if (remaining != _backgroundReported) {
+        _backgroundReported = remaining;
+        Q_EMIT backgroundChanged();
+    }
+    updateThumbnailWork();
+}
+
+int
+PhotoLibraryModel::thumbnailWorkTotal() const
+{
+    const std::int64_t left = static_cast<std::int64_t>(_renderer.pendingCount()) + std::max<std::int64_t>(0, _scanUnread)
+        + static_cast<std::int64_t>(_regenerations.size());
+
+    return static_cast<int>(std::min<std::int64_t>(_thumbnailWorkDone + left, std::numeric_limits<int>::max()));
+}
+
+void
+PhotoLibraryModel::countThumbnailWorkDone()
+{
+    if (_thumbnailWorkActive) {
+        ++_thumbnailWorkDone;
+    }
+}
+
+void
+PhotoLibraryModel::updateThumbnailWork()
+{
+    const bool active = _renderer.workerRunning() || _renderer.pendingCount() > 0 || backgroundRemaining() > 0;
+    if (!active) {
+        _thumbnailWorkDone = 0;
+    }
+    const int total = active ? thumbnailWorkTotal() : 0;
+    if (active == _thumbnailWorkActive && total == _thumbnailWorkTotalReported && _thumbnailWorkDone == _thumbnailWorkDoneReported) {
         return;
     }
-    _backgroundReported = remaining;
-    Q_EMIT backgroundChanged();
+    _thumbnailWorkActive = active;
+    _thumbnailWorkTotalReported = total;
+    _thumbnailWorkDoneReported = _thumbnailWorkDone;
+    Q_EMIT thumbnailWorkChanged();
+}
+
+void
+PhotoLibraryModel::cancelThumbnailWork()
+{
+    _thumbnailWorkSuppressed = true;
+    _backgroundWanted = false;
+    applyBackgroundThumbnails();
+    _regenerations.clear();
+    _regenerationDropped = false;
+    _takesChangedImages.clear();
+    _renderer.cancelAll();
+    _thumbnailWorkDone = 0;
+    updateBackgroundCount();
 }
 
 void
@@ -1362,7 +1417,7 @@ PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, con
 void
 PhotoLibraryModel::requestRendered(const Row& row) const
 {
-    if (_renderErrors.contains(renderKey(row))) {
+    if (_thumbnailWorkSuppressed || _renderErrors.contains(renderKey(row))) {
         return;
     }
     mutableThis()->_renderer.request(row.imageId, row.takeId >= 0 ? row.takeId : PhotoThumbnailRenderer::kDefaultTake);

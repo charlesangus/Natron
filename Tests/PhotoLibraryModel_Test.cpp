@@ -58,6 +58,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Settings.h"
 #include "Gui/PhotoLibraryModel.h"
 
 NATRON_NAMESPACE_USING
@@ -971,6 +972,63 @@ TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
     model.setBackgroundThumbnailsEnabled(true);
     EXPECT_TRUE(model.backgroundScanActive());
     EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+
+    model.setCatalog(nullptr);
+}
+
+TEST_F(PhotoLibraryBackgroundTest, CancellingTheThumbnailWorkStopsItForTheSessionOnly)
+{
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    ASSERT_TRUE(settings != nullptr);
+    const bool saved = settings->getPhotoBackgroundThumbnails();
+
+    PhotoLibraryModel model;
+    prepare(model);
+    int answers = 0;
+    int workChanges = 0;
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailReady, &model, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ++answers; });
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailFailed, &model, [&](qlonglong, qlonglong, const QString&) { ++answers; });
+    QObject::connect(&model, &PhotoLibraryModel::thumbnailWorkChanged, &model, [&]() { ++workChanges; });
+
+    model.setBackgroundThumbnailsEnabled(true);
+    EXPECT_FALSE(model.thumbnailWorkActive()) << "no catalog, no work";
+    model.setCatalog(_catalog.get());
+    ASSERT_TRUE(waitFor([&] { return model.thumbnailRenderer().workerRunning(); }, kRenderTimeoutMs)) << "the background fill started the child";
+    EXPECT_TRUE(model.thumbnailWorkActive());
+    EXPECT_GT(workChanges, 0);
+    EXPECT_GE(model.thumbnailWorkTotal(), model.thumbnailWorkDone());
+    EXPECT_GT(model.thumbnailWorkTotal(), 0);
+
+    model.cancelThumbnailWork();
+    EXPECT_FALSE(model.thumbnailWorkActive());
+    EXPECT_EQ(0, model.thumbnailWorkDone());
+    EXPECT_FALSE(model.thumbnailRenderer().workerRunning()) << "the child is killed at once";
+    EXPECT_EQ(0, model.thumbnailRenderer().pendingCount());
+    EXPECT_FALSE(model.backgroundThumbnailsEnabled());
+    EXPECT_EQ(0, model.backgroundRemaining());
+    EXPECT_FALSE(model.backgroundScanActive());
+    EXPECT_EQ(saved, settings->getPhotoBackgroundThumbnails()) << "the saved preference is left alone";
+    const int answered = answers;
+    const int left = missing();
+    EXPECT_GT(left, 0);
+    EXPECT_FALSE(waitFor([&] { return answers != answered; }, 3000)) << "nothing renders after the cancel";
+    EXPECT_EQ(left, missing());
+    EXPECT_FALSE(model.thumbnailWorkActive());
+
+    model.refresh();
+    EXPECT_FALSE(model.backgroundScanActive()) << "a refresh does not start it again";
+
+    for (int i = 0; i < model.rowCount(); ++i) {
+        model.data(model.index(i), Qt::DecorationRole);
+    }
+    EXPECT_EQ(0, model.thumbnailRenderer().pendingCount()) << "a tile asking for its thumbnail queues nothing after the cancel";
+    EXPECT_FALSE(model.thumbnailRenderer().workerRunning()) << "a tile asking for its thumbnail starts no child after the cancel";
+    EXPECT_FALSE(waitFor([&] { return model.thumbnailRenderer().workerRunning(); }, 1000));
+
+    model.setBackgroundThumbnailsEnabled(true);
+    EXPECT_TRUE(model.backgroundScanActive());
+    EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
+    EXPECT_TRUE(waitFor([&] { return !model.thumbnailWorkActive(); }, 60000)) << "the work ends once the child exits on idle";
 
     model.setCatalog(nullptr);
 }

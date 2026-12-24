@@ -122,6 +122,12 @@ public:
 
     NodePtr getNode() const;
 
+    // A standalone task belongs to no node: its owner names it, reports its progress and ends it.
+    bool isStandalone() const;
+
+    // The text of the Task column.
+    void setMessage(const QString& message);
+
     // -1 until the task has reported its first frame.
     int getLastRenderedFrame() const;
 
@@ -191,6 +197,7 @@ private:
 
     void setProcesshandler(const ProcessHandlerPtr& process);
 
+    void setStandalone(const QString& name);
 
     void clearItems();
 

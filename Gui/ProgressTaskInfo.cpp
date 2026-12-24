@@ -111,6 +111,8 @@ public:
     bool canCancel;
     bool updatedProgressOnce;
     bool foreground;
+    bool standalone;
+    QString standaloneName;
     int firstFrame, lastFrame, frameStep, lastRenderedFrame, nFramesRendered;
     std::unique_ptr<TimeLapse> timer;
     std::unique_ptr<QTimer> refreshLabelTimer;
@@ -153,6 +155,8 @@ public:
         , canCancel(canCancel)
         , updatedProgressOnce(false)
         , foreground(false)
+        , standalone(false)
+        , standaloneName()
         , firstFrame(firstFrame)
         , lastFrame(lastFrame)
         , frameStep(frameStep)
@@ -209,7 +213,8 @@ ProgressTaskInfo::getStatus() const
 void
 ProgressTaskInfo::onShowProgressPanelTimerTimeout()
 {
-    if (_imp->foreground) {
+    // A standalone task runs alongside the user's work, so it never takes the current tab.
+    if (_imp->foreground || _imp->standalone) {
         return;
     }
     _imp->lastWidgetCurrentWhenShowingProgressDialog = _imp->panel->getGui()->ensureProgressPanelVisible();
@@ -228,7 +233,7 @@ ProgressTaskInfo::cancelTask(bool calledFromRenderEngine,
     }
 
     if (calledFromRenderEngine) {
-        if (!_imp->foreground) {
+        if (!_imp->foreground && !_imp->standalone) {
             _imp->panel->getGui()->ensureProgressPanelVisible();
         }
         _imp->panel->onLastTaskAddedFinished(this);
@@ -281,8 +286,10 @@ ProgressTaskInfo::cancelTask(bool calledFromRenderEngine,
         _imp->refreshButtons();
     }
     NodePtr node = getNode();
-    OutputEffectInstance* effect = dynamic_cast<OutputEffectInstance*>( node->getEffectInstance().get() );
-    node->getApp()->removeRenderFromQueue(effect);
+    if (node) {
+        OutputEffectInstance* effect = dynamic_cast<OutputEffectInstance*>(node->getEffectInstance().get());
+        node->getApp()->removeRenderFromQueue(effect);
+    }
     if ( ( _imp->panel->isRemoveTasksAfterFinishChecked() && (retCode == 0) ) || (!_imp->canBePaused && !calledFromRenderEngine) ) {
         _imp->panel->removeTaskFromTable( shared_from_this() );
         updateTaskBarState(TaskBar::NoProgress);
@@ -430,6 +437,28 @@ ProgressTaskInfo::getNode() const
     return _imp->node.lock();
 }
 
+bool
+ProgressTaskInfo::isStandalone() const
+{
+    return _imp->standalone;
+}
+
+void
+ProgressTaskInfo::setStandalone(const QString& name)
+{
+    _imp->standalone = true;
+    _imp->standaloneName = name;
+}
+
+void
+ProgressTaskInfo::setMessage(const QString& message)
+{
+    _imp->message = message;
+    if (_imp->taskInfoItem) {
+        _imp->taskInfoItem->setText(message);
+    }
+}
+
 int
 ProgressTaskInfo::getLastRenderedFrame() const
 {
@@ -530,7 +559,7 @@ ProgressTaskInfoPrivate::createItems()
         return;
     }
     NodePtr node = getNode();
-    NodeGuiIPtr gui_i = node->getNodeGui();
+    NodeGuiIPtr gui_i = node ? node->getNodeGui() : NodeGuiIPtr();
     NodeGui* nodeUI = dynamic_cast<NodeGui*>( gui_i.get() );
     QColor color;
     if (nodeUI) {
@@ -547,7 +576,7 @@ ProgressTaskInfoPrivate::createItems()
             item->setTextColor(Qt::black);
             item->setBackgroundColor(color);
         }
-        item->setText( QString::fromUtf8( node->getLabel().c_str() ) );
+        item->setText(standalone ? standaloneName : QString::fromUtf8(node->getLabel().c_str()));
         nameItem = item;
     }
     {
@@ -585,7 +614,7 @@ ProgressTaskInfoPrivate::createItems()
         TableItem* item = new TableItem;
         item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
         assert(item);
-        if ( getNode()->getEffectInstance()->isOutput() ) {
+        if (node && node->getEffectInstance()->isOutput()) {
             QString frames;
             frames.append( QString::number(firstFrame) );
             frames.append( QChar::fromLatin1('-') );
@@ -749,6 +778,7 @@ ProgressTaskInfo::createCellWidgets()
     layout->addWidget(_imp->restartTasksButton);
 
     _imp->cancelTasksButton = new Button(clearTasksPix, QString(), _imp->controlsButtonsContainer);
+    _imp->cancelTasksButton->setObjectName(QStringLiteral("progressTaskCancelButton"));
     _imp->cancelTasksButton->setFixedSize(medButtonSize);
     _imp->cancelTasksButton->setIconSize(medButtonIconSize);
     _imp->cancelTasksButton->setFocusPolicy(Qt::NoFocus);

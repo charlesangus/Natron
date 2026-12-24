@@ -44,6 +44,7 @@
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QMetaObject>
 #include <QtCore/QMimeData>
+#include <QtCore/QPointer>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
@@ -100,6 +101,8 @@
 #include "Gui/PhotoLoupe.h"
 #include "Gui/PhotoMetadataPane.h"
 #include "Gui/PhotoMetadataSyncDialog.h"
+#include "Gui/ProgressPanel.h"
+#include "Gui/ProgressTaskInfo.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -579,6 +582,8 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionUndoPasteDevelop = nullptr;
     QAction* actionBackgroundThumbnails = nullptr;
     QAction* actionRegenerateThumbnails = nullptr;
+    ProgressTaskInfoPtr thumbnailTask;
+    QPointer<ProgressPanel> thumbnailProgress;
     QPushButton* exportButton = nullptr;
     PhotoExportQueue* exportQueue = nullptr;
     bool metadataCopied = false;
@@ -646,6 +651,9 @@ struct PhotoLibraryPanel::Implementation {
     void buildActions(QMenu* menu);
     void regenerateThumbnails();
     void updateStatusText();
+    void updateThumbnailTask();
+    void endThumbnailTask();
+    void onThumbnailTaskCanceled();
     void rebuildFolders();
     void refreshSidebar();
     void finishSidebar(QFutureWatcher<SidebarListsPtr>* finished);
@@ -1067,7 +1075,10 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
     const SettingsPtr settings = appPTR->getCurrentSettings();
     actionBackgroundThumbnails->setChecked(settings->getPhotoBackgroundThumbnails());
     model->setBackgroundThumbnailsEnabled(settings->getPhotoBackgroundThumbnails());
-    QObject::connect(actionBackgroundThumbnails, &QAction::triggered, panel, [](bool checked) {
+    QObject::connect(actionBackgroundThumbnails, &QAction::triggered, panel, [this](bool checked) {
+        // A cancel turns background thumbnails off without touching the preference, so checking
+        // the action again may leave the preference unchanged and send no settingChanged.
+        model->setBackgroundThumbnailsEnabled(checked);
         appPTR->getCurrentSettings()->setPhotoBackgroundThumbnails(checked);
     });
     QObject::connect(settings.get(), &Settings::settingChanged, panel, [this](KnobI* knob) {
@@ -1079,7 +1090,68 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
         model->setBackgroundThumbnailsEnabled(enabled);
     });
     QObject::connect(model, &PhotoLibraryModel::backgroundChanged, panel, [this]() { updateStatusText(); });
+    QObject::connect(model, &PhotoLibraryModel::thumbnailWorkChanged, panel, [this]() { updateThumbnailTask(); });
     updateState();
+    updateThumbnailTask();
+}
+
+// One task stands for the whole renderer child, so the user can see it running and stop it.
+void
+PhotoLibraryPanel::Implementation::updateThumbnailTask()
+{
+    if (!model->thumbnailWorkActive()) {
+        endThumbnailTask();
+
+        return;
+    }
+    if (!thumbnailTask) {
+        ProgressPanel* progress = gui ? gui->getProgressPanel() : nullptr;
+        if (!progress) {
+            return;
+        }
+        thumbnailProgress = progress;
+        thumbnailTask = progress->startStandaloneTask(tr("Stills Library Thumbnails"), QString());
+        QObject::connect(thumbnailTask.get(), &ProgressTaskInfo::taskCanceled, panel, [this]() { onThumbnailTaskCanceled(); });
+    }
+    const int done = model->thumbnailWorkDone();
+    const int total = std::max(done, model->thumbnailWorkTotal());
+    thumbnailTask->setMessage(tr("%1 of %2 thumbnails").arg(done).arg(total));
+    const double fraction = total > 0 ? static_cast<double>(done) / total : 0.;
+    thumbnailTask->updateProgressBar(fraction, fraction);
+    panel->setProperty("natronPhotoLibraryThumbnailTask", true);
+}
+
+void
+PhotoLibraryPanel::Implementation::endThumbnailTask()
+{
+    panel->setProperty("natronPhotoLibraryThumbnailTask", false);
+    ProgressTaskInfoPtr task;
+    task.swap(thumbnailTask);
+    if (!task) {
+        return;
+    }
+    QObject::disconnect(task.get(), nullptr, panel, nullptr);
+    if (thumbnailProgress) {
+        thumbnailProgress->endStandaloneTask(task);
+    }
+}
+
+// The preference is left as saved: the cancel holds for this session only.
+void
+PhotoLibraryPanel::Implementation::onThumbnailTaskCanceled()
+{
+    ProgressTaskInfoPtr task;
+    task.swap(thumbnailTask);
+    if (task) {
+        QObject::disconnect(task.get(), nullptr, panel, nullptr);
+    }
+    panel->setProperty("natronPhotoLibraryThumbnailTask", false);
+    {
+        const QSignalBlocker blocker(actionBackgroundThumbnails);
+        actionBackgroundThumbnails->setChecked(false);
+    }
+    model->cancelThumbnailWork();
+    updateStatusText();
 }
 
 void
@@ -2938,6 +3010,8 @@ PhotoLibraryPanel::notifyGuiClosing()
 
 PhotoLibraryPanel::~PhotoLibraryPanel()
 {
+    QObject::disconnect(_imp->model, &PhotoLibraryModel::thumbnailWorkChanged, this, nullptr);
+    _imp->endThumbnailTask();
     _imp->loupe->close(false);
     _imp->exportQueue->cancelAll();
     if (_imp->shared) {

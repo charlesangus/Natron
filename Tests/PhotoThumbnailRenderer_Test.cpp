@@ -63,6 +63,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
@@ -451,7 +452,10 @@ TEST_F(ThumbnailRendererFixture, TheChildStartsWithTheProductionArguments)
     environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
     child.setProcessEnvironment(environment);
     child.setStandardOutputFile(QProcess::nullDevice());
-    child.start(executable, PhotoThumbnailRenderer::workerArguments(serverName, 1));
+    const QStringList arguments = PhotoThumbnailRenderer::workerArguments(serverName, PhotoThumbnailRenderer::workerRenderThreads());
+    EXPECT_TRUE(arguments.contains(QStringLiteral("renderThreads=%1").arg(PhotoThumbnailRenderer::workerRenderThreads())));
+    EXPECT_TRUE(arguments.contains(QStringLiteral("maxRAMPercent=%1").arg(PhotoThumbnailRenderer::workerRamPercent(getSystemTotalRAM()))));
+    child.start(executable, arguments);
 
     QEventLoop loop;
     QTimer timeout;
@@ -470,6 +474,79 @@ TEST_F(ThumbnailRendererFixture, TheChildStartsWithTheProductionArguments)
     child.kill();
     child.waitForFinished(5000);
     EXPECT_TRUE(connected) << "the child did not start with the production arguments: " << childError.toStdString();
+}
+
+TEST(PhotoThumbnailRendererArguments, TheChildGetsASmallFixedCacheAndHalfTheThreads)
+{
+    const int threads = PhotoThumbnailRenderer::workerRenderThreads();
+    EXPECT_GE(threads, 1);
+    EXPECT_LE(threads, std::max(1, QThread::idealThreadCount() / 2));
+
+    const std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
+    EXPECT_EQ(6, PhotoThumbnailRenderer::workerRamPercent(16 * gib));
+    EXPECT_EQ(3, PhotoThumbnailRenderer::workerRamPercent(32 * gib));
+    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(512 * gib)) << "the setting takes whole percents only";
+    EXPECT_EQ(50, PhotoThumbnailRenderer::workerRamPercent(2 * gib));
+    EXPECT_EQ(100, PhotoThumbnailRenderer::workerRamPercent(gib / 2));
+    EXPECT_EQ(1, PhotoThumbnailRenderer::workerRamPercent(0));
+    const std::uint64_t total = getSystemTotalRAM();
+    if (total > 0) {
+        EXPECT_LE(PhotoThumbnailRenderer::workerRamPercent(total) * total / 100, std::max(PhotoThumbnailRenderer::kWorkerCacheBytes, total / 100));
+    }
+
+    const QStringList arguments = PhotoThumbnailRenderer::workerArguments(QStringLiteral("server"), threads);
+    const int renderThreads = arguments.indexOf(QStringLiteral("renderThreads=%1").arg(threads));
+    ASSERT_GT(renderThreads, 0);
+    EXPECT_EQ(QStringLiteral("--setting"), arguments[renderThreads - 1]);
+    const int ram = arguments.indexOf(QStringLiteral("maxRAMPercent=%1").arg(PhotoThumbnailRenderer::workerRamPercent(total)));
+    ASSERT_GT(ram, 0);
+    EXPECT_EQ(QStringLiteral("--setting"), arguments[ram - 1]);
+}
+
+TEST_F(ThumbnailRendererFixture, CancellingEverythingKillsTheChildAndForgetsEveryRequest)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    int reported = 0;
+    int workerChanges = 0;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ++reported; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString&) { ++reported; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::workerChanged, [&]() { ++workerChanges; });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_GE(renderer.pendingCount(), 1);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || reported > 0; }, 120000));
+    ASSERT_EQ(0, reported) << "the take rendered before the work could be cancelled";
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    EXPECT_GE(workerChanges, 1) << "starting the child is reported";
+    const int changesBeforeCancel = workerChanges;
+
+    renderer.cancelAll();
+    EXPECT_FALSE(renderer.workerRunning());
+    EXPECT_EQ(0, renderer.pendingCount());
+    EXPECT_EQ(0, renderer.backgroundQueued());
+    EXPECT_GT(workerChanges, changesBeforeCancel) << "ending the child is reported";
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the child process " << pid << " is killed and reaped";
+    EXPECT_FALSE(waitUntil([&]() { return reported > 0; }, 1000)) << "nothing is reported for the requests dropped";
+    EXPECT_FALSE(renderer.workerRunning()) << "nothing left to do starts no child";
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+
+    const Outcome visible = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(visible.ready) << visible.error.toStdString();
+    EXPECT_EQ(2, renderer.workerStartCount()) << "a later request starts a new child";
+
+    renderer.setCatalog(nullptr);
 }
 
 TEST_F(ThumbnailRendererFixture, ATakeThatCannotLoadReportsItsErrorOncePerContent)
@@ -992,8 +1069,8 @@ TEST_F(ThumbnailRendererFixture, AVisibleRequestTakesTheChildFromABackgroundRend
     ASSERT_EQ(2u, readyOrder.size());
     EXPECT_EQ(PhotoThumbnailRenderer::kDefaultTake, readyOrder[0]) << "the visible request does not wait for the background render";
     EXPECT_EQ(takeB, readyOrder[1]) << "the interrupted background request is served afterwards";
-    EXPECT_EQ(std::max(1, QThread::idealThreadCount() - 1), visibleThreads);
-    EXPECT_EQ(std::max(1, QThread::idealThreadCount() - 1), visibleWorkerThreads) << "the child's thread pool follows the visible job";
+    EXPECT_EQ(PhotoThumbnailRenderer::workerRenderThreads(), visibleThreads);
+    EXPECT_EQ(PhotoThumbnailRenderer::workerRenderThreads(), visibleWorkerThreads) << "the child's thread pool follows the visible job";
     EXPECT_EQ(1, backgroundWorkerThreads) << "the child's thread pool follows the background job";
     EXPECT_GE(renderer.workerStartCount(), 2) << "the background render's child was ended";
     EXPECT_TRUE(waitUntil([&]() { return !processExists(backgroundPid); }, 15000)) << "the interrupted child " << backgroundPid << " is gone";

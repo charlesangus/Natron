@@ -60,7 +60,7 @@ Code (2026-12-03):
     tile set {1001, 1002} for a mesh spanning two tiles, empty result without UVs.
   - size: M
 
-- [ ] M735.P1.T2 — UV mode in the scene viewport
+- [x] M735.P1.T2 — UV mode in the scene viewport
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
   - approach: add a UV view mode beside the axis views: orthographic 2D camera with pan/zoom/frame; draw
     the tile grid and labels, then the wireframe from P1.T1's buffers (rebuilt on geometry hash change);
@@ -73,6 +73,12 @@ Code (2026-12-03):
   - approach: view a GeoPrimitive grid with GeoUVProject, switch to UV, grab the viewport and check the
     wireframe covers tile 1001 (pixel probe), switch UV Attribute, frame; view a USD mesh with `st`.
   - verify: passes under Xvfb.
+  - size: M
+
+- [ ] M735.P1.T4 — Pause the 3D render while in UV mode
+  - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneUVView.{h,cpp}`
+  - approach: while UV mode is shown, stop the Hydra/3D renderer from rendering frames behind the UV view (no draws, no progressive passes, aborting any in flight); leaving UV mode resumes it with the 3D state intact. The UV data read stays live.
+  - verify: `m735_uv_view.py` checks the scene render counter does not advance while in UV mode and does after leaving it.
   - size: M
 
 ## Phase 735.2: Display aids

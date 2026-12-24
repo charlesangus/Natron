@@ -1,5 +1,19 @@
 ## Pending
 
+### 2026-12-24 — change-request: GeoLayers edit count per layer
+- type: change-request
+- refs: M873
+- from: natron-executor-6
+
+Deferred review finding from PR #791 (M873 - Solver Re-Solve On Node Delete): `GeoLayers::getEditCount()` is process-global, so any in-place refresh of any served layer defeats every SceneViewport's "nothing to sync" early return. Key the count per layer (work out which served layers a payload's stack reaches) so unrelated viewports skip the resync. Performance follow-up.
+
+### 2026-12-24 — change-request: test the solver re-solve on the viewer render-engine path
+- type: change-request
+- refs: M873
+- from: natron-executor-6
+
+Deferred review finding from PR #791: M873's Scope says the fix must not rely on cook registration for renders that are not userInteraction or run in draft mode. The fix doesn't, but no headless test reaches the viewer render-engine path or draft mode (GUI-only, during drags). Add a GUI-script check that cuts a body node during a draft-mode drag and confirms the re-solve.
+
 ### 2026-12-24 — test-failure: m404 [seek] timing flake again
 - type: test-failure
 - refs: M873

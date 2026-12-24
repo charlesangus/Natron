@@ -83,7 +83,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: gtest: GeoWrangle diagnoses `@P += ;` with line 1 and the parser's column, `@P.y += 1;` as clean; VolumeWrangle and ParticleWrangle likewise; calling it from a second thread while the node cooks is safe (run under the test's concurrent cook helper if one exists, else a cook in a std::thread).
   - size: M
 
-- [ ] M954.P2.T2 — Live error marks in the editor
+- [x] M954.P2.T2 — Live error marks in the editor (2b9a660ff8)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`
   - approach: on text change restart a 300 ms timer; on timeout bump a generation counter and run `diagnoseKernelSource` via `QtConcurrent::run`; on result (same generation only) set an `ExtraSelection` wavy underline from the error column to the token's end, a gutter marker on the line, a tooltip on hover and a one-line status label under the editor. Clear when clean. Read-only editors don't diagnose.
   - verify: `Tests/gui/m954_kernel_editor.py` gains a case: type a broken snippet, wait 1 s, check the status label text names line and column; fix it, check the label clears. Screenshot of the mark.

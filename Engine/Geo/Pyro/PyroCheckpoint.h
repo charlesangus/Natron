@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -167,6 +168,51 @@ PyroCheckpointSearch pyroFindCheckpoint(const PyroCheckpointSettings& settings,
                                         int last,
                                         U64 solveHash,
                                         const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
+
+enum class PyroCheckpointFileState {
+    // Saved by the simulation it was listed against, so it can be resumed from.
+    eMatching,
+    // Saved by another simulation, or by this one before an edit: never resumed from.
+    eStale,
+    eUnreadable,
+};
+
+struct PyroCheckpointFile {
+    int frame = 0;
+    std::string path;
+    std::uintmax_t bytes = 0;
+    PyroCheckpointFileState state = PyroCheckpointFileState::eUnreadable;
+    // Why the file is unreadable.
+    std::string error;
+};
+
+/**
+ * @brief The checkpoint files of @p settings, ascending by frame, each matched against @p identity
+ * (see pyroCheckpointIdentity()). Only the stamps of each file are read, not its fields. Stops,
+ * returning those listed so far, once @p aborted returns true.
+ **/
+std::vector<PyroCheckpointFile> pyroListCheckpoints(const PyroCheckpointSettings& settings,
+                                                    U64 identity,
+                                                    const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
+
+/** @brief The last checkpoint a solver wrote; @p written false when it has written none. */
+struct PyroCheckpointWritten {
+    bool written = false;
+    int frame = 0;
+    std::string path;
+};
+
+/**
+ * @brief The one-line status of the checkpoints of @p settings: the last one written and the frames
+ * on disk, e.g. "Last written: frame 20 → /sim/pyro.v1.0020.ngeo; 2 on disk (frames 15, 20)", or
+ * "none on disk" when the folder holds none or does not exist. Reads only the folder's file names.
+ **/
+std::string pyroCheckpointStatus(const PyroCheckpointSettings& settings,
+                                 const PyroCheckpointWritten& last) WARN_UNUSED_RETURN;
+
+/** @brief @p files, as pyroListCheckpoints() gives them, one line each: frame, size, matching or stale, path. */
+std::string pyroCheckpointListing(const PyroCheckpointSettings& settings,
+                                  const std::vector<PyroCheckpointFile>& files) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

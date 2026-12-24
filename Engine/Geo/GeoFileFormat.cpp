@@ -1791,4 +1791,28 @@ geoFileReadInfo(const std::string& path)
     return parseHeader(c, false);
 }
 
+GeoDetail
+geoFileReadDetailAttributes(const std::string& path)
+{
+    const MappedFile file(path);
+    Cursor c(file.bytes(), path);
+    const GeoFileInfo info = parseHeader(c, true);
+    // Parsing only indexes the pages and grid blobs, so every record but the root costs its headers.
+    ParsedDetail root;
+    for (std::uint64_t i = 0; i < info.detailCount; ++i) {
+        root = parseDetail(c, i);
+    }
+    c.setSection("the end of the file");
+    if (c.remaining() != 0) {
+        c.fail("unexpected data after the last record");
+    }
+    GeoDetailBuilder b;
+    const std::size_t classSize = b.detail().elementOffsetSize(eGeoAttribClassDetail);
+    for (const ParsedAttribute& pa : root.attributes[std::size_t(eGeoAttribClassDetail)]) {
+        b.addAttribute(eGeoAttribClassDetail, pa.desc) = buildAttribute(pa, classSize, c);
+    }
+
+    return b.finish();
+}
+
 NATRON_NAMESPACE_EXIT

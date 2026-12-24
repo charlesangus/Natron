@@ -77,6 +77,8 @@
 #define kPyroSolverParamCheckpointVersion "checkpointVersion"
 #define kPyroSolverParamCheckpointTrailLength "checkpointTrailLength"
 #define kPyroSolverParamCheckpointInterval "checkpointInterval"
+#define kPyroSolverParamCheckpointStatus "checkpointStatus"
+#define kPyroSolverParamShowCheckpoints "showCheckpoints"
 
 #define kPyroSolverParamLimitMaximumSize "limitMaximumSize"
 #define kPyroSolverParamSize "size"
@@ -369,6 +371,15 @@ public:
      **/
     virtual bool outputKeptFrame(int frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The checkpoint frame the series last rendered went on from, false when it solved
+     * from Start Frame or from frames kept in this session.
+     **/
+    virtual bool getResumedFrame(int* frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /** @brief The identity checkpoints of the simulation as it is set up now are saved under. */
+    U64 currentCheckpointIdentity() const WARN_UNUSED_RETURN;
+
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
@@ -476,6 +487,17 @@ private:
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
+
+    // Sets Checkpoint Status from the last checkpoint written and the files on disk. Main thread only.
+    void refreshCheckpointStatus();
+    // Records the checkpoint just written and has the main thread refresh Checkpoint Status. MT-safe.
+    void noteCheckpointWritten(int frame,
+                               const std::string& path);
+    // Lists the checkpoint files on a worker and posts the listing on the main thread. Main thread only.
+    void showCheckpoints();
+    void noteResumed(const GeoSimSeries& series,
+                     int frame);
+    void forgetResumed();
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
@@ -552,6 +574,8 @@ private:
     KnobIntWPtr _checkpointVersion;
     KnobIntWPtr _checkpointTrailLength;
     KnobIntWPtr _checkpointInterval;
+    KnobStringWPtr _checkpointStatus;
+    KnobButtonWPtr _showCheckpoints;
 
     struct AdvectSchemeKnobs {
         KnobChoiceWPtr scheme;
@@ -694,6 +718,15 @@ private:
     // Set once another frame is shown after _outputFrame was output: the engine's geometry cache
     // can show _outputFrame again without asking this node, and it is then a kept frame.
     mutable bool _outputShownAway = false;
+    // The checkpoint frame _resumeSeries last went on from; shown only while it is the series output.
+    GeoSimSeries _resumeSeries;
+    int _resumeFrame = 0;
+    bool _hasResume = false;
+
+    std::mutex _checkpointStatusMutex;
+    PyroCheckpointWritten _lastCheckpoint;
+    // One queued refresh covers every checkpoint written before the main thread gets to it.
+    std::atomic<bool> _checkpointStatusQueued { false };
 
     // The notes of the frames solved, which showing a kept frame posts again. Kept apart from the
     // solved frames because a walk holds the resident state, and the cache only details.

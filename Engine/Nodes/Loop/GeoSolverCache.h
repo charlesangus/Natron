@@ -56,6 +56,12 @@ public:
      **/
     virtual bool outputKeptFrame(int frame) const = 0;
 
+    /**
+     * @brief The frame of a checkpoint read from disk that the series last rendered went on from,
+     * false when it went on from none.
+     **/
+    virtual bool getResumedFrame(int* /*frame*/) const { return false; }
+
     /** @brief The solver caches node reads, itself included, through every input. */
     static std::vector<std::shared_ptr<GeoSolverCache>> upstreamOf(const NodePtr& node) WARN_UNUSED_RETURN;
 };

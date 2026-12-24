@@ -626,6 +626,28 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     interval->setDefaultValue(defaults.interval);
     (void)group->addKnob(interval);
     _checkpointInterval = interval;
+
+    KnobStringPtr status = geoAddStringKnob(this, page, labelOf(kPyroSolverParamCheckpointStatus), kPyroSolverParamCheckpointStatus,
+                                            tr("The last checkpoint this session wrote, and the checkpoint frames in Checkpoint "
+                                               "Folder under the current Base Name and Version.")
+                                                .toStdString(),
+                                            "none on disk");
+    status->setAsLabel();
+    status->setEvaluateOnChange(false);
+    status->setIsPersistent(false);
+    status->setHashExempt(true);
+    (void)group->addKnob(status);
+    _checkpointStatus = status;
+
+    KnobButtonPtr show = geoAddKnob<KnobButton>(this, page, labelOf(kPyroSolverParamShowCheckpoints), kPyroSolverParamShowCheckpoints,
+                                                tr("Lists every checkpoint file in Checkpoint Folder under the current Base Name and "
+                                                   "Version, with its frame, its size and whether it matches the simulation as it is "
+                                                   "set up now. Stale files are never resumed from.")
+                                                    .toStdString());
+    show->setEvaluateOnChange(false);
+    show->setHashExempt(true);
+    (void)group->addKnob(show);
+    _showCheckpoints = show;
 } // PyroSolver::initializeCheckpointKnobs
 
 void
@@ -1751,6 +1773,7 @@ PyroSolver::onKnobsLoaded()
     _sources.onKnobsLoaded();
     _exports.onKnobsLoaded();
     refreshEnabledKnobs();
+    refreshCheckpointStatus();
 }
 
 // A new node loads no knobs, so its enabled states come from the defaults here.
@@ -1759,6 +1782,7 @@ PyroSolver::onEffectCreated(bool /*mayCreateFileDialog*/,
                             const CreateNodeArgs& /*args*/)
 {
     refreshEnabledKnobs();
+    refreshCheckpointStatus();
 }
 
 bool
@@ -1793,6 +1817,23 @@ PyroSolver::knobChanged(KnobI* k,
             computeFieldRange(kPyroFlameField, group->range, button);
 
             return true;
+        }
+    }
+    const KnobButtonPtr show = _showCheckpoints.lock();
+    if (show && (k == show.get())) {
+        showCheckpoints();
+
+        return true;
+    }
+    const KnobIPtr checkpointNaming[] = {
+        _saveCheckpoints.lock(),
+        _checkpointBaseName.lock(),
+        _checkpointFolder.lock(),
+        _checkpointVersion.lock(),
+    };
+    for (const KnobIPtr& knob : checkpointNaming) {
+        if (knob && (k == knob.get())) {
+            refreshCheckpointStatus();
         }
     }
     const KnobIPtr refreshing[] = {
@@ -2336,6 +2377,7 @@ PyroSolver::resetSimulation()
         _simCache->clear();
     }
     stale.reset();
+    forgetResumed();
     const KnobIntPtr epoch = _simulationEpoch.lock();
     if (epoch) {
         (void)epoch->setValue(epoch->getValue() + 1);
@@ -2368,6 +2410,7 @@ PyroSolver::forgetSolvedFrames()
         dropPartialFrame(*stale);
     }
     stale.reset();
+    forgetResumed();
     GeoSolverWalks::notifyKeptFramesChanged(0);
 }
 
@@ -2630,6 +2673,149 @@ PyroSolver::postMessage(MessageTypeEnum type,
     std::lock_guard<std::mutex> lock(_messageMutex);
 
     refreshLoopMessage(getNode(), type, message, &_posted);
+}
+
+void
+PyroSolver::refreshCheckpointStatus()
+{
+    _checkpointStatusQueued.store(false);
+    const KnobStringPtr status = _checkpointStatus.lock();
+    if (!status) {
+        return;
+    }
+    PyroCheckpointWritten last;
+    {
+        std::lock_guard<std::mutex> lock(_checkpointStatusMutex);
+        last = _lastCheckpoint;
+    }
+    const std::string text = pyroCheckpointStatus(readSettings().checkpoints, last);
+    if (status->getValue() != text) {
+        (void)status->setValue(text);
+    }
+}
+
+void
+PyroSolver::noteCheckpointWritten(int frame,
+                                  const std::string& path)
+{
+    {
+        std::lock_guard<std::mutex> lock(_checkpointStatusMutex);
+        _lastCheckpoint.written = true;
+        _lastCheckpoint.frame = frame;
+        _lastCheckpoint.path = path;
+    }
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app) {
+        return;
+    }
+    // Queued even from the main thread, so no knob is set in the middle of a solve.
+    if (_checkpointStatusQueued.exchange(true)) {
+        return;
+    }
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    QMetaObject::invokeMethod(app, [weakSelf]() {
+            const EffectInstancePtr self = weakSelf.lock();
+            if (PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get())) {
+                solver->refreshCheckpointStatus();
+            } }, Qt::QueuedConnection);
+}
+
+U64
+PyroSolver::currentCheckpointIdentity() const
+{
+    const U64 hash = solveHash();
+    {
+        std::lock_guard<std::mutex> lock(_outputMutex);
+        if (_hasOutput && (_outputSeries.hash == hash)) {
+            return pyroCheckpointIdentity(_outputSeries.hash, _outputSeries.contextKey, _outputSeries.view);
+        }
+    }
+
+    return pyroCheckpointIdentity(hash, getCurrentRenderContextKey(), 0);
+}
+
+void
+PyroSolver::showCheckpoints()
+{
+    const KnobButtonPtr button = _showCheckpoints.lock();
+    if (!button) {
+        return;
+    }
+    const auto superseded = _rangeJobs.find(button.get());
+    if (superseded != _rangeJobs.end()) {
+        if (superseded->second) {
+            superseded->second->store(true);
+        }
+        _rangeJobs.erase(superseded);
+    }
+    const PyroCheckpointSettings settings = readSettings().checkpoints;
+    const U64 identity = currentCheckpointIdentity();
+    const std::string prefix = getScriptName_mt_safe() + ": ";
+    if (!QCoreApplication::instance()) {
+        postMessage(eMessageTypeInfo, prefix + pyroCheckpointListing(settings, pyroListCheckpoints(settings, identity)));
+
+        return;
+    }
+    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
+    _rangeJobs[button.get()] = job;
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    const KnobI* key = button.get();
+    // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
+    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, identity, prefix]() {
+        const std::vector<PyroCheckpointFile> files = pyroListCheckpoints(settings, identity, [job]() {
+            return job->load();
+        });
+        if (job->load() || !QCoreApplication::instance()) {
+            return;
+        }
+        const std::string listing = prefix + pyroCheckpointListing(settings, files);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, listing]() {
+            const EffectInstancePtr self = weakSelf.lock();
+            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
+            if (!solver || job->load()) {
+                return;
+            }
+            const auto it = solver->_rangeJobs.find(key);
+            if ((it == solver->_rangeJobs.end()) || (it->second != job)) {
+                return;
+            }
+            solver->_rangeJobs.erase(it);
+            const NodePtr node = solver->getNode();
+            if (node && !node->isBeingDestroyed() && node->isActivated()) {
+                solver->postMessage(eMessageTypeInfo, listing);
+            } }, Qt::QueuedConnection);
+    });
+}
+
+void
+PyroSolver::noteResumed(const GeoSimSeries& series,
+                        int frame)
+{
+    std::lock_guard<std::mutex> lock(_outputMutex);
+    _resumeSeries = series;
+    _resumeFrame = frame;
+    _hasResume = true;
+}
+
+void
+PyroSolver::forgetResumed()
+{
+    std::lock_guard<std::mutex> lock(_outputMutex);
+    _hasResume = false;
+}
+
+bool
+PyroSolver::getResumedFrame(int* frame) const
+{
+    std::lock_guard<std::mutex> lock(_outputMutex);
+    if (!_hasResume || !_hasOutput || !(_outputSeries == _resumeSeries)) {
+        return false;
+    }
+    if (frame) {
+        *frame = _resumeFrame;
+    }
+
+    return true;
 }
 
 StatusEnum
@@ -3160,6 +3346,13 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             state->frame = search.checkpoint.frame;
             state->output = search.checkpoint.solved;
             resumeTiles = search.checkpoint.tiles;
+            const QString resumedFrom = QString::fromUtf8(pyroCheckpointPath(s.checkpoints, state->frame).c_str());
+            const std::string resumed = (state->frame < frame)
+                ? tr("Resumed from checkpoint frame %1 (%2); solving %3\u2026%4").arg(state->frame).arg(resumedFrom).arg(state->frame + 1).arg(frame).toStdString()
+                : tr("Resumed from checkpoint frame %1 (%2)").arg(state->frame).arg(resumedFrom).toStdString();
+            checkpointNotes.push_back(getScriptName_mt_safe() + ": " + resumed);
+            shown.notes = checkpointNotes;
+            noteResumed(series, state->frame);
             rememberNotes(series, state->frame, shown);
             if (caching && !commitOutput(series, resetGeneration, state->frame, true, state->output, !s.cacheSimulation)) {
                 return eStatusFailed;
@@ -3489,6 +3682,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             if (written == PyroCheckpointWriteResult::eWritten) {
                 (void)pyroPruneCheckpoints(s.checkpoints, h);
                 checkpointWarning.clear();
+                noteCheckpointWritten(h, pyroCheckpointPath(s.checkpoints, h));
             } else if (written == PyroCheckpointWriteResult::eFailed) {
                 checkpointWarning = getScriptName_mt_safe() + ": " + tr("the checkpoint at frame %1 could not be written: %2").arg(h).arg(QString::fromUtf8(writeError.c_str())).toStdString();
                 postNotes();

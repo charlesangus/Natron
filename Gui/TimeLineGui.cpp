@@ -172,6 +172,8 @@ struct TimelineGuiPrivate
     std::unique_ptr<QFont> _textFont;
     bool firstPaint;
     CachedFrames cachedFrames;
+    // Frames a simulation the viewer shows went on from a checkpoint read from disk.
+    std::set<SequenceTime> resumeFrames;
     mutable QMutex boundariesMutex;
     SequenceTime leftBoundary, rightBoundary;
     mutable QMutex frameRangeEditedMutex;
@@ -214,6 +216,7 @@ struct TimelineGuiPrivate
         , _textFont()
         , firstPaint(true)
         , cachedFrames()
+        , resumeFrames()
         , boundariesMutex()
         , leftBoundary(0)
         , rightBoundary(0)
@@ -299,6 +302,11 @@ struct TimelineGuiPrivate
         }
         parent->setProperty("natronCachedFrames", times);
         parent->setProperty("natronCachedFramesInRAM", ramTimes);
+        QVariantList resumed;
+        for (const SequenceTime time : resumeFrames) {
+            resumed.push_back(QVariant((int)time));
+        }
+        parent->setProperty("natronResumeFrames", resumed);
     }
 };
 
@@ -860,6 +868,20 @@ TimeLineGui::paintGL()
             }
         }
         glEnd();
+
+        if (!_imp->resumeFrames.empty()) {
+            const double resumeTop = toTimeLineCoordinates(0, lineYPosWidget + 1 - TO_DPIY(TICK_HEIGHT) / 2.).y();
+            const double resumeBottom = toTimeLineCoordinates(0, lineYPosWidget + 1 + TO_DPIY(TICK_HEIGHT) / 2.).y();
+            glBegin(GL_LINES);
+            glColor4f(cachedR, cachedG, cachedB, 1.);
+            for (const SequenceTime time : _imp->resumeFrames) {
+                if ((time >= btmLeft.x()) && (time <= topRight.x())) {
+                    glVertex2f(time + 0.5, resumeTop);
+                    glVertex2f(time + 0.5, resumeBottom);
+                }
+            }
+            glEnd();
+        }
 
         ///now draw keyframes
         glLineWidth(2 * _imp->_screenPixelRatio);
@@ -1501,6 +1523,7 @@ void
 TimeLineGui::clearCachedFrames()
 {
     _imp->cachedFrames.clear();
+    _imp->resumeFrames.clear();
     _imp->publishCachedFrames();
     _imp->startKeyframeChangesTimer();
     // Rebuilt for the mipmap level the viewer renders at after the zoom change.
@@ -1529,10 +1552,15 @@ TimeLineGui::refreshCachedFrames()
     int inputA = -1;
     int inputB = -1;
     _imp->viewer->getActiveInputs(inputA, inputB);
+    std::set<SequenceTime> resumed;
     for (int input : { inputA, inputB }) {
         const NodePtr shown = (input >= 0) ? node->getInput(input) : NodePtr();
         const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(shown);
         for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
+            int resumeFrame = 0;
+            if (solver->getResumedFrame(&resumeFrame)) {
+                resumed.insert((SequenceTime)resumeFrame);
+            }
             const std::map<int, bool> kept = solver->getKeptFrames();
             for (std::map<int, bool>::const_iterator it = kept.begin(); it != kept.end(); ++it) {
                 const SequenceTime frame = (SequenceTime)it->first;
@@ -1551,6 +1579,7 @@ TimeLineGui::refreshCachedFrames()
         rebuilt.insert(CachedFrame(it->first, it->second));
     }
     _imp->cachedFrames = rebuilt;
+    _imp->resumeFrames = resumed;
     _imp->cachedFramesBuilt = true;
     _imp->cachedFramesHash = hash;
     _imp->cachedFramesMipmapLevel = mipmapLevel;

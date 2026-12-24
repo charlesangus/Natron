@@ -186,6 +186,8 @@ private:
     void connectDownloader();
     void listEntriesByName();
     void refreshEntries();
+    // Download Model is enabled only while the selected model is neither installed nor downloading.
+    void updateDownloadKnob();
     void onModelsChanged(const std::string& id);
     void postError(const std::string& message);
     void clearOwnError();

@@ -377,7 +377,7 @@ NeuralUpscale::initializeKnobs()
 
     KnobChoicePtr scale = createKnob<KnobChoice>(tr("Scale"));
     scale->setName(kNeuralUpscaleParamScale);
-    scale->setHintToolTip(tr("How many times the image is enlarged along each axis, as darktable's scale. Each factor "
+    scale->setHintToolTip(tr("How many times the image is enlarged along each axis. Each factor "
                              "has its own models: changing it selects the same model for the other factor, and "
                              "selecting a model sets it."));
     {
@@ -394,7 +394,7 @@ NeuralUpscale::initializeKnobs()
 
     _model = ModelKnob::create(this, page, std::vector<AiModelTask> { AiModelTask::eUpscale2x, AiModelTask::eUpscale4x }, _downloader);
 
-    _colourspace.create(this, page, [this]() { return selectedModelSpace(); });
+    _colourspace.create(this, page, [this]() { return selectedModelSpace(); }, ModelColourspaceKnobs::eRangeToneMapped);
 
     KnobChoicePtr alphaFilter = createKnob<KnobChoice>(tr("Alpha Filter"));
     alphaFilter->setName(kNeuralUpscaleParamAlphaFilter);
@@ -479,6 +479,7 @@ NeuralUpscale::knobChanged(KnobI* k,
         return true;
     }
     if (_model && (k == _model->modelKnob().get())) {
+        _model->knobChanged(k);
         syncScaleToModel();
         _colourspace.modelChanged();
 
@@ -894,18 +895,17 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         const int bandRows = std::max(spec.tile, (budgetRows / tileStep) * tileStep);
         for (int by = target.y1; by < target.y2; by += bandRows) {
             const RectI band(target.x1, by, target.x2, std::min(by + bandRows, target.y2));
-            const RectI grown(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
-            RectI run;
-            if (!PassExec::intersectRects(grown, frame, &run) || run.isNull()) {
-                continue;
-            }
+            const RectI run(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
+            const AiRowReader readSource = [&](int x, int y, int n, float* dst) {
+                PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, x, y, n, 3, dst);
+            };
             const AiTilePack pack = [&](const RectI& rect, Tensor& tile) {
                 const int width = rect.width();
                 const std::size_t planeSize = (std::size_t)width * rect.height();
                 std::vector<float> rgb((std::size_t)width * 3);
                 for (int r = 0; r < rect.height(); ++r) {
-                    PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, rect.x1, rect.y2 - 1 - r, width, 3, &rgb[0]);
-                    ModelColourspaceKnobs::apply(conversion.toModel, &rgb[0], (std::size_t)width);
+                    aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - r, width, 3, readSource, &rgb[0]);
+                    ModelColourspaceKnobs::toModel(conversion, &rgb[0], (std::size_t)width);
                     float* dst = tile.data() + (std::size_t)r * width;
                     for (int x = 0; x < width; ++x) {
                         dst[x] = rgb[(std::size_t)x * 3];

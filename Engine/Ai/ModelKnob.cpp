@@ -95,6 +95,12 @@ ModelKnob::connectDownloader()
                              postError(failure);
                          }
                      });
+    QObject::connect(_downloader, &ModelDownloader::started, _context.get(),
+                     [this](const QString& id) {
+                         if (id.toStdString() == modelId()) {
+                             updateDownloadKnob();
+                         }
+                     });
     QObject::connect(_downloader, &ModelDownloader::removed, _context.get(),
                      [this](const QString& id) {
                          onModelsChanged(id.toStdString());
@@ -166,6 +172,7 @@ ModelKnob::make(EffectInstance* effect,
     download->setHintToolTip(std::string("Downloads the selected model, after showing its licences."));
     page->addKnob(download);
     helper->_download = download;
+    helper->updateDownloadKnob();
 
     return helper;
 }
@@ -263,6 +270,7 @@ ModelKnob::onEffectCreated(const CreateNodeArgs& args)
     if (model && picked && (picked->id != modelId())) {
         model->setValueFromID(picked->id, 0);
     }
+    updateDownloadKnob();
 }
 
 std::optional<ModelKnob::Resolved>
@@ -383,6 +391,8 @@ ModelKnob::knobChanged(KnobI* k)
     KnobChoicePtr model = _model.lock();
 
     if (model && (k == model.get())) {
+        updateDownloadKnob();
+
         return true;
     }
     if (!download || (k != download.get())) {
@@ -471,6 +481,20 @@ ModelKnob::refreshEntries()
         }
     }
     model->populateChoices(options);
+    updateDownloadKnob();
+}
+
+void
+ModelKnob::updateDownloadKnob()
+{
+    KnobButtonPtr download = _download.lock();
+
+    if (!download || !_activated) {
+        return;
+    }
+    const std::string id = modelId();
+    const bool installed = (_downloader->registry()->status(id) == AiModelStatus::eInstalled);
+    download->setAllDimensionsEnabled(!installed && !_downloader->isDownloading(id));
 }
 
 void

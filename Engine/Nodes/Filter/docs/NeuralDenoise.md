@@ -119,9 +119,15 @@ decision of this port:
   stops at the frame's edge only.
 - **Noise map.** darktable feeds a constant noise-level map to models with a second input; none
   of the three models has one, and the tiler takes one input.
-- **Raw denoise pipeline.** darktable's raw denoise also scales the exposure to a mean of 0.30,
-  matches each tile's gain to its input and picks a white-balance mode, all from the model's
-  attributes rather than controls. None is ported: exposure and range are the user's.
+- **Raw denoise pipeline.** darktable's raw denoise also scales the exposure to a mean of 0.30
+  and picks a white-balance mode, from the model's attributes rather than controls. Neither is
+  ported: exposure and range are the user's. RawNIND linear's `target_mean: null` turns the
+  exposure scale off in darktable too.
+- **Gain match.** A linear model whose `output_scale` is not `absolute` (RawNIND linear says
+  `match_gain`) has each tile's output scaled so that its mean over every value equals its input's
+  mean, as darktable's `_linear_gain_match()` does (`restore_raw_linear.c:93-111`). The gain may be
+  negative; an output mean within `1e-8` of zero leaves the tile as is. Without it the model's
+  output has no fixed level and can come out hugely negative.
 - **Tiling.** darktable keeps the centre of each tile; here overlapping tiles are blended.
 
 **Licences.** Each model's weights and training data carry their own licences, which the model

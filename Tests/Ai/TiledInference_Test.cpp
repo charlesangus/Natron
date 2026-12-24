@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -381,4 +383,259 @@ TEST_F(AiTiledInference, AnInvalidSpecOrModelIsAnError)
     wrongScale.scale = 2;
     EXPECT_THROW(runTiled(openCpu("identity.onnx"), RectI(0, 0, 100, 100), wrongScale, packSource(3), keep(&unpacked)), AiError);
     EXPECT_EQ(0, unpacked.calls);
+}
+
+TEST(AiReflectInto, MirrorsWithoutRepeatingTheEdgePixel)
+{
+    EXPECT_EQ(10, aiReflectInto(10, 10, 15));
+    EXPECT_EQ(14, aiReflectInto(14, 10, 15));
+    EXPECT_EQ(11, aiReflectInto(9, 10, 15));
+    EXPECT_EQ(12, aiReflectInto(8, 10, 15));
+    EXPECT_EQ(13, aiReflectInto(15, 10, 15));
+    EXPECT_EQ(12, aiReflectInto(16, 10, 15));
+    // Past a whole period of the range, the mirroring repeats.
+    EXPECT_EQ(11, aiReflectInto(1, 10, 15));
+    EXPECT_EQ(13, aiReflectInto(23, 10, 15));
+    EXPECT_EQ(-3, aiReflectInto(-50, -3, -2));
+}
+
+TEST(AiReadReflectedRow, ReadsOnlyInsideTheFrameAndMirrorsTheRest)
+{
+    const RectI frame(0, 0, 5, 4);
+    std::vector<RectI> reads;
+    const AiRowReader reader = [&](int x, int y, int n, float* dst) {
+        reads.push_back(RectI(x, y, x + n, y + 1));
+        for (int i = 0; i < n; ++i) {
+            dst[2 * i] = (float)(x + i);
+            dst[2 * i + 1] = (float)y;
+        }
+    };
+
+    std::vector<float> row(9 * 2, -1.f);
+    aiReadReflectedRow(frame, -2, -1, 9, 2, reader, row.data());
+    const int expectedX[9] = { 2, 1, 0, 1, 2, 3, 4, 3, 2 };
+    for (int i = 0; i < 9; ++i) {
+        EXPECT_EQ((float)expectedX[i], row[2 * i]) << "pixel " << i;
+        EXPECT_EQ(1.f, row[2 * i + 1]) << "pixel " << i;
+    }
+
+    aiReadReflectedRow(frame, 1, 4, 3, 2, reader, row.data());
+    EXPECT_EQ(1.f, row[0]);
+    EXPECT_EQ(3.f, row[4]);
+    EXPECT_EQ(2.f, row[1]);
+
+    for (const RectI& read : reads) {
+        EXPECT_TRUE((read.x1 >= frame.x1) && (read.x2 <= frame.x2) && (read.y1 >= frame.y1) && (read.y2 <= frame.y2))
+            << read.x1 << "," << read.y1 << " to " << read.x2 << "," << read.y2;
+    }
+}
+
+TEST_F(AiTiledInference, TilesPastTheFrameEdgeCarryTheMirroredFrame)
+{
+    // A 3x3 mean with zero padding over a constant frame: only the model's own padding can move a
+    // pixel off the constant, and that happens at a tile's edge. Inside the frame, where tiles
+    // meet, the darkened edge of one tile still has a blend weight under 0.003, hence the tolerance.
+    const float seam = 2e-3f;
+    const RectI frame(-20, 10, 280, 210);
+    AiTileSpec spec;
+    spec.tile = 128;
+    spec.overlap = 16;
+    const AiTilePack packFrame = [&](const RectI& rect, Tensor& tile) {
+        const AiRowReader constant = [](int, int, int n, float* dst) {
+            std::fill(dst, dst + (std::size_t)n * 3, 0.75f);
+        };
+        std::vector<float> rgb((std::size_t)rect.width() * 3);
+        for (int row = 0; row < rect.height(); ++row) {
+            aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - row, rect.width(), 3, constant, rgb.data());
+            for (int c = 0; c < 3; ++c) {
+                for (int col = 0; col < rect.width(); ++col) {
+                    tile.at(0, c, row, col) = rgb[(std::size_t)col * 3 + c];
+                }
+            }
+        }
+    };
+
+    Unpacked clipped;
+    runTiled(openCpu("box-blur3.onnx"), frame, spec, packFrame, keep(&clipped));
+    ASSERT_EQ(1, clipped.calls);
+    EXPECT_NEAR(0.75f * 4.f / 9.f, clipped.result.at(0, 0, 0, 0), 1e-5f) << "the fixture does not darken a clipped corner";
+
+    const RectI grown(frame.x1 - spec.overlap, frame.y1 - spec.overlap, frame.x2 + spec.overlap, frame.y2 + spec.overlap);
+    Unpacked mirrored;
+    const AiTiledRunInfo info = runTiled(openCpu("box-blur3.onnx"), grown, spec, packFrame, keep(&mirrored));
+    EXPECT_GT(info.tiles, 1);
+    ASSERT_EQ(1, mirrored.calls);
+    ASSERT_EQ(grown, mirrored.outRoI);
+    for (int c = 0; c < 3; ++c) {
+        for (int y = frame.y1; y < frame.y2; ++y) {
+            for (int x = frame.x1; x < frame.x2; ++x) {
+                ASSERT_NEAR(0.75f, mirrored.result.at(0, c, grown.y2 - 1 - y, x - grown.x1), seam) << "channel " << c << " at " << x << "," << y;
+            }
+        }
+    }
+}
+
+namespace {
+
+// Hard edges and a slope across every axis, in [0, 1], defined over the whole plane.
+float
+edgyValue(int c,
+          int x,
+          int y)
+{
+    const float checker = (((x / 5) + (y / 3) + c) % 2 == 0) ? 0.25f : -0.25f;
+
+    return 0.5f + 0.25f * (float)std::sin(0.7 * x + 0.3 * y + c) + checker;
+}
+
+AiTilePack
+packMirroredFrame(const RectI& frame)
+{
+    return [frame](const RectI& rect, Tensor& tile) {
+        const AiRowReader edgy = [](int x, int y, int n, float* dst) {
+            for (int i = 0; i < n; ++i) {
+                for (int c = 0; c < 3; ++c) {
+                    dst[(std::size_t)i * 3 + c] = edgyValue(c, x + i, y);
+                }
+            }
+        };
+        std::vector<float> rgb((std::size_t)rect.width() * 3);
+        for (int row = 0; row < rect.height(); ++row) {
+            aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - row, rect.width(), 3, edgy, rgb.data());
+            for (int c = 0; c < 3; ++c) {
+                for (int col = 0; col < rect.width(); ++col) {
+                    tile.at(0, c, row, col) = rgb[(std::size_t)col * 3 + c];
+                }
+            }
+        }
+    };
+}
+
+// The blurred upscalers' output at output pixel (x, y) over the mirrored frame, as one tile with
+// context all round would give it.
+float
+blurredUpscaleOf(const RectI& frame,
+                 int scale,
+                 int c,
+                 int x,
+                 int y)
+{
+    const int sx = x >= 0 ? x / scale : -((-x + scale - 1) / scale);
+    const int sy = y >= 0 ? y / scale : -((-y + scale - 1) / scale);
+    float sum = 0.f;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            sum += edgyValue(c, aiReflectInto(sx + dx, frame.x1, frame.x2), aiReflectInto(sy + dy, frame.y1, frame.y2));
+        }
+    }
+
+    return sum / 9.f;
+}
+
+// Where tiles meet, the model's zero padding at a tile's edge falls under a raised-cosine weight
+// below about 0.01, hence the tolerance. Pixels at roi's own edge, which no tile carries context
+// past, are left out.
+void
+expectBlurredUpscale(const char* model,
+                     int scale,
+                     const RectI& frame,
+                     const RectI& roi,
+                     const AiTileSpec& spec,
+                     int expectedTiles)
+{
+    SCOPED_TRACE(std::string(model) + " frame " + std::to_string(frame.x1) + "," + std::to_string(frame.y1) + " to " + std::to_string(frame.x2) + "," + std::to_string(frame.y2) + ", tile " + std::to_string(spec.tile));
+    const float tolerance = 5e-3f;
+    Unpacked unpacked;
+
+    const AiTiledRunInfo info = runTiled(openCpu(model), roi, spec, packMirroredFrame(frame), keep(&unpacked));
+
+    EXPECT_EQ(expectedTiles, info.tiles);
+    ASSERT_EQ(1, unpacked.calls);
+    const RectI outRoI(roi.x1 * scale, roi.y1 * scale, roi.x2 * scale, roi.y2 * scale);
+    ASSERT_EQ(outRoI, unpacked.outRoI);
+    ASSERT_EQ((std::vector<int64_t> { 1, 3, (int64_t)outRoI.height(), (int64_t)outRoI.width() }), unpacked.result.shape());
+    const RectI checked(std::max(frame.x1, roi.x1 + 1) * scale, std::max(frame.y1, roi.y1 + 1) * scale,
+                        std::min(frame.x2, roi.x2 - 1) * scale, std::min(frame.y2, roi.y2 - 1) * scale);
+    ASSERT_FALSE(checked.isNull());
+    for (int c = 0; c < 3; ++c) {
+        for (int y = checked.y1; y < checked.y2; ++y) {
+            for (int x = checked.x1; x < checked.x2; ++x) {
+                const float got = unpacked.result.at(0, c, outRoI.y2 - 1 - y, x - outRoI.x1);
+                ASSERT_NEAR(blurredUpscaleOf(frame, scale, c, x, y), got, tolerance) << "channel " << c << " at " << x << "," << y;
+            }
+        }
+    }
+}
+
+const char*
+blurredUpscaler(int scale)
+{
+    return scale == 2 ? "upscale2-blur3.onnx" : "upscale4-blur3.onnx";
+}
+
+AiTileSpec
+upscaleSpec(int scale,
+            int tile)
+{
+    AiTileSpec spec;
+    spec.tile = tile;
+    spec.overlap = 16;
+    spec.scale = scale;
+
+    return spec;
+}
+
+RectI
+grownBy(const RectI& rect,
+        int by)
+{
+    return RectI(rect.x1 - by, rect.y1 - by, rect.x2 + by, rect.y2 + by);
+}
+
+} // namespace
+
+TEST_F(AiTiledInference, UpscaledTilesPastTheFrameEdgeMatchOneTileOverTheMirroredFrame)
+{
+    const RectI frame(-5, 3, 75, 53);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 48);
+        const RectI roi = grownBy(frame, spec.overlap);
+        const int tiles = (int)(tileStarts(roi.width(), 48, 16).size() * tileStarts(roi.height(), 48, 16).size());
+        ASSERT_GT(tiles, 4);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, roi, spec, tiles);
+    }
+}
+
+TEST_F(AiTiledInference, UpscaledTilesInsideTheFrameMatchOneTileOverTheFrame)
+{
+    const RectI frame(-60, -50, 140, 120);
+    const RectI roi(-40, -30, 100, 80);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 48);
+        const int tiles = (int)(tileStarts(roi.width(), 48, 16).size() * tileStarts(roi.height(), 48, 16).size());
+        ASSERT_GT(tiles, 4);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, roi, spec, tiles);
+    }
+}
+
+TEST_F(AiTiledInference, AFrameSmallerThanATileUpscalesInOneMirroredTile)
+{
+    const RectI frame(0, 0, 20, 14);
+    for (int scale : { 2, 4 }) {
+        const AiTileSpec spec = upscaleSpec(scale, 64);
+        expectBlurredUpscale(blurredUpscaler(scale), scale, frame, grownBy(frame, spec.overlap), spec, 1);
+    }
+}
+
+TEST_F(AiTiledInference, AFixedSizeUpscalerCropsItsPaddedTilesAtTheScale)
+{
+    const AiTileSpec spec = upscaleSpec(2, 512);
+    const RectI wide(0, 0, 100, 40);
+    const RectI wideRoI = grownBy(wide, spec.overlap);
+    const int tiles = (int)(tileStarts(wideRoI.width(), 64, 16).size() * tileStarts(wideRoI.height(), 64, 16).size());
+    ASSERT_GT(tiles, 2);
+    expectBlurredUpscale("upscale2-blur3-64.onnx", 2, wide, wideRoI, spec, tiles);
+
+    const RectI small(0, 0, 20, 14);
+    expectBlurredUpscale("upscale2-blur3-64.onnx", 2, small, grownBy(small, spec.overlap), spec, 1);
 }

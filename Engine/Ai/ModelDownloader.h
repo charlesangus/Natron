@@ -85,7 +85,7 @@ public:
      * already downloading; when every package is installed and none is downloading, downloads
      * them all again. Returns false, setting error and emitting nothing, when the id is unknown, a
      * package is served over HTTPS and tlsUnavailableReason() is not empty, or a temporary folder
-     * cannot be made; otherwise finished() follows.
+     * cannot be made; otherwise started() is emitted and finished() follows.
      **/
     bool start(const std::string& id, std::string* error = nullptr);
 
@@ -112,6 +112,8 @@ public:
     bool download(const std::string& id, std::string* error = nullptr);
 
 Q_SIGNALS:
+    // From start(), for id and every model joined to the packages it starts.
+    void started(const QString& id);
     // Over every package of id being downloaded; total is their size in the manifest.
     void progress(const QString& id, qint64 received, qint64 total);
     void finished(const QString& id, bool ok, const QString& error);

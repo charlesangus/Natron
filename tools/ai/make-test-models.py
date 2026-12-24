@@ -87,6 +87,39 @@ def upscale_nearest(factor):
                  [scales])
 
 
+def box_blur3():
+    # A per-channel 3x3 mean whose zero padding darkens a tile's edge pixels, so a tiler that hands
+    # the model no context past the image's edge shows there.
+    weights = helper.make_tensor("weights", TensorProto.FLOAT, [3, 1, 3, 3], [1.0 / 9.0] * 27)
+    blur = helper.make_node("Conv", ["image", "weights"], ["output"],
+                            group=3, kernel_shape=[3, 3], pads=[1, 1, 1, 1])
+    return model("box_blur3",
+                 [blur],
+                 [image_value("image", TensorProto.FLOAT)],
+                 [image_value("output", TensorProto.FLOAT)],
+                 [weights])
+
+
+def upscale_blur3(factor, size=None):
+    # box_blur3 followed by upscale_nearest: an upscaler whose every output pixel depends on its
+    # source pixel's neighbours, so a tile placed, cropped or blended at the wrong scale shows.
+    weights = helper.make_tensor("weights", TensorProto.FLOAT, [3, 1, 3, 3], [1.0 / 9.0] * 27)
+    scales = helper.make_tensor("scales", TensorProto.FLOAT, [4], [1.0, 1.0, float(factor), float(factor)])
+    blur = helper.make_node("Conv", ["image", "weights"], ["blurred"],
+                            group=3, kernel_shape=[3, 3], pads=[1, 1, 1, 1])
+    resize = helper.make_node("Resize", ["blurred", "", "scales"], ["output"],
+                              mode="nearest",
+                              coordinate_transformation_mode="asymmetric",
+                              nearest_mode="floor")
+    height, width = (size, size) if size else ("height", "width")
+    out_height, out_width = (size * factor, size * factor) if size else ("height%d" % factor, "width%d" % factor)
+    return model("upscale%d_blur3" % factor,
+                 [blur, resize],
+                 [image_value("image", TensorProto.FLOAT, height, width)],
+                 [image_value("output", TensorProto.FLOAT, out_height, out_width)],
+                 [weights, scales])
+
+
 SLOW_CHAIN_LENGTH = 1000
 
 
@@ -438,6 +471,10 @@ MODELS = {
     "scale2-fp16.onnx": lambda: scale2(TensorProto.FLOAT16, "scale2_fp16"),
     "upscale2-nearest.onnx": lambda: upscale_nearest(2),
     "upscale4-nearest.onnx": lambda: upscale_nearest(4),
+    "box-blur3.onnx": box_blur3,
+    "upscale2-blur3.onnx": lambda: upscale_blur3(2),
+    "upscale4-blur3.onnx": lambda: upscale_blur3(4),
+    "upscale2-blur3-64.onnx": lambda: upscale_blur3(2, 64),
     "slow-chain.onnx": slow_chain,
     "flow-constant.onnx": flow_constant,
     "flow-order.onnx": flow_order,

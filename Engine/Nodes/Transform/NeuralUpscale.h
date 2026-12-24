@@ -72,15 +72,16 @@ inline constexpr InputSpec kNeuralUpscaleInputs[] = {
 inline constexpr NodeSpec kNeuralUpscaleNodeSpec = {
     .id = PLUGINID_NATRON_NEURALUPSCALE,
     .label = "NeuralUpscale",
-    .description = "Enlarges the image 2 or 4 times with a neural network, darktable's neural restore upscale "
-                   "models, run with ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI "
-                   "Device).\n"
+    .description = "Enlarges the image 2 or 4 times with a neural network (RealPLKSR or BSRGAN), run with ncnn on "
+                   "a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI Device).\n"
                    "The output format and region of definition are the Source's times Scale, with the same pixel "
-                   "aspect ratio. The RGB of the selected layer is converted from the working space into Model "
-                   "Colourspace, the model runs over it in overlapping tiles, and its output is converted back. The "
-                   "models were trained on sRGB, and nothing else is done to the values: they expect them roughly "
-                   "within 0 to 1. Pick a log space to keep highlights above 1 within the model's range. Alpha, and "
-                   "any channel left unchecked, is enlarged with Alpha Filter. Only the selected layer is output.\n"
+                   "aspect ratio. The models were trained on sRGB images within 0 to 1 and produce false colours "
+                   "from anything else, so with Tone Map on the RGB of the selected layer is first compressed into "
+                   "that range by the ACES 2.0 SDR Rec.709 output transform, which tone-maps highlights and "
+                   "compresses out-of-gamut colours, then converted into Model Colourspace and clamped to 0 to 1. "
+                   "The model runs over it in overlapping tiles, and its output is converted back through the exact "
+                   "inverse. Colours in range and in gamut come back as they were. Alpha, and any channel left "
+                   "unchecked, is enlarged with Alpha Filter. Only the selected layer is output.\n"
                    "The node never concatenates with transforms. Each frame is upscaled on its own, so the result "
                    "may flicker over time.\n"
                    "The models are downloaded on demand; see Preferences > AI Models.",
@@ -118,11 +119,11 @@ public:
     // The downloader the next node created uses; null for ModelDownloader::process(). For tests.
     static ModelDownloader*& downloaderForTesting();
 
-    // darktable's tile overlap for upscaling, in Source pixels, which the Source is also grown by.
+    // The tile overlap, in Source pixels, which the Source is also grown by.
     static constexpr int kOverlap = 16;
     // The tile edge when Tile Size is 0 and the model takes any size.
     static constexpr int kDefaultTile = 512;
-    // darktable's "large output" threshold, in megapixels.
+    // The output size past which a warning is logged, in megapixels.
     static constexpr double kLargeOutputMegapixels = 60.;
 
     enum AlphaFilterEnum {

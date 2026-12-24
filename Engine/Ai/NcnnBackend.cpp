@@ -420,6 +420,9 @@ configure(::ncnn::Option& opt,
     opt.use_fp16_storage = options.float16 || options.float16Storage;
     opt.use_fp16_arithmetic = options.float16;
     opt.use_fp16_uniform = options.float16;
+    // bfloat16 keeps 8 mantissa bits, too few for a float32 model, and no manifest allows it.
+    opt.use_bf16_packed = false;
+    opt.use_bf16_storage = false;
 }
 
 /**
@@ -831,6 +834,22 @@ void
 NcnnBackend::setGpuOpenFailureForTesting(bool fail)
 {
     gpuOpenFails = fail;
+}
+
+NcnnBackend::Precision
+NcnnBackend::precisionForTesting(const AiSessionOptions& options)
+{
+    ::ncnn::Net net;
+    configure(net.opt, std::nullopt, options);
+    Precision precision;
+    precision.fp16Packed = net.opt.use_fp16_packed;
+    precision.fp16Storage = net.opt.use_fp16_storage;
+    precision.fp16Arithmetic = net.opt.use_fp16_arithmetic;
+    precision.fp16Uniform = net.opt.use_fp16_uniform;
+    precision.bf16Packed = net.opt.use_bf16_packed;
+    precision.bf16Storage = net.opt.use_bf16_storage;
+
+    return precision;
 }
 
 bool

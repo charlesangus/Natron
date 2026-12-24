@@ -56,10 +56,12 @@
 #include "RenderBothWays.h"
 
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Ai/Tensor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -73,6 +75,7 @@
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
@@ -320,10 +323,13 @@ protected:
     }
 
     // A real model installed in NATRON_TEST_AI_MODELS_DIR, else in the default models folder of
-    // the user running the tests (the tests' own data folder is a fresh one), at least halves the
-    // noise of a noisy gradient away from its edges where the gradient lies within 0.05 to 0.95,
-    // the range the sRGB models were trained on.
-    void expectRealModelHalvesTheNoise(const char* id)
+    // the user running the tests (the tests' own data folder is a fresh one), run under the AI
+    // Device choice device, keeps every output value finite and within twice the input's largest
+    // magnitude, and at least halves the noise of a noisy gradient away from its edges where the
+    // gradient lies within 0.05 to 0.95, the range the sRGB models were trained on. Under Vulkan
+    // it must run with ncnn on the first Vulkan device, lavapipe in CI, without falling back.
+    void expectRealModelHalvesTheNoise(const char* id,
+                                       const char* device = "cpu")
     {
         const char* modelsEnv = std::getenv("NATRON_TEST_AI_MODELS_DIR");
         const char* home = std::getenv("HOME");
@@ -342,6 +348,18 @@ protected:
 
             return;
         }
+        const bool vulkan = (std::string(device) == "vulkan");
+        if (vulkan) {
+            if (!AiTest::haveVulkan()) {
+                reportSkip("no Vulkan device");
+
+                return;
+            }
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
+            ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
+        }
         useRegistry(registry);
         ParityPair pair = makePair();
         ASSERT_TRUE(bool(pair.native));
@@ -357,6 +375,35 @@ protected:
         RenderedPlane denoised;
         ASSERT_TRUE(renderColorPlane(pair.native, window, &denoised));
         EXPECT_EQ(std::string(), errorOf(pair.native)) << id;
+        if (vulkan) {
+            const AiModelResolution resolved = registry->resolve(id);
+            ASSERT_EQ(AiModelFormat::eNcnn, resolved.format) << id;
+            ASSERT_FALSE(resolved.files.empty()) << id;
+            const std::string& path = resolved.files.front();
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiSessionOptions::forModel(*entry, path));
+            ASSERT_TRUE(bool(session)) << id;
+            EXPECT_EQ(eAiDeviceVulkan, session->device()) << id;
+            EXPECT_FALSE(bool(session->cpuFallback())) << id << " fell back to the CPU";
+        }
+
+        float inMagnitude = 0.f;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    inMagnitude = std::max(inMagnitude, std::fabs(planeValue(noisy, x, y, c)));
+                }
+            }
+        }
+        ASSERT_GT(inMagnitude, 0.f) << id;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = planeValue(denoised, x, y, c);
+                    ASSERT_TRUE(std::isfinite(v) && (std::fabs(v) <= 2.f * inMagnitude))
+                        << id << " on " << device << ": " << v << " at " << x << "," << y << " c=" << c << ", input within +/-" << inMagnitude;
+                }
+            }
+        }
 
         const int border = 8;
         std::vector<float> in, out, clean;
@@ -383,6 +430,29 @@ protected:
         const double after = rmsDifference(out, clean);
         ASSERT_GT(before, 0.02) << id;
         EXPECT_LE(after * 2., before) << id << ": noise " << before << " before, " << after << " after";
+
+        // Within `border` of the frame's edge the model sees the mirrored frame, so what noise is
+        // left there is about what is left inside. Each channel counts where it lies in range, as
+        // the gradients leave no edge pixel with all three in range.
+        std::vector<float> edgeOut, edgeClean, innerOut, innerClean;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                const bool edge = (x < window.x1 + border) || (x >= window.x2 - border) || (y < window.y1 + border) || (y >= window.y2 - border);
+                for (int c = 0; c < 3; ++c) {
+                    const float value = paritySourceColorValue(c, x, y, kTime);
+                    if ((value < 0.05f) || (value > 0.95f)) {
+                        continue;
+                    }
+                    (edge ? edgeClean : innerClean).push_back(value);
+                    (edge ? edgeOut : innerOut).push_back(planeValue(denoised, x, y, c));
+                }
+            }
+        }
+        ASSERT_GE(edgeClean.size(), (std::size_t)100) << id;
+        ASSERT_GE(innerClean.size(), (std::size_t)100) << id;
+        const double edgeAfter = rmsDifference(edgeOut, edgeClean);
+        const double innerAfter = rmsDifference(innerOut, innerClean);
+        EXPECT_LE(edgeAfter, 1.5 * innerAfter) << id << ": noise left " << edgeAfter << " at the edge, " << innerAfter << " inside";
     }
 
     QTemporaryDir _models;
@@ -474,6 +544,51 @@ TEST_F(NativeNeuralDenoiseTest, DeepShadowsNeedATenthOfTheSamplesDark)
     rgb[27] = rgb[28] = rgb[29] = -1.f;
     EXPECT_TRUE(NeuralDenoise::hasDeepShadows(rgb.data(), 100));
     EXPECT_FALSE(NeuralDenoise::hasDeepShadows(rgb.data(), 0));
+}
+
+TEST_F(NativeNeuralDenoiseTest, OnlyLinearModelsNotMarkedAbsoluteMatchTheGain)
+{
+    ModelConfig config;
+    config.attributesJson = "{\"output_scale\":\"match_gain\",\"target_mean\":null}";
+    EXPECT_TRUE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+    EXPECT_FALSE(NeuralDenoise::matchesGain(AiModelTask::eDenoise, config));
+    config.attributesJson = "{}";
+    EXPECT_TRUE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+    config.attributesJson = "{\"output_scale\":\"absolute\"}";
+    EXPECT_FALSE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+}
+
+TEST_F(NativeNeuralDenoiseTest, GainMatchBringsATilesMeanToItsInputs)
+{
+    const int width = 6;
+    const int height = 5;
+    Tensor input = Tensor::image(1, 3, height, width);
+    Tensor output = Tensor::image(1, 3, height, width);
+    double inSum = 0.;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        input.values()[i] = 0.02f + 0.001f * (float)(i % 17);
+        inSum += input.values()[i];
+        output.values()[i] = -4.e9f * (1.f + 0.01f * (float)(i % 5));
+    }
+    const std::vector<float> before = output.values();
+
+    NeuralDenoise::matchGain(input, output);
+
+    double outSum = 0.;
+    for (float v : output.values()) {
+        outSum += v;
+    }
+    EXPECT_NEAR(inSum / (double)input.size(), outSum / (double)output.size(), 1e-6);
+    for (std::size_t i = 1; i < output.size(); ++i) {
+        ASSERT_NEAR(before[i] / before[0], output.values()[i] / output.values()[0], 1e-5) << "element " << i;
+    }
+
+    std::vector<float> flat(output.size(), 0.f);
+    flat[0] = 1.f;
+    flat[1] = -1.f;
+    output.values() = flat;
+    NeuralDenoise::matchGain(input, output);
+    EXPECT_EQ(flat, output.values()) << "an output mean of zero has no gain";
 }
 
 TEST_F(NativeNeuralDenoiseTest, DetailRecoveryKeepsWhatExceedsEachBandsThreshold)
@@ -975,4 +1090,9 @@ TEST_F(NativeNeuralDenoiseTest, NafnetHalvesTheNoise)
 TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoise)
 {
     expectRealModelHalvesTheNoise("rawdenoise-nind-linear");
+}
+
+TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoiseOnVulkan)
+{
+    expectRealModelHalvesTheNoise("rawdenoise-nind-linear", "vulkan");
 }

@@ -35,6 +35,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 - 2026-12-24 — A zero count is omitted from the summary ("2 errors — …"), and singular/plural are spelled out ("1 warning", "3 warnings").
 - 2026-12-24 — Review round 1 (PR #788): a double-click on the banner now toggles once, not twice, and never reaches overlays. Two fast clicks on the chevron count as one toggle. While the toggle press is held, other buttons are swallowed. The collapsed line's hit area spans the viewer width but leaves out the colour-space inset.
 - 2026-12-24 — (user) The chevron is left-aligned, collapsed and expanded. When collapsed, the banner is only wide enough for the counts (for example "2 warnings, 1 error"), not full width, and shows no message text.
+- 2026-12-24 — (user) Approved the redone layout: left chevron, and a collapsed banner sized to its counts.
 
 ## Phase 899.1: Banner
 

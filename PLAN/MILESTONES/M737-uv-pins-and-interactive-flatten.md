@@ -54,14 +54,14 @@ Code (2026-12-03, F11 - Texture Painting):
 
 ## Phase 737.2: Interaction
 
-- [ ] M737.P2.T1 — Pin interact in UV mode
+- [x] M737.P2.T1 — Pin interact in UV mode (d8d9adc934, milestone/m737-uv-pins-and-interactive-flatten)
   - files: `Gui/SceneViewport.{h,cpp}`, `Engine/Nodes/Geometry/GeoUVFlatten.cpp`
   - approach: reuse M736's UV picking; click pins a vertex at its current UV, drag edits the pin target
     with a throttled cancelable re-cook, Delete removes; draw pins in UV mode and as markers in 3D.
   - verify: build passes; GUI script below.
   - size: L
 
-- [ ] M737.P2.T2 — Pin GUI script
+- [x] M737.P2.T2 — Pin GUI script (d8d9adc934, milestone/m737-uv-pins-and-interactive-flatten)
   - files: `Tests/gui/m737_uv_pins.py`
   - approach: unwrap a cylinder, pin two vertices, drag one, check the pinned vertex's cooked `uv` equals
     the drop position and others moved; undo restores.

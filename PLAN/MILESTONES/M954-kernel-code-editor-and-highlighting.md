@@ -38,6 +38,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-20 — Editing aids: bracket match/auto-close, comment toggle, find/replace and font zoom are in scope (user, grill).
 - 2026-12-20 — Inline editor grows with its code between ~8 and ~25 lines, with a drag handle whose height is saved per knob in the project (user, grill).
 - 2026-12-24 — Catalogue context ids differ from the kernel graphs' own (`geo`→`geometry`, `particle`→`particles`, an alias in the catalogue). `kernelCatalogueContextId()` in `KernelContext.{h,cpp}` maps them, and GUI code resolves the id through `KernelCatalogue::context()`. A Code node keeps the context of the graph it was created in. `setAsKernelCode` is not exposed to Python, because `setAsMultiLine` isn't either.
+- 2026-12-24 — The View Code dialog's own read-only `KernelCodeEdit` class was renamed `KernelCodeView` to free the name. The highlighter colours `v@Cd`/`v[]@Cd` as attribute tokens; a trailing `[]` after the name is not a lexer form and stays plain. Colours are read when an editor is built, with no live theme reload.
 
 ## Phase 954.1: Editor widget and highlighting
 
@@ -53,7 +54,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: GUI script `Tests/gui/m954_kernel_editor.py` (new) creates a GeoWrangle, types a snippet into the editor, presses Ctrl+Enter, and checks the knob value and that the node cooks; undo restores the previous value. One Xvfb screenshot.
   - size: M
 
-- [ ] M954.P1.T3 — Kernel syntax highlighter
+- [x] M954.P1.T3 — Kernel syntax highlighter (9a4ee331f6)
   - files: new `Gui/KernelSyntaxHighlighter.h`, `Gui/KernelSyntaxHighlighter.cpp`, `Gui/KernelCodeEdit.cpp`, `Gui/KernelCodeDialog.cpp`, `Gui/CMakeLists.txt`
   - approach: `QSyntaxHighlighter` with a small hand-written scanner mirroring `KernelLexer`'s token rules (not regex soup): comments with block state for `/* */`, strings with escapes, numbers, `@` attributes with type prefixes and `[]`, identifiers classified via the catalogue for the context (keyword, type, function, builtin variable). Formats read from the script editor's colour settings (find them via `PySyntaxHighlighter`, `Gui/ScriptTextEdit.cpp` ~262). Install on `KernelCodeEdit` and on the View Code dialog's text view.
   - verify: gtest on a `QTextDocument` (no window needed; follow an existing Gui-linked test) checks the format at sample positions for each token class, including a `/* */` comment spanning three lines and `v@Cd[]`. The GUI script from P1.T2 takes a screenshot showing highlighting.

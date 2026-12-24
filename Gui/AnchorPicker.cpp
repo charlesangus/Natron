@@ -38,6 +38,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainter>
 #include <QPixmap>
 #include <QStringList>
+#include <QTextDocument>
 #include <QVBoxLayout>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -56,6 +57,31 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kSwatchSize = 12;
 const QColor kDefaultAnchorColor(0x6f, 0x33, 0x99);
+
+// Both Backdrop texts are rich-text knobs that the graph renders as HTML with newlines as breaks,
+// so the plain text a user sees comes from rendering it the same way.
+QString
+firstDisplayedLine(const Node& node,
+                   const char* knobName)
+{
+    KnobString* knob = dynamic_cast<KnobString*>(node.getKnobByName(knobName).get());
+    if (!knob) {
+        return QString();
+    }
+    QString html = QString::fromUtf8(knob->getValue().c_str());
+    html.replace(QString::fromUtf8("\n"), QString::fromUtf8("<br>"));
+    QTextDocument document;
+    document.setHtml(html);
+    const QStringList lines = document.toPlainText().split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            return trimmed;
+        }
+    }
+
+    return QString();
+}
 
 QIcon
 swatchIcon(const QColor& color)
@@ -139,9 +165,12 @@ AnchorPicker::AnchorPicker(NodeGraph* graph,
             Entry entry = { gui, QString::fromUtf8(node->getLabel_mt_safe().c_str()), true };
             _imp->entries.push_back(entry);
         } else if ((mode == eModeFind) && node->isBackdropNode()) {
-            // The text a Backdrop shows is its "Label" knob, not the node's own label (its name).
-            KnobString* labelKnob = dynamic_cast<KnobString*>(node->getKnobByName("Label").get());
-            const QString first = labelKnob ? QString::fromUtf8(labelKnob->getValue().c_str()).section(QLatin1Char('\n'), 0, 0).trimmed() : QString();
+            // A Backdrop paints two texts: its body "Label" and, beside its name, the Node tab's
+            // "Name label". Either one is what a user reads on the frame.
+            QString first = firstDisplayedLine(*node, "Label");
+            if (first.isEmpty()) {
+                first = firstDisplayedLine(*node, kUserLabelKnobName);
+            }
             if (!first.isEmpty()) {
                 Entry entry = { gui, first, false };
                 _imp->entries.push_back(entry);

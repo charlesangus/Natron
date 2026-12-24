@@ -54,6 +54,9 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 
+#include <pxr/base/vt/typeHeaders.h>
+#include <pxr/base/vt/visitValue.h>
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -131,7 +134,7 @@ randomValue(const RandomRange& range,
     return range.min + (range.max - range.min) * level / (variations - 1);
 }
 
-struct Settings {
+struct RetimeSettings {
     bool native = false;
     USDRetimeInstances::RetimeUsingEnum retimeUsing = USDRetimeInstances::eRetimeUsingInternal;
     bool explicitFrame = false;
@@ -155,7 +158,7 @@ struct Settings {
 };
 
 double
-quantized(const Settings& settings,
+quantized(const RetimeSettings& settings,
           double value)
 {
     return (settings.quantize > 0.) ? std::round(value / settings.quantize) * settings.quantize : value;
@@ -350,7 +353,7 @@ typedef std::function<bool(double frame, GeoDetailConstPtr* detail, std::string*
  **/
 class ValueSource {
 public:
-    ValueSource(const Settings& settings,
+    ValueSource(const RetimeSettings& settings,
                 const PXR_NS::UsdStageRefPtr& stage,
                 const std::function<double(double)>& frameToTime,
                 const GeometryAt& geometryAt,
@@ -532,7 +535,7 @@ private:
         }
     }
 
-    const Settings& _settings;
+    const RetimeSettings& _settings;
     PXR_NS::UsdStageRefPtr _stage;
     std::function<double(double)> _frameToTime;
     GeometryAt _geometryAt;
@@ -792,7 +795,7 @@ isAnimated(const PXR_NS::UsdPrim& prim)
 
 // What reading one instancer or native instance needs.
 struct ReadContext {
-    const Settings* settings = nullptr;
+    const RetimeSettings* settings = nullptr;
     PXR_NS::UsdStageRefPtr stage;
     ValueSource* source = nullptr;
     // The project's whole frames, which time-dependent values are sampled at.
@@ -812,7 +815,7 @@ getTiming(ReadContext* context,
           Timing* timing,
           std::string* errorMessage)
 {
-    const Settings& settings = *context->settings;
+    const RetimeSettings& settings = *context->settings;
     const double frame = settings.evaluationFrame;
     *timing = Timing();
     if (settings.explicitFrame) {
@@ -1203,7 +1206,7 @@ private:
     } // readResampled
 
     ReadContext* _context;
-    const Settings& _settings;
+    const RetimeSettings& _settings;
     const InstanceSelector::Selection& _selection;
     PXR_NS::UsdGeomPointInstancer _instancer;
     std::vector<char> _selected;
@@ -1260,7 +1263,7 @@ readNative(ReadContext* context,
            NativeEdit* edit,
            std::string* errorMessage)
 {
-    const Settings& settings = *context->settings;
+    const RetimeSettings& settings = *context->settings;
     Timing timing;
     if (!getTiming(context, prim.GetPath(), index, randomKeyOf(prim.GetPath(), 0), &timing, errorMessage)) {
         return false;
@@ -1817,7 +1820,7 @@ USDRetimeInstances::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
 
-    Settings settings;
+    RetimeSettings settings;
     settings.native = typeKnob->getValue() == (int)eTypeNativeInstances;
     settings.retimeUsing = (RetimeUsingEnum)retimeUsingKnob->getValue();
     const bool random = settings.retimeUsing == eRetimeUsingRandomValues;

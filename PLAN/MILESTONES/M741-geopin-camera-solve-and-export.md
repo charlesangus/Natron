@@ -52,7 +52,7 @@ Code (2026-12-03):
     focal is held with 3 pins.
   - size: M
 
-- [ ] M741.P1.T2 — Camera mode in GeoPin
+- [x] M741.P1.T2 — Camera mode in GeoPin (3c887c74bd, milestone/m741-geopin-camera-solve-and-export)
   - files: `Engine/Nodes/Geometry/GeoPin.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoPin.md`,
     `Gui/GeoPinTool.{h,cpp}`, `Tests/GeoPin_Test.cpp`
   - approach: enable Mode = Camera: solves write keyed camera transform and focal knobs; output kind

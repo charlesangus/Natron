@@ -29,9 +29,15 @@ E31 - Anchors And Links. Today paste restores inputs only between pasted nodes: 
 - Paste Multiple and duplicate share the paste path and follow the same rules.
 - A cut anchor pasted into another project: it keeps its `anchorId`, and that project's orphaned links with the same name re-adopt it through M900's rule.
 
+
+## Decisions
+
+- 2026-12-24 — A copy-paste or duplicate always gives each Anchor a fresh ID. M900's "fresh only when a live anchor holds it" rule stays as a uniqueness backstop, for example when a cut is pasted twice. Orphan adoption matches by anchorId as well as by name. The clipboard carries `cut` and `sourceGroup` in its YAML, because paste re-reads the system clipboard. A Local Link reconnects by script name only in the project and group it was copied from; otherwise it warns "Source X no longer exists".
+- 2026-12-24 — Duplicating a selection of only Anchors creates Links, since duplicate follows the paste rules. Inline Group is exempt and keeps anchors. Anchors-only pastes skip the paste-onto-selection splice.
+
 ## Phase 901.1: Paste rules
 
-- [ ] M901.P1.T1 — Pasted links find their source
+- [x] M901.P1.T1 — Pasted links find their source (23fa7777d7)
   - files: `Gui/NodeGraphPrivate10.cpp` (`pasteNodesInternal`, `restoreConnections`), `Gui/NodeGraphPrivate.h`
   - approach:
     - After the existing mapping, take each pasted Link whose input was not mapped. Resolve it against the destination group's Anchors by `anchorId`, then by `anchorName`.
@@ -40,7 +46,7 @@ E31 - Anchors And Links. Today paste restores inputs only between pasted nodes: 
   - verify: syntax-check. Covered by P2.T1.
   - size: M
 
-- [ ] M901.P1.T2 — Anchor identity on paste, and anchors-only paste makes links
+- [x] M901.P1.T2 — Anchor identity on paste, and anchors-only paste makes links (23fa7777d7)
   - files: `Gui/NodeGraphPrivate10.cpp`, `Gui/NodeClipBoard.h`, `Gui/NodeGraph40.cpp` (`copySelectedNodes`/`cutSelectedNodes`)
   - approach:
     - Record in the clipboard whether it came from a cut.

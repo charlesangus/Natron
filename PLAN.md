@@ -984,7 +984,7 @@ future core work has solid ground to build on.
 | M919 | Zero-Net Gizmo Drag Inserts Nothing | todo | M879 |  | E9 | F59 |  | [M919-zero-net-gizmo-drag-inserts-nothing.md](PLAN/MILESTONES/M919-zero-net-gizmo-drag-inserts-nothing.md) |
 | M920 | GeoSolverEnd Commit Race | todo | M841 |  | E22 |  |  | [M920-geosolverend-commit-race.md](PLAN/MILESTONES/M920-geosolverend-commit-race.md) |
 | M921 | Empty Prim Pattern Warning | todo | M664 |  | E9 |  |  | [M921-empty-prim-pattern-warning.md](PLAN/MILESTONES/M921-empty-prim-pattern-warning.md) |
-| M922 | NetworkBuilder Panels Open On Controls | doing | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
+| M922 | NetworkBuilder Panels Open On Controls | done | M482 | natron-executor-2 | E10 | F51 |  | [M922-networkbuilder-panels-open-on-controls.md](PLAN/MILESTONES/M922-networkbuilder-panels-open-on-controls.md) |
 | M923 | Pyro Ground Plane And Collider Fixes | doing | M545 | natron-executor-8 | E22 | F35 |  | [M923-pyro-ground-plane-and-collider-fixes.md](PLAN/MILESTONES/M923-pyro-ground-plane-and-collider-fixes.md) |
 | M924 | Dicing Camera Motion Samples | todo | - |  | E19 | F57 |  | [M924-dicing-camera-motion-samples.md](PLAN/MILESTONES/M924-dicing-camera-motion-samples.md) |
 | M925 | UDIM Files In Cycles | todo | M426 |  | E9 | F56 |  | [M925-udim-files-in-cycles.md](PLAN/MILESTONES/M925-udim-files-in-cycles.md) |

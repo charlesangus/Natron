@@ -1,4 +1,4 @@
-"""F11's UV operators seen in the UV view (M735 - UV View Display).
+"""The UV operators seen in the UV view.
 
 Graph: GeoPrimitive shapes into GeoUVProject, GeoUVFlatten and GeoUVLayout, one at a time into Viewer1,
 which stays in UV mode. The view is framed on the tiles and the screen is grabbed; the view exposes no
@@ -227,7 +227,9 @@ try:
                 and prop("natronSceneUVPending") is False)
 
     def tiles():
-        return [int(t) for t in prop("natronSceneUVTiles", [])]
+        return sorted(1001 + int(u) + 10 * v
+                      for u, first, last in prop("natronSceneUVTileSpans", [])
+                      for v in range(int(first), int(last) + 1))
 
     def triangles():
         return int(prop("natronSceneUVTriangles", 0))

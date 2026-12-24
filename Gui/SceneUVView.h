@@ -67,9 +67,10 @@ std::shared_ptr<const SceneUVFaceStretch> sceneUVFaceStretch(const GeoUVViewData
 
 /**
  * @brief One mesh's uv layout as the UV view shows it. path is the mesh prim's path, or the root
- * of the native geometry. A face belongs to the part facePart gives it, every face to part 0 when
- * facePart is empty; a part is highlighted when its path is a selected path or lies under one.
- * faces holds the per-face metrics, by face index for a mesh prim and by primitive offset for the
+ * of the native geometry. A face belongs to the part of partPaths facePart gives it. With facePart
+ * empty every face belongs to path and to every path of partPaths, the other prims the same mesh
+ * is drawn for, such as the instances of one prototype. A part is highlighted when one of its
+ * paths is a selected path or lies under one. faces holds the per-face metrics, by face index for a mesh prim and by primitive offset for the
  * native geometry, whose convert is nativeConvert. primvar is the name Hydra knows the
  * attribute read by on the mesh, or on each mesh the native geometry is served as.
  **/
@@ -83,19 +84,48 @@ struct SceneUVMesh {
     std::shared_ptr<const GeoUsdConvert> nativeConvert;
 };
 
+/** @brief A hash of what the UV view draws of @p meshes: their paths, parts and layouts. */
+std::size_t sceneUVMeshesHash(const std::vector<SceneUVMesh>& meshes);
+
 /**
  * @brief What the UV view shows: the meshes read with attribute, the uv attribute or texcoord
  * primvar drawn (empty when none was found), and the names the geometry offers for it.
+ * geometryHash is sceneUVMeshesHash() of meshes, or a combination of the hashes of its parts.
  **/
 struct SceneUVSource {
     std::vector<SceneUVMesh> meshes;
     std::vector<std::string> attributes;
     std::string attribute;
+    std::size_t geometryHash = 0;
+};
+
+/**
+ * @brief The stage's meshes as one read for the UV view found them, with what the read depended
+ * on, so that the next read can tell nothing changed without walking the stage. unchanged means
+ * the read found that so, and left meshes empty; names, attribute and hash are the previous
+ * read's then.
+ **/
+struct SceneUVStageRead {
+    std::vector<SceneUVMesh> meshes;
+    std::vector<std::string> names;
+    std::string attribute;
+    std::size_t hash = 0;
+    bool unchanged = false;
+    bool valid = false;
+    // Moves with each change notice of the stage that can change what was read, and when the stage shown changes.
+    unsigned long long changeSerial = 0;
+    double timeCode = 0.;
+    // Whether any value read may differ at another time code.
+    bool timeVarying = false;
+    std::string chosen;
+    std::vector<std::string> otherNames;
+    std::string skipUnder;
 };
 
 /**
  * @brief A viewer input's image as the UV view lays it on the 0-1 tile: RGBA floats, rows bottom
- * up, colour not premultiplied and already through the display transform.
+ * up, premultiplied as the image is and already through the display transform, as the 2D viewer
+ * shows it.
  **/
 struct SceneUVTexture {
     std::shared_ptr<const std::vector<float>> pixels;
@@ -109,7 +139,6 @@ struct SceneUVTexture {
     unsigned long long revision = 0;
 };
 
-// Applies the display transform to rows of an RGBA buffer, in place.
 typedef std::function<void(float* rgba, int width, int rows)> SceneUVDisplayFunction;
 
 struct SceneUVTextureFetch {
@@ -140,6 +169,16 @@ SceneUVTextureFetch sceneUVFetchTexture(const NodeWPtr& source,
  **/
 std::string sceneUVChooseAttribute(const std::string& chosen, const std::vector<std::string>& names);
 
+/**
+ * @brief The name one source of meshes reads, offering @p names while the other sources offer
+ * @p otherNames: a @p chosen that some source offers is read alone, so a source without it shows
+ * nothing rather than another attribute under the chosen one's label; otherwise as
+ * sceneUVChooseAttribute().
+ **/
+std::string sceneUVSourceAttribute(const std::string& chosen,
+                                   const std::vector<std::string>& names,
+                                   const std::vector<std::string>& otherNames);
+
 enum SceneUVStretchEnum {
     eSceneUVStretchOff = 0,
     eSceneUVStretchArea,
@@ -149,8 +188,9 @@ enum SceneUVStretchEnum {
 /**
  * @brief The scene view's UV mode: an orthographic view of uv space, v up, with the UDIM tiles
  * under the meshes' wireframes. Sizes and positions are in logical pixels. The GL objects live in
- * the context draw() runs in, and are uploaded again only when the source, the selection or the
- * points toggle changes. Main thread.
+ * the context draw() runs in. The mesh buffers are uploaded again only when the source's
+ * geometryHash changes, the stretch colours when the stretch mode does, and a selection change
+ * uploads one flag per part. Main thread.
  **/
 class SceneUVView {
 public:
@@ -166,8 +206,12 @@ public:
     void setPending(bool pending);
     bool isPending() const;
 
-    // True when that changes what is highlighted.
-    bool setSelection(const std::vector<std::string>& paths);
+    /**
+     * True when that changes what is highlighted. Meshes of the stage match @p stagePaths, those
+     * of the native geometry @p nativePaths, which name prims as its convert does.
+     **/
+    bool setSelection(const std::vector<std::string>& stagePaths,
+                      const std::vector<std::string>& nativePaths);
 
     // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
     void setTexture(SceneUVTexture texture);
@@ -195,8 +239,8 @@ public:
     // Whether frameTiles() ran since the view was made; the first source to land frames it.
     bool isFramed() const;
 
-    // The occupied UDIM tiles of every mesh, ascending, each once.
-    std::vector<std::int32_t> getOccupiedTiles() const;
+    // The occupied UDIM tiles of every mesh, merged as geoMergeUDIMSpans() merges them.
+    const std::vector<GeoUDIMSpan>& getOccupiedSpans() const;
     std::size_t getSegmentCount() const;
     std::size_t getTriangleCount() const;
 
@@ -212,6 +256,8 @@ public:
 private:
     bool ensureProgram();
     void uploadMeshes();
+    void uploadStretch();
+    void uploadHighlight();
     void drawGrid(int width, int height);
     // The texture on the 0-1 tile, under the faces.
     void drawTexture(int width, int height);
@@ -225,7 +271,9 @@ private:
     void visibleRange(int width, int height, double range[4]) const;
 
     SceneUVSource _source;
-    std::vector<std::string> _selection;
+    std::vector<GeoUDIMSpan> _spans;
+    std::vector<std::string> _stageSelection;
+    std::vector<std::string> _nativeSelection;
     bool _pending = false;
     bool _showPoints = false;
     SceneUVStretchEnum _stretchMode = eSceneUVStretchOff;
@@ -235,6 +283,8 @@ private:
     double _pixelsPerUnit = 400.;
 
     bool _meshesDirty = true;
+    bool _stretchDirty = true;
+    bool _highlightDirty = true;
     GLuint _program = 0;
     bool _programFailed = false;
     GLuint _wireVao = 0;
@@ -244,6 +294,11 @@ private:
     GLuint _faceBuffer = 0;
     GLuint _stretchBuffer = 0;
     GLsizei _faceVertices = 0;
+    // The first highlight flag of each mesh of the source, and how many flags there are.
+    std::vector<std::size_t> _partOffsets;
+    std::size_t _partCount = 0;
+    GLuint _highlightBuffer = 0;
+    GLuint _highlightTexture = 0;
     GLuint _gridVao = 0;
     GLuint _gridBuffer = 0;
 

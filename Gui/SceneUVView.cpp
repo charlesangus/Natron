@@ -27,8 +27,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 #include <QCoreApplication>
@@ -46,15 +48,24 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
+// A mesh vertex carries its part's index into the highlight flags, so that a selection change
+// uploads the flags alone; a grid vertex carries its tag.
 const char* const kUVVertexShader = "#version 330 core\n"
                                     "uniform vec4 transform;\n"
+                                    "uniform int partTags;\n"
+                                    "uniform samplerBuffer highlight;\n"
                                     "layout(location = 0) in vec2 uv;\n"
                                     "layout(location = 1) in float tag;\n"
                                     "layout(location = 2) in vec3 stretch;\n"
+                                    "layout(location = 3) in int part;\n"
                                     "out float vertexTag;\n"
                                     "out vec3 vertexStretch;\n"
                                     "void main() {\n"
-                                    "    vertexTag = tag;\n"
+                                    "    if (partTags != 0) {\n"
+                                    "        vertexTag = (part >= 0) ? texelFetch(highlight, part).r : 0.0;\n"
+                                    "    } else {\n"
+                                    "        vertexTag = tag;\n"
+                                    "    }\n"
                                     "    vertexStretch = stretch;\n"
                                     "    gl_Position = vec4(uv * transform.xy + transform.zw, 0.0, 1.0);\n"
                                     "}\n";
@@ -83,18 +94,23 @@ const char* const kTextureFragmentShader = "#version 330 core\n"
                                            "out vec4 fragColour;\n"
                                            "void main() {\n"
                                            "    vec4 c = texture(image, uv);\n"
-                                           "    float a = clamp(c.a, 0.0, 1.0) * opacity;\n"
-                                           "    if (a <= 0.0) {\n"
-                                           "        discard;\n"
-                                           "    }\n"
-                                           "    fragColour = vec4(c.rgb, a);\n"
+                                           "    fragColour = vec4(c.rgb, clamp(c.a, 0.0, 1.0)) * opacity;\n"
                                            "}\n";
 
 // Rows the display transform is applied to between two checks for an abort.
 const int kDisplayChunkRows = 128;
 
-// u, v and a tag: 1 for a highlighted face's vertex, 0 otherwise.
+// A grid vertex: u, v and a tag, which the grid's colours ignore.
 const int kVertexFloats = 3;
+
+struct MeshVertex {
+    GLfloat u;
+    GLfloat v;
+    // The index of the vertex's part among the highlight flags, -1 for none.
+    GLint part;
+};
+
+const GLint kHighlightUnit = 1;
 // Beyond this many lines across the view the grid of tiles would be a grey wash.
 const int kMaxGridLines = 400;
 const double kMinPixelsPerUnit = 1e-3;
@@ -117,16 +133,6 @@ underPath(const std::string& path,
 
     return (path.size() >= ancestor.size()) && (path.compare(0, ancestor.size(), ancestor) == 0)
         && ((path.size() == ancestor.size()) || (path[ancestor.size()] == '/'));
-}
-
-void
-udimTile(std::int32_t number,
-         int* uTile,
-         int* vTile)
-{
-    const int index = int(number) - 1001;
-    *uTile = index % 10;
-    *vTile = index / 10;
 }
 
 GLuint
@@ -190,6 +196,39 @@ makeVertexArray(GLuint* vao,
     glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, kVertexFloats * sizeof(GLfloat), reinterpret_cast<const void*>(2 * sizeof(GLfloat)));
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+void
+makeMeshVertexArray(GLuint* vao,
+                    GLuint* buffer)
+{
+    glGenVertexArrays(1, vao);
+    glGenBuffers(1, buffer);
+    glBindVertexArray(*vao);
+    glBindBuffer(GL_ARRAY_BUFFER, *buffer);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, u)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribIPointer(3, 1, GL_INT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, part)));
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
+template <typename T>
+void
+hashBytes(std::size_t* seed,
+          const std::vector<T>& values)
+{
+    const std::size_t h = std::hash<std::string_view>()(std::string_view(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(T)));
+    *seed ^= h + 0x9e3779b97f4a7c15ULL + (*seed << 6) + (*seed >> 2);
+}
+
+void
+hashString(std::size_t* seed,
+           const std::string& value)
+{
+    const std::size_t h = std::hash<std::string>()(value);
+    *seed ^= h + 0x9e3779b97f4a7c15ULL + (*seed << 6) + (*seed >> 2);
 }
 
 void
@@ -263,6 +302,48 @@ sceneUVChooseAttribute(const std::string& chosen,
     }
 
     return names.empty() ? std::string() : names.front();
+}
+
+std::string
+sceneUVSourceAttribute(const std::string& chosen,
+                       const std::vector<std::string>& names,
+                       const std::vector<std::string>& otherNames)
+{
+    const auto offers = [&chosen](const std::vector<std::string>& list) {
+        return std::find(list.begin(), list.end(), chosen) != list.end();
+    };
+    if (!chosen.empty() && offers(names)) {
+        return chosen;
+    }
+    if (!chosen.empty() && offers(otherNames)) {
+        return std::string();
+    }
+
+    return sceneUVChooseAttribute(chosen, names);
+}
+
+std::size_t
+sceneUVMeshesHash(const std::vector<SceneUVMesh>& meshes)
+{
+    std::size_t seed = meshes.size();
+    for (const SceneUVMesh& mesh : meshes) {
+        hashString(&seed, mesh.path);
+        hashString(&seed, mesh.primvar);
+        for (const std::string& path : mesh.partPaths) {
+            hashString(&seed, path);
+        }
+        hashBytes(&seed, mesh.facePart);
+        const GeoUVViewData& data = mesh.data;
+        hashBytes(&seed, data.segments);
+        hashBytes(&seed, data.segmentFace);
+        hashBytes(&seed, data.triangles);
+        hashBytes(&seed, data.triangleFace);
+        hashBytes(&seed, data.triangleAreaRatio);
+        hashBytes(&seed, data.triangleAngleDistortion);
+        hashBytes(&seed, data.udimSpans);
+    }
+
+    return seed;
 }
 
 SceneUVTextureFetch
@@ -346,8 +427,15 @@ SceneUVView::~SceneUVView() = default;
 void
 SceneUVView::setSource(SceneUVSource source)
 {
+    if (source.geometryHash != _source.geometryHash) {
+        _meshesDirty = true;
+    }
     _source = std::move(source);
-    _meshesDirty = true;
+    std::vector<GeoUDIMSpan> spans;
+    for (const SceneUVMesh& mesh : _source.meshes) {
+        spans.insert(spans.end(), mesh.data.udimSpans.begin(), mesh.data.udimSpans.end());
+    }
+    _spans = geoMergeUDIMSpans(std::move(spans));
 }
 
 const SceneUVSource&
@@ -394,13 +482,15 @@ SceneUVView::isPending() const
 }
 
 bool
-SceneUVView::setSelection(const std::vector<std::string>& paths)
+SceneUVView::setSelection(const std::vector<std::string>& stagePaths,
+                          const std::vector<std::string>& nativePaths)
 {
-    if (paths == _selection) {
+    if ((stagePaths == _stageSelection) && (nativePaths == _nativeSelection)) {
         return false;
     }
-    _selection = paths;
-    _meshesDirty = true;
+    _stageSelection = stagePaths;
+    _nativeSelection = nativePaths;
+    _highlightDirty = true;
 
     return true;
 }
@@ -410,7 +500,7 @@ SceneUVView::setStretchMode(SceneUVStretchEnum mode)
 {
     if (mode != _stretchMode) {
         _stretchMode = mode;
-        _meshesDirty = true;
+        _stretchDirty = true;
     }
 }
 
@@ -481,17 +571,14 @@ SceneUVView::frameTiles(int width,
                         int height)
 {
     double umin = 0., vmin = 0., umax = 1., vmax = 1.;
-    const std::vector<std::int32_t> tiles = getOccupiedTiles();
-    if (!tiles.empty()) {
+    if (!_spans.empty()) {
         umin = vmin = 1e30;
         umax = vmax = -1e30;
-        for (std::int32_t tile : tiles) {
-            int uTile = 0, vTile = 0;
-            udimTile(tile, &uTile, &vTile);
-            umin = std::min(umin, double(uTile));
-            vmin = std::min(vmin, double(vTile));
-            umax = std::max(umax, double(uTile + 1));
-            vmax = std::max(vmax, double(vTile + 1));
+        for (const GeoUDIMSpan& span : _spans) {
+            umin = std::min(umin, double(span.uTile));
+            vmin = std::min(vmin, double(span.vFirst));
+            umax = std::max(umax, double(span.uTile) + 1.);
+            vmax = std::max(vmax, double(span.vLast) + 1.);
         }
     }
     _centreU = (umin + umax) * 0.5;
@@ -508,17 +595,10 @@ SceneUVView::isFramed() const
     return _framed;
 }
 
-std::vector<std::int32_t>
-SceneUVView::getOccupiedTiles() const
+const std::vector<GeoUDIMSpan>&
+SceneUVView::getOccupiedSpans() const
 {
-    std::vector<std::int32_t> tiles;
-    for (const SceneUVMesh& mesh : _source.meshes) {
-        tiles.insert(tiles.end(), mesh.data.udimTiles.begin(), mesh.data.udimTiles.end());
-    }
-    std::sort(tiles.begin(), tiles.end());
-    tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
-
-    return tiles;
+    return _spans;
 }
 
 std::size_t
@@ -565,35 +645,15 @@ SceneUVView::ensureProgram()
     if (_programFailed) {
         return false;
     }
-    const GLuint vertex = compileStage(GL_VERTEX_SHADER, kUVVertexShader);
-    const GLuint fragment = compileStage(GL_FRAGMENT_SHADER, kUVFragmentShader);
-    GLint linked = GL_FALSE;
-    GLuint program = 0;
-    if (vertex && fragment) {
-        program = glCreateProgram();
-        glAttachShader(program, vertex);
-        glAttachShader(program, fragment);
-        glLinkProgram(program);
-        glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    }
-    if (vertex) {
-        glDeleteShader(vertex);
-    }
-    if (fragment) {
-        glDeleteShader(fragment);
-    }
-    if (linked != GL_TRUE) {
-        if (program) {
-            glDeleteProgram(program);
-        }
+    _program = linkProgram(kUVVertexShader, kUVFragmentShader);
+    if (!_program) {
         // A driver that refuses the shaders once refuses them every frame.
         _programFailed = true;
 
         return false;
     }
-    _program = program;
-    makeVertexArray(&_wireVao, &_wireBuffer);
-    makeVertexArray(&_faceVao, &_faceBuffer);
+    makeMeshVertexArray(&_wireVao, &_wireBuffer);
+    makeMeshVertexArray(&_faceVao, &_faceBuffer);
     glGenBuffers(1, &_stretchBuffer);
     glBindVertexArray(_faceVao);
     glBindBuffer(GL_ARRAY_BUFFER, _stretchBuffer);
@@ -601,6 +661,8 @@ SceneUVView::ensureProgram()
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     makeVertexArray(&_gridVao, &_gridBuffer);
+    glGenBuffers(1, &_highlightBuffer);
+    glGenTextures(1, &_highlightTexture);
     _meshesDirty = true;
 
     return true;
@@ -614,46 +676,61 @@ SceneUVView::uploadMeshes()
         segments += mesh.data.segmentCount();
         triangles += mesh.data.triangleCount();
     }
-    std::vector<GLfloat> wire;
-    wire.reserve(segments * 2 * kVertexFloats);
-    std::vector<GLfloat> faces;
-    faces.reserve(triangles * 3 * kVertexFloats);
-    std::vector<GLfloat> stretch;
-    if (_stretchMode != eSceneUVStretchOff) {
-        stretch.reserve(triangles * 3 * 3);
-    }
-    std::vector<char> partHighlighted;
+    std::vector<MeshVertex> wire;
+    wire.reserve(segments * 2);
+    std::vector<MeshVertex> faces;
+    faces.reserve(triangles * 3);
+    _partOffsets.clear();
+    _partCount = 0;
     for (const SceneUVMesh& mesh : _source.meshes) {
-        const std::size_t parts = std::max<std::size_t>(1, mesh.partPaths.size());
-        partHighlighted.assign(parts, 0);
-        for (std::size_t part = 0; part < parts; ++part) {
-            const std::string& path = mesh.partPaths.empty() ? mesh.path : mesh.partPaths[part];
-            for (const std::string& selected : _selection) {
-                if (underPath(path, selected)) {
-                    partHighlighted[part] = 1;
-                    break;
-                }
+        const std::size_t offset = _partCount;
+        const std::size_t parts = mesh.facePart.empty() ? 1 : std::max<std::size_t>(1, mesh.partPaths.size());
+        _partOffsets.push_back(offset);
+        _partCount += parts;
+        const auto partOf = [&mesh, offset, parts](std::int32_t face) -> GLint {
+            if (mesh.facePart.empty()) {
+                return GLint(offset);
             }
-        }
-        const auto tagOf = [&mesh, &partHighlighted](std::int32_t face) {
-            std::int32_t part = 0;
-            if (!mesh.facePart.empty()) {
-                part = ((face >= 0) && (std::size_t(face) < mesh.facePart.size())) ? mesh.facePart[face] : -1;
-            }
+            const std::int32_t part = ((face >= 0) && (std::size_t(face) < mesh.facePart.size())) ? mesh.facePart[face] : -1;
 
-            return ((part >= 0) && (std::size_t(part) < partHighlighted.size()) && partHighlighted[part]) ? 1.f : 0.f;
+            return ((part >= 0) && (std::size_t(part) < parts)) ? GLint(offset + std::size_t(part)) : -1;
         };
         const GeoUVViewData& data = mesh.data;
         for (std::size_t i = 0; i < data.segmentCount(); ++i) {
-            const GLfloat tag = tagOf(data.segmentFace[i]);
-            const float* s = &data.segments[i * 4];
-            wire.insert(wire.end(), { s[0], s[1], tag, s[2], s[3], tag });
+            const GLint part = partOf(data.segmentFace[i]);
+            const float* q = &data.segments[i * 4];
+            wire.push_back(MeshVertex { q[0], q[1], part });
+            wire.push_back(MeshVertex { q[2], q[3], part });
         }
         for (std::size_t i = 0; i < data.triangleCount(); ++i) {
-            const GLfloat tag = tagOf(data.triangleFace[i]);
+            const GLint part = partOf(data.triangleFace[i]);
             const float* t = &data.triangles[i * 6];
-            faces.insert(faces.end(), { t[0], t[1], tag, t[2], t[3], tag, t[4], t[5], tag });
-            if (_stretchMode != eSceneUVStretchOff) {
+            for (int k = 0; k < 3; ++k) {
+                faces.push_back(MeshVertex { t[k * 2], t[k * 2 + 1], part });
+            }
+        }
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, _wireBuffer);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(wire.size() * sizeof(MeshVertex)), wire.empty() ? nullptr : wire.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, _faceBuffer);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(faces.size() * sizeof(MeshVertex)), faces.empty() ? nullptr : faces.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    _wireVertices = GLsizei(wire.size());
+    _faceVertices = GLsizei(faces.size());
+    _meshesDirty = false;
+    _stretchDirty = true;
+    _highlightDirty = true;
+} // SceneUVView::uploadMeshes
+
+void
+SceneUVView::uploadStretch()
+{
+    std::vector<GLfloat> stretch;
+    if (_stretchMode != eSceneUVStretchOff) {
+        stretch.reserve(std::size_t(_faceVertices) * 3);
+        for (const SceneUVMesh& mesh : _source.meshes) {
+            const GeoUVViewData& data = mesh.data;
+            for (std::size_t i = 0; i < data.triangleCount(); ++i) {
                 GeoStretchColor c;
                 c.r = c.g = c.b = 0.5f;
                 if (_stretchMode == eSceneUVStretchArea) {
@@ -669,17 +746,52 @@ SceneUVView::uploadMeshes()
             }
         }
     }
-    glBindBuffer(GL_ARRAY_BUFFER, _wireBuffer);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(wire.size() * sizeof(GLfloat)), wire.empty() ? nullptr : wire.data(), GL_STATIC_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, _faceBuffer);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(faces.size() * sizeof(GLfloat)), faces.empty() ? nullptr : faces.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, _stretchBuffer);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(stretch.size() * sizeof(GLfloat)), stretch.empty() ? nullptr : stretch.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
-    _wireVertices = GLsizei(wire.size() / kVertexFloats);
-    _faceVertices = GLsizei(faces.size() / kVertexFloats);
-    _meshesDirty = false;
-} // SceneUVView::uploadMeshes
+    _stretchDirty = false;
+}
+
+void
+SceneUVView::uploadHighlight()
+{
+    // A buffer texture needs storage even when no part is drawn.
+    std::vector<std::uint8_t> flags(std::max<std::size_t>(1, _partCount), 0);
+    const auto selected = [](const std::string& path,
+                             const std::vector<std::string>& selection) {
+        for (const std::string& entry : selection) {
+            if (underPath(path, entry)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    for (std::size_t m = 0; (m < _source.meshes.size()) && (m < _partOffsets.size()); ++m) {
+        const SceneUVMesh& mesh = _source.meshes[m];
+        const std::vector<std::string>& selection = mesh.nativeConvert ? _nativeSelection : _stageSelection;
+        if (selection.empty()) {
+            continue;
+        }
+        std::uint8_t* meshFlags = &flags[_partOffsets[m]];
+        if (mesh.facePart.empty()) {
+            bool on = selected(mesh.path, selection);
+            for (std::size_t i = 0; !on && (i < mesh.partPaths.size()); ++i) {
+                on = selected(mesh.partPaths[i], selection);
+            }
+            meshFlags[0] = on ? 255 : 0;
+            continue;
+        }
+        const std::size_t parts = std::max<std::size_t>(1, mesh.partPaths.size());
+        for (std::size_t part = 0; part < parts; ++part) {
+            meshFlags[part] = selected(mesh.partPaths.empty() ? mesh.path : mesh.partPaths[part], selection) ? 255 : 0;
+        }
+    }
+    glBindBuffer(GL_TEXTURE_BUFFER, _highlightBuffer);
+    glBufferData(GL_TEXTURE_BUFFER, GLsizeiptr(flags.size()), flags.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
+    _highlightDirty = false;
+}
 
 void
 SceneUVView::setTransform(int width,
@@ -705,7 +817,23 @@ SceneUVView::draw(int width,
     if (_meshesDirty) {
         uploadMeshes();
     }
+    if (_stretchDirty) {
+        uploadStretch();
+    }
+    if (_highlightDirty) {
+        uploadHighlight();
+    }
+    GLint activeUnit = GL_TEXTURE0;
+    GLint boundBufferTexture = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glActiveTexture(GL_TEXTURE0 + kHighlightUnit);
+    glGetIntegerv(GL_TEXTURE_BINDING_BUFFER, &boundBufferTexture);
+    glBindTexture(GL_TEXTURE_BUFFER, _highlightTexture);
+    glTexBuffer(GL_TEXTURE_BUFFER, GL_R8, _highlightBuffer);
+    glActiveTexture(GLenum(activeUnit));
     glUseProgram(_program);
+    glUniform1i(glGetUniformLocation(_program, "highlight"), kHighlightUnit);
+    glUniform1i(glGetUniformLocation(_program, "partTags"), 0);
     setTransform(width, height);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -718,6 +846,9 @@ SceneUVView::draw(int width,
     glDisable(GL_BLEND);
     glBindVertexArray(0);
     glUseProgram(0);
+    glActiveTexture(GL_TEXTURE0 + kHighlightUnit);
+    glBindTexture(GL_TEXTURE_BUFFER, GLuint(boundBufferTexture));
+    glActiveTexture(GLenum(activeUnit));
 }
 
 void
@@ -738,13 +869,31 @@ SceneUVView::drawGrid(int width,
         }
     }
     const GLsizei minorVertices = GLsizei(lines.size() / kVertexFloats);
-    for (std::int32_t tile : getOccupiedTiles()) {
-        int uTile = 0, vTile = 0;
-        udimTile(tile, &uTile, &vTile);
-        pushLine(&lines, uTile, vTile, uTile + 1, vTile);
-        pushLine(&lines, uTile + 1, vTile, uTile + 1, vTile + 1);
-        pushLine(&lines, uTile + 1, vTile + 1, uTile, vTile + 1);
-        pushLine(&lines, uTile, vTile + 1, uTile, vTile);
+    // Each run's outline, and the borders between its tiles where they are few enough on screen to
+    // tell apart; work follows what is in view, not how many tiles are occupied.
+    const bool tileBorders = (v1 - v0) <= kMaxGridLines;
+    for (const GeoUDIMSpan& span : _spans) {
+        const double u = span.uTile;
+        const double first = span.vFirst;
+        const double last = double(span.vLast) + 1.;
+        if ((u + 1. < range[0]) || (u > range[2]) || (last < range[1]) || (first > range[3])) {
+            continue;
+        }
+        const double bottom = std::max(first, v0);
+        const double top = std::min(last, v1);
+        pushLine(&lines, u, bottom, u, top);
+        pushLine(&lines, u + 1., bottom, u + 1., top);
+        if (first >= v0) {
+            pushLine(&lines, u, first, u + 1., first);
+        }
+        if (last <= v1) {
+            pushLine(&lines, u, last, u + 1., last);
+        }
+        if (tileBorders) {
+            for (double v = bottom + 1.; v < top; v += 1.) {
+                pushLine(&lines, u, v, u + 1., v);
+            }
+        }
     }
     const GLsizei occupiedVertices = GLsizei(lines.size() / kVertexFloats) - minorVertices;
     pushLine(&lines, 0., 0., 1., 0.);
@@ -852,7 +1001,9 @@ SceneUVView::drawTexture(int width,
     glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), GLfloat(_textureOpacity));
     glBindTexture(GL_TEXTURE_2D, _textureId);
     glBindVertexArray(_textureVao);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, GLuint(boundTexture));
     glActiveTexture(GLenum(activeUnit));
@@ -868,6 +1019,7 @@ SceneUVView::drawFaces()
     glUniform4f(glGetUniformLocation(_program, "colour"), 0.6f, 0.65f, 0.75f, 0.08f);
     glUniform4f(glGetUniformLocation(_program, "tagColour"), 1.f, 0.6f, 0.2f, 0.2f);
     glUniform1f(glGetUniformLocation(_program, "stretchMix"), (_stretchMode != eSceneUVStretchOff) ? 1.f : 0.f);
+    glUniform1i(glGetUniformLocation(_program, "partTags"), 1);
     glBindVertexArray(_faceVao);
     if (_stretchMode != eSceneUVStretchOff) {
         glEnableVertexAttribArray(2);
@@ -886,6 +1038,7 @@ SceneUVView::drawWireframe()
     }
     glUniform4f(glGetUniformLocation(_program, "colour"), 0.78f, 0.8f, 0.85f, 1.f);
     glUniform4f(glGetUniformLocation(_program, "tagColour"), 1.f, 0.62f, 0.22f, 1.f);
+    glUniform1i(glGetUniformLocation(_program, "partTags"), 1);
     glBindVertexArray(_wireVao);
     glDrawArrays(GL_LINES, 0, _wireVertices);
 }
@@ -899,6 +1052,7 @@ SceneUVView::drawPoints()
     glPointSize(kPointPixels);
     glUniform4f(glGetUniformLocation(_program, "colour"), 0.45f, 0.85f, 1.f, 1.f);
     glUniform4f(glGetUniformLocation(_program, "tagColour"), 1.f, 0.85f, 0.4f, 1.f);
+    glUniform1i(glGetUniformLocation(_program, "partTags"), 1);
     glBindVertexArray(_wireVao);
     glDrawArrays(GL_POINTS, 0, _wireVertices);
     glPointSize(1.f);
@@ -915,19 +1069,25 @@ SceneUVView::paintOverlay(QPainter& painter,
     const auto toY = [this, height](double v) {
         return height * 0.5 - (v - _centreV) * _pixelsPerUnit;
     };
-    const std::vector<std::int32_t> tiles = getOccupiedTiles();
     if (_pixelsPerUnit >= kMinLabelledTilePixels) {
         painter.setPen(QColor(200, 200, 205));
         const int ascent = painter.fontMetrics().ascent();
-        for (std::int32_t tile : tiles) {
-            int uTile = 0, vTile = 0;
-            udimTile(tile, &uTile, &vTile);
-            const double x = toX(uTile);
-            const double y = toY(vTile + 1);
-            if ((x + _pixelsPerUnit < 0.) || (x > width) || (y + _pixelsPerUnit < 0.) || (y > height)) {
+        double range[4];
+        visibleRange(width, height, range);
+        for (const GeoUDIMSpan& span : _spans) {
+            const double x = toX(span.uTile);
+            if ((x + _pixelsPerUnit < 0.) || (x > width)) {
                 continue;
             }
-            painter.drawText(QPointF(x + 4., y + 4. + ascent), QString::number(tile));
+            const double first = std::max(double(span.vFirst), std::floor(range[1]));
+            const double last = std::min(double(span.vLast), std::ceil(range[3]));
+            for (double v = first; v <= last; v += 1.) {
+                const double y = toY(v + 1.);
+                if ((y + _pixelsPerUnit < 0.) || (y > height)) {
+                    continue;
+                }
+                painter.drawText(QPointF(x + 4., y + 4. + ascent), QString::number(geoUDIMTileNumber(span.uTile, int(v))));
+            }
         }
     }
     if (_pending || (getTriangleCount() > 0)) {
@@ -962,8 +1122,11 @@ SceneUVView::releaseGL(bool current)
         if (_textureVao) {
             glDeleteVertexArrays(1, &_textureVao);
         }
+        if (_highlightTexture) {
+            glDeleteTextures(1, &_highlightTexture);
+        }
         const GLuint arrays[] = { _wireVao, _faceVao, _gridVao };
-        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer };
+        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer, _highlightBuffer };
         for (GLuint vao : arrays) {
             if (vao) {
                 glDeleteVertexArrays(1, &vao);
@@ -983,7 +1146,8 @@ SceneUVView::releaseGL(bool current)
     _textureVao = 0;
     _textureUploaded = 0;
     _wireVao = _faceVao = _gridVao = 0;
-    _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = 0;
+    _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = _highlightBuffer = 0;
+    _highlightTexture = 0;
     _wireVertices = _faceVertices = 0;
     _meshesDirty = true;
 }

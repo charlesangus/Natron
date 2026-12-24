@@ -932,6 +932,10 @@ public:
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
+    // The processor render() applies, built once per change of config, colour space, display, view
+    // or look; null when the sRGB encoding is applied instead.
+    OCIO_NAMESPACE::ConstProcessorRcPtr getDisplayProcessor() const;
+
     // The ground grid, drawn over the scene by default.
     void setShowGrid(bool show);
 
@@ -1071,16 +1075,18 @@ public:
     std::vector<std::string> getStageCameraPaths() const;
 
     /**
-     * @brief The uv layouts of the stage's meshes at the current time, read from the texcoord
-     * primvar sceneUVChooseAttribute() picks of @p chosen among those the meshes have, which go to
-     * @p names. Meshes at or under @p skipUnder are left out. Takes the viewer lock shared only to
-     * copy the arrays, so a heavy stage holds up syncs no longer than reading them takes. Not for
-     * the main thread.
+     * @brief The uv layouts of the stage's meshes at the current time, instances included, read
+     * from the texcoord primvar sceneUVSourceAttribute() picks of @p chosen among those the meshes
+     * have, while other sources offer @p otherNames. Meshes at or under @p skipUnder are left out.
+     * When no change notice that could touch what @p previous read has come since, nor a new time
+     * for values that vary with time, the read is marked unchanged and walks nothing. Takes the
+     * viewer lock shared only to copy the arrays, so a heavy stage holds up syncs no longer than
+     * reading them takes. Not for the main thread.
      **/
-    std::vector<SceneUVMesh> readUVMeshes(const std::string& chosen,
-                                          const std::string& skipUnder,
-                                          std::vector<std::string>* names,
-                                          std::string* attribute) const;
+    SceneUVStageRead readUVMeshes(const std::string& chosen,
+                                  const std::vector<std::string>& otherNames,
+                                  const std::string& skipUnder,
+                                  const SceneUVStageRead& previous) const;
 
     /**
      * @brief Looks through the UsdGeomCamera prim at path, or through the free camera if path is
@@ -1119,6 +1125,13 @@ public:
     void setSelectedPrims(const std::vector<std::string>& paths);
 
     const std::vector<std::string>& getSelectedPrims() const;
+
+    /**
+     * @brief getSelectedPrims() as paths of @p convert's own: mapped out of the namespace the
+     * viewer serves it under when it serves this convert, as they are otherwise. A selected
+     * ancestor of all of it maps to the absolute root.
+     **/
+    std::vector<std::string> getSelectedPrimsIn(const std::shared_ptr<const GeoUsdConvert>& convert) const;
 
     // The values of an op whose handles the viewer draws over the scene: a translate, rotate
     // (degrees, in rotateOrder, a SceneRotateOrderEnum), scale and pivot, authored as opName on

@@ -92,9 +92,10 @@ TEST(GeoUVView, GridVertexUVsGiveSharedEdgesOnceAndTwoTiles)
     EXPECT_EQ(8u, data.triangleCount());
     EXPECT_EQ(data.segmentCount() * 4, data.segments.size());
     EXPECT_EQ(data.triangleCount() * 6, data.triangles.size());
-    ASSERT_EQ(2u, data.udimTiles.size());
-    EXPECT_EQ(1001, data.udimTiles[0]);
-    EXPECT_EQ(1002, data.udimTiles[1]);
+    const std::vector<std::int32_t> tiles = geoUDIMTileNumbers(data.udimSpans);
+    ASSERT_EQ(2u, tiles.size());
+    EXPECT_EQ(1001, tiles[0]);
+    EXPECT_EQ(1002, tiles[1]);
     for (std::int32_t face : data.triangleFace) {
         EXPECT_TRUE(face >= 0 && face < 4);
     }
@@ -104,7 +105,7 @@ TEST(GeoUVView, PointUVsAreUsedWhenThereIsNoVertexOne)
 {
     const GeoUVViewData data = geoExtractUVView(grid(true, true));
     EXPECT_EQ(12u, data.segmentCount());
-    EXPECT_EQ(2u, data.udimTiles.size());
+    EXPECT_EQ(2u, geoUDIMTileNumbers(data.udimSpans).size());
 }
 
 TEST(GeoUVView, EmptyWithoutTheAttribute)
@@ -112,7 +113,7 @@ TEST(GeoUVView, EmptyWithoutTheAttribute)
     EXPECT_TRUE(geoExtractUVView(grid(false)).empty());
     EXPECT_TRUE(geoExtractUVView(grid(true), "missing").empty());
     EXPECT_EQ(0u, geoExtractUVView(grid(false)).segmentCount());
-    EXPECT_TRUE(geoExtractUVView(grid(false)).udimTiles.empty());
+    EXPECT_TRUE(geoExtractUVView(grid(false)).udimSpans.empty());
 }
 
 TEST(GeoUVView, ListsFloatVertexAndPointAttributes)
@@ -153,9 +154,10 @@ TEST(GeoUVView, IndexedFaceVaryingStAcrossTwoTiles)
     const GeoUVViewData data = geoExtractUVView(mesh.input(eGeoUVInterpolationFaceVarying, true));
     EXPECT_EQ(7u, data.segmentCount());
     EXPECT_EQ(4u, data.triangleCount());
-    ASSERT_EQ(2u, data.udimTiles.size());
-    EXPECT_EQ(1001, data.udimTiles[0]);
-    EXPECT_EQ(1002, data.udimTiles[1]);
+    const std::vector<std::int32_t> tiles = geoUDIMTileNumbers(data.udimSpans);
+    ASSERT_EQ(2u, tiles.size());
+    EXPECT_EQ(1001, tiles[0]);
+    EXPECT_EQ(1002, tiles[1]);
 }
 
 TEST(GeoUVView, PointInterpolationReadsByPointIndex)
@@ -163,7 +165,57 @@ TEST(GeoUVView, PointInterpolationReadsByPointIndex)
     UsdLikeMesh mesh;
     const GeoUVViewData data = geoExtractUVView(mesh.input(eGeoUVInterpolationPoint, false));
     EXPECT_EQ(7u, data.segmentCount());
-    EXPECT_EQ(2u, data.udimTiles.size());
+    EXPECT_EQ(2u, geoUDIMTileNumbers(data.udimSpans).size());
+}
+
+TEST(GeoUVView, IndexedPointInterpolationReadsThroughTheIndices)
+{
+    UsdLikeMesh mesh;
+    // The rows of st in reverse, each point indexing its row back.
+    std::vector<float> reversed;
+    for (int row = 5; row >= 0; --row) {
+        reversed.push_back(mesh.st[std::size_t(row) * 2]);
+        reversed.push_back(mesh.st[std::size_t(row) * 2 + 1]);
+    }
+    const std::vector<std::int32_t> pointRows { 5, 4, 3, 2, 1, 0 };
+    GeoUVMeshInput in = mesh.input(eGeoUVInterpolationPoint, false);
+    in.values = reversed;
+    in.indices = pointRows;
+    const GeoUVViewData data = geoExtractUVView(in);
+    ASSERT_EQ(7u, data.segmentCount());
+    EXPECT_EQ(0.f, data.segments[0]);
+    EXPECT_EQ(0.f, data.segments[1]);
+    EXPECT_EQ(1.f, data.segments[2]);
+    EXPECT_EQ(0.f, data.segments[3]);
+    EXPECT_EQ(2u, geoUDIMTileNumbers(data.udimSpans).size());
+}
+
+TEST(GeoUVView, TallFaceIsOneSpanPerColumn)
+{
+    const std::int32_t counts[1] = { 3 };
+    const std::int32_t indices[3] = { 0, 1, 2 };
+    const float uv[6] = { 0.5f, 0.f, 1.5f, 0.f, 0.5f, 1e6f };
+    GeoUVMeshInput in;
+    in.faceVertexCounts = counts;
+    in.faceVertexIndices = indices;
+    in.values = uv;
+    const GeoUVViewData data = geoExtractUVView(in);
+    ASSERT_EQ(2u, data.udimSpans.size());
+    EXPECT_EQ(0, data.udimSpans[0].uTile);
+    EXPECT_EQ(1, data.udimSpans[1].uTile);
+    for (const GeoUDIMSpan& span : data.udimSpans) {
+        EXPECT_EQ(0, span.vFirst);
+        EXPECT_EQ(999999, span.vLast);
+    }
+}
+
+TEST(GeoUVView, MergeUDIMSpansJoinsOverlappingAndAbuttingRuns)
+{
+    const std::vector<GeoUDIMSpan> merged = geoMergeUDIMSpans({ { 1, 4, 6 }, { 0, 0, 2 }, { 1, 0, 3 }, { 0, 5, 5 }, { 0, 1, 1 } });
+    ASSERT_EQ(3u, merged.size());
+    EXPECT_TRUE(merged[0] == (GeoUDIMSpan { 0, 0, 2 }));
+    EXPECT_TRUE(merged[1] == (GeoUDIMSpan { 0, 5, 5 }));
+    EXPECT_TRUE(merged[2] == (GeoUDIMSpan { 1, 0, 6 }));
 }
 
 TEST(GeoUVView, OutOfRangeIndicesDropTheFaceAndNoValuesGivesEmpty)
@@ -218,14 +270,30 @@ TEST(GeoUVView, IsometricUVHasNoStretch)
     }
 }
 
-TEST(GeoUVView, NonUniformUVScaleKeepsMeanRatioButDistortsAngles)
+TEST(GeoUVView, NonUniformUVScaleDistortsAnglesAndAreaAgainstTheMean)
 {
-    const GeoUVViewData data = stretchQuad(2.f);
-    ASSERT_EQ(2u, data.triangleAreaRatio.size());
-    EXPECT_NEAR(1.f, data.triangleAreaRatio[0], 1e-4f);
-    EXPECT_NEAR(1.f, data.triangleAreaRatio[1], 1e-4f);
-    EXPECT_GT(data.triangleAngleDistortion[0], 1.f);
-    EXPECT_GT(data.triangleAngleDistortion[1], 1.f);
+    // Two unit quads in 3D; the second is laid out twice as wide in uv as the first.
+    const std::int32_t counts[2] = { 4, 4 };
+    const std::int32_t indices[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    const float uv[16] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f, 2.f, 0.f, 4.f, 0.f, 4.f, 1.f, 2.f, 1.f };
+    const float pos[24] = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f, 0.f,
+                            5.f, 0.f, 0.f, 6.f, 0.f, 0.f, 6.f, 1.f, 0.f, 5.f, 1.f, 0.f };
+    GeoUVMeshInput in;
+    in.faceVertexCounts = counts;
+    in.faceVertexIndices = indices;
+    in.values = uv;
+    in.positions = pos;
+    const GeoUVViewData data = geoExtractUVView(in);
+    ASSERT_EQ(4u, data.triangleAreaRatio.size());
+    ASSERT_EQ(4u, data.triangleAngleDistortion.size());
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_NEAR(1.f / 1.5f, data.triangleAreaRatio[i], 1e-4f);
+        EXPECT_NEAR(0.f, data.triangleAngleDistortion[i], 1e-2f);
+    }
+    for (std::size_t i = 2; i < 4; ++i) {
+        EXPECT_NEAR(2.f / 1.5f, data.triangleAreaRatio[i], 1e-4f);
+        EXPECT_GT(data.triangleAngleDistortion[i], 1.f);
+    }
 }
 
 TEST(GeoUVView, AreaRatioIsRelativeToTheMeshAverage)
@@ -254,6 +322,16 @@ TEST(GeoUVView, DegenerateTrianglesGetFiniteValues)
         EXPECT_TRUE(std::isfinite(data.triangleAreaRatio[i]));
         EXPECT_TRUE(std::isfinite(data.triangleAngleDistortion[i]));
         EXPECT_EQ(kStretchDegenerateAreaRatio, data.triangleAreaRatio[i]);
+        EXPECT_EQ(kStretchDegenerateAngleDegrees, data.triangleAngleDistortion[i]);
+    }
+}
+
+TEST(GeoUVView, TriangleCollapsedInUVAloneIsFullyCompressed)
+{
+    const GeoUVViewData data = stretchQuad(0.f);
+    ASSERT_EQ(2u, data.triangleAreaRatio.size());
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(0.f, data.triangleAreaRatio[i]);
         EXPECT_EQ(kStretchDegenerateAngleDegrees, data.triangleAngleDistortion[i]);
     }
 }

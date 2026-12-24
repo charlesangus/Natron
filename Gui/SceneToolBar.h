@@ -88,11 +88,9 @@ private:
     QDoubleSpinBox* _uvTextureOpacity = nullptr;
     // The UV view's stretch metric menu: Off, Area, Angle.
     QToolButton* _uvStretch = nullptr;
-    // The checker on the meshes in 3D.
     QToolButton* _uvChecker = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
-    // The Space and Pivot menu buttons.
     std::vector<QToolButton*> _menuButtons;
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;

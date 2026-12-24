@@ -112,9 +112,6 @@ finite3(const P3& p)
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
 }
 
-// Bounds the tile loops against absurd uv values.
-const int kMaxVTile = 1000;
-
 class Builder {
 public:
     explicit Builder(bool withPositions)
@@ -153,7 +150,7 @@ public:
 
     GeoUVViewData finish()
     {
-        _out.udimTiles.assign(_tiles.begin(), _tiles.end());
+        _out.udimSpans = geoMergeUDIMSpans(std::move(_spans));
         if (_withPositions) {
             finishStretch();
         }
@@ -261,18 +258,22 @@ private:
             }
         }
         // A face ending exactly on a tile border does not occupy the next tile.
-        int first[2];
-        int last[2];
+        double first[2];
+        double last[2];
         for (int k = 0; k < 2; ++k) {
-            const double f = std::floor((double)lo[k]);
-            const double l = std::max(f, std::ceil((double)hi[k]) - 1.);
-            first[k] = (int)std::clamp(f, -1., 1e6);
-            last[k] = (int)std::clamp(l, -1., 1e6);
+            first[k] = std::floor((double)lo[k]);
+            last[k] = std::max(first[k], std::ceil((double)hi[k]) - 1.);
         }
-        for (int v = std::max(first[1], 0); v <= std::min(last[1], kMaxVTile); ++v) {
-            for (int u = std::max(first[0], 0); u <= std::min(last[0], 9); ++u) {
-                _tiles.insert(geoUDIMTileNumber(u, v));
-            }
+        // Past those tiles a uv has no UDIM number; the clamps keep the conversions to int defined.
+        const int uFirst = (int)std::clamp(first[0], 0., 10.);
+        const int uLast = (int)std::clamp(last[0], -1., 9.);
+        const int vFirst = (int)std::clamp(first[1], 0., (double)kGeoUDIMMaxVTile + 1.);
+        const int vLast = (int)std::clamp(last[1], -1., (double)kGeoUDIMMaxVTile);
+        if (vFirst > vLast) {
+            return;
+        }
+        for (int u = uFirst; u <= uLast; ++u) {
+            _spans.push_back(GeoUDIMSpan { u, vFirst, vLast });
         }
     }
 
@@ -281,17 +282,8 @@ private:
     std::vector<RawStretch> _raw;
     std::vector<bool> _degenerate3D;
     std::set<std::array<float, 4>> _seen;
-    std::set<std::int32_t> _tiles;
+    std::vector<GeoUDIMSpan> _spans;
 };
-
-bool
-isFloatTuple(const GeoAttribute& attribute,
-             int minTuple,
-             int maxTuple)
-{
-    return !attribute.isArray() && ((attribute.storage() == eGeoStorageFloat32) || (attribute.storage() == eGeoStorageFloat64))
-        && (attribute.tupleSize() >= minTuple) && (attribute.tupleSize() <= maxTuple);
-}
 
 UV
 readUV(const GeoAttribute& attribute,
@@ -304,6 +296,52 @@ readUV(const GeoAttribute& attribute,
     return { attribute.get<float>(offset, 0), attribute.get<float>(offset, 1) };
 }
 } // anonymous namespace
+
+std::vector<GeoUDIMSpan>
+geoMergeUDIMSpans(std::vector<GeoUDIMSpan> spans)
+{
+    std::sort(spans.begin(), spans.end(), [](const GeoUDIMSpan& a, const GeoUDIMSpan& b) {
+        return (a.uTile != b.uTile) ? (a.uTile < b.uTile) : (a.vFirst < b.vFirst);
+    });
+    std::vector<GeoUDIMSpan> merged;
+    for (const GeoUDIMSpan& span : spans) {
+        if (span.vFirst > span.vLast) {
+            continue;
+        }
+        if (!merged.empty() && (merged.back().uTile == span.uTile) && ((std::int64_t)span.vFirst <= (std::int64_t)merged.back().vLast + 1)) {
+            merged.back().vLast = std::max(merged.back().vLast, span.vLast);
+        } else {
+            merged.push_back(span);
+        }
+    }
+
+    return merged;
+}
+
+std::vector<std::int32_t>
+geoUDIMTileNumbers(const std::vector<GeoUDIMSpan>& spans)
+{
+    std::vector<std::int32_t> tiles;
+    for (const GeoUDIMSpan& span : spans) {
+        for (std::int64_t v = span.vFirst; v <= span.vLast; ++v) {
+            tiles.push_back(geoUDIMTileNumber(span.uTile, (int)v));
+        }
+    }
+    std::sort(tiles.begin(), tiles.end());
+
+    return tiles;
+}
+
+bool
+geoIsUVAttribute(const GeoAttribute& attribute)
+{
+    // Standard attributes that are float vectors but never texture coordinates.
+    static const std::array<std::string, 4> notUV = { GeoDetail::kPositionName, "N", kGeoParticleAttrColour, kGeoParticleAttrVelocity };
+
+    return !attribute.isArray() && ((attribute.storage() == eGeoStorageFloat32) || (attribute.storage() == eGeoStorageFloat64))
+        && (attribute.tupleSize() >= 2) && (attribute.tupleSize() <= 3)
+        && (std::find(notUV.begin(), notUV.end(), attribute.name()) == notUV.end());
+}
 
 GeoStretchColor
 geoStretchAreaColor(float areaRatio)
@@ -423,11 +461,11 @@ geoExtractUVView(const GeoDetail& detail,
 {
     const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, uvAttribute);
     bool onPoints = false;
-    if (!uv || !isFloatTuple(*uv, 2, 4)) {
+    if (!uv || !geoIsUVAttribute(*uv)) {
         uv = detail.findAttribute(eGeoAttribClassPoint, uvAttribute);
         onPoints = true;
     }
-    if (!uv || !isFloatTuple(*uv, 2, 4)) {
+    if (!uv || !geoIsUVAttribute(*uv)) {
         return GeoUVViewData();
     }
 
@@ -456,14 +494,12 @@ geoExtractUVView(const GeoDetail& detail,
 std::vector<std::string>
 geoUVAttributeNames(const GeoDetail& detail)
 {
-    // Standard attributes that are float vectors but never texture coordinates.
-    static const std::array<std::string, 4> notUV = { GeoDetail::kPositionName, "N", kGeoParticleAttrColour, kGeoParticleAttrVelocity };
     std::vector<std::string> names;
     for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint }) {
         const std::size_t n = detail.attributeCount(cls);
         for (std::size_t i = 0; i < n; ++i) {
             const GeoAttribute& a = detail.attribute(cls, i);
-            if (!isFloatTuple(a, 2, 3) || std::find(notUV.begin(), notUV.end(), a.name()) != notUV.end()) {
+            if (!geoIsUVAttribute(a)) {
                 continue;
             }
             if (std::find(names.begin(), names.end(), a.name()) == names.end()) {

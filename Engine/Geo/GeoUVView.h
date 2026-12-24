@@ -85,6 +85,27 @@ GeoStretchColor geoStretchAreaColor(float areaRatio);
 GeoStretchColor geoStretchAngleColor(float angleDegrees);
 
 /**
+ * @brief The UDIM tiles uTile, vFirst to vLast of one column (u in [0, 10)), inclusive. A list of
+ * them is ascending by uTile then vFirst, and runs of a column neither overlap nor abut.
+ **/
+struct GeoUDIMSpan {
+    int uTile = 0;
+    int vFirst = 0;
+    int vLast = 0;
+
+    bool operator==(const GeoUDIMSpan& other) const = default;
+};
+
+// The highest v tile a UDIM number held in an int32 can name.
+constexpr int kGeoUDIMMaxVTile = (2147483647 - 1010) / 10;
+
+/** @brief @p spans merged into one list as GeoUDIMSpan describes, whatever their order and overlaps. */
+std::vector<GeoUDIMSpan> geoMergeUDIMSpans(std::vector<GeoUDIMSpan> spans);
+
+/** @brief The UDIM numbers of every tile of @p spans, ascending. */
+std::vector<std::int32_t> geoUDIMTileNumbers(const std::vector<GeoUDIMSpan>& spans);
+
+/**
  * @brief The uv layout of a mesh, ready to upload. Faces with fewer than three corners, with a
  * corner whose uv or index is out of range, or with a non-finite uv are left out. A face id is
  * the primitive offset for a detail and the face index for a GeoUVMeshInput.
@@ -100,11 +121,14 @@ struct GeoUVViewData {
     // Per triangle, only filled when 3D positions were available (otherwise both are empty).
     // Area ratio is (uv area / 3D area) over the mesh's total uv area / total 3D area, so 1 means
     // no area distortion; angle distortion is the largest absolute difference in degrees between
-    // a corner angle in 3D and in uv. A degenerate triangle gets the kStretchDegenerate* values.
+    // a corner angle in 3D and in uv. A triangle degenerate in 3D gets kStretchDegenerateAreaRatio,
+    // one degenerate in uv alone an area ratio of 0, fully compressed; either gets
+    // kStretchDegenerateAngleDegrees.
     std::vector<float> triangleAreaRatio;
     std::vector<float> triangleAngleDistortion;
-    // Ascending UDIM numbers (1001 + u_tile + 10 * v_tile) whose tile a face's uv bounds touch.
-    std::vector<std::int32_t> udimTiles;
+    // The UDIM tiles a face's uv bounds touch, as runs of a column, so that a face spanning many
+    // tiles costs one run per column it crosses rather than one entry per tile.
+    std::vector<GeoUDIMSpan> udimSpans;
 
     std::size_t segmentCount() const
     {
@@ -127,12 +151,18 @@ GeoUVViewData geoExtractUVView(const GeoUVMeshInput& mesh);
 /**
  * @brief Reads uv from a vertex attribute named @p uvAttribute, or from the point attribute of
  * that name when there is no vertex one. Only live polygons are read. Empty when the attribute
- * is missing or has fewer than two float components.
+ * is missing or geoIsUVAttribute() refuses it.
  **/
 GeoUVViewData geoExtractUVView(const GeoDetail& detail,
                                const std::string& uvAttribute = "uv");
 
-/** @brief Names of non-array float attributes with two or three components, vertex ones first, each once. */
+/**
+ * @brief Whether @p attribute can hold uv: non-array float with two or three components, and none
+ * of the standard position, normal, colour and velocity attributes.
+ **/
+bool geoIsUVAttribute(const GeoAttribute& attribute);
+
+/** @brief Names of the vertex and point attributes geoIsUVAttribute() accepts, vertex ones first, each once. */
 std::vector<std::string> geoUVAttributeNames(const GeoDetail& detail);
 
 /** @brief 1001 + u_tile + 10 * v_tile, or 0 when the tile is outside the UDIM range (u in [0, 10), v >= 0). */

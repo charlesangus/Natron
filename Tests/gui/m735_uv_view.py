@@ -1,4 +1,4 @@
-"""UV view in the scene viewport (M735 - UV View Display).
+"""UV view in the scene viewport.
 
 Graph: GeoPrimitive (a card with a 4x4 grid of faces) into GeoUVProject (uv) into a second
 GeoUVProject (uv2) into Viewer1. Then it:
@@ -208,7 +208,9 @@ try:
                 and prop("natronSceneUVPending") is False)
 
     def tiles():
-        return [int(t) for t in prop("natronSceneUVTiles", [])]
+        return sorted(1001 + int(u) + 10 * v
+                      for u, first, last in prop("natronSceneUVTileSpans", [])
+                      for v in range(int(first), int(last) + 1))
 
     def uv_view():
         value = prop("natronSceneUVView")

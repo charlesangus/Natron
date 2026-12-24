@@ -25,6 +25,7 @@
 
 #include "NodePrivate.h"
 
+#include <optional>
 #include <set>
 
 #include <QCoreApplication>
@@ -822,15 +823,21 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
+        NodeGroup* isGrp = dynamic_cast<NodeGroup*>(_imp->effect.get());
         // The watcher ends the destroy from the event loop once the node's own processing has
         // quit, which no render reading through the node waits on: left to then, a solve or a
         // playback goes on over the old graph. Taking the node out now stops and restarts them as
         // deleting it from the graph does.
         if (isActivated() && qApp && (QThread::currentThread() == qApp->thread()) && destroyLeavesGraphRunning()) {
+            // Only the group itself reconnects, before its nodes go, so no output their walks could
+            // reach is added after one of them walked: they can share what each visited.
+            std::optional<RemovalBatch> removalBatch;
+            if (isGrp) {
+                removalBatch.emplace();
+            }
             deactivate(NodesList(), true, autoReconnect, true, false);
             notifyOutputsOfDeletion();
         }
-        NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;
         nodesToWatch.push_back( shared_from_this() );
         if (isGrp) {

@@ -6296,7 +6296,9 @@ void
 Node::abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart)
 {
     abortCooksStaleAfterEditDownstream();
-    // Found from the nodes a group or a paint tree's node is read through.
+    // getDownstreamOutputs() also goes through a pass-through group's input nodes and from a
+    // paint-tree node to its paint node's outputs, which the walk below does not follow, so the
+    // writers and viewers only reached that way are found here.
     std::list<ViewerInstance*> viewers;
     _imp->effect->abortWriterRendersReadingThis(&viewers);
     if (couldReachConnectedViewer()) {
@@ -6488,12 +6490,8 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         beingDestroyed = _imp->isBeingDestroyed;
     }
 
-    /// kill any thread it could have started
-    /// Commented-out: If we were to undo the deactivate we don't want all threads to be
-    /// exited, just exit them when the effect is really deleted instead
-    // quitAnyProcessing();
-    //  A current-frame render can only be asked for on the main thread, and a viewer's own render
-    //  has nothing to restart into.
+    // A current-frame render can only be asked for on the main thread, and a viewer's own render
+    // has nothing to restart into.
     std::vector<NodeWPtr> viewersToRestart;
     const bool restartViewers = qApp && (QThread::currentThread() == qApp->thread()) && !isEffectViewer();
     if (!beingDestroyed) {

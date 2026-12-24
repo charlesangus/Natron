@@ -37,6 +37,7 @@
 #include <QtCore/QString>
 #include <QtCore/QThread>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -596,18 +597,6 @@ GeoSolverEnd::postMessage(MessageTypeEnum type,
     QMutexLocker k(&_messageMutex);
 
     refreshLoopMessage(getNode(), type, message, &_posted);
-    _postedType = message.empty() ? eMessageTypeInfo : type;
-}
-
-void
-GeoSolverEnd::clearPostedError()
-{
-    QMutexLocker k(&_messageMutex);
-
-    if (_postedType == eMessageTypeError) {
-        refreshLoopMessage(getNode(), eMessageTypeInfo, std::string(), &_posted);
-        _postedType = eMessageTypeInfo;
-    }
 }
 
 void
@@ -783,6 +772,7 @@ GeoSolverEnd::cookFrame(const FrameSolve& solve,
             return failStep();
         }
         current = finished;
+        AbortPollHook::reached(kGeoSolverEndAbortPollLoop);
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
         if (solve.stopped()) {
@@ -942,8 +932,6 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     if (!startBegin) {
         return fail(tr("no begin node of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
     }
-    // A failure of this solve posts its own error again.
-    clearPostedError();
     const EffectInstancePtr source = startBegin->getInput(0);
     // Failed, or eStatusOK with *detail set; an abort posts no error.
     const auto evaluateSource = [&](double time,

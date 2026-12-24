@@ -669,8 +669,11 @@ refresh(const std::string& identifier,
     if (edited) {
         *edited = true;
     }
-    // Counted even when an edit below fails: the layer may be partly edited by then.
-    layerEdits.fetch_add(1);
+    // Counted on the way out, failed or not: a view that reads the count while the layer is half
+    // edited then still sees it move once the edit is done, and composes again.
+    struct CountEditOnExit {
+        ~CountEditOnExit() { layerEdits.fetch_add(1); }
+    } countEdit;
     options.inputScene = inputScene;
     const std::shared_ptr<GeoUsdConvert> after = std::make_shared<GeoUsdConvert>(detail, options);
     after->adoptUnchangedPartitions(*before);

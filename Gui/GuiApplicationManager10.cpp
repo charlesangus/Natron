@@ -1115,6 +1115,9 @@ GuiApplicationManager::populateShortcuts()
                     Qt::Key_G);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExpandGroup, kShortcutDescActionGraphExpandGroup, Qt::ControlModifier | Qt::AltModifier,
                     Qt::Key_G);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, kShortcutDescActionGraphCreateAnchor, Qt::AltModifier, Qt::Key_A);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, kShortcutDescActionGraphCreateAnchorLink, Qt::AltModifier, Qt::Key_L);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink, kShortcutDescActionGraphCreateLocalLink, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_L);
 
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectSelectedToLast, kShortcutDescActionGraphConnectSelectedToLast, Qt::NoModifier, Qt::Key_Y);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphConnectLastToSelected, kShortcutDescActionGraphConnectLastToSelected, Qt::ShiftModifier, Qt::Key_Y);

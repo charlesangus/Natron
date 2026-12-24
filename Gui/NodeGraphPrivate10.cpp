@@ -37,6 +37,7 @@
 
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Link.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/MissingPluginNode.h"
@@ -357,6 +358,12 @@ NodeGraphPrivate::restoreConnections(const std::list<Serialization::NodeSerializ
                 NodeCollection::connectNodes(index, foundInput->second, it->second->getNode());
             }
         }
+    }
+
+    // A Link copied without its anchor still names it by ID, and reconnects to it when it is live
+    // at the level the link lands in.
+    for (std::list<std::pair<std::string, NodeGuiPtr>>::const_iterator it = newNodes.begin(); it != newNodes.end(); ++it) {
+        ignore_result(Link::reconnectToAnchor(it->second->getNode()));
     }
 }
 

@@ -750,6 +750,21 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect( renameAction, SIGNAL(triggered()), this, SLOT(renameNode()) );
     editMenu->addAction(renameAction);
 
+    QAction* createAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor,
+                                                         kShortcutDescActionGraphCreateAnchor, editMenu);
+    QObject::connect(createAnchorAction, SIGNAL(triggered()), this, SLOT(createAnchor()));
+    editMenu->addAction(createAnchorAction);
+
+    QAction* createAnchorLinkAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink,
+                                                             kShortcutDescActionGraphCreateAnchorLink, editMenu);
+    QObject::connect(createAnchorLinkAction, SIGNAL(triggered()), this, SLOT(createAnchorLink()));
+    editMenu->addAction(createAnchorLinkAction);
+
+    QAction* createLocalLinkAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateLocalLink,
+                                                            kShortcutDescActionGraphCreateLocalLink, editMenu);
+    QObject::connect(createLocalLinkAction, SIGNAL(triggered()), this, SLOT(createLocalLink()));
+    editMenu->addAction(createLocalLinkAction);
+
     QAction* duplicateAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphDuplicate,
                                                       kShortcutDescActionGraphDuplicate, editMenu);
     editMenu->addAction(duplicateAction);

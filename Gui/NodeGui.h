@@ -778,15 +778,17 @@ public:
     static QPen missingPluginOutline();
 
     /**
-     * @brief Which item draws a node: a DotGui, a BackdropGui, a PortNodeGui, a VerticalNodeGui
-     * or a plain NodeGui.
+     * @brief Which item draws a node: a DotGui, a BackdropGui, an AnchorGui, a LinkGui, a
+     * PortNodeGui, a VerticalNodeGui or a plain NodeGui.
      **/
     enum StyleEnum {
         eStyleClassic = 0,
         eStylePorts,
         eStyleVertical,
         eStyleDot,
-        eStyleBackdrop
+        eStyleBackdrop,
+        eStyleAnchor,
+        eStyleLink
     };
 
     /**
@@ -841,6 +843,15 @@ protected:
     virtual bool mustAddResizeHandle() const { return false; }
 
     virtual bool wantsLabelWrap() const { return true; }
+
+    // Whether a tile whose label does not wrap still widens to fit it on one line.
+    virtual bool widensToUnwrappedLabel() const { return false; }
+
+    // The name the name item shows above the label; empty leaves the script name off the tile.
+    virtual QString tileName(const QString& scriptName) const { return scriptName; }
+
+    // How much larger than the application font the name item's text is drawn.
+    virtual double tileFontScale() const { return 1.; }
 
     // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
     virtual int bodyCornerRadius() const { return 0; }
@@ -1086,6 +1097,7 @@ public Q_SLOTS:
     void onParentMultiInstancePositionChanged(int x, int y);
 
     void refreshEdgesVisility();
+    void refreshLinkOutputsVisility();
 
     void onPreviewImageComputed();
 

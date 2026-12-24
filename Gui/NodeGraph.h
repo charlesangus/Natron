@@ -582,6 +582,12 @@ public Q_SLOTS:
 
     void renameNode();
 
+    void createAnchor();
+
+    void createAnchorLink();
+
+    void createLocalLink();
+
     void onFindNodeDialogFinished();
 
     void refreshAllKnobsGui();

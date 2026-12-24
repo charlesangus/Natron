@@ -1043,6 +1043,19 @@ Node::canConnectInput(const NodePtr& input,
         return eCanConnectInput_inputAlreadyConnected;
     }
 
+    {
+        const std::string pluginID = _imp->effect->getPluginID();
+        const bool isLink = (pluginID == PLUGINID_NATRON_LINK);
+        if (isLink || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
+            if (isLink && (input->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+                return eCanConnectInput_linkRefused;
+            }
+            if (input->getGroup() != getGroup()) {
+                return eCanConnectInput_linkRefused;
+            }
+        }
+    }
+
     ///Applying this connection would create cycles in the graph
     if ( !checkIfConnectingInputIsOk( input.get() ) ) {
         return eCanConnectInput_graphCycles;

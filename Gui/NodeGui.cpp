@@ -98,6 +98,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/Enums.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AnchorGui.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
@@ -114,6 +115,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobGuiString.h"
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
+#include "Gui/LinkGui.h"
 #include "Gui/Menu.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NearestMemberLines.h"
@@ -869,6 +871,13 @@ NodeGui::styleFor(const NodePtr& node)
     if (dynamic_cast<Backdrop*>(effect.get())) {
         return eStyleBackdrop;
     }
+    const std::string pluginID = node->getPluginID();
+    if (pluginID == PLUGINID_NATRON_ANCHOR) {
+        return eStyleAnchor;
+    }
+    if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+        return eStyleLink;
+    }
     if (networkPortsOf(node)) {
         return eStylePorts;
     }
@@ -893,6 +902,12 @@ NodeGui::getStyle() const
     }
     if (dynamic_cast<const BackdropGui*>(this)) {
         return eStyleBackdrop;
+    }
+    if (dynamic_cast<const AnchorGui*>(this)) {
+        return eStyleAnchor;
+    }
+    if (dynamic_cast<const LinkGui*>(this)) {
+        return eStyleLink;
     }
     if (dynamic_cast<const PortNodeGui*>(this)) {
         return eStylePorts;
@@ -920,6 +935,14 @@ NodeGui::getCategoryColor(const NodePtr& internalNode,
 
     if (internalNode->isBackdropNode()) {
         settings->getDefaultBackdropColor(&r, &g, &b);
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_LOCALLINK) {
+        color->setRgb(0xcc, 0x55, 0x00);
+
+        return true;
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_ANCHOR || internalNode->getPluginID() == PLUGINID_NATRON_LINK) {
+        color->setRgb(0x6f, 0x33, 0x99);
+
+        return true;
     } else {
         settings->getNodeCategoryColor(internalNode->getNodeCategory(), &r, &g, &b);
     }
@@ -1731,6 +1754,10 @@ NodeGui::adjustSizeToContent(int* w,
             _nameItem->setTextWidth(contentWidth);
             labelWrapped = true;
         }
+    } else if (widensToUnwrappedLabel()) {
+        _nameItem->setTextWidth(-1);
+        const qreal padding = 2. * _nameItem->document()->documentMargin();
+        *w = std::max(*w, (int)std::ceil(_nameItem->document()->idealWidth() + padding) + getPluginIconWidth());
     }
 
     QRectF labelBbox = _nameItem->boundingRect();
@@ -2553,6 +2580,27 @@ NodeGui::outlineBoundingRect() const
 }
 
 void
+NodeGui::refreshLinkOutputsVisility()
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const NodesWList& outputs = node->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui) {
+            continue;
+        }
+        const std::string pluginID = output->getPluginID();
+        if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+            outputGui->refreshEdgesVisility();
+        }
+    }
+}
+
+void
 NodeGui::refreshEdgesVisility()
 {
     std::vector<bool> edgesVisibility( _inputEdges.size() );
@@ -2604,6 +2652,7 @@ NodeGui::refreshEdgesVisility()
             _inputEdges[i]->setVisible(edgesVisibility[i]);
             hasChanged = true;
         }
+        _inputEdges[i]->refreshLinkPenData();
     }
     if (hasChanged) {
         update();
@@ -3303,6 +3352,7 @@ NodeGui::setUserSelected(bool b)
 
     if (changed) {
         refreshEdgesVisility();
+        refreshLinkOutputsVisility();
         refreshStateIndicator();
         if (_graph && _graph->getGui()) {
             _graph->getGui()->notifyLocalPresenceChanged();
@@ -5480,7 +5530,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     if (!_graph->getGui() || !_nameItem || !node) {
         return;
     }
-    const QString name = QString::fromUtf8(node->getScriptName().c_str());
+    const QString name = tileName(QString::fromUtf8(node->getScriptName().c_str()));
 
     NameItemInputs inputs;
     inputs.name = name;
@@ -5501,7 +5551,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
         return;
     }
 
-    const NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
+    NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
     _nameItemHasUserFontColor = text.hasUserFontColor;
     inputs.userFontColor = text.userFontColor;
     const bool hadContentLayout = _nameItemInputsSet;
@@ -5509,6 +5559,10 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     _nameItemInputsSet = true;
 
     _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
+    const double fontScale = tileFontScale();
+    if (fontScale != 1.) {
+        text.font.setPointSizeF(text.font.pointSizeF() * fontScale);
+    }
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!mustFrameName()) {
@@ -6044,6 +6098,12 @@ void
 NodeGui::onInternalNameChanged(const QString & s)
 {
     setNameItemHtml(_nodeLabel);
+    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+        _inputEdges[i]->refreshScriptData();
+    }
+    if (_outputEdge) {
+        _outputEdge->refreshScriptData();
+    }
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);

@@ -58,7 +58,7 @@ E31 - Anchors And Links. Today paste restores inputs only between pasted nodes: 
 
 ## Phase 901.2: GUI check
 
-- [ ] M901.P2.T1 — GUI script for anchor paste rules
+- [x] M901.P2.T1 — GUI script for anchor paste rules (3ecfe36325)
   - files: `Tests/gui/m901_anchor_paste.py`
   - approach: Cover each case with a screenshot:
     - A Link copied and pasted alone connects to the original anchor.

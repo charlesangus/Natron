@@ -25,14 +25,117 @@
 
 #include "OCIOFileTransform.h"
 
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include <QDateTime>
+#include <QFileInfo>
+#include <QString>
+
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Icc/IccProfile.h"
 #include "Engine/KnobTypes.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+
+struct IccInspection {
+    qint64 size;
+    QDateTime modified;
+    bool readable;
+    IccProfile::Kind kind;
+    // The reason the file is not a profile, or the profile's unsupportedReason().
+    QString detail;
+};
+
+// Shared by every node, so that Reload on one forgets the file for all.
+std::mutex iccInspectionsMutex;
+std::map<std::string, IccInspection> iccInspections;
+
+bool
+isIccFileName(const QFileInfo& info)
+{
+    const QString suffix = info.suffix().toLower();
+
+    return (suffix == QLatin1String("icc")) || (suffix == QLatin1String("icm")) || (suffix == QLatin1String("pf"));
+}
+
+} // namespace
+
+std::string
+OCIOFileTransformOp::iccRefusal(const std::string& path)
+{
+    const QString qpath = QString::fromStdString(path);
+    const QFileInfo info(qpath);
+
+    if (!isIccFileName(info) || !info.isFile()) {
+        return std::string();
+    }
+    const qint64 size = info.size();
+    const QDateTime modified = info.lastModified();
+    IccInspection found;
+    bool cached = false;
+    {
+        std::lock_guard<std::mutex> lock(iccInspectionsMutex);
+        const std::map<std::string, IccInspection>::const_iterator it = iccInspections.find(path);
+        if ((it != iccInspections.end()) && (it->second.size == size) && (it->second.modified == modified)) {
+            found = it->second;
+            cached = true;
+        }
+    }
+    if (!cached) {
+        found.size = size;
+        found.modified = modified;
+        QString readError;
+        const IccProfile::Ptr profile = IccProfile::fromFile(qpath, &readError);
+        found.readable = profile != nullptr;
+        found.kind = profile ? profile->kind() : IccProfile::eKindUnsupported;
+        found.detail = profile ? profile->unsupportedReason() : readError;
+        std::lock_guard<std::mutex> lock(iccInspectionsMutex);
+        iccInspections[path] = found;
+    }
+    if (found.readable && (found.kind == IccProfile::eKindMatrix)) {
+        return std::string();
+    }
+    QString what;
+    if (!found.readable) {
+        what = EffectInstance::tr("not a profile that can be read (%1)").arg(found.detail);
+    } else if (found.kind == IccProfile::eKindHybrid) {
+        what = EffectInstance::tr("a hybrid profile, with lookup tables as well as a matrix and curves");
+    } else if (found.kind == IccProfile::eKindLut) {
+        what = EffectInstance::tr("a lookup-table profile");
+    } else {
+        what = EffectInstance::tr("an unsupported profile (%1)").arg(found.detail);
+    }
+
+    return EffectInstance::tr("%1 is %2. This node reads matrix profiles only.").arg(qpath, what).toStdString();
+}
+
+void
+OCIOFileTransformOp::clearIccInspections()
+{
+    std::lock_guard<std::mutex> lock(iccInspectionsMutex);
+    iccInspections.clear();
+}
+
+OCIOFileTransformOp::Params
+OCIOFileTransformOp::bake(const KnobReader& reader) const
+{
+    const std::string refusal = iccRefusal(files.path());
+
+    if (!refusal.empty()) {
+        Params refused;
+        refused.ocio.error = refusal;
+
+        return refused;
+    }
+
+    return OcioOp<OCIOFileTransformOp>::bake(reader);
+}
 
 void
 OCIOFileTransformOp::createKnobs(KnobHolder* holder,
@@ -111,6 +214,9 @@ OCIOFileTransform::knobChanged(KnobI* k,
                                double time,
                                bool originatedFromMainThread)
 {
+    if (k && (k->getName() == kOcioFileParamReload)) {
+        OCIOFileTransformOp::clearIccInspections();
+    }
     const bool handled = op().files.knobChanged(k, reason, op().ocio);
 
     return OcioNode<OCIOFileTransformOp>::knobChanged(k, reason, view, time, originatedFromMainThread) || handled;

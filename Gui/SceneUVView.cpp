@@ -49,17 +49,24 @@ const char* const kUVVertexShader = "#version 330 core\n"
                                     "uniform vec4 transform;\n"
                                     "layout(location = 0) in vec2 uv;\n"
                                     "layout(location = 1) in float tag;\n"
+                                    "layout(location = 2) in vec3 stretch;\n"
                                     "out float vertexTag;\n"
+                                    "out vec3 vertexStretch;\n"
                                     "void main() {\n"
                                     "    vertexTag = tag;\n"
+                                    "    vertexStretch = stretch;\n"
                                     "    gl_Position = vec4(uv * transform.xy + transform.zw, 0.0, 1.0);\n"
                                     "}\n";
 const char* const kUVFragmentShader = "#version 330 core\n"
                                       "uniform vec4 colour;\n"
                                       "uniform vec4 tagColour;\n"
+                                      "uniform float stretchMix;\n"
                                       "in float vertexTag;\n"
+                                      "in vec3 vertexStretch;\n"
                                       "out vec4 fragColour;\n"
-                                      "void main() { fragColour = mix(colour, tagColour, vertexTag); }\n";
+                                      "void main() {\n"
+                                      "    fragColour = (stretchMix > 0.5) ? vec4(vertexStretch, 0.9) : mix(colour, tagColour, vertexTag);\n"
+                                      "}\n";
 
 const char* const kTextureVertexShader = "#version 330 core\n"
                                          "uniform vec4 transform;\n"
@@ -350,6 +357,21 @@ SceneUVView::setSelection(const std::vector<std::string>& paths)
 }
 
 void
+SceneUVView::setStretchMode(SceneUVStretchEnum mode)
+{
+    if (mode != _stretchMode) {
+        _stretchMode = mode;
+        _meshesDirty = true;
+    }
+}
+
+SceneUVStretchEnum
+SceneUVView::getStretchMode() const
+{
+    return _stretchMode;
+}
+
+void
 SceneUVView::setShowPoints(bool show)
 {
     _showPoints = show;
@@ -523,6 +545,12 @@ SceneUVView::ensureProgram()
     _program = program;
     makeVertexArray(&_wireVao, &_wireBuffer);
     makeVertexArray(&_faceVao, &_faceBuffer);
+    glGenBuffers(1, &_stretchBuffer);
+    glBindVertexArray(_faceVao);
+    glBindBuffer(GL_ARRAY_BUFFER, _stretchBuffer);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(GLfloat), nullptr);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     makeVertexArray(&_gridVao, &_gridBuffer);
     _meshesDirty = true;
 
@@ -541,6 +569,10 @@ SceneUVView::uploadMeshes()
     wire.reserve(segments * 2 * kVertexFloats);
     std::vector<GLfloat> faces;
     faces.reserve(triangles * 3 * kVertexFloats);
+    std::vector<GLfloat> stretch;
+    if (_stretchMode != eSceneUVStretchOff) {
+        stretch.reserve(triangles * 3 * 3);
+    }
     std::vector<char> partHighlighted;
     for (const SceneUVMesh& mesh : _source.meshes) {
         const std::size_t parts = std::max<std::size_t>(1, mesh.partPaths.size());
@@ -572,12 +604,28 @@ SceneUVView::uploadMeshes()
             const GLfloat tag = tagOf(data.triangleFace[i]);
             const float* t = &data.triangles[i * 6];
             faces.insert(faces.end(), { t[0], t[1], tag, t[2], t[3], tag, t[4], t[5], tag });
+            if (_stretchMode != eSceneUVStretchOff) {
+                GeoStretchColor c;
+                c.r = c.g = c.b = 0.5f;
+                if (_stretchMode == eSceneUVStretchArea) {
+                    if (i < data.triangleAreaRatio.size()) {
+                        c = geoStretchAreaColor(data.triangleAreaRatio[i]);
+                    }
+                } else if (i < data.triangleAngleDistortion.size()) {
+                    c = geoStretchAngleColor(data.triangleAngleDistortion[i]);
+                }
+                for (int k = 0; k < 3; ++k) {
+                    stretch.insert(stretch.end(), { c.r, c.g, c.b });
+                }
+            }
         }
     }
     glBindBuffer(GL_ARRAY_BUFFER, _wireBuffer);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(wire.size() * sizeof(GLfloat)), wire.empty() ? nullptr : wire.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, _faceBuffer);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(faces.size() * sizeof(GLfloat)), faces.empty() ? nullptr : faces.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, _stretchBuffer);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(stretch.size() * sizeof(GLfloat)), stretch.empty() ? nullptr : stretch.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     _wireVertices = GLsizei(wire.size() / kVertexFloats);
     _faceVertices = GLsizei(faces.size() / kVertexFloats);
@@ -770,8 +818,15 @@ SceneUVView::drawFaces()
     }
     glUniform4f(glGetUniformLocation(_program, "colour"), 0.6f, 0.65f, 0.75f, 0.08f);
     glUniform4f(glGetUniformLocation(_program, "tagColour"), 1.f, 0.6f, 0.2f, 0.2f);
+    glUniform1f(glGetUniformLocation(_program, "stretchMix"), (_stretchMode != eSceneUVStretchOff) ? 1.f : 0.f);
     glBindVertexArray(_faceVao);
+    if (_stretchMode != eSceneUVStretchOff) {
+        glEnableVertexAttribArray(2);
+    } else {
+        glDisableVertexAttribArray(2);
+    }
     glDrawArrays(GL_TRIANGLES, 0, _faceVertices);
+    glUniform1f(glGetUniformLocation(_program, "stretchMix"), 0.f);
 }
 
 void
@@ -859,7 +914,7 @@ SceneUVView::releaseGL(bool current)
             glDeleteVertexArrays(1, &_textureVao);
         }
         const GLuint arrays[] = { _wireVao, _faceVao, _gridVao };
-        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer };
+        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer };
         for (GLuint vao : arrays) {
             if (vao) {
                 glDeleteVertexArrays(1, &vao);
@@ -879,7 +934,7 @@ SceneUVView::releaseGL(bool current)
     _textureVao = 0;
     _textureUploaded = 0;
     _wireVao = _faceVao = _gridVao = 0;
-    _wireBuffer = _faceBuffer = _gridBuffer = 0;
+    _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = 0;
     _wireVertices = _faceVertices = 0;
     _meshesDirty = true;
 }

@@ -12,6 +12,8 @@ GeoUVProject (uv2) into Viewer1. Then it:
   - shows a Constant red, connected to a second viewer input, as the UV texture from the toolbar menu,
     and checks the texture is fetched (source name and width) and is red-dominant inside tile 1001 on
     screen, not red at opacity 0, and not red with the texture set to none;
+  - sets the second GeoUVProject to a polar projection, which stretches the layout, and checks the toolbar Stretch menu
+    (Off, Area, Angle) colours the faces in UV mode and Off clears them;
   - presses F and checks the view was reframed on the tiles;
   - leaves UV mode and checks 3D renders again;
   - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
@@ -35,6 +37,10 @@ UV_BUTTON = "sceneUVAttribute"
 UV_MENU = "sceneUVAttributeMenu"
 UV_TEXTURE_BUTTON = "sceneUVTexture"
 UV_TEXTURE_OPACITY = "sceneUVTextureOpacity"
+UV_STRETCH_BUTTON = "sceneUVStretch"
+POLAR_PROJECTION = 1
+CHROMA_MARGIN = 60
+MIN_CHROMATIC_PIXELS = 200
 TEXTURE_INPUT = 2
 PROBE_U = 0.4
 PROBE_V = 0.3
@@ -294,6 +300,50 @@ try:
                 return
         require(False, "the UV Texture menu lists %s" % text)
 
+    def stretch_button():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == UV_STRETCH_BUTTON]
+        return hold(found[0]) if found else None
+
+    def pick_stretch(text):
+        button = stretch_button()
+        menu = button.menu() if button is not None else None
+        require(menu is not None, "the Stretch button has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return
+        require(False, "the Stretch menu lists %s" % text)
+
+    def stretch_menu_texts():
+        button = stretch_button()
+        menu = button.menu() if button is not None else None
+        if menu is None:
+            return None
+        hold(menu)
+        menu.aboutToShow.emit()
+        return [a.text().replace("&", "") for a in menu.actions() if a.text()]
+
+    def chromatic_pixels():
+        """Pixels of the whole view, grabbed from the screen, whose channels differ by a clear margin."""
+        v = view()
+        origin = v.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        count = 0
+        for y in range(0, v.height(), 2):
+            for x in range(0, v.width(), 2):
+                c = image.pixelColor(origin.x() + x, origin.y() + y)
+                if max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue()) > CHROMA_MARGIN:
+                    count += 1
+        return count
+
     def texture_width():
         return int(prop("natronSceneUVTextureWidth", 0))
 
@@ -393,6 +443,38 @@ try:
         pick_uv_attribute("Show Points")
         yield settle()
         check(prop("natronSceneUVPoints") is False, "Show Points turns the points off (%r)" % (prop("natronSceneUVPoints"),))
+
+        stretch = stretch_button()
+        check(stretch is not None and stretch.isEnabled(), "the Stretch button is enabled in UV mode")
+        check(stretch_menu_texts() == ["Off", "Area", "Angle"], "the Stretch menu lists Off, Area, Angle (%r)" % (stretch_menu_texts(),))
+        check(prop("natronSceneUVStretchMode") == "off", "Stretch starts off (%r)" % (prop("natronSceneUVStretchMode"),))
+        param(project2, "projection").setValue(POLAR_PROJECTION)
+        ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        yield ("sleep", QUIET_MS)
+        key(Qt.Key_F)
+        yield settle()
+        base_chroma = chromatic_pixels()
+        check(base_chroma < MIN_CHROMATIC_PIXELS, "with Stretch off the faces are not coloured (%d pixels)" % base_chroma)
+        pick_stretch("Area")
+        yield settle()
+        check(prop("natronSceneUVStretchMode") == "area", "Stretch Area sets the mode (%r)" % (prop("natronSceneUVStretchMode"),))
+        area_chroma = chromatic_pixels()
+        check(area_chroma >= MIN_CHROMATIC_PIXELS and area_chroma > base_chroma + MIN_CHROMATIC_PIXELS,
+              "Stretch Area colours the stretched layout (%d vs %d pixels)" % (area_chroma, base_chroma))
+        shot("m735-uv-stretch-area.png")
+        pick_stretch("Angle")
+        yield settle()
+        check(prop("natronSceneUVStretchMode") == "angle", "Stretch Angle sets the mode (%r)" % (prop("natronSceneUVStretchMode"),))
+        angle_chroma = chromatic_pixels()
+        check(angle_chroma > base_chroma + MIN_CHROMATIC_PIXELS, "Stretch Angle colours the stretched layout (%d vs %d pixels)" % (angle_chroma, base_chroma))
+        shot("m735-uv-stretch-angle.png")
+        pick_stretch("Off")
+        yield settle()
+        check(prop("natronSceneUVStretchMode") == "off", "Stretch Off sets the mode (%r)" % (prop("natronSceneUVStretchMode"),))
+        check(chromatic_pixels() < MIN_CHROMATIC_PIXELS, "Stretch Off clears the colours again")
+        param(project2, "projection").setValue(0)
+        ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        yield ("sleep", QUIET_MS)
 
         button = texture_button()
         check(button is not None and button.isEnabled(), "the UV Texture button is enabled in UV mode")

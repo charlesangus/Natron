@@ -26,6 +26,7 @@
 #include "SceneToolBar.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QButtonGroup>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
@@ -256,6 +257,40 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         uvTextureMenu->addAction(opacityAction);
     });
     layout->addWidget(_uvTexture, 0, Qt::AlignHCenter);
+
+    _uvStretch = SceneBar::makeIconButton(this, "sceneUVStretch", "lucide/palette.svg", false);
+    _uvStretch->setToolTip(tr("Stretch: colours the faces by how much the uv layout distorts the surface. "
+                              "Area is blue where uv area is squeezed and red where it is stretched, against the mesh average; "
+                              "Angle is white where corner angles match the surface and red where they differ. Acts in the UV view."));
+    QMenu* uvStretchMenu = new QMenu(_uvStretch);
+    uvStretchMenu->setObjectName(QString::fromUtf8("sceneUVStretchMenu"));
+    _uvStretch->setMenu(uvStretchMenu);
+    _uvStretch->setPopupMode(QToolButton::InstantPopup);
+    QObject::connect(uvStretchMenu, &QMenu::aboutToShow, this, [this, uvStretchMenu]() {
+        uvStretchMenu->clear();
+        if (!_viewport) {
+            return;
+        }
+        QActionGroup* group = new QActionGroup(uvStretchMenu);
+        const QString current = _viewport->getUVStretchMode();
+        const struct {
+            const char* label;
+            const char* mode;
+        } entries[] = { { "Off", "off" }, { "Area", "area" }, { "Angle", "angle" } };
+        for (const auto& entry : entries) {
+            QAction* action = uvStretchMenu->addAction(tr(entry.label));
+            action->setCheckable(true);
+            action->setChecked(current == QLatin1String(entry.mode));
+            action->setActionGroup(group);
+            const QString mode = QString::fromLatin1(entry.mode);
+            QObject::connect(action, &QAction::triggered, this, [this, mode]() {
+                if (_viewport) {
+                    _viewport->setUVStretchMode(mode);
+                }
+            });
+        }
+    });
+    layout->addWidget(_uvStretch, 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
@@ -417,6 +452,7 @@ SceneToolBar::refreshTools()
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
     _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
+    _uvStretch->setEnabled(_shown && _viewport && _viewport->isUVMode());
     refreshNodeHandle();
 }
 

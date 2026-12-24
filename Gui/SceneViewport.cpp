@@ -9380,6 +9380,7 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
         VtVec2fArray values2;
         VtVec3fArray values3;
         VtIntArray valueIndices;
+        VtVec3fArray points;
         GeoUVInterpolationEnum interpolation = eGeoUVInterpolationFaceVarying;
     };
     std::vector<MeshRead> reads;
@@ -9442,6 +9443,7 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
                 continue;
             }
             primvar.GetIndices(&entry.valueIndices, time);
+            mesh.GetPointsAttr().Get(&entry.points, time);
             entry.path = mesh.GetPath().GetString();
             reads.push_back(std::move(entry));
         }
@@ -9461,6 +9463,9 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
         }
         input.indices = std::span<const std::int32_t>(entry.valueIndices.cdata(), entry.valueIndices.size());
         input.interpolation = entry.interpolation;
+        if (!entry.points.empty()) {
+            input.positions = std::span<const float>(entry.points.cdata()->data(), entry.points.size() * 3);
+        }
         SceneUVMesh mesh;
         mesh.path = entry.path;
         mesh.data = geoExtractUVView(input);
@@ -14774,6 +14779,7 @@ struct SceneViewport::Implementation {
     // The viewer input whose image lies on the 0-1 tile, 1-based, 0 for none, and its opacity.
     int uvTextureInput = 0;
     double uvTextureOpacity = 1.;
+    SceneUVStretchEnum uvStretch = eSceneUVStretchOff;
     NodeWPtr uvTextureViewer;
     QMetaObject::Connection uvTextureConnection;
     QFutureWatcher<SceneUVTextureFetch>* uvTextureWatcher = nullptr;
@@ -26785,6 +26791,34 @@ SceneViewport::populateUVAttributeMenu(QMenu* menu)
     });
 }
 
+namespace {
+const char* const kUVStretchNames[] = { "off", "area", "angle" };
+}
+
+QString
+SceneViewport::getUVStretchMode() const
+{
+    return QString::fromLatin1(kUVStretchNames[_imp->uvStretch]);
+}
+
+void
+SceneViewport::setUVStretchMode(const QString& mode)
+{
+    SceneUVStretchEnum value = eSceneUVStretchOff;
+    if (mode.compare(QLatin1String("area"), Qt::CaseInsensitive) == 0) {
+        value = eSceneUVStretchArea;
+    } else if (mode.compare(QLatin1String("angle"), Qt::CaseInsensitive) == 0) {
+        value = eSceneUVStretchAngle;
+    }
+    if (value == _imp->uvStretch) {
+        return;
+    }
+    _imp->uvStretch = value;
+    _imp->uvView.setStretchMode(value);
+    publishUVState();
+    update();
+}
+
 void
 SceneViewport::paintUV()
 {
@@ -26907,6 +26941,7 @@ SceneViewport::publishUVState()
     // Centre u, centre v and logical pixels per uv unit.
     setProperty("natronSceneUVView", QVariantList { view.getCentreU(), view.getCentreV(), view.getPixelsPerUnit() });
     setProperty("natronSceneUVPoints", view.getShowPoints());
+    setProperty("natronSceneUVStretchMode", getUVStretchMode());
     setProperty("natronSceneUVPending", view.isPending());
     const SceneUVTexture& texture = view.getTexture();
     setProperty("natronSceneUVTextureInput", _imp->uvTextureInput);

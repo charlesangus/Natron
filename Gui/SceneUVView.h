@@ -113,6 +113,12 @@ SceneUVTextureFetch sceneUVFetchTexture(const NodeWPtr& source,
  **/
 std::string sceneUVChooseAttribute(const std::string& chosen, const std::vector<std::string>& names);
 
+enum SceneUVStretchEnum {
+    eSceneUVStretchOff = 0,
+    eSceneUVStretchArea,
+    eSceneUVStretchAngle,
+};
+
 /**
  * @brief The scene view's UV mode: an orthographic view of uv space, v up, with the UDIM tiles
  * under the meshes' wireframes. Sizes and positions are in logical pixels. The GL objects live in
@@ -141,6 +147,10 @@ public:
     const SceneUVTexture& getTexture() const;
     void setTextureOpacity(double opacity);
     double getTextureOpacity() const;
+
+    // Colours the faces by a stretch metric instead of the faint fill; a mesh read without positions stays grey.
+    void setStretchMode(SceneUVStretchEnum mode);
+    SceneUVStretchEnum getStretchMode() const;
 
     void setShowPoints(bool show);
     bool getShowPoints() const;
@@ -191,6 +201,7 @@ private:
     std::vector<std::string> _selection;
     bool _pending = false;
     bool _showPoints = false;
+    SceneUVStretchEnum _stretchMode = eSceneUVStretchOff;
     bool _framed = false;
     double _centreU = 0.5;
     double _centreV = 0.5;
@@ -204,6 +215,7 @@ private:
     GLsizei _wireVertices = 0;
     GLuint _faceVao = 0;
     GLuint _faceBuffer = 0;
+    GLuint _stretchBuffer = 0;
     GLsizei _faceVertices = 0;
     GLuint _gridVao = 0;
     GLuint _gridBuffer = 0;

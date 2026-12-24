@@ -2232,6 +2232,9 @@ public:
 
     bool getShowUVPoints() const;
 
+    // The stretch metric the UV view colours faces by: "off", "area" or "angle".
+    QString getUVStretchMode() const;
+
     // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
     int getUVTextureInputCount() const;
     int getUVTextureInput() const;
@@ -2449,6 +2452,7 @@ public Q_SLOTS:
     void setUVMode(bool on);
     void setUVAttribute(const QString& name);
     void setShowUVPoints(bool show);
+    Q_INVOKABLE void setUVStretchMode(const QString& mode);
     // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
     void frameUVTiles();
 

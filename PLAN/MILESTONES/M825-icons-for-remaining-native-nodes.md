@@ -54,7 +54,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: twelve PNGs exist, 128x128, pass the centring check; the 24 px montage is looked at, the VDB family reads as a family and each member is distinguishable; the specs compile.
   - size: M
 
-- [ ] M825.P1.T5 — Cryptomatte icon
+- [x] M825.P1.T5 — Cryptomatte icon (d0c4ead83d)
   - files: new `tools/icons/src/Cryptomatte.svg`; `Gui/Resources/Images/NativeNodes/Cryptomatte.png` (rendered); `Engine/Nodes/Keyer/Cryptomatte.h` (`kNodeSpec`: add `.icon`); `tools/icons/src/SOURCES.txt`; `Tests/gui/node_icons_present.py` (drop Cryptomatte from `KNOWN_MISSING`, where M907 - Main GUI Script Failures put it)
   - approach: M290 - Native Cryptomatte Keyer added the node after this milestone was planned. Draw a glyph in the keyer icons' style (M949 - Keyer Node Icons, if it has landed), for example a matte of coloured ID patches with a picker mark, and render it like the others.
   - verify: the PNG exists, is 128x128 and passes `recentre_icons.py --check`; the 24 px montage is looked at; the spec compiles.

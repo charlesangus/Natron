@@ -1856,6 +1856,10 @@ ViewerInstance::applyActiveInput(int side,
 
     refreshActiveInputDataKind();
     Q_EMIT availableComponentsChanged();
+    // The formats shown for A and B are otherwise refreshed only by a connection or a metadata
+    // change, and connecting an input makes it A, so after a connect then a knob-set A/B they
+    // would describe the inputs the connect left active.
+    Q_EMIT clipPreferencesChanged();
 }
 
 void

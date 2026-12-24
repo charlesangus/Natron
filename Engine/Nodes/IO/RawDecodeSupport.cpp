@@ -274,7 +274,12 @@ namespace {
             } catch (const std::exception&) {
             }
         };
+        // TiffEntry::getFloat narrows an EXIF rational to float, so it only fills a key the
+        // file's exact Exiv2 value did not.
         const auto setNumber = [&](rawspeed::TiffTag tag, const char* key) {
+            if (metadata->contains(key)) {
+                return;
+            }
             try {
                 const rawspeed::TiffEntry* entry = root->getEntryRecursive(tag);
                 if (!entry || entry->count < 1) {

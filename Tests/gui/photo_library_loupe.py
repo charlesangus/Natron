@@ -187,6 +187,27 @@ try:
                         colours.append((c.red(), c.green(), c.blue()))
             return colours, (w.width(), w.height())
 
+        def viewer_dense_samples():
+            """Colours every 3 px along three rows of the first visible viewer, and its size. A fixed grid can
+            miss an image that covers only a narrow part of a wide, short view."""
+            visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+            if not visible:
+                return [], None
+            w = visible[0]
+            origin = w.mapToGlobal(w.rect().topLeft())
+            image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+            colours = []
+            for fy in (0.3, 0.5, 0.7):
+                y = origin.y() + int(w.height() * fy)
+                if not 0 <= y < image.height():
+                    continue
+                for dx in range(0, w.width(), 3):
+                    x = origin.x() + dx
+                    if 0 <= x < image.width():
+                        c = image.pixelColor(x, y)
+                        colours.append((c.red(), c.green(), c.blue()))
+            return colours, (w.width(), w.height())
+
         def viewer_pixel(fx, fy):
             """The colour of the screen grab at fraction (fx, fy) of the first visible viewer, or None."""
             visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
@@ -440,12 +461,12 @@ try:
         untouched("two images")
 
         def compare_shows_both():
-            colours, _size = viewer_samples()
+            colours, _size = viewer_dense_samples()
             return any(near(c, image_a) for c in colours) and any(near(c, image_b) for c in colours)
 
         yield ("until", settled(compare_shows_both), 20.0)
         yield ("sleep", SETTLE_MS)
-        compare_colours, compare_size = viewer_samples()
+        compare_colours, compare_size = viewer_dense_samples()
         check(any(near(c, image_a) for c in compare_colours),
               "the compare shows img_001's colour %r (view %r, %d samples, %d distinct: %r)"
               % (image_a, compare_size, len(compare_colours), len(set(compare_colours)), sorted(set(compare_colours))[:8]))

@@ -1,9 +1,5 @@
 ## Pending
 
-### 2026-12-23T23:47:13-05:00 — change-request
-- refs: M1029, M1026
-- From M1028 - ICC Engine (code 09609b366c). For M1029 - Monitor Profiles and M1026 - Print Preview And Soft Proof: (1) `ViewerGpuProcess::_pipelines` never evicts, so every new proof or monitor cube keeps its GPU textures; bound the pipelines that have a tail. (2) `Gui/SceneViewport.cpp` builds its own display pipeline and cannot take a `DisplayTail` yet. (3) OCIO's ICC `FileTransform` maps XYZ D65 to device in the forward direction. (4) HDR views are not refused by `getDisplayProcessor` with a tail; the proof UI must decide. (5) Only M1026: `IccTransform::distance` and the distance cube take a black point compensation option; without it, every black deeper than the ink reads as out of gamut, so choose the gamut warning's default.
-
 ### 2026-12-24T04:50:00Z — info
 - refs: none
 - Flake: `USDRenderMoonRayTest` failed once and passed on ctest's retry in the remote `fast --tests` gate of M952 - Kernel Function Catalogue (run 51503333554, shard 2, branch milestone/m952-kernel-function-catalogue at 1fd3bb32bd). The milestone touches only the kernel catalogue and parser, nothing in MoonRay or USD rendering. File it under the current flakes milestone.

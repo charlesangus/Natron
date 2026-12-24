@@ -11,6 +11,11 @@ Correct the viewers for the user's own monitor. Today the user picks the OCIO di
 - Natron has no Wayland platform plug-in, so on a Wayland desktop it runs through XWayland, where the compositor may correct too.
 - The 2D viewer converts in three places that must agree: the CPU path, the Vulkan 8-bit path (`ViewerGpuProcess`) and the GL float shader (`Gui/ViewerGLPrivate.cpp`). The 3D viewport builds its own processor (`Gui/SceneViewport.cpp`).
 
+**From M1028 - ICC Engine (code 09609b366c):**
+- `ViewerGpuProcess::_pipelines` never evicts, so every new monitor cube keeps its GPU textures. P2.T1 bounds the number of pipelines that carry a display tail.
+- `Gui/SceneViewport.cpp` builds its own display pipeline and cannot take a `DisplayTail` yet. P2.T2 adds that.
+- OCIO's ICC `FileTransform` maps XYZ D65 to device in the forward direction.
+
 ## Scope
 
 **In:**

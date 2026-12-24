@@ -12,6 +12,12 @@ The viewer shows a picture as it should look on a chosen paper, through the same
 - `ViewerPush` in `Engine/ViewerGpuProcess.cpp` is 80 bytes, and 128 is the guaranteed limit. LUT textures must bind below `kInputBinding` (24).
 - lavapipe crashes on early returns inside inlined helpers, and on push-constant loops with variable-index array fills. Keep the overlay code free of both.
 
+**From M1028 - ICC Engine (code 09609b366c):**
+- Every new proof cube adds a `ViewerGpuProcess` pipeline that is never evicted. M1029 - Monitor Profiles bounds the pipelines that carry a display tail; check that proof cubes fall under that bound.
+- OCIO's ICC `FileTransform` maps XYZ D65 to device in the forward direction.
+- `getDisplayProcessor` does not refuse an HDR view that has a tail, so the proof controls must decide what an HDR view does.
+- `IccTransform::distance` and the distance cube take a black point compensation option. Without it, every black deeper than the ink reads as out of gamut, so choose the gamut warning's default with that in mind.
+
 ## Scope
 
 **In:**

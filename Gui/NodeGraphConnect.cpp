@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
@@ -275,6 +276,44 @@ std::vector<ConnectPlanConnection>
 planFeedLastSelectedIntoOthersForSelection(const NodesGuiList& selection)
 {
     return planFeedSourceForSelection(selection, false);
+}
+
+int
+pickViewerKeyNode(const std::vector<ViewerKeyCandidate>& candidates,
+                  const std::function<void(ConnectNodeId, std::vector<ConnectNodeId>*)>& outputsOf)
+{
+    std::set<ConnectNodeId> candidateIds;
+    for (const ViewerKeyCandidate& c : candidates) {
+        candidateIds.insert(c.id);
+    }
+    int best = -1;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        std::set<ConnectNodeId> visited;
+        std::vector<ConnectNodeId> stack;
+        bool hasCandidateBelow = false;
+        visited.insert(candidates[i].id);
+        outputsOf(candidates[i].id, &stack);
+        while (!stack.empty() && !hasCandidateBelow) {
+            const ConnectNodeId node = stack.back();
+            stack.pop_back();
+            if (!visited.insert(node).second) {
+                continue;
+            }
+            if (candidateIds.count(node)) {
+                hasCandidateBelow = true;
+                break;
+            }
+            outputsOf(node, &stack);
+        }
+        if (hasCandidateBelow) {
+            continue;
+        }
+        if ((best < 0) || (candidates[i].y > candidates[best].y) || ((candidates[i].y == candidates[best].y) && (candidates[i].x < candidates[best].x))) {
+            best = (int)i;
+        }
+    }
+
+    return best;
 }
 
 NATRON_NAMESPACE_EXIT

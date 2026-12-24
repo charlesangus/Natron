@@ -37,6 +37,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -131,6 +132,11 @@ public:
     std::optional<KernelVariable> builtinVariable(std::string_view name) const override;
     KernelBindResult bindAttribute(const KernelAttributeRequest& request) const override;
     void functions(std::string_view name, std::vector<KernelFunctionSignature>& overloads) const override;
+
+    /// Every function signature the binding provides, in table order.
+    static std::vector<KernelFunctionSignature> functionSignatures();
+    /// Every builtin variable the binding provides, with its type, in name order.
+    static std::vector<std::pair<std::string, KernelType>> builtinVariables();
     std::string checkLiteralArgument(const KernelFunctionSignature& function,
                                      std::size_t argument,
                                      const KernelLiteral& value) const override;

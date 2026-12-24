@@ -59,6 +59,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/Histogram.h"
+#include "Gui/NodeGraphConnect.h"
 #include "Gui/NodeGraphDeleteLinks.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
@@ -203,16 +204,33 @@ NodeGraph::getOrCreateViewerForInputKeys()
 NodeGuiPtr
 NodeGraph::getSelectionForViewerInput() const
 {
-    if (_imp->_selection.size() != 1) {
+    std::vector<ViewerKeyCandidate> candidates;
+    NodesGuiList candidateGuis;
+    for (const NodeGuiPtr& gui : _imp->_selection) {
+        const NodePtr node = gui->getNode();
+        if (node->isEffectViewer() || !node->canOthersConnectToThisNode()) {
+            continue;
+        }
+        const QPointF pos = gui->getPos_mt_safe();
+        candidates.push_back(ViewerKeyCandidate(reinterpret_cast<ConnectNodeId>(node.get()), pos.x(), pos.y()));
+        candidateGuis.push_back(gui);
+    }
+    // The ids are raw Node pointers: the walk runs synchronously on the main thread, nothing is
+    // deleted during it, and the owning node collections keep every node it reaches alive.
+    const int index = pickViewerKeyNode(candidates, [](ConnectNodeId id, std::vector<ConnectNodeId>* out) {
+        std::vector<NodePtr> outputs;
+        reinterpret_cast<const Node*>(id)->appendOutputsWithGroupRedirection(&outputs);
+        for (const NodePtr& output : outputs) {
+            out->push_back(reinterpret_cast<ConnectNodeId>(output.get()));
+        }
+    });
+    if (index < 0) {
         return NodeGuiPtr();
     }
-    const NodeGuiPtr& selected = _imp->_selection.front();
-    const NodePtr node = selected->getNode();
-    if (node->isEffectViewer() || !node->canOthersConnectToThisNode()) {
-        return NodeGuiPtr();
-    }
+    NodesGuiList::const_iterator it = candidateGuis.begin();
+    std::advance(it, index);
 
-    return selected;
+    return *it;
 }
 
 void

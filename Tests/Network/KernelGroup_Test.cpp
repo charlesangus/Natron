@@ -189,6 +189,22 @@ protected:
     NodePtr _graph;
 };
 
+TEST_F(KernelGroupTest, TheGraphPanelOpensOnTheControlsPageAndKeepsTheNodePage)
+{
+    ASSERT_TRUE(_graph != nullptr);
+    const std::vector<KnobIPtr> knobs = _graph->getEffectInstance()->getKnobs_mt_safe();
+    std::vector<std::string> pages;
+    for (const KnobIPtr& knob : knobs) {
+        if (dynamic_cast<KnobPage*>(knob.get())) {
+            pages.push_back(knob->getLabel());
+        }
+    }
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(std::string("Controls"), pages.front());
+    EXPECT_NE(pages.end(), std::find(pages.begin(), pages.end(), std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA)));
+    EXPECT_TRUE(_graph->getKnobByName("exportAsPyPlug") != nullptr);
+}
+
 TEST_F(KernelGroupTest, ANewGroupPassesAFloatInputThroughToAFloatOutput)
 {
     NodePtr node = createGroup();

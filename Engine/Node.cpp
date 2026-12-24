@@ -5338,6 +5338,9 @@ Node::initializeKnobs(bool loadingSerialization)
     if (effectIsGroup) {
         _imp->effect->initializeKnobsPublic();
     }
+    if (dynamic_cast<NetworkBuilder*>(_imp->effect.get())) {
+        moveNodePageAfterBuilderPages();
+    }
     _imp->effect->endChanges();
 
     _imp->knobsInitialized = true;
@@ -5345,6 +5348,31 @@ Node::initializeKnobs(bool loadingSerialization)
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs
+
+void
+Node::moveNodePageAfterBuilderPages()
+{
+    const KnobPagePtr nodePage = _imp->nodeSettingsPage.lock();
+    if (!nodePage) {
+        return;
+    }
+    // The panel opens on the first page in list order, and a builder's own pages are made after the Node page.
+    const std::vector<KnobIPtr> knobs = _imp->effect->getKnobs_mt_safe();
+    int nodePageIndex = -1;
+    int lastPageIndex = -1;
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        if (knobs[i] == nodePage) {
+            nodePageIndex = (int)i;
+        } else if (dynamic_cast<KnobPage*>(knobs[i].get())) {
+            lastPageIndex = (int)i;
+        }
+    }
+    if ((nodePageIndex < 0) || (lastPageIndex < nodePageIndex)) {
+        return;
+    }
+    _imp->effect->removeKnobFromList(nodePage.get());
+    _imp->effect->insertKnob(lastPageIndex, nodePage);
+}
 
 void
 Node::recordGeometryOutput(const GeoDetailConstPtr& detail)

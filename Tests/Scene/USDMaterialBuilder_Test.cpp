@@ -489,3 +489,24 @@ TEST_F(USDMaterialBuilderTest, TheHelpPagesCarryTheBundledReferences)
     const QString uvTexturePage = uvTexture->makeDocumentation(false);
     EXPECT_TRUE(uvTexturePage.contains(QString::fromUtf8("USD Preview texture `UsdUVTexture`"))) << uvTexturePage.toStdString();
 }
+
+TEST_F(USDMaterialBuilderTest, ThePanelOpensOnTheControlsPageAndKeepsTheNodePage)
+{
+    ASSERT_TRUE(_builder != nullptr);
+    const std::vector<KnobIPtr> knobs = _builder->getEffectInstance()->getKnobs_mt_safe();
+    std::vector<std::string> pages;
+    for (const KnobIPtr& knob : knobs) {
+        if (dynamic_cast<KnobPage*>(knob.get())) {
+            pages.push_back(knob->getLabel());
+        }
+    }
+    ASSERT_FALSE(pages.empty());
+    EXPECT_EQ(std::string("Controls"), pages.front());
+    EXPECT_NE(pages.end(), std::find(pages.begin(), pages.end(), std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA)));
+
+    const KnobIPtr exportButton = _builder->getKnobByName("exportAsPyPlug");
+    ASSERT_TRUE(exportButton != nullptr);
+    const KnobIPtr parent = exportButton->getParentKnob();
+    ASSERT_TRUE(parent != nullptr);
+    EXPECT_EQ(std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA), parent->getLabel());
+}

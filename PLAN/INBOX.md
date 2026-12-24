@@ -1,5 +1,8 @@
 ## Pending
 
+- 2026-12-24 · test-failure · refs M916, M1034 · natron-executor-3
+  M1034 - Edit Mode Rename gate 51538892332: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM — second Tests/Tests link OOM today (also M632 gate 51539044575). Rerunning failed jobs.
+
 - 2026-12-24 · test-failure · refs M916, M632 · natron-executor-3
   M632 - Linear Input Data Refresh gate 51539044575: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM; no GUI script ran. Rerunning failed jobs.
 

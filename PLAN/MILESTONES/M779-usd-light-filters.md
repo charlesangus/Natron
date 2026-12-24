@@ -32,7 +32,7 @@ Acceptance sketch:
   - verify: Decisions carries the table; check-plan.py is clean
   - size: S
 
-- [ ] M779.P1.T4 — hdMoonray: pass light-filter parameters through the scene-index path, then re-pin (hdMoonray 878f863ee4, openmoonray 16370a53e6, pin 409a1382ed; awaiting gate)
+- [x] M779.P1.T4 — hdMoonray: pass light-filter parameters through the scene-index path, then re-pin (hdMoonray 878f863ee4, openmoonray 16370a53e6, pin 409a1382ed; gate2 51472111798, gate3 51503520595)
   - files: charlesangus/hdMoonray (plugin/adapters/MoonrayLightFilterAdapter.cc and plugInfo, new branch off the commit F38 pins), MoonRay pin chain in this repo (pins-image.json, the moonray/hdmoonray manifest source.commit, tools/ci/local/Dockerfile pin if any), mirrored source tarball
   - approach: Give MoonrayLightFilterAdapter a GetImagingSubprimData override that overlays an HdLightSchemaTokens->light container on the base data; Get(name) returns UsdImagingDataSourceAttributeNew for UsdImagingPrimAdapter::LookupLightParamAttribute(prim, name), as lightAPIAdapter.cpp:66-77 does; GetNames lists the prim's moonray:* and inputs:* attributes; projector and light_filters relationship targets served the same way Get() serves them today. Register the adapter for plain LightFilter too so the moonray:class form works. Keep HdsiLightLinkingSceneIndex's lightFilterLink overlay working (it is added downstream in UtilityRendererPlugin.cpp:223-237). Then follow the existing pin chain (as the 2026-12-22 F38 main-sync did): fork commit, pins-image.json, manifest source.commit, mirror.py upload and verify.
   - verify: the P1.T1 probe shows MoonRay honouring the moonray:class and typed decay cases and filterLink under the remote gate
@@ -48,12 +48,12 @@ Acceptance sketch:
   - size: M
 
 ## Phase 2.1: USDLightFilter node
-- [ ] M779.P2.T1 — USDLightFilter node: prim path, generic type, transform (committed, awaiting gate)
+- [x] M779.P2.T1 — USDLightFilter node: prim path, generic type, transform (committed, gate2 51472111798, gate3 51503520595)
   - files: Engine/Nodes/Scene/USDLightFilter.{h,cpp,reg.inc} (new), Tests/Scene/USDLightFilter_Test.cpp (new)
   - approach: A scene source like USDLight: PLUGIN_GROUP_USD_LIGHTS, Prim Path defaulting to `/USDLightFilter1` and following renames (USDLight.cpp:197-218), Transform group as in USDLight, Type choice starting with "Light Filter" (UsdLuxLightFilter). Labels equal readable script names.
   - verify: the unit test authors the prim, the transform and a rename-follow
   - size: M
-- [ ] M779.P2.T2 — MoonRay filter types from the manifest, every attribute (branch: MoonRay honours) (2d29c3cd85, awaiting gate)
+- [x] M779.P2.T2 — MoonRay filter types from the manifest, every attribute (branch: MoonRay honours) (2d29c3cd85, gate2 51472111798, gate3 51503520595)
   - files: USDLightFilter.{h,cpp}, USDLightFilter_Test.cpp
   - approach: One Type entry per manifest class. Knobs for every attribute, grouped per manifest groups and hidden per type (USDLight::refreshKnobVisibility, USDLight.cpp:527). Author `moonray:<attr>` and `moonray:class` on the prim form P1.T2 chose. Binding attributes follow Edge cases.
   - verify: the unit test covers every class's attributes and the Cookie texture connection
@@ -65,24 +65,24 @@ Acceptance sketch:
   - size: M
 
 ## Phase 3.1: Attach and warn
-- [ ] M779.P3.T1 — USDLight Filters pattern authors `light:filters` (f9da003ff1, awaiting gate)
+- [x] M779.P3.T1 — USDLight Filters pattern authors `light:filters` (f9da003ff1, gate2 51472111798, gate3 51503520595)
   - files: Engine/Nodes/Scene/USDLight.{h,cpp}, Tests/Scene/USDLight_Test.cpp
   - approach: PrimSelector `filters` ("Filters") at the top of the Shaping And Shadow page, shown for every type. Resolved like resolvePortals (USDLight.cpp:136), skipping non-UsdLuxLightFilter prims with a warning. Set through UsdLuxLightAPI CreateFiltersRel.
   - verify: the unit test covers plain, skipped and blank cases; the m778 GUI script's tab-fit check still passes
   - size: M
-- [ ] M779.P3.T2 — Warn naming the delegates that ignore filters (11c7ab0e02, awaiting gate)
+- [x] M779.P3.T2 — Warn naming the delegates that ignore filters (11c7ab0e02, gate2 51472111798, gate3 51503520595)
   - files: USDLightFilter.cpp, USDLight.cpp, RenderDelegates.{h,cpp}
   - approach: A shared helper modelled on describeRenderers (USDLightLink.cpp:450) over honoursLightFilters/honoursFilterLinks. USDLightFilter always shows it; USDLight shows it when Filters is non-blank.
   - verify: the unit tests check the warning text lists the probe's ignoring delegates
   - size: M
 
 ## Phase 4.1: Render check, docs, GUI
-- [ ] M779.P4.T1 — Node-authored filters render per the probe (2114fb4104, awaiting gate)
+- [x] M779.P4.T1 — Node-authored filters render per the probe (2114fb4104, gate2 51472111798, gate3 51503520595)
   - files: Tests/Scene/USDLightFilterDelegates_Test.cpp
   - approach: USDLight + USDLightFilter through the nodes. Honouring delegates change the lit region and an Excludes keeps the excluded ball unchanged. Ignoring ones match the unfiltered render within kSamePixel. A live knob edit matches a fresh render.
   - verify: the suite passes in the remote gate
   - size: L
-- [ ] M779.P4.T2 — Docs, icon, toolbar listing (3380b518af, awaiting gate)
+- [x] M779.P4.T2 — Docs, icon, toolbar listing (3380b518af, gate2 51472111798, gate3 51503520595)
   - files: Engine/Nodes/Scene/docs/USDLightFilter.md (new, with the per-delegate table), docs/USDLight.md (Filters), tools/icons/src/USDLightFilter.svg, Gui/Resources/Images/NativeNodes/USDLightFilter.png, Tests/gui/usd_toolbar_menu.py:27 (insert after "USDLight"), Tests/Native/KnobLabelExemptions.txt (only with a reason)
   - approach: Follow USDLightLink's files from e327d55d06. Never name other applications.
   - verify: the KnobLabel test and usd_toolbar_menu.py pass

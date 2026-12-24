@@ -30,7 +30,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
 
 ## Phase 825.1: Draw the icons
 
-- [ ] M825.P1.T1 — Metadata family icons
+- [x] M825.P1.T1 — Metadata family icons (c73cabcd77)
   - files: new `tools/icons/src/Metadata{Compare,Contribute,Copy,Modify,Remove,TimeCode,View}.svg`; `Gui/Resources/Images/NativeNodes/Metadata*.png` (rendered); `Engine/Nodes/Metadata/Metadata{Compare,Contribute,Copy,Modify,Remove,TimeCode,View}.h` (each `kNodeSpec`: add `.icon`); `tools/icons/src/SOURCES.txt`
   - approach: a shared tag glyph (after Lucide `tags`/`tag`) as the base, with one mark each: compare (two arrows or an equals/not-equals), contribute (an arrow into the tag), copy (a second tag behind), modify (a pencil stroke), remove (a cross), TimeCode (a clock face or `00:00` ticks), View (an eye). Add the `.icon` line after `.grouping` in each spec, in the field order of `Engine/Nodes/Geometry/GeoDelete.h`'s spec. Render with `tools/icons/render_node_icons.py MetadataCompare MetadataContribute ...`. Add SOURCES.txt lines for each Lucide-derived glyph.
   - verify: the seven PNGs exist, are 128x128 and pass `python3 tools/icons/recentre_icons.py --check Gui/Resources/Images/NativeNodes`; a montage of the seven at 24 px and at 64 px is opened and looked at (kept out of the repo) and the marks are distinguishable. The nodes compile (syntax check, since the edit is one field per spec).

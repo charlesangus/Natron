@@ -1102,7 +1102,7 @@ TEST_F(ViewerKnobsTest, PlateKnobsAndSourceOverride)
     EXPECT_EQ(std::string("Plate Opacity"), opacity->getLabel());
     EXPECT_FALSE(enabled->getValue());
     EXPECT_EQ(0, input->getValue());
-    EXPECT_EQ(viewer->getNInputs(), input->getNumEntries());
+    EXPECT_EQ(node->getNInputs(), input->getNumEntries());
     EXPECT_DOUBLE_EQ(1., opacity->getValue());
     EXPECT_DOUBLE_EQ(1., viewer->getPlateOpacity());
 

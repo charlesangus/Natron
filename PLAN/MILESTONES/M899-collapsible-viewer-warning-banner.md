@@ -29,6 +29,11 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 **Assumptions:**
 - The 3D viewer mode draws its banner through the same `ViewerGL::drawPersistentMessage`. P1.T2 confirms this, and adds the same path for the 3D viewer if it does not.
 
+## Decisions
+
+- 2026-12-24 — The scene (3D) viewer has no node warning/error banner: a tab showing a scene hides the ViewerGL and shows `SceneViewport`, which draws only its own camera warning. The Assumption's fallback ("add the same summary there") would mean building a new banner in the Hydra viewport, so it is left out here and filed as M1056 - Scene Viewer Warning Banner.
+- 2026-12-24 — A zero count is omitted from the summary ("2 errors — …"), and singular/plural are spelled out ("1 warning", "3 warnings").
+
 ## Phase 899.1: Banner
 
 - [x] M899.P1.T1 — Viewer Messages Collapsed preference
@@ -37,7 +42,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
   - verify: syntax-check both files. The knob appears in the settings file round trip (an existing Settings save/load test, if one covers viewer knobs, passes).
   - size: M
 
-- [ ] M899.P1.T2 — Collapsed summary line in the banner
+- [x] M899.P1.T2 — Collapsed summary line in the banner
   - files: `Gui/ViewerGL.h`, `Gui/ViewerGL.cpp`, `Gui/ViewerGLPrivate.h`, `Gui/ViewerGLPrivate.cpp`
   - approach:
     - Add `bool persistentMessagesCollapsed` to `ViewerGLPrivate`, initialised from `appPTR->getCurrentSettings()->isViewerMessagesCollapsed()`.
@@ -49,7 +54,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
   - verify: syntax-check. The m326 GUI script still passes, since its default is expanded.
   - size: M
 
-- [ ] M899.P1.T3 — Click toggles the banner
+- [x] M899.P1.T3 — Click toggles the banner
   - files: `Gui/ViewerGL.cpp` (`mousePressEvent` ~:2269)
   - approach:
     - At the top of `mousePressEvent`, before any pick, pan or overlay handling, hit-test a left click against the chevron rect when expanded, or against the whole summary line when collapsed.

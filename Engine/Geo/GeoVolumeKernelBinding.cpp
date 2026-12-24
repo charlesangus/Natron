@@ -1284,6 +1284,26 @@ GeoVolumeKernelBinding::functions(std::string_view name, std::vector<KernelFunct
     }
 }
 
+std::vector<KernelFunctionSignature>
+GeoVolumeKernelBinding::functionSignatures()
+{
+    std::vector<KernelFunctionSignature> out;
+    for (const FnEntry& e : functionTable()) {
+        out.push_back(e.signature);
+    }
+    return out;
+}
+
+std::vector<std::pair<std::string, KernelType>>
+GeoVolumeKernelBinding::builtinVariables()
+{
+    std::vector<std::pair<std::string, KernelType>> out;
+    for (const auto& entry : builtinTable()) {
+        out.emplace_back(std::string(entry.first), KernelType(entry.second.second));
+    }
+    return out;
+}
+
 std::string
 GeoVolumeKernelBinding::checkLiteralArgument(const KernelFunctionSignature& function,
                                              std::size_t argument,

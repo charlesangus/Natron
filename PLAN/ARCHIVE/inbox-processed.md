@@ -4020,3 +4020,7 @@ F52 - Geometry Groups And Cleanup main-sync gate (run 51481208742, a76449ca6b): 
 - refs: none
 - Flake: `USDRenderMoonRayTest` failed once and passed on ctest's retry in the remote `fast --tests` gate of M952 - Kernel Function Catalogue (run 51503333554, shard 2, branch milestone/m952-kernel-function-catalogue at 1fd3bb32bd). The milestone touches only the kernel catalogue and parser, nothing in MoonRay or USD rendering. File it under the current flakes milestone.
 - drained 2026-12-23 by /cat-plan: added to M908 - MoonRay First Pass Blocks Cancel evidence.
+
+### 2026-12-24 change-request (refs M779)
+Follow-ups from M779 - USD Light Filters review (PR #780): (1) USDLightFilter Includes/Excludes patterns could author a filterLink membershipExpression so patterns resolve on the composed stage instead of only the node's own stage — MoonRay honours expressions per the probe table. (2) Add a probe case for the hdMoonray fork's empty-LightFilterSet change with a mix of linked and unlinked filters on one light (charlesangus/hdMoonray natron/m779-light-filter-params, bfb9c136d6).
+- drained 2026-12-24 by /cat-plan: filed as M1041 - USD Light Filter Follow-Ups.

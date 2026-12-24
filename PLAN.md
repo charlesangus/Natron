@@ -1100,6 +1100,7 @@ future core work has solid ground to build on.
 | M1038 | Storm Light Filters | todo | M779 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
 | M1039 | Cycles Light Filters | todo | M779 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
 | M1040 | Nucleon Utility Light Filters | todo | M779 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
+| M1041 | USD Light Filter Follow-Ups | todo | M779 |  | E27 |  |  | [M1041-usd-light-filter-follow-ups.md](PLAN/MILESTONES/M1041-usd-light-filter-follow-ups.md) |
 
 # Epics
 

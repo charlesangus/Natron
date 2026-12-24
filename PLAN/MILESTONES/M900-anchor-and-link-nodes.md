@@ -127,7 +127,7 @@ Existing pieces:
   - verify: syntax-check. Behaviour is covered by P3.T1's GUI script.
   - size: M
 
-- [ ] M900.P2.T2 — Anchor, Link and Local Link tiles
+- [x] M900.P2.T2 — Anchor, Link and Local Link tiles
   - files: `Gui/AnchorGui.h`, `Gui/AnchorGui.cpp`, `Gui/LinkGui.h`, `Gui/LinkGui.cpp`, `Gui/NodeGraph*.cpp` (where `DotGui` is chosen for a Dot), `Gui/CMakeLists.txt`
   - approach:
     - `NodeGui` subclasses, created where `DotGui` is chosen.

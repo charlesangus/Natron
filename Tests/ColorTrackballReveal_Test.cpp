@@ -712,3 +712,82 @@ TEST(ColorTrackballRevealFeedback, OrderIsKeptWhenTheCrosshairChangesUnderTheBla
     cursors.sync(false, false);
     EXPECT_EQ(baseline, overrideCursorDepth());
 }
+
+TEST(ColorTrackballReveal, TheReadoutBoxSitsBetweenTheGraphicAndTheBlock)
+{
+    ColorTrackballReveal reveal;
+    ColorTrackballHudState state = hudState(eColorEditModeS);
+
+    showMode(reveal, eColorEditModeS);
+    reveal.setHudState(state);
+    EXPECT_TRUE(reveal.getReadoutBox()->isHidden());
+
+    for (const char* channel : { "R", "G", "B" }) {
+        ColorTrackballHudValue v;
+
+        v.name = QString::fromUtf8(channel);
+        v.text = QString::fromUtf8("0.250");
+        state.values.push_back(v);
+    }
+    reveal.setHudState(state);
+
+    const QRect readout = reveal.getReadoutBox()->geometry();
+    const QRect block = reveal.getHudBlock()->geometry();
+    const QRect bottom = reveal.getPill(ColorTrackballReveal::ePillBottom)->geometry();
+    const QPointF c = reveal.getDiscCentre();
+
+    ASSERT_FALSE(reveal.getReadoutBox()->isHidden());
+    EXPECT_EQ(QString::fromUtf8("R 0.250   G 0.250   B 0.250"), reveal.getReadoutBox()->property("trackballHudValue").toString());
+    EXPECT_GT(readout.top(), bottom.bottom());
+    EXPECT_GT(block.top(), readout.bottom());
+    EXPECT_NEAR(c.x(), readout.center().x(), 1.0);
+    EXPECT_TRUE(reveal.mask().contains(readout.center()));
+    EXPECT_TRUE(reveal.getHudBlock()->property("trackballHudValue").toString().isEmpty());
+    for (const QString& line : reveal.getHudBlock()->lines()) {
+        EXPECT_FALSE(line.contains(QString::fromUtf8("0.250"))) << line.toStdString();
+    }
+
+    // C has no pills: the readout box sits right under the ring.
+    state.mode = eColorEditModeC;
+    showMode(reveal, eColorEditModeC);
+    reveal.setHudState(state);
+    EXPECT_GT(reveal.getReadoutBox()->geometry().top(), c.y() + colorWheelRingOuterRadius(reveal.getDiscRect().size()));
+    EXPECT_GT(reveal.getHudBlock()->geometry().top(), reveal.getReadoutBox()->geometry().bottom());
+
+    state.values.clear();
+    reveal.setHudState(state);
+    EXPECT_TRUE(reveal.getReadoutBox()->isHidden());
+}
+
+TEST(ColorTrackballReveal, ExpertHidesThePillsButKeepsTheReadoutBox)
+{
+    ColorTrackballReveal reveal;
+    ColorTrackballHudState state = hudState(eColorEditModeS);
+    ColorTrackballHudValue v;
+
+    v.text = QString::fromUtf8("1.00");
+    state.values.push_back(v);
+    showMode(reveal, eColorEditModeS);
+
+    state.level = eColorTrackballHudLevelExpert;
+    reveal.setHudState(state);
+    for (ColorTrackballReveal::PillSideEnum side : kSides) {
+        EXPECT_TRUE(reveal.getPill(side)->isHidden()) << (int)side;
+    }
+    EXPECT_FALSE(reveal.getReadoutBox()->isHidden());
+    EXPECT_GT(reveal.getReadoutBox()->geometry().top(), reveal.getDiscCentre().y() + colorWheelRingOuterRadius(reveal.getDiscRect().size()));
+
+    // Labels set while the pills are off come back once the level allows them.
+    showMode(reveal, eColorEditModeT);
+    state.mode = eColorEditModeT;
+    state.level = eColorTrackballHudLevelAdvanced;
+    reveal.setHudState(state);
+
+    const ColorTrackballRevealLabels labels = colorTrackballRevealDirectionLabels(eColorEditModeT);
+
+    for (ColorTrackballReveal::PillSideEnum side : kSides) {
+        EXPECT_FALSE(reveal.getPill(side)->isHidden()) << (int)side;
+    }
+    EXPECT_EQ(labels.right, reveal.getPill(ColorTrackballReveal::ePillRight)->text());
+    EXPECT_GT(reveal.getReadoutBox()->geometry().top(), reveal.getPill(ColorTrackballReveal::ePillBottom)->geometry().bottom());
+}

@@ -31,11 +31,14 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/ViewIdx.h"
 
+#include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
@@ -314,4 +317,41 @@ TEST_F(ColorTrackballTargetLabelsTest, TAndVMatchTheRevealLabels)
         EXPECT_EQ(expected.top, labels.top);
         EXPECT_EQ(expected.bottom, labels.bottom);
     }
+}
+
+TEST_F(ColorTrackballTargetLabelsTest, HudValueShowsRgbaAtThreeDecimals)
+{
+    KnobColorPtr multiply = std::dynamic_pointer_cast<KnobColor>(_grade->getKnobByName(kGradeParamMultiply));
+
+    ASSERT_TRUE(bool(multiply));
+    ASSERT_EQ(4, multiply->getDimension());
+
+    const double v[4] = { 0.5, 0.25, 1., 0.75 };
+
+    for (int c = 0; c < 4; ++c) {
+        multiply->setValue(v[c], ViewSpec::all(), c);
+    }
+
+    ColorTrackballHudState state;
+
+    state.gear = 0.1;
+    _target->fillHudState(&state);
+    EXPECT_EQ(QString::fromUtf8("R 0.500   G 0.250   B 1.000   A 0.750"), colorTrackballHudValueText(state.values));
+}
+
+TEST_F(ColorTrackballTargetLabelsTest, HudValueOfAnRgbKnobHasNoAlpha)
+{
+    KnobColorPtr tint = _grade->getEffectInstance()->createColorKnob("tint", "Tint", 3);
+
+    ASSERT_TRUE(bool(tint));
+    tint->setValue(0.2, ViewSpec::all(), 0);
+    tint->setValue(0.4, ViewSpec::all(), 1);
+    tint->setValue(0.6, ViewSpec::all(), 2);
+
+    KnobGuiColorPtr gui = std::make_shared<KnobGuiColor>(tint, &container());
+    ColorEditModeTarget target(gui);
+    ColorTrackballHudState state;
+
+    target.fillHudState(&state);
+    EXPECT_EQ(QString::fromUtf8("R 0.200   G 0.400   B 0.600"), colorTrackballHudValueText(state.values));
 }

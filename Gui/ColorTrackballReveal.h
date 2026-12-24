@@ -48,6 +48,7 @@ NATRON_NAMESPACE_ENTER
 
 class ColorModeDiscWidget;
 class ColorTrackballHudBlock;
+class ColorTrackballReadoutBox;
 class ColorTrackballPill;
 class ColorWheelWidget;
 class ValueModeDiscWidget;
@@ -97,7 +98,8 @@ ColorTrackballRevealWheelState colorTrackballRevealWheelState(ColorKnobRoleEnum 
 /**
  * @brief The Edit Mode's mode graphic: a ColorWheelWidget in C and a
  * ColorModeDiscWidget in S, T and V, with a direction pill outside the ring on each side in S, T
- * and V and the hint block (ColorTrackballHudBlock) underneath, in a frameless top-level window
+ * and V, the live value's box (ColorTrackballReadoutBox) under it and the hint block
+ * (ColorTrackballHudBlock) under that, in a frameless top-level window
  * masked to those shapes that never takes input or focus, so events keep going to whatever is
  * under it. The controller places it by its disc's centre, on the press point or following the
  * pointer, and feeds it the stroke and the hint block's state.
@@ -135,7 +137,8 @@ public:
     void setMode(ColorEditModeEnum mode);
 
     /**
-     * @brief What the hint block under the disc shows. The disc keeps its place on screen.
+     * @brief What the value box and the hint block under the disc show; at the Expert level the
+     * pills are hidden too. The disc keeps its place on screen.
      **/
     void setHudState(const ColorTrackballHudState& state);
 
@@ -210,6 +213,14 @@ public:
         return _block;
     }
 
+    /**
+     * @brief Hidden while the state carries no value.
+     **/
+    ColorTrackballReadoutBox* getReadoutBox() const
+    {
+        return _readout;
+    }
+
     ColorWheelWidget* getWheel() const
     {
         return _wheel;
@@ -226,9 +237,10 @@ public:
     QWidget* getModeWidget() const;
 
 private:
-    // Lays the disc, pills and block out for the mode and state, sizes and masks the window,
-    // and keeps the disc's centre where it was on screen.
+    // Lays the disc, pills, value box and block out for the mode and state, sizes and masks the
+    // window, and keeps the disc's centre where it was on screen.
     void relayout();
+    bool applyPillTexts();
 
     ColorWheelWidget* _wheel;
     ColorModeDiscWidget* _disc;
@@ -238,6 +250,9 @@ private:
     ColorKnobRoleEnum _role;
     LumaBasis _basis;
     ColorTrackballPill* _pills[4];
+    ColorTrackballRevealLabels _labels;
+    bool _pillsShown;
+    ColorTrackballReadoutBox* _readout;
     ColorTrackballHudBlock* _block;
     QRect _discRect;
 };

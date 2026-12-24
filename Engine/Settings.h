@@ -70,6 +70,12 @@ public:
         eEditModeFeedbackCrosshairOnly
     };
 
+    enum EditModeHintDisplayEnum {
+        eEditModeHintDisplayBasic = 0,
+        eEditModeHintDisplayAdvanced,
+        eEditModeHintDisplayExpert
+    };
+
     enum ColorTrackballWheelWidthEnum {
         eColorTrackballWheelWidthHalf = 0,
         eColorTrackballWheelWidthThird,
@@ -394,6 +400,8 @@ public:
     bool useCursorPositionIncrements() const;
 
     EditModeFeedbackEnum getEditModeFeedback() const;
+
+    EditModeHintDisplayEnum getEditModeHintDisplay() const;
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
@@ -775,6 +783,7 @@ private:
     KnobIntPtr _maxPanelsOpened;
     KnobBoolPtr _useCursorPositionIncrements;
     KnobChoicePtr _editModeFeedback;
+    KnobChoicePtr _editModeHintDisplay;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
 #ifdef Q_OS_WIN

@@ -454,10 +454,20 @@ public:
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL
     {
         ColorWarpPinData pin;
-        const QString name = readPin(&pin) ? QString::fromStdString(pin.name) : QString();
+        const bool found = readPin(&pin);
+        const QString name = found ? QString::fromStdString(pin.name) : QString();
 
         state->knobLabel = (_part == ePinPartStrength) ? QObject::tr("%1 Strength").arg(name) : QObject::tr("%1 Falloff").arg(name);
         state->rateLine = QObject::tr("Value: %1 per px   (right/up +, left/down -)").arg(increment());
+        if (found && _owner) {
+            ColorTrackballHudValue value;
+            const double time = _stroking ? _time : _owner->getEditTime();
+            // As many decimals as the per-pixel increment has.
+            const int decimals = (_part == ePinPartStrength) ? 3 : 2;
+
+            value.text = colorTrackballHudFormatValue(channel(&pin)->valueAt(time), colorTrackballHudValueDecimals(decimals, false, state->gear));
+            state->values.push_back(value);
+        }
     }
 
     virtual void syncReveal(ColorTrackballReveal* reveal,

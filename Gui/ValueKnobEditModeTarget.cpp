@@ -106,6 +106,15 @@ formatIncrement(double increment)
     return QString::number(increment, 'g', 4);
 }
 
+QString
+dimensionLabel(const KnobIPtr& knob,
+               int dimension)
+{
+    const QString name = QString::fromStdString(knob->getDimensionName(dimension));
+
+    return (name.size() == 1) ? name.toUpper() : name;
+}
+
 } // namespace
 
 /**
@@ -310,6 +319,86 @@ ValueEditModeTargetBase::fullSpec() const
 
     return spec;
 }
+
+void
+ValueEditModeTargetBase::fillHudValues(ColorTrackballHudState* state,
+                                       const std::vector<QString>& knobNames) const
+{
+    const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
+    std::vector<KnobIPtr> knobs;
+    int totalSlots = 0;
+
+    for (std::size_t k = 0; k < knobGuis.size(); ++k) {
+        knobs.push_back(knobGuis[k] ? knobGuis[k]->getKnob() : KnobIPtr());
+        totalSlots += knobs.back() ? knobs.back()->getDimension() : 0;
+    }
+
+    const int lock = getStrokeSpec().lockDimension;
+    const bool locked = (lock != kEditModeLockAll) && (lock >= 0) && (lock < totalSlots);
+    std::vector<double> live;
+
+    if (_session.isActive()) {
+        live = _session.getCurrentValues();
+        if ((int)live.size() != totalSlots) {
+            live.clear();
+        }
+    }
+
+    int slot = 0;
+
+    for (std::size_t k = 0; k < knobs.size(); ++k) {
+        const KnobIPtr& knob = knobs[k];
+
+        if (!knob) {
+            continue;
+        }
+
+        const int dims = knob->getDimension();
+        KnobDoublePtr asDouble = std::dynamic_pointer_cast<KnobDouble>(knob);
+        KnobIntPtr asInt = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        if (!asDouble && !asInt) {
+            slot += dims;
+            continue;
+        }
+
+        const KnobGuiValue* valueGui = dynamic_cast<const KnobGuiValue*>(knobGuis[k].get());
+        const bool folded = (dims > 1) && valueGui && !valueGui->getAllDimensionsVisible();
+        const bool ownsLock = locked && (lock >= slot) && (lock < slot + dims);
+        auto textAt = [&](int d) {
+            const double v = !live.empty() ? live[slot + d] : (asDouble ? asDouble->getValue(d) : (double)asInt->getValue(d));
+            int knobDecimals = 2;
+
+            if (asDouble && (d < (int)asDouble->getDecimals().size())) {
+                knobDecimals = asDouble->getDecimals()[d];
+            }
+
+            return colorTrackballHudFormatValue(v, colorTrackballHudValueDecimals(knobDecimals, !asDouble, state->gear));
+        };
+
+        if ((dims == 1) || folded) {
+            ColorTrackballHudValue value;
+
+            if ((knobs.size() > 1) && (k < knobNames.size())) {
+                value.name = knobNames[k];
+            }
+            // A folded knob locked to one dimension shows that one, the number the drag moves.
+            value.text = textAt(ownsLock ? lock - slot : 0);
+            value.dimmed = locked && !ownsLock;
+            state->values.push_back(value);
+        } else {
+            for (int d = 0; d < dims; ++d) {
+                ColorTrackballHudValue value;
+
+                value.name = dimensionLabel(knob, d);
+                value.text = textAt(d);
+                value.dimmed = locked && (slot + d != lock);
+                state->values.push_back(value);
+            }
+        }
+        slot += dims;
+    }
+} // ValueEditModeTargetBase::fillHudValues
 
 bool
 ValueEditModeTargetBase::beginStroke()
@@ -582,6 +671,14 @@ ValueKnobEditModeTarget::fillHudState(ColorTrackballHudState* state) const
     row.push_back(all);
     state->chipRows.push_back(row);
     state->rateLine = editModeValueRateLine(_kind, knob);
+
+    std::vector<QString> names;
+
+    if (skewPair) {
+        names.push_back(targetText("Skew X"));
+        names.push_back(targetText("Skew Y"));
+    }
+    fillHudValues(state, names);
 }
 
 NATRON_NAMESPACE_EXIT

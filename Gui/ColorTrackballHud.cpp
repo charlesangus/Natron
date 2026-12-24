@@ -79,6 +79,16 @@ const double kHintAdvance = 16.;
 const double kChipCaptionGap = 4.;
 const double kChipTrailing = 2.;
 const double kChipSpacing = 12.;
+const double kValueFontPx = 17.;
+const double kValueNameFontPx = 10.;
+const double kValueNameGap = 5.;
+const double kValueSpacing = 16.;
+const double kValueLineAdvance = 27.;
+const double kValueLineHeight = 24.;
+const double kValueNameTop = 5.;
+const double kValueNameHeight = 18.;
+const double kReadoutPadX = 14.;
+const double kReadoutPadY = 7.;
 
 const QColor kTextColour(232, 232, 232);
 const QColor kDimColour(170, 170, 170);
@@ -203,6 +213,68 @@ paintPanel(QPainter& painter,
     painter.setBrush(colorTrackballHudFill());
     painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
 }
+
+double
+valuesWidth(const QFont& base,
+            const std::vector<ColorTrackballHudValue>& values)
+{
+    if (values.empty()) {
+        return 0.;
+    }
+
+    const QFontMetricsF name(pixelFont(base, kValueNameFontPx, false));
+    const QFontMetricsF value(pixelFont(base, kValueFontPx, true));
+    double w = dpiY(kValueSpacing) * (values.size() - 1);
+
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (!values[i].name.isEmpty()) {
+            w += name.horizontalAdvance(values[i].name) + dpiY(kValueNameGap);
+        }
+        w += value.horizontalAdvance(values[i].text);
+    }
+
+    return w;
+}
+
+// Names are drawn in nameTop..nameTop+nameHeight and numbers in valueTop..valueTop+valueHeight,
+// both centred vertically there, starting at x.
+void
+paintValues(QPainter& painter,
+            const QFont& base,
+            const std::vector<ColorTrackballHudValue>& values,
+            double x,
+            double nameTop,
+            double nameHeight,
+            double valueTop,
+            double valueHeight)
+{
+    const QFont nameFont = pixelFont(base, kValueNameFontPx, false);
+    const QFont valueFont = pixelFont(base, kValueFontPx, true);
+    const QFontMetricsF name(nameFont);
+    const QFontMetricsF value(valueFont);
+
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const ColorTrackballHudValue& v = values[i];
+
+        painter.setOpacity(v.dimmed ? 0.4 : 1.0);
+        if (!v.name.isEmpty()) {
+            const double nw = name.horizontalAdvance(v.name);
+
+            painter.setFont(nameFont);
+            painter.setPen(kDimColour);
+            painter.drawText(QRectF(x, nameTop, nw + 2.0, nameHeight), Qt::AlignLeft | Qt::AlignVCenter, v.name);
+            x += nw + dpiY(kValueNameGap);
+        }
+
+        const double tw = value.horizontalAdvance(v.text);
+
+        painter.setFont(valueFont);
+        painter.setPen(kTextColour);
+        painter.drawText(QRectF(x, valueTop, tw + 2.0, valueHeight), Qt::AlignLeft | Qt::AlignVCenter, v.text);
+        x += tw + dpiY(kValueSpacing);
+    }
+    painter.setOpacity(1.0);
+}
 } // namespace
 
 QString
@@ -240,6 +312,58 @@ colorTrackballHudLitGear(double g)
     }
 
     return -1;
+}
+
+int
+colorTrackballHudValueDecimals(int knobDecimals,
+                               bool isInt,
+                               double g)
+{
+    if (isInt) {
+        return 0;
+    }
+
+    return std::max(0, knobDecimals) + ((g < 1.0) ? 1 : 0);
+}
+
+QString
+colorTrackballHudFormatValue(double value,
+                             int decimals)
+{
+    QString text = QString::number(value, 'f', std::max(0, decimals));
+
+    if (text.startsWith(QLatin1Char('-'))) {
+        bool allZero = true;
+
+        for (int i = 1; i < text.size(); ++i) {
+            if ((text[i] != QLatin1Char('0')) && (text[i] != QLatin1Char('.'))) {
+                allZero = false;
+                break;
+            }
+        }
+        // A value that rounds to zero reads 0, not -0.
+        text = allZero ? text.mid(1) : (QChar(0x2212) + text.mid(1));
+    }
+
+    return text;
+}
+
+QString
+colorTrackballHudValueText(const std::vector<ColorTrackballHudValue>& values)
+{
+    QStringList parts;
+
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        parts << (values[i].name.isEmpty() ? values[i].text : values[i].name + QString::fromUtf8(" ") + values[i].text);
+    }
+
+    return parts.join(QString::fromUtf8("   "));
+}
+
+bool
+colorTrackballHudShowsPills(ColorTrackballHudLevelEnum level)
+{
+    return level != eColorTrackballHudLevelExpert;
 }
 
 QPoint
@@ -482,15 +606,86 @@ ColorTrackballPill::paintEvent(QPaintEvent* /*e*/)
     painter.drawText(rect(), Qt::AlignCenter, _text);
 }
 
+ColorTrackballReadoutBox::ColorTrackballReadoutBox(QWidget* parent)
+    : QWidget(parent)
+    , _values()
+    , _minimumBoxWidth(0.)
+    , _strokeWidth(0)
+{
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setFocusPolicy(Qt::NoFocus);
+    setObjectName(QString::fromUtf8("ColorTrackballReadoutBox"));
+    setValues(_values, false);
+}
+
+ColorTrackballReadoutBox::~ColorTrackballReadoutBox()
+{
+}
+
+void
+ColorTrackballReadoutBox::setValues(const std::vector<ColorTrackballHudValue>& values,
+                                    bool strokeActive)
+{
+    _values = values;
+    setProperty("trackballHudValue", colorTrackballHudValueText(values));
+    if (!strokeActive) {
+        _strokeWidth = 0;
+    }
+
+    const QSize s = sizeHint();
+
+    if (strokeActive) {
+        _strokeWidth = s.width();
+    }
+    if (s != size()) {
+        resize(s);
+    }
+    update();
+}
+
+void
+ColorTrackballReadoutBox::setMinimumBoxWidth(double width)
+{
+    _minimumBoxWidth = width;
+    setValues(_values, _strokeWidth > 0);
+}
+
+QSize
+ColorTrackballReadoutBox::sizeHint() const
+{
+    const double content = valuesWidth(font(), _values);
+    int w = (int)std::ceil(content + 2.0 * dpiY(kReadoutPadX));
+
+    w = std::max(w, (int)std::ceil(dpiY(_minimumBoxWidth)));
+    w = std::max(w, _strokeWidth);
+
+    return QSize(w, (int)std::ceil(dpiY(kValueFontPx + 2.0 * kReadoutPadY)));
+}
+
+void
+ColorTrackballReadoutBox::paintEvent(QPaintEvent* /*e*/)
+{
+    QPainter painter(this);
+
+    paintPanel(painter, QRectF(rect()), dpiY(kBlockRadius));
+
+    const double content = valuesWidth(font(), _values);
+
+    paintValues(painter, font(), _values, 0.5 * (width() - content), 0.0, height(), 0.0, height());
+}
+
 ColorTrackballHudBlock::ColorTrackballHudBlock(QWidget* parent)
     : QWidget(parent)
     , _state()
+    , _valueLineShown(true)
+    , _strokeWidth(0)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     setFocusPolicy(Qt::NoFocus);
     setObjectName(QString::fromUtf8("ColorTrackballHudBlock"));
-    setState(_state);
+    applyState();
 }
 
 ColorTrackballHudBlock::~ColorTrackballHudBlock()
@@ -501,51 +696,112 @@ void
 ColorTrackballHudBlock::setState(const ColorTrackballHudState& state)
 {
     _state = state;
+    applyState();
+}
+
+void
+ColorTrackballHudBlock::setValueLineShown(bool shown)
+{
+    if (shown == _valueLineShown) {
+        return;
+    }
+    _valueLineShown = shown;
+    applyState();
+}
+
+void
+ColorTrackballHudBlock::applyState()
+{
     // For scripts, which see this as a plain QWidget.
-    setProperty("trackballHudKnob", state.knobLabel);
-    setProperty("trackballHudMode", colorEditModeKeyName(state.mode));
+    setProperty("trackballHudKnob", _state.knobLabel);
+    setProperty("trackballHudMode", colorEditModeKeyName(_state.mode));
+    setProperty("trackballHudValue", showsValues() ? colorTrackballHudValueText(_state.values) : QString());
+    if (!_state.strokeActive) {
+        _strokeWidth = 0;
+    }
 
     const QSize s = sizeHint();
 
+    if (_state.strokeActive) {
+        _strokeWidth = s.width();
+    }
     if (s != size()) {
         resize(s);
     }
     update();
 }
 
+bool
+ColorTrackballHudBlock::showsValues() const
+{
+    return _valueLineShown && !_state.values.empty();
+}
+
+bool
+ColorTrackballHudBlock::showsKeys() const
+{
+    return _state.level != eColorTrackballHudLevelExpert;
+}
+
+bool
+ColorTrackballHudBlock::showsRate() const
+{
+    return isValueLayout() && (_state.level != eColorTrackballHudLevelExpert);
+}
+
+bool
+ColorTrackballHudBlock::showsChroma() const
+{
+    return !isValueLayout() && (_state.mode == eColorEditModeC) && (_state.level != eColorTrackballHudLevelExpert);
+}
+
+bool
+ColorTrackballHudBlock::showsBasicHints() const
+{
+    return _state.level == eColorTrackballHudLevelBasic;
+}
+
 QStringList
 ColorTrackballHudBlock::lines() const
 {
-    QStringList keys;
-
-    for (ColorEditModeEnum m : kModes) {
-        keys << colorEditModeKeyName(m);
-    }
-
     QStringList out;
 
-    if (isValueLayout()) {
-        out << _state.knobLabel;
-        for (std::size_t r = 0; r < _state.chipRows.size(); ++r) {
-            QStringList chips;
-
-            for (std::size_t i = 0; i < _state.chipRows[r].size(); ++i) {
-                const ColorTrackballHudChip& chip = _state.chipRows[r][i];
-
-                chips << (chip.caption.isEmpty() ? chip.key : chip.key + QString::fromUtf8(" ") + chip.caption);
-            }
-            out << chips.join(QString::fromUtf8("   "));
-        }
-        out << _state.rateLine << gearHints().join(gearSeparator()) << keyHints();
-        if (!_state.endOfListMessage.isEmpty()) {
-            out << _state.endOfListMessage;
-        }
-
-        return out;
+    out << _state.knobLabel;
+    if (showsValues()) {
+        out << colorTrackballHudValueText(_state.values);
     }
-    out << _state.knobLabel << keys.join(QString::fromUtf8(" ")) << gearHints().join(gearSeparator()) << keyHints();
-    if (_state.mode == eColorEditModeC) {
+    if (showsKeys()) {
+        if (isValueLayout()) {
+            for (std::size_t r = 0; r < _state.chipRows.size(); ++r) {
+                QStringList chips;
+
+                for (std::size_t i = 0; i < _state.chipRows[r].size(); ++i) {
+                    const ColorTrackballHudChip& chip = _state.chipRows[r][i];
+
+                    chips << (chip.caption.isEmpty() ? chip.key : chip.key + QString::fromUtf8(" ") + chip.caption);
+                }
+                out << chips.join(QString::fromUtf8("   "));
+            }
+        } else {
+            QStringList keys;
+
+            for (ColorEditModeEnum m : kModes) {
+                keys << colorEditModeKeyName(m);
+            }
+            out << keys.join(QString::fromUtf8(" "));
+        }
+    }
+    if (showsRate()) {
+        out << _state.rateLine;
+    }
+    if (showsBasicHints()) {
+        out << gearHints().join(gearSeparator());
+    }
+    if (showsChroma()) {
         out << chromaHint();
+    }
+    if (showsBasicHints()) {
+        out << keyHints();
     }
     if (!_state.endOfListMessage.isEmpty()) {
         out << _state.endOfListMessage;
@@ -600,37 +856,34 @@ ColorTrackballHudBlock::sizeHint() const
 {
     const QFontMetrics title(pixelFont(font(), kTitleFontPx, true));
     const QFontMetrics hint(pixelFont(font(), kHintFontPx, false));
-    const QFontMetrics litHint(pixelFont(font(), kHintFontPx, true));
-    const QStringList gears = gearHints();
-    const int lit = litGear();
-    int gearWidth = 2 * hint.horizontalAdvance(gearSeparator());
+    int w = title.horizontalAdvance(_state.knobLabel);
+    double h = kBlockPadTop + kTitleAdvance + kBlockPadBottom;
 
-    for (int i = 0; i < gears.size(); ++i) {
-        gearWidth += (i == lit ? litHint : hint).horizontalAdvance(gears[i]);
+    if (showsValues()) {
+        w = std::max(w, (int)std::ceil(valuesWidth(font(), _state.values)));
+        h += kValueLineAdvance;
     }
-
-    int w = std::max(title.horizontalAdvance(_state.knobLabel), gearWidth);
-
-    w = std::max(w, hint.horizontalAdvance(keyHints()));
-    if (isValueLayout()) {
-        double h = kBlockPadTop + kTitleAdvance + _state.chipRows.size() * kKeyAdvance + 3 * kHintAdvance + kBlockPadBottom;
-
-        for (std::size_t r = 0; r < _state.chipRows.size(); ++r) {
-            w = std::max(w, (int)std::ceil(chipRowWidth(_state.chipRows[r])));
+    if (showsKeys()) {
+        if (isValueLayout()) {
+            for (std::size_t r = 0; r < _state.chipRows.size(); ++r) {
+                w = std::max(w, (int)std::ceil(chipRowWidth(_state.chipRows[r])));
+            }
+            h += _state.chipRows.size() * kKeyAdvance;
+        } else {
+            w = std::max(w, (int)std::ceil(dpiY(4 * kKeyWidth + 3 * kKeyGap)));
+            h += kKeyAdvance;
         }
+    }
+    if (showsRate()) {
         w = std::max(w, hint.horizontalAdvance(_state.rateLine));
-        if (!_state.endOfListMessage.isEmpty()) {
-            w = std::max(w, hint.horizontalAdvance(_state.endOfListMessage));
-            h += kHintAdvance;
-        }
-
-        return QSize(w + (int)std::ceil(2.0 * dpiY(kBlockPadX)), (int)std::ceil(dpiY(h)));
+        h += kHintAdvance;
     }
-    w = std::max(w, (int)std::ceil(dpiY(4 * kKeyWidth + 3 * kKeyGap)));
-
-    double h = kBlockPadTop + kTitleAdvance + kKeyAdvance + 2 * kHintAdvance + kBlockPadBottom;
-
-    if (_state.mode == eColorEditModeC) {
+    if (showsBasicHints()) {
+        w = std::max(w, hint.horizontalAdvance(gearHints().join(gearSeparator())));
+        w = std::max(w, hint.horizontalAdvance(keyHints()));
+        h += 2 * kHintAdvance;
+    }
+    if (showsChroma()) {
         w = std::max(w, hint.horizontalAdvance(chromaHint()));
         h += kHintAdvance;
     }
@@ -638,8 +891,9 @@ ColorTrackballHudBlock::sizeHint() const
         w = std::max(w, hint.horizontalAdvance(_state.endOfListMessage));
         h += kHintAdvance;
     }
+    w += (int)std::ceil(2.0 * dpiY(kBlockPadX));
 
-    return QSize(w + (int)std::ceil(2.0 * dpiY(kBlockPadX)), (int)std::ceil(dpiY(h)));
+    return QSize(std::max(w, _strokeWidth), (int)std::ceil(dpiY(h)));
 }
 
 void
@@ -660,11 +914,18 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
     painter.drawText(QRectF(0.0, y, width(), dpiY(kTitleAdvance)), Qt::AlignHCenter | Qt::AlignTop, _state.knobLabel);
     y += dpiY(kTitleAdvance);
 
+    if (showsValues()) {
+        const double content = valuesWidth(font(), _state.values);
+
+        paintValues(painter, font(), _state.values, cx - 0.5 * content, y + dpiY(kValueNameTop), dpiY(kValueNameHeight), y, dpiY(kValueLineHeight));
+        y += dpiY(kValueLineAdvance);
+    }
+
     const double kw = dpiY(kKeyWidth);
     const double kh = dpiY(kKeyHeight);
     const double gap = dpiY(kKeyGap);
 
-    if (isValueLayout()) {
+    if (showsKeys() && isValueLayout()) {
         for (std::size_t r = 0; r < _state.chipRows.size(); ++r) {
             const std::vector<ColorTrackballHudChip>& row = _state.chipRows[r];
             double chipX = cx - 0.5 * chipRowWidth(row);
@@ -690,14 +951,10 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
             }
             y += dpiY(kKeyAdvance);
         }
-        painter.setFont(hintFont);
-        painter.setPen(kDimColour);
-        painter.drawText(QRectF(0.0, y, width(), dpiY(kHintAdvance)), Qt::AlignHCenter | Qt::AlignTop, _state.rateLine);
-        y += dpiY(kHintAdvance);
-    } else {
+    } else if (showsKeys()) {
         double kx = cx - 0.5 * (4 * kw + 3 * gap);
 
-        painter.setFont(pixelFont(font(), kHintFontPx, true));
+        painter.setFont(litFont);
         for (ColorEditModeEnum m : kModes) {
             const bool isLit = (m == _state.mode);
             const QRectF key(kx, y, kw, kh);
@@ -712,33 +969,19 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
         y += dpiY(kKeyAdvance);
     }
 
-    const QStringList gears = gearHints();
-    const int lit = litGear();
-    const QFontMetricsF hint(hintFont);
-    const QFontMetricsF litHint(litFont);
-    double total = 2 * hint.horizontalAdvance(gearSeparator());
-
-    for (int i = 0; i < gears.size(); ++i) {
-        total += (i == lit ? litHint : hint).horizontalAdvance(gears[i]);
-    }
-
-    double gx = cx - 0.5 * total;
-
-    for (int i = 0; i < gears.size(); ++i) {
-        const bool isLit = (i == lit);
-
-        painter.setFont(isLit ? litFont : hintFont);
-        painter.setPen(isLit ? accent : kDimColour);
-        painter.drawText(QPointF(gx, y + hint.ascent()), gears[i]);
-        gx += (isLit ? litHint : hint).horizontalAdvance(gears[i]) + hint.horizontalAdvance(gearSeparator());
-    }
-    y += dpiY(kHintAdvance);
-
     QStringList rest;
 
-    rest << keyHints();
-    if (!isValueLayout() && (_state.mode == eColorEditModeC)) {
+    if (showsRate()) {
+        rest << _state.rateLine;
+    }
+    if (showsBasicHints()) {
+        rest << gearHints().join(gearSeparator());
+    }
+    if (showsChroma()) {
         rest << chromaHint();
+    }
+    if (showsBasicHints()) {
+        rest << keyHints();
     }
     if (!_state.endOfListMessage.isEmpty()) {
         rest << _state.endOfListMessage;
@@ -791,7 +1034,7 @@ void
 ColorTrackballPointerHud::setContent(const ColorTrackballRevealLabels& labels,
                                      const ColorTrackballHudState& state)
 {
-    colorTrackballSetPillTexts(_pills, labels);
+    colorTrackballSetPillTexts(_pills, colorTrackballHudShowsPills(state.level) ? labels : ColorTrackballRevealLabels());
     setState(state);
 }
 

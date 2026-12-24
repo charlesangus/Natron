@@ -50,9 +50,11 @@ const double kRevealDiameter = 240.0;
 
 const double kInvSqrt2 = 0.70710678118654752440;
 
-// Gaps before DPI scaling: pills from the outer ring, and the block from the bottom pill.
+// Gaps before DPI scaling: pills from the outer ring, and the value box and block from what
+// is above them.
 const double kPillGap = 6.0;
 const double kBlockGap = 8.0;
+const double kReadoutMinWidth = 180.0;
 
 QString
 revealText(const char* text)
@@ -209,6 +211,9 @@ ColorTrackballReveal::ColorTrackballReveal()
     , _role(eColorKnobRoleGain)
     , _basis(kRec709LumaWeights)
     , _pills()
+    , _labels()
+    , _pillsShown(true)
+    , _readout(nullptr)
     , _block(nullptr)
     , _discRect()
 {
@@ -239,7 +244,11 @@ ColorTrackballReveal::ColorTrackballReveal()
         _pills[i]->setObjectName(QString::fromUtf8(pillNames[i]));
         _pills[i]->hide();
     }
+    _readout = new ColorTrackballReadoutBox(this);
+    _readout->setMinimumBoxWidth(kReadoutMinWidth);
+    _readout->hide();
     _block = new ColorTrackballHudBlock(this);
+    _block->setValueLineShown(false);
     relayout();
 }
 
@@ -303,10 +312,17 @@ ColorTrackballReveal::setValueTravel(double dx,
     _valueDisc->setTravel(dx, dy);
 }
 
+bool
+ColorTrackballReveal::applyPillTexts()
+{
+    return colorTrackballSetPillTexts(_pills, _pillsShown ? _labels : ColorTrackballRevealLabels());
+}
+
 void
 ColorTrackballReveal::setPillTexts(const ColorTrackballRevealLabels& labels)
 {
-    if (colorTrackballSetPillTexts(_pills, labels)) {
+    _labels = labels;
+    if (applyPillTexts()) {
         relayout();
     }
 }
@@ -314,10 +330,19 @@ ColorTrackballReveal::setPillTexts(const ColorTrackballRevealLabels& labels)
 void
 ColorTrackballReveal::setHudState(const ColorTrackballHudState& state)
 {
-    const QSize before = _block->size();
+    const QSize blockBefore = _block->size();
+    const QSize readoutBefore = _readout->size();
+    const bool readoutWasShown = !_readout->isHidden();
+    bool changed = false;
 
     _block->setState(state);
-    if (_block->size() != before) {
+    _readout->setValues(state.values, state.strokeActive);
+    _readout->setVisible(!state.values.empty());
+    if (_pillsShown != colorTrackballHudShowsPills(state.level)) {
+        _pillsShown = !_pillsShown;
+        changed = applyPillTexts();
+    }
+    if (changed || (_block->size() != blockBefore) || (_readout->size() != readoutBefore) || (readoutWasShown == _readout->isHidden())) {
         relayout();
     }
 }
@@ -341,10 +366,19 @@ ColorTrackballReveal::relayout()
     colorTrackballPlacePills(reach, reach, pillSizes, pillRects);
 
     const bool hasPills = !_pills[ePillBottom]->isHidden();
-    const int blockTop = (hasPills ? pillRects[ePillBottom].bottom() + 1 : (int)std::ceil(Ro)) + (int)std::ceil(TO_DPIY(kBlockGap));
+    const bool hasReadout = !_readout->isHidden();
+    const int gapBelow = (int)std::ceil(TO_DPIY(kBlockGap));
+    const int readoutTop = (hasPills ? pillRects[ePillBottom].bottom() + 1 : (int)std::ceil(Ro)) + gapBelow;
+    const QSize readoutSize = _readout->size();
+    const QRect readout(QPoint(-readoutSize.width() / 2, readoutTop), readoutSize);
+    const int blockTop = hasReadout ? readout.bottom() + 1 + gapBelow : readoutTop;
     const QSize blockSize = _block->size();
     QRect block(QPoint(-blockSize.width() / 2, blockTop), blockSize);
     QRect bounds = disc.united(block);
+
+    if (hasReadout) {
+        bounds = bounds.united(readout);
+    }
 
     if (hasPills) {
         for (int i = 0; i < 4; ++i) {
@@ -361,6 +395,7 @@ ColorTrackballReveal::relayout()
     for (int i = 0; i < 4; ++i) {
         _pills[i]->setGeometry(pillRects[i].translated(shift));
     }
+    _readout->setGeometry(readout.translated(shift));
     _block->setGeometry(block.translated(shift));
     setFixedSize(bounds.size());
 
@@ -370,6 +405,9 @@ ColorTrackballReveal::relayout()
 
     if (hasPills) {
         mask = mask.united(colorTrackballPillsRegion(_pills));
+    }
+    if (hasReadout) {
+        mask = mask.united(colorTrackballRoundedRegion(_readout->geometry(), colorTrackballHudBlockRadius()));
     }
     mask = mask.united(colorTrackballRoundedRegion(_block->geometry(), colorTrackballHudBlockRadius()));
     setMask(mask);

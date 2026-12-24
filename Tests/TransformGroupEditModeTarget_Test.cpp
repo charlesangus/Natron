@@ -271,4 +271,45 @@ TEST_F(TransformGroupEditModeTargetTest, DirectionLabelsFollowTheActiveMember)
     EXPECT_EQ(translate.bottom, labels.bottom);
 }
 
+TEST_F(TransformGroupEditModeTargetTest, HudValueFollowsTheActiveMember)
+{
+    ColorTrackballHudState rotate;
+
+    _rotate->setValue(30., ViewSpec::all(), 0);
+    _target->fillHudState(&rotate);
+    ASSERT_EQ(1u, rotate.values.size());
+    EXPECT_TRUE(rotate.values[0].name.isEmpty());
+    EXPECT_EQ(colorTrackballHudFormatValue(30., colorTrackballHudValueDecimals(_rotate->getDecimals()[0], false, rotate.gear)),
+              rotate.values[0].text);
+
+    ASSERT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
+
+    ColorTrackballHudState translate;
+
+    _target->fillHudState(&translate);
+    ASSERT_EQ(2u, translate.values.size());
+    EXPECT_EQ(QString::fromUtf8("X"), translate.values[0].name);
+    EXPECT_EQ(QString::fromUtf8("Y"), translate.values[1].name);
+}
+
+TEST_F(TransformGroupEditModeTargetTest, HudValueNamesBothSkews)
+{
+    _skewX->setValue(0.25, ViewSpec::all(), 0);
+    _skewY->setValue(-0.5, ViewSpec::all(), 0);
+    ASSERT_TRUE(_target->handleKey(Qt::Key_R, Qt::NoModifier, false));
+    ASSERT_EQ(eEditModeGroupMemberSkew, _target->getMember());
+
+    ColorTrackballHudState state;
+
+    _target->fillHudState(&state);
+    ASSERT_EQ(2u, state.values.size());
+    EXPECT_EQ(QString::fromUtf8("Skew X"), state.values[0].name);
+    EXPECT_EQ(QString::fromUtf8("Skew Y"), state.values[1].name);
+    EXPECT_EQ(colorTrackballHudFormatValue(0.25, colorTrackballHudValueDecimals(_skewX->getDecimals()[0], false, state.gear)),
+              state.values[0].text);
+    EXPECT_EQ(colorTrackballHudFormatValue(-0.5, colorTrackballHudValueDecimals(_skewY->getDecimals()[0], false, state.gear)),
+              state.values[1].text);
+    EXPECT_TRUE(state.values[1].text.startsWith(QChar(0x2212)));
+}
+
 } // namespace

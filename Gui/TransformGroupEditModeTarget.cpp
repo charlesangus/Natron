@@ -345,6 +345,12 @@ TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
         state->rateLine = groupText("Center: 1 image px per px");
         break;
     }
+
+    std::vector<QString> names;
+
+    names.push_back(groupText("Skew X"));
+    names.push_back(groupText("Skew Y"));
+    fillHudValues(state, names);
 } // TransformGroupEditModeTarget::fillHudState
 
 NATRON_NAMESPACE_EXIT

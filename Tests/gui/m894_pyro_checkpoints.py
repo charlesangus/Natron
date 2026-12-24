@@ -293,13 +293,12 @@ try:
         shot("m894_pyro_checkpoints_listing.png")
 
         section("stale")
-        # Frame 1 is before the first checkpoint is due, so no solve here reads or writes one.
+        # Frame 1 is before the first checkpoint is due, so no solve here reads or writes one. The
+        # scene at frame 1 comes out the same either way, so the view skips the refresh; no wait for it.
         yield from show(1)
-        bypassed_ms = now_ms()
         bypass.setValue(True)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "bypassing the PyroMerge drops the frames solved in memory (%r)" % cached_frames())
-        yield from show(1, bypassed_ms)
         yield ("sleep", SETTLE_MS)
         show_button.trigger()
         ok = yield ("until", lambda: ", stale: " in listing(), POLL_TIMEOUT_S)
@@ -307,11 +306,9 @@ try:
         check(ok and text.count(", stale: ") == TRAIL_LENGTH and ", matching: " not in text,
               "with the PyroMerge bypassed every file is listed stale (%r)" % (listing_texts(),))
         yield from close_listings()
-        lifted_ms = now_ms()
         bypass.setValue(False)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "lifting the bypass brings back none of the frames solved before it (%r)" % cached_frames())
-        yield from show(1, lifted_ms)
         yield ("sleep", SETTLE_MS)
 
         section("resume")

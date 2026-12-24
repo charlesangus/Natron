@@ -52,8 +52,14 @@ COLLIDER_SPEED = 12.0
 LUMA_MARGIN = 8.0
 EMISSION_MARGIN = 12
 EMISSION_MIN_SAMPLES = 8
-# Of the torch's format-pixel travel between the early and late frame, the share the density centroid must follow.
-CENTROID_FOLLOW_FRACTION = 0.25
+# Of the torch's format-pixel travel between the early and late frame, the share the centroid of the
+# density beside the torch must follow. Higher up the plume trails behind the torch and the collider
+# stirs it, so only the rows the torch covers are measured.
+CENTROID_FOLLOW_FRACTION = 0.5
+TRAIL_TOP = TORCH_BOTTOM + TORCH_SIZE + 40
+# The mean luma, on the 0..255 scale, by which the collider's rows must differ with and without its velocity.
+COLLIDER_EFFECT_MARGIN = 1.0
+EMPTY_CORNER = (1700, 800, 2000, 1040)
 
 READABLE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -288,10 +294,11 @@ try:
                 n += 1
         return (total / n if n else 0.0), warm, n
 
-    def density_centroid_x(img):
-        """The luma-weighted centroid column, in format pixels, of the lit samples inside the format."""
+    def density_centroid_x(img, fy0=0, fy1=FORMAT_HEIGHT):
+        """The luma-weighted centroid column, in format pixels, of the lit samples inside the format
+        between format rows fy0 and fy1."""
         left, top, width, height = screen_rect[0]
-        x0, y0, x1, y1 = region(img, 0, 0, FORMAT_WIDTH, FORMAT_HEIGHT)
+        x0, y0, x1, y1 = region(img, 0, fy0, FORMAT_WIDTH, fy1)
         weight = 0.0
         moment = 0.0
         for y in range(y0, y1, SAMPLE_STEP):
@@ -357,6 +364,31 @@ try:
         img = grab()
         return luma_grid(img) if img is not None else None
 
+    def grid_box_mean(grid, fx0, fy0, fx1, fy1):
+        """The mean luma of a luma_grid() over a box in format pixels."""
+        x0, y0, x1, y1 = region(None, fx0, fy0, fx1, fy1)
+        values = [grid[j][i] for j in range(y0 // SAMPLE_STEP, (y1 + SAMPLE_STEP - 1) // SAMPLE_STEP)
+                  for i in range(x0 // SAMPLE_STEP, (x1 + SAMPLE_STEP - 1) // SAMPLE_STEP)]
+        return sum(values) / len(values) if values else 0.0
+
+    def band_difference(a, b, fy0, fy1):
+        """The mean absolute luma difference of two images over format rows fy0 to fy1."""
+        x0, y0, x1, y1 = region(None, 0, fy0, FORMAT_WIDTH, fy1)
+        total = 0.0
+        n = 0
+        for y in range(y0, y1, SAMPLE_STEP):
+            for x in range(x0, x1, SAMPLE_STEP):
+                ca = a.pixelColor(x, y)
+                cb = b.pixelColor(x, y)
+                total += abs((ca.red() + ca.green() + ca.blue()) - (cb.red() + cb.green() + cb.blue())) / 3.0
+                n += 1
+        return total / n if n else 0.0
+
+    def flame_ready(grid):
+        """The flame layer has nothing in the empty corner; the grey calibration picture still on
+        screen while the simulation starts lights it."""
+        return grid_box_mean(grid, *EMPTY_CORNER) <= LIT_LEVEL and lit_inside(grid) > 0
+
     def lit_inside(grid):
         left, top, width, height = screen_rect[0]
         n = 0
@@ -390,10 +422,6 @@ try:
     def torch_box(frame, fx_margin, fy0, fy1):
         centre = TORCH_LEFT + TORCH_SPEED * (frame - 1) + TORCH_SIZE / 2.0
         return centre - fx_margin, fy0, centre + fx_margin, fy1
-
-    def collider_centre(frame):
-        return (COLLIDER_LEFT + COLLIDER_SPEED * (frame - 1) + COLLIDER_SIZE / 2.0,
-                COLLIDER_BOTTOM + COLLIDER_SIZE / 2.0)
 
     NatronEngine.natron.getSettings().getParam("autoProxyScrubbing").setValue(False)
     app.getProjectParam("frameRange").set(1, LAST_FRAME)
@@ -465,11 +493,11 @@ try:
         before = luma_grid(calibration_image)
         show(fluid)
         viewer.getParam("layer").setLayer("flame")
-        flame_image = yield from show_frame(py_viewer, FLAME_FRAME, lit_inside, before)
+        flame_image = yield from show_frame(py_viewer, FLAME_FRAME, flame_ready, before)
         check(flame_image is not None, "the viewer settles on the flame layer at frame %d" % FLAME_FRAME)
         if flame_image is not None:
             near, _, _ = box_stats(flame_image, *torch_box(FLAME_FRAME, 200, TORCH_BOTTOM, TORCH_BOTTOM + 300))
-            corner, _, _ = box_stats(flame_image, 1700, 800, 2000, 1040)
+            corner, _, _ = box_stats(flame_image, *EMPTY_CORNER)
             report("NOTE flame layer at frame %d: mean luma %.1f near the torch, %.1f in the empty corner"
                    % (FLAME_FRAME, near, corner))
             check(near > corner + LUMA_MARGIN,
@@ -502,7 +530,7 @@ try:
 
         section("smoke and emission")
         img = images[FLAME_FRAME]
-        corner, _, _ = box_stats(img, 1700, 800, 2000, 1040)
+        corner, _, _ = box_stats(img, *EMPTY_CORNER)
         above, _, _ = box_stats(img, *torch_box(FLAME_FRAME, 250, TORCH_BOTTOM + 260, TORCH_BOTTOM + 700))
         report("NOTE shaded frame %d: mean luma %.1f above the torch, %.1f in the empty corner" % (FLAME_FRAME, above, corner))
         check(above > corner + LUMA_MARGIN,
@@ -511,41 +539,44 @@ try:
         report("NOTE shaded frame %d: %d of %d samples near the torch have R above B by %d" % (FLAME_FRAME, warm, n, EMISSION_MARGIN))
         check(warm >= EMISSION_MIN_SAMPLES,
               "the flame region emits warm light, R above B (%d samples)" % warm)
-        _, warm_corner, _ = box_stats(img, 1700, 800, 2000, 1040)
+        _, warm_corner, _ = box_stats(img, *EMPTY_CORNER)
         check(warm > warm_corner, "the flame region is warmer than the empty corner (%d against %d samples)" % (warm, warm_corner))
 
         section("trail")
-        early = density_centroid_x(images[EARLY_FRAME])
-        late = density_centroid_x(images[LATE_FRAME])
-        check(early is not None and late is not None, "frames %d and %d show density" % (EARLY_FRAME, LATE_FRAME))
+        early = density_centroid_x(images[EARLY_FRAME], 0, TRAIL_TOP)
+        late = density_centroid_x(images[LATE_FRAME], 0, TRAIL_TOP)
+        check(early is not None and late is not None, "frames %d and %d show density beside the torch" % (EARLY_FRAME, LATE_FRAME))
         if early is not None and late is not None:
             travel = TORCH_SPEED * (LATE_FRAME - EARLY_FRAME)
             shift = late - early
-            report("NOTE density centroid column: %.0f at frame %d, %.0f at frame %d (torch travel %.0f format px)"
-                   % (early, EARLY_FRAME, late, LATE_FRAME, travel))
+            report("NOTE density centroid column below format row %d: %.0f at frame %d, %.0f at frame %d (torch travel %.0f format px)"
+                   % (TRAIL_TOP, early, EARLY_FRAME, late, LATE_FRAME, travel))
             check(shift >= CENTROID_FOLLOW_FRACTION * travel,
                   "the density's centroid follows the source's motion to the right (%.0f format px of %.0f)" % (shift, travel))
 
         section("collider")
-        cx, cy = collider_centre(LATE_FRAME)
-        half = COLLIDER_SIZE / 2.0
-        window = 160
-        band = (cy - half, cy + half)
-        leading, _, _ = box_stats(images[LATE_FRAME], cx + half, band[0], cx + half + window, band[1])
-        trailing, _, _ = box_stats(images[LATE_FRAME], cx - half - window, band[0], cx - half, band[1])
-        report("NOTE collider at (%.0f, %.0f) at frame %d: mean luma %.1f ahead, %.1f behind" % (cx, cy, LATE_FRAME, leading, trailing))
-        check(leading > trailing,
-              "more smoke lies on the moving collider's leading side than its trailing side (%.1f against %.1f)" % (leading, trailing))
-
+        # A body moving through a fluid sends it round its sides rather than piling it up ahead, and
+        # the plume trails behind the torch, so the smoke is compared with the collider's walls held
+        # still instead of between its sides. Held still, the disc deletes the smoke it moves onto and
+        # leaves its wake behind; moving, its walls carry the smoke along.
+        band = (COLLIDER_BOTTOM, COLLIDER_BOTTOM + COLLIDER_SIZE)
+        moving = images[LATE_FRAME]
+        moving_x = density_centroid_x(moving, *band)
         before = current_grid()
         param(fluid, "colliderVelocityLayer").setLayer("")
         still = yield from show_frame(py_viewer, LATE_FRAME, lit_inside, before)
         check(still is not None, "the viewer settles at frame %d with the collider held still" % LATE_FRAME)
         if still is not None:
-            held_leading, _, _ = box_stats(still, cx + half, band[0], cx + half + window, band[1])
-            report("NOTE leading side mean luma: %.1f moving, %.1f held still" % (leading, held_leading))
-            check(leading > held_leading,
-                  "the collider's velocity pushes smoke to its leading side (%.1f against %.1f held still)" % (leading, held_leading))
+            difference = band_difference(moving, still, *band)
+            report("NOTE the collider's rows at frame %d differ by %.1f mean luma with and without its velocity"
+                   % (LATE_FRAME, difference))
+            check(difference > COLLIDER_EFFECT_MARGIN,
+                  "the collider's velocity changes the smoke around it (%.1f mean luma)" % difference)
+            still_x = density_centroid_x(still, *band)
+            report("NOTE smoke centroid column in the collider's rows: %r moving, %r held still" % (moving_x, still_x))
+            check(moving_x is not None and still_x is not None and moving_x > still_x,
+                  "the collider's velocity carries the smoke in its rows along its motion (%r against %r held still)"
+                  % (moving_x, still_x))
         param(fluid, "colliderVelocityLayer").setLayer("forward")
 
         section("panels")

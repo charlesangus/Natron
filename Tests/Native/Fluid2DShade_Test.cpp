@@ -372,6 +372,39 @@ TEST_F(Fluid2DShadeTest, PhysicalDimsCoolerTemperatures)
     }
 }
 
+TEST_F(Fluid2DShadeTest, ByDefaultTheFlameOfDefaultBurningOutshinesOpaqueSmokeAtMaxTemperature)
+{
+    NodePtr fluid = addFluid();
+    NodePtr shade = add(PLUGINID_NATRON_FLUID2DSHADE);
+    Fluid2DShade* effect = shadeOf(shade);
+    ASSERT_TRUE(fluid && effect);
+    KnobDoublePtr burnRate = std::dynamic_pointer_cast<KnobDouble>(fluid->getKnobByName(kFluid2DParamBurnRate));
+    ASSERT_TRUE(burnRate != NULL);
+    // The flame where a full unit of fuel burns for one frame at the default Burn Rate.
+    const float flame = 1.f - std::exp(-(float)burnRate->getValue());
+
+    const Fluid2DShade::Shading s = effect->shading(1., ViewIdx(0));
+    EXPECT_LE(s.high, flame) << "the default fire never reaches Max Temperature";
+
+    float smoke[4];
+    float fire[4];
+    float hotter[4];
+    Fluid2DShade::shadePixel(s, 4.f, 0.f, 0.f, smoke);
+    Fluid2DShade::shadePixel(s, 4.f, flame, 0.f, fire);
+    Fluid2DShade::shadePixel(s, 4.f, 2.f * flame, 0.f, hotter);
+    float light[3];
+    for (int c = 0; c < 3; ++c) {
+        light[c] = fire[c] - smoke[c];
+        // Past Color Source High only the brightness grows, so the colour is already the hottest one.
+        EXPECT_NEAR(2.f * light[c], hotter[c] - smoke[c], 1e-4f) << c;
+    }
+    EXPECT_GT(light[0], light[1]);
+    EXPECT_GT(light[1], light[2]);
+    const float lightLuma = 0.2126f * light[0] + 0.7152f * light[1] + 0.0722f * light[2];
+    const float smokeLuma = 0.2126f * smoke[0] + 0.7152f * smoke[1] + 0.0722f * smoke[2];
+    EXPECT_GT(lightLuma, smokeLuma) << "the default fire is dimmer than the smoke over it";
+}
+
 TEST_F(Fluid2DShadeTest, ZeroDensityGivesZeroAlpha)
 {
     NodePtr fluid = addFluid();

@@ -245,7 +245,9 @@ Fluid2DShade::initializeKnobs()
                             "Values beyond Low and High hold the colour at either end."));
     high->setDisplayMinimum(0.);
     high->setDisplayMaximum(5.);
-    high->setDefaultValue(1.);
+    // Just under the flame of a full unit of fuel at Fluid2D's default Burn Rate, 1 - exp(-0.5), so
+    // the default fire reaches Max Temperature instead of staying a dull red.
+    high->setDefaultValue(0.35);
     page->addKnob(high);
     _colorSourceHigh = high;
 
@@ -328,7 +330,8 @@ Fluid2DShade::initializeKnobs()
     intensity->setMinimum(0.);
     intensity->setDisplayMinimum(0.);
     intensity->setDisplayMaximum(10.);
-    intensity->setDefaultValue(1.);
+    // Bright enough for that flame to outshine opaque smoke at the default Scatter Color.
+    intensity->setDefaultValue(3.);
     page->addKnob(intensity);
     _intensity = intensity;
 

@@ -42,8 +42,11 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
@@ -633,6 +636,81 @@ TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesAPaintTreeOnceAfter
     all.insert(all.end(), tree.begin(), tree.end());
     // The tree is dirtied again by the RotoPaint's refresh and refreshed once after it.
     EXPECT_EQ((U64)all.size(), refreshesOfAWholeProjectRefresh(app, all));
+}
+
+TEST_F(GraphScalingConnectTest, AGroupRefreshAlsoRefreshesTheNodesBelowTheGroup)
+{
+    const AppInstancePtr app = getApp();
+    NodePtr source = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "GroupSource");
+    ASSERT_TRUE(bool(source));
+    CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, app->getProject());
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr container = app->createNode(groupArgs);
+    ASSERT_TRUE(bool(container));
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(container->getEffectInstance());
+    ASSERT_TRUE(bool(group));
+
+    CreateNodeArgs inputArgs(PLUGINID_NATRON_INPUT, group);
+    inputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr groupInput = app->createNode(inputArgs);
+    CreateNodeArgs innerArgs(PLUGINID_NATRON_GRADE, group);
+    innerArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr inner = app->createNode(innerArgs);
+    CreateNodeArgs outputArgs(PLUGINID_NATRON_OUTPUT, group);
+    outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr groupOutput = app->createNode(outputArgs);
+    ASSERT_TRUE(groupInput && inner && groupOutput);
+    ASSERT_TRUE(inner->connectInput(groupInput, 0));
+    ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+    ASSERT_GE(container->getNInputs(), 1);
+    ASSERT_TRUE(container->connectInput(source, 0));
+
+    NodePtr consumer = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupConsumer");
+    NodePtr below = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupConsumerBelow");
+    ASSERT_TRUE(consumer && below);
+    ASSERT_TRUE(consumer->connectInput(container, 0));
+    ASSERT_TRUE(below->connectInput(consumer, 0));
+
+    app->getProject()->forceComputeInputDependentDataOnAllTrees();
+    ASSERT_FALSE(consumer->isInputRelatedDataDirty());
+    ASSERT_FALSE(below->isInputRelatedDataDirty());
+    consumer->markAllInputRelatedDataDirty();
+    below->markAllInputRelatedDataDirty();
+
+    group->forceComputeInputDependentDataOnAllTrees();
+    EXPECT_FALSE(inner->isInputRelatedDataDirty());
+    EXPECT_FALSE(consumer->isInputRelatedDataDirty());
+    EXPECT_FALSE(below->isInputRelatedDataDirty());
+}
+
+TEST_F(GraphScalingConnectTest, RefreshingABuilderRefreshesItsDirtyResultNodesFirst)
+{
+    const AppInstancePtr app = getApp();
+    CreateNodeArgs args(PLUGINID_NATRON_GEOKERNELGRAPH, app->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+    NodePtr graph = app->createNode(args);
+    ASSERT_TRUE(bool(graph));
+    NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(graph->getEffectInstance().get());
+    ASSERT_TRUE(builder != NULL);
+    const std::vector<NodePtr> results = builder->getResultNodes();
+    ASSERT_FALSE(results.empty());
+
+    app->getProject()->forceComputeInputDependentDataOnAllTrees();
+    graph->markAllInputRelatedDataDirty();
+    for (const NodePtr& result : results) {
+        result->markAllInputRelatedDataDirty();
+    }
+
+    // The builder alone is listed: its result nodes are reached only as what it reads.
+    Node::refreshInputRelatedDataOf(NodesList(1, graph));
+    EXPECT_FALSE(graph->isInputRelatedDataDirty());
+    for (const NodePtr& result : results) {
+        EXPECT_FALSE(result->isInputRelatedDataDirty()) << result->getScriptName_mt_safe();
+    }
 }
 
 TEST_F(GraphScalingConnectTest, AWholeProjectRefreshTakesTimeInProportionToTheChain)

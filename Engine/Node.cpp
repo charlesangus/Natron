@@ -11589,6 +11589,12 @@ Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
                 inputs.push_back(std::move(output));
             }
         }
+        // A builder reads its result nodes, which are not its group output.
+        if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(node->_imp->effect.get())) {
+            for (NodePtr& result : isBuilder->getResultNodes()) {
+                inputs.push_back(std::move(result));
+            }
+        }
 
         return inputs;
     };
@@ -11634,6 +11640,10 @@ Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
 
     for (const NodePtr& node : order) {
         if (done->count(node.get()) || deferred.count(node.get())) {
+            continue;
+        }
+        // An earlier refresh in the pass may have run a callback deleting this node.
+        if (!node->isActivated()) {
             continue;
         }
         if (node->isPassThroughGroup()) {

@@ -34,6 +34,8 @@ find_package(OpenColorIO 2.5 REQUIRED)
 find_package(OpenImageIO CONFIG REQUIRED)
 # Geo/GeoFileFormat compresses geometry pages with the zstd OpenImageIO already links.
 find_package(zstd CONFIG REQUIRED)
+# ICC profile handling (Engine/Icc/). cmake/FindLCMS2.cmake: the dev image has no lcms2 package config.
+find_package(LCMS2 2.16 REQUIRED)
 
 file(GLOB NatronEngine_HEADERS *.h)
 file(GLOB NatronEngine_SOURCES *.cpp)
@@ -326,6 +328,7 @@ target_link_libraries(NatronEngine
         ${SHIBOKEN_LIB}
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
+        LCMS2::LCMS2
         Qt::Core
         Qt::Concurrent
         Qt::Network

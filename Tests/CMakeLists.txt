@@ -25,6 +25,7 @@ list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
 list(APPEND Tests_HEADERS DeepTestSamples.h)
+list(APPEND Tests_HEADERS IccTestProfiles.h)
 set(Tests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
@@ -51,6 +52,8 @@ set(Tests_SOURCES
     ColorViews_Test.cpp
     ColorViewsRender_Test.cpp
     ColorWheelMath_Test.cpp
+    IccTestProfiles.cpp
+    IccTestProfiles_Test.cpp
     ContentHasher_Test.cpp
     Curve_Test.cpp
     CurveHost_Test.cpp
@@ -424,6 +427,7 @@ add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
 target_link_libraries(Tests
     PRIVATE
         NatronEngine
+        LCMS2::LCMS2
         Qt::Core
         Qt::Concurrent
         Qt::Network

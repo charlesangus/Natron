@@ -32,7 +32,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 
 ## Phase 1035.1: Mockup
 
-- [ ] M1035.P1.T1 — Build a Qt mockup of the readout, the ruler and the gear feedback
+- [x] M1035.P1.T1 — Build a Qt mockup of the readout, the ruler and the gear feedback (build/m1035-mockup, sent 2026-12-24)
   - files: `build/m1035-mockup/` (standalone Qt program and screenshot script; not shipped), with M173's drawing code in `Gui/ValueModeDiscWidget.cpp` as the starting point
   - approach: render under Xvfb in the theme colours. (1) The hint block with a value line, for a 2D folded, a 2D locked, a colour RGBA and an int knob. (2) The ruler: a horizontal tape of ticks and numbers under a fixed needle, value above, a mark at the start value, the block below; for size, scale and generic, idle and mid-stroke, at gears ×1, ×0.1 and ×4, plus the compact widget-cursor size. (3) Gear feedback on the discs in two variants: (a) a grid on the pads and ticks on the dial whose spacing zooms with the gear, (b) a segmented arc round the rim with the active gear lit, which also works for the colour wheel and the S/T/V discs. One PNG per state.
   - verify: the PNGs exist and are sent to the user with SendUserFile, one file each.

@@ -229,7 +229,7 @@ class GeoAttribDeletePatternTest
 
 const PatternCase kPatternCases[] = {
     { "PointName", eGeoAttribClassPoint, "Cd", { "Cd" }, { "P", "N", "id" } },
-    { "PointGlob", eGeoAttribClassPoint, "?d", { "Cd" }, { "P", "N", "id" } },
+    { "PointGlob", eGeoAttribClassPoint, "C?", { "Cd" }, { "P", "N", "id" } },
     { "PointStarExclusion", eGeoAttribClassPoint, "* ^N", { "Cd", "id" }, { "P", "N" } },
     { "PointNoMatch", eGeoAttribClassPoint, "missing*", {}, { "P", "Cd", "N", "id" } },
     { "VertexName", eGeoAttribClassVertex, "uv", { "uv" }, {} },

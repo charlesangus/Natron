@@ -37,10 +37,11 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-20 — Edits commit on focus-out and Ctrl+Enter as today, never live while typing (user, grill): no recook storms on half-written code; live error marks give instant feedback.
 - 2026-12-20 — Editing aids: bracket match/auto-close, comment toggle, find/replace and font zoom are in scope (user, grill).
 - 2026-12-20 — Inline editor grows with its code between ~8 and ~25 lines, with a drag handle whose height is saved per knob in the project (user, grill).
+- 2026-12-24 — Catalogue context ids differ from the kernel graphs' own (`geo`→`geometry`, `particle`→`particles`, an alias in the catalogue). `kernelCatalogueContextId()` in `KernelContext.{h,cpp}` maps them, and GUI code resolves the id through `KernelCatalogue::context()`. A Code node keeps the context of the graph it was created in. `setAsKernelCode` is not exposed to Python, because `setAsMultiLine` isn't either.
 
 ## Phase 954.1: Editor widget and highlighting
 
-- [ ] M954.P1.T1 — Kernel-code knob hint
+- [x] M954.P1.T1 — Kernel-code knob hint (fe07c7d1f6)
   - files: `Engine/KnobTypes.h`, `Engine/KnobTypes.cpp`, `Engine/Nodes/Geometry/GeoWrangle.cpp`, `Engine/Nodes/Geometry/VolumeWrangle.cpp`, `Engine/Nodes/Particles/ParticleWrangle.cpp`, `Engine/Nodes/Network/Kernel/KernelStructureNodes.cpp` (or wherever the Code node's knob is created from its layout), `Engine/Nodes/Geometry/GeoKernelGraph.cpp`
   - approach: `setAsKernelCode(contextId)` implies multi-line and stores the context id (`isKernelCode()`, `getKernelContext()`); call it on every kernel-code knob listed in Scope In, with the Code node's context taken from its graph's target. Expose it to Python only if `setAsMultiLine` is exposed (check the typesystem) for symmetry.
   - verify: gtest creates each node and checks the knob reports `isKernelCode()` with the right context.

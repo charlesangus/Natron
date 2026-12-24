@@ -29,7 +29,7 @@ ANCHOR_ID = "fr.inria.built-in.Anchor"
 LINK_ID = "fr.inria.built-in.Link"
 LOCAL_LINK_ID = "fr.inria.built-in.LocalLink"
 DOT_ID = "Dot"
-GROUP_ID = "fr.inria.built-in.Group"
+GROUP_ID = "Group"
 
 PLATE_STEM = "plate"
 PLATE_COLOUR = (180, 70, 30)

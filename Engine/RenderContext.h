@@ -79,6 +79,13 @@ struct RenderContextName {
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,
                                     const std::string& name);
+    /**
+     * @brief Set by an interactive viewer on the context it requests its inputs under, and by no
+     * render of an output, export or readback, so a node reading it may show the viewer something
+     * its output does not hold. Its value is getViewerDisplayGeneration(), so what was rendered
+     * for the viewer before a reader changed what it shows is never asked for again.
+     **/
+    static RenderContextName viewerDisplay();
 
     /** @brief Whether oneUse() made this name. */
     bool isOneUse() const;
@@ -353,6 +360,21 @@ private:
  **/
 U64 mixRenderContextKey(U64 hash,
                         U64 contextKey);
+
+/**
+ * @brief Counts the nodes that read RenderContextName::viewerDisplay(): while none does, viewers
+ * request their inputs under no context of their own. Each call moves
+ * getViewerDisplayGeneration(). The caller then marks the hash of every viewer, which folds the
+ * generation in. MT-safe.
+ **/
+void addViewerDisplayReader(int delta);
+bool viewerDisplayHasReaders();
+U64 getViewerDisplayGeneration();
+
+/**
+ * @brief context with RenderContextName::viewerDisplay() set to the current generation.
+ **/
+RenderContextPtr withViewerDisplay(const RenderContextPtr& context);
 
 /**
  * @brief Whether context sets a loop variable (loop.*, loops.<name>.* or a loop fold's): an output

@@ -3,6 +3,7 @@
 The source is a generated 360x240 landscape PNG of coloured 60-pixel blocks (no greys), read by a
 Read node. The viewer shows the StillsCrop output at 100% in the Un-tone-mapped view, with the
 node's settings panel open; positions come from the viewer's natronCanonicalToWidget property.
+Show Context is off for the sections that read the output's coordinates, and on where named.
 Sections (all by default; M862_GUI_SECTIONS selects some, comma-separated):
     edge        Aspect Free: dragging the right edge in grows marginRight and shrinks the format
     square      Aspect 1:1: dragging a corner keeps the crop square
@@ -12,6 +13,11 @@ Sections (all by default; M862_GUI_SECTIONS selects some, comma-separated):
     swap        X swaps a 3:2 landscape crop to portrait
     guides      Rule Of Thirds draws its lines inside the frame and nothing outside it
     pixels      the viewer shows the node's render exactly, uncropped and cropped
+    context     Show Context: the viewer shows the whole picture, darkened outside the crop, while
+                the node's format, a Write downstream and the colour picker inside the frame keep the
+                crop's; off, or with the panel closed, the viewer shows the crop
+    track       a corner dragged a pixel at a time follows the pen and only grows or only shrinks,
+                with Show Context on (the picture stays still) and off
 Every gesture is undone with one Edit > Undo.
 
 Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py. The run fits
@@ -19,6 +25,7 @@ in a GUI_TEST_TIMEOUT of 180 seconds on a 1920x1080 screen.
 """
 import math
 import os
+import re
 import sys
 import traceback
 
@@ -33,7 +40,7 @@ WINDOW_SIZE = (1920, 1080)
 GEOMETRY_POLL_MS = 200
 GEOMETRY_STABLE_POLLS = 5
 GEOMETRY_TIMEOUT_S = 15.0
-ALL_SECTIONS = ("edge", "square", "move", "rotate", "straighten", "swap", "guides", "pixels")
+ALL_SECTIONS = ("edge", "square", "move", "rotate", "straighten", "swap", "guides", "pixels", "context", "track")
 
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_CROP = "StillsCrop"
@@ -53,6 +60,13 @@ GUIDE_DIFF_MIN = 30
 GUIDE_NEAR = 3.0
 GUIDE_PIXELS_MIN = 40
 OUTSIDE_SLACK = 2.0
+# The overlay darkens the picture outside the crop to about 40% while Show Context is on.
+DIM_LOW, DIM_HIGH = 0.25, 0.55
+# Context checks skip blocks whose centre is this close to the crop's edge, where the frame is drawn.
+EDGE_SKIP = 15
+TRACK_STEPS = 40
+TRACK_TOLERANCE = 1.0
+PICK_TOLERANCE = 1e-3
 
 try:
     import faulthandler
@@ -60,7 +74,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
     import guitest as gt
     from guitest import check, report
@@ -117,7 +131,12 @@ try:
         values = tuple(round(param(n).get(), 6) for n in names)
         return values + (param("orientation").get(),)
 
-    def reset(aspect):
+    def show_context(on):
+        param("showContext").set(on)
+        QApplication.processEvents()
+
+    def reset(aspect, context=False):
+        show_context(context)
         param("aspect").set(aspect)
         param("orientation").set("auto")
         param("guides").set("none")
@@ -176,6 +195,21 @@ try:
             except RuntimeError:
                 continue
         return None
+
+    def graph_view():
+        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
+        return views[0] if views else None
+
+    def open_crop_panel():
+        """Steps that open the StillsCrop's settings panel again; returns whether its toolbar shows."""
+        app.clearSelection()
+        app.selectNode(held["crop"], True)
+        QApplication.processEvents()
+        gv = graph_view()
+        if gv is not None:
+            QMetaObject.invokeMethod(gv, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: tool_action("crop") is not None, POLL_TIMEOUT_S)
+        return ok
 
     def visible_viewer():
         found = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
@@ -276,6 +310,61 @@ try:
         gl = visible_viewer()
         if gl is not None:
             send_mouse(gl, QEvent.MouseMove, QPointF(4, 4), Qt.NoButton, Qt.NoButton)
+
+    def info_rgba():
+        """The R G B A the viewer's info bar shows for the last pick, or None."""
+        bars = [w for w in gt.widgets_of("InfoViewerWidget") if w.isVisible()]
+        if not bars:
+            return None
+        for label in bars[0].findChildren(QWidget):
+            if gt.class_name(label) != "Label" or not label.isVisible():
+                continue
+            text = label.text()
+            if "d93232" not in text:
+                continue
+            plain = re.sub(r"<[^>]*>", "", text).replace("&nbsp;", " ")
+            try:
+                return [float(n) for n in re.findall(r"-?\d+\.\d+|-?\d+", plain)]
+            except ValueError:
+                return None
+        return None
+
+    def pick_at(x, y):
+        """Ctrl-picks the viewer's image at canonical (x, y) and returns the info bar's values. The
+        crop's overlay is hidden for the pick, as it takes a Ctrl press inside the frame as a move."""
+        gl = visible_viewer()
+        pos = to_widget(x, y)
+        QMetaObject.invokeMethod(gl, "toggleOverlays")
+        QApplication.processEvents()
+        send_mouse(gl, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton, Qt.ControlModifier)
+        send_mouse(gl, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
+        send_mouse(gl, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
+        yield ("sleep", SETTLE_MS)
+        values = info_rgba()
+        # A plain click turns the picker off, so its marker leaves the later grabs alone.
+        send_mouse(gl, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        send_mouse(gl, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        QMetaObject.invokeMethod(gl, "toggleOverlays")
+        QApplication.processEvents()
+        park_mouse()
+        return values
+
+    def written_size():
+        """Renders a Write below the StillsCrop to a PNG and returns the file's size, or None."""
+        path = os.path.join(gt.OUT, "m862-context-write.png")
+        if os.path.exists(path):
+            os.remove(path)
+        write = held.get("write")
+        if write is None:
+            write = app.createWriter(path)
+            gt.require(write is not None, "create a Write for the crop")
+            write.setPosition(200, 400)
+            gt.require(write.connectInput(0, held["crop"]), "connect the Write to the StillsCrop")
+            held["write"] = write
+        frame = int(app.timelineGetTime())
+        app.renderBlocking(write, frame, frame)
+        image = QImage(path)
+        return None if image.isNull() else (image.width(), image.height())
 
     def send_key(key):
         gl = visible_viewer()
@@ -555,6 +644,172 @@ try:
             bad = matches_source(offset[0], offset[1], size)
             check(ok and not bad, "the viewer shows the %s render's pixels unchanged (mismatches %r)" % (label, bad[:4]))
 
+    def context_mismatches(crop_x, crop_y):
+        """Blocks the viewer shows wrong for Show Context with the crop's bottom-left at (crop_x,
+        crop_y) and its top-right at the source's: the source inside the crop, darkened outside."""
+        img = viewer_grab()
+        bad = []
+        for sy in range(BLOCK // 2, SOURCE_H, BLOCK):
+            for sx in range(BLOCK // 2, SOURCE_W, BLOCK):
+                inside = sx >= crop_x + EDGE_SKIP and sy >= crop_y + EDGE_SKIP
+                outside = sx <= crop_x - EDGE_SKIP or sy <= crop_y - EDGE_SKIP
+                if not (inside or outside):
+                    continue
+                p = to_widget(sx + 0.5, sy + 0.5)
+                got, want = pixel(img, p.x(), p.y()), source_colour(sx, sy)
+                if got is None:
+                    bad.append(((sx, sy), got, want))
+                elif inside:
+                    if max(abs(g - w) for g, w in zip(got, want)) > COLOUR_TOLERANCE:
+                        bad.append(((sx, sy), got, want))
+                elif any(g < DIM_LOW * w - COLOUR_TOLERANCE or g > DIM_HIGH * w + COLOUR_TOLERANCE for g, w in zip(got, want)):
+                    bad.append(((sx, sy), got, want))
+        return bad
+
+    def section_context():
+        gt.section("context")
+        margin_left, margin_bottom = 25.0, 25.0
+        offset = (int(round(SOURCE_W * margin_left / 100.0)), int(round(SOURCE_H * margin_bottom / 100.0)))
+        size = (SOURCE_W - offset[0], SOURCE_H - offset[1])
+        reset("free")
+        param("marginLeft").set(margin_left)
+        param("marginBottom").set(margin_bottom)
+        park_mouse()
+        yield from settle()
+        check(output_size() == size, "Show Context off: the format is the %dx%d crop (%r)" % (size[0], size[1], output_size()))
+        ok = yield ("until", lambda: not matches_source(offset[0], offset[1], size), POLL_TIMEOUT_S)
+        check(ok, "Show Context off: the viewer shows the crop (mismatches %r)" % (matches_source(offset[0], offset[1], size)[:4],))
+        gt.shot("m862-context-off.png")
+        before = snapshot()
+        # A block centre inside the frame, in source coordinates.
+        inside = (offset[0] + BLOCK * 1.5, offset[1] + BLOCK * 1.5)
+        plain_pick = yield from pick_at(inside[0] - offset[0], inside[1] - offset[1])
+        report("NOTE Show Context off: the pick inside the frame reads %r" % (plain_pick,))
+        gt.require(plain_pick is not None and len(plain_pick) >= 3, "the info bar shows the picked colour")
+
+        show_context(True)
+        ok = yield ("until", lambda: not context_mismatches(offset[0], offset[1]), POLL_TIMEOUT_S)
+        gt.shot("m862-context-on.png")
+        check(ok, "Show Context on: the source inside the crop, darkened outside it (mismatches %r)"
+              % (context_mismatches(offset[0], offset[1])[:4],))
+        check(output_size() == size,
+              "Show Context on, panel open: the node's format is still the %dx%d crop (%r)" % (size[0], size[1], output_size()))
+        check(snapshot() == before, "Show Context leaves the crop's knobs alone (%r, was %r)" % (snapshot(), before))
+        context_pick = yield from pick_at(*inside)
+        report("NOTE Show Context on: the pick inside the frame reads %r" % (context_pick,))
+        check(context_pick is not None and len(context_pick) >= 3
+              and all(abs(context_pick[i] - plain_pick[i]) <= PICK_TOLERANCE for i in range(3)),
+              "Show Context on: the colour picker inside the frame reads the crop's value %r (%r)"
+              % (plain_pick[:3], context_pick))
+        written = written_size()
+        check(written == size, "Show Context on, panel open: a Write renders the %dx%d crop (%r)" % (size[0], size[1], written))
+        ok = yield ("until", lambda: not context_mismatches(offset[0], offset[1]), POLL_TIMEOUT_S)
+        check(ok, "after the Write's render the viewer still shows the whole picture (mismatches %r)"
+              % (context_mismatches(offset[0], offset[1])[:4],))
+
+        show_context(False)
+        check(output_size() == size, "Show Context off again: the format is the crop (%r)" % (output_size(),))
+        ok = yield ("until", lambda: not matches_source(offset[0], offset[1], size), POLL_TIMEOUT_S)
+        check(ok, "Show Context off again: the viewer shows the crop")
+
+        show_context(True)
+        yield from settle()
+        gt.close_all_panels()
+        yield from settle()
+        check(output_size() == size, "panel closed, Show Context on: the node outputs the %dx%d crop (%r)" % (size[0], size[1], output_size()))
+        ok = yield ("until", lambda: not matches_source(offset[0], offset[1], size), POLL_TIMEOUT_S)
+        gt.shot("m862-context-closed.png")
+        check(ok, "panel closed, Show Context on: the viewer shows the crop's render (mismatches %r)"
+              % (matches_source(offset[0], offset[1], size)[:4],))
+        reopened = yield from open_crop_panel()
+        gt.require(reopened, "the StillsCrop panel and its viewer toolbar open again")
+        yield from settle()
+        ok = yield ("until", lambda: not context_mismatches(offset[0], offset[1]), POLL_TIMEOUT_S)
+        check(ok, "panel open again: the viewer shows the whole picture again (mismatches %r)"
+              % (context_mismatches(offset[0], offset[1])[:4],))
+        check(output_size() == size, "panel open again: the node's format is the crop (%r)" % (output_size(),))
+
+    def drag_by_steps(start, step, count, on_step):
+        """Presses at start, moves by step count times, calling on_step(i, pos) after each, releases."""
+        gl = visible_viewer()
+        gt.require(gl is not None, "the viewer is visible")
+        send_mouse(gl, QEvent.MouseMove, start, Qt.NoButton, Qt.NoButton)
+        send_mouse(gl, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        pos = start
+        for i in range(1, count + 1):
+            pos = start + step * i
+            send_mouse(gl, QEvent.MouseMove, pos, Qt.NoButton, Qt.LeftButton)
+            on_step(i, pos)
+        send_mouse(gl, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+
+    def track_corner(label, corner, step, edges, fixed):
+        """Drags corner (canonical) a widget pixel at a time by step. edges(pos) gives the moved
+        corner's (x, y) from the knobs and the pen's canonical (x, y); fixed() the fixed margins."""
+        start = to_widget(*corner)
+        start_mapping = mapping()
+        problems = []
+        last = [None]
+
+        def on_step(i, pos):
+            (cx, cy), (px, py) = edges(pos)
+            if abs(cx - px) > TRACK_TOLERANCE or abs(cy - py) > TRACK_TOLERANCE:
+                problems.append((i, "off the pen", (cx, cy), (px, py)))
+            if last[0] is not None:
+                dx, dy = cx - last[0][0], cy - last[0][1]
+                if dx * (px - corner[0]) < -1e-6 or dy * (py - corner[1]) < -1e-6:
+                    problems.append((i, "went back", last[0], (cx, cy)))
+            last[0] = (cx, cy)
+            if any(abs(m) > 1e-9 for m in fixed()):
+                problems.append((i, "fixed side moved", fixed()))
+            if mapping() != start_mapping:
+                problems.append((i, "the viewer moved", mapping(), start_mapping))
+
+        before = snapshot()
+        drag_by_steps(start, step, TRACK_STEPS, on_step)
+        check(not problems, "%s: the corner follows the pen a pixel at a time and never goes back (%r)" % (label, problems[:4]))
+        return before
+
+    def section_track():
+        gt.section("track")
+        reset("free", context=True)
+        park_mouse()
+        yield from settle()
+        gt.require(param("showContext").get(), "Show Context is on")
+        probe = (SOURCE_W - BLOCK / 2.0, SOURCE_H - BLOCK / 2.0)
+        still = pixel(viewer_grab(), to_widget(*probe).x(), to_widget(*probe).y())
+
+        def context_edges(pos):
+            x1 = SOURCE_W * param("marginLeft").get() / 100.0
+            y1 = SOURCE_H * param("marginBottom").get() / 100.0
+            return (x1, y1), to_canonical(pos.x(), pos.y())
+
+        before = track_corner("Show Context on, bottom-left corner", (0.0, 0.0), QPointF(1.0, -1.0), context_edges,
+                              lambda: (param("marginRight").get(), param("marginTop").get()))
+        yield from settle()
+        gt.shot("m862-track-context.png")
+        moved = pixel(viewer_grab(), to_widget(*probe).x(), to_widget(*probe).y())
+        check(still is not None and moved is not None and max(abs(a - b) for a, b in zip(still, moved)) <= COLOUR_TOLERANCE,
+              "Show Context on: the picture stays where it was under the crop (%r, was %r)" % (moved, still))
+        check(param("marginLeft").get() > 0. and param("marginBottom").get() > 0., "the bottom-left drag cropped the picture")
+        check_one_undo(before, snapshot(), "the Show Context corner drag")
+
+        reset("free")
+        park_mouse()
+        yield from settle()
+
+        def output_edges(pos):
+            x2 = SOURCE_W * (1.0 - param("marginRight").get() / 100.0)
+            y2 = SOURCE_H * (1.0 - param("marginTop").get() / 100.0)
+            return (x2, y2), to_canonical(pos.x(), pos.y())
+
+        before = track_corner("Show Context off, top-right corner", (float(SOURCE_W), float(SOURCE_H)), QPointF(-1.0, 1.0),
+                              output_edges, lambda: (param("marginLeft").get(), param("marginBottom").get()))
+        yield from settle()
+        w, h = output_size()
+        check(abs(w - (SOURCE_W - TRACK_STEPS / abs(mapping()[2]))) <= 1 and abs(h - (SOURCE_H - TRACK_STEPS / abs(mapping()[3]))) <= 1,
+              "Show Context off: the format ends %d widget pixels smaller on each side (%dx%d)" % (TRACK_STEPS, w, h))
+        check_one_undo(before, snapshot(), "the corner drag")
+
     # ---- driver ----------------------------------------------------------------------------
 
     def steps():
@@ -575,6 +830,8 @@ try:
             "swap": section_swap,
             "guides": section_guides,
             "pixels": section_pixels,
+            "context": section_context,
+            "track": section_track,
         }
         for name in SECTIONS:
             report("NOTE running section " + name)

@@ -12204,12 +12204,17 @@ Node::isSettingsPanelVisible() const
 void
 Node::noteSettingsPanelVisibility(bool visible)
 {
-    QMutexLocker k(&panelVisibilityRegistryMutex);
+    {
+        QMutexLocker k(&panelVisibilityRegistryMutex);
 
-    if (visible) {
-        nodesWithVisibleSettingsPanel[this] = weak_from_this();
-    } else {
-        nodesWithVisibleSettingsPanel.erase(this);
+        if (visible) {
+            nodesWithVisibleSettingsPanel[this] = weak_from_this();
+        } else {
+            nodesWithVisibleSettingsPanel.erase(this);
+        }
+    }
+    if (EffectInstancePtr effect = getEffectInstance()) {
+        effect->onSettingsPanelVisibilityChanged(visible);
     }
 }
 

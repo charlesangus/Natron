@@ -48,6 +48,7 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
@@ -1202,6 +1203,9 @@ ViewerTab::onClipPreferencesChanged()
         }
         NodeMetadataConstPtr metadata;
         if (input) {
+            // The format of the image the viewer shows, which its input may only give it.
+            const RenderContextPtr displayContext = _imp->viewerNode->getInputDisplayContext(input);
+            ActionContextScope displayed(bool(displayContext), displayContext);
             metadata = input->getMetadata(time, view);
         }
         if (!metadata) {

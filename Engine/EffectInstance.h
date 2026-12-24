@@ -3426,6 +3426,15 @@ public:
     }
 
     /**
+     * @brief Called on the main thread when the node's settings panel is shown or hidden, closed,
+     * minimized or the node deleted, with Node::isSettingsPanelVisible()'s new answer. It may
+     * repeat the last one.
+     **/
+    virtual void onSettingsPanelVisibilityChanged(bool /*visible*/)
+    {
+    }
+
+    /**
      * @brief Called everytimes an input connection is changed
      **/
     virtual void onInputChanged(int inputNo);

@@ -56,11 +56,21 @@ edge, and the guides inside it. Nothing is drawn into the image. When the viewer
 a node after it, the frame sits on the output's edges; when it shows a node before it, the frame is
 drawn turned over the source, where the crop will cut.
 
+`showContext`, the Show Context button of the viewer toolbar, is on by default. While the settings
+panel is open, this node gives the viewer the whole straightened picture instead of the crop, and
+the viewer darkens what lies outside the frame. The picture then stays still while the frame moves
+over it. Turn it off to see the final crop on its own. Show Context only changes what the viewer
+shows while the panel is open; the colour picker reads what the viewer shows. Everything else,
+Writes and exports included, gets the crop even while the panel is open, as does the viewer once
+the panel is closed.
+
 The Crop tool of the viewer toolbar edits the crop as darktable does:
 
 - Drag a corner or an edge to resize the crop. With an aspect other than Free the ratio is kept: a
   corner keeps the opposite corner in place, an edge keeps the opposite edge and grows the crop
   about its centre the other way. Hold Shift to keep the ratio and the centre whatever the aspect.
+  The side or corner held still does not move during the drag, and the dragged edge follows the
+  pen, snapping to whole output pixels.
 - Drag inside the crop to move it. Shift keeps it from moving sideways, Ctrl from moving up or
   down.
 - Drag outside the crop to turn the picture about its centre.

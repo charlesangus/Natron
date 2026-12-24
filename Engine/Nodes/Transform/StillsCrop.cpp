@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,6 +56,7 @@
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/Project.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
@@ -120,71 +122,125 @@ options(const std::vector<std::pair<const char*, QString>>& entries)
 
 // How close to a corner or an edge of the crop, in screen pixels, a press grabs it.
 constexpr double kGrabPixels = 8.;
-// darktable's MIN_CROP_SIZE: the smallest crop, as a fraction of the straightened frame.
-constexpr double kMinCropFraction = 0.01;
 constexpr double kStraightenMinPixels = 3.;
 constexpr float kGuideAlpha = 0.7f;
 constexpr float kFineGuideAlpha = 0.35f;
+constexpr float kContextDimAlpha = 0.6f;
+
+using OverlaySpace = StillsCrop::OverlaySpaceEnum;
+
+void
+mapPoint(const TransformMath::Mat3& m,
+         double x,
+         double y,
+         double* ox,
+         double* oy)
+{
+    const TransformMath::Point3 p = m * TransformMath::Point3(x, y, 1.);
+    *ox = p.x / p.z;
+    *oy = p.y / p.z;
+}
 
 void
 frameToView(const StillsCropGeometry::Result& r,
-            bool outputSpace,
+            OverlaySpace space,
             double fx,
             double fy,
             double* vx,
             double* vy)
 {
-    const double ox = fx - r.outputBox.x1;
-    const double oy = fy - r.outputBox.y1;
-
-    if (outputSpace) {
-        *vx = ox;
-        *vy = oy;
-
-        return;
+    switch (space) {
+    case StillsCrop::eOverlaySpaceOutput:
+        *vx = fx - r.outputBox.x1;
+        *vy = fy - r.outputBox.y1;
+        break;
+    case StillsCrop::eOverlaySpaceFrame:
+        *vx = fx;
+        *vy = fy;
+        break;
+    case StillsCrop::eOverlaySpaceSource:
+        mapPoint(r.frameToSource, fx, fy, vx, vy);
+        break;
     }
-    const TransformMath::Point3 p = r.outputToSource * TransformMath::Point3(ox, oy, 1.);
-    *vx = p.x / p.z;
-    *vy = p.y / p.z;
 }
 
 void
 viewToFrame(const StillsCropGeometry::Result& r,
-            bool outputSpace,
+            OverlaySpace space,
             double vx,
             double vy,
             double* fx,
             double* fy)
 {
-    double ox = vx;
-    double oy = vy;
-
-    if (!outputSpace) {
-        const TransformMath::Point3 p = r.sourceToOutput * TransformMath::Point3(vx, vy, 1.);
-        ox = p.x / p.z;
-        oy = p.y / p.z;
+    switch (space) {
+    case StillsCrop::eOverlaySpaceOutput:
+        *fx = vx + r.outputBox.x1;
+        *fy = vy + r.outputBox.y1;
+        break;
+    case StillsCrop::eOverlaySpaceFrame:
+        *fx = vx;
+        *fy = vy;
+        break;
+    case StillsCrop::eOverlaySpaceSource:
+        mapPoint(r.sourceToFrame, vx, vy, fx, fy);
+        break;
     }
-    *fx = ox + r.outputBox.x1;
-    *fy = oy + r.outputBox.y1;
 }
 
 void
 viewToSource(const StillsCropGeometry::Result& r,
-             bool outputSpace,
+             OverlaySpace space,
              double vx,
              double vy,
              double* sx,
              double* sy)
 {
-    if (!outputSpace) {
+    switch (space) {
+    case StillsCrop::eOverlaySpaceOutput:
+        mapPoint(r.outputToSource, vx, vy, sx, sy);
+        break;
+    case StillsCrop::eOverlaySpaceFrame:
+        mapPoint(r.frameToSource, vx, vy, sx, sy);
+        break;
+    case StillsCrop::eOverlaySpaceSource:
         *sx = vx;
         *sy = vy;
-
-        return;
+        break;
     }
-    const TransformMath::Point3 p = r.outputToSource * TransformMath::Point3(vx, vy, 1.);
-    *sx = p.x / p.z;
-    *sy = p.y / p.z;
+}
+
+// The part of the convex polygon in where coordinate axis (0 x, 1 y) is on keep's side of edge
+// (below it for keep -1, above it for 1).
+std::vector<OverlayDrawList::Point>
+clipToHalfPlane(const std::vector<OverlayDrawList::Point>& in,
+                int axis,
+                double edge,
+                int keep)
+{
+    std::vector<OverlayDrawList::Point> out;
+    const auto coord = [axis](const OverlayDrawList::Point& p) {
+        return axis == 0 ? p.x : p.y;
+    };
+    const auto inside = [&](const OverlayDrawList::Point& p) {
+        return (coord(p) - edge) * keep >= 0.;
+    };
+    const std::size_t n = in.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const OverlayDrawList::Point& a = in[i];
+        const OverlayDrawList::Point& b = in[(i + 1) % n];
+        if (inside(a)) {
+            out.push_back(a);
+        }
+        if (inside(a) != inside(b)) {
+            const double t = (edge - coord(a)) / (coord(b) - coord(a));
+            OverlayDrawList::Point p;
+            p.x = a.x + t * (b.x - a.x);
+            p.y = a.y + t * (b.y - a.y);
+            out.push_back(p);
+        }
+    }
+
+    return out;
 }
 
 double
@@ -196,179 +252,6 @@ wrapDegrees(double degrees)
     }
 
     return d - 180.;
-}
-
-// The smallest crop: darktable's fraction of the frame, and at least one pixel.
-void
-minimumSize(const StillsCropGeometry::Result& r,
-            double* minW,
-            double* minH)
-{
-    const double fw = r.frame.width();
-    const double fh = r.frame.height();
-
-    *minW = std::min(fw, std::max(kMinCropFraction * fw, r.par));
-    *minH = std::min(fh, std::max(kMinCropFraction * fh, 1.));
-}
-
-Box
-moveBox(const Box& start,
-        const Box& frame,
-        double dx,
-        double dy)
-{
-    dx = std::max(frame.x1 - start.x1, std::min(frame.x2 - start.x2, dx));
-    dy = std::max(frame.y1 - start.y1, std::min(frame.y2 - start.y2, dy));
-    Box b = start;
-    b.x1 += dx;
-    b.x2 += dx;
-    b.y1 += dy;
-    b.y2 += dy;
-
-    return b;
-}
-
-// darktable's Shift resize: the size scales about the box centre, keeping its ratio, then the box is
-// moved back inside the frame.
-Box
-resizeCentred(const Box& start,
-              const Box& frame,
-              int sideX,
-              int sideY,
-              double dx,
-              double dy,
-              double minW,
-              double minH)
-{
-    const double w = start.width();
-    const double h = start.height();
-    double scale = 0.;
-
-    if (sideX != 0) {
-        scale = (w + 2. * sideX * dx) / w;
-    }
-    if (sideY != 0) {
-        scale = std::max(scale, (h + 2. * sideY * dy) / h);
-    }
-    scale = std::max(scale, std::max(minW / w, minH / h));
-    scale = std::min(scale, std::min(frame.width() / w, frame.height() / h));
-
-    const double cx = (start.x1 + start.x2) / 2.;
-    const double cy = (start.y1 + start.y2) / 2.;
-    Box b;
-    b.x1 = cx - w * scale / 2.;
-    b.x2 = cx + w * scale / 2.;
-    b.y1 = cy - h * scale / 2.;
-    b.y2 = cy + h * scale / 2.;
-
-    return moveBox(b, frame, 0., 0.);
-}
-
-// One axis of a resize from the fixed side at fixed towards side (+1 or -1): the size the pen asks
-// for, at least minSize and at most what the frame leaves.
-double
-axisSize(double fixed,
-         double moved,
-         int side,
-         double lo,
-         double hi,
-         double minSize)
-{
-    const double room = (side > 0) ? (hi - fixed) : (fixed - lo);
-
-    return std::min(room, std::max(minSize, (moved - fixed) * side));
-}
-
-Box
-resizeFree(const Box& start,
-           const Box& frame,
-           int sideX,
-           int sideY,
-           double dx,
-           double dy,
-           double minW,
-           double minH)
-{
-    Box b = start;
-
-    if (sideX != 0) {
-        const double fixed = (sideX > 0) ? start.x1 : start.x2;
-        const double moved = ((sideX > 0) ? start.x2 : start.x1) + dx;
-        const double w = axisSize(fixed, moved, sideX, frame.x1, frame.x2, minW);
-        b.x1 = (sideX > 0) ? fixed : fixed - w;
-        b.x2 = (sideX > 0) ? fixed + w : fixed;
-    }
-    if (sideY != 0) {
-        const double fixed = (sideY > 0) ? start.y1 : start.y2;
-        const double moved = ((sideY > 0) ? start.y2 : start.y1) + dy;
-        const double h = axisSize(fixed, moved, sideY, frame.y1, frame.y2, minH);
-        b.y1 = (sideY > 0) ? fixed : fixed - h;
-        b.y2 = (sideY > 0) ? fixed + h : fixed;
-    }
-
-    return b;
-}
-
-// darktable's resize at a locked ratio (width / height): a corner keeps the opposite corner and
-// takes the mean of the two sizes the pen asks for; an edge keeps the opposite edge and changes the
-// other size about the box centre.
-Box
-resizeLocked(const Box& start,
-             const Box& frame,
-             int sideX,
-             int sideY,
-             double dx,
-             double dy,
-             double ratio,
-             double minW,
-             double minH)
-{
-    const double minWidth = std::max(minW, minH * ratio);
-    Box b = start;
-
-    if ((sideX != 0) && (sideY != 0)) {
-        const double fixedX = (sideX > 0) ? start.x1 : start.x2;
-        const double fixedY = (sideY > 0) ? start.y1 : start.y2;
-        const double w = ((sideX > 0) ? start.x2 + dx : start.x1 + dx) - fixedX;
-        const double h = ((sideY > 0) ? start.y2 + dy : start.y1 + dy) - fixedY;
-        const double roomX = (sideX > 0) ? (frame.x2 - fixedX) : (fixedX - frame.x1);
-        const double roomY = (sideY > 0) ? (frame.y2 - fixedY) : (fixedY - frame.y1);
-        double width = (w * sideX + h * sideY * ratio) / 2.;
-        width = std::min(std::min(roomX, roomY * ratio), std::max(minWidth, width));
-        const double height = width / ratio;
-        b.x1 = (sideX > 0) ? fixedX : fixedX - width;
-        b.x2 = (sideX > 0) ? fixedX + width : fixedX;
-        b.y1 = (sideY > 0) ? fixedY : fixedY - height;
-        b.y2 = (sideY > 0) ? fixedY + height : fixedY;
-
-        return b;
-    }
-    if (sideX != 0) {
-        const double cy = (start.y1 + start.y2) / 2.;
-        const double roomY = 2. * std::min(cy - frame.y1, frame.y2 - cy);
-        const double fixed = (sideX > 0) ? start.x1 : start.x2;
-        const double moved = ((sideX > 0) ? start.x2 : start.x1) + dx;
-        double width = axisSize(fixed, moved, sideX, frame.x1, frame.x2, minWidth);
-        width = std::min(width, roomY * ratio);
-        b.x1 = (sideX > 0) ? fixed : fixed - width;
-        b.x2 = (sideX > 0) ? fixed + width : fixed;
-        b.y1 = cy - width / ratio / 2.;
-        b.y2 = cy + width / ratio / 2.;
-
-        return b;
-    }
-    const double cx = (start.x1 + start.x2) / 2.;
-    const double roomX = 2. * std::min(cx - frame.x1, frame.x2 - cx);
-    const double fixed = (sideY > 0) ? start.y1 : start.y2;
-    const double moved = ((sideY > 0) ? start.y2 : start.y1) + dy;
-    double height = axisSize(fixed, moved, sideY, frame.y1, frame.y2, minWidth / ratio);
-    height = std::min(height, roomX / ratio);
-    b.y1 = (sideY > 0) ? fixed : fixed - height;
-    b.y2 = (sideY > 0) ? fixed + height : fixed;
-    b.x1 = cx - height * ratio / 2.;
-    b.x2 = cx + height * ratio / 2.;
-
-    return b;
 }
 
 // darktable's "W x H (ratio)" readout.
@@ -413,6 +296,7 @@ StillsCropOp::bake(const KnobReader& reader) const
     p.geometry.autoCrop = reader.value(autoCrop);
     p.filter = filterKnobs.read(reader);
     p.clamp = reader.value(clamp);
+    p.context = node && node->contextShown();
 
     return p;
 }
@@ -427,8 +311,9 @@ StillsCropOp::isIdentity(const Params& params,
     RectI format;
     double par = 1.;
     node->getSourceFormat(params.time, params.view, &format, &par);
+    const StillsCropGeometry::Result r = StillsCropGeometry::compute(format, par, params.geometry);
 
-    return StillsCropGeometry::compute(format, par, params.geometry).identity;
+    return params.context ? r.unrotated : r.identity;
 }
 
 ResampleSettings
@@ -462,6 +347,14 @@ StillsCropOp::transform(const Params& params,
         par = context.pixelAspectRatio;
     }
     const StillsCropGeometry::Result r = StillsCropGeometry::compute(format, par, params.geometry);
+    if (params.context) {
+        if (r.unrotated) {
+            return false;
+        }
+        *matrix = invert ? r.sourceToFrame : r.frameToSource;
+
+        return true;
+    }
     if (r.identity || r.output.isNull()) {
         return false;
     }
@@ -484,6 +377,10 @@ StillsCrop::StillsCrop(NodePtr node)
 
 StillsCrop::~StillsCrop()
 {
+    if (_contextReads.exchange(false)) {
+        addViewerDisplayReader(-1);
+        invalidateRenderContextReads();
+    }
 }
 
 void
@@ -648,6 +545,17 @@ StillsCrop::initializeKnobs()
     _gridSubdivisions = makeGridKnob(tr("Grid Subdivisions"), kStillsCropParamGridSubdivisions,
                                      tr("The number of fainter lines between two grid lines."), 10);
 
+    KnobBoolPtr showContext = createKnob<KnobBool>(tr("Show Context"));
+    showContext->setName(kStillsCropParamShowContext);
+    showContext->setHintToolTip(tr("While this panel is open, show the whole straightened picture in the viewer, darkened outside the "
+                                   "crop, so the crop is edited in place and the picture stays still under it. Off, the viewer shows the "
+                                   "crop as it is output. Only the viewer shows it: renders, Writes and exports always get the crop."));
+    showContext->setDefaultValue(true);
+    showContext->setInViewerContextLabel(tr("Show Context"));
+    makeGuideKnob(showContext);
+    page->addKnob(showContext);
+    _showContext = showContext;
+
     KnobBoolPtr setsProjectFormat = createKnob<KnobBool>(tr("Sets Project Format"));
     setsProjectFormat->setName(kStillsCropParamSetsProjectFormat);
     setsProjectFormat->setHintToolTip(tr("Keep the project format equal to this node's output format. Turn it on for one node only: "
@@ -696,6 +604,7 @@ StillsCrop::initializeKnobs()
     for (const KnobIPtr& knob : overlayKnobs) {
         addOverlaySlaveParam(knob);
     }
+    addKnobToViewerUI(showContext);
 
     refreshVisibility();
     AppInstancePtr app = getApp();
@@ -736,6 +645,7 @@ void
 StillsCrop::onKnobsLoaded()
 {
     refreshVisibility();
+    refreshContextView();
     AppInstancePtr app = getApp();
     if (app) {
         op().filterKnobs.updateVisibility(app->getTimeLine()->currentFrame(), ViewIdx(0));
@@ -783,6 +693,12 @@ StillsCrop::knobChanged(KnobI* k,
 
         return true;
     }
+    KnobBoolPtr showContext = _showContext.lock();
+    if (showContext && (k == showContext.get())) {
+        refreshContextView();
+
+        return true;
+    }
     KnobBoolPtr setsProjectFormat = _setsProjectFormat.lock();
     if (setsProjectFormat && (k == setsProjectFormat.get())) {
         // Turning it on applies at once, even to a format set before it was last turned off.
@@ -813,6 +729,67 @@ StillsCrop::onNodeHashChanged(U64 hash)
     ImageNode<StillsCropOp>::onNodeHashChanged(hash);
     // Nothing else tells a node that the format of the image it is given has changed.
     queueProjectFormatSync();
+}
+
+void
+StillsCrop::onSettingsPanelVisibilityChanged(bool visible)
+{
+    _panelVisible = visible;
+    refreshContextView();
+}
+
+RenderContextReadSet
+StillsCrop::getExtraContextReads() const
+{
+    RenderContextReadSet reads;
+    if (_contextReads.load()) {
+        reads.add(RenderContextName::viewerDisplay());
+    }
+
+    return reads;
+}
+
+bool
+StillsCrop::contextShown() const
+{
+    if (!_contextReads.load()) {
+        return false;
+    }
+    // Restricted by the read-set the context key was computed from, so the output never differs
+    // from what that key names while the read-set catches up with _contextReads.
+    const RenderContextPtr context = getCurrentRestrictedRenderContext();
+
+    return context && context->find(RenderContextName::viewerDisplay());
+}
+
+void
+StillsCrop::refreshContextView()
+{
+    KnobBoolPtr showContext = _showContext.lock();
+    const bool shown = _panelVisible && showContext && showContext->getValue();
+
+    if (_contextReads.exchange(shown) == shown) {
+        return;
+    }
+    addViewerDisplayReader(shown ? 1 : -1);
+    invalidateRenderContextReads();
+    // The overlay's coordinates change with what the viewer shows, so a gesture cannot carry on.
+    if (_drag.type != eDragNone) {
+        _drag = OverlayDrag();
+        syncProjectFormat();
+    }
+    AppInstancePtr app = getApp();
+    NodePtr node = getNode();
+    if (!app || !app->getProject() || !node || !node->isActivated()) {
+        return;
+    }
+    std::list<ViewerInstance*> viewers;
+    app->getProject()->getViewers(&viewers);
+    for (ViewerInstance* viewer : viewers) {
+        viewer->onViewerDisplayReadersChanged();
+    }
+    app->renderAllViewers(true);
+    redrawOverlayInteract();
 }
 
 void
@@ -1004,7 +981,7 @@ StillsCrop::getRegionOfDefinition(U64 hash,
 {
     const StatusEnum status = ImageNode<StillsCropOp>::getRegionOfDefinition(hash, time, scale, view, rod);
 
-    if ((status != eStatusOK) || !getInput(0)) {
+    if ((status != eStatusOK) || !getInput(0) || contextShown()) {
         return status;
     }
     const StillsCropGeometry::Result r = getGeometry(time, view);
@@ -1021,9 +998,10 @@ StillsCrop::getPreferredMetadataAt(double time,
     // The metadata being computed hold the source's format and pixel aspect ratio.
     const RectI source = metadata.getOutputFormat();
     const double par = (metadata.getPixelAspectRatio(0) > 0.) ? metadata.getPixelAspectRatio(0) : 1.;
-    const StillsCropGeometry::Result r = StillsCropGeometry::compute(source, par, getGeometryParams(time, view));
-
-    metadata.setDerivedOutputFormat(r.output);
+    if (!contextShown()) {
+        const StillsCropGeometry::Result r = StillsCropGeometry::compute(source, par, getGeometryParams(time, view));
+        metadata.setDerivedOutputFormat(r.output);
+    }
     metadata.setEdgeMode(resolvedEdgeMode(time, view));
 
     return eStatusOK;
@@ -1082,18 +1060,19 @@ StillsCrop::getPluginShortcuts(std::list<PluginActionShortcut>* shortcuts)
     shortcuts->push_back(PluginActionShortcut(kStillsCropUIParamStraightenTool, kStillsCropUIParamStraightenToolLabel, Key_S));
 }
 
-bool
-StillsCrop::overlayInOutputSpace(double time,
-                                 ViewIdx view) const
+StillsCrop::OverlaySpaceEnum
+StillsCrop::overlaySpace(double time,
+                         ViewIdx view) const
 {
     OverlaySupport* viewport = getCurrentViewportForOverlays();
     ViewerInstance* viewer = viewport ? viewport->getInternalViewerNode() : NULL;
+    const OverlaySpaceEnum downstream = showsContextInViewers() ? eOverlaySpaceFrame : eOverlaySpaceOutput;
 
     if (!viewer) {
-        return true;
+        return downstream;
     }
 
-    return resolveOverlayPath(viewer, getNode(), time, view, false).relation == OverlayPathRelation::eDownstream;
+    return (resolveOverlayPath(viewer, getNode(), time, view, false).relation == OverlayPathRelation::eDownstream) ? downstream : eOverlaySpaceSource;
 }
 
 bool
@@ -1125,21 +1104,17 @@ StillsCrop::setMargins(const Box& box,
                        const Box& frame,
                        double time)
 {
-    const StillsCropOp& o = op();
-    const double fw = frame.width();
-    const double fh = frame.height();
-
-    if ((fw <= 0.) || (fh <= 0.)) {
+    if ((frame.width() <= 0.) || (frame.height() <= 0.)) {
         return;
     }
-    const auto percent = [](double v) {
-        return std::max(0., std::min(100., v * 100.));
-    };
+    const StillsCropOp& o = op();
+    StillsCropGeometry::Params margins;
+    StillsCropGeometry::setMarginsFromBox(box, frame, &margins);
     const bool opened = beginUndoStep();
-    setPluginValue(o.marginLeft.lock(), percent((box.x1 - frame.x1) / fw), time);
-    setPluginValue(o.marginRight.lock(), percent((frame.x2 - box.x2) / fw), time);
-    setPluginValue(o.marginBottom.lock(), percent((box.y1 - frame.y1) / fh), time);
-    setPluginValue(o.marginTop.lock(), percent((frame.y2 - box.y2) / fh), time);
+    setPluginValue(o.marginLeft.lock(), margins.marginLeft, time);
+    setPluginValue(o.marginRight.lock(), margins.marginRight, time);
+    setPluginValue(o.marginBottom.lock(), margins.marginBottom, time);
+    setPluginValue(o.marginTop.lock(), margins.marginTop, time);
     endUndoStep(opened);
 }
 
@@ -1154,14 +1129,38 @@ StillsCrop::buildOverlay(double time,
     if (r.output.isNull()) {
         return;
     }
-    const bool outputSpace = overlayInOutputSpace(time, view);
+    const OverlaySpaceEnum space = overlaySpace(time, view);
     const Box& b = r.outputBox;
     const auto toView = [&](double fx, double fy) {
         OverlayDrawList::Point p;
-        frameToView(r, outputSpace, fx, fy, &p.x, &p.y);
+        frameToView(r, space, fx, fy, &p.x, &p.y);
 
         return p;
     };
+
+    if (space == eOverlaySpaceFrame) {
+        // The picture around the crop is darkened by the overlay rather than in the image, so the
+        // pixels shown, and those a colour picker reads, are the node's output as it is.
+        const double par = r.par;
+        const RectI& src = r.source;
+        const double sx[4] = { src.x1 * par, src.x2 * par, src.x2 * par, src.x1 * par };
+        const double sy[4] = { (double)src.y1, (double)src.y1, (double)src.y2, (double)src.y2 };
+        std::vector<OverlayDrawList::Point> picture(4);
+        for (int i = 0; i < 4; ++i) {
+            mapPoint(r.sourceToFrame, sx[i], sy[i], &picture[i].x, &picture[i].y);
+        }
+        const std::vector<OverlayDrawList::Point> below = clipToHalfPlane(picture, 1, b.y1, -1);
+        const std::vector<OverlayDrawList::Point> above = clipToHalfPlane(picture, 1, b.y2, 1);
+        const std::vector<OverlayDrawList::Point> band = clipToHalfPlane(clipToHalfPlane(picture, 1, b.y1, 1), 1, b.y2, -1);
+        const std::vector<OverlayDrawList::Point> left = clipToHalfPlane(band, 0, b.x1, -1);
+        const std::vector<OverlayDrawList::Point> right = clipToHalfPlane(band, 0, b.x2, 1);
+        const OverlayColor dim = OverlayColor::fromRGBA(0.f, 0.f, 0.f, kContextDimAlpha);
+        for (const std::vector<OverlayDrawList::Point>* part : { &below, &above, &left, &right }) {
+            if (part->size() >= 3) {
+                list->addPolygon(*part, dim);
+            }
+        }
+    }
 
     KnobChoicePtr guidesKnob = _guides.lock();
     StillsCropGeometry::GuideParams guide;
@@ -1222,8 +1221,8 @@ StillsCrop::buildOverlay(double time,
     } else if (_drag.type == eDragStraighten) {
         list->addLine(_drag.startX, _drag.startY, _drag.lastX, _drag.lastY, OverlayColor(), 2.f);
         double x0, y0, x1, y1;
-        viewToSource(_drag.geometry, _drag.outputSpace, _drag.startX, _drag.startY, &x0, &y0);
-        viewToSource(_drag.geometry, _drag.outputSpace, _drag.lastX, _drag.lastY, &x1, &y1);
+        viewToSource(_drag.geometry, _drag.space, _drag.startX, _drag.startY, &x0, &y0);
+        viewToSource(_drag.geometry, _drag.space, _drag.lastX, _drag.lastY, &x1, &y1);
         char text[32];
         std::snprintf(text, sizeof(text), "%.2f\xC2\xB0", StillsCropGeometry::straightenRotation(x0, y0, x1, y1));
         list->addText(_drag.lastX, _drag.lastY, text, OverlayColor(), 10., 10.);
@@ -1260,7 +1259,8 @@ StillsCrop::onOverlayPenDown(double time,
     drag.time = time;
     drag.view = view;
     drag.geometry = r;
-    drag.outputSpace = overlayInOutputSpace(time, view);
+    drag.params = getGeometryParams(time, view);
+    drag.space = overlaySpace(time, view);
     drag.startX = drag.lastX = pos.x();
     drag.startY = drag.lastY = pos.y();
     KnobDoublePtr rotation = op().rotation.lock();
@@ -1270,7 +1270,7 @@ StillsCrop::onOverlayPenDown(double time,
         drag.type = eDragStraighten;
     } else {
         double fx, fy;
-        viewToFrame(r, drag.outputSpace, pos.x(), pos.y(), &fx, &fy);
+        viewToFrame(r, drag.space, pos.x(), pos.y(), &fx, &fy);
         const Box& b = r.outputBox;
         const double tol = kGrabPixels * scale;
         const bool nearX1 = std::abs(fx - b.x1) <= tol;
@@ -1316,12 +1316,13 @@ StillsCrop::onOverlayPenMotion(double /*time*/,
         break;
     case eDragRotate: {
         double cx, cy;
-        frameToView(r, _drag.outputSpace, (r.frame.x1 + r.frame.x2) / 2., (r.frame.y1 + r.frame.y2) / 2., &cx, &cy);
+        frameToView(r, _drag.space, (r.frame.x1 + r.frame.x2) / 2., (r.frame.y1 + r.frame.y2) / 2., &cx, &cy);
         const double a0 = std::atan2(_drag.startY - cy, _drag.startX - cx);
         const double a1 = std::atan2(pos.y() - cy, pos.x() - cx);
         const double delta = wrapDegrees((a1 - a0) * 180. / M_PI);
         // Over the output the picture turns with the pen; over the source the frame does, the other way.
-        const double value = wrapDegrees(_drag.outputSpace ? (_drag.rotation + delta) : (_drag.rotation - delta));
+        const bool pictureTurns = _drag.space != eOverlaySpaceSource;
+        const double value = wrapDegrees(pictureTurns ? (_drag.rotation + delta) : (_drag.rotation - delta));
         const bool opened = beginUndoStep();
         setPluginValue(op().rotation.lock(), value, _drag.time);
         endUndoStep(opened);
@@ -1329,31 +1330,19 @@ StillsCrop::onOverlayPenMotion(double /*time*/,
     }
     case eDragResize:
     case eDragMove: {
+        // Both ends are read through the press's geometry: over the output, the knobs this sets
+        // move the output's origin, and the pen is measured against where it was.
         double fx0, fy0, fx1, fy1;
-        viewToFrame(r, _drag.outputSpace, _drag.startX, _drag.startY, &fx0, &fy0);
-        viewToFrame(r, _drag.outputSpace, pos.x(), pos.y(), &fx1, &fy1);
-        double dx = fx1 - fx0;
-        double dy = fy1 - fy0;
-        Box box;
-        if (_drag.type == eDragMove) {
-            if (_shiftHeld) {
-                dx = 0.;
-            }
-            if (_controlHeld) {
-                dy = 0.;
-            }
-            box = moveBox(r.aspectBox, r.frame, dx, dy);
-        } else {
-            double minW, minH;
-            minimumSize(r, &minW, &minH);
-            if (_shiftHeld) {
-                box = resizeCentred(r.aspectBox, r.frame, _drag.sideX, _drag.sideY, dx, dy, minW, minH);
-            } else if (r.aspect > 0.) {
-                box = resizeLocked(r.aspectBox, r.frame, _drag.sideX, _drag.sideY, dx, dy, r.aspect, minW, minH);
-            } else {
-                box = resizeFree(r.aspectBox, r.frame, _drag.sideX, _drag.sideY, dx, dy, minW, minH);
-            }
-        }
+        viewToFrame(r, _drag.space, _drag.startX, _drag.startY, &fx0, &fy0);
+        viewToFrame(r, _drag.space, pos.x(), pos.y(), &fx1, &fy1);
+        StillsCropGeometry::BoxDrag boxDrag;
+        boxDrag.type = (_drag.type == eDragMove) ? StillsCropGeometry::eBoxDragMove : StillsCropGeometry::eBoxDragResize;
+        boxDrag.sideX = _drag.sideX;
+        boxDrag.sideY = _drag.sideY;
+        boxDrag.centred = _shiftHeld;
+        boxDrag.keepX = _shiftHeld;
+        boxDrag.keepY = _controlHeld;
+        const Box box = StillsCropGeometry::dragBox(r, _drag.params, boxDrag, fx1 - fx0, fy1 - fy0);
         setMargins(box, r.frame, _drag.time);
         break;
     }
@@ -1383,8 +1372,8 @@ StillsCrop::onOverlayPenUp(double /*time*/,
     double scale = 1.;
     if ((drag.type == eDragStraighten) && overlayPixelScale(&scale) && (std::hypot(pos.x() - drag.startX, pos.y() - drag.startY) >= kStraightenMinPixels * scale)) {
         double x0, y0, x1, y1;
-        viewToSource(drag.geometry, drag.outputSpace, drag.startX, drag.startY, &x0, &y0);
-        viewToSource(drag.geometry, drag.outputSpace, pos.x(), pos.y(), &x1, &y1);
+        viewToSource(drag.geometry, drag.space, drag.startX, drag.startY, &x0, &y0);
+        viewToSource(drag.geometry, drag.space, pos.x(), pos.y(), &x1, &y1);
         const bool opened = beginUndoStep();
         setPluginValue(op().rotation.lock(), StillsCropGeometry::straightenRotation(x0, y0, x1, y1), drag.time);
         endUndoStep(opened);

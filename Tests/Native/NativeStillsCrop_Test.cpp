@@ -49,16 +49,20 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RenderScale.h"
 #include "Engine/ViewIdx.h"
 
@@ -663,4 +667,100 @@ TEST_F(NativeStillsCropTest, AFormatInUseOutlivesTheCropsChanges)
     EXPECT_TRUE(hasFormat(getApp(), 40, 48));
     EXPECT_EQ(chosen, choice->getActiveEntry().id);
     EXPECT_EQ(chosen, choice->getEntry(choice->getValue()).id);
+}
+
+// With the panel open and Show Context on, only a render under the viewer's display context gets
+// the whole picture: a plain render, as a Write or an export makes, still gets the crop, and the
+// node's plain hash never moves with the panel.
+TEST_F(NativeStillsCropTest, ShowContextReachesOnlyTheViewerDisplayContext)
+{
+    NodePtr node = createChain(64, 48);
+    ASSERT_TRUE(bool(node));
+    NodePtr source = node->getInput(0);
+    ASSERT_TRUE(bool(source));
+    ASSERT_TRUE(setKnobValue(node, kStillsCropParamAspect, std::string("free")));
+    ASSERT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string("impulse")));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginRight, { 12.5 }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginTop, { 25. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginBottom, { 12.5 }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamShowContext, { 1. }));
+    StillsCrop* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    const RectI crop(0, 0, 40, 30);
+    const RectI whole(0, 0, 64, 48);
+    const U64 closedHash = effect->getHash();
+    EXPECT_FALSE(effect->showsContextInViewers());
+    EXPECT_FALSE(bool(viewerDisplayContextOf(node)));
+
+    node->noteSettingsPanelVisibility(true);
+    EXPECT_TRUE(effect->showsContextInViewers());
+    EXPECT_EQ(closedHash, effect->getHash());
+
+    // A plain render.
+    EXPECT_EQ(crop, outputFormat(node));
+    EXPECT_EQ(crop, pixelRegionOfDefinition(node, 0));
+    const RenderedPlane plane = render(node, crop);
+    ASSERT_EQ(4u, plane.channels.size());
+    for (int y = 0; y < 30; ++y) {
+        for (int x = 0; x < 40; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                ASSERT_EQ(pattern(x + 16, y + 6, c), rawTestPlaneValue(plane, x, y, c)) << x << "," << y << " channel " << c;
+            }
+        }
+    }
+    float rgba[4];
+    ASSERT_TRUE(sampleNodeColor(node, kTime, ViewIdx(0), 0, RectI(3, 4, 4, 5), ImageLayerDesc::getRGBAComponents(), rgba));
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(pattern(3 + 16, 4 + 6, c), rgba[c]) << "channel " << c;
+    }
+
+    // The source reads nothing of the viewer's context, so it renders and caches as it would without it.
+    U64 sourceKey = 1;
+    EXPECT_FALSE(bool(viewerDisplayContextOf(source, &sourceKey)));
+    EXPECT_EQ(0u, sourceKey);
+    U64 key = 0;
+    const RenderContextPtr display = viewerDisplayContextOf(node, &key);
+    ASSERT_TRUE(bool(display));
+    EXPECT_NE(0u, key);
+
+    // Under the viewer's context: the whole straightened picture, which at no rotation is the source.
+    {
+        ActionContextScope displayed(true, display);
+        EXPECT_NE(closedHash, effect->getRenderHash());
+        EXPECT_EQ(mixRenderContextKey(closedHash, key), effect->getRenderHash());
+        const NodeMetadataConstPtr metadata = effect->getMetadata(kTime, ViewIdx(0));
+        ASSERT_TRUE(bool(metadata));
+        EXPECT_EQ(whole, metadata->getOutputFormat());
+        EXPECT_EQ(whole, pixelRegionOfDefinition(node, 0));
+    }
+    const int points[][2] = { { 0, 0 }, { 3, 4 }, { 50, 40 }, { 63, 47 } };
+    for (const auto& point : points) {
+        const int x = point[0];
+        const int y = point[1];
+        ASSERT_TRUE(sampleNodeColor(node, kTime, ViewIdx(0), 0, RectI(x, y, x + 1, y + 1), ImageLayerDesc::getRGBAComponents(), rgba, AbortableRenderInfoPtr(), display));
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_EQ(pattern(x, y, c), rgba[c]) << x << "," << y << " channel " << c;
+        }
+    }
+
+    // The plain answers are left as they were by the render under the context.
+    EXPECT_EQ(crop, outputFormat(node));
+    EXPECT_EQ(crop, pixelRegionOfDefinition(node, 0));
+    ASSERT_TRUE(sampleNodeColor(node, kTime, ViewIdx(0), 0, RectI(0, 0, 1, 1), ImageLayerDesc::getRGBAComponents(), rgba));
+    EXPECT_EQ(pattern(16, 6, 0), rgba[0]);
+
+    // Show Context off with the panel still open: the viewer's context reaches no node.
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamShowContext, { 0. }));
+    EXPECT_FALSE(effect->showsContextInViewers());
+    EXPECT_FALSE(bool(viewerDisplayContextOf(node)));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamShowContext, { 1. }));
+    EXPECT_TRUE(bool(viewerDisplayContextOf(node)));
+
+    node->noteSettingsPanelVisibility(false);
+    EXPECT_FALSE(effect->showsContextInViewers());
+    EXPECT_FALSE(bool(viewerDisplayContextOf(node)));
+    EXPECT_EQ(closedHash, effect->getHash());
+    EXPECT_EQ(crop, outputFormat(node));
 }

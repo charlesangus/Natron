@@ -786,3 +786,249 @@ TEST(StillsCropGeometry, GuideLines)
     EXPECT_TRUE(hasVertical(g, 0.5));
     EXPECT_TRUE(hasHorizontal(g, 0.5));
 }
+
+namespace {
+// The crop a drag of (dx, dy) from the press at start leaves, as the knobs it sets compute it.
+Result
+dragged(const Result& start,
+        const Params& params,
+        const BoxDrag& drag,
+        double dx,
+        double dy)
+{
+    Params p = params;
+
+    setMarginsFromBox(dragBox(start, params, drag, dx, dy), start.frame, &p);
+
+    return compute(start.source, start.par, p);
+}
+
+BoxDrag
+resizeDrag(int sideX,
+           int sideY)
+{
+    BoxDrag d;
+
+    d.type = eBoxDragResize;
+    d.sideX = sideX;
+    d.sideY = sideY;
+
+    return d;
+}
+} // namespace
+
+TEST(StillsCropGeometry, FreeCornerDragTracksThePen)
+{
+    Params p;
+
+    p.aspect = eAspectFree;
+    const Result start = compute(kLandscape, 1., p);
+    const BoxDrag d = resizeDrag(1, 1);
+    int lastW = start.output.width();
+    int lastH = start.output.height();
+
+    for (int i = 1; i <= 400; ++i) {
+        const double dx = -0.37 * i;
+        const double dy = -0.23 * i;
+        const Result r = dragged(start, p, d, dx, dy);
+        EXPECT_NEAR(0., r.outputBox.x1, kTol) << "step " << i;
+        EXPECT_NEAR(0., r.outputBox.y1, kTol) << "step " << i;
+        EXPECT_LE(std::abs(r.outputBox.x2 - (6000. + dx)), 0.5 + kTol) << "step " << i;
+        EXPECT_LE(std::abs(r.outputBox.y2 - (4000. + dy)), 0.5 + kTol) << "step " << i;
+        EXPECT_LE(r.output.width(), lastW) << "step " << i;
+        EXPECT_LE(r.output.height(), lastH) << "step " << i;
+        lastW = r.output.width();
+        lastH = r.output.height();
+    }
+}
+
+TEST(StillsCropGeometry, DragIsMeasuredFromThePress)
+{
+    Params p;
+
+    p.aspect = eAspectFree;
+    p.marginLeft = 10.;
+    p.marginTop = 5.;
+    const Result start = compute(kLandscape, 1., p);
+    const BoxDrag d = resizeDrag(-1, 0);
+
+    const Result direct = dragged(start, p, d, 150., 0.);
+    const Result again = dragged(start, p, d, 150., 0.);
+    EXPECT_EQ(direct.output.width(), again.output.width());
+    EXPECT_NEAR(direct.outputBox.x1, again.outputBox.x1, kTol);
+    EXPECT_NEAR(start.outputBox.x1 + 150., direct.outputBox.x1, kTol);
+    EXPECT_NEAR(start.outputBox.x2, direct.outputBox.x2, kTol);
+    EXPECT_NEAR(start.outputBox.y1, direct.outputBox.y1, kTol);
+    EXPECT_NEAR(start.outputBox.y2, direct.outputBox.y2, kTol);
+
+    const Result back = dragged(start, p, d, 0., 0.);
+    EXPECT_EQ(start.output.width(), back.output.width());
+    EXPECT_EQ(start.output.height(), back.output.height());
+    EXPECT_NEAR(start.outputBox.x1, back.outputBox.x1, kTol);
+    EXPECT_NEAR(start.outputBox.y1, back.outputBox.y1, kTol);
+}
+
+TEST(StillsCropGeometry, LockedPresetCornerDragKeepsTheFixedCorner)
+{
+    Params p;
+
+    p.aspect = eAspect16x9;
+    const Result start = compute(kLandscape, 1., p);
+    ASSERT_EQ(6000, start.output.width());
+    ASSERT_EQ(3375, start.output.height());
+    const BoxDrag d = resizeDrag(1, 1);
+    int lastW = start.output.width();
+
+    // Along the ratio, so the corner the pen holds can follow it exactly.
+    for (int i = 1; i <= 600; ++i) {
+        const double t = 0.25 * i;
+        const Result r = dragged(start, p, d, -16. * t, -9. * t);
+        EXPECT_NEAR(start.outputBox.x1, r.outputBox.x1, kTol) << "step " << i;
+        EXPECT_NEAR(start.outputBox.y1, r.outputBox.y1, kTol) << "step " << i;
+        EXPECT_EQ(r.output.width() * 9, r.output.height() * 16) << "step " << i;
+        EXPECT_LE(std::abs(r.outputBox.x2 - (start.outputBox.x2 - 16. * t)), 8. + kTol) << "step " << i;
+        EXPECT_LE(r.output.width(), lastW) << "step " << i;
+        lastW = r.output.width();
+    }
+}
+
+TEST(StillsCropGeometry, LockedEdgeDragKeepsTheOppositeEdgeAndTheCentre)
+{
+    Params p;
+
+    p.aspect = eAspect3x2;
+    p.marginLeft = 20.;
+    p.marginRight = 10.;
+    p.marginBottom = 10.;
+    const Result start = compute(kLandscape, 1., p);
+    const double centreY = (start.outputBox.y1 + start.outputBox.y2) / 2.;
+    const BoxDrag d = resizeDrag(1, 0);
+    int lastW = start.output.width();
+
+    for (int i = 1; i <= 300; ++i) {
+        const Result r = dragged(start, p, d, -1.1 * i, 0.3 * i);
+        EXPECT_NEAR(start.outputBox.x1, r.outputBox.x1, kTol) << "step " << i;
+        EXPECT_LE(std::abs((r.outputBox.y1 + r.outputBox.y2) / 2. - centreY), 0.5 + kTol) << "step " << i;
+        EXPECT_EQ(r.output.width() * 2, r.output.height() * 3) << "step " << i;
+        EXPECT_LE(r.output.width(), lastW) << "step " << i;
+        lastW = r.output.width();
+    }
+}
+
+TEST(StillsCropGeometry, RotatedDragKeepsTheFixedSidesStill)
+{
+    Params p;
+
+    p.aspect = eAspectFree;
+    p.rotation = 4.;
+    const Result start = compute(kLandscape, 1., p);
+    const BoxDrag d = resizeDrag(-1, 1);
+    double lastW = start.outputBox.width();
+
+    for (int i = 1; i <= 200; ++i) {
+        const Result r = dragged(start, p, d, 0.7 * i, -0.4 * i);
+        EXPECT_NEAR(start.outputBox.x2, r.outputBox.x2, kTol) << "step " << i;
+        EXPECT_NEAR(start.outputBox.y1, r.outputBox.y1, kTol) << "step " << i;
+        EXPECT_LE(r.outputBox.width(), lastW + kTol) << "step " << i;
+        lastW = r.outputBox.width();
+        expectCornersInsideSource(r);
+    }
+}
+
+TEST(StillsCropGeometry, ResizeDragStaysInTheFrame)
+{
+    Params p;
+
+    p.aspect = eAspectFree;
+    p.marginRight = 20.;
+    p.marginTop = 20.;
+    Result start = compute(kLandscape, 1., p);
+    BoxDrag d = resizeDrag(1, 1);
+    Result r = dragged(start, p, d, 10000., 10000.);
+    expectSize(r, 6000, 4000);
+
+    r = dragged(start, p, d, -10000., -10000.);
+    EXPECT_NEAR(0., r.outputBox.x1, kTol);
+    EXPECT_NEAR(0., r.outputBox.y1, kTol);
+    EXPECT_EQ(60, r.output.width());
+    EXPECT_EQ(40, r.output.height());
+
+    p = Params();
+    p.aspect = eAspect16x9;
+    p.marginLeft = 30.;
+    start = compute(kLandscape, 1., p);
+    r = dragged(start, p, d, 10000., 10000.);
+    EXPECT_NEAR(start.outputBox.x1, r.outputBox.x1, kTol);
+    EXPECT_NEAR(start.outputBox.y1, r.outputBox.y1, kTol);
+    EXPECT_LE(r.outputBox.x2, 6000. + kTol);
+    EXPECT_LE(r.outputBox.y2, 4000. + kTol);
+    EXPECT_EQ(r.output.width() * 9, r.output.height() * 16);
+
+    d = resizeDrag(1, 1);
+    d.centred = true;
+    p = Params();
+    p.aspect = eAspectFree;
+    p.marginLeft = 25.;
+    p.marginRight = 25.;
+    p.marginTop = 25.;
+    p.marginBottom = 25.;
+    start = compute(kLandscape, 1., p);
+    r = dragged(start, p, d, 300., 0.);
+    EXPECT_NEAR(3000., (r.outputBox.x1 + r.outputBox.x2) / 2., 0.5 + kTol);
+    EXPECT_NEAR(2000., (r.outputBox.y1 + r.outputBox.y2) / 2., 0.5 + kTol);
+    EXPECT_EQ(3600, r.output.width());
+    EXPECT_EQ(2400, r.output.height());
+}
+
+TEST(StillsCropGeometry, MoveDragIsMeasuredFromThePressAndStaysInside)
+{
+    Params p;
+
+    p.aspect = eAspectFree;
+    p.marginLeft = 25.;
+    p.marginRight = 25.;
+    const Result start = compute(kLandscape, 1., p);
+    BoxDrag d;
+    d.type = eBoxDragMove;
+
+    Result r = dragged(start, p, d, 400., 50.);
+    EXPECT_NEAR(1900., r.outputBox.x1, kTol);
+    EXPECT_EQ(3000, r.output.width());
+    EXPECT_EQ(4000, r.output.height());
+
+    r = dragged(start, p, d, 5000., 0.);
+    EXPECT_NEAR(6000., r.outputBox.x2, kTol);
+    EXPECT_EQ(3000, r.output.width());
+
+    d.keepX = true;
+    r = dragged(start, p, d, 400., 0.);
+    EXPECT_NEAR(start.outputBox.x1, r.outputBox.x1, kTol);
+}
+
+TEST(StillsCropGeometry, FrameMatricesAreTheRotationAlone)
+{
+    Params p;
+
+    p.rotation = 7.;
+    p.marginLeft = 10.;
+    const Result r = compute(kLandscape, 1., p);
+    EXPECT_FALSE(r.unrotated);
+    double x;
+    double y;
+    mapPoint(r.sourceToFrame, 3000., 2000., &x, &y);
+    EXPECT_NEAR(3000., x, kTol);
+    EXPECT_NEAR(2000., y, kTol);
+    double ox;
+    double oy;
+    double fx;
+    double fy;
+    mapPoint(r.sourceToOutput, 1234., 567., &ox, &oy);
+    mapPoint(r.sourceToFrame, 1234., 567., &fx, &fy);
+    EXPECT_NEAR(ox + r.outputBox.x1, fx, 1e-6);
+    EXPECT_NEAR(oy + r.outputBox.y1, fy, 1e-6);
+    mapPoint(r.frameToSource, fx, fy, &x, &y);
+    EXPECT_NEAR(1234., x, 1e-6);
+    EXPECT_NEAR(567., y, 1e-6);
+
+    EXPECT_TRUE(compute(kLandscape, 1., Params()).unrotated);
+}

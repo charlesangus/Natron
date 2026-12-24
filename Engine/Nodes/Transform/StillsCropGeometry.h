@@ -137,6 +137,12 @@ struct Result {
     /// Canonical source -> canonical output, and its inverse.
     TransformMath::Mat3 sourceToOutput;
     TransformMath::Mat3 outputToSource;
+    /// Canonical source -> the straightened frame's coordinates, which the boxes above are in: the
+    /// rotation about the source centre alone. And its inverse.
+    TransformMath::Mat3 sourceToFrame;
+    TransformMath::Mat3 frameToSource;
+    /// No rotation: the frame's coordinates are the source's.
+    bool unrotated = true;
     /// The output is the source pixels as they are: no rotation, the format unchanged and at (0, 0).
     bool identity = true;
 };
@@ -163,6 +169,44 @@ CropOrientationEnum swappedOrientation(const Params& params, const RectI& source
 double resolveAspect(const Params& params, const RectI& source, double par);
 
 Result compute(const RectI& source, double par, const Params& params);
+
+/**
+ * @brief The margins, in percent of the frame, that make box the margin box.
+ **/
+void setMarginsFromBox(const Box& box, const Box& frame, Params* params);
+
+enum BoxDragEnum {
+    eBoxDragMove = 0,
+    eBoxDragResize,
+};
+
+/**
+ * @brief A viewer drag of the crop box, as the press decided it.
+ **/
+struct BoxDrag {
+    BoxDragEnum type = eBoxDragMove;
+    /// The side a resize moves on each axis: -1 the low one, 1 the high one, 0 neither.
+    int sideX = 0;
+    int sideY = 0;
+    /// A resize that keeps the ratio and the centre, whatever the aspect.
+    bool centred = false;
+    /// A move that keeps the box where it is across, or up and down.
+    bool keepX = false;
+    bool keepY = false;
+};
+
+/**
+ * @brief The box a drag of (dx, dy) frame units from the press gives, for the crop start was at
+ * the press. Every pen position is measured from the press, never from the step before, so the
+ * same position always gives the same box and the box never drifts.
+ *
+ * A move shifts the aspect box and keeps it inside the frame. A resize starts from the output box,
+ * the frame drawn in the viewer: the moved side follows the pen, the fixed side stays exactly where
+ * it was, a locked ratio is applied once to the result, then the box is kept inside the frame and
+ * at least the smallest crop, and sized to the whole output pixels compute() gives it, so that
+ * compute() keeps the fixed side where the drag left it.
+ **/
+Box dragBox(const Result& start, const Params& params, const BoxDrag& drag, double dx, double dy);
 
 /**
  * @brief The rotation that makes the line from (x0, y0) to (x1, y1) level or plumb, whichever is

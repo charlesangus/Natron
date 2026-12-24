@@ -211,6 +211,12 @@ RenderContextName::oneUse(const std::string& owner,
     return RenderContextName("oneUse." + owner, name);
 }
 
+RenderContextName
+RenderContextName::viewerDisplay()
+{
+    return RenderContextName("viewer", "display");
+}
+
 bool
 RenderContextName::isOneUse() const
 {
@@ -412,6 +418,36 @@ bool
 RenderContextReadSet::contains(const RenderContextName& name) const
 {
     return _readsAll || std::binary_search(_names.begin(), _names.end(), name);
+}
+
+namespace {
+std::atomic<int> g_viewerDisplayReaders { 0 };
+std::atomic<U64> g_viewerDisplayGeneration { 0 };
+} // anonymous namespace
+
+void
+addViewerDisplayReader(int delta)
+{
+    g_viewerDisplayReaders.fetch_add(delta);
+    g_viewerDisplayGeneration.fetch_add(1);
+}
+
+bool
+viewerDisplayHasReaders()
+{
+    return g_viewerDisplayReaders.load() > 0;
+}
+
+U64
+getViewerDisplayGeneration()
+{
+    return g_viewerDisplayGeneration.load();
+}
+
+RenderContextPtr
+withViewerDisplay(const RenderContextPtr& context)
+{
+    return RenderContext::Builder(context).set(RenderContextName::viewerDisplay(), RenderContextValue((std::int64_t)getViewerDisplayGeneration())).build();
 }
 
 bool

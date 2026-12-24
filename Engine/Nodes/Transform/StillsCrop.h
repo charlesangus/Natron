@@ -63,6 +63,7 @@
 #define kStillsCropParamGridVertical "gridVertical"
 #define kStillsCropParamGridSubdivisions "gridSubdivisions"
 #define kStillsCropParamSetsProjectFormat "setsProjectFormat"
+#define kStillsCropParamShowContext "showContext"
 
 #define kStillsCropUIParamToolbar "toolbar"
 #define kStillsCropUIParamCropTool "cropTool"
@@ -87,6 +88,8 @@ struct StillsCropParams {
     StillsCropGeometry::Params geometry;
     Resampler::FilterSpec filter;
     bool clamp = false;
+    /// The viewer shows the whole straightened picture around the crop: see StillsCrop::contextShown().
+    bool context = false;
 };
 
 inline constexpr InputSpec kStillsCropInputs[] = {
@@ -212,6 +215,26 @@ public:
     StillsCropGeometry::Result getGeometry(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether viewers show the whole straightened picture around the crop: while the
+     * settings panel is shown with showContext on. Any thread.
+     **/
+    bool showsContextInViewers() const
+    {
+        return _contextReads.load();
+    }
+
+    /**
+     * @brief Whether the node outputs the whole straightened picture, in the frame's coordinates
+     * and the source format, in place of the crop, under the render context the calling thread
+     * answers for: only showsContextInViewers() under RenderContextName::viewerDisplay(), which
+     * only an interactive viewer sets, so renders, Writes, exports, readback and thumbnails always
+     * get the crop. Any thread.
+     **/
+    bool contextShown() const WARN_UNUSED_RETURN;
+
+    virtual RenderContextReadSet getExtraContextReads() const OVERRIDE FINAL;
+
+    /**
      * @brief Sets orientation to the opposite of the resolved one at time, as one undo step.
      **/
     void swapOrientation(double time, ViewIdx view);
@@ -283,6 +306,16 @@ public:
                                     const RenderScale& renderScale,
                                     ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /// The coordinates the overlay is drawn and the pen read in.
+    enum OverlaySpaceEnum {
+        /// The viewer shows the source or something upstream of this node.
+        eOverlaySpaceSource = 0,
+        /// The viewer shows this node or one downstream of it, and the output is the crop.
+        eOverlaySpaceOutput,
+        /// The same, and the viewer shows the straightened picture: showsContextInViewers().
+        eOverlaySpaceFrame
+    };
+
 protected:
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
@@ -300,6 +333,8 @@ protected:
 
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
+    virtual void onSettingsPanelVisibilityChanged(bool visible) OVERRIDE FINAL;
+
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
@@ -316,9 +351,10 @@ private:
 
     void createToolbarKnobs();
 
-    /// Whether the viewer shows this node or one downstream of it, so the overlay is drawn in the
-    /// output's coordinates; otherwise it is drawn over the source.
-    bool overlayInOutputSpace(double time, ViewIdx view) const;
+    /// Recomputes showsContextInViewers() from the panel and showContext, and redraws on a change.
+    void refreshContextView();
+
+    OverlaySpaceEnum overlaySpace(double time, ViewIdx view) const;
 
     /// Canonical units per screen pixel in the viewer the overlay is drawn in.
     bool overlayPixelScale(double* scale) const;
@@ -341,10 +377,11 @@ private:
         // The side a resize moves on each axis: -1 the low one, 1 the high one, 0 neither.
         int sideX = 0;
         int sideY = 0;
-        bool outputSpace = true;
+        OverlaySpaceEnum space = eOverlaySpaceOutput;
         double time = 0.;
         ViewIdx view;
         StillsCropGeometry::Result geometry;
+        StillsCropGeometry::Params params;
         double startX = 0.;
         double startY = 0.;
         double lastX = 0.;
@@ -365,6 +402,9 @@ private:
     KnobIntWPtr _gridVertical;
     KnobIntWPtr _gridSubdivisions;
     KnobBoolWPtr _setsProjectFormat;
+    KnobBoolWPtr _showContext;
+    bool _panelVisible = false;
+    std::atomic<bool> _contextReads { false };
     Format _lastSetFormat;
     bool _hasLastSetFormat = false;
     std::atomic<bool> _projectFormatSyncQueued { false };

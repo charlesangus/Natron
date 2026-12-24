@@ -525,6 +525,8 @@ compute(const RectI& source,
     par = r.par;
     r.sourceToOutput = Mat3::identity();
     r.outputToSource = Mat3::identity();
+    r.sourceToFrame = Mat3::identity();
+    r.frameToSource = Mat3::identity();
 
     const double W = source.width() * par;
     const double H = source.height();
@@ -594,6 +596,12 @@ compute(const RectI& source,
         r.outputBox.y2 = r.outputBox.y1 + outH;
     }
 
+    r.unrotated = isZeroRotation(params.rotation);
+    if (!r.unrotated) {
+        r.sourceToFrame = rotationAbout(cx, cy, c, s);
+        r.frameToSource = rotationAbout(cx, cy, c, -s);
+    }
+
     r.identity = isZeroRotation(params.rotation) && source.x1 == 0 && source.y1 == 0 && outW == source.width() && outH == source.height() && std::abs(r.outputBox.x1) < kPixelEpsilon && std::abs(r.outputBox.y1) < kPixelEpsilon;
     if (r.identity) {
         r.outputBox.x1 = 0.;
@@ -608,6 +616,315 @@ compute(const RectI& source,
     r.outputToSource = rotationAbout(cx, cy, c, -s) * TransformMath::translation(r.outputBox.x1, r.outputBox.y1);
 
     return r;
+}
+
+void
+setMarginsFromBox(const Box& box,
+                  const Box& frame,
+                  Params* params)
+{
+    const double fw = frame.width();
+    const double fh = frame.height();
+
+    if ((fw <= 0.) || (fh <= 0.)) {
+        return;
+    }
+    const auto percent = [](double v) {
+        return std::max(0., std::min(100., v * 100.));
+    };
+    params->marginLeft = percent((box.x1 - frame.x1) / fw);
+    params->marginRight = percent((frame.x2 - box.x2) / fw);
+    params->marginBottom = percent((box.y1 - frame.y1) / fh);
+    params->marginTop = percent((frame.y2 - box.y2) / fh);
+}
+
+namespace {
+
+    // darktable's MIN_CROP_SIZE: the smallest crop, as a fraction of the straightened frame.
+    const double kMinCropFraction = 0.01;
+
+    // The smallest crop: darktable's fraction of the frame, and at least one pixel.
+    void
+    minimumSize(const Result& r,
+                double* minW,
+                double* minH)
+    {
+        const double fw = r.frame.width();
+        const double fh = r.frame.height();
+
+        *minW = std::min(fw, std::max(kMinCropFraction * fw, r.par));
+        *minH = std::min(fh, std::max(kMinCropFraction * fh, 1.));
+    }
+
+    Box
+    moveBox(const Box& start,
+            const Box& frame,
+            double dx,
+            double dy)
+    {
+        dx = std::max(frame.x1 - start.x1, std::min(frame.x2 - start.x2, dx));
+        dy = std::max(frame.y1 - start.y1, std::min(frame.y2 - start.y2, dy));
+        Box b = start;
+        b.x1 += dx;
+        b.x2 += dx;
+        b.y1 += dy;
+        b.y2 += dy;
+
+        return b;
+    }
+
+    // darktable's Shift resize: the size scales about the box centre, keeping its ratio, then the
+    // box is moved back inside the frame.
+    Box
+    resizeCentred(const Box& start,
+                  const Box& frame,
+                  int sideX,
+                  int sideY,
+                  double dx,
+                  double dy,
+                  double minW,
+                  double minH)
+    {
+        const double w = start.width();
+        const double h = start.height();
+        double scale = 0.;
+
+        if (sideX != 0) {
+            scale = (w + 2. * sideX * dx) / w;
+        }
+        if (sideY != 0) {
+            scale = std::max(scale, (h + 2. * sideY * dy) / h);
+        }
+        scale = std::max(scale, std::max(minW / w, minH / h));
+        scale = std::min(scale, std::min(frame.width() / w, frame.height() / h));
+
+        const Box b = centredBox((start.x1 + start.x2) / 2., (start.y1 + start.y2) / 2., w * scale, h * scale);
+
+        return moveBox(b, frame, 0., 0.);
+    }
+
+    // One axis of a resize from the fixed side at fixed towards side (+1 or -1): the size the pen
+    // asks for, at least minSize and at most what the frame leaves.
+    double
+    axisSize(double fixed,
+             double moved,
+             int side,
+             double lo,
+             double hi,
+             double minSize)
+    {
+        const double room = (side > 0) ? (hi - fixed) : (fixed - lo);
+
+        return std::min(room, std::max(minSize, (moved - fixed) * side));
+    }
+
+    Box
+    resizeFree(const Box& start,
+               const Box& frame,
+               int sideX,
+               int sideY,
+               double dx,
+               double dy,
+               double minW,
+               double minH)
+    {
+        Box b = start;
+
+        if (sideX != 0) {
+            const double fixed = (sideX > 0) ? start.x1 : start.x2;
+            const double moved = ((sideX > 0) ? start.x2 : start.x1) + dx;
+            const double w = axisSize(fixed, moved, sideX, frame.x1, frame.x2, minW);
+            b.x1 = (sideX > 0) ? fixed : fixed - w;
+            b.x2 = (sideX > 0) ? fixed + w : fixed;
+        }
+        if (sideY != 0) {
+            const double fixed = (sideY > 0) ? start.y1 : start.y2;
+            const double moved = ((sideY > 0) ? start.y2 : start.y1) + dy;
+            const double h = axisSize(fixed, moved, sideY, frame.y1, frame.y2, minH);
+            b.y1 = (sideY > 0) ? fixed : fixed - h;
+            b.y2 = (sideY > 0) ? fixed + h : fixed;
+        }
+
+        return b;
+    }
+
+    // darktable's resize at a locked ratio (width / height): a corner keeps the opposite corner and
+    // takes the mean of the two sizes the pen asks for; an edge keeps the opposite edge and changes
+    // the other size about the box centre.
+    Box
+    resizeLocked(const Box& start,
+                 const Box& frame,
+                 int sideX,
+                 int sideY,
+                 double dx,
+                 double dy,
+                 double ratio,
+                 double minW,
+                 double minH)
+    {
+        const double minWidth = std::max(minW, minH * ratio);
+        Box b = start;
+
+        if ((sideX != 0) && (sideY != 0)) {
+            const double fixedX = (sideX > 0) ? start.x1 : start.x2;
+            const double fixedY = (sideY > 0) ? start.y1 : start.y2;
+            const double w = ((sideX > 0) ? start.x2 + dx : start.x1 + dx) - fixedX;
+            const double h = ((sideY > 0) ? start.y2 + dy : start.y1 + dy) - fixedY;
+            const double roomX = (sideX > 0) ? (frame.x2 - fixedX) : (fixedX - frame.x1);
+            const double roomY = (sideY > 0) ? (frame.y2 - fixedY) : (fixedY - frame.y1);
+            double width = (w * sideX + h * sideY * ratio) / 2.;
+            width = std::min(std::min(roomX, roomY * ratio), std::max(minWidth, width));
+            const double height = width / ratio;
+            b.x1 = (sideX > 0) ? fixedX : fixedX - width;
+            b.x2 = (sideX > 0) ? fixedX + width : fixedX;
+            b.y1 = (sideY > 0) ? fixedY : fixedY - height;
+            b.y2 = (sideY > 0) ? fixedY + height : fixedY;
+
+            return b;
+        }
+        if (sideX != 0) {
+            const double cy = (start.y1 + start.y2) / 2.;
+            const double roomY = 2. * std::min(cy - frame.y1, frame.y2 - cy);
+            const double fixed = (sideX > 0) ? start.x1 : start.x2;
+            const double moved = ((sideX > 0) ? start.x2 : start.x1) + dx;
+            double width = axisSize(fixed, moved, sideX, frame.x1, frame.x2, minWidth);
+            width = std::min(width, roomY * ratio);
+            b.x1 = (sideX > 0) ? fixed : fixed - width;
+            b.x2 = (sideX > 0) ? fixed + width : fixed;
+            b.y1 = cy - width / ratio / 2.;
+            b.y2 = cy + width / ratio / 2.;
+
+            return b;
+        }
+        const double cx = (start.x1 + start.x2) / 2.;
+        const double roomX = 2. * std::min(cx - frame.x1, frame.x2 - cx);
+        const double fixed = (sideY > 0) ? start.y1 : start.y2;
+        const double moved = ((sideY > 0) ? start.y2 : start.y1) + dy;
+        double height = axisSize(fixed, moved, sideY, frame.y1, frame.y2, minWidth / ratio);
+        height = std::min(height, roomX / ratio);
+        b.y1 = (sideY > 0) ? fixed : fixed - height;
+        b.y2 = (sideY > 0) ? fixed + height : fixed;
+        b.x1 = cx - height * ratio / 2.;
+        b.x2 = cx + height * ratio / 2.;
+
+        return b;
+    }
+
+    // The room along one axis for a span that keeps lo (side 1), hi (side -1) or its centre (0).
+    double
+    anchoredRoom(double lo,
+                 double hi,
+                 double frameLo,
+                 double frameHi,
+                 int side)
+    {
+        if (side > 0) {
+            return frameHi - lo;
+        }
+        if (side < 0) {
+            return hi - frameLo;
+        }
+        const double c = (lo + hi) / 2.;
+
+        return 2. * std::min(c - frameLo, frameHi - c);
+    }
+
+    void
+    anchorSpan(double* lo,
+               double* hi,
+               double size,
+               int side)
+    {
+        if (side > 0) {
+            *hi = *lo + size;
+        } else if (side < 0) {
+            *lo = *hi - size;
+        } else {
+            const double c = (*lo + *hi) / 2.;
+            *lo = c - size / 2.;
+            *hi = c + size / 2.;
+        }
+    }
+
+    // Whole pixels nearest size / pixel, from 1 to what room holds.
+    int
+    nearestPixels(double size,
+                  double pixel,
+                  double room)
+    {
+        const int most = std::max(1, static_cast<int>(std::floor(room / pixel + kPixelEpsilon)));
+
+        return std::max(1, std::min(most, static_cast<int>(std::lround(size / pixel))));
+    }
+
+    // compute() centres whole output pixels in the aspect box: a box already that size keeps both
+    // its sides, where any other would move its fixed side by the rounding.
+    Box
+    fitToOutputPixels(const Box& b,
+                      const Result& start,
+                      const Params& params,
+                      const BoxDrag& drag)
+    {
+        const int sideX = drag.centred ? 0 : drag.sideX;
+        const int sideY = drag.centred ? 0 : drag.sideY;
+        const Box& frame = start.frame;
+        const double par = start.par;
+        Box out = b;
+        int longSide;
+        int shortSide;
+
+        if (start.aspect <= 0.) {
+            const int w = nearestPixels(b.width(), par, anchoredRoom(b.x1, b.x2, frame.x1, frame.x2, sideX));
+            const int h = nearestPixels(b.height(), 1., anchoredRoom(b.y1, b.y2, frame.y1, frame.y2, sideY));
+            anchorSpan(&out.x1, &out.x2, w * par, sideX);
+            anchorSpan(&out.y1, &out.y2, h, sideY);
+        } else if ((par == 1.) && presetRatio(params.aspect, &longSide, &shortSide)) {
+            const bool wide = b.width() >= b.height();
+            const int aw = wide ? longSide : shortSide;
+            const int ah = wide ? shortSide : longSide;
+            const double roomX = anchoredRoom(b.x1, b.x2, frame.x1, frame.x2, sideX);
+            const double roomY = anchoredRoom(b.y1, b.y2, frame.y1, frame.y2, sideY);
+            const int most = std::min(static_cast<int>(std::floor(roomX / aw + kPixelEpsilon)),
+                                      static_cast<int>(std::floor(roomY / ah + kPixelEpsilon)));
+            if (most < 1) {
+                return b;
+            }
+            const int k = std::max(1, std::min(most, static_cast<int>(std::lround(b.width() / aw))));
+            anchorSpan(&out.x1, &out.x2, k * aw, sideX);
+            anchorSpan(&out.y1, &out.y2, k * ah, sideY);
+        } else {
+            return b;
+        }
+
+        return moveBox(out, frame, 0., 0.);
+    }
+
+} // namespace
+
+Box
+dragBox(const Result& start,
+        const Params& params,
+        const BoxDrag& drag,
+        double dx,
+        double dy)
+{
+    if (drag.type == eBoxDragMove) {
+        return moveBox(start.aspectBox, start.frame, drag.keepX ? 0. : dx, drag.keepY ? 0. : dy);
+    }
+    double minW;
+    double minH;
+    minimumSize(start, &minW, &minH);
+    const Box& from = start.outputBox;
+    Box b;
+    if (drag.centred) {
+        b = resizeCentred(from, start.frame, drag.sideX, drag.sideY, dx, dy, minW, minH);
+    } else if (start.aspect > 0.) {
+        b = resizeLocked(from, start.frame, drag.sideX, drag.sideY, dx, dy, start.aspect, minW, minH);
+    } else {
+        b = resizeFree(from, start.frame, drag.sideX, drag.sideY, dx, dy, minW, minH);
+    }
+
+    return fitToOutputPixels(b, start, params, drag);
 }
 
 double

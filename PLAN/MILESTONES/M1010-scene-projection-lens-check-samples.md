@@ -4,10 +4,14 @@ Fix the `Tests/gui/scene_projection_delegates.py` timing flake "Lens None shows 
 
 ## Phase 1010.1: Fix
 
-- [ ] M1010.P1.T1 — Compare the Lens None pictures at equal final sample counts
+- [x] M1010.P1.T1 — Compare the Lens None pictures at equal final sample counts
   - files: `Tests/gui/scene_projection_delegates.py` (on `feature/f34-scene-lens-distortion`)
   - approach: as above. Log the sample count each of the two pictures is saved at and the changed-cell count. Before saving each, poll until `natronSceneRefineConverged` is true and `natronSceneDrawnSamples` equals `natronSceneSamples`, bounded by `POLL_TIMEOUT_S`. Keep the 12-cell limit. If cells still exceed it at equal sample counts, stop and report it as a product bug with the pictures, rather than loosening the check.
   - verify: 10 consecutive passes of the script in remote GUI gates (fast), each printing equal sample counts for the two pictures, with zero FAIL lines.
   - size: M
 
 **Verification gate:** 10 consecutive green remote GUI runs of `Tests/gui/scene_projection_delegates.py` on the F34 - Scene Lens Distortion branch, sample counts logged equal.
+
+## Decisions
+
+- 2026-12-24 — b925a35709: each compared picture waits for refine convergence (drawn == rendered samples) with the viewer's maxSamples at 16 for the lens section; 12-cell limit unchanged. Gate: GUI-only ×10 on F34 run 51047139916 (run 51630669236): 10/10 pass, 100/0 each; Cycles and MoonRay all three pictures at 16 of 16, 0 cells changed.

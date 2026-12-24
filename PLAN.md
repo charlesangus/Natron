@@ -725,7 +725,7 @@ future core work has solid ground to build on.
 | M629 | ~~Stable USDRead Placeholder Digest~~ | cancelled | - | bosley-executor-2 | E9 |  | | [M629-stable-usdread-placeholder-digest.md](PLAN/MILESTONES/M629-stable-usdread-placeholder-digest.md) |
 | M630 | Headlight Toggle Relighting | done | - | natron-executor-2 | E9 |  | | [M630-headlight-toggle-relighting.md](PLAN/MILESTONES/M630-headlight-toggle-relighting.md) |
 | M631 | Main GUI Check Failures | done | - | natron-executor-3 | E2 |  | | [M631-main-gui-check-failures.md](PLAN/MILESTONES/M631-main-gui-check-failures.md) |
-| M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
+| M632 | Linear Input Data Refresh | doing | M299 | natron-executor-3 | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
 | M635 | Layered Flatten Clipping And Groups | done | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |
@@ -752,7 +752,7 @@ future core work has solid ground to build on.
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M728 | Component USD Round Trip | done | M640 | natron-executor-4 | E9 | F42 | | [M728-component-usd-round-trip.md](PLAN/MILESTONES/M728-component-usd-round-trip.md) |
 | M729 | MoonRay Render Hang Fails Fast | done | - | | E14 | F2 | | [M729-moonray-render-hang-fails-fast.md](PLAN/MILESTONES/M729-moonray-render-hang-fails-fast.md) |
-| M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
+| M641 | Quiet Info Messages | doing | M418 | natron-executor-3 | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | done | - | natron-executor-3 | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |
 | M643 | AdjustBBox Zero Pixels Fix | done | - | natron-executor-4 | E3 |  | | [M643-adjustbbox-zero-pixels-fix.md](PLAN/MILESTONES/M643-adjustbbox-zero-pixels-fix.md) |
 | M644 | MoonRay Subdivision Holes | todo | M554 |  | E9 | F55 | | [M644-moonray-subdivision-holes.md](PLAN/MILESTONES/M644-moonray-subdivision-holes.md) |
@@ -1093,7 +1093,7 @@ future core work has solid ground to build on.
 | M1031 | Output Recipes | todo | M1028 |  | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |
 | M1032 | Recipe Driven Exports | todo | M684, M689, M1030, M1031 |  | E29 | F64 |  | [M1032-recipe-driven-exports.md](PLAN/MILESTONES/M1032-recipe-driven-exports.md) |
 | M1033 | Output Sharpening And Final Size Preview | todo | M1026 |  | E33 | F64 |  | [M1033-output-sharpening-and-final-size-preview.md](PLAN/MILESTONES/M1033-output-sharpening-and-final-size-preview.md) |
-| M1034 | Edit Mode Rename | todo | - |  | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |
+| M1034 | Edit Mode Rename | doing | - | natron-executor-3 | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |
 | M1035 | Edit Mode Readout And Ruler | todo | M1034 |  | E10 | F65 |  | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
 | M1036 | Knob Label Gestures | todo | M1034 |  | E10 | F65 |  | [M1036-knob-label-gestures.md](PLAN/MILESTONES/M1036-knob-label-gestures.md) |
 | M1037 | Edit Mode Pie Menu | todo | M1034 |  | E10 | F65 |  | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |

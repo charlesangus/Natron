@@ -26,3 +26,7 @@ Acceptance sketch:
 - Dragging focus on an anamorphic lens at ZDefocus defaults is measured before and after on a real GPU, with a target agreed at elaboration.
 - GPU tables match the CPU's within the parity limits for every bundled anamorphic lens, and the tests fail if the GPU did not solve the points itself.
 - Without a double-precision GPU, results and times stay as they are.
+
+## Decisions
+
+- 2026-12-24 — **Order (user):** natron-executor-networked-1 picks this up as soon as M478 - Cinema And Vintage Lens Prescriptions is finished.

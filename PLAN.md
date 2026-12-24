@@ -1116,7 +1116,7 @@ future core work has solid ground to build on.
 | M1054 | MoonRay Immediate Abort | todo |  |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
 | M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 | M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
-| M1057 | Anamorphic Chief Ray Search On The GPU | todo |  |  |  |  |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
+| M1057 | Anamorphic Chief Ray Search On The GPU | todo | M478 | natron-executor-networked-1 |  |  |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 
 # Epics
 

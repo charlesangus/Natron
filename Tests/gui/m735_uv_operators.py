@@ -7,13 +7,18 @@ on-screen rectangle, which is computed from the view's centre and scale:
   - islands are the 4-connected components of the wireframe-coloured pixels. Islands that overlap or
     touch merge into one component, so a component count equal to the island count the seams cut also
     shows the islands do not overlap;
+  - cells are the 4-connected components of the other pixels, so each is closed by the wireframe and
+    the tile's edge. GeoUVFlatten packs without padding, so its islands share edges and cannot be told
+    apart as wireframe components; the cells Stretch Area fills are counted instead, one per island;
   - the extent of the layout is the bounding box of those pixels in tile units;
   - nothing wireframe-coloured may show in the strips beside the tile, so the layout stays inside it.
 Cases:
   - Project: a sphere projected cylindrically is one connected sheet that fills most of the tile;
-  - Flatten: a cube with every edge cut is six islands, with a fit of the packing area, and a cube with
-    a spanning tree of edges cut is one island; Stretch Area and Angle leave the six squares near white;
-  - Layout: six small islands packed by GeoUVLayout grow to fill the tile and stay six islands.
+  - Flatten: a cube with two subdivisions and every edge cut is 24 one-quad islands, which Stretch Area
+    fills as 24 cells of about equal size, with a fit of the packing area, and a cube with a spanning
+    tree of edges cut is one island; Stretch Area and Angle leave the squares near white;
+  - Layout: the 24 small islands packed by GeoUVLayout with an Island Padding of 16 grow to fill the
+    tile and stay 24 separate islands.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m735-uvop-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -36,6 +41,10 @@ LABEL_H = 26
 WIRE_MIN = 170
 MAX_STRAY_PIXELS = 0
 MIN_COMPONENT_PIXELS = 12
+MIN_CELL_PIXELS = 50
+MIN_FILLED_FRACTION = 0.5
+MIN_CELL_RATIO = 0.5
+MAX_CELL_RATIO = 1.5
 CHANGE_MARGIN = 20
 CHROMA_MARGIN = 60
 MAX_CHROMATIC_FRACTION = 0.15
@@ -48,6 +57,9 @@ CUBE_FACES = 6
 CUBE_SUBDIVISIONS = 2
 CUBE_QUADS = CUBE_FACES * CUBE_SUBDIVISIONS * CUBE_SUBDIVISIONS
 SMALL_SIZE = 0.3
+# At the default Search Resolution of 1024 this keeps about 8 screen pixels between islands in a
+# framed 512-pixel tile; the default of 1 merges neighbouring outlines on screen.
+LAYOUT_PADDING = 16
 MAX_SMALL_SPAN = 0.45
 MIN_FILL_SPAN = 0.7
 MIN_FILL_AREA = 0.4
@@ -105,6 +117,7 @@ try:
     param(small, "seams").setValue("*")
     param(small, "size").set(SMALL_SIZE, SMALL_SIZE)
     layout = chain(small, "GeoUVLayout", 600, 240)
+    param(layout, "islandPadding").setValue(LAYOUT_PADDING)
 
     cube1 = make("GeoPrimitive", 900, 0)
     param(cube1, "type").setValue(2)
@@ -268,6 +281,64 @@ try:
                 sizes.append(size)
         return sorted(sizes, reverse=True)
 
+    def filled_cells(off_image, on_image, origin):
+        """Sizes of the cells of tile 1001 in the grab without Stretch whose pixels mostly change in
+        the grab with it, and the sizes of all cells."""
+        v = view()
+        left, top, right, bottom = tile_rect()
+        x0, x1 = max(int(left), 0), min(int(right), v.width())
+        y0, y1 = max(int(top), 0), min(int(bottom), v.height())
+        free = set()
+        changed = set()
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if left <= x < left + LABEL_W and top <= y < top + LABEL_H:
+                    continue
+                a = off_image.pixelColor(origin.x() + x, origin.y() + y)
+                if is_wire(a):
+                    continue
+                free.add((x, y))
+                b = on_image.pixelColor(origin.x() + x, origin.y() + y)
+                if max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue())) > CHANGE_MARGIN:
+                    changed.add((x, y))
+        seen = set()
+        filled = []
+        cells = []
+        for start in free:
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [start]
+            size = 0
+            hits = 0
+            while stack:
+                p = stack.pop()
+                size += 1
+                if p in changed:
+                    hits += 1
+                x, y = p
+                for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if n in free and n not in seen:
+                        seen.add(n)
+                        stack.append(n)
+            if size < MIN_CELL_PIXELS:
+                continue
+            cells.append(size)
+            if hits >= MIN_FILLED_FRACTION * size:
+                filled.append(size)
+        return sorted(filled, reverse=True), sorted(cells, reverse=True)
+
+    def check_cells(what, off_image, on_image, origin, expected):
+        filled, cells = filled_cells(off_image, on_image, origin)
+        check(len(filled) == expected,
+              "%s: Stretch Area fills %d cells, one per island (found %d of %d cells: %r)"
+              % (what, expected, len(filled), len(cells), filled[:30]))
+        if filled:
+            median = filled[len(filled) // 2]
+            check(all(MIN_CELL_RATIO * median <= n <= MAX_CELL_RATIO * median for n in filled),
+                  "%s: the filled cells are about equal in size (%d..%d pixels, median %d)"
+                  % (what, filled[-1], filled[0], median))
+
     def uv_extent(pixels):
         """The bounding box of the pixels in tile units as (u0, v0, u1, v1); None for no pixels."""
         if not pixels:
@@ -297,16 +368,18 @@ try:
         return total
 
     def measure(what, expected_islands):
-        """Checks the islands of the framed view; returns the extent as (u0, v0, u1, v1)."""
+        """Checks the islands of the framed view, their count unless expected_islands is None;
+        returns the extent as (u0, v0, u1, v1)."""
         image, origin = grab()
         left, top, right, bottom = tile_rect()
         check(right - left > 8 * INSET_PX and bottom - top > 8 * INSET_PX,
               "%s: tile 1001 is a usable size on screen (%.0f x %.0f)" % (what, right - left, bottom - top))
         pixels = wire_pixels(image, origin)
-        sizes = components(pixels)
-        check(len(sizes) == expected_islands,
-              "%s: the wireframe has %d separate islands, none overlapping or touching (found %d: %r)"
-              % (what, expected_islands, len(sizes), sizes[:12]))
+        if expected_islands is not None:
+            sizes = components(pixels)
+            check(len(sizes) == expected_islands,
+                  "%s: the wireframe has %d separate islands, none overlapping or touching (found %d: %r)"
+                  % (what, expected_islands, len(sizes), sizes[:30]))
         extent = uv_extent(pixels)
         check(extent is not None, "%s: the wireframe shows inside tile 1001" % what)
         if extent is not None:
@@ -378,7 +451,7 @@ try:
         shot("m735-uvop-project.png")
 
         yield from show(flatten, "flatten", 2 * CUBE_QUADS)
-        extent = measure("flatten", CUBE_FACES)
+        extent = measure("flatten", None)
         report("NOTE flatten: %d wireframe segments" % int(prop("natronSceneUVSegments", 0)))
         if extent is not None:
             w, h = spans(extent)
@@ -393,6 +466,8 @@ try:
             check(prop("natronSceneUVStretchMode") == name, "flatten: Stretch %s sets the mode (%r)" % (mode, prop("natronSceneUVStretchMode")))
             image_on, origin = grab()
             changed, chromatic = differing_pixels(image_off, image_on, origin)
+            if mode == "Area":
+                check_cells("flatten", image_off, image_on, origin, CUBE_QUADS)
             check(changed >= MIN_CHANGED_PIXELS, "flatten: Stretch %s fills the faces (%d pixels changed)" % (mode, changed))
             fraction = chromatic / float(max(changed, 1))
             check(fraction <= MAX_CHROMATIC_FRACTION,
@@ -408,14 +483,22 @@ try:
         shot("m735-uvop-flatten-net.png")
 
         yield from show(small, "small flatten", 2 * CUBE_QUADS)
-        extent = measure("small flatten", CUBE_FACES)
+        extent = measure("small flatten", None)
         if extent is not None:
             w, h = spans(extent)
             check(max(w, h) <= MAX_SMALL_SPAN,
                   "small flatten: Size %.1f packs the islands into a small area (span %.2f x %.2f)" % (SMALL_SIZE, w, h))
+        image_off, origin = grab()
+        pick_stretch("Area")
+        yield settle()
+        check(prop("natronSceneUVStretchMode") == "area", "small flatten: Stretch Area sets the mode (%r)" % (prop("natronSceneUVStretchMode"),))
+        image_on, origin = grab()
+        check_cells("small flatten", image_off, image_on, origin, CUBE_QUADS)
+        pick_stretch("Off")
+        yield settle()
 
         yield from show(layout, "layout", 2 * CUBE_QUADS)
-        extent = measure("layout", CUBE_FACES)
+        extent = measure("layout", CUBE_QUADS)
         if extent is not None:
             w, h = spans(extent)
             check(max(w, h) >= MIN_FILL_SPAN and w * h >= MIN_FILL_AREA,

@@ -23,8 +23,10 @@ GeoUVProject (uv2) into Viewer1. Then it:
     disabled in UV mode), that Checker on shows display overrides and puts checker edges across the
     view's centre row, two probes half a checker square apart either side of an edge differing in
     brightness, and that Off drops the overrides and restores the probes' and the centre's colour;
-  - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
-  - views a GeoScatter point cloud without uv and checks the tiles are empty and the view still lives.
+  - views a USD mesh with an indexed faceVarying st primvar (a 2x2 grid fixture inset from the tile
+    border) and checks the uv mesh, the tiles and the wireframe colour inside tile 1001;
+  - views a GeoScatter point cloud without uv, waits for the uv read to finish with no uv mesh (UV mode
+    draws no 3D frame), and checks the tiles are empty and the view still lives.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m735-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -47,6 +49,7 @@ UV_TEXTURE_OPACITY = "sceneUVTextureOpacity"
 UV_STRETCH_BUTTON = "sceneUVStretch"
 UV_CHECKER_BUTTON = "sceneUVChecker"
 CHECKER_EDGE_STEP = 20
+CHECKER_TIMEOUT_S = 90.0
 CHECKER_MARGIN = 25
 MIN_CHECKER_SQUARE_PX = 8
 MIN_CHECKER_EDGES = 4
@@ -81,8 +84,9 @@ try:
     import guitest as gt
     from guitest import FIXTURES, check, finish, plugin_problem, report, require, run, shot, widgets_of
 
-    quad_path = os.path.join(FIXTURES, "m312-layer-material-quad.usda")
-    require(os.path.isfile(quad_path), "fixture exists: " + quad_path)
+    # The grid's st stays clear of the tile border, which the wireframe probe skips.
+    grid_path = os.path.join(FIXTURES, "m735-uv-grid.usda")
+    require(os.path.isfile(grid_path), "fixture exists: " + grid_path)
 
     _held = []
 
@@ -113,7 +117,7 @@ try:
     red = make("Constant", 300, 240)
     param(red, "color").set(1., 0., 0., 1.)
     usd = make("USDRead", 600, 0)
-    param(usd, "filename").setValue(quad_path)
+    param(usd, "filename").setValue(grid_path)
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -698,7 +702,12 @@ try:
         check(prop("natronSceneUVChecker") is True, "the Checker button turns the checker on (%r)" % (prop("natronSceneUVChecker"),))
         ok = yield ("until", lambda: override_prims() > 0, POLL_TIMEOUT_S)
         check(ok, "Checker shows display overrides in 3D (%d)" % override_prims())
-        ok = yield ("until", lambda: checker_probes() is not None, POLL_TIMEOUT_S)
+        # The floor grid alone already gives the centre row edges, so the wait is for the checker's
+        # own edges to arrive in a drawn frame.
+        checker_edges = len(off_edges) + MIN_CHECKER_EDGES - 1
+        ok = yield ("until", lambda: len(luma_edges(centre_row_luma())) >= checker_edges and checker_probes() is not None,
+                    CHECKER_TIMEOUT_S)
+        yield settle()
         probes = checker_probes()
         check(ok and probes is not None,
               "Checker puts edges across the centre row (%d edges on, %d off)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
@@ -709,7 +718,7 @@ try:
             on_left, on_right = point_colour(left, radius), point_colour(right, radius)
             check(abs(luma(on_left) - luma(on_right)) > CHECKER_MARGIN,
                   "two probes half a checker square apart differ in brightness (%r vs %r, square %d px)" % (on_left, on_right, square))
-            check(len(luma_edges(centre_row_luma())) >= len(off_edges) + MIN_CHECKER_EDGES - 1,
+            check(len(luma_edges(centre_row_luma())) >= checker_edges,
                   "the checker adds edges to the centre row (%d vs %d)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
         checker.click()
         QApplication.processEvents()
@@ -753,8 +762,10 @@ try:
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
-        ok = yield ("until", lambda: scene_drawn() and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
-        check(ok, "the point cloud is drawn without a uv read pending (%r)" % (prop("natronSceneError"),))
+        ok = yield ("until", lambda: prop("natronSceneUVPending") is False and len(prop("natronSceneUVMeshes", [])) == 0,
+                    POLL_TIMEOUT_S)
+        check(ok, "the point cloud's uv read finishes with no uv mesh (%r, %r, %r)"
+              % (prop("natronSceneUVPending"), prop("natronSceneUVMeshes"), prop("natronSceneError")))
         yield ("sleep", QUIET_MS)
         check(view() is not None, "the scene view is alive on geometry without uv")
         check(len(tiles()) == 0, "geometry without uv has no occupied tiles (%r)" % (tiles(),))

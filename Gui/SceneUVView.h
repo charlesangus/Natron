@@ -70,10 +70,12 @@ std::shared_ptr<const SceneUVFaceStretch> sceneUVFaceStretch(const GeoUVViewData
  * of the native geometry. A face belongs to the part facePart gives it, every face to part 0 when
  * facePart is empty; a part is highlighted when its path is a selected path or lies under one.
  * faces holds the per-face metrics, by face index for a mesh prim and by primitive offset for the
- * native geometry, whose convert is nativeConvert.
+ * native geometry, whose convert is nativeConvert. primvar is the name Hydra knows the
+ * attribute read by on the mesh, or on each mesh the native geometry is served as.
  **/
 struct SceneUVMesh {
     std::string path;
+    std::string primvar;
     GeoUVViewData data;
     std::vector<std::string> partPaths;
     std::vector<std::int32_t> facePart;

@@ -19,6 +19,10 @@ GeoUVProject (uv2) into Viewer1. Then it:
   - in 3D (shaded), with the polar projection again, checks the Stretch button is enabled, that Stretch
     Area colours the mesh at the view's centre (and the shown display overrides list it) and Off
     restores the centre's colour within a tolerance and drops the overrides;
+  - in 3D (shaded), with the orthographic projection, checks the Checker button is enabled (it is
+    disabled in UV mode), that Checker on shows display overrides and puts checker edges across the
+    view's centre row, two probes half a checker square apart either side of an edge differing in
+    brightness, and that Off drops the overrides and restores the probes' and the centre's colour;
   - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
   - views a GeoScatter point cloud without uv and checks the tiles are empty and the view still lives.
 
@@ -41,6 +45,11 @@ UV_MENU = "sceneUVAttributeMenu"
 UV_TEXTURE_BUTTON = "sceneUVTexture"
 UV_TEXTURE_OPACITY = "sceneUVTextureOpacity"
 UV_STRETCH_BUTTON = "sceneUVStretch"
+UV_CHECKER_BUTTON = "sceneUVChecker"
+CHECKER_EDGE_STEP = 20
+CHECKER_MARGIN = 25
+MIN_CHECKER_SQUARE_PX = 8
+MIN_CHECKER_EDGES = 4
 POLAR_PROJECTION = 1
 CHROMA_MARGIN = 60
 MIN_CHROMATIC_PIXELS = 200
@@ -60,7 +69,7 @@ BRIGHT = 170
 VIEW_TOLERANCE = 1e-6
 
 try:
-    from PySide6.QtCore import QMetaObject, QPoint, Qt
+    from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QWidget
@@ -362,6 +371,68 @@ try:
         menu.aboutToShow.emit()
         return [a.text().replace("&", "") for a in menu.actions() if a.text()]
 
+    def checker_button():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == UV_CHECKER_BUTTON]
+        return hold(found[0]) if found else None
+
+    def centre_row_luma():
+        """The luma of every pixel of the view's centre row, grabbed from the screen."""
+        v = view()
+        origin = v.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        y = v.height() // 2
+        row = []
+        for x in range(v.width()):
+            c = image.pixelColor(origin.x() + x, origin.y() + y)
+            row.append(0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue())
+        return row
+
+    def luma_edges(row):
+        """The x of each step in brightness along a row, one per run of steps two pixels wide."""
+        edges = []
+        for x in range(len(row) - 2):
+            if abs(row[x + 2] - row[x]) > CHECKER_EDGE_STEP:
+                if not edges or x - edges[-1] > 2:
+                    edges.append(x + 1)
+        return edges
+
+    def point_colour(x, radius):
+        view_widget = view()
+        origin = view_widget.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        y = view_widget.height() // 2
+        sums = [0, 0, 0]
+        count = 0
+        for yy in range(y - radius, y + radius + 1):
+            for xx in range(x - radius, x + radius + 1):
+                if 0 <= xx < view_widget.width() and 0 <= yy < view_widget.height():
+                    c = image.pixelColor(origin.x() + xx, origin.y() + yy)
+                    sums[0] += c.red()
+                    sums[1] += c.green()
+                    sums[2] += c.blue()
+                    count += 1
+        return [n / max(count, 1) for n in sums]
+
+    def luma(colour):
+        return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+
+    def checker_probes():
+        """Two probe x positions half a checker square apart, either side of the edge nearest the
+        view's centre, and the square's width on screen; None without two edges a square apart."""
+        edges = luma_edges(centre_row_luma())
+        gaps = [b - a for a, b in zip(edges, edges[1:]) if b - a >= MIN_CHECKER_SQUARE_PX]
+        if len(edges) < MIN_CHECKER_EDGES or not gaps:
+            return None
+        square = sorted(gaps)[len(gaps) // 2]
+        centre = view().width() // 2
+        edge = min(edges, key=lambda e: abs(e - centre))
+        quarter = max(square // 4, 2)
+        return edge - quarter, edge + quarter, square
+
     def chromatic_pixels():
         """Pixels of the whole view, grabbed from the screen, whose channels differ by a clear margin."""
         v = view()
@@ -479,6 +550,8 @@ try:
         check(stretch is not None and stretch.isEnabled(), "the Stretch button is enabled in UV mode")
         check(stretch_menu_texts() == ["Off", "Area", "Angle"], "the Stretch menu lists Off, Area, Angle (%r)" % (stretch_menu_texts(),))
         check(prop("natronSceneUVStretchMode") == "off", "Stretch starts off (%r)" % (prop("natronSceneUVStretchMode"),))
+        checker = checker_button()
+        check(checker is not None and checker.isCheckable() and not checker.isEnabled(), "the Checker button is disabled in UV mode")
         param(project2, "projection").setValue(POLAR_PROJECTION)
         ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
@@ -595,7 +668,54 @@ try:
         ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) <= RESTORE_TOLERANCE, POLL_TIMEOUT_S)
         check(ok, "Stretch Off restores the centre's colour in 3D (%r vs %r)" % (centre_colour(), off_colour))
         param(project2, "projection").setValue(0)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield ("sleep", QUIET_MS)
+
+        checker = checker_button()
+        check(checker is not None and checker.isEnabled(), "the Checker button is enabled in 3D")
+        check(prop("natronSceneUVChecker") is False, "Checker starts off (%r)" % (prop("natronSceneUVChecker"),))
+        off_colour = centre_colour()
+        off_edges = luma_edges(centre_row_luma())
+        check(override_prims() == 0, "with Checker off no display overrides are shown in 3D (%d)" % override_prims())
+        require(checker is not None, "the Checker button exists")
+        checker.click()
+        QApplication.processEvents()
+        check(prop("natronSceneUVChecker") is True, "the Checker button turns the checker on (%r)" % (prop("natronSceneUVChecker"),))
+        ok = yield ("until", lambda: override_prims() > 0, POLL_TIMEOUT_S)
+        check(ok, "Checker shows display overrides in 3D (%d)" % override_prims())
+        ok = yield ("until", lambda: checker_probes() is not None, POLL_TIMEOUT_S)
+        probes = checker_probes()
+        check(ok and probes is not None,
+              "Checker puts edges across the centre row (%d edges on, %d off)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
+        shot("m735-3d-checker.png")
+        if probes is not None:
+            left, right, square = probes
+            radius = max(min(PROBE_RADIUS, square // 8), 1)
+            on_left, on_right = point_colour(left, radius), point_colour(right, radius)
+            check(abs(luma(on_left) - luma(on_right)) > CHECKER_MARGIN,
+                  "two probes half a checker square apart differ in brightness (%r vs %r, square %d px)" % (on_left, on_right, square))
+            check(len(luma_edges(centre_row_luma())) >= len(off_edges) + MIN_CHECKER_EDGES - 1,
+                  "the checker adds edges to the centre row (%d vs %d)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
+        checker.click()
+        QApplication.processEvents()
+        check(prop("natronSceneUVChecker") is False, "the Checker button turns the checker off (%r)" % (prop("natronSceneUVChecker"),))
+        ok = yield ("until", lambda: override_prims() == 0, POLL_TIMEOUT_S)
+        check(ok, "Checker off drops the display overrides in 3D (%d)" % override_prims())
+        ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) <= RESTORE_TOLERANCE, POLL_TIMEOUT_S)
+        check(ok, "Checker off restores the centre's colour in 3D (%r vs %r)" % (centre_colour(), off_colour))
+        if probes is not None:
+            off_left, off_right = point_colour(left, radius), point_colour(right, radius)
+            check(abs(luma(off_left) - luma(off_right)) <= RESTORE_TOLERANCE,
+                  "with Checker off the probes match again (%r vs %r)" % (off_left, off_right))
+        QMetaObject.invokeMethod(view(), "setUVChecker", Q_ARG(bool, True))
+        QApplication.processEvents()
+        check(prop("natronSceneUVChecker") is True and checker.isChecked(),
+              "setUVChecker turns the checker on and the button follows (%r, %r)" % (prop("natronSceneUVChecker"), checker.isChecked()))
+        QMetaObject.invokeMethod(view(), "setUVChecker", Q_ARG(bool, False))
+        QApplication.processEvents()
+        check(prop("natronSceneUVChecker") is False and not checker.isChecked(), "setUVChecker turns the checker off again")
+        ok = yield ("until", lambda: override_prims() == 0, POLL_TIMEOUT_S)
+        check(ok, "setUVChecker off drops the display overrides (%d)" % override_prims())
 
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)

@@ -51,33 +51,50 @@ NATRON_NAMESPACE_ENTER
  * primvar, and a material served beside the scene that shades with it in place of whatever the
  * gprim and its geomSubsets bind. The material is UsdPreviewSurface reading displayColor rather
  * than a renderer's fallback surface, which Cycles' does not read. Nothing reaches any layer.
+ *
+ * With checkerPrimvar set the gprim shows a checker over the texture coordinates that primvar
+ * holds instead, from a second private material, and its displayColor is left as it is. The
+ * material reads a private copy of the primvar, so that one material serves every gprim whatever
+ * its texture coordinates are called.
  */
 struct SceneDisplayOverride {
     PXR_NS::VtVec3fArray displayColor;
     PXR_NS::TfToken interpolation;
+    PXR_NS::TfToken checkerPrimvar;
 
     bool operator==(const SceneDisplayOverride& other) const
     {
-        return (interpolation == other.interpolation) && (displayColor == other.displayColor);
+        return (checkerPrimvar == other.checkerPrimvar) && (interpolation == other.interpolation) && (displayColor == other.displayColor);
     }
 
-    // The gprim's data with its displayColor primvar and its whole materialBindings replaced.
+    bool isChecker() const
+    {
+        return !checkerPrimvar.IsEmpty();
+    }
+
+    // The gprim's data with its displayColor primvar, or the checker's copy of its texture
+    // coordinates, and its whole materialBindings replaced.
     PXR_NS::HdContainerDataSourceHandle applyTo(const PXR_NS::TfToken& primType,
                                                 const PXR_NS::HdContainerDataSourceHandle& primData) const;
 
-    // A geomSubset's data with its whole materialBindings replaced by the private material's.
-    static PXR_NS::HdContainerDataSourceHandle bindSubset(const PXR_NS::HdContainerDataSourceHandle& subsetData);
+    // A geomSubset of the gprim, its data with its whole materialBindings replaced by the private material's.
+    PXR_NS::HdContainerDataSourceHandle bindSubset(const PXR_NS::HdContainerDataSourceHandle& subsetData) const;
 
-    // Where the private material lives, a root no stage path can take.
+    // Where the private materials live, a root no stage path can take.
     static const PXR_NS::SdfPath& getRootPath();
     static const PXR_NS::SdfPath& getMaterialPath();
     // The private material prim's data.
     static const PXR_NS::HdContainerDataSourceHandle& getMaterialData();
+    static const PXR_NS::SdfPath& getCheckerMaterialPath();
+    // The checker material prim's data. The first call writes the checker image to the cache directory.
+    static const PXR_NS::HdContainerDataSourceHandle& getCheckerMaterialData();
 
     static const PXR_NS::HdDataSourceLocator& getDisplayColorLocator();
     static const PXR_NS::HdDataSourceLocatorSet& getDisplayColorLocators();
+    // The checker's copy of the texture coordinates.
+    static const PXR_NS::HdDataSourceLocator& getCheckerPrimvarLocator();
     static const PXR_NS::HdDataSourceLocatorSet& getBindingLocators();
-    // Both of the above.
+    // All of the above.
     static const PXR_NS::HdDataSourceLocatorSet& getGprimLocators();
 
     // Whether a prim of this type takes an override. Volumes and instancers do not.
@@ -87,6 +104,8 @@ struct SceneDisplayOverride {
 // By gprim path, sorted so the notices a change sends go out in path order. A struct rather than
 // an alias so Gui headers can forward-declare it and stay free of pxr includes.
 struct SceneDisplayOverrides : std::map<PXR_NS::SdfPath, SceneDisplayOverride> {
+    // Whether any override shows the checker. Walks them all.
+    bool hasChecker() const;
 };
 
 NATRON_NAMESPACE_EXIT

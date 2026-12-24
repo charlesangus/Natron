@@ -89,7 +89,7 @@ struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
-struct SceneStretchOverrides;
+struct SceneUVOverrides;
 struct GeoDisplayOptions;
 struct GeoVisualiserPaint;
 struct GeoLabelPaint;
@@ -635,7 +635,13 @@ public:
      * editor's at the paths they share; null shows the editor's alone again. Never reaches a
      * layer or a render. Any thread.
      **/
-    void setStretchOverrides(const std::shared_ptr<const SceneStretchOverrides>& overrides);
+    void setStretchOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
+    /**
+     * @brief Display overrides the uv checker shades meshes with, which win over the stage
+     * editor's and give way to the stretch heat map's at the paths they share; null takes them
+     * away. Never reaches a layer or a render. Any thread.
+     **/
+    void setCheckerOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
 
     // The gprims the display overrides colour in the draw that shows the view, by path.
     std::vector<std::string> getShownOverridePaths() const;
@@ -2243,6 +2249,9 @@ public:
     // The stretch metric the UV view colours faces by: "off", "area" or "angle".
     QString getUVStretchMode() const;
 
+    // Whether the meshes in 3D show a checker over their texture coordinates.
+    bool getUVChecker() const;
+
     // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
     int getUVTextureInputCount() const;
     int getUVTextureInput() const;
@@ -2461,6 +2470,8 @@ public Q_SLOTS:
     void setUVAttribute(const QString& name);
     void setShowUVPoints(bool show);
     Q_INVOKABLE void setUVStretchMode(const QString& mode);
+    // natronSceneUVChecker holds the state.
+    Q_INVOKABLE void setUVChecker(bool on);
     // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
     void frameUVTiles();
 
@@ -2644,10 +2655,12 @@ private:
     // What the view shows in UV mode, in place of the scene.
     void paintUV();
     // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed;
-    // in UV mode, and in 3D while a stretch heat map is shown.
+    // in UV mode, and in 3D while a stretch heat map or the checker is shown.
     void refreshUVSource();
     // Colours the meshes in 3D from the uv layouts read, off the main thread, while a stretch heat map is shown.
     void refreshStretchOverrides();
+    // Shades the meshes read in 3D with the checker over the attribute they were read with, while the checker is on.
+    void refreshCheckerOverrides();
     void publishUVState();
     // Fetches the chosen input's image again, off the main thread, when its node, the frame, the display transform or its upstream changed.
     void refreshUVTexture();

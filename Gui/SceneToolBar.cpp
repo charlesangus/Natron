@@ -292,6 +292,17 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
     });
     layout->addWidget(_uvStretch, 0, Qt::AlignHCenter);
+
+    _uvChecker = SceneBar::makeIconButton(this, "sceneUVChecker", "lucide/table.svg", true);
+    _uvChecker->setToolTip(tr("Checker: shades the meshes in the 3D view with a grey checker, 8 by 8 squares to each uv tile, "
+                              "over the uv attribute chosen for the UV view, to show how the layout lies on the surface. "
+                              "A Stretch heat map shown at the same time wins over it. Acts in the 3D view only."));
+    QObject::connect(_uvChecker, &QToolButton::toggled, this, [this](bool on) {
+        if (_viewport) {
+            _viewport->setUVChecker(on);
+        }
+    });
+    layout->addWidget(_uvChecker, 0, Qt::AlignHCenter);
     layout->addStretch();
 
     setActive(false, false);
@@ -454,6 +465,11 @@ SceneToolBar::refreshTools()
     _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvStretch->setEnabled(_shown && _viewport);
+    _uvChecker->setEnabled(_shown && _viewport && !_viewport->isUVMode());
+    {
+        const QSignalBlocker blocker(_uvChecker);
+        _uvChecker->setChecked(_viewport && _viewport->getUVChecker());
+    }
     refreshNodeHandle();
 }
 

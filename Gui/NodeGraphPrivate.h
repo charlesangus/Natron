@@ -631,8 +631,16 @@ public:
      * @param linkedNodes[out] If not null, each new node that is to become a Linked Node of its source node,
      * children of a group included, is appended to it with that source node, for the caller to link once
      * every node is created. Dots are copied but not linked.
-     * @param freshAnchorIds[in] Whether the new Anchors, children of a group included, take new anchor IDs.
+     * @param anchorIds[in] How the new Anchors, children of a group included, take their anchor IDs.
      **/
+    enum PasteAnchorIdsEnum {
+        // Every new Anchor takes a new ID.
+        ePasteAnchorIdsFresh,
+        // A new Anchor keeps its saved ID unless a live anchor holds it.
+        ePasteAnchorIdsKeep,
+        // As ePasteAnchorIdsKeep, except that the source node, which the new node replaces, does not count.
+        ePasteAnchorIdsReplace
+    };
     NodeGuiPtr pasteNode(const Serialization::NodeSerializationPtr& internalSerialization,
                          const NodePtr& sourceNode,
                          const QPointF& offset,
@@ -640,7 +648,7 @@ public:
                          const std::string& parentName,
                          std::list<std::pair<NodePtr, NodePtr>>* linkedNodes,
                          std::map<std::string, std::string>* oldNewScriptNamesMapping,
-                         bool freshAnchorIds);
+                         PasteAnchorIdsEnum anchorIds);
 
     /**
      * @brief This is called once all nodes of a clipboard have been pasted to try to restore connections between them

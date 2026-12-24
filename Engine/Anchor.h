@@ -101,7 +101,7 @@ protected:
 
 private:
     void adoptOrphanedLinks();
-    bool isIdHeldByAnotherAnchor(const std::string& id) const WARN_UNUSED_RETURN;
+    bool isIdHeldByAnotherAnchor(const std::string& id, const NodePtr& ignored) const WARN_UNUSED_RETURN;
 };
 
 NATRON_NAMESPACE_EXIT

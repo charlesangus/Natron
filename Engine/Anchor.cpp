@@ -196,7 +196,8 @@ Anchor::initializeKnobs()
 }
 
 bool
-Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
+Anchor::isIdHeldByAnotherAnchor(const std::string& id,
+                                const NodePtr& ignored) const
 {
     const NodePtr self = getNode();
     const AppInstancePtr app = self->getApp();
@@ -207,7 +208,7 @@ Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
     }
     app->getProject()->getActiveNodesExpandGroups(&nodes);
     for (const NodePtr& node : nodes) {
-        if ((node == self) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        if ((node == self) || (node == ignored) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
             continue;
         }
         KnobStringPtr other = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kAnchorParamAnchorId));
@@ -225,13 +226,15 @@ Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
 {
     // A load or a paste restores the saved ID before this runs. A copy asks for a new one, since
     // the anchor it was copied from may come back through an undo; any other creation keeps the
-    // saved ID unless a live anchor holds it, as one does after a cut anchor was pasted once.
+    // saved ID unless a live anchor holds it, as one does after a cut anchor was pasted once. The
+    // node this one replaces is about to be deactivated, so it does not count as holding the ID.
     KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
     const AppInstancePtr app = getNode()->getApp();
     const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
     const bool fresh = args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId);
+    const NodePtr replaced = args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode);
 
-    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue())))) {
+    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue(), replaced)))) {
         id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
     }
     adoptOrphanedLinks();

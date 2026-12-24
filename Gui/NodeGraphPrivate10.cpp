@@ -121,7 +121,8 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
                         ++itSource;
                     }
                     const std::string& oldScriptName = (*itOther)->scriptName;
-                    NodeGuiPtr node = pasteNode(*itOther, sourceNode, offset, group.lock(), std::string(), 0, &oldNewScriptNamesMapping, !clipboard.cut);
+                    NodeGuiPtr node = pasteNode(*itOther, sourceNode, offset, group.lock(), std::string(), 0, &oldNewScriptNamesMapping,
+                                                clipboard.cut ? ePasteAnchorIdsKeep : ePasteAnchorIdsFresh);
 
                     if (!node) {
                         missingNodePlugins.insert((*itOther)->pluginID);
@@ -157,6 +158,12 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             // A script name names another node in another project or group, so a Local Link copied
             // without its source finds it only where it was copied from.
             const bool sameLevel = sameProject && (clipboard.sourceGroup == groupPath());
+            // The mapping also holds the renamed children of pasted Groups, which an outside source
+            // may share a script name with.
+            std::set<std::string> clipboardNames;
+            for (const Serialization::NodeSerializationPtr& serialization : internalNodesClipBoard) {
+                clipboardNames.insert(serialization->scriptName);
+            }
             std::list<Serialization::NodeSerializationPtr>::const_iterator itSer = internalNodesClipBoard.begin();
             for (std::list<std::pair<std::string, NodeGuiPtr>>::const_iterator it = newNodes->begin(); it != newNodes->end(); ++it, ++itSer) {
                 const NodePtr pasted = it->second->getNode();
@@ -164,7 +171,7 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
                     continue;
                 }
                 const std::string& sourceName = (*itSer)->inputs.begin()->second;
-                if (sourceName.empty() || oldNewScriptNamesMapping.count(sourceName)) {
+                if (sourceName.empty() || clipboardNames.count(sourceName)) {
                     continue;
                 }
                 if (sameLevel && Link::reconnectToSource(pasted, sourceName)) {
@@ -233,10 +240,13 @@ NodeGraphPrivate::pasteNode(const Serialization::NodeSerializationPtr& internalS
                             const std::string& parentName,
                             std::list<std::pair<NodePtr, NodePtr>>* linkedNodes,
                             std::map<std::string, std::string>* oldNewScriptNamesMapping,
-                            bool freshAnchorIds)
+                            PasteAnchorIdsEnum anchorIds)
 {
     CreateNodeArgs args(internalSerialization->pluginID, grp);
-    args.setProperty<bool>(kCreateNodeArgsPropFreshAnchorId, freshAnchorIds);
+    args.setProperty<bool>(kCreateNodeArgsPropFreshAnchorId, anchorIds == ePasteAnchorIdsFresh);
+    if ((anchorIds == ePasteAnchorIdsReplace) && sourceNode) {
+        args.setProperty<NodePtr>(kCreateNodeArgsPropReplacedNode, sourceNode);
+    }
     args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, internalSerialization);
     if (!parentName.empty()) {
         args.setProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, parentName);
@@ -315,7 +325,7 @@ NodeGraphPrivate::pasteNode(const Serialization::NodeSerializationPtr& internalS
             if (sourceCollection) {
                 childSourceNode = sourceCollection->getNodeByName((*it)->scriptName);
             }
-            NodeGuiPtr newChild = pasteNode(*it, childSourceNode, QPointF(0, 0), collection, parentName, linkedNodes, oldNewScriptNamesMapping, freshAnchorIds);
+            NodeGuiPtr newChild = pasteNode(*it, childSourceNode, QPointF(0, 0), collection, parentName, linkedNodes, oldNewScriptNamesMapping, anchorIds);
             if (newChild) {
                 newNodes.push_back(std::make_pair((*it)->scriptName, newChild));
                 if ((*it)->scriptName != newChild->getNode()->getScriptName()) {

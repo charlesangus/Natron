@@ -573,7 +573,8 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
             Serialization::NodeSerializationPtr internalSerialization = std::make_shared<Serialization::NodeSerialization>();
             sourceNode->toSerialization(internalSerialization.get());
             NodeGuiPtr copy = _imp->pasteNode(internalSerialization, sourceNode, offset,
-                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping, true);
+                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping,
+                                              NodeGraphPrivate::ePasteAnchorIdsFresh);
             if (!copy) {
                 continue;
             }

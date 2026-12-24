@@ -194,6 +194,14 @@
  **/
 #define kCreateNodeArgsPropFreshAnchorId "CreateNodeArgsPropFreshAnchorId"
 
+/**
+ * @brief optional x1 NodePtr property
+ * Default value - null
+ * The node the new one replaces, still active while the new one is created. An Anchor created from a
+ * serialization keeps its saved anchor ID even though that node holds the same ID.
+ **/
+#define kCreateNodeArgsPropReplacedNode "CreateNodeArgsPropReplacedNode"
+
 NATRON_NAMESPACE_ENTER
 
 struct CreateNodeArgsPrivate;
@@ -332,6 +340,7 @@ class CreateNodeArgs
         createProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer, NodeCollectionPtr());
         createProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, std::string());
         createProperty<bool>(kCreateNodeArgsPropFreshAnchorId, false);
+        createProperty<NodePtr>(kCreateNodeArgsPropReplacedNode, NodePtr());
     }
 
 public:

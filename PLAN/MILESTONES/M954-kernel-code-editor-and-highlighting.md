@@ -105,3 +105,4 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 **Verification gate:**
 - A remote `build.sh fast --tests --gui Tests/gui/m954_kernel_editor.py` gate passes, including `ctest -R 'Kernel|GeoWrangle|VolumeWrangle|ParticleWrangle|KnobString'`.
 - Screenshots (inline editor with highlighting, an error mark, the pop-out) shared with the user, one file each; UAT is collected on F54 - Kernel Code Editor.
+- 2026-12-24 — Gate 5 fix (f667e5b164): GeoWrangle now records the hash each error was posted under. When the node hash moves, it drops a runtime error and re-checks a compile error on the main thread, mirroring ImageWrangle. Before this, undo to a cached good snippet left the old error on the node.

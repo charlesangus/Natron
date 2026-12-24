@@ -49,7 +49,7 @@ One machine-readable catalogue of the kernel language: every builtin function (c
 
 ## Phase 952.2: Populate the catalogue
 
-- [ ] M952.P2.T1 — Catalogue the core builtins, types and keywords
+- [x] M952.P2.T1 — Catalogue the core builtins, types and keywords
   - files: `Engine/Kernel/KernelCatalogue.json`
   - approach: one entry per core builtin (maths, vector and matrix, noise family including `onoise`/`anoise`/`curlnoise`, string, quaternion, `fit*`, `smooth`, `rand`), every type keyword and reserved word, written from the parser's implementation (read each branch for argument order, defaults and edge behaviour, e.g. `fit` with a zero-width source range, `normalize` of a zero vector). Follow the naming and depth rules in Scope (own descriptive parameter names, consistent across functions). Summaries are one sentence; parameter descriptions say units and ranges where they matter. Add a short `example` where usage isn't obvious from the signature. Plain, readable English; never mention other applications.
   - verify: with `-DKERNEL_CATALOGUE_COMPLETE` built locally, coverage case (c) passes and case (d) passes for every core entry.

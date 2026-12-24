@@ -139,7 +139,7 @@ CurveNetViewer::CurveNetViewer(NodePtr node)
 
 CurveNetViewer::~CurveNetViewer()
 {
-    QObject::disconnect(_labelWatch);
+    QObject::disconnect(_nameWatch);
 }
 
 void
@@ -261,11 +261,11 @@ CurveNetViewer::refreshLockDecoration()
         return;
     }
     const NodePtr viewed = getShownInputNode();
-    watchViewedLabel(viewed);
+    watchViewedName(viewed);
     const QString lockLines = viewerLockLines(*this);
     QString lines;
     if (viewed) {
-        lines = QString::fromUtf8("Viewing: %1").arg(QString::fromUtf8(viewed->getLabel().c_str()));
+        lines = QString::fromUtf8("Viewing: %1").arg(QString::fromUtf8(viewed->getScriptName().c_str()));
     }
     if (!lockLines.isEmpty()) {
         lines += (lines.isEmpty() ? QString() : QString::fromUtf8("\n")) + lockLines;
@@ -298,15 +298,15 @@ CurveNetViewer::revealLockableInput(int slot)
 
 // A renamed viewed node changes the "Viewing:" line, though nothing of the viewer changes.
 void
-CurveNetViewer::watchViewedLabel(const NodePtr& viewed)
+CurveNetViewer::watchViewedName(const NodePtr& viewed)
 {
-    if (_labelWatched.lock() == viewed) {
+    if (_nameWatched.lock() == viewed) {
         return;
     }
-    QObject::disconnect(_labelWatch);
-    _labelWatched = viewed;
+    QObject::disconnect(_nameWatch);
+    _nameWatched = viewed;
     if (viewed) {
-        _labelWatch = QObject::connect(viewed.get(), &Node::labelChanged, this, [this](QString) { refreshLockDecoration(); });
+        _nameWatch = QObject::connect(viewed.get(), &Node::scriptNameChanged, this, [this](QString) { refreshLockDecoration(); });
     }
 }
 

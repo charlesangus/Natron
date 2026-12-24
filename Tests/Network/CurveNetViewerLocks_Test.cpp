@@ -122,7 +122,7 @@ protected:
 
     std::string viewing(const NodePtr& node) const
     {
-        return "Viewing: " + node->getLabel();
+        return "Viewing: " + node->getScriptName();
     }
 
     static void pumpPosted()
@@ -170,11 +170,14 @@ TEST_F(CurveNetViewerLocksTest, LabelShowsTheViewedNodeAndTheLocks)
     viewer()->setShownInput(2);
     EXPECT_EQ(viewing(wave) + "\nLocked input 3 to " + wave->getScriptName(), label());
 
-    wave->setLabel("Sine");
+    const std::string lockedName = wave->getScriptName();
+    wave->setScriptName("Sine");
     pumpPosted();
-    EXPECT_EQ(std::string("Viewing: Sine\nLocked input 3 to ") + wave->getScriptName(), label());
+    EXPECT_EQ(std::string("Viewing: Sine\nLocked input 3 to ") + lockedName, label());
 
-    viewer()->setLockedInput(2, std::string());
+    // As on the image Viewer, a lock names its node, so a rename leaves it naming no node.
+    EXPECT_TRUE(resolveLockedInput(*viewer(), *viewerNode, 2) == nullptr);
+    EXPECT_EQ(std::string(), viewer()->getLockedInput(2));
     EXPECT_EQ(std::string("Viewing: Sine"), label());
     EXPECT_FALSE(viewerNode->hasUserColor());
 }

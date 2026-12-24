@@ -128,7 +128,7 @@ private:
 struct CurveNetRow {
     std::unique_ptr<QTreeWidgetItem> ownItem;
     std::unique_ptr<CurveNetEditorContext> context;
-    QMetaObject::Connection labelChanged;
+    QMetaObject::Connection nameChanged;
     bool underPanelRow = false;
 };
 
@@ -415,7 +415,7 @@ CurveEditor::addCurveNetwork(const NodeGuiPtr& node)
     row.ownItem = std::make_unique<QTreeWidgetItem>();
     row.ownItem->setText(0, QString::fromUtf8(internal->getLabel().c_str()));
     QTreeWidgetItem* const ownItem = row.ownItem.get();
-    row.labelChanged = QObject::connect(internal.get(), &Node::labelChanged, this, [ownItem](const QString& label) { ownItem->setText(0, label); });
+    row.nameChanged = QObject::connect(internal.get(), &Node::scriptNameChanged, this, [ownItem](const QString& name) { ownItem->setText(0, name); });
     row.context = std::make_unique<CurveNetEditorContext>(_imp->curveWidget, _imp->tree, node, internal, isVisible());
     const std::unordered_map<const NodeGui*, std::deque<std::list<NodeCurveEditorContext*>::iterator>>::const_iterator panelRows = _imp->nodesByGui.find(node.get());
     if (panelRows != _imp->nodesByGui.end()) {
@@ -438,7 +438,7 @@ CurveEditor::removeCurveNetwork(NodeGui* node)
     }
     const int selectedBefore = _imp->tree->selectedItems().size();
     const bool wasBlocked = _imp->tree->blockSignals(true);
-    QObject::disconnect(found->second.labelChanged);
+    QObject::disconnect(found->second.nameChanged);
     // The context's rows hang under the row, so they go first.
     found->second.context.reset();
     found->second.ownItem.reset();

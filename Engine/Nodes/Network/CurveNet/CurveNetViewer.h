@@ -126,11 +126,11 @@ protected:
 private:
     void notifyNetwork();
 
-    void watchViewedLabel(const NodePtr& viewed);
+    void watchViewedName(const NodePtr& viewed);
 
     ViewerLockColour _lockColour;
-    NodeWPtr _labelWatched;
-    QMetaObject::Connection _labelWatch;
+    NodeWPtr _nameWatched;
+    QMetaObject::Connection _nameWatch;
 };
 
 // Registers the plug-in, once however often it is called; registerCurveNetPortTypes() comes first.

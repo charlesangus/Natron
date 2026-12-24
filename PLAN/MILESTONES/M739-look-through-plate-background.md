@@ -62,7 +62,7 @@ Code (2026-12-03):
   - verify: GUI script below.
   - size: L
 
-- [ ] M739.P1.T3 — Plate toggle on the toolbar
+- [x] M739.P1.T3 — Plate toggle on the toolbar
   - files: `Gui/SceneToolBar.cpp`
   - approach: a checkable plate button and opacity slider next to M734's view control, enabled only
     while looking through a camera, bound to the knobs from P1.T1.

@@ -2023,11 +2023,13 @@ const uint32_t kGpuUnmix = 2048;
 const uint32_t kGpuFill = 4096;
 const uint32_t kGpuEdgeSplitOutput = 8192;
 const uint32_t kGpuDefocusErrorOutput = 16384;
+const uint32_t kGpuSkipTiles = 32768;
 // Bits 16 to 23 of the flags hold the depth image's component count, bits 24 to 31 the component read.
 const std::size_t kGpuMetaCocScale = 12;
 const std::size_t kGpuMetaGroups = 13;
+const std::size_t kGpuMetaTiles = 14;
 // With the lens aberrations, a slice's cell table follows a header of its grid: the held cell
-// columns and rows, and the word indices of its column and row maps. Words 14 to 17 are unused.
+// columns and rows, and the word indices of its column and row maps. Words 15 to 17 are unused.
 const std::size_t kGpuGridHeaderWords = 4;
 const std::size_t kGpuMetaSharp = 18;
 const std::size_t kGpuMetaClasses = 19;
@@ -3970,8 +3972,35 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             return eStatusFailed;
         }
     }
-    for (const BokehKernel& kernel : kernels) {
+    // Per slice and channel group, what its gather reads around a pixel, as the CPU's tile skip finds it.
+    const bool skipTiles = gathers && ZDefocus::tileSkipping();
+    std::vector<ZDefocusReach> reaches(skipTiles ? 4 * sliceList.size() : 0);
+    if (skipTiles && lensActive) {
+        for (std::size_t k = 0; k < sliceList.size(); ++k) {
+            for (int g = 0; g < groups; ++g) {
+                if (groupSharp[k] & (1u << g)) {
+                    continue;
+                }
+                double rx = 0.;
+                double ry = 0.;
+                radii(params, context, sliceList[k].coc, lens.groupScale(g), &rx, &ry);
+                if (traced) {
+                    int capX = 0;
+                    int capY = 0;
+                    tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &capX, &capY);
+                    reaches[4 * k + (std::size_t)g] = radiusReach(capX, capY);
+                } else {
+                    reaches[4 * k + (std::size_t)g] = radiusReach(BokehKernel::extent(rx), BokehKernel::extent(ry));
+                }
+            }
+        }
+    }
+    for (std::size_t k = 0; k < kernels.size(); ++k) {
+        const BokehKernel& kernel = kernels[k];
         const std::vector<BokehRun> runs = kernel.isIdentity() ? std::vector<BokehRun>() : kernel.runs();
+        if (skipTiles) {
+            reaches[4 * k] = runsReach(runs);
+        }
         runOffsets.push_back((uint32_t)meta.size());
         runCounts.push_back((uint32_t)runs.size());
         for (const BokehRun& run : runs) {
@@ -3988,11 +4017,33 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t pixels = width * height;
     const uint64_t nBlocks = (width + kGpuBlock - 1) / kGpuBlock;
     const uint64_t outPixels = (uint64_t)io.output.width() * (uint64_t)io.output.height();
-    // Work buffer floats, in order: the slice table, the composite, the open group's sums, the
-    // boosted source, the samples, the unmixed colours, the flood, the fill, the holes' rows and
-    // bounds, the block prefixes and the block totals.
+    const uint64_t tileColumns = skipTiles ? (width + kOccupancyTile - 1) / kOccupancyTile : 0;
+    const uint64_t tileRows = skipTiles ? (height + kOccupancyTile - 1) / kOccupancyTile : 0;
+    std::size_t tileHeader = 0;
+    if (skipTiles) {
+        tileHeader = meta.size();
+        meta[kGpuMetaTiles] = (uint32_t)tileHeader;
+        meta.resize(tileHeader + 6, 0u);
+        meta[tileHeader] = (uint32_t)kOccupancyTile;
+        meta[tileHeader + 1] = (uint32_t)tileColumns;
+        meta[tileHeader + 2] = (uint32_t)tileRows;
+        meta[tileHeader + 5] = (uint32_t)meta.size();
+        for (const ZDefocusReach& reach : reaches) {
+            meta.push_back((uint32_t)reach.x0);
+            meta.push_back((uint32_t)reach.x1);
+            meta.push_back((uint32_t)reach.y0);
+            meta.push_back((uint32_t)reach.y1);
+        }
+    }
+    // Work buffer floats, in order: the slice table, the composite, the occupied tiles and each
+    // channel group's needed tiles, the open group's sums, the boosted source, the samples, the
+    // unmixed colours, the flood, the fill, the holes' rows and bounds, the block prefixes and the
+    // block totals. The tiles are zeroed with the composite, so that no tile holds a slice's mark
+    // before that slice's passes put it there.
     const uint64_t tableFloats = gathers ? kGpuTableFloats * (uint64_t)sliceList.size() : 0;
     const uint64_t accFloats = gathers ? outPixels * (n + (uint64_t)groups) : 0;
+    const uint64_t tileFloats = tileColumns * tileRows * (1 + (uint64_t)groups);
+    const uint64_t tileOffset = tableFloats + accFloats;
     const uint64_t groupAccFloats = accFloats;
     const uint64_t slotFloats = (gathers || snap || unmix) ? pixels * n : 0;
     const uint64_t sampleFloats = (gathers || snap || unmix) ? pixels * kGpuSampleFloats : 0;
@@ -4002,7 +4053,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t boxFloats = fill ? 2 * height + 4 : 0;
     const uint64_t localFloats = gathers ? (width + 1) * height * (n + 1) : 0;
     const uint64_t totalFloats = gathers ? nBlocks * height * (n + 1) : 0;
-    const uint64_t groupAccOffset = tableFloats + accFloats;
+    const uint64_t groupAccOffset = tileOffset + tileFloats;
     const uint64_t slotOffset = groupAccOffset + groupAccFloats;
     const uint64_t sampleOffset = slotOffset + slotFloats;
     const uint64_t colourOffset = sampleOffset + sampleFloats;
@@ -4023,6 +4074,10 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     meta[kGpuMetaFill] = (uint32_t)fillOffset;
     meta[kGpuMetaBox] = (uint32_t)boxOffset;
     meta[kGpuMetaGroupAcc] = (uint32_t)groupAccOffset;
+    if (skipTiles) {
+        meta[tileHeader + 3] = (uint32_t)tileOffset;
+        meta[tileHeader + 4] = (uint32_t)(tileOffset + tileColumns * tileRows);
+    }
 
     gpu::GpuBuffer* metaBuffer = nullptr;
     gpu::GpuBuffer* work = nullptr;
@@ -4081,6 +4136,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     }
     if (params.output == ZDefocusOutput::DefocusError) {
         base.flags |= kGpuDefocusErrorOutput;
+    }
+    if (skipTiles) {
+        base.flags |= kGpuSkipTiles;
     }
     base.threshold = params.highlight.threshold;
     base.gain = params.highlight.gain;
@@ -4148,7 +4206,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         return dispatchZDefocus(ctx, gpu::GpuKernelId::zdefocus_debug, buffers, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
     }
 
-    if (!ctx.fillBuffer(*work, (tableFloats + accFloats) * sizeof(float), 0u)) {
+    if (!ctx.fillBuffer(*work, (tableFloats + accFloats + tileFloats) * sizeof(float), 0u)) {
         return eStatusFailed;
     }
     const auto pass = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY) {
@@ -4205,6 +4263,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             p.flags |= kGpuSharp;
         } else {
             if (!charged(gpu::GpuKernelId::zdefocus_blocks, p, p.nBlocks, p.domHeight, pixels)) {
+                return eStatusFailed;
+            }
+            if (skipTiles && !pass(gpu::GpuKernelId::zdefocus_needed, p, (uint32_t)tileColumns, (uint32_t)tileRows)) {
                 return eStatusFailed;
             }
             taps = std::max<uint64_t>(1, lensActive ? sliceTaps[k] : 2 * (uint64_t)runCounts[k]);

@@ -1474,3 +1474,172 @@ TEST(NativeZDefocusRunTableTest, RunTableLaysEachKernelOnceAfterTheEntries)
         EXPECT_TRUE(expected == words) << margin;
     }
 }
+
+namespace {
+
+// Turns ZDefocus's tile skipping off while it lives, and back on whatever the test does.
+struct NoGpuTileSkipping {
+    NoGpuTileSkipping()
+    {
+        ZDefocus::setTileSkipping(false);
+    }
+
+    ~NoGpuTileSkipping()
+    {
+        ZDefocus::setTileSkipping(true);
+    }
+};
+
+// A far background with small boxes just behind, just in front of and far in front of the focus
+// at 0.5, and a lone highlight, the depth in alpha: each slice holds only a few tiles.
+const int kSparseWidth = 224;
+const int kSparseHeight = 160;
+
+} // anon namespace
+
+class NativeZDefocusGpuTileSkipTest
+    : public NativeZDefocusGpuTest {
+protected:
+    // The background's alpha, then each box's.
+    NodePtr makeSparseDepthSource(const std::vector<double>& depths)
+    {
+        const RectI format(0, 0, kSparseWidth, kSparseHeight);
+        NodePtr source = makeConstant(format, { 0.2, 0.4, 0.6, depths[0] });
+        source = makeBoxOver(source, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, depths[1] });
+        source = makeBoxOver(source, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, depths[2] });
+        source = makeBoxOver(source, RectI(90, 100, 120, 130), { 3., 2., 1., depths[3] });
+
+        return makeBoxOver(source, RectI(200, 140, 201, 141), { 8., 8., 8., depths[4] });
+    }
+
+    NodePtr makeAlphaDepthZDefocus(const NodePtr& source)
+    {
+        NodePtr zdefocus = makeZDefocus(source);
+        if (!zdefocus) {
+            return zdefocus;
+        }
+        EXPECT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".A"));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { 14. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+
+        return zdefocus;
+    }
+
+    // Renders zdefocus on the GPU over window with tile skipping on and off, the pool poisoned so
+    // that a tile read before it is written shows, and expects the same bits from both.
+    void expectGpuTileSkippingIsExact(const NodePtr& zdefocus,
+                                      const RectI& window,
+                                      const std::string& label)
+    {
+        GpuPoolPoisonScope poison;
+        const EndToEndResult skipped = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+        if (skipped.skipped) {
+            return;
+        }
+        ASSERT_TRUE(skipped.ok) << label << ": " << skipped.error;
+        EXPECT_EQ(1u, skipped.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << label << ": the region fell back to the CPU";
+        EndToEndResult everywhere;
+        {
+            NoGpuTileSkipping off;
+            everywhere = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+        }
+        ASSERT_TRUE(everywhere.ok) << label << ": " << everywhere.error;
+        EXPECT_EQ(1u, everywhere.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << label << ": the region fell back to the CPU";
+        ASSERT_EQ(everywhere.gpu.size(), skipped.gpu.size()) << label;
+        EXPECT_GT(skipped.gpu.size(), 0u) << label;
+        std::size_t differing = 0;
+        std::size_t first = 0;
+        for (std::size_t i = 0; i < skipped.gpu.size(); ++i) {
+            if (std::bit_cast<uint32_t>(skipped.gpu[i]) != std::bit_cast<uint32_t>(everywhere.gpu[i])) {
+                first = differing ? first : i;
+                ++differing;
+            }
+        }
+        EXPECT_EQ(0u, differing) << label << ": first at float " << first;
+        ASSERT_EQ(skipped.cpu.size(), skipped.gpu.size()) << label;
+        const ImageDiff diff = compareImages(skipped.cpu, skipped.gpu, kZDefocusTolerance);
+        EXPECT_EQ(0u, diff.mismatches) << label << ": against the CPU, first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+    }
+
+    // Each case of the CPU's tile-skipping test on source: disc and blades at either edge mode,
+    // Unmix with Fill Behind, the cat-eye with chromatic aberration, over the whole frame and a
+    // window inside it.
+    void expectThinLensCases(const NodePtr& source,
+                             const std::string& label)
+    {
+        const RectI windows[] = { RectI(0, 0, kSparseWidth, kSparseHeight), RectI(60, 50, 170, 150) };
+        NodePtr zdefocus = makeAlphaDepthZDefocus(source);
+        ASSERT_TRUE(bool(zdefocus));
+        for (const char* edge : { "black", "stretch" }) {
+            for (const char* type : { kZDefocusParamKernelTypeDisc, kZDefocusParamKernelTypeBlades }) {
+                ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(type)));
+                ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(edge)));
+                for (const RectI& window : windows) {
+                    expectGpuTileSkippingIsExact(zdefocus, window, label + ", " + edge + " " + type);
+                }
+            }
+        }
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeDisc)));
+        ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string("black")));
+
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+        for (const RectI& window : windows) {
+            expectGpuTileSkippingIsExact(zdefocus, window, label + ", edge split and fill");
+        }
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamCatEye, { 1. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamChromaticAberration, { 0.5 }));
+        for (const RectI& window : windows) {
+            expectGpuTileSkippingIsExact(zdefocus, window, label + ", cat-eye and chromatic aberration");
+        }
+    }
+};
+
+// The depth comes from nodes the GPU may render in ZDefocus's own region, so that it can be on
+// the device only: skipping the gathers of the tiles a slice spreads nothing to leaves every bit
+// of the GPU's render as gathering everywhere does.
+TEST_F(NativeZDefocusGpuTileSkipTest, ThinLensSkippingIsBitIdentical)
+{
+    NodePtr source = makeSparseDepthSource({ 2., 0.52, 0.48, 0.3, 0.1 });
+    ASSERT_TRUE(bool(source));
+
+    expectThinLensCases(source, "rendered depth");
+}
+
+// The same boxes through a traced Double-Gauss, in metres, the background far behind the 10 m focus.
+TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
+{
+    NodePtr source = makeSparseDepthSource({ 40., 12., 3., 0.5, 0.3 });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeAlphaDepthZDefocus(source);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { 10. }));
+
+    for (const RectI& window : { RectI(0, 0, kSparseWidth, kSparseHeight), RectI(60, 50, 170, 150) }) {
+        expectGpuTileSkippingIsExact(zdefocus, window, "traced");
+    }
+}
+
+// The parity source, which renders on the CPU, so that the region uploads the depth from RAM;
+// one near cell among far ones leaves the near slices a few tiles.
+TEST_F(NativeZDefocusGpuTileSkipTest, UploadedDepthSkippingIsBitIdentical)
+{
+    std::vector<float> depths((std::size_t)kDepthCells, kFarDepth);
+    depths[0] = kNearDepth;
+    NodePtr zdefocus = makeCellDepthZDefocus(depths);
+    ASSERT_TRUE(bool(zdefocus));
+
+    for (const char* edge : { "black", "stretch" }) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(edge)));
+        expectGpuTileSkippingIsExact(zdefocus, kWindow, std::string("uploaded depth, ") + edge);
+    }
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    expectGpuTileSkippingIsExact(zdefocus, kWindow, "uploaded depth, edge split and fill");
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    expectGpuTileSkippingIsExact(zdefocus, kWindow, "uploaded depth, traced");
+}

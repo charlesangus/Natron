@@ -6,7 +6,8 @@ import edgesample;
 // - at 0, kTableFloats per slice: whether any pixel places a sample in it, its kOpens, kCloses and
 //   kFills bits, the farthest slice of its occlusion group, and for a group's farthest slice the
 //   group's nearest; then from accOffset, per output pixel, the groups composited so far and their
-//   coverage, one per channel group. The recording zeroes both before the first pass;
+//   coverage, one per channel group; then with kSkipTiles the tiles of kMetaTiles. The recording
+//   zeroes all of these before the first pass;
 // - from kMetaSlot, the boosted source, `channels` floats per pixel;
 // - from sampleOffset, per pixel, kSampleFloats: its own tent between two slices, its circle of
 //   confusion, whether it is on a depth edge, and with an edge split its front and back tents and
@@ -107,6 +108,8 @@ static const uint kEdgeSplitOutput = 8192;
 // The Defocus Error output: the layers carry only the fill's weight, in the first channel, and the
 // classes at kMetaClasses are the Max Size flags.
 static const uint kDefocusErrorOutput = 16384;
+// The gathers skip the tiles of the domain kMetaTiles marks as reading nothing of the slice.
+static const uint kSkipTiles = 32768;
 // Bits 16 to 23 of flags hold the depth image's component count, bits 24 to 31 the component read.
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
@@ -124,6 +127,11 @@ static const uint kMetaSliceCount = 11;
 static const uint kMetaCocScale = 12;
 // Two bits per channel, its group; from bit 8, the number of groups.
 static const uint kMetaGroups = 13;
+// With kSkipTiles, the index of the tiles' header: their side, columns and rows over the domain,
+// the work buffer's offsets of the slice's occupied tiles and of its needed tiles per channel
+// group, then the index of each slice's reaches, four per slice, one per group: x0, x1, y0 and y1
+// as ints, ZDefocusReach's. A tile holds params.slice + 1 when occupied or needed.
+static const uint kMetaTiles = 14;
 static const uint kGridHeaderWords = 4;
 static const uint kMetaSharp = 18;
 // The offset of a debug output's ZDefocusDepthClasses: invalid, first, the slice in focus, the
@@ -1058,6 +1066,32 @@ uint fillScaleAt(uint pixel)
     return metaBuf[kMetaFill] + params.domWidth * params.domHeight + pixel;
 }
 
+float tileMark()
+{
+    return float(params.slice + 1u);
+}
+
+void markTile(uint x, uint y)
+{
+    const uint h = metaBuf[kMetaTiles];
+    const uint tile = metaBuf[h];
+    workBuf[metaBuf[h + 3] + (y / tile) * metaBuf[h + 1] + x / tile] = tileMark();
+}
+
+// Whether channel group g's gather at domain pixel (x, y) may read anything of the slice.
+bool tileNeeded(uint g, int x, int y)
+{
+    bool needed = true;
+    if ((params.flags & kSkipTiles) != 0u) {
+        const uint h = metaBuf[kMetaTiles];
+        const uint tile = metaBuf[h];
+        const uint columns = metaBuf[h + 1];
+        const uint rows = metaBuf[h + 2];
+        needed = workBuf[metaBuf[h + 4] + (g * rows + uint(y) / tile) * columns + uint(x) / tile] == tileMark();
+    }
+    return needed;
+}
+
 // ZDefocusState::weightRow(): params.slice's weight at domain pixel (x, y), its own and its fill's.
 float sliceWeight(uint x, uint y)
 {
@@ -1396,7 +1430,9 @@ uint totalIndex(uint c, uint y, uint k)
 
 // prefixWorker(): block tid.x of row tid.y of the slice's layer, its weights times colours and,
 // as channel `channels`, its weights. The last block also writes the prefix at domWidth, 0 when it
-// starts a block of its own.
+// starts a block of its own. With kSkipTiles it marks the tiles holding a value other than 0, and
+// every tile of the block once a prefix is not finite: a range sum starting past that in the block
+// is then not finite either, though it reads no value of its own.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zdefocus_blocks(uint3 tid : SV_DispatchThreadID)
@@ -1407,20 +1443,41 @@ void zdefocus_blocks(uint3 tid : SV_DispatchThreadID)
     const uint y = tid.y;
     const uint x0 = tid.x * kBlock;
     const uint x1 = min(x0 + kBlock, params.domWidth);
+    const bool skipping = (params.flags & kSkipTiles) != 0u;
+    const uint tile = skipping ? metaBuf[metaBuf[kMetaTiles]] : 1u;
+    uint marked = 0xffffffffu;
+    bool poisoned = false;
     float4 sums = float4(0.0, 0.0, 0.0, 0.0);
     float weights = 0.0;
     for (uint x = x0; x < x1; ++x) {
         const float4 v = sliceLayers(x, y);
         const float w = sliceWeight(x, y);
+        bool holds = !(w == 0.0);
         [ForceUnroll]
         for (uint c = 0; c < 4; ++c) {
-            if (c < n)
+            if (c < n) {
                 workBuf[localIndex(c, y, x)] = sums[c];
+                holds = holds || !(v[c] == 0.0);
+            }
         }
         workBuf[localIndex(n, y, x)] = weights;
         sums += v;
         if (isFiniteValue(w))
             weights += w;
+        poisoned = poisoned || !isFiniteValue(weights);
+        [ForceUnroll]
+        for (uint c = 0; c < 4; ++c) {
+            if (c < n)
+                poisoned = poisoned || !isFiniteValue(sums[c]);
+        }
+        if (skipping && holds && (x / tile != marked)) {
+            markTile(x, y);
+            marked = x / tile;
+        }
+    }
+    if (skipping && poisoned && x0 < x1) {
+        for (uint t = x0 / tile; t <= (x1 - 1u) / tile; ++t)
+            markTile(t * tile, y);
     }
     const bool last = (tid.x == params.nBlocks - 1);
     const bool aligned = (params.domWidth % kBlock) == 0u;
@@ -1431,6 +1488,59 @@ void zdefocus_blocks(uint3 tid : SV_DispatchThreadID)
             workBuf[totalIndex(c, y, tid.x)] = sum;
             if (last)
                 workBuf[localIndex(c, y, params.domWidth)] = aligned ? 0.0 : sum;
+        }
+    }
+}
+
+// The rows or columns lo .. hi of a size-pixel side a gather reads, *a .. *b: past either end it
+// reads the end's under Stretch and nothing under Black.
+bool readSpan(bool stretch, int lo, int hi, int size, out int a, out int b)
+{
+    a = stretch ? clamp(lo, 0, size - 1) : max(lo, 0);
+    b = stretch ? clamp(hi, 0, size - 1) : min(hi, size - 1);
+    return a <= b;
+}
+
+// ZDefocus::neededTiles(): tile (tid.x, tid.y) is needed by each channel group whose gather of the
+// slice reads any tile zdefocus_blocks marked.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_needed(uint3 tid : SV_DispatchThreadID)
+{
+    const uint h = metaBuf[kMetaTiles];
+    const uint tile = metaBuf[h];
+    const uint columns = metaBuf[h + 1];
+    const uint rows = metaBuf[h + 2];
+    if (tid.x < columns && tid.y < rows && sliceUsed(params.slice)) {
+        const uint occupied = metaBuf[h + 3];
+        const uint needed = metaBuf[h + 4];
+        const float mark = tileMark();
+        const bool stretch = (params.flags & kEdgeBlackFlag) == 0u;
+        const int w = int(params.domWidth);
+        const int ht = int(params.domHeight);
+        const uint groups = groupCount();
+        for (uint g = 0; g < groups; ++g) {
+            const uint r = metaBuf[h + 5] + 4 * (4 * params.slice + g);
+            const int rx0 = int(metaBuf[r]);
+            const int rx1 = int(metaBuf[r + 1]);
+            const int ry0 = int(metaBuf[r + 2]);
+            const int ry1 = int(metaBuf[r + 3]);
+            int ya = 0;
+            int yb = -1;
+            int xa = 0;
+            int xb = -1;
+            const bool reads = rx0 <= rx1 && ry0 <= ry1
+                && readSpan(stretch, int(tid.y * tile) + ry0, min(ht, int((tid.y + 1u) * tile)) - 1 + ry1, ht, ya, yb)
+                && readSpan(stretch, int(tid.x * tile) + rx0, min(w, int((tid.x + 1u) * tile)) - 1 + rx1, w, xa, xb);
+            bool found = false;
+            if (reads) {
+                for (uint ty = uint(ya) / tile; ty <= uint(yb) / tile && !found; ++ty) {
+                    for (uint tx = uint(xa) / tile; tx <= uint(xb) / tile && !found; ++tx)
+                        found = workBuf[occupied + ty * columns + tx] == mark;
+                }
+            }
+            if (found)
+                workBuf[needed + (g * rows + tid.y) * columns + tid.x] = mark;
         }
     }
 }
@@ -1607,9 +1717,13 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 float4 partColours = float4(0.0, 0.0, 0.0, 0.0);
                 float partWeights = 0.0;
                 const bool blurs = g < groups && (sharp & (1u << g)) == 0u;
-                if (blurs && (params.flags & kBlend) != 0u) {
+                // A gather reading none of the slice gives exactly the zeros it starts from.
+                bool gathers = false;
+                if (blurs)
+                    gathers = tileNeeded(g, x, y);
+                if (gathers && (params.flags & kBlend) != 0u) {
                     blendGatherRuns(g, mask | (1u << n), tid.x, oy, x, y, partColours, partWeights);
-                } else if (blurs) {
+                } else if (gathers) {
                     const uint entry = params.runOffset + kGridHeaderWords + 2 * ((g * rows + row) * columns + col);
                     gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);
                 }
@@ -1622,7 +1736,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 if (g < groups)
                     cover = withComponent(cover, g, groupCover);
             }
-        } else {
+        } else if (tileNeeded(0u, x, y)) {
             gatherRuns(params.runOffset, params.runCount, 31u, x, y, colours, cover.x);
         }
     }

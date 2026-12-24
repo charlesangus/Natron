@@ -30,3 +30,4 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-24 — **Order (user):** natron-executor-networked-1 picks this up as soon as M478 - Cinema And Vintage Lens Prescriptions is finished.
+- 2026-12-24 — **Feature (PM):** proposed to the user as a member of F13 - ZDefocus Rework, whose branch holds the code it changes; settled when the row is claimed.

@@ -4024,3 +4024,8 @@ F52 - Geometry Groups And Cleanup main-sync gate (run 51481208742, a76449ca6b): 
 ### 2026-12-24 change-request (refs M779)
 Follow-ups from M779 - USD Light Filters review (PR #780): (1) USDLightFilter Includes/Excludes patterns could author a filterLink membershipExpression so patterns resolve on the composed stage instead of only the node's own stage — MoonRay honours expressions per the probe table. (2) Add a probe case for the hdMoonray fork's empty-LightFilterSet change with a mix of linked and unlinked filters on one light (charlesangus/hdMoonray natron/m779-light-filter-params, bfb9c136d6).
 - drained 2026-12-24 by /cat-plan: filed as M1041 - USD Light Filter Follow-Ups.
+
+### 2026-12-24T10:42:39-05:00 — change-request
+- refs: M1057
+- Tag M1057 - Anamorphic Chief Ray Search On The GPU, a follow-up the user asked for on 2026-12-24 and reserved for natron-executor-networked-1: Epic E24. Decide whether it joins F13 - ZDefocus Rework or follows it; the user has not said.
+- processed: 2026-12-24 by natron-executor-networked-1 — tagged Epic E24; the Feature is settled at the claim.

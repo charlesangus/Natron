@@ -145,7 +145,3 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 ### 2026-12-24 — change-request — node_icons_present fails on main's nodes
 - refs: none
 - `Tests/gui/node_icons_present.py` fails on F50's branch (main merged): "[menu icons] every native node's menu entry has an icon" lists EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear (F39 - Edge Extend Family) and USDMaterialSettings, USDRenderGeometrySettings (F26 - MaterialX Rendering) as iconless. Seen in M790 - Assign Prototypes gate run 51594633865. Add icons (tools/icons/src/<Node>.svg + Gui/Resources/Images/NativeNodes/<Node>.png) or drop them from the check if they are not menu nodes.
-
-### 2026-12-24T10:42:39-05:00 — change-request
-- refs: M1057
-- Tag M1057 - Anamorphic Chief Ray Search On The GPU, a follow-up the user asked for on 2026-12-24 and reserved for natron-executor-networked-1: Epic E24. Decide whether it joins F13 - ZDefocus Rework or follows it; the user has not said.

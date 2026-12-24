@@ -332,6 +332,24 @@ try:
 
     # ---- toolsets and their networks
 
+    # The host reports a toolset's exception only as a notification, so the builders are wrapped to
+    # keep the traceback for the report.
+    import pyroToolsets
+
+    toolset_errors = []
+
+    def capturing(build):
+        def wrapper(*args, **kwargs):
+            try:
+                return build(*args, **kwargs)
+            except Exception:
+                toolset_errors.append(traceback.format_exc())
+                raise
+        return wrapper
+
+    for builder in ("build_plume", "add_collision", "add_cache"):
+        setattr(pyroToolsets, builder, capturing(getattr(pyroToolsets, builder)))
+
     def run_toolset(key, selected=None):
         """Runs the toolset as the graph's creation does, with selected (a node or None) the only selection;
         returns {plugin ID: [nodes]} of the nodes it created."""
@@ -342,7 +360,10 @@ try:
         if selected is not None:
             gui_app.selectNode(selected, True)
         before = node_names()
+        del toolset_errors[:]
         gui_app.createNodeInGraph(plugin_id)
+        check(not toolset_errors, "the %s toolset builds without raising%s"
+              % (plugin_id, (": " + toolset_errors[-1]) if toolset_errors else ""))
         gt.close_all_panels()
         gui_app.clearSelection()
         created = {}

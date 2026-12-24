@@ -31,6 +31,7 @@
 #include <cassert>
 #include <cstring> // strlen
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
@@ -1299,6 +1300,8 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
             noUndo.reset(new UndoSuppressGuard(shared_from_this()));
         }
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
+            // The notification alone is lost when nobody reads it, as in a scripted session.
+            std::cerr << "Error running " << moduleName.toStdString() << ".createInstance: " << err << std::endl;
             Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {
                 containerNode->destroyNode(false, false);

@@ -74,6 +74,7 @@
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
@@ -7907,10 +7908,11 @@ EffectInstance::onKnobValueChanged_public(KnobI* k,
     bool wasFormatKnobCaught = node->handleFormatKnob(k);
     KnobHelper* kh = dynamic_cast<KnobHelper*>(k);
     assert(kh);
-    
+
     // While creating a PyPlug, never handle changes, but call syncPrivateData before any other action,
-    // fixes https://github.com/MrKepzie/Natron/issues/1637
-    if (getApp()->isCreatingPythonGroup() && kh && kh->isDeclaredByPlugin() && !wasFormatKnobCaught) {
+    // fixes https://github.com/MrKepzie/Natron/issues/1637. A repeat's count is the exception: only
+    // knobChanged() creates the blocks the script goes on to set.
+    if (getApp()->isCreatingPythonGroup() && kh && kh->isDeclaredByPlugin() && !wasFormatKnobCaught && !NativeKnobRepeat::isCountKnob(k)) {
         // synced before the next time-invariant clip preferences (see deriveTimeInvariantMetadata())
         QMutexLocker l(&_imp->mustSyncPrivateDataMutex);
         _imp->mustSyncPrivateData = true;

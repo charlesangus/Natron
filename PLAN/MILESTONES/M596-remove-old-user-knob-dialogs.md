@@ -16,7 +16,7 @@ Delete the old modal user-knob dialogs, `ManageUserParamsDialog`, `AddKnobDialog
 
 ## Phase 596.1: Removal
 
-- [ ] M596.P1.T1 — Delete the three dialogs and their call sites
+- [x] M596.P1.T1 — Delete the three dialogs and their call sites
   - files: `Gui/ManageUserParamsDialog.{h,cpp}`, `Gui/AddKnobDialog.{h,cpp}`, `Gui/PickKnobDialog.{h,cpp}` (deleted), `Gui/DockablePanel.cpp` (include :75, dialog at ~:1699, `ManageUserParamsDialogPrivate` ~:1923), `Gui/ProjectGui.cpp` (include :69, `editVariables` ~:152), `Gui/CMakeLists.txt` if it lists the files
   - approach: first grep the three dialogs for logic that has no counterpart in `Engine/UserKnobEdit.cpp`, `Gui/KnobEditProperties.cpp`, `Gui/KnobEditMode.cpp` or M247's project editor: name validation, the path-variable rename (`RenamePathVariableCommand`) and the node listing. Move any leftover logic there. Then `git rm` the files, and remove the includes, menu actions and `ProjectGui::editVariables`. A Manage-dialog entry point that is still reachable opens the panel's edit mode instead.
   - verify: `tools/ci/local/syntax-check.py` on the touched TUs is clean; `git grep -n "ManageUserParamsDialog\|AddKnobDialog\|PickKnobDialog" -- Gui Engine` finds nothing.

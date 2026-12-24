@@ -75,7 +75,7 @@ Code (2026-12-03):
   - verify: passes under Xvfb.
   - size: M
 
-- [ ] M735.P1.T4 — Pause the 3D render while in UV mode
+- [x] M735.P1.T4 — Pause the 3D render while in UV mode
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneUVView.{h,cpp}`
   - approach: while UV mode is shown, stop the Hydra/3D renderer from rendering frames behind the UV view (no draws, no progressive passes, aborting any in flight); leaving UV mode resumes it with the 3D state intact. The UV data read stays live.
   - verify: `m735_uv_view.py` checks the scene render counter does not advance while in UV mode and does after leaving it.

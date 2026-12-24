@@ -11,9 +11,9 @@ Checks:
     that lists the skipped /World/Plain, no modal dialog is open, and no notification titled
     after USDToGeo1 was posted;
  3. a USDWrite cook of the GeoToUSD1 and a .pfm Write cook of USDRender1, each blocking the main
-    thread, leave no modal dialog open and USDToGeo1 without an error;
- 4. over the whole run no notification is titled after USDToGeo1, GeoToUSD1 or USDRender1, the
-    route an unstored info message takes.
+    thread, leave no modal dialog open, USDToGeo1 without an error and USDRender1 with its
+    "Rendered on" report stored on the node;
+ 4. over the whole run no notification is titled after USDToGeo1, GeoToUSD1 or USDRender1.
 
 Run through Tests/gui/run-gui-test.sh. Results.txt goes to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -180,8 +180,10 @@ try:
         require(writer.connectInput(0, render), "connect the writer to USDRender1")
         writer.getParam("filename").setValue(image_path)
         app.renderBlocking(writer, FRAME, FRAME)
-        report("NOTE USDRender1 message: %r" % (render.getPersistentMessage(),))
+        rendered = render.getPersistentMessage() or ""
+        report("NOTE USDRender1 message: %r" % (rendered,))
         check(os.path.isfile(image_path), "the USDRender cook writes an image")
+        check("Rendered on" in rendered, "USDRender1 keeps its render report on the node (%r)" % (rendered,))
         check_no_dialog("after the USDRender cook")
 
         viewer.disconnectInput(0)

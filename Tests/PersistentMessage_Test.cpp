@@ -555,3 +555,15 @@ TEST_F(PersistentMessageTest, InfoPostedAfterAWarningIsStoredAndReplacesIt)
     EXPECT_EQ(type, int(eMessageTypeInfo));
     EXPECT_EQ(replaced.toStdString(), std::string("all fine"));
 }
+
+// Group forwarding only runs outside background mode, which gtests never leave, so the decision
+// it applies is checked directly.
+TEST(PersistentMessageForwarding, ForwardedInfoKeepsTheGroupsErrorOrWarning)
+{
+    EXPECT_FALSE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeError)));
+    EXPECT_FALSE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeWarning)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeInfo)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, false, int(eMessageTypeError)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeWarning, true, int(eMessageTypeError)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeError, true, int(eMessageTypeWarning)));
+}

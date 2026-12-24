@@ -6,7 +6,7 @@
 #
 # Environment:
 #   BENCH_FILTERS        filter IDs to time (default "cubic lanczos3")
-#   BENCH_THREADS        thread counts (default "1 8"), each passed as --setting noRenderThreads=N
+#   BENCH_THREADS        thread counts (default "1 8"), each passed as --setting renderThreads=N
 #   BENCH_SIZE           source width and height (default "3840 2160")
 #   BENCH_REPS           timed renders after the untimed first one (default 5); the best is reported
 #   BENCH_APPIMAGE_ARGS  arguments for the AppImage runtime (default "--appimage-extract-and-run", the host has no FUSE)
@@ -45,7 +45,7 @@ run_build() {
             log="$OUT/$build-$filter-threads-$n.log"
             (cd "$REPO" && with_display env -u LD_LIBRARY_PATH BENCH_RENDER_DIR="$OUT/render" BENCH_OUT="$OUT/results.jsonl" \
                 BENCH_BUILD="$build" BENCH_FILTER="$filter" BENCH_THREADS="$n" BENCH_SIZE="${BENCH_SIZE:-3840 2160}" BENCH_REPS="${BENCH_REPS:-5}" \
-                timeout 3600 "$appimage" "${APPIMAGE_ARGV[@]}" --setting "noRenderThreads=$n" -b tools/bench/reformat_filter_bench.py) > "$log" 2>&1
+                timeout 3600 "$appimage" "${APPIMAGE_ARGV[@]}" --setting "renderThreads=$n" -b tools/bench/reformat_filter_bench.py) > "$log" 2>&1
             code=$?
             [ "$code" -eq 0 ] || echo "build=$build filter=$filter threads=$n exited with $code, see $log" >&2
         done

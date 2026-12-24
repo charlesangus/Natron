@@ -345,7 +345,7 @@ NoiseOp::createKnobs(KnobHolder* holder,
 
     type = addChoiceKnob(holder, page, kNoiseParamType, "Type", "The basis noise.", kTypes, NoiseCore::kNoiseTypePerlin);
 
-    KnobDoublePtr sizeKnob = addDoubleKnob(holder, page, kNoiseParamSize, "Size",
+    KnobDoublePtr sizeKnob = addDoubleKnob(holder, page, kNoiseParamSize, "Noise Size",
                                            "Size of a noise cell in pixels, along x and y, before the transform.", 2, 100., 1e-3, DBL_MAX, 1., 500.);
     sizeKnob->setCanAutoFoldDimensions(true);
     size = sizeKnob;
@@ -403,7 +403,7 @@ NoiseOp::createKnobs(KnobHolder* holder,
     smoothness = addDoubleKnob(holder, page, kNoiseParamSmoothness, "Smoothness",
                                "Cellular Smooth F1 only: width of the smooth minimum, in noise cells.", 1, 0.1, 0., DBL_MAX, 0., 1.);
 
-    warpType = addChoiceKnob(holder, page, kNoiseParamWarpType, "Warp", "Domain warp: displace each sample point by another noise field first.", kWarps, NoiseCore::kNoiseWarpNone);
+    warpType = addChoiceKnob(holder, page, kNoiseParamWarpType, "Warp Type", "Domain warp: displace each sample point by another noise field first.", kWarps, NoiseCore::kNoiseWarpNone);
     warpAmount = addDoubleKnob(holder, page, kNoiseParamWarpAmount, "Warp Amount",
                                "Largest displacement of the warp, in noise cells.", 1, 0.5, -DBL_MAX, DBL_MAX, 0., 2.);
     warpFrequency = addDoubleKnob(holder, page, kNoiseParamWarpFrequency, "Warp Frequency",
@@ -435,12 +435,12 @@ NoiseOp::createKnobs(KnobHolder* holder,
     centerKnob->disableSlider();
     center = centerKnob;
 
-    color0 = addColorKnob(holder, page, kNoiseParamColor0, "Color 0", "The colour where the noise is at its lowest.", 0., 1.);
-    color1 = addColorKnob(holder, page, kNoiseParamColor1, "Color 1", "The colour where the noise is at its highest.", 1., 1.);
+    color0 = addColorKnob(holder, page, kNoiseParamColor0, "Color0", "The colour where the noise is at its lowest.", 0., 1.);
+    color1 = addColorKnob(holder, page, kNoiseParamColor1, "Color1", "The colour where the noise is at its highest.", 1., 1.);
     amplitude = addDoubleKnob(holder, page, kNoiseParamAmplitude, "Amplitude",
-                              "Scales the noise around the middle of Color 0 and Color 1. At 1 the noise spans them.", 1, 1., -DBL_MAX, DBL_MAX, 0., 2.);
+                              "Scales the noise around the middle of Color0 and Color1. At 1 the noise spans them.", 1, 1., -DBL_MAX, DBL_MAX, 0., 2.);
     offset = addDoubleKnob(holder, page, kNoiseParamOffset, "Offset",
-                           "Added to the noise after Amplitude, as a fraction of the way from Color 0 to Color 1.", 1, 0., -DBL_MAX, DBL_MAX, -1., 1.);
+                           "Added to the noise after Amplitude, as a fraction of the way from Color0 to Color1.", 1, 0., -DBL_MAX, DBL_MAX, -1., 1.);
 
     KnobBoolPtr decorrelateKnob = AppManager::createKnob<KnobBool>(holder, trStd("Decorrelate Channels"));
     decorrelateKnob->setName(kNoiseParamDecorrelate);

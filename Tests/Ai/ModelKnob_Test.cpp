@@ -126,7 +126,7 @@ protected:
 
     static void setAiEnabled(bool enabled)
     {
-        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(enabled);
+        appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(enabled);
     }
 
     NodePtr createModelNode(const std::vector<AiModelTask>& tasks = std::vector<AiModelTask> { AiModelTask::eDenoise })

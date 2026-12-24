@@ -166,6 +166,8 @@ viewerKnobNames()
         std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
         const std::vector<std::string> markers = viewerMarkerKnobNames();
         all.insert(all.end(), markers.begin(), markers.end());
+        all.push_back(kViewerParamVisualisers);
+        all.push_back(kViewerParamShowVisualisers);
 
         return all;
     }();
@@ -1051,6 +1053,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
             _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+            _imp->setViewerValue<bool>(kViewerParamShowVisualisers, options.showVisualisers);
+            if (_imp->viewerNode && (_imp->viewerNode->getVisualisers() != options.visualisers)) {
+                _imp->setViewerValue<std::string>(kViewerParamVisualisers, geoVisualisersToJson(options.visualisers));
+            }
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1477,6 +1483,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
     QObject::connect( &_imp->mustSetUpPlaybackButtonsTimer, SIGNAL(timeout()), this, SLOT(onSetDownPlaybackButtonsTimeout()) );
@@ -1615,6 +1622,7 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -2043,7 +2051,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
     } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
-               || (name == kViewerParamSdfAdaptivity)) {
+               || (name == kViewerParamSdfAdaptivity) || (name == kViewerParamVisualisers) || (name == kViewerParamShowVisualisers)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2177,6 +2185,8 @@ ViewerTab::refreshSceneRenderFromKnobs()
     GeoDisplayOptions geoOptions;
     if (_imp->viewerNode) {
         geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+        geoOptions.visualisers = _imp->viewerNode->getVisualisers();
+        geoOptions.showVisualisers = _imp->viewerNode->getShowVisualisers();
     }
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();

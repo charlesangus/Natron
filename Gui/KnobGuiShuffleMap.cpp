@@ -868,7 +868,7 @@ KnobGuiShuffleMap::onLayerRowNewLayerRequested(LayerRowEnum which)
         if (!knob) {
             return;
         }
-        runNewLayerDialog(knob, getGui(), [this, knob, which](const std::string& layerID) {
+        runNewLayerDialog(knob, getGui(), { this, getFieldContainer() }, [this, knob, which](const std::string& layerID) {
             pushLayerValue(which, knob->encode(layerID, std::vector<std::string>()));
         });
     });

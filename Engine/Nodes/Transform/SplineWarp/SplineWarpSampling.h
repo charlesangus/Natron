@@ -173,7 +173,7 @@ struct SplineWarpBoundarySamplingInput {
 
 /**
  * @brief A closed polygon in canonical coordinates, held still along its outline without masking
- * anything, as the format's edges are under Boundary BBox.
+ * anything, as the format's edges are under Boundary Bbox.
  **/
 struct SplineWarpPinnedOutline {
     std::vector<Point> polygon;

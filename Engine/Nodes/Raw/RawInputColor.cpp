@@ -418,7 +418,7 @@ RawInputColorOp::createKnobs(KnobHolder* knobHolder,
 {
     holder = knobHolder;
 
-    KnobBoolPtr overrideKnob = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("Override Input Profile").toStdString());
+    KnobBoolPtr overrideKnob = AppManager::createKnob<KnobBool>(knobHolder, EffectInstance::tr("Input Profile Override").toStdString());
     overrideKnob->setName(kRawInputColorParamProfileOverride);
     overrideKnob->setHintToolTip(EffectInstance::tr("Use the input profile below instead of the one the raw file calls for: the embedded matrix for a DNG that has one, the standard color matrix for another raw file, linear Rec709 for an image with no camera matrix.").toStdString());
     overrideKnob->setDefaultValue(false);
@@ -443,7 +443,7 @@ RawInputColorOp::createKnobs(KnobHolder* knobHolder,
 
     const RawColorMath::Mat3 rec709 = RawColorMath::srgbToXyz();
     const char* names[3] = { kRawInputColorParamRow0, kRawInputColorParamRow1, kRawInputColorParamRow2 };
-    const QString labels[3] = { EffectInstance::tr("X"), EffectInstance::tr("Y"), EffectInstance::tr("Z") };
+    const QString labels[3] = { EffectInstance::tr("Matrix Row0"), EffectInstance::tr("Matrix Row1"), EffectInstance::tr("Matrix Row2") };
     const char* columns[3] = { "r", "g", "b" };
     for (int r = 0; r < 3; ++r) {
         KnobDoublePtr row = AppManager::createKnob<KnobDouble>(knobHolder, labels[r].toStdString(), 3);

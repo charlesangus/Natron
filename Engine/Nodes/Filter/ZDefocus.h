@@ -512,6 +512,7 @@ private:
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual void onCurrentFrameMetadataChanged(const NodeMetadata& metadata) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -595,6 +596,8 @@ private:
 
     /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
     void refreshLensKnobs();
+    // What the Lens Diagram draws at time; invalid without a traced lens.
+    Optics::LensDiagramData lensDiagramData(double time) const WARN_UNUSED_RETURN;
 
     /// Film Back Width is editable only under the Custom Film Format.
     void refreshFilmFormat();

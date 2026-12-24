@@ -136,14 +136,22 @@ frameViewOf(const FrameRequestMap& request,
     return (fv == found->second->frames.end()) ? 0 : &fv->second;
 }
 
+// The level-0 pixels of a canonical region on the square-pixel grid these graphs render on.
+RectI
+pixelsOf(const RectD& canonical)
+{
+    return canonical.toPixelEnclosing(0, 1.);
+}
+
 int
 countNewWork(const std::vector<RequestPassNewWork>& newWork,
              const NodePtr& node,
              const RectD& roi)
 {
+    const RectI pixels = pixelsOf(roi);
     int count = 0;
     for (const RequestPassNewWork& added : newWork) {
-        if ((added.key.node == node) && (added.key.ctxKey == 0) && (added.roi == roi)) {
+        if ((added.key.node == node) && (added.key.ctxKey == 0) && (added.roi == pixels)) {
             ++count;
         }
     }
@@ -464,7 +472,7 @@ TEST_F(RenderContinuation, IncrementalRequestPassUnionsAndReportsOnlyNewWork)
     for (const NodePtr& node : { root, leaf }) {
         const FrameViewRequest* fv = frameViewOf(request, node);
         ASSERT_TRUE(fv != NULL);
-        EXPECT_EQ(left, fv->finalData.finalRoi);
+        EXPECT_EQ(pixelsOf(left), fv->finalData.finalPixelRoI);
     }
 
     RequestPassRoot extension;
@@ -480,7 +488,7 @@ TEST_F(RenderContinuation, IncrementalRequestPassUnionsAndReportsOnlyNewWork)
     for (const NodePtr& node : { root, leaf }) {
         const FrameViewRequest* fv = frameViewOf(request, node);
         ASSERT_TRUE(fv != NULL);
-        EXPECT_EQ(whole, fv->finalData.finalRoi);
+        EXPECT_EQ(pixelsOf(whole), fv->finalData.finalPixelRoI);
         EXPECT_EQ(1, countNewWork(newWork, node, right));
     }
     EXPECT_EQ(2u, newWork.size());
@@ -492,7 +500,7 @@ TEST_F(RenderContinuation, IncrementalRequestPassUnionsAndReportsOnlyNewWork)
     for (const NodePtr& node : { root, leaf }) {
         const FrameViewRequest* fv = frameViewOf(request, node);
         ASSERT_TRUE(fv != NULL);
-        EXPECT_EQ(whole, fv->finalData.finalRoi);
+        EXPECT_EQ(pixelsOf(whole), fv->finalData.finalPixelRoI);
     }
 }
 
@@ -1025,7 +1033,7 @@ TEST_F(RenderContinuation, IncrementalRequestPassReportsOnlyTheUncoveredPartOfAn
         for (const NodePtr& node : { root, leaf }) {
             const FrameViewRequest* fv = frameViewOf(request, node);
             ASSERT_TRUE(fv != NULL);
-            EXPECT_EQ(RectD(0., 0., 3 * size / 4, size), fv->finalData.finalRoi);
+            EXPECT_EQ(pixelsOf(RectD(0., 0., 3 * size / 4, size)), fv->finalData.finalPixelRoI);
             EXPECT_EQ(1, countNewWork(newWork, node, RectD(size / 2, 0., 3 * size / 4, size)));
         }
         EXPECT_EQ(2u, newWork.size());
@@ -1039,7 +1047,7 @@ TEST_F(RenderContinuation, IncrementalRequestPassReportsOnlyTheUncoveredPartOfAn
         for (const NodePtr& node : { root, leaf }) {
             const FrameViewRequest* fv = frameViewOf(request, node);
             ASSERT_TRUE(fv != NULL);
-            EXPECT_EQ(RectD(0., 0., size, size), fv->finalData.finalRoi);
+            EXPECT_EQ(pixelsOf(RectD(0., 0., size, size)), fv->finalData.finalPixelRoI);
             EXPECT_EQ(1, countNewWork(newWork, node, RectD(0., 0., size, centre.y1)));
             EXPECT_EQ(1, countNewWork(newWork, node, RectD(0., centre.y2, size, size)));
             EXPECT_EQ(1, countNewWork(newWork, node, RectD(0., centre.y1, centre.x1, centre.y2)));

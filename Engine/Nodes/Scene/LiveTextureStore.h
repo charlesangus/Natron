@@ -227,12 +227,12 @@ public:
 
     /**
      * @brief Renders the texture of every source in sources at frame that the store lacks, and
-     * waits for them: each on a thread of its own, so a caller in the middle of a render (USDRender)
-     * keeps its render state. Renders nothing on the main thread, which must never wait on a render.
+     * waits for them: all at once, each on a thread of its own, so a caller in the middle of a render
+     * (USDRender) keeps its render state. Renders nothing on the main thread, which must never wait on a render.
      * A texture that cannot be rendered, there or elsewhere, stays missing, which every renderer
      * shows as kLiveTextureMissingColour, and its consumer gets a warning. Returns how many it could not render.
      *
-     * Once aborted, called on the calling thread only, returns true, the texture being rendered is
+     * Once aborted, called on the calling thread only, returns true, the textures being rendered are
      * stopped and prepare() returns without the rest: what it did not finish is not a failure and
      * warns no one, and a later prepare() renders it.
      **/

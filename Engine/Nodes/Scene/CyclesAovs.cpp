@@ -52,6 +52,7 @@
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
+#include <pxr/imaging/hdsi/velocityMotionResolvingSceneIndex.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
@@ -600,6 +601,18 @@ registerSceneIndices()
             HdRetainedContainerDataSource::New(count, types.data(), modes.data()),
             0,
             HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+        // Cycles blurs only points sampled over the shutter, so velocities become such samples,
+        // scaled by the stage's timeCodesPerSecond, which the pinned OpenUSD's scene index reads
+        // from the scene globals. Registered last at the start, it sits upstream of
+        // the mesh shading, which then splits the sampled points per corner like still ones.
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            kRenderDelegateCyclesDisplayName,
+            [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& args) -> HdSceneIndexBaseRefPtr {
+                return HdsiVelocityMotionResolvingSceneIndex::New(input, args);
+            },
+            nullptr,
+            0,
+            HdSceneIndexPluginRegistry::InsertionOrderAtStart);
     });
 }
 
@@ -669,6 +682,20 @@ support()
     }();
 
     return cycles;
+}
+
+const TfToken&
+deepAov()
+{
+    static const TfToken name("cycles:deep");
+
+    return name;
+}
+
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    return HydraDeepHost::compaction(settings, (float)HydraDeepHost::numberSetting(settings, kCyclesDeepMergeDistanceKey, DeepCompaction::Settings().mergeDistance));
 }
 
 const std::vector<std::string>&

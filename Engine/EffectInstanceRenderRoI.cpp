@@ -201,6 +201,28 @@ noteImagesServed(const LayersToRender& layersToRender,
     }
 }
 
+thread_local int tRenderRoIDepth = 0;
+
+// Nested renderRoI() calls on the thread, such as an input pulled through getImage(), render with the context the
+// outermost one took, so only the outermost hands it back.
+class RenderGLContextLease {
+public:
+    RenderGLContextLease()
+    {
+        ++tRenderRoIDepth;
+    }
+
+    ~RenderGLContextLease()
+    {
+        if ((--tRenderRoIDepth == 0) && appPTR) {
+            appPTR->getGPUContextPool()->releaseContextForCurrentThread();
+        }
+    }
+
+    RenderGLContextLease(const RenderGLContextLease&) = delete;
+    RenderGLContextLease& operator=(const RenderGLContextLease&) = delete;
+};
+
 } // namespace
 
 EffectInstance::RenderCacheStateEnum
@@ -537,6 +559,7 @@ EffectInstance::RenderRoIRetCode
 EffectInstance::renderRoI(const RenderRoIArgs& args,
                           std::map<ImageLayerDesc, ImagePtr>* outputLayers)
 {
+    const RenderGLContextLease glContextLease;
     CacheRecomputeStopwatch wholeCall;
 
     //Do nothing if no components were requested
@@ -997,10 +1020,10 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         }
     }
 
-    // A task creates its thread's context on first use, so only the renders that will use one may ask for it. Without
+    // A render takes its thread's context on first use, so only the renders that will use one may ask for it. Without
     // info to identify the render, the context cannot be managed properly, so such a render never uses OpenGL.
     if (abortInfo && (wantsOpenGLRender || (args.returnStorage == eStorageModeGLTex))) {
-        glContext = getRenderGLContext(frameArgs);
+        glContext = getRenderGLContext();
     }
 
     // The limit is only known once a context exists.
@@ -2129,14 +2152,16 @@ EffectInstance::renderRoIInternal(EffectInstance* self,
 
     assert(!layersToRender->layers.empty());
 
-    ///Add the window to the project's available formats if the effect is a reader
-    ///This is the only reliable place where I could put these lines...which don't seem to feel right here.
-    ///Plus setOrAddProjectFormat will actually set the project format the first time we read an image in the project
-    ///hence ask for a new render... which can be expensive!
-    ///Any solution how to work around this ?
-    ///Edit: do not do this if in the main-thread (=noRenderThread = -1) otherwise we will change the parallel render args TLS
-    ///which will lead to asserts down the stream
-    if ( self->isReader() && ( QThread::currentThread() != qApp->thread() ) ) {
+    /// Add the window to the project's available formats if the effect is a reader
+    /// This is the only reliable place where I could put these lines...which don't seem to feel right here.
+    /// Plus setOrAddProjectFormat will actually set the project format the first time we read an image in the project
+    /// hence ask for a new render... which can be expensive!
+    /// Any solution how to work around this ?
+    /// Edit: do not do this if in the main-thread (=noRenderThread = -1) otherwise we will change the parallel render args TLS
+    /// which will lead to asserts down the stream
+    // A reader out of the project, such as a file dialog's preview, is no Read of the project.
+    NodePtr readerNode = self->isReader() ? self->getNode() : NodePtr();
+    if (readerNode && readerNode->setsProjectFormatFromReads() && (QThread::currentThread() != qApp->thread())) {
         Format frmt;
         RectI formatRect = self->getRenderMetadata(frameArgs, time, view)->getOutputFormat();
         frmt.set(formatRect);

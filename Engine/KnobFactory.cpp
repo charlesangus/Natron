@@ -109,6 +109,7 @@ KnobFactory::loadBultinKnobs()
     _loadedKnobs.insert(knobFactoryEntry<KnobLayerCustomData>());
     _loadedKnobs.insert(knobFactoryEntry<KnobExportPreview>());
     _loadedKnobs.insert(knobFactoryEntry<KnobColorWarpPins>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobLensDiagram>());
 }
 
 KnobHelperPtr KnobFactory::createKnob(const std::string &id,

@@ -39,6 +39,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -68,6 +69,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineReaper.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
@@ -1241,6 +1243,80 @@ TEST_F(ProgressiveRenderTest, ARenderEndedWhileItsWorkerAsksForThreadsEndsItsWor
     gate->changed.notify_all();
     ender.join();
     EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+}
+
+// A render destroyed while its worker waits for a busy reaper, before making its engine, ends its
+// worker promptly: quitting ends that wait, which would otherwise last as long as the reaper's
+// teardown, a second or more for an aborted Cycles engine.
+TEST_F(ProgressiveRenderTest, ARenderEndedWhileItsWorkerWaitsForTheReaperEndsPromptly)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    // Stands in for an aborted engine: the reaper holds it until the test lets it go.
+    class HeldItem : public EngineReaper::Item {
+    public:
+        explicit HeldItem(const std::shared_future<void>& release)
+            : _release(release)
+        {
+        }
+
+        ~HeldItem() override
+        {
+            _release.wait();
+        }
+
+    private:
+        std::shared_future<void> _release;
+    };
+    // Lets the item go however the test ends, or the reaper would never go idle.
+    struct Release {
+        std::promise<void> promise;
+        bool done = false;
+
+        void now()
+        {
+            if (!done) {
+                done = true;
+                promise.set_value();
+            }
+        }
+
+        ~Release()
+        {
+            now();
+        }
+    } release;
+    const std::shared_future<void> released = release.promise.get_future().share();
+
+    ASSERT_TRUE(HydraRender::waitForReapedEngines(30000));
+    static const int owner = 0;
+    std::unique_ptr<EngineReaper::Item> held(new HeldItem(released));
+    ASSERT_TRUE(EngineReaper::instance().reap(&held, &owner));
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+
+    ASSERT_TRUE(start());
+    const std::chrono::steady_clock::time_point waitEnd = std::chrono::steady_clock::now() + kTimeout;
+    while ((HydraRender::getReaperWaiterCount() == 0) && (std::chrono::steady_clock::now() < waitEnd)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GT(HydraRender::getReaperWaiterCount(), 0) << "the worker never waited for the reaper";
+    EXPECT_FALSE(EngineReaper::instance().isIdle());
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the worker made its engine while the reaper was busy";
+
+    _listened = nullptr;
+    const std::chrono::steady_clock::time_point ended = std::chrono::steady_clock::now();
+    _render.reset();
+    EXPECT_TRUE(ProgressiveRender::waitForDetachedWorkers(kEndMs));
+    const long long ms = millisecondsSince(ended);
+    std::printf("[ QUIT     ] the worker ended %lld ms after its render, the reaper still busy\n", ms);
+    EXPECT_LT(ms, 400) << "the worker waited for the reaper after its render ended";
+    EXPECT_EQ(0, HydraRender::getReaperWaiterCount());
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the worker made its engine after its render ended";
+    EXPECT_FALSE(EngineReaper::instance().isIdle());
+
+    release.now();
+    EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
 }
 
 // Ten edits while the render refines restart it once, and no frame of the scene before them is

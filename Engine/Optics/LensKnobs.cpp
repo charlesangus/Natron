@@ -208,7 +208,7 @@ LensKnobs::resolve(const KnobReader& reader,
         }
         KnobFilePtr file = _file.lock();
         if (file && file->getHolder() && file->getHolder()->getApp()) {
-            file->getHolder()->getApp()->getProject()->canonicalizePath(path);
+            file->getHolder()->getApp()->getProject()->canonicalizePath(file.get(), path, reader.time(), reader.view());
         }
         if (FileStampRegistry::hasFramePattern(path)) {
             *error = tr("A lens file cannot be an image sequence.");

@@ -1567,17 +1567,17 @@ GeoPolyExtrude::initializeKnobs()
     _pivotTranslate = addDouble(tr("Pivot Translate"), kGeoPolyExtrudeParamPivotTranslate, tr("The point the rotation and scale are about, in the front's own frame in Local space."), 3, 0.);
     _pivotRotation = addDouble(tr("Pivot Rotation"), kGeoPolyExtrudeParamPivotRotation, tr("Turns the axes the scale, rotation and move are along, in degrees, in Rotate Order."), 3, 0.);
 
-    const KnobGroupPtr preTransformGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Pre-Transform"), "preTransform", false);
+    const KnobGroupPtr preTransformGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Pre Transform"), "preTransform", false);
     parent = preTransformGroup;
-    _preTransformOrder = addChoice(tr("Pre-Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
+    _preTransformOrder = addChoice(tr("Pre Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
                                    tr("The order the pre-transform's scale, rotate and translate apply in. The pre-transform applies before the transform."),
                                    transformOrderOptions());
-    _preRotateOrder = addChoice(tr("Pre-Rotate Order"), kGeoPolyExtrudeParamPreRotateOrder, tr("The order the pre-transform's rotations apply in."),
+    _preRotateOrder = addChoice(tr("Pre Rotate Order"), kGeoPolyExtrudeParamPreRotateOrder, tr("The order the pre-transform's rotations apply in."),
                                 rotateOrderOptions());
-    _preTranslate = addDouble(tr("Pre-Translate"), kGeoPolyExtrudeParamPreTranslate, tr("The pre-transform's move along X, Y and Z."), 3, 0.);
-    _preRotate = addDouble(tr("Pre-Rotate"), kGeoPolyExtrudeParamPreRotate, tr("The pre-transform's rotations about X, Y and Z, in degrees."), 3, 0.);
-    _preScale = addDouble(tr("Pre-Scale"), kGeoPolyExtrudeParamPreScale, tr("The pre-transform's scale along X, Y and Z."), 3, 1.);
-    _preShear = addDouble(tr("Pre-Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
+    _preTranslate = addDouble(tr("Pre Translate"), kGeoPolyExtrudeParamPreTranslate, tr("The pre-transform's move along X, Y and Z."), 3, 0.);
+    _preRotate = addDouble(tr("Pre Rotate"), kGeoPolyExtrudeParamPreRotate, tr("The pre-transform's rotations about X, Y and Z, in degrees."), 3, 0.);
+    _preScale = addDouble(tr("Pre Scale"), kGeoPolyExtrudeParamPreScale, tr("The pre-transform's scale along X, Y and Z."), 3, 1.);
+    _preShear = addDouble(tr("Pre Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
 
     page = createKnob<KnobPage>(tr("Output").toStdString());
     parent = page;
@@ -1635,9 +1635,9 @@ GeoPolyExtrude::initializeKnobs()
     _cuspBackBoundary = addBool(tr("Cusp All Back Boundary Edges"), kGeoPolyExtrudeParamCuspBackBoundary,
                                 tr("Always gives the edges between the back and the sides separate normals."), true);
 
-    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "uvs", false);
+    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "UVs", false);
     parent = uvsGroup;
-    _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates for Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
+    _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates For Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
                                tr("Gives the side polygons texture coordinates laid out flat."), true);
     _uvStyle = addChoice(tr("Style"), kGeoPolyExtrudeParamUVStyle, tr("How the side texture coordinates are laid out."),
                          { option("rectangular", tr("Rectangular"), tr("Each side column is a rectangle as wide as its edge.")),
@@ -1681,9 +1681,9 @@ GeoPolyExtrude::initializeKnobs()
                              tr("The thickness from the back (left) to the front (right), scaled by twice the curve's value: 0.5 keeps it unchanged and 0.25 halves it."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "twistSeparator", tr("Twist"));
-    _rangeHalfWidth = addDouble(tr("Range Half-Width"), kGeoPolyExtrudeParamRangeHalfWidth,
+    _rangeHalfWidth = addDouble(tr("Range Half Width"), kGeoPolyExtrudeParamRangeHalfWidth,
                                 tr("The twist, in degrees, that the twist ramp's top and the twist attribute's 1 stand for."), 1, 180.);
-    _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half-Width, to the twist, where it has one."), true);
+    _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half Width, to the twist, where it has one."), true);
     _twistAttribute = addString(tr("Twist Attribute"), kGeoPolyExtrudeParamTwistAttribute, tr("The spine's twist attribute."), "twist");
     _useLocalTwistRamp = addBool(tr("Local Twist Ramp"), kGeoPolyExtrudeParamUseLocalTwistRamp, tr("Shapes the twist along the extrusion with Local Twist Ramp Curve."), true);
     _localTwistRamp = addRamp(tr("Local Twist Ramp Curve"), kGeoPolyExtrudeParamLocalTwistRampCurve,

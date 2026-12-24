@@ -207,6 +207,32 @@ TEST(GraphOpYaml, SetUserKnobs)
     EXPECT_TRUE(std::get<SetUserKnobsOp>(roundTrip(none)).userPages.empty());
 }
 
+TEST(GraphOpYaml, SetUserKnobsOnProject)
+{
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Settings", "Extra" };
+    for (const char* pageName : { "Settings", "Extra" }) {
+        GroupKnobSerialization page;
+        page.name = pageName;
+        page.label = pageName;
+        op.userPages.push_back(page);
+    }
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml("amount: {value: {expr: \"frame * 2\", hasRet: false}, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}");
+    op.userPages.back().children.push_back(child);
+
+    const SetUserKnobsOp decoded = std::get<SetUserKnobsOp>(roundTrip(op));
+    EXPECT_FALSE(decoded.nodeId.has_value());
+    EXPECT_EQ(decoded.pagesOrder, op.pagesOrder);
+    ASSERT_EQ(decoded.userPages.size(), 2u);
+    EXPECT_EQ(decoded.userPages.front().name, "Settings");
+    EXPECT_EQ(decoded.userPages.back().name, "Extra");
+    ASSERT_EQ(decoded.userPages.back().children.size(), 1u);
+    ASSERT_EQ(decoded.userPages.back().children.front().knob.dimensions.size(), 1u);
+    EXPECT_EQ(decoded.userPages.back().children.front().knob.dimensions[0].expression, "frame * 2");
+    EXPECT_EQ(decoded.userPages.back(), op.userPages.back());
+}
+
 TEST(GraphOpYaml, SetRotoAndTrackerData)
 {
     RotoContextSerialization roto;

@@ -95,6 +95,7 @@
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
 #include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -211,12 +212,14 @@ public:
         }
         EXPECT_EQ(TfToken(kRenderDelegateUtilityId), _engine->GetCurrentRendererId());
         _engine->SetEnablePresentation(false);
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->instanceId }));
         // These tests read pixels as one ray through each centre draws them.
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(int(1)));
         // Direct lighting only, which the expected values are worked out for.
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(int(0)));
+        // Ray draws the pixels these tests read; Raster is the delegate's default.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
 
     // A frame draws on the delegate's thread, and Render() only starts it.
@@ -1307,55 +1310,6 @@ private:
     std::string _name;
     std::string _old;
     bool _hadOld;
-};
-
-// Puts a GPU context of the test's own in the application's place while it lives, created under the test's
-// environment and able to pick a CPU-type device. Must outlive every UtilityRender of the test.
-class UtilityGpuRuntime {
-public:
-    // A non-zero poolBudget caps the buffer pool, so that the frame runs out of device memory.
-    explicit UtilityGpuRuntime(std::uint64_t poolBudget = 0)
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        if (poolBudget) {
-            own->runtime()->pool().setUserBudget(poolBudget);
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~UtilityGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
 };
 
 // Puts a GPU context in the application's place whose initialization failed, its selector matching no device.

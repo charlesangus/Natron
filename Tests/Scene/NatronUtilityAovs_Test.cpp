@@ -1154,6 +1154,8 @@ TEST_P(NatronUtilityAovFilm, TheLightingLobesSumToTheColour)
     WavefrontFrame frame = makeFrame();
 
     frame.maxRayDepth = 4;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
     draw(scene, film, WavefrontMotion(), frame);
 
     const std::vector<GfVec4f> color = bound.pixels<GfVec4f>(0);

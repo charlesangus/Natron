@@ -29,10 +29,13 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include <QtCore/QDebug>
 #include <QtCore/QString>
@@ -48,12 +51,16 @@
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
+#include "Engine/Nodes/Scene/Utility/UtilityPoints.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
+#include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 
@@ -67,6 +74,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 std::atomic<int> gLiveDelegates { 0 };
+
+// Live delegates in construction order, for lastLive().
+std::mutex gLiveListMutex;
+std::vector<UtilityRenderDelegate*> gLiveList;
 
 // How often a frame waiting for the GPU executor to compile its kernels looks at its cancel flag.
 const std::chrono::milliseconds kGpuExecutorPoll(20);
@@ -108,6 +119,38 @@ utilityUnwrapTarget(const HdRenderDelegate& delegate)
     target.bounces = !bounces.IsEmpty() && bounces.UncheckedGet<bool>();
 
     return target;
+}
+
+UtilitySubdivisionSettings
+utilitySubdivisionSettings(const HdRenderDelegate& delegate)
+{
+    UtilitySubdivisionSettings settings;
+    const VtValue enabled = VtValue::Cast<bool>(delegate.GetRenderSetting(TfToken(kUtilitySettingSubdivisionSurfaces)));
+    const VtValue rate = VtValue::Cast<float>(delegate.GetRenderSetting(TfToken(kUtilitySettingDicingRate)));
+    const VtValue maxLevel = VtValue::Cast<int>(delegate.GetRenderSetting(TfToken(kUtilitySettingMaxSubdivisionLevel)));
+    const VtValue offscreen = VtValue::Cast<float>(delegate.GetRenderSetting(TfToken(kUtilitySettingOffscreenDicingScale)));
+    const VtValue maxTriangles = VtValue::Cast<int>(delegate.GetRenderSetting(TfToken(kUtilitySettingMaxSubdivTriangles)));
+    const std::string space = settingText(delegate.GetRenderSetting(TfToken(kUtilitySettingAdaptiveSpace)));
+    const std::string camera = settingText(delegate.GetRenderSetting(TfToken(kUtilitySettingDicingCamera)));
+
+    settings.enabled = !enabled.IsEmpty() && enabled.UncheckedGet<bool>();
+    settings.dicing.rate = rate.IsEmpty() ? kUtilityDefaultDicingRate : rate.UncheckedGet<float>();
+    settings.dicing.maxLevel = maxLevel.IsEmpty() ? kUtilityDefaultMaxSubdivisionLevel : std::max(0, std::min(maxLevel.UncheckedGet<int>(), 16));
+    settings.dicing.offscreenScale = offscreen.IsEmpty() ? kUtilityDefaultOffscreenDicingScale : offscreen.UncheckedGet<float>();
+    settings.dicing.space = space == kUtilityAdaptiveSpaceObject ? UtilityDicingSpace::Object : UtilityDicingSpace::Pixel;
+    // A non-positive or non-finite rate would dice everything at the finest level.
+    if (!(settings.dicing.rate > 0.f) || !std::isfinite(settings.dicing.rate)) {
+        settings.dicing.rate = kUtilityDefaultDicingRate;
+    }
+    if (!(settings.dicing.offscreenScale >= 1.f) || !std::isfinite(settings.dicing.offscreenScale)) {
+        settings.dicing.offscreenScale = 1.f;
+    }
+    if (!camera.empty() && SdfPath::IsValidPathString(camera)) {
+        settings.dicingCamera = SdfPath(camera);
+    }
+    settings.maxTriangles = maxTriangles.IsEmpty() ? UtilitySubdivSurfaces::kDefaultMaxTriangles : static_cast<std::size_t>(std::max(0, maxTriangles.UncheckedGet<int>()));
+
+    return settings;
 }
 
 UtilityRenderParam::UtilityRenderParam(UtilityScene* scene,
@@ -505,6 +548,7 @@ void
 UtilityRenderParam::stop(bool blocking)
 {
     _stopRequestedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
+    utilityProfile::markPhase("stop requested");
     _stop.store(true);
     _cancel.store(true);
     if (blocking) {
@@ -553,6 +597,52 @@ UtilityRenderParam::takeSyncsAgain()
     return taken;
 }
 
+void
+UtilityRenderParam::addDicedMesh(const SdfPath& id,
+                                 UtilityMesh* mesh)
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    _dicedMeshes[id] = mesh;
+}
+
+void
+UtilityRenderParam::removeDicedMesh(const SdfPath& id)
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    _dicedMeshes.erase(id);
+}
+
+std::vector<std::pair<SdfPath, UtilityMesh*>>
+UtilityRenderParam::dicedMeshes() const
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    return std::vector<std::pair<SdfPath, UtilityMesh*>>(_dicedMeshes.begin(), _dicedMeshes.end());
+}
+
+void
+UtilityRenderParam::setSubdivisionScheme(const SdfPath& id,
+                                         bool subdivides)
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    if (subdivides) {
+        _subdivisionMeshes.insert(id);
+    } else {
+        _subdivisionMeshes.erase(id);
+    }
+}
+
+std::vector<SdfPath>
+UtilityRenderParam::subdivisionMeshes() const
+{
+    const std::lock_guard<std::mutex> l(_dicedMeshesMutex);
+
+    return std::vector<SdfPath>(_subdivisionMeshes.begin(), _subdivisionMeshes.end());
+}
+
 bool
 UtilityRenderParam::startFrame(const std::function<void()>& body)
 {
@@ -574,7 +664,9 @@ UtilityRenderParam::startFrame(const std::function<void()>& body)
             _worker = std::thread([this]() { workerLoop(); });
         }
         _work = [this, body]() {
+            utilityProfile::markPhase("frame start");
             body();
+            utilityProfile::markPhase("frame end");
             if (_stop.load()) {
                 _stoppedFrameEndedAt.store(std::chrono::steady_clock::now().time_since_epoch().count());
             }
@@ -639,11 +731,27 @@ UtilityRenderDelegate::construct()
     _renderParam.reset(new UtilityRenderParam(_scene.get(), _executor.get()));
     _PopulateDefaultSettings(GetRenderSettingDescriptors());
     ++gLiveDelegates;
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.push_back(this);
+    }
 }
 
 UtilityRenderDelegate::~UtilityRenderDelegate()
 {
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.erase(std::remove(gLiveList.begin(), gLiveList.end(), this), gLiveList.end());
+    }
     --gLiveDelegates;
+}
+
+UtilityRenderDelegate*
+UtilityRenderDelegate::lastLive()
+{
+    const std::lock_guard<std::mutex> lock(gLiveListMutex);
+
+    return gLiveList.empty() ? nullptr : gLiveList.back();
 }
 
 int
@@ -661,7 +769,7 @@ UtilityRenderDelegate::GetRenderParam() const
 const TfTokenVector&
 UtilityRenderDelegate::GetSupportedRprimTypes() const
 {
-    static const TfTokenVector types = { HdPrimTypeTokens->mesh };
+    static const TfTokenVector types = { HdPrimTypeTokens->mesh, HdPrimTypeTokens->points };
 
     return types;
 }
@@ -721,6 +829,9 @@ UtilityRenderDelegate::CreateRprim(const TfToken& typeId,
     if (typeId == HdPrimTypeTokens->mesh) {
         return new UtilityMesh(rprimId);
     }
+    if (typeId == HdPrimTypeTokens->points) {
+        return new UtilityPoints(rprimId);
+    }
     TF_CODING_ERROR("Unknown Rprim type %s", typeId.GetText());
 
     return nullptr;
@@ -772,6 +883,12 @@ UtilityRenderDelegate::CreateBprim(const TfToken& typeId,
                                    const SdfPath& bprimId)
 {
     if (typeId == HdPrimTypeTokens->renderBuffer) {
+        // The task controller names the buffer of an AOV "aov_<name>", and its scene-index form names it "<name>".
+        const std::string& bufferName = bprimId.GetName();
+        if ((bufferName == "aov_deep") || (bufferName == "deep")) {
+            return new UtilityDeepBuffer(bprimId);
+        }
+
         UtilityRenderBuffer* buffer = new UtilityRenderBuffer(bprimId);
 
         _renderParam->addBuffer(buffer);
@@ -792,8 +909,12 @@ UtilityRenderDelegate::CreateFallbackBprim(const TfToken& typeId)
 void
 UtilityRenderDelegate::DestroyBprim(HdBprim* bprim)
 {
-    // Every Bprim this delegate makes is a render buffer.
-    _renderParam->removeBuffer(static_cast<UtilityRenderBuffer*>(bprim));
+    // Every Bprim this delegate makes is a render buffer, the deep AOV's being the one the frames do not track.
+    UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(bprim);
+
+    if (buffer) {
+        _renderParam->removeBuffer(buffer);
+    }
     delete bprim;
 }
 
@@ -880,9 +1001,15 @@ utilityMotionShutter(const HdRenderDelegate& delegate,
 HdRenderSettingDescriptorList
 UtilityRenderDelegate::GetRenderSettingDescriptors() const
 {
+    return settingDescriptors();
+}
+
+HdRenderSettingDescriptorList
+UtilityRenderDelegate::settingDescriptors()
+{
     return {
         HdRenderSettingDescriptor { "Device", TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceAuto)) },
-        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },
+        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRaster)) },
         HdRenderSettingDescriptor { "Raster Samples", TfToken(kUtilitySettingRasterSamples), VtValue(int(kWavefrontDefaultRasterSamples)) },
         HdRenderSettingDescriptor { "Pixel Samples", TfToken(kUtilitySettingPixelSamples), VtValue(int(kUtilityDefaultPixelSamples)) },
         HdRenderSettingDescriptor { "Pixel Filter", TfToken(kUtilitySettingPixelFilter), VtValue(TfToken(kUtilityFilterBlackmanHarris)) },
@@ -892,18 +1019,26 @@ UtilityRenderDelegate::GetRenderSettingDescriptors() const
         HdRenderSettingDescriptor { "Max Ray Depth", TfToken(kUtilitySettingMaxRayDepth), VtValue(static_cast<int>(kWavefrontDefaultMaxRayDepth)) },
         HdRenderSettingDescriptor { "Reflection Depth", TfToken(kUtilitySettingReflectionDepth), VtValue(static_cast<int>(kWavefrontDefaultReflectionDepth)) },
         HdRenderSettingDescriptor { "Refraction Depth", TfToken(kUtilitySettingRefractionDepth), VtValue(static_cast<int>(kWavefrontDefaultRefractionDepth)) },
-        HdRenderSettingDescriptor { "Override Shutter", TfToken(kUtilitySettingOverrideShutter), VtValue(false) },
-        HdRenderSettingDescriptor { "Shutter", TfToken(kUtilitySettingShutter), VtValue(kUtilityDefaultShutter) },
-        HdRenderSettingDescriptor { "Shutter Offset", TfToken(kUtilitySettingShutterOffset), VtValue(TfToken(kUtilityShutterCentred)) },
-        HdRenderSettingDescriptor { "Shutter Custom Offset", TfToken(kUtilitySettingShutterCustomOffset), VtValue(0.f) },
         HdRenderSettingDescriptor { "Shutter Segments", TfToken(kUtilitySettingShutterSegments), VtValue(int(kUtilityDefaultShutterSegments)) },
         HdRenderSettingDescriptor { "Camera Motion Blur", TfToken(kUtilitySettingCameraMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Transform Motion Blur", TfToken(kUtilitySettingTransformMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
+        HdRenderSettingDescriptor { "Point Shape", TfToken(kUtilitySettingPointShape), VtValue(TfToken(kUtilityPointShapeDisc)) },
+        HdRenderSettingDescriptor { "Point Blend", TfToken(kUtilitySettingPointBlend), VtValue(TfToken(kUtilityPointBlendOpaque)) },
         HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
-        HdRenderSettingDescriptor { "Subdivision Level", TfToken(kUtilitySettingSubdivLevel), VtValue(UtilitySubdivRefinement::kDefaultLevel) },
-        HdRenderSettingDescriptor { "Max Subdivided Triangles", TfToken(kUtilitySettingMaxSubdivTriangles), VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles)) },
+        HdRenderSettingDescriptor { "Deep Merge Distance", TfToken(kUtilitySettingDeepMergeDistance), VtValue(0.1f) },
+        HdRenderSettingDescriptor { "Deep Max Samples", TfToken(kUtilitySettingDeepMaxSamples), VtValue(0) },
+        HdRenderSettingDescriptor { "Deep Alpha Cull", TfToken(kUtilitySettingDeepAlphaCull), VtValue(0.f) },
+        HdRenderSettingDescriptor { "Deep Occlusion Cutoff", TfToken(kUtilitySettingDeepOcclusionCutoff), VtValue(1.f) },
+        HdRenderSettingDescriptor { "Deep Working Samples", TfToken(kUtilitySettingDeepWorkingSamples), VtValue(static_cast<int>(kWavefrontDefaultDeepSlots)) },
+        HdRenderSettingDescriptor { "Subdivision Surfaces", TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false) },
+        HdRenderSettingDescriptor { "Dicing Rate", TfToken(kUtilitySettingDicingRate), VtValue(kUtilityDefaultDicingRate) },
+        HdRenderSettingDescriptor { "Max Subdivision Level", TfToken(kUtilitySettingMaxSubdivisionLevel), VtValue(int(kUtilityDefaultMaxSubdivisionLevel)) },
+        HdRenderSettingDescriptor { "Adaptive Space", TfToken(kUtilitySettingAdaptiveSpace), VtValue(TfToken(kUtilityAdaptiveSpacePixel)) },
+        HdRenderSettingDescriptor { "Dicing Camera", TfToken(kUtilitySettingDicingCamera), VtValue(std::string()) },
+        HdRenderSettingDescriptor { "Offscreen Dicing Scale", TfToken(kUtilitySettingOffscreenDicingScale), VtValue(kUtilityDefaultOffscreenDicingScale) },
+        HdRenderSettingDescriptor { "Max Subdiv Triangles", TfToken(kUtilitySettingMaxSubdivTriangles), VtValue(static_cast<int>(UtilitySubdivSurfaces::kDefaultMaxTriangles)) },
         HdRenderSettingDescriptor { "Projection", TfToken(kUtilitySettingProjection), VtValue(TfToken(kUtilityProjectionCamera)) },
         HdRenderSettingDescriptor { "Overscan", TfToken(kUtilitySettingOverscan), VtValue(int(0)) },
         HdRenderSettingDescriptor { "UV Prim", TfToken(kUtilitySettingUvPrim), VtValue(std::string()) },
@@ -922,6 +1057,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatGeometryCount] = VtValue(stats.geometryCount);
     dictionary[kUtilityStatInstanceCount] = VtValue(stats.instanceCount);
     dictionary[kUtilityStatTriangleCount] = VtValue(stats.triangleCount);
+    dictionary[kUtilityStatPointCount] = VtValue(stats.pointCount);
     dictionary[kUtilityStatTopologyBuilds] = VtValue(stats.topologyBuilds);
     dictionary[kUtilityStatPointUpdates] = VtValue(stats.pointUpdates);
     dictionary[kUtilityStatColorUpdates] = VtValue(stats.colorUpdates);
@@ -932,6 +1068,7 @@ UtilityRenderDelegate::GetRenderStats() const
     std::string warning;
 
     _renderParam->frameReport(&device, &warning);
+    dictionary[kUtilityStatFrameWarning] = VtValue(warning);
     for (const std::string& line : stats.warnings) {
         warning += (warning.empty() ? "" : "\n") + line;
     }

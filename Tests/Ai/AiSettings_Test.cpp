@@ -47,7 +47,7 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-const char* const kAiKnobNames[] = { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads", "aiOrtLibraryPath" };
+const char* const kAiKnobNames[] = { "AIEnabled", "AIDevice", "AIGpuIndex", "AIThreads", "AIOrtLibraryPath" };
 const char* const kDeviceEnv = "NATRON_AI_DEVICE";
 
 KnobPagePtr
@@ -89,11 +89,11 @@ public:
                 saved.remove(QString::fromUtf8(name));
             }
         }
-        settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
-        settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue(0);
-        settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
-        settings->getKnobByNameAndType<KnobInt>("aiThreads")->setValue(0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
+        settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
+        settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValue(0);
+        settings->getKnobByNameAndType<KnobInt>("AIGpuIndex")->setValue(0);
+        settings->getKnobByNameAndType<KnobInt>("AIThreads")->setValue(0);
+        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         settings->setSaveSettings(_saveSettings);
     }
 
@@ -117,10 +117,10 @@ TEST(AiSettings, AiPageHoldsTheAiKnobs)
     for (const KnobIPtr& child : page->getChildren()) {
         children.push_back(child->getName());
     }
-    const std::vector<std::string> expected { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads", "aiOrtLibraryPath", "aiDetectedProviders", "aiDefaultModels" };
+    const std::vector<std::string> expected { "AIEnabled", "AIDevice", "AIGpuIndex", "AIThreads", "AIOrtLibraryPath", "AIDetectedProviders", "AIDefaultModels" };
     EXPECT_EQ(expected, children);
 
-    KnobStringPtr detected = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobString>("aiDetectedProviders");
+    KnobStringPtr detected = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobString>("AIDetectedProviders");
     ASSERT_NE(detected, nullptr);
     EXPECT_TRUE(detected->isLabel());
     EXPECT_FALSE(detected->getIsPersistent());
@@ -137,7 +137,7 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     EXPECT_EQ(0, settings->getAiThreads());
     EXPECT_EQ(std::string(), settings->getAiOrtLibraryPath());
 
-    KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
+    KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("AIDevice");
     ASSERT_NE(device, nullptr);
     std::vector<std::string> ids;
     for (const ChoiceOption& entry : device->getEntries_mt_safe()) {
@@ -158,7 +158,7 @@ TEST(AiSettings, DisabledAiLoadsNothingAndSaysSo)
     EXPECT_EQ(std::string(OrtLoader::disabledReason()), ort->unavailableReason());
 
     settings->refreshAiDetectedProviders();
-    EXPECT_EQ(std::string(OrtLoader::disabledReason()), settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
+    EXPECT_EQ(std::string(OrtLoader::disabledReason()), settings->getKnobByNameAndType<KnobString>("AIDetectedProviders")->getValue());
 }
 
 TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)
@@ -174,7 +174,7 @@ TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)
 
     AiSettingsRestorer restore;
     SettingsPtr settings = appPTR->getCurrentSettings();
-    settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue((int)eAiDeviceCuda);
+    settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValue((int)eAiDeviceCuda);
     EXPECT_EQ(eAiDeviceCuda, settings->getAiDevice());
     qputenv(kDeviceEnv, QByteArray("cpu"));
     EXPECT_EQ(eAiDeviceCpu, settings->getAiDevice());
@@ -188,11 +188,11 @@ TEST(AiSettings, ValuesSurviveASaveAndRestore)
     SettingsPtr settings = appPTR->getCurrentSettings();
     settings->setSaveSettings(true);
 
-    KnobBoolPtr enabled = settings->getKnobByNameAndType<KnobBool>("aiEnabled");
-    KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
-    KnobIntPtr gpuIndex = settings->getKnobByNameAndType<KnobInt>("aiGpuIndex");
-    KnobIntPtr threads = settings->getKnobByNameAndType<KnobInt>("aiThreads");
-    KnobPathPtr libraryPath = settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath");
+    KnobBoolPtr enabled = settings->getKnobByNameAndType<KnobBool>("AIEnabled");
+    KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("AIDevice");
+    KnobIntPtr gpuIndex = settings->getKnobByNameAndType<KnobInt>("AIGpuIndex");
+    KnobIntPtr threads = settings->getKnobByNameAndType<KnobInt>("AIThreads");
+    KnobPathPtr libraryPath = settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath");
     ASSERT_NE(enabled, nullptr);
     ASSERT_NE(device, nullptr);
     ASSERT_NE(gpuIndex, nullptr);
@@ -210,7 +210,7 @@ TEST(AiSettings, ValuesSurviveASaveAndRestore)
     settings->saveSettings(knobs, false, false);
     {
         QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-        EXPECT_EQ(QString::fromUtf8("migraphx"), saved.value(QString::fromUtf8("aiDevice")).toString()) << "choices save by id";
+        EXPECT_EQ(QString::fromUtf8("migraphx"), saved.value(QString::fromUtf8("AIDevice")).toString()) << "choices save by id";
     }
 
     enabled->setValue(false);

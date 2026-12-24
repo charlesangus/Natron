@@ -69,6 +69,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UserKnobEdit.h"
@@ -122,12 +123,20 @@ childrenOf(const KnobIPtr& parent)
     return std::vector<KnobIPtr>();
 }
 
-// An RFV group, the page or group holding one, and a plug-in's own control placed in one can be
-// neither edited, deleted nor moved.
+bool
+isVariablesBuiltIn(const KnobIPtr& knob)
+{
+    const Project* isProject = knob ? dynamic_cast<const Project*>(knob->getHolder()) : nullptr;
+
+    return isProject && isProject->isVariablesPageOrGroup(knob);
+}
+
+// An RFV group, the project's Variables page and its group, the page or group
+// holding one, and a plug-in's own control placed in one can be neither edited, deleted nor moved.
 bool
 isPinnedKnob(const KnobIPtr& knob)
 {
-    if (RFV::isPluginControl(knob)) {
+    if (RFV::isPluginControl(knob) || isVariablesBuiltIn(knob)) {
         return true;
     }
     KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());
@@ -389,8 +398,13 @@ private:
         }
         std::list<KnobPage*> userPages;
         holder->getUserPages(userPages);
+        for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+            if (!Project::isOnVariablesPage((*it)->shared_from_this())) {
+                return false;
+            }
+        }
 
-        return userPages.empty();
+        return true;
     }
 
     virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE FINAL
@@ -409,7 +423,7 @@ private:
         if (!page) {
             return;
         }
-        if (!page->isUserKnob()) {
+        if (!isUserPage()) {
             p.fillRect(rect(), QColor(30, 30, 30, 140));
             paintDrop(p);
 
@@ -420,8 +434,10 @@ private:
         if (selected == page) {
             paintSelectionFrame(p, rect(), false);
         }
+        // A pinned user knob, such as the variables group, keeps its look: only a plug-in's own
+        // rows are dimmed.
         for (std::size_t i = 0; i < rs.size(); ++i) {
-            if (!rs[i].knob->isUserKnob() || isPinnedKnob(rs[i].knob)) {
+            if (!rs[i].knob->isUserKnob()) {
                 p.fillRect(rs[i].rect, QColor(30, 30, 30, 140));
             }
         }
@@ -686,7 +702,7 @@ private:
         if (!page) {
             return ret;
         }
-        if (!page->isUserKnob()) {
+        if (!isUserPage()) {
             if (!moving && createsUserPageOnDrop()) {
                 ret.valid = true;
                 ret.createsUserPage = true;
@@ -752,7 +768,6 @@ private:
                 ret.valid = false;
             }
         }
-
         return ret;
     } // dropTargetAt
 
@@ -1295,10 +1310,24 @@ KnobEditMode::getInsertionPoint(KnobIPtr* parent,
     if (!holder) {
         return;
     }
+    // On the project's Variables tab, an add with nothing selected declares a variable.
+    Project* isProject = dynamic_cast<Project*>(holder);
+    QTabWidget* tabWidget = _imp->panel ? _imp->panel->getTabWidget() : 0;
+    KnobPagePtr currentPage = tabWidget ? _imp->pageAtTab(tabWidget->currentIndex()) : KnobPagePtr();
+    if (isProject && currentPage && isProject->isVariablesPageOrGroup(currentPage)) {
+        *parent = isProject->getRFVGroup();
+
+        return;
+    }
     std::list<KnobPage*> userPages;
     holder->getUserPages(userPages);
-    if (!userPages.empty()) {
-        *parent = userPages.front()->shared_from_this();
+    for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        KnobIPtr page = (*it)->shared_from_this();
+        if (!Project::isOnVariablesPage(page)) {
+            *parent = page;
+
+            return;
+        }
     }
 }
 
@@ -1318,8 +1347,17 @@ KnobEditMode::addKnob(const QString& entryId,
     spec.name = uniqueKnobName(holder, entry->baseName, true);
     spec.label = knobEditReadableLabel(spec.name);
     const bool isPage = entry->typeName == KnobPage::typeNameStatic();
-    if (!isPage && parent) {
-        spec.parentName = parent->getName();
+    KnobIPtr target = parent;
+    KnobGroup* isRFVGroup = dynamic_cast<KnobGroup*>(parent.get());
+    const bool isVariableType = !entry->isLabel && (spec.typeName != KnobGroup::typeNameStatic()) && (spec.typeName != KnobButton::typeNameStatic()) && (spec.typeName != KnobSeparator::typeNameStatic());
+    Project* isProject = dynamic_cast<Project*>(holder);
+    if (!isProject && isRFVGroup && isRFVGroup->isRFVGroup() && !isVariableType && parent->getParentKnob()) {
+        // Only a value can be a variable: anything else goes on the group's page, below it.
+        target = parent->getParentKnob();
+        index = -1;
+    }
+    if (!isPage && target) {
+        spec.parentName = target->getName();
         spec.index = index;
     }
     if (entry->typeName == KnobChoice::typeNameStatic()) {
@@ -1410,8 +1448,26 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
     if (!holder || !source || (source->getHolder() == holder) || !_imp->active) {
         return KnobIPtr();
     }
-    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent);
-    KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent);
+    KnobIPtr target = parent;
+    Project* isProject = dynamic_cast<Project*>(holder);
+    if (isProject && isProject->isVariablesPageOrGroup(target)) {
+        // A link is created straight on its container, so the Variables page's one-group layout
+        // is kept here rather than by the insertion a copy goes through.
+        if (!RFV::isVariableKnobType(source)) {
+            if (holder->getApp()) {
+                holder->getApp()->showStatusMessage(tr("The project's Variables page holds only parameters that hold a value."));
+            }
+
+            return KnobIPtr();
+        }
+        const KnobGroupPtr rfv = isProject->getRFVGroup();
+        if (rfv && (target != rfv)) {
+            target = rfv;
+            index = -1;
+        }
+    }
+    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(target);
+    KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(target);
     if (page && !page->isUserKnob()) {
         page.reset();
     }
@@ -1429,6 +1485,15 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
     } else {
         const std::string name = uniqueKnobName(holder, source->getName(), false);
         UserKnobsUndoScope undo(holder, "Link parameter " + name);
+        KnobPagePtr createdPage;
+        if (!page && !group) {
+            std::list<KnobPage*> pagesBefore;
+            holder->getUserPages(pagesBefore);
+            page = defaultUserPage(holder);
+            if (std::find(pagesBefore.begin(), pagesBefore.end(), page.get()) == pagesBefore.end()) {
+                createdPage = page;
+            }
+        }
         bool reported = false;
         try {
             knob = source->createDuplicateOnHolder(holder, page, group, (page || group) ? index : -1, true, name,
@@ -1440,7 +1505,13 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
         if (!knob && !reported) {
             messages.push_back(tr("Cannot add a parameter of this type."));
         }
+        if (!knob && createdPage) {
+            holder->deleteKnob(createdPage.get(), true);
+        }
         if (knob) {
+            if (dynamic_cast<Project*>(holder) && holder->getApp()) {
+                holder->getApp()->refreshProjectParamsInPython();
+            }
             undo.markChanged();
         }
     }

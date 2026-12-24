@@ -615,6 +615,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphShowLinkLines "showLinkLines"
 #define kShortcutDescActionGraphShowLinkLines "Show Link Lines"
 
+#define kShortcutIDActionGraphTemplateDisplay "templateDisplay"
+#define kShortcutDescActionGraphTemplateDisplay "Template Display"
+
 #define kShortcutIDActionGraphShowGpuRegions "showGpuRegions"
 #define kShortcutDescActionGraphShowGpuRegions "Show GPU Regions"
 

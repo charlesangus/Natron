@@ -28,8 +28,8 @@
 NATRON_NAMESPACE_ENTER
 
 // Decides when a viewer's stale cue is visible. It shows once the image has been stale for the
-// delay outside playback, then stays up until the image is current and the hold has passed since
-// it showed. Playback hides it and restarts the delay. Times are in milliseconds on any monotonic
+// delay outside playback with no progress, then stays up until the image is current and the hold
+// has passed since it showed. Playback hides it and restarts the delay. Times are in milliseconds on any monotonic
 // clock; the caller calls advance() at nextDeadlineMs().
 class ViewerStaleCueTiming {
 public:
@@ -46,6 +46,9 @@ public:
     void setPlayback(bool playing,
                      std::int64_t nowMs);
     void advance(std::int64_t nowMs);
+    // A newer image was taken in, though newer requests may keep the view stale: while hidden, the
+    // delay starts again, so the cue means no new image for the delay. A shown cue is unaffected.
+    void noteProgress(std::int64_t nowMs);
 
     bool visible() const { return _visible; }
     bool stale() const { return _stale; }

@@ -75,6 +75,14 @@ bool geoVDBDisplaysAsSurface(const openvdb::GridBase& grid);
 
 bool geoVDBIsFogVolume(const openvdb::GridBase& grid);
 
+/**
+ * @brief Whether a 3D view draws the volume made of the VDB @p primitives of @p detail as an
+ * isosurface rather than as a volume: some grid displays as a surface and none is a fog volume,
+ * since a fog grid is what a volume is drawn from.
+ **/
+bool geoVDBVolumeDisplaysAsSurface(const GeoDetail& detail,
+                                   const std::vector<std::size_t>& primitives);
+
 /** @brief @p adaptivity clamped to [0, 1], raised to the coarse adaptivity for a grid of many active voxels. */
 double geoVDBDisplayAdaptivity(const openvdb::GridBase& grid,
                                double adaptivity);

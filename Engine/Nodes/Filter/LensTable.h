@@ -385,6 +385,20 @@ namespace LensTrace {
                                                       const std::function<bool()>& cancelled = {},
                                                       const LensGridTracer& gridTracer = {});
 
+        // The lens build() traces, scaled to the focal length with the stop at the f-number, and
+        // its best-focus sensor plane, z from the first vertex in mm. Computed as build() computes
+        // it, so a drawing of the lens agrees with the render.
+        struct LensFocus {
+            Optics::Prescription lens;
+            double sensorZ = 0.;
+        };
+        // False with *error set when build() would fail before its sensor plane.
+        static bool focus(const Optics::Prescription& lens,
+                          const Optics::GlassCatalogue& catalogue,
+                          const LensTableParams& p,
+                          LensFocus* out,
+                          std::string* error);
+
         // Kernel for a signed relative defocus u = (thin-lens radius) / (thin-lens radius at
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
         // Interpolated in u and rho except the rim outline, profile, agreement and mesh, which come
@@ -504,6 +518,8 @@ namespace LensTrace {
         double widestFNumber() const { return _widestF; }
         // Last vertex to the best-focus image plane.
         double backFocusMm() const { return _bfd; }
+        // The best-focus image plane, z from the first vertex of the scaled lens in mm.
+        double sensorZ() const { return _sensorZ; }
         // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
         double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
         bool chromatic() const { return _chromatic; }
@@ -563,7 +579,7 @@ namespace LensTrace {
         std::shared_ptr<const LensTable> _lobeCos, _lobeSin;
 
         LensTableParams _p;
-        double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;
+        double _fNumber = 2.8, _widestF = 1., _bfd = 0., _sensorZ = 0., _rInfMm = 0.;
         bool _chromatic = false;
         int _rings = TracedKernel::kRings;
         int _failChief = 0, _failSample = 0, _failFit = 0;

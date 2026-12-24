@@ -47,7 +47,7 @@
 #define kGeoAttribRandomizeParamMean "mean"
 #define kGeoAttribRandomizeParamDeviation "deviation"
 #define kGeoAttribRandomizeParamSeed "seed"
-#define kGeoAttribRandomizeParamIdAttribute "idAttribute"
+#define kGeoAttribRandomizeParamIdAttribute "IDAttribute"
 
 NATRON_NAMESPACE_ENTER
 

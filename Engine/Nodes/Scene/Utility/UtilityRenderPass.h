@@ -46,6 +46,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -113,6 +114,44 @@ private:
 };
 
 /**
+ * @brief The film of the deep AOV: it draws the frame's fragments into the bins of a UtilityDeepBuffer and no
+ * pixels, in a pass of its own after the flat AOVs', so that binding deep never changes what they hold. It asks the
+ * executor for the colour and the flat film's per-sample AOVs but the Cryptomatte ones, the colour being the
+ * fragments' own.
+ **/
+class UtilityDeepFilm : public WavefrontFilm {
+public:
+    /**
+     * @brief Sizes and zeroes buffer's bins for a frame of flatAovs and the deep AOV. primvarName is the full name the
+     * bound primvar AOV was bound by, or empty. cancel, when not null, is the frame's cancel, which cuts short the
+     * build of the samples once the frame is drawn.
+     **/
+    UtilityDeepFilm(UtilityDeepBuffer& buffer,
+                    const WavefrontAovs& flatAovs,
+                    const std::string& primvarName,
+                    const UtilityDeepSettings& settings,
+                    const std::atomic<bool>* cancel = nullptr);
+    virtual ~UtilityDeepFilm();
+
+    UtilityDeepFilm(const UtilityDeepFilm&) = delete;
+    UtilityDeepFilm& operator=(const UtilityDeepFilm&) = delete;
+
+    virtual void writeTile(const WavefrontTile& tile) OVERRIDE;
+    virtual WavefrontAovs aovs() const OVERRIDE;
+    virtual const WavefrontDeepBins* deepBins() const OVERRIDE;
+    virtual void frameDrawn() OVERRIDE;
+
+    // Before the frame starts over on another executor: what the first drew is not kept.
+    void restart();
+
+private:
+    UtilityDeepBuffer& _buffer;
+    WavefrontAovs _aovs;
+    const WavefrontDeepBins* _bins;
+    const std::atomic<bool>* _cancel;
+};
+
+/**
  * @brief Clears the bound AOVs and has the delegate's executor for the device setting draw the scene
  * into them, on the delegate's frame thread, returning at once. Auto draws on the GPU when it can trace
  * rays, and on the CPU when it cannot or when the GPU runs out of memory or is lost mid-frame. A frame is drawn one sample per pixel at a time,
@@ -142,6 +181,7 @@ private:
         std::uint32_t maxRayDepth = 0;
         std::uint32_t reflectionDepth = 0;
         std::uint32_t refractionDepth = 0;
+        bool domeCameraVisibility = true;
         std::uint64_t version = 0;
         PXR_NS::GfMatrix4d worldToView;
         PXR_NS::GfMatrix4d projection;
@@ -151,7 +191,10 @@ private:
         bool raster = false;
         int rasterSamples = 0;
         WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+        WavefrontPointShape pointShape = WavefrontPointShape::Disc;
+        WavefrontPointBlend pointBlend = WavefrontPointBlend::Opaque;
         std::uint32_t cryptomatteDepth = 0;
+        UtilityDeepSettings deep;
         UtilityUnwrapTarget unwrap;
         WavefrontSampling sampling;
         WavefrontMotion motion;
@@ -160,11 +203,32 @@ private:
         bool operator==(const FrameKey& other) const;
     };
 
+    // What the subdivided meshes were last diced for.
+    struct DicingKey {
+        UtilitySubdivisionSettings settings;
+        // No view projection for Object space.
+        UtilityDicingCamera camera;
+
+        bool operator==(const DicingKey& other) const;
+    };
+
     virtual void _Execute(const PXR_NS::HdRenderPassStateSharedPtr& renderPassState,
                           const PXR_NS::TfTokenVector& renderTags) OVERRIDE;
-    // Hydra syncs tasks before rprims, so a subdivision or UV unwrap setting changed here re-syncs every mesh
-    // this frame, as it does the prims a stop cut short.
+    // Hydra syncs tasks before rprims, so a subdivision or UV unwrap setting changed here re-syncs the
+    // meshes it concerns this frame, as it does the prims a stop cut short.
     virtual void _Sync() OVERRIDE;
+    /**
+     * @brief Dices the subdivided meshes for the frame about to start, at the rates its dicing camera
+     * gives them, coarsened uniformly to fit the scene's triangle budget. Only meshes whose rates or
+     * content changed are diced again. False when stopped first, each mesh not yet diced keeping its
+     * previous dicing whole for the next call to redo. The dicing camera is framed as state frames
+     * the render camera.
+     **/
+    bool diceMeshes(const PXR_NS::HdRenderPassState& state,
+                    const WavefrontFrame& frame,
+                    const WavefrontMotion& motion,
+                    bool hasCamera,
+                    const PXR_NS::HdRenderPassAovBindingVector& bindings);
 
     UtilityRenderParam* _renderParam;
     std::atomic<bool> _converged { false };
@@ -176,9 +240,10 @@ private:
     std::mutex _landingMutex;
     bool _frameFinished = false;
     std::string _frameFailure;
-    bool _subdivSettingsSeen = false;
-    PXR_NS::VtValue _subdivLevel;
-    PXR_NS::VtValue _subdivBudget;
+    bool _subdivisionSeen = false;
+    bool _subdivisionEnabled = false;
+    bool _hasDicingKey = false;
+    DicingKey _dicingKey;
     UtilityUnwrapTarget _unwrapSeen;
 };
 

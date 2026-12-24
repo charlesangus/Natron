@@ -259,8 +259,7 @@ NodeGraph::event(QEvent* e)
     }
     if (e->type() == QEvent::ShortcutOverride) {
         QKeyEvent* cycleKey = static_cast<QKeyEvent*>(e);
-        const int key = cycleKey->key();
-        if (_imp->_portCycle && isPortCycleLive() && ((key == Qt::Key_Up) || (key == Qt::Key_Down) || (key == Qt::Key_Return) || (key == Qt::Key_Enter) || (key == Qt::Key_Escape))) {
+        if (_imp->_connectorCycle.takesShortcut(cycleKey)) {
             cycleKey->accept();
 
             return true;
@@ -353,6 +352,8 @@ NodeGraph::viewportEvent(QEvent* e)
 void
 NodeGraph::popCreateNodeDialog()
 {
+    // The create-node key never reaches keyPressEvent, where any other key ends the cycle.
+    _imp->_connectorCycle.end(true);
     TabMenuBridge::launch(this);
 }
 
@@ -503,7 +504,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         return;
     }
 
-    if (handlePortCycleKey(e)) {
+    if (_imp->_connectorCycle.handleKey(e)) {
         e->accept();
 
         return;
@@ -659,6 +660,8 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         toggleKnobLinksVisible();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphShowGpuRegions, modifiers, key)) {
         toggleGpuRegionOverlay();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay, modifiers, key)) {
+        toggleTemplateDisplayForSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoPreview, modifiers, key)) {
         toggleAutoPreview();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoTurbo, modifiers, key)) {

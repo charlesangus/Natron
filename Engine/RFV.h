@@ -92,10 +92,16 @@ bool isAppAttributeName(const AppInstancePtr& app, const std::string& name);
 
 /**
  * @brief Whether a knob of the project is declared on the app's Python object as app.<name>: a
- * knob the project itself declares, or a project variable. A parameter a script made on the
- * project with the ordinary creators is not, until it is added as a variable.
+ * knob the project itself declares, or any user parameter of the project.
  **/
 bool isDeclaredOnApp(const KnobI& knob);
+
+/**
+ * @brief Why a new project user parameter cannot be named name, or an empty string when it can:
+ * every user parameter of the project is declared as app.<name>, so the name must not be a Python
+ * keyword, a built-in project parameter or any other attribute of the app object.
+ **/
+std::string getProjectParamNameError(const AppInstancePtr& app, const std::string& name);
 
 /**
  * @brief The variables the holder declares, in the order of its RFV groups and of their children.
@@ -241,6 +247,51 @@ std::vector<std::string> getChoiceLabels(const KnobIPtr& knob);
  * @returns false for a value that is not an integer, or an index out of labels.
  **/
 bool choiceLabel(const RenderContextValue& value, const std::vector<std::string>& labels, std::string* label);
+
+/**
+ * @brief The context rfv reads an expression of reader's node under on the calling thread: the
+ * context of an ActionContextScope, else in a render of the node the render's context, else null.
+ **/
+RenderContextPtr readerContext(const KnobI* reader);
+
+/**
+ * @brief The text of the variable name in context when it is held there as text needs no Python to
+ * produce: a string as is, an integer as the label of its option when context holds the
+ * RenderContextName::choiceLabels() of name and the index selects one (see choiceLabel()), as a
+ * decimal otherwise.
+ * @returns false when context is null, lacks name, or holds another kind of value.
+ **/
+bool contextVariableText(const RenderContextPtr& context, const std::string& name, std::string* text);
+
+/**
+ * @brief Whether context holds name as a RenderContextBinding, whose value depends on the time it
+ * is read at.
+ **/
+bool isContextBinding(const RenderContextPtr& context, const std::string& name);
+
+/**
+ * @brief The text [name] in a file path expands to under context: contextVariableText(), or for a
+ * binding the value its knob has at time and view under the context it captured, turned into text
+ * the same way. Never takes the Python GIL. Only a string, an integer and a Choice expand.
+ * @returns false when context lacks name, holds a value of another kind, or a binding whose knob
+ * is gone or fails to evaluate: the path then keeps [name].
+ **/
+bool pathVariableText(const RenderContextPtr& context, const std::string& name, double time, ViewIdx view, std::string* text);
+
+/**
+ * @brief The variable name as rfv gives it to an expression of reader at time and view, as text: a
+ * Choice as the label of its option (see choiceLabel()), a bool as True or False, a whole number
+ * without a decimal point, any other number as repr() writes it, a list as its items joined by ", ".
+ * Takes the Python GIL only for a bool, a number other than an integer, or a list, a binding's
+ * value included.
+ * @returns false when the variable is unset; error then receives why, if the read failed.
+ **/
+bool readVariableText(const KnobI* reader,
+                      const std::string& name,
+                      double time,
+                      ViewIdx view,
+                      std::string* text,
+                      std::string* error);
 
 /**
  * @brief Whether the variable knob's value may differ between times: it has keyframes or an

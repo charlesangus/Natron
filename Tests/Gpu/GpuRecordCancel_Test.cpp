@@ -189,6 +189,44 @@ GPU_TEST_F(GpuRecordCancelTest, StoppedWaitReturnsAndRetiresUntilTheWorkFinishes
     EXPECT_EQ(registry->retiredCommandBufferCountForTests(), 0u);
 }
 
+GPU_TEST_F(GpuRecordCancelTest, RetireAfterSubmitKeepsTheWorkUntilItsSignalIsReached)
+{
+    GpuBufferHandle bound;
+    ASSERT_TRUE(pool->acquire(kBytes, bound).ok());
+    const VkBuffer original = bound.vkBuffer();
+    auto holding = std::make_shared<int>(1);
+    const std::weak_ptr<int> watch = holding;
+    VkSemaphore signal = VK_NULL_HANDLE;
+    ASSERT_TRUE(dev->createTimelineSemaphore(0, signal).ok());
+
+    std::unique_ptr<GpuRecordContext> ctx;
+    ASSERT_TRUE(record(ctx, bound.buffer(), holding, 1, false).ok());
+    const TimelineValue done { signal, 1 };
+    ASSERT_TRUE(ctx->submit({}, done).ok());
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_TRUE(ctx->retireAfter(done).ok());
+    ctx.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, kStopBound);
+    holding.reset();
+    bound = GpuBufferHandle();
+    EXPECT_TRUE(dev->hasRetiringWork());
+    EXPECT_FALSE(dev->hasAbandonedWork());
+    EXPECT_FALSE(watch.expired());
+    {
+        GpuBufferHandle next;
+        ASSERT_TRUE(pool->acquire(kBytes, next).ok());
+        EXPECT_NE(next.vkBuffer(), original);
+    }
+
+    signalTimeline(1);
+    dev->finishRetiring();
+    EXPECT_TRUE(watch.expired());
+    EXPECT_FALSE(dev->hasRetiringWork());
+    sweepCommandBuffers();
+    EXPECT_EQ(registry->retiredCommandBufferCountForTests(), 0u);
+    vkDestroySemaphore(dev->device(), signal, nullptr);
+}
+
 GPU_TEST_F(GpuRecordCancelTest, ReleasedPoolBufferIsNotReusedBeforeTheWorkFinishes)
 {
     GpuBufferHandle bound;

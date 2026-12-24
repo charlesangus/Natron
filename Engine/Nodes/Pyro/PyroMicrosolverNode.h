@@ -61,6 +61,9 @@ struct PyroMicrosolverInputs {
     std::vector<PyroSideInputTilesConstPtr> tiles;
     // The simulated seconds one frame spans, Time Scale included; 0 when the frame rate is unknown.
     double secondsPerFrame = 0.;
+    // The simulation's field at the substep, before the stepper adds the resident fields; null when
+    // the caller has none.
+    const SparseTileField* field = nullptr;
 };
 
 /**

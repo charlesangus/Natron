@@ -2429,7 +2429,13 @@ private:
             request.name = e.text;
             request.input = e.input;
             request.typeExplicit = prefixed.has_value();
-            request.type = prefixed ? *prefixed : knownAttributeType(e.text);
+            if (prefixed) {
+                request.type = *prefixed;
+            } else if (const std::optional<KernelType> known = _binding.attributeType(e.text, e.input)) {
+                request.type = *known;
+            } else {
+                request.type = knownAttributeType(e.text);
+            }
             request.write = _writtenBindings.count(bindingKey(e.text, e.input)) != 0;
             KernelBindResult result = _binding.bindAttribute(request);
             if (!result.variable) {
@@ -3532,6 +3538,7 @@ private:
                 args[i] = readLValue(lvalues[i]);
             }
         }
+        std::vector<std::optional<KernelLiteral>> literals(sig.params.size());
         for (std::size_t i = 0; i < sig.params.size(); ++i) {
             if (!sig.params[i].constant) {
                 continue;
@@ -3550,6 +3557,10 @@ private:
             if (!error.empty()) {
                 fail(arg.loc, error);
             }
+            literals[i] = std::move(literal);
+        }
+        if (const std::string error = _binding.checkLiteralArguments(sig, literals); !error.empty()) {
+            fail(e.loc, error);
         }
         const std::vector<Loc> locs = argLocs(e);
         std::vector<Value> results;

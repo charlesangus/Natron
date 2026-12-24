@@ -86,6 +86,15 @@ public:
     virtual std::optional<KernelVariable> builtinVariable(std::string_view name) const = 0;
 
     virtual KernelBindResult bindAttribute(const KernelAttributeRequest& request) const = 0;
+    /**
+     * @brief The type an @ name written without a type prefix takes when the context knows it, such
+     * as that of a field it holds; nothing leaves it to the language's well-known names.
+     **/
+    virtual std::optional<KernelType> attributeType(std::string_view /*name*/,
+                                                    std::int32_t /*input*/) const
+    {
+        return std::nullopt;
+    }
 
     /**
      * @brief Appends the overloads of the function name the context provides, if any. Overloads
@@ -102,6 +111,19 @@ public:
     virtual std::string checkLiteralArgument(const KernelFunctionSignature& /*function*/,
                                              std::size_t /*argument*/,
                                              const KernelLiteral& /*value*/) const
+    {
+        return std::string();
+    }
+
+    /**
+     * @brief Called for each context function call once checkLiteralArgument() accepted each of
+     * its constant arguments, with them in parameter order, unset for a parameter that is not
+     * constant, so a context can check arguments that only mean something together, such as a
+     * field name and the input it is read from. A non-empty result is a compile error reported at
+     * the call.
+     **/
+    virtual std::string checkLiteralArguments(const KernelFunctionSignature& /*function*/,
+                                              const std::vector<std::optional<KernelLiteral>>& /*arguments*/) const
     {
         return std::string();
     }

@@ -76,6 +76,7 @@
 #include "Engine/ViewIdx.h"
 
 #define kTestPluginIDConcurrentPlanes "test.natron.built-in.ConcurrentPlanes"
+#define kTestPluginIDLatchedRgba "test.natron.built-in.LatchedRgbaSource"
 
 NATRON_NAMESPACE_USING
 
@@ -146,6 +147,7 @@ struct RenderControl {
     // Render calls wait in render() until this many are in it at once; 0 lets them run straight away.
     std::atomic<int> latchTarget { 0 };
     std::atomic<int> inFlight { 0 };
+    std::atomic<int> maxInFlight { 0 };
     std::atomic<int> entered { 0 };
     std::atomic<bool> released { false };
     std::atomic<bool> latchTimedOut { false };
@@ -160,6 +162,7 @@ struct RenderControl {
     void reset()
     {
         latchTarget = 0;
+        maxInFlight = 0;
         entered = 0;
         released = false;
         latchTimedOut = false;
@@ -195,6 +198,32 @@ waitUntil(const std::function<bool()>& condition,
     }
 
     return true;
+}
+
+// Returns once latchTarget renders are in render() at once, or after kLatchTimeoutMs.
+void
+waitAtLatch(const std::function<bool()>& isAborted)
+{
+    RenderControl& ctl = control();
+    const int target = ctl.latchTarget.load();
+
+    if ((target <= 0) || ctl.released.load()) {
+        return;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (!ctl.released.load() && !isAborted()) {
+        if (ctl.inFlight.load() >= target) {
+            ctl.released = true;
+            break;
+        }
+        if (timer.elapsed() > kLatchTimeoutMs) {
+            ctl.latchTimedOut = true;
+            ctl.released = true;
+            break;
+        }
+        QThread::usleep(100);
+    }
 }
 
 /**
@@ -312,26 +341,7 @@ private:
 
     void waitForLatch()
     {
-        RenderControl& ctl = control();
-        const int target = ctl.latchTarget.load();
-
-        if ((target <= 0) || ctl.released.load()) {
-            return;
-        }
-        QElapsedTimer timer;
-        timer.start();
-        while (!ctl.released.load() && !aborted()) {
-            if (ctl.inFlight.load() >= target) {
-                ctl.released = true;
-                break;
-            }
-            if (timer.elapsed() > kLatchTimeoutMs) {
-                ctl.latchTimedOut = true;
-                ctl.released = true;
-                break;
-            }
-            QThread::usleep(100);
-        }
+        waitAtLatch([this]() { return aborted(); });
     }
 
     void waitIfHeld()
@@ -414,6 +424,182 @@ private:
         return eStatusOK;
     }
 };
+
+const int kLatchedWidth = 1024;
+const int kLatchedHeight = 512;
+const float kLatchedColor[4] = { 0.25f, 0.5f, 0.75f, 1.f };
+
+/**
+ * @brief A tiled RGBA source that holds each render call at the latch before it writes, and records the most render
+ * calls it had in flight at once.
+ **/
+class LatchedRgbaTestEffect
+    : public NativeEffectBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new LatchedRgbaTestEffect(n);
+    }
+
+    explicit LatchedRgbaTestEffect(NodePtr n)
+        : NativeEffectBase(n)
+    {
+    }
+
+    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool supportsTiles() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    virtual RenderSafetyEnum renderThreadSafety() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        // Not eRenderSafetyFullySafeFrame: host frame threading would run one request's rectangles at once, and the
+        // latch would count them as two requests.
+        return eRenderSafetyFullySafe;
+    }
+
+    virtual bool shouldCacheOutput(bool /*isFrameVaryingOrAnimated*/,
+                                   double /*time*/,
+                                   ViewIdx /*view*/,
+                                   int /*visitsCount*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual StatusEnum getRegionOfDefinition(U64 /*hash*/,
+                                             double /*time*/,
+                                             const RenderScale& /*scale*/,
+                                             ViewIdx /*view*/,
+                                             RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        rod->x1 = 0.;
+        rod->y1 = 0.;
+        rod->x2 = kLatchedWidth;
+        rod->y2 = kLatchedHeight;
+
+        return eStatusOK;
+    }
+
+    virtual void addAcceptedComponents(int /*inputNb*/,
+                                       std::list<ImageLayerDesc>* comps) OVERRIDE FINAL
+    {
+        comps->push_back(ImageLayerDesc::getRGBAComponents());
+    }
+
+    virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL
+    {
+        depths->push_back(eImageBitDepthFloat);
+    }
+
+private:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Source", .kind = eDataKindImage, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kTestPluginIDLatchedRgba,
+        .label = "Test Latched RGBA Source",
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+
+    virtual void getComponentsNeededAndProduced(double time,
+                                                ViewIdx view,
+                                                EffectInstance::ComponentsNeededMap* comps,
+                                                double* passThroughTime,
+                                                int* passThroughView,
+                                                int* passThroughInputNb) OVERRIDE FINAL
+    {
+        (*comps)[-1].push_back(ImageLayerDesc::getRGBAComponents());
+        (*comps)[0];
+
+        *passThroughTime = time;
+        *passThroughView = view;
+        *passThroughInputNb = -1;
+    }
+
+    virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        struct InFlight {
+            InFlight()
+            {
+                const int now = ++control().inFlight;
+                ++control().entered;
+                int seen = control().maxInFlight.load();
+                while ((now > seen) && !control().maxInFlight.compare_exchange_weak(seen, now)) {
+                }
+            }
+
+            ~InFlight() { --control().inFlight; }
+        } inFlight;
+
+        waitAtLatch([this]() { return aborted(); });
+
+        for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+            if (!it->second || (it->second->getBitDepth() != eImageBitDepthFloat) || (it->second->getComponentsCount() != 4)) {
+                return eStatusFailed;
+            }
+            Image::WriteAccess access(it->second.get());
+            for (int y = args.roi.y1; y < args.roi.y2; ++y) {
+                if (aborted()) {
+                    return eStatusOK;
+                }
+                for (int x = args.roi.x1; x < args.roi.x2; ++x) {
+                    float* pixel = (float*)access.pixelAt(x, y);
+                    if (!pixel) {
+                        return eStatusFailed;
+                    }
+                    for (int c = 0; c < 4; ++c) {
+                        pixel[c] = kLatchedColor[c];
+                    }
+                }
+            }
+        }
+
+        return eStatusOK;
+    }
+};
+
+template <typename Effect>
+void
+registerTestEffect()
+{
+    EffectInstancePtr node(Effect::BuildEffect(NodePtr()));
+    std::map<std::string, void (*)()> functions;
+
+    functions.insert(std::make_pair("BuildEffect", (void (*)())&Effect::BuildEffect));
+    LibraryBinary* binary = new LibraryBinary(functions);
+
+    std::list<std::string> grouping;
+    node->getPluginGrouping(&grouping);
+    QStringList qgrouping;
+    for (std::list<std::string>::iterator it = grouping.begin(); it != grouping.end(); ++it) {
+        qgrouping.push_back(QString::fromUtf8(it->c_str()));
+    }
+
+    Plugin* p = appPTR->registerPlugin(QString(), qgrouping, QString::fromUtf8(node->getPluginID().c_str()), QString::fromUtf8(node->getPluginLabel().c_str()),
+                                       QString::fromUtf8(""), QStringList(), node->isReader(), node->isWriter(), binary, node->renderThreadSafety() == eRenderSafetyUnsafe, node->getMajorVersion(), node->getMinorVersion(), false);
+    p->setLabelWithoutSuffix(Plugin::makeLabelWithoutSuffix(p->getPluginLabel()));
+    p->setOpenGLRenderSupport(node->supportsOpenGLRender());
+}
+
+void
+registerLatchedRgbaOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() { registerTestEffect<LatchedRgbaTestEffect>(); });
+}
 
 void
 registerConcurrentPlanesOnce()
@@ -499,6 +685,7 @@ protected:
     {
         BaseTest::SetUp();
         registerConcurrentPlanesOnce();
+        registerLatchedRgbaOnce();
         getApp()->getProject()->reset(false, true);
         control().reset();
         appPTR->clearAllCaches();
@@ -964,23 +1151,15 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
     DisableUnreachableRAMPurging noPurge;
     PoolSizeGuard pool(kPoolSize);
 
-    const int width = 1024;
-    const int height = 512;
+    const int width = kLatchedWidth;
+    const int height = kLatchedHeight;
     const double viewerTime = 2.;
     const double writerTime = 7.;
-    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDLatchedRgba));
     NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE), PLUGIN_MAJOR_NATRON_GRADE);
-    ASSERT_TRUE(constant && grade);
-    ASSERT_TRUE(setKnobValue(constant, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
-    ASSERT_TRUE(setKnobValues(constant, kNativeGeneratorParamBottomLeft, { 0., 0. }));
-    ASSERT_TRUE(setKnobValues(constant, kNativeGeneratorParamSize, { (double)width, (double)height }));
-    ASSERT_TRUE(setKnobValues(constant, kConstantParamColor, { 0.25, 0.5, 0.75, 1. }));
-    KnobIntPtr range = std::dynamic_pointer_cast<KnobInt>(constant->getKnobByName(kNativeGeneratorParamFrameRange));
-    ASSERT_TRUE(bool(range));
-    range->setValue(1, ViewSpec::all(), 0);
-    range->setValue(10, ViewSpec::all(), 1);
+    ASSERT_TRUE(source && grade);
     ASSERT_TRUE(setKnobValues(grade, kGradeParamGamma, { 1.2, 1.2, 1.2, 1.2 }));
-    connectNodes(constant, grade, 0, true);
+    connectNodes(source, grade, 0, true);
     const RectI roi(0, 0, width, height);
 
     const auto readPixels = [&roi](const FrameRun& run, std::vector<float>* pixels) {
@@ -1004,6 +1183,7 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
 
     std::vector<float> reference;
     {
+        control().reset();
         FrameRun alone;
         std::string error;
         ASSERT_TRUE(prepareFrame(grade, viewerTime, roi, true, false, &alone, &error)) << error;
@@ -1016,7 +1196,9 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
     for (int iteration = 0; iteration < 8; ++iteration) {
         SCOPED_TRACE("iteration " + std::to_string(iteration));
         ASSERT_NO_FATAL_FAILURE(expectSchedulerIdle());
-        clearCaches({ constant, grade });
+        clearCaches({ source, grade });
+        control().reset();
+        control().latchTarget = 2;
 
         FrameRun viewer;
         FrameRun writer;
@@ -1033,6 +1215,8 @@ TEST_F(RenderSchedulerConcurrentTest, ViewerAndWriterAtDifferentFramesShareOneEn
         const EffectInstance::RenderRoIRetCode writerCode = writer.future->wait();
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, viewerCode);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, writerCode);
+        EXPECT_FALSE(control().latchTimedOut.load()) << "the viewer and writer renders never overlapped: " << renderState();
+        EXPECT_EQ(2, control().maxInFlight.load()) << "the viewer and writer renders did not overlap: " << renderState();
 
         std::vector<float> viewerPixels;
         std::vector<float> writerPixels;

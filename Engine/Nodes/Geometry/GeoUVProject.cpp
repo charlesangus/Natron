@@ -1177,8 +1177,9 @@ GeoUVProject::renderGeometry(const GeoRenderActionArgs& args,
         std::string usedPath;
         if (!GeoCameraProjection::worldToFrame(scene, cameraPath ? cameraPath->getValue() : std::string(), frame,
                                                getApp()->getProjectFrameRate(), getFormatAspect(),
-                                               fitMode ? fitMode->getValue() : 0, &params.cameraWorldToFrame, &usedPath, &error)) {
-            if (errorMessage) {
+                                               fitMode ? fitMode->getValue() : 0, &params.cameraWorldToFrame, &usedPath, &error,
+                                               SceneEvaluationContext::current().loadSet, [this]() { return aborted(); })) {
+            if (errorMessage && !aborted()) {
                 *errorMessage = error;
             }
 

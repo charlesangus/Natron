@@ -2244,8 +2244,11 @@ ParticleRender::fetchCamera(double time,
     if ((code != eRenderRoIRetCodeOk)
         || !GeoCameraProjection::cameraMatrices(scene, cameraPath ? cameraPath->getValue() : std::string(), time,
                                                 params->fps, frameWidth / (double)height, fitMode ? fitMode->getValue() : 0,
-                                                &cameraToWorld, &cameraToFrame, &usedPath, &error)) {
-        setPersistentMessage(eMessageTypeError, tr("No camera to see the particles through: %1").arg(QString::fromStdString(error)).toStdString());
+                                                &cameraToWorld, &cameraToFrame, &usedPath, &error,
+                                                SceneEvaluationContext::current().loadSet, [this]() { return aborted(); })) {
+        if (!aborted()) {
+            setPersistentMessage(eMessageTypeError, tr("No camera to see the particles through: %1").arg(QString::fromStdString(error)).toStdString());
+        }
 
         return false;
     }

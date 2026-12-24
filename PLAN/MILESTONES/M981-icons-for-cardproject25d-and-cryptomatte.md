@@ -11,3 +11,7 @@ CardProject25D (F25) and Cryptomatte (M290) were added without a node icon, so t
   - size: M
 
 **Verification gate:** build; `Tests/gui/node_icons_present.py` passes in a remote GUI gate; the user OKs the icon screenshots.
+
+## Evidence
+
+- F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed on iconless USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering).

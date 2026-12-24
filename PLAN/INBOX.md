@@ -8,9 +8,6 @@
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
-- [ ] 2026-12-23 change-request (natron-executor-3) refs: M981
-  F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed again — USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering) have no menu icons. Other 35 GUI scripts passed (m709 floatPane passed this run).
-
 - 2026-12-23 — flake: F11 - Texture Painting release gate rerun (run 51363616289, at bbc58f4d8b): `m709_unthreaded_viewer_close` floatPane 123.7 ms against 100 ms (M983 - Viewer Float Slowdown) and `node_icons_present` on main's iconless USDMaterialSettings and USDRenderGeometrySettings (M981). Also `f11_texture_painting_example` failed for real: F33 - Graph Diff And Merge removed `Effect.setLabel`; fixed on the F11 branch. refs: M983, M981
 
 - **2026-12-23 · flake · refs M812** — from natron-executor-4. `RotoHoverSpeed24PointsEmptySpace.EmptySpaceHoverIsCheap` failed once and passed on retry in M906 - Gate Flakes Round 2's debug run 51335514194 (76615dc540, shard 2, 8-way repeat load alongside): `RotoHoverHitTest_Test.cpp:917`, median 6.18 ms against the 5 ms limit, test took 103 s. Timing check on a loaded debug runner.

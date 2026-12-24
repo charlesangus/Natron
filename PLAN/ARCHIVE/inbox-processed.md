@@ -3911,3 +3911,6 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 
 - [ ] 2026-12-23 change-request (natron-executor-4) refs: M1015
   Tag the follow-up row M1015 - Gate Flakes Round 3 with Epic E14 (same as M906 - Gate Flakes Round 2).
+
+- [ ] 2026-12-23 change-request (natron-executor-3) refs: M981
+  F11 - Texture Painting release gate 51416240994 (51f9bd172a): node_icons_present failed again — USDMaterialSettings and USDRenderGeometrySettings (from F26 - MaterialX Rendering) have no menu icons. Other 35 GUI scripts passed (m709 floatPane passed this run).

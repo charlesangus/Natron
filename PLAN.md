@@ -949,7 +949,7 @@ future core work has solid ground to build on.
 | M867 | GeoScatter Pscale Cache | done | - | natron-executor-6 | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | done | - | natron-executor-6 | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
 | M869 | Node Graph Hover Click And Viewer Keys | done | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
-| M870 | Point Normals Icon | doing | - | natron-executor-2 | E28 | F51 | response | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
+| M870 | Point Normals Icon | doing | - | natron-executor-2 | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
 | M871 | Panels Shrink To Their Pane | todo | - | | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
 | M872 | User Knob Sliders And Folding | todo | - | | E10 | F51 | | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
 | M873 | Solver Re-Solve On Node Delete | doing | - | natron-executor-6 | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
@@ -1382,4 +1382,3 @@ future core work has solid ground to build on.
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
 
-- **M870 - Point Normals Icon** (natron-executor-2, 2026-12-24): approve the new point-normals icon (two dots with up arrows) from the display-bar screenshot, or enlarge the dots from r=1.6 to about 2–2.5 first (review finding on PR #786)?

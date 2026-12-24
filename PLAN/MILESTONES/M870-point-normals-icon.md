@@ -13,6 +13,11 @@ The 3D viewer display bar's Normals toggle (`eViewerMarkerPointNormals`, drawn f
 **Edge cases:**
 - The icon must stay distinct from `primitive-normals.svg` and `point-markers.svg` at the bar's 24 px size, in both the light and dark themes.
 
+
+## Decisions
+
+- 2026-12-24 — (user) Make the dots a bit bigger: r=1.6 became 2.4, with the stems starting just above each dot. Otherwise the icon is approved.
+
 ## Phase 870.1: Redraw the icon
 
 - [x] M870.P1.T1 — Draw two points with an up arrow from each

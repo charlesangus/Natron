@@ -71,6 +71,19 @@ public:
 
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
 
+    /**
+     * @brief The base name of a file path without its directory, extension, frame token
+     * (####, %04d, $F4 or a trailing .0001) or trailing version (_v003, .v3).
+     **/
+    static std::string stemFromPath(const std::string& path) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief A script name for an anchor on source: the stem of its file (or its label when it has
+     * none), prefixed with the label of the smallest Backdrop that contains it, and made unique among
+     * the nodes of its group.
+     **/
+    static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 

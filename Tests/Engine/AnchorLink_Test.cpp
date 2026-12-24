@@ -21,6 +21,7 @@
 
 #include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
@@ -419,4 +420,99 @@ TEST_F(AnchorLinkTest, ARenamedAnchorAdoptsTheOrphanedLinksOfTheNewName)
     other->setScriptName("Plate");
     EXPECT_EQ(other, link->getRealInput(0));
     EXPECT_EQ(stringKnob(other, kAnchorParamAnchorId), stringKnob(link, kAnchorParamAnchorId));
+}
+
+TEST(AnchorStem, StripsTheDirectoryAndTheExtension)
+{
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("/shots/sh010/plate.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate"));
+}
+
+TEST(AnchorStem, StripsFrameTokens)
+{
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.####.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate_###.dpx"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.%04d.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.%d.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.$F4.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.$F.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.1001.exr"));
+}
+
+TEST(AnchorStem, StripsATrailingVersion)
+{
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate_v003.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate.v12.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("/a/plate_v003.####.exr"));
+    EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("plate_v3.%04d.exr"));
+}
+
+TEST(AnchorStem, KeepsWhatIsNotAToken)
+{
+    EXPECT_EQ(std::string("plate_vfx"), Anchor::stemFromPath("plate_vfx.exr"));
+    EXPECT_EQ(std::string("shot010_plate"), Anchor::stemFromPath("shot010_plate.exr"));
+    EXPECT_EQ(std::string("1001"), Anchor::stemFromPath("1001"));
+}
+
+TEST_F(AnchorLinkTest, ASourceWithNoFileIsNamedAfterItsLabel)
+{
+    NodePtr constant = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(constant, nullptr);
+    constant->setScriptName("Sky");
+    ASSERT_EQ(std::string("Sky"), constant->getLabel_mt_safe());
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(constant));
+}
+
+TEST_F(AnchorLinkTest, ASourceWithAFileIsNamedAfterTheFileStem)
+{
+    NodePtr reader = createWorkingSpaceRead(std::string(NATRON_TESTS_FIXTURES_DIR "/flat-rgba-only.exr"));
+    ASSERT_NE(reader, nullptr);
+    EXPECT_EQ(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly("flat-rgba-only"), Anchor::suggestName(reader));
+}
+
+TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
+{
+    NodePtr outer = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr inner = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr elsewhere = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(outer, nullptr);
+    ASSERT_NE(inner, nullptr);
+    ASSERT_NE(elsewhere, nullptr);
+    ASSERT_NE(source, nullptr);
+    outer->setScriptName("Outer");
+    inner->setScriptName("Inner");
+    elsewhere->setScriptName("Elsewhere");
+    source->setScriptName("Sky");
+
+    source->setPosition(120., 120.);
+    source->setSize(20., 20.);
+    outer->setPosition(0., 0.);
+    outer->setSize(1000., 1000.);
+    elsewhere->setPosition(2000., 2000.);
+    elsewhere->setSize(10., 10.);
+    inner->setPosition(100., 100.);
+    inner->setSize(200., 200.);
+
+    EXPECT_EQ(std::string("Inner_Sky"), Anchor::suggestName(source));
+
+    inner->setPosition(500., 500.);
+    EXPECT_EQ(std::string("Outer_Sky"), Anchor::suggestName(source));
+
+    outer->setPosition(5000., 5000.);
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
+}
+
+TEST_F(AnchorLinkTest, ASuggestedNameIsMadeUniqueAmongTheGroupsNodes)
+{
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(source, nullptr);
+    source->setScriptName("Sky");
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
+
+    NodePtr taken = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(taken, nullptr);
+    taken->setScriptName("Sky_2");
+    EXPECT_EQ(std::string("Sky_3"), Anchor::suggestName(source));
 }

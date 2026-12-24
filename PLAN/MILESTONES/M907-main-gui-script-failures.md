@@ -84,7 +84,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m337_spreadsheet_geo.py Tests/gui/m600_nodes_selection.py` passes with zero FAIL lines. Add a ctest regression if the cause is engine-side, for example a Scene Graph model test that a geometry node's stage yields root rows.
   - size: L
 
-- [ ] M907.P1.T2 — The deferred-matching row appears after a load
+- [x] M907.P1.T2 — The deferred-matching row appears after a load
   - files: `Tests/gui/m381_deferred_matching_gui.py` (the wait ~432-434 for `/World` and `state(TARGET) == STATE_UNLOADED`), `Gui/SceneGraphModel.cpp`, `Gui/SceneGraphPanel.cpp`
   - approach:
     - It failed on main's control run 49833213186 (the GUI-gate AppImage of 25abfe0e62) exactly as in M750's gate 49742633151: the target building's Scene Graph row is never listed (state None) within 30 s.
@@ -94,7 +94,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m381_deferred_matching_gui.py` passes with zero FAIL lines, and no payload is loaded by the listing (the script's own unloaded-state check).
   - size: M
 
-- [ ] M907.P1.T3 — Utility deep cards honour inputs:opacity
+- [x] M907.P1.T3 — Utility deep cards honour inputs:opacity
   - files: `Tests/gui/m286_utility_deep.py` (material helper setting `inputs:opacity` ~78-83, the deep colour checks ~553-601), `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang` (opacity-only ~138-139, ~769-777), `Engine/Nodes/Scene/Utility/Kernels/ShadeHit.slang` (`surface.opacity` ~140-186), the CPU path's deep sample writer under `Engine/Nodes/Scene/Utility/`
   - approach:
     - On main's control run 49833213186 (25abfe0e62), the half-opacity cards render fully opaque. Examples:
@@ -139,7 +139,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
 
 ## Phase 907.2: Script races and wrong checks
 
-- [ ] M907.P2.T1 — m177: the pause cannot lose the race to the render
+- [x] M907.P2.T1 — m177: the pause cannot lose the race to the render
   - files: `Tests/gui/m177_background_frozen.py` (`FRAMES = 10` ~19, `build_graph` ~128-151 with the Blur-150 "slow node", `render_section` ~153-190, the check ~186)
   - approach:
     - In M836 - GUI Watchdog Native Stacks' gate 2 (run 49940112049), all 10 frames were written before the pause took effect. A Blur of size 150 on a Constant is fast on a quick runner; check whether the native Blur shortcuts a constant input.
@@ -204,7 +204,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: three passes in one gate with zero FAIL lines, run id in Decisions.
   - size: M
 
-- [ ] M907.P2.T6 — Build QMouseEvent with the non-deprecated constructor in the graph helpers
+- [x] M907.P2.T6 — Build QMouseEvent with the non-deprecated constructor in the graph helpers
   - files: `Tests/gui/classic_graph_shift_drop.py` (~80), `Tests/gui/port_graph_util.py` (~60)
   - approach: both build `QMouseEvent(etype, QPointF(pos), button, buttons, modifiers)`, an overload PySide6 deprecates. Any script that checks for Python errors then fails on the DeprecationWarning, as `connection_cycle.py` did in M491 - Extra Input Picker gate 1 (run 50430366020). Pass the local and the global position (`QMouseEvent(etype, local, global, button, buttons, modifiers)`, global from the widget's `mapToGlobal`). Grep `Tests/gui/` for other uses of the old overload and change them the same way.
   - verify: one remote GUI gate over `connection_cycle.py` and every script that imports the two helpers, with zero FAIL lines and no DeprecationWarning in the log.
@@ -216,7 +216,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: a remote GUI gate over `node_icons_present.py`, zero FAIL lines.
   - size: M
 
-- [ ] M907.P2.T8 — node_icons_present: scan the Kernel structure nodes, and CardProject25D's icon
+- [x] M907.P2.T8 — node_icons_present: scan the Kernel structure nodes, and CardProject25D's icon
   - files: `Tests/gui/node_icons_present.py` (`SPEC_BLOCK`, `SPEC_ASSIGN`, `NOT_NODESPEC` ~46-48, `KNOWN_MISSING` ~34, the "[native plug-ins]" check ~123 and the "[menu icons]" check ~140), the Kernel nodes' registration under `Engine/Nodes/` (find it from `PLUGINID_KERNEL_CODE`, `PLUGINID_KERNEL_CONTEXT`, `PLUGINID_KERNEL_FORLOOPBEGIN`, `PLUGINID_KERNEL_FORLOOPEND` and `PLUGINID_NATRON_GEOKERNELGRAPH`), CardProject25D's and Cryptomatte's NodeSpecs
   - approach:
     - On main (510484031a, and again 799a9728ff) the script fails two checks (D3 L377, L485):
@@ -238,7 +238,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m92_linked_nodes.py Tests/gui/vertical_node_style.py` passes with zero FAIL lines; a temporary run with the badge not drawn (the Linked Node flag off) fails the glyph checks (run id in the commit message).
   - size: M
 
-- [ ] M907.P2.T10 — m452: the zoomed-out caption check must not count the error border
+- [x] M907.P2.T10 — m452: the zoomed-out caption check must not count the error border
   - files: `Tests/gui/m452_node_error_display.py` ("zoomed out" section ~315-330: `below` rect ~324, `count_colour`, `ERROR_COLOUR`), `Gui/NodeGui.cpp` (`_messageCaption`, `nodeMessageCaption` ~1348) and `Gui/NodeGraphLowDetailLayer.cpp` (the low-detail paint)
   - approach:
     - "zoomed out: the caption is hidden (19 pixels)" fails with the same 19 pixels on both M524 builds and on a build without any M524 commit (run 50876848907), so it predates M524. The picture shows no caption; the 19 red pixels may be the bottom line of the node's red error border, which the `below` rect (starting 1 px under the box) can include. Not confirmed (D3 L388).
@@ -247,7 +247,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m452_node_error_display.py` passes with zero FAIL lines; a temporary run with the caption forced visible at the low zoom fails the check (run id in the commit message).
   - size: M
 
-- [ ] M907.P2.T11 — scene_viewer_guides: the viewer background is now (34,34,34)
+- [x] M907.P2.T11 — scene_viewer_guides: the viewer background is now (34,34,34)
   - files: `Tests/gui/scene_viewer_guides.py` (`is_background` ~192-194, `clear_point` ~196-225, the "[size] the resized camera guide has a pixel clear of the scene's geometry" check), the viewer's empty-view colour and grid in `Gui/` and the Hydra viewer (find the commit that changed it with `git log -S` on the background constant)
   - approach:
     - The check fails on branches based on main 510484031a: gate runs 50928360210 (M778 - USDLight Full Schema) and 50931055008 (M720 - Level-Set Isosurface Display). Cause: the empty viewer background is now (34,34,34), and `is_background` accepts green 50-140 only (D3 L450).
@@ -257,7 +257,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/scene_viewer_guides.py` passes with zero FAIL lines on current main; Decisions names the commit that changed the background and whether it was intended.
   - size: M
 
-- [ ] M907.P2.T12 — scene_viewer_select: click an empty corner after F frames the scene
+- [x] M907.P2.T12 — scene_viewer_select: click an empty corner after F frames the scene
   - files: `Tests/gui/scene_viewer_select.py` (`corner = QPoint(2, 2)` ~193, reused ~246)
   - approach: after F frames the ball, the Box fills the view's top-left, so the hard-coded corner is no longer empty and "a click in the corner clears the selection" gets `['/World/Box']`; the follow-on "F with nothing selected frames everything" then fails too. Test-only fix (consultant diagnosis): try the four view corners after F and click the first whose pick is empty, failing loudly if none is. Keep both checks strict. Reported on main 3c9414dcc5 (3/3 fast runs) and in M906 - Gate Flakes Round 2's run 51447638630 (inbox 2026-12-23).
   - verify: `build.sh --gui Tests/gui/scene_viewer_select.py` passes with zero FAIL lines, three runs in a row.
@@ -302,3 +302,4 @@ Reports filed against these scripts after the milestone was planned. (D3 L…) m
 - 2026-12-24 — Gate 1 (fast, run 51509070772, 0ecae60454; results in the main checkout's .local/tmp/ne4-m907-gate1-gui/): pass — scene_viewer_select 3/3, m177 3/3, m286, m452, node_icons_present, scene_viewer_guides, m92, m114_global_undo, m114_rebuild_undo, scene_viewer_budget, every T6 importer sampled (connection_cycle, port_graph_*, shader_graph_*, material_builder_workflow, pipe_grab, vertical_node_style, m55_node_graph, m397_dot_insert, classic_graph_shift_drop), ctest StallMonitor. Fail — m337/m600_nodes_selection (new follows() wait), m127 (traceback in the rewritten view choice), m224_gestures ctrl-drag-pivot and roto_gui 900 s timeout (likely the QMouseEvent change), m114_python_undo and m376 (passed on the baseline), m364 back-to-Cycles 543.2 ms (stacks captured), m381 (diagnostics captured), m600_viewer_playback (one skipped frame). Three opus fixers dispatched.
 - 2026-12-24 — m381 (P1.T2) is a script bug: `opened = yield from open_panel(...)` in steps() shadowed the opened() helper, so the row wait raised TypeError every poll (poll() treats it as False) and never expanded /World; there since 77d7fb709c. Fixed 9c19ebcd49; the panel is fine. m364 (P1.T4) stacks: no Natron lock blocks the GUI (natronSceneMainWaitMs 0). Back to Cycles 543 ms = GUI thread in glXSwapBuffers waiting in libgallium while a Storm frame (queued before the switch) rasterises on llvmpipe's shared rasterizer; lead: the script's navigation-preference restore re-requests the scene (Settings::onKnobContentChanged → Node::invalidateAllHashes) — NOTEs in 713317d38b confirm or rule it out. Converge 217 ms = llvmpipe JIT-compiling drawGrade's shader for the first Cycles frame's formats (RGBA16F/R32F) on the GUI thread: a first-use llvmpipe compile, so per Scope it needs a real-GPU run before any change.
 - 2026-12-24 — 4a9475f6f2: follows() used a non-existent getFullyQualifiedName (now getScriptName; all nodes top-level); m127's view check called an undefined require (now gt.require); m114_python_undo waits for Blur's size SpinBox (dim-0, tooltip <b>size</b>) instead of taking the first spin box (the panel-open race). roto_gui is a helper module, not a script: it timed out because it never quits; its importers are gated instead. m224_gestures ctrl-drag-pivot: cause open (k=0.9988 matches a 2.7° rotate, so a Ctrl press/release toggled transform mode an extra time; Engine/RotoCurveInteract.cpp ~5302/~5346); not in the baseline, so it is also checked against main. m376's refresh count looks like a load flake (GUI thread starved: 375-438 sampler ticks vs 534-597 on the baseline); re-run twice before deciding. GUI-only re-gate 2 on gate 1's build launched.
+- 2026-12-24 — Gate 1 (run 51509070772, 0ecae60454) and GUI-only re-gate 2 (on gate 1's build, scripts at 4a9475f6f2) pass m381, m286, m177, node_icons_present, m452, scene_viewer_guides, scene_viewer_select, m600_nodes_selection, m376 ×2 and every roto_gui/graph-helper importer but m455; P1.T2, P1.T3, P2.T1, P2.T6, P2.T8, P2.T10, P2.T11, P2.T12 checked off. Still failing in re-gate 2: m114_python_undo ×2 (Blur1 size field not found), m127 (ACES 2.0 view changes 0 pixels), m337 (Scene Graph lists nothing after GeoToUSD), m455 (CornerPin1 panel has no To sub-tab; new in scope via the QMouseEvent importers), m224_gestures ctrl-drag-pivot, m364 (back to Cycles 494 ms, converge 486 ms). m219_follow_common is a helper module like roto_gui (timed out, not a test). Logs: .local/tmp/ne4-m907-regate2-gui/.

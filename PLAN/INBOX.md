@@ -8,8 +8,6 @@
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
-- **2026-12-23 · change-request · refs M1012, F38** — from natron-executor-4. Tag follow-up row M1012 - USD Light Link Script Row Waits with Feature F38 (its script, `Tests/gui/usd_lightlink.py`, lives only on the F38 branch) and set its Epic to match M567 - USD Light Linking (E27); Deps `-`.
-
 - **2026-12-23 · test failure · refs M575 · from natron-executor-6**
   M575 - USD Restructure And Graft gate3 (run 51299782029, 10a4a6ee02): `USDGraftTest` (USDGraft_Test.cpp:763/765/767 frame values, :946 Keep Position world match) and `USDRestructureTest` (:836) failed, including the rerun; GUI `usd_restructure_graft.py` 101/102 ("the node graph is on screen"). Lane regressions from the review fixes; a fixer is on it in the lane.
 

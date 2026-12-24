@@ -1071,7 +1071,7 @@ future core work has solid ground to build on.
 | M1009 | Viewer Render Survives Input Deletion | todo | - |  | E14 |  |  | [M1009-viewer-render-survives-input-deletion.md](PLAN/MILESTONES/M1009-viewer-render-survives-input-deletion.md) |
 | M1010 | Scene Projection Lens Check Samples | todo | - |  | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
 | M1011 | SDF Viewer Display Fixes | done | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
-| M1012 | USD Light Link Script Row Waits | todo |  |  |  |  |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
+| M1012 | USD Light Link Script Row Waits | todo | - |  | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
 | M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  |  |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
 | M1014 | Blackbody Colour In The Working Space | todo |  |  |  |  |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | todo |  |  | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |

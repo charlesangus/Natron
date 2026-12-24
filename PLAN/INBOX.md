@@ -153,3 +153,7 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 ### 2026-12-24T07:17:17-05:00 — info
 - refs: none
 - Flaky tests, all passed on the serial retry in PR CI for M1028 - ICC Engine (run 51540251591, debug, 7f3e5aa3ff), which touches no USD code: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again (second run in one day, also in run 51516316964); USDTexturePaintPrepareTest timed out (BaseReadFromResidentTilesMatchesTheFile had failed at 19 s); USDTexturePaintTest timed out. For the current flakes milestone.
+
+### 2026-12-24 — change-request — node_icons_present fails on main's nodes
+- refs: none
+- `Tests/gui/node_icons_present.py` fails on F50's branch (main merged): "[menu icons] every native node's menu entry has an icon" lists EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear (F39 - Edge Extend Family) and USDMaterialSettings, USDRenderGeometrySettings (F26 - MaterialX Rendering) as iconless. Seen in M790 - Assign Prototypes gate run 51594633865. Add icons (tools/icons/src/<Node>.svg + Gui/Resources/Images/NativeNodes/<Node>.png) or drop them from the check if they are not menu nodes.

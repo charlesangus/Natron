@@ -53,6 +53,7 @@
 #include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/InstanceSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -2558,7 +2559,7 @@ USDRetimeInstances::renderScene(const SceneRenderActionArgs& args,
                 *error = tr("The External Geometry input could not be evaluated.").toStdString();
             }
 
-            return failed();
+            return false;
         };
         const std::function<bool()> geometryVaries = [this]() {
             const EffectInstancePtr input = getInput(1);

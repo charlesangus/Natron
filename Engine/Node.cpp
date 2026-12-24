@@ -6600,8 +6600,10 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
             if (inputNb != -1) {
                 _imp->deactivatedState.insert( make_pair(*it, inputNb) );
 
-                ///reconnect if inputToConnectTo is not null
-                if (inputToConnectTo) {
+                // A link names the one node it follows, so it is orphaned rather than bridged.
+                const std::string outputID = output->getPluginID();
+                const bool isLink = (outputID == PLUGINID_NATRON_LINK) || (outputID == PLUGINID_NATRON_LOCALLINK);
+                if (inputToConnectTo && !isLink) {
                     output->replaceInputInternal(inputToConnectTo, inputNb, false);
                 } else {
                     ignore_result( output->disconnectInputInternal(this, false) );

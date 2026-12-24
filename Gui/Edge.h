@@ -203,6 +203,10 @@ public:
     static const int kConnectorInputDataKey = 4;
     static const int kConnectorNodeDataKey = 5;
 
+    // Writes the kind, input number and owner name that scripts find the edge by; the owner calls
+    // it again after a rename.
+    void refreshScriptData();
+
     bool isOutputEdge() const;
 
     static QColor selectionColorWithAlpha(int alpha = 255);

@@ -279,6 +279,7 @@ Edge::Edge(const NodeGuiPtr& src,
     setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
+    refreshScriptData();
     // Above the pipes, which leave from under a node's nub or through a Dot's ring.
     setZValue(16);
 }
@@ -553,6 +554,7 @@ void
 Edge::refreshState()
 {
     refreshDataKindPen();
+    refreshScriptData();
 
     NodeGuiPtr dst = _imp->dest.lock();
     EffectInstancePtr effect = dst ? dst->getNode()->getEffectInstance() : EffectInstancePtr();
@@ -613,14 +615,19 @@ Edge::isHoverHighlighted() const
 }
 
 void
-Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+Edge::refreshScriptData()
 {
     NodeGuiPtr owner = _imp->isOutputEdge ? _imp->source.lock() : _imp->dest.lock();
     NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
-    // Set on every call: an edge built after the last call has no data yet.
     setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
     setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
     setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+}
+
+void
+Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+{
+    refreshScriptData();
     QString state;
     if (highlight == eEdgeConnectorHighlightHalo) {
         state = QString::fromUtf8("halo");

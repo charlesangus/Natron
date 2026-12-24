@@ -6093,6 +6093,12 @@ void
 NodeGui::onInternalNameChanged(const QString & s)
 {
     setNameItemHtml(_nodeLabel);
+    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+        _inputEdges[i]->refreshScriptData();
+    }
+    if (_outputEdge) {
+        _outputEdge->refreshScriptData();
+    }
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);

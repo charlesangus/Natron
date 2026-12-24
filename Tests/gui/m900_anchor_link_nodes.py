@@ -421,6 +421,8 @@ try:
         require(ok, "the viewer shows the plate (got %r)" % (gt.viewer_centre_colour(),))
         yield ("sleep", SETTLE_MS)
         reference = gt.viewer_centre_colour()
+        # connectInput refuses an input that is already connected.
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, app.getNode(link_name)), "the Viewer shows the link")
 
         def same_as_reference():

@@ -315,6 +315,38 @@ TEST_F(AnchorLinkTest, DeletingALocalLinksSourceWarnsIt)
     EXPECT_FALSE(local->hasPersistentMessage());
 }
 
+TEST_F(AnchorLinkTest, DeletingAFedSourceOrphansItsLinksInsteadOfBridgingThem)
+{
+    NodePtr constant = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(constant, nullptr);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_NE(dot, nullptr);
+    ASSERT_NE(local, nullptr);
+    ASSERT_TRUE(connect(constant, anchor));
+    ASSERT_TRUE(connect(anchor, link));
+    ASSERT_TRUE(connect(constant, dot));
+    ASSERT_TRUE(connect(dot, local));
+
+    anchor->deactivate();
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_TRUE(link->hasPersistentMessage());
+    dot->deactivate();
+    EXPECT_TRUE(local->getRealInput(0) == nullptr);
+    EXPECT_TRUE(local->hasPersistentMessage());
+
+    anchor->activate();
+    dot->activate();
+    EXPECT_EQ(anchor, link->getRealInput(0));
+    EXPECT_EQ(dot, local->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+    EXPECT_FALSE(local->hasPersistentMessage());
+}
+
 TEST_F(AnchorLinkTest, AnAnchorWithoutAnInputWarnsNothingAndADisconnectedLinkSaysSo)
 {
     NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);

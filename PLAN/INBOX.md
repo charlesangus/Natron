@@ -1,7 +1,5 @@
 ## Pending
 
-- **2026-12-23 · flake · refs M908** — from natron-executor-1. M735 - UV View Display phase-1 gate (run 51502280091, 6c9987647d): USDRenderMoonRayTest failed in shard 2 (108 s, "{sendFailed} Message send from computation failed for ProgressiveFrame"), passed on retry; the branch does not touch MoonRay or USDRender.
-
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial PR CI (run 51475635536, 079ef3430b): passed only on retry: NatronUtilityGoldenTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayTest (refs M908).
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 2 (run 51489629412, 907fb0ead8): NatronUtilityRasterPart4 passed only on retry.
 - **2026-12-23 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 1 (run 51478112986, e43571ed4c): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (36.3 s), passed on retry.

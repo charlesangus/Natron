@@ -3971,3 +3971,6 @@ Deferred review finding (PR #775, finding 7): add GUI coverage for Edge snap, Co
 ### 2026-12-23 change-request (refs M779)
 M779 - USD Light Filters gate1 (run 51460612372) failed in Dev image: check_manifest_drift.sh found moonray_lightfilters.json source commit 13cc6efb7571 instead of the pinned openmoonray 2a77213e0eb9. Stamp fixed on the lane; no test ran.
 - drained 2026-12-23 by /cat-plan: archived, fixed on the M779 lane.
+
+- **2026-12-23 · flake · refs M908** — from natron-executor-1. M735 - UV View Display phase-1 gate (run 51502280091, 6c9987647d): USDRenderMoonRayTest failed in shard 2 (108 s, "{sendFailed} Message send from computation failed for ProgressiveFrame"), passed on retry; the branch does not touch MoonRay or USDRender.
+- drained 2026-12-23 by /cat-plan: added to M908 - MoonRay First Pass Blocks Cancel evidence.

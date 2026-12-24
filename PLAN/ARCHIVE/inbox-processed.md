@@ -4006,3 +4006,7 @@ Follow-up from M779 - USD Light Filters: Storm, Cycles and Nucleon Utility ignor
 ### 2026-12-23 change-request (refs M906)
 M779 - USD Light Filters gate2 (run 51472111798, ee1d2760b8): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory and SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit failed then passed on retry. USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed both attempts (1.119 s vs < 1 s), under investigation on the lane.
 - drained 2026-12-23 by /cat-plan: added to M1015 - Gate Flakes Round 3 and, for MoonRay, M908 - MoonRay First Pass Blocks Cancel.
+
+### 2026-12-23 change-request (refs M906)
+F52 - Geometry Groups And Cleanup main-sync gate (run 51481208742, a76449ca6b): USDRenderMoonRayTest failed then passed on retry.
+- drained 2026-12-23 by /cat-plan: added to M908 - MoonRay First Pass Blocks Cancel evidence.

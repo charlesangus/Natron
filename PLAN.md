@@ -1114,6 +1114,7 @@ future core work has solid ground to build on.
 | M1052 | Renderer Capabilities And Conformance | todo | M1045, M1047, M1048, M1050, M1051 |  | E34 | F66 |  | [M1052-renderer-capabilities-and-conformance.md](PLAN/MILESTONES/M1052-renderer-capabilities-and-conformance.md) |
 | M1053 | Release Split-DWARF Symbol Bundle | todo |  |  |  |  |  | [M1053-release-split-dwarf-symbol-bundle.md](PLAN/MILESTONES/M1053-release-split-dwarf-symbol-bundle.md) |
 | M1054 | MoonRay Immediate Abort | todo |  |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
+| M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 
 # Epics
 

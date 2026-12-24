@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,7 @@
 #define kGeoUVFlattenParamRectifyGroup "rectifyGroup"
 #define kGeoUVFlattenParamEnablePins "enablePins"
 #define kGeoUVFlattenParamPins "pins"
+#define kGeoUVFlattenParamClearPins "clearPins"
 #define kGeoUVFlattenParamEnableAxisAlignment "enableAxisAlignment"
 #define kGeoUVFlattenParamAlignments "alignments"
 #define kGeoUVFlattenParamEnableLoopStraightening "enableLoopStraightening"
@@ -198,6 +200,51 @@ public:
 
     virtual ~GeoUVFlatten();
 
+    /**
+     * @brief The pins the Pins table holds, in row order. A row that does not parse has primitive
+     * -1, as it has for the cook, which ignores it.
+     **/
+    std::vector<GeoUVFlattenPinSpec> getPins() const;
+
+    // The row of the pin on vertex @p vertex of polygon number @p primitive, the last one when
+    // several rows name it, since the last wins; -1 for none.
+    int findPin(GeoIndex primitive,
+                int vertex) const;
+
+    /**
+     * @brief findPin() for vertex number @p vertex of @p detail, the geometry the pins apply to
+     * (the node's input or output, which share their topology). -1 when @p vertex is not a vertex
+     * of @p detail or no pin names it.
+     **/
+    int findPinAtVertex(const GeoDetail& detail,
+                        GeoIndex vertex) const;
+
+    /**
+     * @brief Pins vertex @p vertex of polygon number @p primitive at @p uv as one undoable edit,
+     * returning its row. A vertex already pinned has its pin moved, as by movePin(), instead of
+     * gaining a second row. -1, storing nothing, for a negative number. Main thread.
+     **/
+    int addPin(GeoIndex primitive,
+               int vertex,
+               const GeoUV& uv);
+
+    /**
+     * @brief Moves the pin of row @p row to @p uv as one undoable edit. A Reference UV moves by the
+     * same offset, so a lone pin's island keeps its turn and scale. False for no such row. Main
+     * thread.
+     **/
+    bool movePin(int row,
+                 const GeoUV& uv);
+
+    // Removes row @p row as one undoable edit; false for no such row. Main thread.
+    bool removePin(int row);
+
+    // Removes every pin as one undoable edit. Main thread.
+    void clearPins();
+
+    // The Pins table, for a view that writes live drags itself.
+    KnobRowTablePtr getPinsKnob() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -214,6 +261,9 @@ private:
     GeoUVFlattenParams readParams(double time,
                                   ViewSpec view) const;
     void updateEnabled();
+    std::list<std::vector<std::string>> pinRows() const;
+    // Stores @p rows as the Pins table in one undoable edit; nothing when they are what is stored.
+    void writePinRows(const std::list<std::vector<std::string>>& rows);
 
     GeoGroupKnobs _group;
     KnobStringWPtr _uvAttribute;
@@ -225,6 +275,7 @@ private:
     KnobStringWPtr _rectifyGroup;
     KnobBoolWPtr _enablePins;
     KnobRowTableWPtr _pins;
+    KnobButtonWPtr _clearPins;
     KnobBoolWPtr _enableAxisAlignment;
     KnobRowTableWPtr _alignments;
     KnobBoolWPtr _enableLoopStraightening;

@@ -1096,7 +1096,7 @@ future core work has solid ground to build on.
 | M1032 | Recipe Driven Exports | todo | M684, M689, M1030, M1031 |  | E29 | F64 |  | [M1032-recipe-driven-exports.md](PLAN/MILESTONES/M1032-recipe-driven-exports.md) |
 | M1033 | Output Sharpening And Final Size Preview | todo | M1026 |  | E33 | F64 |  | [M1033-output-sharpening-and-final-size-preview.md](PLAN/MILESTONES/M1033-output-sharpening-and-final-size-preview.md) |
 | M1034 | Edit Mode Rename | done | - | natron-executor-3 | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |
-| M1035 | Edit Mode Readout And Ruler | doing | M1034 | natron-executor-3 | E10 | F65 | response | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
+| M1035 | Edit Mode Readout And Ruler | doing | M1034 | natron-executor-3 | E10 | F65 |  | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
 | M1036 | Knob Label Gestures | todo | M1034 |  | E10 | F65 |  | [M1036-knob-label-gestures.md](PLAN/MILESTONES/M1036-knob-label-gestures.md) |
 | M1037 | Edit Mode Pie Menu | todo | M1034 |  | E10 | F65 |  | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |
 | M1038 | Storm Light Filters | todo | M1051 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
@@ -1232,7 +1232,6 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
-- **M1035 - Edit Mode Readout And Ruler** (natron-executor-3, 2026-12-24): mockup round 4 sent (ruler zoom per gear, rotate ruler with clockwise direction, hint levels). Approve to start building? Expert also hides the gear captions (segments stay) — keep that?
 
 
 

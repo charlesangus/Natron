@@ -37,7 +37,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
   - approach: render under Xvfb in the theme colours. (1) The hint block with a value line, for a 2D folded, a 2D locked, a colour RGBA and an int knob. (2) The ruler: a horizontal tape of ticks and numbers under a fixed needle, value above, a mark at the start value, the block below; for size, scale and generic, idle and mid-stroke, at gears ×1, ×0.1 and ×4, plus the compact widget-cursor size. (3) Gear feedback on the discs in two variants: (a) a grid on the pads and ticks on the dial whose spacing zooms with the gear, (b) a segmented arc round the rim with the active gear lit, which also works for the colour wheel and the S/T/V discs. One PNG per state.
   - verify: the PNGs exist and are sent to the user with SendUserFile, one file each.
   - size: M
-- [ ] M1035.P1.T2 — Get the user's pick and record it
+- [x] M1035.P1.T2 — Get the user's pick and record it (approved 2026-12-24)
   - files: this file (`## Decisions`)
   - approach: set `Needs: response` with an `# Open questions` item asking which gear variant to use and whether the ruler and value line are right. Iterate on T1 until approved.
   - verify: a dated approval in `## Decisions`.
@@ -97,6 +97,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — **Mockup round 4 approved (user).** The build follows build/m1035-mockup/render.py round 4 (in the m1035 worktree; scratch, kept until the milestone ships) as the visual reference, including Expert hiding the gear captions (segments stay lit).
 - 2026-12-24 — **Mockup round 3 feedback (user):** Advanced keeps the mode chips (QWERA for transform); Expert also drops the helper labels around the rulers and discs (Scale down/up etc.); the ruler visibly expands with extra ticks when geared slower and contracts when geared faster; rotate becomes a ruler instead of a dial, with an `editModeRotateClockwise` preference, on by default (up/right turns clockwise = reduces the value) (P3.T3).
 - 2026-12-24 — **Mockup round 2 feedback (user):** the gear readout under the disc and ruler gains the ×0.01 (Ctrl+Shift) segment; drop the active-gear highlight from the hint block; add a Hint Display preference with Basic / Advanced (knob name + mode hint) / Expert (knob name only) levels (P2.T2); Edit Mode stops twirling the knob open (P2.T3).
 - 2026-12-24 — **Mockup round 1 feedback (user):** gear feedback uses variant B (segmented arc with the active gear lit), adapted as needed for the scale ruler too. The numerical readout goes in its own box between the graphic and the hint block, for the discs and the ruler. Mockup revised before approval.

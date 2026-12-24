@@ -250,6 +250,8 @@ struct ViewerGL::Implementation
     QRect persistentMessageToggleRect;
     // Set by a press on the toggle, so that its release and any drag stay with the banner.
     bool persistentMessageToggleCapture = false;
+    // Whether the press a double click follows toggled the banner.
+    bool persistentMessageLastPressToggled = false;
     bool persistentMessageToggleCursorShown = false;
     bool hadCursorBeforeToggleHover = false;
     QCursor cursorBeforeToggleHover;

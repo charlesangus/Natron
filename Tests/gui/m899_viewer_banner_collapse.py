@@ -8,12 +8,19 @@ Steps:
   1. by default the banner is expanded: its height covers every wrapped line (at least one row per
      message) and its colour reaches the bottom of that height;
   2. a click on the chevron collapses it to one row, still red, while natronPersistentMessages
-     still lists all three messages;
+     still lists all three messages; the press is followed by a left drag and a middle press and
+     release before the left release, none of which may pan;
   3. while collapsed, a probe just below the one-row strip shows the image, not banner colour;
-  4. a click on the collapsed line expands it again;
-  5. with the Viewer Messages Collapsed preference on, a newly created viewer starts collapsed.
-Neither click moves the image: the viewer's pixels below the expanded banner are compared before
-and after each click.
+  4. the summary line (natronPersistentMessageLines) reads "2 warnings, 1 error — <first line> ▸";
+  5. while collapsed, disconnecting the Read drops the error from the summary and turns it yellow,
+     and reconnecting brings it back, without expanding;
+  6. a click on the collapsed line expands it again;
+  7. a double click on the chevron toggles once, to collapsed;
+  8. on a narrow viewer the summary elides the message and keeps the counts and the chevron;
+  9. a double click on the collapsed line toggles once, to expanded;
+ 10. with the Viewer Messages Collapsed preference on, a newly created viewer starts collapsed.
+No click moves the image: the viewer's pixels below the expanded banner are compared before and
+after each click, after hover moves that would carry on a pan left running.
 
 The chevron's position is not published, so it is found by hovering along the banner's first row
 until the viewer shows the pointing-hand cursor it sets over the toggle. The banner's height comes
@@ -45,6 +52,15 @@ HOVER_STEP_PX = 2
 SIGNATURE_STEP_PX = 8
 MAX_SIGNATURE_CHANGE = 0.01
 CONSTANT_COLOUR = (0.1, 0.3, 0.8, 1.0)
+NARROW_WIDTH = 260
+DRAG_STEPS = 6
+DRAG_STEP_PX = 25
+QWIDGETSIZE_MAX = 16777215
+SEPARATOR = " \u2014 "
+CHEVRON_COLLAPSED = " \u25b8"
+ELLIPSIS = "\u2026"
+FULL_COUNTS = "2 warnings, 1 error"
+WARNING_COUNTS = "2 warnings"
 
 try:
     import NatronEngine
@@ -166,6 +182,54 @@ try:
         mouse(w, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
         mouse(w, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
 
+    def hover_away(w):
+        """Plain moves over the image: a pan or zoom left running by a swallowed release would
+        move the image on these."""
+        for i in range(DRAG_STEPS):
+            hover(w, QPoint(w.width() // 2 + i * DRAG_STEP_PX // 2, w.height() - 20 - i * DRAG_STEP_PX // 2))
+
+    def click_and_drag(ptr, pos):
+        """A left press on pos, a left drag away from it, a middle press, drag and release while
+        the left is still held, then the left release."""
+        w = viewer_widget(ptr)
+        require(w is not None, "the viewer widget is still there to click")
+        hover(w, pos)
+        mouse(w, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        last = pos
+        for i in range(1, DRAG_STEPS + 1):
+            last = QPoint(pos.x() - i * DRAG_STEP_PX, pos.y() + i * DRAG_STEP_PX)
+            mouse(w, QEvent.MouseMove, last, Qt.NoButton, Qt.LeftButton)
+        both = Qt.LeftButton | Qt.MiddleButton
+        mouse(w, QEvent.MouseButtonPress, last, Qt.MiddleButton, both)
+        for i in range(1, DRAG_STEPS + 1):
+            mouse(w, QEvent.MouseMove, QPoint(last.x() + i * DRAG_STEP_PX, last.y() + i * DRAG_STEP_PX // 2), Qt.NoButton, both)
+        mouse(w, QEvent.MouseButtonRelease, last, Qt.MiddleButton, Qt.LeftButton)
+        mouse(w, QEvent.MouseButtonRelease, last, Qt.LeftButton, Qt.NoButton)
+        hover_away(w)
+
+    def double_click(ptr, pos):
+        """The sequence Qt delivers for a double click: press, release, double click, release."""
+        w = viewer_widget(ptr)
+        require(w is not None, "the viewer widget is still there to double-click")
+        hover(w, pos)
+        mouse(w, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton)
+        mouse(w, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        mouse(w, QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton)
+        mouse(w, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton)
+        hover_away(w)
+
+    def lines_of(ptr):
+        w = viewer_widget(ptr)
+        value = w.property("natronPersistentMessageLines") if w is not None else None
+        return [str(m) for m in value] if value else []
+
+    def summary_of(ptr):
+        lines = lines_of(ptr)
+        return lines[0] if len(lines) == 1 else None
+
+    def is_summary(line, counts):
+        return line is not None and (line == counts + CHEVRON_COLLAPSED or (line.startswith(counts + SEPARATOR) and line.endswith(CHEVRON_COLLAPSED)))
+
     def over_toggle(w):
         return w.cursor().shape() == Qt.PointingHandCursor
 
@@ -256,7 +320,7 @@ try:
         check(chevron.x() > BANNER_PROBE_MARGIN_X, "the chevron is past the start of the first row (x %d)" % chevron.x())
         yield ("sleep", SETTLE_MS)
         before = signature(ptr, expanded_h + 2)
-        click(ptr, chevron)
+        click_and_drag(ptr, chevron)
         ok = yield ("until", lambda: 0 < banner_height(ptr) < expanded_h, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
         collapsed_h = banner_height(ptr)
@@ -270,7 +334,7 @@ try:
         check(text >= MIN_TEXT_PIXELS, "collapsed: the summary line has light text on it (%d text pixels)" % text)
         check(len(messages) == NB_MESSAGES, "collapsed: natronPersistentMessages still lists %d messages (got %d)" % (NB_MESSAGES, len(messages)))
         change = signature_change(before, signature(ptr, expanded_h + 2))
-        check(change <= MAX_SIGNATURE_CHANGE, "the chevron click leaves the image where it was (%.1f%% of samples changed)" % (100 * change))
+        check(change <= MAX_SIGNATURE_CHANGE, "the chevron click, with a left drag and a middle press during it, leaves the image where it was (%.1f%% of samples changed)" % (100 * change))
         save(ptr, "m899_collapsed")
 
         section("below the strip")
@@ -281,9 +345,32 @@ try:
         check(not banner_like(colour_at(ptr, middle)), "collapsed: where the expanded banner was shows the image (y %d: %r)" % (middle, colour_at(ptr, middle)))
         save(ptr, "m899_below_strip")
 
+        section("summary text")
+        summary = summary_of(ptr)
+        report("NOTE collapsed lines: %r" % (lines_of(ptr),))
+        check(is_summary(summary, FULL_COUNTS), "collapsed: one line reading '%s%s<first line>%s' (%r)" % (FULL_COUNTS, SEPARATOR, CHEVRON_COLLAPSED, summary))
+        check(summary is not None and SEPARATOR in summary and len(summary.split(SEPARATOR, 1)[1]) > len(CHEVRON_COLLAPSED), "collapsed: the summary carries the first message's text (%r)" % (summary,))
+
+        section("messages change while collapsed")
+        require(merge.disconnectInput(1) is not False, "disconnect the Read from the Merge")
+        ok = yield ("until", lambda: len(messages_of(ptr)) == NB_MESSAGES - 1 and is_summary(summary_of(ptr), WARNING_COUNTS), POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+        report("NOTE without the Read: lines %r, banner height %d, colour %r" % (lines_of(ptr), banner_height(ptr), colour_at(ptr, collapsed_h // 2)))
+        check(ok, "collapsed: dropping the error leaves a '%s' summary (%r)" % (WARNING_COUNTS, summary_of(ptr)))
+        check(banner_height(ptr) == collapsed_h, "collapsed: the banner stays one row when a message goes (%d px)" % banner_height(ptr))
+        check(near(colour_at(ptr, collapsed_h // 2), YELLOW), "collapsed: warnings only, the strip is yellow (%r)" % (colour_at(ptr, collapsed_h // 2),))
+        require(merge.connectInput(1, read), "reconnect the Read to the Merge")
+        ok = yield ("until", lambda: len(messages_of(ptr)) == NB_MESSAGES and is_summary(summary_of(ptr), FULL_COUNTS), POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+        check(ok, "collapsed: a new error comes back into the summary (%r)" % (summary_of(ptr),))
+        check(banner_height(ptr) == collapsed_h, "collapsed: a new message does not expand the banner (%d px)" % banner_height(ptr))
+        check(near(colour_at(ptr, collapsed_h // 2), RED), "collapsed: with the error back, the strip is red (%r)" % (colour_at(ptr, collapsed_h // 2),))
+
         section("expand")
         w = viewer_widget(ptr)
+        before = signature(ptr, expanded_h + 2)
         click(ptr, QPoint(w.width() // 2, collapsed_h // 2))
+        hover_away(w)
         ok = yield ("until", lambda: banner_height(ptr) >= expanded_h, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
         report("NOTE re-expanded: banner height %d" % banner_height(ptr))
@@ -295,27 +382,67 @@ try:
         check(change <= MAX_SIGNATURE_CHANGE, "the collapsed-line click leaves the image where it was (%.1f%% of samples changed)" % (100 * change))
         save(ptr, "m899_reexpanded")
 
-        section("preference: new viewer starts collapsed")
-        collapsed_pref.setValue(True)
-        existing = viewer_pointers()
-        viewer2 = app.createNode("Viewer")
-        require(viewer2 is not None, "create a second Viewer")
-        viewer2.setPosition(200, 400)
-        require(viewer2.connectInput(0, merge), "the second Viewer shows the Merge")
-        ok = yield ("until", lambda: bool(viewer_pointers() - existing), POLL_TIMEOUT_S)
-        require(ok, "the second Viewer has a viewer widget")
-        ptr2 = list(viewer_pointers() - existing)[0]
-        ok = yield ("until", lambda: viewer_widget(ptr2) is not None and viewer_widget(ptr2).isVisible(), POLL_TIMEOUT_S)
-        check(ok, "the second viewer is visible")
-        ok = yield ("until", lambda: len(messages_of(ptr2)) >= NB_MESSAGES and banner_height(ptr2) > 0 and near(colour_at(ptr2, 4), RED), POLL_TIMEOUT_S)
+        section("double click on the chevron")
+        before = signature(ptr, expanded_h + 2)
+        double_click(ptr, chevron)
         yield ("sleep", SETTLE_MS)
-        new_h = banner_height(ptr2)
-        report("NOTE new viewer: banner height %d, messages %r" % (new_h, messages_of(ptr2)))
-        check(ok, "the second viewer shows the %d messages in red" % NB_MESSAGES)
-        check(0 < new_h <= MAX_ROW_HEIGHT and new_h < expanded_h, "the second viewer starts collapsed to one row (%d px)" % new_h)
-        check(not banner_like(colour_at(ptr2, new_h + 4)), "the second viewer shows the image below its strip (%r)" % (colour_at(ptr2, new_h + 4),))
-        save(ptr2, "m899_new_viewer_collapsed")
-        collapsed_pref.setValue(False)
+        report("NOTE after a double click on the chevron: banner height %d" % banner_height(ptr))
+        check(banner_height(ptr) == collapsed_h, "a double click on the chevron toggles once, to collapsed (%d px)" % banner_height(ptr))
+        change = signature_change(before, signature(ptr, expanded_h + 2))
+        check(change <= MAX_SIGNATURE_CHANGE, "the double click leaves the image where it was (%.1f%% of samples changed)" % (100 * change))
+
+        section("narrow viewer")
+        w = viewer_widget(ptr)
+        wide_lines = lines_of(ptr)
+        try:
+            w.setMaximumWidth(NARROW_WIDTH)
+            ok = yield ("until", lambda: w.width() <= NARROW_WIDTH and lines_of(ptr) != wide_lines, POLL_TIMEOUT_S)
+            yield ("sleep", SETTLE_MS)
+            summary = summary_of(ptr)
+            report("NOTE narrow (%d px): lines %r" % (w.width(), lines_of(ptr)))
+            check(ok, "narrowing the viewer rebuilds the summary line")
+            check(is_summary(summary, FULL_COUNTS), "narrow: the summary keeps the counts and the chevron (%r)" % (summary,))
+            check(summary is not None and (ELLIPSIS in summary or SEPARATOR not in summary), "narrow: the message part is elided (%r)" % (summary,))
+            check(0 < banner_height(ptr) <= MAX_ROW_HEIGHT, "narrow: the banner is still one row (%d px)" % banner_height(ptr))
+            save(ptr, "m899_narrow")
+        finally:
+            w.setMaximumWidth(QWIDGETSIZE_MAX)
+        ok = yield ("until", lambda: w.width() > NARROW_WIDTH and lines_of(ptr) == wide_lines, POLL_TIMEOUT_S)
+        check(ok, "widening the viewer again restores the summary line (%r)" % (lines_of(ptr),))
+
+        section("double click on the collapsed line")
+        yield ("sleep", SETTLE_MS)
+        before = signature(ptr, expanded_h + 2)
+        double_click(ptr, QPoint(BANNER_PROBE_MARGIN_X, collapsed_h // 2))
+        yield ("sleep", SETTLE_MS)
+        report("NOTE after a double click on the collapsed line: banner height %d" % banner_height(ptr))
+        check(banner_height(ptr) == expanded_h, "a double click on the collapsed line toggles once, to expanded (%d px vs %d px)" % (banner_height(ptr), expanded_h))
+        change = signature_change(before, signature(ptr, expanded_h + 2))
+        check(change <= MAX_SIGNATURE_CHANGE, "the double click leaves the image where it was (%.1f%% of samples changed)" % (100 * change))
+
+        section("preference: new viewer starts collapsed")
+        try:
+            collapsed_pref.setValue(True)
+            existing = viewer_pointers()
+            viewer2 = app.createNode("Viewer")
+            require(viewer2 is not None, "create a second Viewer")
+            viewer2.setPosition(200, 400)
+            require(viewer2.connectInput(0, merge), "the second Viewer shows the Merge")
+            ok = yield ("until", lambda: bool(viewer_pointers() - existing), POLL_TIMEOUT_S)
+            require(ok, "the second Viewer has a viewer widget")
+            ptr2 = list(viewer_pointers() - existing)[0]
+            ok = yield ("until", lambda: viewer_widget(ptr2) is not None and viewer_widget(ptr2).isVisible(), POLL_TIMEOUT_S)
+            check(ok, "the second viewer is visible")
+            ok = yield ("until", lambda: len(messages_of(ptr2)) >= NB_MESSAGES and banner_height(ptr2) > 0 and near(colour_at(ptr2, 4), RED), POLL_TIMEOUT_S)
+            yield ("sleep", SETTLE_MS)
+            new_h = banner_height(ptr2)
+            report("NOTE new viewer: banner height %d, messages %r" % (new_h, messages_of(ptr2)))
+            check(ok, "the second viewer shows the %d messages in red" % NB_MESSAGES)
+            check(0 < new_h <= MAX_ROW_HEIGHT and new_h < expanded_h, "the second viewer starts collapsed to one row (%d px)" % new_h)
+            check(not banner_like(colour_at(ptr2, new_h + 4)), "the second viewer shows the image below its strip (%r)" % (colour_at(ptr2, new_h + 4),))
+            save(ptr2, "m899_new_viewer_collapsed")
+        finally:
+            collapsed_pref.setValue(False)
 
     run(steps())
 except Exception:

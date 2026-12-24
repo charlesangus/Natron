@@ -1308,11 +1308,6 @@ Settings::initializeKnobsViewers()
                                       "at least Stale Cue Hold, and is never drawn during playback."));
     _viewersTab->addKnob(_staleCueStyle);
 
-    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
-    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
-    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
-    _viewersTab->addKnob(_viewerMessagesCollapsed);
-
     _staleCueDelay = AppManager::createKnob<KnobInt>(this, tr("Stale Cue Delay"));
     _staleCueDelay->setName("staleCueDelay");
     _staleCueDelay->setMinimum(0);
@@ -1328,6 +1323,11 @@ Settings::initializeKnobsViewers()
     _staleCueHold->setHintToolTip(tr("The shortest time, in milliseconds, the stale cue stays up once shown, so a render that "
                                      "finishes just after the cue appears does not make it flicker. Nothing is drawn during playback."));
     _viewersTab->addKnob(_staleCueHold);
+
+    _viewerMessagesCollapsed = AppManager::createKnob<KnobBool>(this, tr("Viewer Messages Collapsed"));
+    _viewerMessagesCollapsed->setName("viewerMessagesCollapsed");
+    _viewerMessagesCollapsed->setHintToolTip(tr("New viewers show node warnings and errors as one summary line; click it to expand."));
+    _viewersTab->addKnob(_viewerMessagesCollapsed);
 
     _autoProxyWhenScrubbingTimeline = AppManager::createKnob<KnobBool>(this, tr("Auto Proxy Scrubbing"));
     _autoProxyWhenScrubbingTimeline->setName("autoProxyScrubbing");
@@ -2218,9 +2218,9 @@ Settings::setDefaultValues()
     _checkerboardColor2->setDefaultValue(0., 2);
     _checkerboardColor2->setDefaultValue(0., 3);
     _staleCueStyle->setDefaultValue((int)eStaleCueStyleCornerDot);
-    _viewerMessagesCollapsed->setDefaultValue(false);
     _staleCueDelay->setDefaultValue(400);
     _staleCueHold->setDefaultValue(500);
+    _viewerMessagesCollapsed->setDefaultValue(false);
     _autoProxyWhenScrubbingTimeline->setDefaultValue(true);
     _autoProxyLevel->setDefaultValue(1);
     _viewerMipRounding->setDefaultValue(0);

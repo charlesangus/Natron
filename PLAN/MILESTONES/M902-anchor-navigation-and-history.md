@@ -42,7 +42,7 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
   - verify: syntax-check. Covered by P3.T1.
   - size: M
 
-- [ ] M902.P1.T2 — Jump to anchor and cycle links
+- [x] M902.P1.T2 — Jump to anchor and cycle links (c6d097dc5b)
   - files: `Engine/Anchor.h`, `Engine/Anchor.cpp` (the `jumpToAnchorOnly` knob), `Gui/NodeGraph40.cpp`, `Gui/NodeGraph35.cpp`, `Gui/ActionShortcuts.h`, `Gui/ActionShortcuts.cpp`
   - approach:
     - Add `jumpToAnchorOnly`, "Jump To Anchor Only" (default off), to Anchor.
@@ -93,3 +93,4 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-18 — A jump frames the anchor plus its upstream tree, with a per-anchor Jump To Anchor Only toggle (user).
 - 2026-12-18 — The picker lists anchors and labelled Backdrops at the current graph level only (user).
 - 2026-12-24 — Back and Forward are Alt+Left and Alt+Right in the node graph group, which has no clash. The scene breadcrumb push was dropped: "Show In Scene Graph" opens the Scene Graph panel and never moves the node graph view, so it has nothing to record. Every `centerOnItem` and `centerOnAllNodes` call pushes, including the load-time frame-all and Find Node steps.
+- 2026-12-24 — Jump To Anchor is Alt+J and Cycle Anchor Links is Alt+Shift+J, both also in the Edit menu. The cycle position comes from the selected node's index in [anchor, links sorted by y then x], so no cursor lives in NodeGraphPrivate. A jump to an anchor with Jump To Anchor Only off fits its upstream tree, clamped to zoom 1. Links and other nodes centre at zoom 1. Only regular Links in the same group are cycled.

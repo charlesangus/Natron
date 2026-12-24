@@ -960,7 +960,7 @@ future core work has solid ground to build on.
 | M880 | ncnn Inference Switch UAT Round 1 | doing | - | natron-executor-3 | E16 | F49 |  | [M880-ncnn-inference-switch-uat-round-1.md](PLAN/MILESTONES/M880-ncnn-inference-switch-uat-round-1.md) |
 | M905 | Object Select Viewer Source | todo | - |  | E16 |  |  | [M905-object-select-viewer-source.md](PLAN/MILESTONES/M905-object-select-viewer-source.md) |
 | M898 | USDRead Metrics Warning Modes | todo | - |  | E9 |  |  | [M898-usdread-metrics-warning-modes.md](PLAN/MILESTONES/M898-usdread-metrics-warning-modes.md) |
-| M899 | Collapsible Viewer Warning Banner | doing | - | natron-executor-2 | E10 | F51 | response | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
+| M899 | Collapsible Viewer Warning Banner | doing | - | natron-executor-2 | E10 | F51 | | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
 | M900 | Anchor And Link Nodes | done | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
 | M901 | Anchor-Aware Copy And Paste | doing | M900 | natron-executor-2 | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |
 | M902 | Anchor Navigation And History | doing | M900 | natron-executor-2 | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
@@ -1383,4 +1383,3 @@ future core work has solid ground to build on.
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
 
 - **M870 - Point Normals Icon** (natron-executor-2, 2026-12-24): approve the new point-normals icon (two dots with up arrows) from the display-bar screenshot, or enlarge the dots from r=1.6 to about 2–2.5 first (review finding on PR #786)?
-- **M899 - Collapsible Viewer Warning Banner** (natron-executor-2, 2026-12-24): approve the collapsed and expanded banner from the screenshots (a fresh narrow-viewer one follows)?

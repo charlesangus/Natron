@@ -34,6 +34,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 - 2026-12-24 — The scene (3D) viewer has no node warning/error banner: a tab showing a scene hides the ViewerGL and shows `SceneViewport`, which draws only its own camera warning. The Assumption's fallback ("add the same summary there") would mean building a new banner in the Hydra viewport, so it is left out here and filed as M1056 - Scene Viewer Warning Banner.
 - 2026-12-24 — A zero count is omitted from the summary ("2 errors — …"), and singular/plural are spelled out ("1 warning", "3 warnings").
 - 2026-12-24 — Review round 1 (PR #788): a double-click on the banner now toggles once, not twice, and never reaches overlays. Two fast clicks on the chevron count as one toggle. While the toggle press is held, other buttons are swallowed. The collapsed line's hit area spans the viewer width but leaves out the colour-space inset.
+- 2026-12-24 — (user) The chevron is left-aligned, collapsed and expanded. When collapsed, the banner is only wide enough for the counts (for example "2 warnings, 1 error"), not full width, and shows no message text.
 
 ## Phase 899.1: Banner
 

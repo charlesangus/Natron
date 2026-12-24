@@ -85,6 +85,14 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
   - verify: passes in the remote GUI gate (`build.sh --gui Tests/gui/m902_anchor_navigation.py`).
   - size: M
 
+## Phase 902.4: User feedback
+
+- [ ] M902.P4.T1 — Back/Forward on Alt+Z / Alt+Shift+Z; distinct Anchor and Link tiles
+  - files: `Gui/GuiApplicationManager10.cpp`, `Gui/NodeGraph25.cpp`, `Gui/AnchorGui.h`, `Gui/LinkGui.h`, `Gui/NodeGui.cpp`/`.h`, `Tests/gui/m902_anchor_navigation.py`, `Tests/gui/m900_anchor_link_nodes.py`
+  - approach: rebind the history shortcuts. Give Anchor, Link and Local Link tiles a shape and style that read as different from regular nodes at a glance, and keep them consistent with each other.
+  - verify: the GUI scripts press Alt+Z/Alt+Shift+Z; screenshots of the tiles beside a regular node, shared with the user.
+  - size: M
+
 **Verification gate:** ctest green. The remote GUI gate passes with `Tests/gui/m902_anchor_navigation.py` and M900's script. Picker screenshots are shared with the user, one file each, and OK'd. User acceptance happens at F53 - Anchors And Links' UAT.
 
 ## Decisions
@@ -95,3 +103,5 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-24 — Back and Forward are Alt+Left and Alt+Right in the node graph group, which has no clash. The scene breadcrumb push was dropped: "Show In Scene Graph" opens the Scene Graph panel and never moves the node graph view, so it has nothing to record. Every `centerOnItem` and `centerOnAllNodes` call pushes, including the load-time frame-all and Find Node steps.
 - 2026-12-24 — Jump To Anchor is Alt+J and Cycle Anchor Links is Alt+Shift+J, both also in the Edit menu. The cycle position comes from the selected node's index in [anchor, links sorted by y then x], so no cursor lives in NodeGraphPrivate. A jump to an anchor with Jump To Anchor Only off fits its upstream tree, clamped to zoom 1. Links and other nodes centre at zoom 1. Only regular Links in the same group are cycled.
 - 2026-12-24 — Find Anchor is Alt+F and Link To Anchor is Alt+Shift+A. Neither clashes, and the menus have no Alt mnemonics. The picker lists the current graph level only. Link mode lists anchors only, while Find also lists backdrops. Matching is a case-insensitive subsequence match, ranked contiguous, then prefix, then fewer gaps.
+- 2026-12-24 — (user) Back and Forward are Alt+Z and Alt+Shift+Z, replacing Alt+Left and Alt+Right.
+- 2026-12-24 — (user) Anchor and Link tiles should look more distinct from regular nodes. This is done in this milestone as task P4.T1, since M900 has merged.

@@ -81,6 +81,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/KernelCodeEdit.h"
+#include "Gui/KernelCodeWindow.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
@@ -477,6 +478,8 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
                 _kernelEdit->setExplicitHeight(node->getKnobGuiHeight(knob->getName()));
             }
             QObject::connect(_kernelEdit, SIGNAL(explicitHeightChanged(int)), this, SLOT(onKernelEditHeightChanged(int)));
+            _kernelEdit->addExpandButton();
+            QObject::connect(_kernelEdit, SIGNAL(expandRequested()), this, SLOT(onKernelExpandRequested()));
             enableRightClickMenu(_kernelEdit, 0);
             // The right-click handler reads the dimension from the object name and takes a
             // non-numeric one as 0, the only dimension a string knob has.
@@ -650,6 +653,60 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
 
 KnobGuiString::~KnobGuiString()
 {
+    if (_kernelWindow) {
+        _kernelWindow->editor()->disconnect(this);
+        delete _kernelWindow.data();
+    }
+}
+
+void
+KnobGuiString::onKernelExpandRequested()
+{
+    if (_kernelWindow) {
+        _kernelWindow->show();
+        _kernelWindow->raise();
+        _kernelWindow->activateWindow();
+
+        return;
+    }
+    KnobStringPtr knob = _knob.lock();
+    if (!knob || !_kernelEdit) {
+        return;
+    }
+    QWidget* panel = _container;
+    while (panel && !dynamic_cast<DockablePanel*>(panel)) {
+        panel = panel->parentWidget();
+    }
+    _kernelWindow = new KernelCodeWindow(shared_from_this(), panel, getGui());
+    KernelCodeEdit* popout = _kernelWindow->editor();
+    NodePtr node = getNode();
+    _kernelWindow->setWindowTitle(QString::fromUtf8(node ? node->getLabel_mt_safe().c_str() : "") + QLatin1String(": ") + QString::fromUtf8(knob->getLabel().c_str()));
+    popout->setCodeText(_kernelEdit->toPlainText());
+    syncKernelWindowState();
+    QObject::connect(_kernelEdit, &KernelCodeEdit::userTextChanged, popout, [this, popout]() {
+        popout->setCodeText(_kernelEdit->toPlainText());
+    });
+    QObject::connect(popout, &KernelCodeEdit::userTextChanged, this, [this, popout]() {
+        _kernelEdit->setCodeText(popout->toPlainText());
+    });
+    QObject::connect(popout, &KernelCodeEdit::editingFinished, this, [this, popout]() {
+        _kernelEdit->setCodeText(popout->toPlainText());
+        onTextChanged();
+    });
+    _kernelWindow->show();
+    _kernelWindow->raise();
+    _kernelWindow->activateWindow();
+}
+
+void
+KnobGuiString::syncKernelWindowState()
+{
+    if (_kernelEdit && _kernelWindow) {
+        KernelCodeEdit* popout = _kernelWindow->editor();
+        popout->setReadOnlyNatron(_kernelEdit->isReadOnlyNatron());
+        popout->setAnimation(_kernelEdit->getAnimation());
+        popout->setDirty(_kernelEdit->getDirty());
+    }
 }
 
 NodePtr
@@ -1600,6 +1657,9 @@ KnobGuiString::updateGUI(int /*dimension*/)
 
     if (_kernelEdit) {
         _kernelEdit->setCodeText(QString::fromUtf8(value.c_str()));
+        if (_kernelWindow) {
+            _kernelWindow->editor()->setCodeText(_kernelEdit->toPlainText());
+        }
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->blockSignals(true);
@@ -1720,6 +1780,7 @@ KnobGuiString::setEnabled()
 
     if (_kernelEdit) {
         _kernelEdit->setReadOnlyNatron(!b);
+        syncKernelWindowState();
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         //_textEdit->setEnabled(b);
@@ -1774,6 +1835,7 @@ KnobGuiString::reflectAnimationLevel(int /*dimension*/,
 
     if (_kernelEdit) {
         _kernelEdit->setAnimation(value);
+        syncKernelWindowState();
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         _textEdit->setAnimation(value);
@@ -1795,6 +1857,7 @@ KnobGuiString::setReadOnly(bool readOnly,
     }
     if (_kernelEdit) {
         _kernelEdit->setReadOnlyNatron(readOnly);
+        syncKernelWindowState();
     } else if (_textEdit) {
         if ( !knob->isCustomHTMLText() ) {
             _textEdit->setReadOnlyNatron(readOnly);
@@ -1811,6 +1874,7 @@ KnobGuiString::setDirty(bool dirty)
 {
     if (_kernelEdit) {
         _kernelEdit->setDirty(dirty);
+        syncKernelWindowState();
     } else if (_textEdit) {
         _textEdit->setDirty(dirty);
     } else if (_lineEdit) {
@@ -1837,6 +1901,7 @@ KnobGuiString::reflectExpressionState(int /*dimension*/,
     if (_kernelEdit) {
         _kernelEdit->setAnimation(3);
         _kernelEdit->setReadOnlyNatron(hasExpr || !isEnabled);
+        syncKernelWindowState();
     } else if (_textEdit) {
         _textEdit->setAnimation(3);
         if ( !knob->isCustomHTMLText() ) {

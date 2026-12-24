@@ -40,6 +40,7 @@
 #include "Gui/ScriptTextEdit.h"
 
 class QTimer;
+class QToolButton;
 
 NATRON_NAMESPACE_ENTER
 
@@ -94,6 +95,19 @@ public:
     void setCodeText(const QString& text);
 
     /**
+     * @brief Raises editingFinished() now when the user changed the text since the last commit.
+     **/
+    void commitNow()
+    {
+        commitIfChanged();
+    }
+
+    /**
+     * @brief Puts a button in the editor's top-right corner that raises expandRequested().
+     **/
+    void addExpandButton();
+
+    /**
      * @brief The height in pixels the user dragged the editor to, or 0 while it sizes itself to its
      * code. Setting it overrides the automatic height; 0 gives the automatic height back.
      **/
@@ -144,6 +158,13 @@ Q_SIGNALS:
     void editingFinished();
 
     /**
+     * @brief Raised when the user, not setCodeText(), changed the text.
+     **/
+    void userTextChanged();
+
+    void expandRequested();
+
+    /**
      * @brief Raised when a diagnosis changes what the editor marks. The status is
      * "Line L, column C: message", or empty when the code is clean.
      **/
@@ -153,6 +174,7 @@ Q_SIGNALS:
 
 protected:
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
+    virtual void resizeEvent(QResizeEvent* e) OVERRIDE FINAL;
     virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;
     virtual bool viewportEvent(QEvent* e) OVERRIDE FINAL;
     virtual void paintLineNumberDecoration(QPainter& painter,
@@ -163,6 +185,7 @@ protected:
 
 private:
     void updateHeight();
+    void positionExpandButton();
     void applyEditorFont();
     void commitIfChanged();
     bool autoIndentOnReturn();
@@ -195,6 +218,7 @@ private:
     bool _hasChanged;
     bool _settingText;
     int _explicitHeight;
+    QToolButton* _expandButton;
     int _matchedBracket;
     int _matchedPartner;
     KnobWidgetDnDPtr _dnd;

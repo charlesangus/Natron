@@ -48,7 +48,7 @@ try:
     from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtGui import QSyntaxHighlighter, QTextCharFormat
-    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit
+    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QToolButton
 
     held = []
 
@@ -280,6 +280,67 @@ try:
         check(editor.height() == EXPLICIT_HEIGHT, "the explicit height overrides the line count (%d)" % editor.height())
         check(wrangle.getParam("snippet").getValue() == good, "resizing and pasting leave the knob value alone")
         editor.setPlainText(good)
+        yield ("sleep", SETTLE_MS)
+
+        commit(editor)
+        ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
+        require(ok, "the knob holds the good snippet before the pop-out check (%r)" % snippet_value())
+        popout_lines = ["float popped = 1;", "@P.x += popped;"]
+        popout_text = "\n".join(popout_lines)
+
+        def popout_windows():
+            found = []
+            for w in QApplication.allWidgets():
+                try:
+                    if w.objectName() == "kernelCodeWindow" and w.isVisible():
+                        found.append(hold(w))
+                except RuntimeError:
+                    continue
+            return found
+
+        expand = [hold(b) for b in editor.findChildren(QToolButton) if b.objectName() == "kernelCodeExpand"]
+        require(len(expand) == 1, "the inline editor has one expand button")
+        check(expand[0].isVisible(), "the expand button is visible")
+        expand[0].click()
+        ok = yield ("until", lambda: len(popout_windows()) == 1, POLL_TIMEOUT_S)
+        require(ok, "the expand button opens one pop-out window")
+        yield ("sleep", SETTLE_MS)
+        popout = popout_windows()[0]
+        check(": " in popout.windowTitle() and popout.windowTitle().split(": ")[0] == wrangle.getLabel(),
+              "the pop-out title names the node and the knob (%r)" % popout.windowTitle())
+        check(popout.width() <= SCREEN_W and popout.height() <= SCREEN_H,
+              "the pop-out fits the %dx%d screen (%dx%d)" % (SCREEN_W, SCREEN_H, popout.width(), popout.height()))
+        pop_editors = [hold(e) for e in popout.findChildren(QPlainTextEdit) if e.objectName() == "kernelCodeEdit"]
+        require(len(pop_editors) == 1, "the pop-out holds one kernel code editor")
+        pop_editor = pop_editors[0]
+        check(pop_editor.toPlainText() == good, "the pop-out starts with the knob's text")
+        type_lines(pop_editor, popout_lines)
+        yield ("sleep", SETTLE_MS)
+        check(editor.toPlainText() == popout_text, "the inline editor follows the pop-out (%r)" % editor.toPlainText())
+        check(snippet_value() == good, "typing in the pop-out does not change the knob (%r)" % snippet_value())
+        shot("m954-popout.png")
+
+        commit(pop_editor)
+        ok = yield ("until", lambda: snippet_value() == popout_text, POLL_TIMEOUT_S)
+        check(ok, "Ctrl+Enter in the pop-out commits the knob (%r)" % snippet_value())
+        check(editor.toPlainText() == popout_text, "the inline editor shows the committed text")
+        check(pop_editor.toPlainText() == popout_text, "the pop-out keeps the committed text")
+
+        undo = button_with_tip(panel, "Undo the last change")
+        require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled after the pop-out edit")
+        undo.click()
+        ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
+        check(ok, "one undo reverts the pop-out edit (%r)" % snippet_value())
+        ok = yield ("until", lambda: editor.toPlainText() == good and pop_editor.toPlainText() == good, POLL_TIMEOUT_S)
+        check(ok, "both editors follow the undone value")
+
+        expand[0].click()
+        yield ("sleep", SETTLE_MS)
+        check(len(popout_windows()) == 1, "pressing expand again keeps one pop-out window (%d)" % len(popout_windows()))
+
+        close_all_panels()
+        ok = yield ("until", lambda: len(popout_windows()) == 0, POLL_TIMEOUT_S)
+        check(ok, "closing the panel closes the pop-out window")
         yield ("sleep", SETTLE_MS)
 
         project = os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", os.getcwd()), PROJECT_NAME)

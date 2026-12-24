@@ -35,10 +35,12 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QHelpEvent>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QList>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStyle>
@@ -46,6 +48,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QTextCursor>
 #include <QTextEdit>
 #include <QTimer>
+#include <QToolButton>
 #include <QToolTip>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
@@ -213,6 +216,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _hasChanged(false)
     , _settingText(false)
     , _explicitHeight(0)
+    , _expandButton(0)
     , _matchedBracket(-1)
     , _matchedPartner(-1)
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
@@ -227,6 +231,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
         if (!_settingText) {
             _hasChanged = true;
+            Q_EMIT userTextChanged();
         }
         if (!_effect.expired() && !isReadOnly()) {
             _diagnosisTimer->start();
@@ -778,6 +783,58 @@ KernelCodeEdit::setCodeText(const QString& text)
     cursor.setPosition(qMin(selectionEnd, size), QTextCursor::KeepAnchor);
     setTextCursor(cursor);
     verticalScrollBar()->setValue(scroll);
+}
+
+void
+KernelCodeEdit::addExpandButton()
+{
+    if (_expandButton) {
+        return;
+    }
+    _expandButton = new QToolButton(this);
+    _expandButton->setObjectName(QString::fromUtf8("kernelCodeExpand"));
+    _expandButton->setToolTip(tr("Open the editor in its own window."));
+    _expandButton->setAutoRaise(true);
+    _expandButton->setFocusPolicy(Qt::NoFocus);
+    _expandButton->setCursor(Qt::ArrowCursor);
+    const int size = 14;
+    const qreal ratio = devicePixelRatioF();
+    QPixmap pixmap(QSize(size, size) * ratio);
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPen pen(palette().color(QPalette::Text), 1.4);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(size - 2, 2), QPointF(size - 6, 2));
+        painter.drawLine(QPointF(size - 2, 2), QPointF(size - 2, 6));
+        painter.drawLine(QPointF(size - 2, 2), QPointF(6, size - 6));
+        painter.drawLine(QPointF(2, size - 2), QPointF(2, size - 6));
+        painter.drawLine(QPointF(2, size - 2), QPointF(6, size - 2));
+    }
+    _expandButton->setIcon(QIcon(pixmap));
+    _expandButton->setIconSize(QSize(size, size));
+    QObject::connect(_expandButton, &QToolButton::clicked, this, &KernelCodeEdit::expandRequested);
+    _expandButton->show();
+    positionExpandButton();
+}
+
+void
+KernelCodeEdit::positionExpandButton()
+{
+    if (_expandButton) {
+        const int scrollBar = verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0;
+        _expandButton->move(width() - _expandButton->sizeHint().width() - scrollBar - frameWidth() - 2, frameWidth() + 2);
+        _expandButton->raise();
+    }
+}
+
+void
+KernelCodeEdit::resizeEvent(QResizeEvent* e)
+{
+    LineNumberedPlainTextEdit::resizeEvent(e);
+    positionExpandButton();
 }
 
 void

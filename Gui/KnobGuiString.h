@@ -35,6 +35,7 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QMimeData>
 #include <QObject>
+#include <QPointer>
 #include <QStyledItemDelegate>
 #include <QTextEdit>
 CLANG_DIAG_ON(deprecated)
@@ -58,6 +59,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class KernelCodeEdit;
+class KernelCodeWindow;
 class KernelCodeResizeHandle;
 
 class AnimatingTextEdit
@@ -233,6 +235,9 @@ public Q_SLOTS:
     /// if the knob is kernel code
     void onKernelEditHeightChanged(int height);
 
+    /// if the knob is kernel code
+    void onKernelExpandRequested();
+
     ///if the knob is multiline
     void onCurrentFontChanged(const QFont & font);
 
@@ -282,6 +287,8 @@ private:
 
     virtual bool shouldAddStretch() const OVERRIDE { return false; }
 
+    void syncKernelWindowState();
+
     virtual void createWidget(QHBoxLayout* layout) OVERRIDE FINAL;
     virtual void _hide() OVERRIDE FINAL;
     virtual void _show() OVERRIDE FINAL;
@@ -323,6 +330,7 @@ private:
     AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
     KernelCodeEdit* _kernelEdit; //< if kernel code
     KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
+    QPointer<KernelCodeWindow> _kernelWindow; //< the pop-out of _kernelEdit while open
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;
     QFontComboBox* _fontCombo;

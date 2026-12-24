@@ -31,9 +31,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -535,4 +539,248 @@ TEST(SceneStageStop, AStopBeforeSyncLeavesThePayloadUnchanged)
     EXPECT_FALSE(stage.isSyncedTo(other));
     EXPECT_TRUE(stage.sync(other));
     EXPECT_TRUE(stage.isSyncedTo(other));
+}
+
+namespace {
+typedef std::chrono::steady_clock Clock;
+
+const std::chrono::milliseconds kCancelBound(500);
+// Twice the bound, so that an abort lands well inside the build however the machine's speed varies.
+const std::chrono::milliseconds kMinCompose(1000);
+const std::chrono::milliseconds kAbortAfter(20);
+const std::chrono::seconds kTimeout(120);
+const int kFirstArcs = 1024;
+const int kMaxArcs = 1 << 19;
+const int kGeosPerArc = 4;
+
+long long
+toMs(Clock::duration duration)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+}
+
+bool
+waitUntil(const std::function<bool()>& condition)
+{
+    const Clock::time_point deadline = Clock::now() + kTimeout;
+
+    while (!condition()) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    return true;
+}
+
+// In-memory /World/P_<i> prims, each with a payload arc to its own prim of one content layer, as
+// many as it takes for a LoadAll stage to compose them in at least kMinCompose on this machine.
+class SlowPayloads {
+public:
+    static const SlowPayloads& get()
+    {
+        // Leaked: its layers must not be destroyed after OpenUSD's own statics.
+        static const SlowPayloads* payloads = new SlowPayloads;
+
+        return *payloads;
+    }
+
+    ScenePayload payload;
+    int arcs;
+    Clock::duration composeTime;
+
+    std::string describe() const
+    {
+        std::ostringstream text;
+
+        text << arcs << " payload arcs compose in " << toMs(composeTime) << " ms, under the " << kMinCompose.count()
+             << " ms the abort tests need to abort mid-build";
+
+        return text.str();
+    }
+
+    // Whether stage composes every arc's payload.
+    ::testing::AssertionResult isComplete(const PXR_NS::UsdStageRefPtr& stage) const
+    {
+        if (!stage) {
+            return ::testing::AssertionFailure() << "no stage";
+        }
+        for (int i : { 0, arcs / 2, arcs - 1 }) {
+            const std::string path = "/World/P_" + std::to_string(i);
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+            if (!prim || !prim.IsLoaded()) {
+                return ::testing::AssertionFailure() << path << " is not loaded";
+            }
+            if (!stage->GetPrimAtPath(PXR_NS::SdfPath(path + "/Geo_" + std::to_string(kGeosPerArc - 1)))) {
+                return ::testing::AssertionFailure() << path << " lacks its payload's prims";
+            }
+        }
+
+        return ::testing::AssertionSuccess();
+    }
+
+private:
+    SlowPayloads()
+        : arcs(kFirstArcs)
+        , composeTime(Clock::duration::zero())
+    {
+        for (U64 attempt = 1;; ++attempt) {
+            author(attempt);
+            const Clock::time_point start = Clock::now();
+            {
+                SceneStage stage(PXR_NS::UsdStage::LoadAll);
+                stage.sync(payload);
+                composeTime = Clock::now() - start;
+            }
+            if ((composeTime >= kMinCompose) || (arcs >= kMaxArcs)) {
+                break;
+            }
+            arcs *= 2;
+        }
+    }
+
+    void author(U64 attempt)
+    {
+        _content = PXR_NS::SdfLayer::CreateAnonymous("slow_content.usda");
+        _root = PXR_NS::SdfLayer::CreateAnonymous("slow_root.usda");
+        {
+            PXR_NS::SdfChangeBlock block;
+            const PXR_NS::SdfPrimSpecHandle world = PXR_NS::SdfPrimSpec::New(_root, "World", PXR_NS::SdfSpecifierDef, "Xform");
+            for (int i = 0; i < arcs; ++i) {
+                const std::string name = "P_" + std::to_string(i);
+                const PXR_NS::SdfPrimSpecHandle target = PXR_NS::SdfPrimSpec::New(_content, name, PXR_NS::SdfSpecifierDef, "Xform");
+                for (int g = 0; g < kGeosPerArc; ++g) {
+                    const PXR_NS::SdfPrimSpecHandle geo = PXR_NS::SdfPrimSpec::New(target, "Geo_" + std::to_string(g), PXR_NS::SdfSpecifierDef, "Cube");
+                    const PXR_NS::SdfAttributeSpecHandle size = PXR_NS::SdfAttributeSpec::New(geo, "size", PXR_NS::SdfValueTypeNames->Double);
+                    size->SetDefaultValue(PXR_NS::VtValue(1. + g));
+                }
+                const PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfPrimSpec::New(world, name, PXR_NS::SdfSpecifierDef, "Xform");
+                prim->GetPayloadList().Prepend(PXR_NS::SdfPayload(_content->GetIdentifier(), PXR_NS::SdfPath("/" + name)));
+            }
+        }
+        payload = SceneOps::appendLayer(ScenePayload(), _root, 0x9650000 + attempt);
+    }
+
+    PXR_NS::SdfLayerRefPtr _content;
+    PXR_NS::SdfLayerRefPtr _root;
+};
+
+std::function<bool()>
+abortingAt(Clock::time_point when)
+{
+    return [when]() { return Clock::now() >= when; };
+}
+
+bool
+neverAborted()
+{
+    return false;
+}
+} // anonymous namespace
+
+TEST(SceneQueryPoolAbort, AbortReturnsWithinBound)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    const Clock::time_point abortAt = Clock::now() + kAbortAfter;
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(abortAt));
+    const long long latency = toMs(Clock::now() - abortAt);
+
+    EXPECT_TRUE(lease.wasAborted());
+    EXPECT_FALSE(lease.isValid());
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_LE(latency, kCancelBound.count()) << "borrow() returned " << latency << " ms after the abort";
+    EXPECT_EQ(pool.getNumBuilding(), 1u) << "the build was over before the abort: " << slow.describe();
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+}
+
+TEST(SceneQueryPoolAbort, AbandonedBuildIsPooled)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_TRUE(waitUntil([&pool]() { return pool.getNumBuilding() == 0; })) << "the abandoned build never finished";
+    EXPECT_EQ(pool.getNumIdle(), 1u);
+
+    const Clock::time_point start = Clock::now();
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, neverAborted);
+    const long long took = toMs(Clock::now() - start);
+
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_FALSE(lease.wasAborted());
+    EXPECT_TRUE(slow.isComplete(lease.getStage()));
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+    EXPECT_EQ(pool.getNumIdle(), 0u);
+    EXPECT_LT(took, kCancelBound.count()) << "taking the pooled stage took " << took << " ms";
+}
+
+TEST(SceneQueryPoolAbort, LaterBorrowerAdoptsAbandonedBuild)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_EQ(pool.getNumBuilding(), 1u) << "the build was over before the second borrow: " << slow.describe();
+
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, neverAborted);
+
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_FALSE(lease.wasAborted());
+    EXPECT_TRUE(slow.isComplete(lease.getStage()));
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+    EXPECT_EQ(pool.getNumBuilding(), 0u);
+}
+
+TEST(SceneQueryPoolAbort, LiveBorrowersBuildInParallel)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+
+    struct Outcome {
+        bool valid = false;
+        bool complete = false;
+        bool waited = false;
+        PXR_NS::UsdStage* stage = nullptr;
+        std::string error;
+    };
+    Outcome outcomes[2];
+    std::atomic<int> borrowed(0);
+    // Each holds its lease until both have one, so neither can take the other's stage once given back.
+    const std::function<void(Outcome*)> borrowOne = [&pool, &slow, &borrowed](Outcome* outcome) {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &outcome->error, neverAborted);
+        outcome->valid = lease.isValid();
+        outcome->complete = outcome->valid && slow.isComplete(lease.getStage());
+        outcome->stage = lease.getStage().operator->();
+        ++borrowed;
+        outcome->waited = waitUntil([&borrowed]() { return borrowed.load() == 2; });
+    };
+    std::thread first(borrowOne, &outcomes[0]);
+    std::thread second(borrowOne, &outcomes[1]);
+    first.join();
+    second.join();
+
+    for (const Outcome& outcome : outcomes) {
+        EXPECT_TRUE(outcome.valid) << outcome.error;
+        EXPECT_TRUE(outcome.complete);
+        EXPECT_TRUE(outcome.waited);
+    }
+    EXPECT_NE(outcomes[0].stage, outcomes[1].stage);
+    EXPECT_EQ(pool.getNumBuildsStarted(), 2u);
+    EXPECT_EQ(pool.getNumIdle(), 2u);
 }

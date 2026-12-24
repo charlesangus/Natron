@@ -42,7 +42,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: the five PNGs exist, are 128x128 and pass the `recentre_icons.py --check` run; the 24 px montage is looked at; the specs compile.
   - size: M
 
-- [ ] M825.P1.T3 — Channel, Time, Loop, IO and passthrough icons
+- [x] M825.P1.T3 — Channel, Time, Loop, IO and passthrough icons (81f265361e)
   - files: new `tools/icons/src/{AddLayers,RemoveLayers,Shuffle,ShuffleCopy,Read,AppendClip,LoopBegin,LoopEnd,TypedPassthrough}.svg`; matching PNGs in `Gui/Resources/Images/NativeNodes/`; `Engine/Nodes/Channel/AddLayers.h`, `Engine/Nodes/Channel/RemoveLayers.h`, `Engine/Nodes/Channel/Shuffle.h` (two specs), `Engine/Nodes/IO/NativeRead.h`, `Engine/Nodes/Time/AppendClip.h`, `Engine/Nodes/Loop/LoopBegin.h`, `Engine/Nodes/Loop/LoopEnd.h`, `Engine/Nodes/TypedPassthrough.h`; `tools/icons/src/SOURCES.txt`
   - approach: AddLayers and RemoveLayers share a stacked-layers base (Lucide `layers`) with a plus and a minus; Shuffle is two crossing arrows over three channel bars, ShuffleCopy the same with a copy corner; Read is a film frame with an arrow into the node (after Lucide `file-play` or `log-in`); AppendClip is two clips end to end with an arrow; LoopBegin and LoopEnd are the circular arrow already used by GeoSolverBegin/GeoSolverEnd (after Lucide `repeat`) with an opening or closing bracket, so the pair reads as a pair and not as the geometry solver; TypedPassthrough is a straight arrow through a bracket. Spec edit and render as in M825.P1.T1; both `Shuffle.h` specs get their own line.
   - verify: nine PNGs exist, 128x128, pass the centring check; the 24 px montage is looked at, with the pair icons clearly related and not identical to GeoSolverBegin/End; the specs compile.

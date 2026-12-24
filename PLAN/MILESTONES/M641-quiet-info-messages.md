@@ -44,6 +44,7 @@
 **Verification gate:** full build and ctest green; GUI script `Tests/gui/m641_quiet_info_messages.py` passes under Xvfb; no informational dialog appears during a GUI check that cooks USDToGeo and USDRender.
 
 ## Decisions
+- 2026-12-24 — Review round 1 (PR #790): moving the 16 info sites to `setQuietInfoMessage` dropped the destroyed/silent-node guards, group forwarding and the OFX null/identity guards. Reverted them to `setPersistentMessage(eMessageTypeInfo)`; `postPersistentMessage` stores info quietly and `setQuietInfoMessage` now forwards to it — one guarded path (460bf9cd70). The site list in build/m641/info-audit.md still names the sites, but they are no longer edited. The GUI branch is unreachable from gtests (always background), so the GUI script carries the regression check.
 - 2026-12-24 — `Node::getPersistentMessage` appends to its out-param (upstream contract); every product caller passes a fresh string, so it stays as is. The gtest that reused one string was fixed instead (b014793f0d).
 
 - 2026-12-24 — Audit (PM, from implementer): 16 direct info sites moved to the quiet info message; 8 runtime-typed sites (loops, solvers, Raw, Cryptomatte, Precomp, GeoKernelGraph inner) are covered by T3's postPersistentMessage change. USDRender already used setQuietInfoMessage. ParticleSolverEnd.cpp:1585 posts a body error as info, a candidate to raise to a warning later.

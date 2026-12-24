@@ -15,3 +15,4 @@ Fix the `Tests/gui/scene_projection_delegates.py` timing flake "Lens None shows 
 ## Decisions
 
 - 2026-12-24 — b925a35709: each compared picture waits for refine convergence (drawn == rendered samples) with the viewer's maxSamples at 16 for the lens section; 12-cell limit unchanged. Gate: GUI-only ×10 on F34 run 51047139916 (run 51630669236): 10/10 pass, 100/0 each; Cycles and MoonRay all three pictures at 16 of 16, 0 cells changed.
+- 2026-12-24: review round 1 (PR #805) fixes broke Storm (non-progressive: no samples, no restart count); 35d6c76319 makes a non-progressive picture done once drawn, relying on the cell comparison. GUI-only x3 (run 51655229905) 3/3 PASS. Merged into the F34 branch as a1e3a9806b without PR CI (test-script-only diff; own gate stands in, the Feature PR runs full CI).

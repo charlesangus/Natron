@@ -257,6 +257,12 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/scene_viewer_guides.py` passes with zero FAIL lines on current main; Decisions names the commit that changed the background and whether it was intended.
   - size: M
 
+- [ ] M907.P2.T12 — scene_viewer_select: click an empty corner after F frames the scene
+  - files: `Tests/gui/scene_viewer_select.py` (`corner = QPoint(2, 2)` ~193, reused ~246)
+  - approach: after F frames the ball, the Box fills the view's top-left, so the hard-coded corner is no longer empty and "a click in the corner clears the selection" gets `['/World/Box']`; the follow-on "F with nothing selected frames everything" then fails too. Test-only fix (consultant diagnosis): try the four view corners after F and click the first whose pick is empty, failing loudly if none is. Keep both checks strict. Reported on main 3c9414dcc5 (3/3 fast runs) and in M906 - Gate Flakes Round 2's run 51447638630 (inbox 2026-12-23).
+  - verify: `build.sh --gui Tests/gui/scene_viewer_select.py` passes with zero FAIL lines, three runs in a row.
+  - size: S
+
 **Phase 907.2 gate:** one remote GUI gate over m177 (×3), m127, m600, scene_viewer_budget, m376 (×3), node_icons_present, m92_linked_nodes, m452_node_error_display, scene_viewer_guides and every script P2.T4 changed, zero FAIL lines.
 
 **Verification gate:** a full remote gate with `--gui` over every script in this milestone, plus the new ctests, with zero FAIL lines; PR CI (debug, release) green. UI screenshots are not needed (no visible UI change), unless P1.T1 or P1.T4 changes what a panel shows.

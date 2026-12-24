@@ -27,7 +27,7 @@ WATCHDOG_S = 300
 SETTLE_MS = 500
 RENDER_MS = 2000
 POLL_TIMEOUT_S = 20.0
-PLUGIN_CHECKER = "net.sf.openfx.CheckerBoardPlugin"
+PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_DIRBLUR = "DirBlur"
 PLUGIN_GODRAYS = "GodRays"
 

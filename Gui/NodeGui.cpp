@@ -1114,6 +1114,9 @@ NodeGui::buildPanel(bool reselect)
         // Closed or minimized while it waited: reopening installs it.
         if (!self->isSettingsPanelVisible()) {
             self->_panelViewerStepPending = false;
+            if (self->_graph && self->_graph->getGui()) {
+                setViewerTabsPanelReady(self->_graph->getGui(), true);
+            }
 
             return;
         }

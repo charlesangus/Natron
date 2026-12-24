@@ -1,0 +1,1 @@
+slang_add_kernel(fluid2dshade Kernels/fluid2dshade.slang ENTRY fluid2dshade_main REGISTRY NatronGpu)

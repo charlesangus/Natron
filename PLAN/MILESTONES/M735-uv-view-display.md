@@ -68,7 +68,7 @@ Code (2026-12-03):
   - verify: build passes; M734's GUI script still passes.
   - size: L
 
-- [ ] M735.P1.T3 — UV mode GUI script
+- [x] M735.P1.T3 — UV mode GUI script
   - files: `Tests/gui/m735_uv_view.py`
   - approach: view a GeoPrimitive grid with GeoUVProject, switch to UV, grab the viewport and check the
     wireframe covers tile 1001 (pixel probe), switch UV Attribute, frame; view a USD mesh with `st`.

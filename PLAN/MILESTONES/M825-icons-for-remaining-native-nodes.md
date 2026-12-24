@@ -60,7 +60,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: the PNG exists, is 128x128 and passes `recentre_icons.py --check`; the 24 px montage is looked at; the spec compiles.
   - size: M
 
-- [ ] M825.P1.T6 — CardProject25D and texture-paint icons
+- [x] M825.P1.T6 — CardProject25D and texture-paint icons (69c0481e2f)
   - files: new `tools/icons/src/{CardProject25D,USDTexturePaint,USDLayerTexturePaint}.svg`; matching PNGs in `Gui/Resources/Images/NativeNodes/`; each node's `kNodeSpec` (`git grep -ln '"CardProject25D"\|"USDTexturePaint"\|"USDLayerTexturePaint"' Engine` for the spec headers); `tools/icons/src/SOURCES.txt`
   - approach: these three joined `KNOWN_MISSING` after planning: CardProject25D from F25, and the two texture-paint nodes from F11 - Texture Painting. CardProject25D is a card or plane with a projection frustum. USDTexturePaint is a brush over a UV-checker square. USDLayerTexturePaint is the same brush over stacked layers, so the pair reads as related. Match the style of the existing Scene/USD node icons. Spec edit and render as in M825.P1.T1.
   - verify: three PNGs exist, 128x128, and pass the centring check; the 24 px montage is looked at; the specs compile.

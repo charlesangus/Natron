@@ -44,6 +44,7 @@ Status values:
 | OIIO header and Raw decode caches | Engine/Nodes/IO/OiioReadSupport.cpp:63, Engine/Nodes/IO/RawDecodeSupport.cpp:78 | (path, `FileIdentity`), pinned to the stamp until Reload | [node-private.md](cache-invalidation/node-private.md) | N3 fixed in M260 |
 | StageGpuShaderGate | Engine/Nodes/Image/StagePlan.h:415 | Device tag, entry and source | [node-private.md](cache-invalidation/node-private.md) | G2 fixed in M260 |
 | Other node-private caches (CurveTablesCache, NativeRead listings, NativeWrite read-back, RawDemosaic memos, AddLayers signature, USDTransform matches, DeepRead layers, IErodeDilate) | Engine/Nodes | Content hash or file identity; see the doc | [node-private.md](cache-invalidation/node-private.md) | covered (CurveTablesCache inherits E1) |
+| ICC cubes, bake service, display processors with a tail | `IccBakeService` Engine/Icc/IccBakeService.cpp; `ProjectColorManagement::_displayTailLru` Engine/ProjectColorManagement.cpp | `IccCube::key()` (profile content hashes, intents, black point compensation, grid size); plain key plus `DisplayTail::key()` | [icc.md](cache-invalidation/icc.md) | covered (known limits: GPU pipelines of old tails are not evicted; no viewer applies a tail yet; HDR views are not refused) |
 
 ## Stress tests
 

@@ -244,9 +244,12 @@ struct LastChief
 
 // The rays a task's search may trace before it reports no chief ray and leaves the point to the
 // CPU's sampler. A search that reaches its point ends inside this even at the edge of a wide
-// anamorphic lens's image circle, while giving up on a point past the edge can take 100000, one after
-// another in one thread: long enough to hold up the device, or have the driver reset it.
+// anamorphic lens's image circle, while giving up on a point past the edge can take tens of
+// thousands, one after another in one thread: long enough to hold up the device, or have the driver
+// reset it.
 static const uint kChiefTraces = 8192;
+// The sampler's walkOut() gives up below this step.
+static const double kMinWalkStep = 1.0l / 256.0l;
 
 bool searchSpent(LastChief lastChief)
 {
@@ -360,7 +363,7 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, inout LastChief la
     double tn = 1.0l;
     double walkStep = 0.5l;
     bool reached = false;
-    for (int k = 0; k <= 32 && !reached && !searchSpent(lastChief); ++k) {
+    for (int k = 0; k <= 32 && !reached && walkStep >= kMinWalkStep && !searchSpent(lastChief); ++k) {
         const bool solved = chiefAt(tn < 1.0l ? from + tn * (X - from) : X, zObj, wavelength, turn, lastChief, hImg, frontX);
         if (k == 0) {
             reached = solved;

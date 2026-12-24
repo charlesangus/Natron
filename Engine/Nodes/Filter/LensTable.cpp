@@ -1888,10 +1888,13 @@ namespace LensTrace {
             // both paraxial pupils, and only a narrow fan of slopes from a wide object point traces at
             // all: no start reaches it from a solver step's length away. Walking the object point out
             // from the last solved one in shorter steps, each solve starting from the one before, keeps
-            // every start inside that fan. solveAt(t) solves the point a fraction t of the way.
+            // every start inside that fan. solveAt(t) solves the point a fraction t of the way. An object
+            // point no ray leaves would otherwise halve the step to nothing, at every halving of the
+            // caller's own step, so a walk that needs steps under kMinWalkStep has failed.
+            constexpr double kMinWalkStep = 1. / 256.;
             const auto walkOut = [](const auto& solveAt) -> bool {
                 double t = 0., step = 0.5;
-                for (int k = 0; k < 32 && t < 1.; ++k) {
+                for (int k = 0; k < 32 && t < 1. && step >= kMinWalkStep; ++k) {
                     const double tn = std::min(1., t + step);
                     if (solveAt(tn)) {
                         t = tn;

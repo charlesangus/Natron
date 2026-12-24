@@ -74,7 +74,7 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTableGpu 1200
     # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
-    # slowest 175 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
+    # slowest about 100 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
     # shards that run side by side slow each other down as well.
     Bundled0/OpticsPatentLensBake 1200
     Bundled1/OpticsPatentLensBake 1200

@@ -89,6 +89,7 @@ struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
+struct SceneStretchOverrides;
 struct GeoDisplayOptions;
 struct GeoVisualiserPaint;
 struct GeoLabelPaint;
@@ -629,7 +630,14 @@ public:
     };
     DrawFilterStats getDrawFilterStats() const;
 
-    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    /**
+     * @brief Display overrides the stretch heat map colours meshes with, which win over the stage
+     * editor's at the paths they share; null shows the editor's alone again. Never reaches a
+     * layer or a render. Any thread.
+     **/
+    void setStretchOverrides(const std::shared_ptr<const SceneStretchOverrides>& overrides);
+
+    // The gprims the display overrides colour in the draw that shows the view, by path.
     std::vector<std::string> getShownOverridePaths() const;
     std::size_t getShownOverrideCount() const;
 
@@ -2635,8 +2643,11 @@ private:
     void paintOverlay(QPainter& painter);
     // What the view shows in UV mode, in place of the scene.
     void paintUV();
-    // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed.
+    // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed;
+    // in UV mode, and in 3D while a stretch heat map is shown.
     void refreshUVSource();
+    // Colours the meshes in 3D from the uv layouts read, off the main thread, while a stretch heat map is shown.
+    void refreshStretchOverrides();
     void publishUVState();
     // Fetches the chosen input's image again, off the main thread, when its node, the frame, the display transform or its upstream changed.
     void refreshUVTexture();

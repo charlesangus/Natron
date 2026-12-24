@@ -16,6 +16,9 @@ GeoUVProject (uv2) into Viewer1. Then it:
     (Off, Area, Angle) colours the faces in UV mode and Off clears them;
   - presses F and checks the view was reframed on the tiles;
   - leaves UV mode and checks 3D renders again;
+  - in 3D (shaded), with the polar projection again, checks the Stretch button is enabled, that Stretch
+    Area colours the mesh at the view's centre (and the shown display overrides list it) and Off
+    restores the centre's colour within a tolerance and drops the overrides;
   - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
   - views a GeoScatter point cloud without uv and checks the tiles are empty and the view still lives.
 
@@ -46,6 +49,7 @@ PROBE_U = 0.4
 PROBE_V = 0.3
 PROBE_RADIUS = 4
 RED_MARGIN = 60
+RESTORE_TOLERANCE = 16
 GRID_FACES = 4
 MIN_WIRE_PIXELS = 40
 MAX_STRAY_PIXELS = 0
@@ -265,6 +269,33 @@ try:
                     sums[2] += c.blue()
                     count += 1
         return [n / max(count, 1) for n in sums]
+
+    def centre_colour():
+        """The mean screen colour of a small square at the view's centre."""
+        view_widget = view()
+        origin = view_widget.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        x = view_widget.width() // 2
+        y = view_widget.height() // 2
+        sums = [0, 0, 0]
+        count = 0
+        for yy in range(y - PROBE_RADIUS, y + PROBE_RADIUS + 1):
+            for xx in range(x - PROBE_RADIUS, x + PROBE_RADIUS + 1):
+                c = image.pixelColor(origin.x() + xx, origin.y() + yy)
+                sums[0] += c.red()
+                sums[1] += c.green()
+                sums[2] += c.blue()
+                count += 1
+        return [n / max(count, 1) for n in sums]
+
+    def chroma(colour):
+        return max(colour) - min(colour)
+
+    def colour_distance(a, b):
+        return max(abs(x - y) for x, y in zip(a, b))
+
+    def override_prims():
+        return int(prop("natronGeoSurfaceColourPrims", 0))
 
     def is_red(colour):
         return colour[0] > colour[1] + RED_MARGIN and colour[0] > colour[2] + RED_MARGIN
@@ -538,6 +569,33 @@ try:
         check(ok, "3D renders again after leaving UV mode (%d, %d)" % (before_leave, render_count()))
         button = uv_button()
         check(button is not None and not button.isEnabled(), "the UV Attribute button is disabled again in 3D")
+
+        check(prop("natronSceneDrawMode") == "shaded", "the 3D view draws shaded (%r)" % (prop("natronSceneDrawMode"),))
+        stretch = stretch_button()
+        check(stretch is not None and stretch.isEnabled(), "the Stretch button is enabled in 3D")
+        param(project2, "projection").setValue(POLAR_PROJECTION)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        yield ("sleep", QUIET_MS)
+        key(Qt.Key_F)
+        yield ("sleep", QUIET_MS)
+        off_colour = centre_colour()
+        check(override_prims() == 0, "with Stretch off no display overrides are shown in 3D (%d)" % override_prims())
+        shot("m735-3d-stretch-off.png")
+        pick_stretch("Area")
+        ok = yield ("until", lambda: override_prims() > 0, POLL_TIMEOUT_S)
+        check(ok, "Stretch Area shows display overrides in 3D (%d)" % override_prims())
+        ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) > CHROMA_MARGIN, POLL_TIMEOUT_S)
+        area_colour = centre_colour()
+        check(ok and chroma(area_colour) > chroma(off_colour),
+              "Stretch Area colours the mesh at the view's centre in 3D (%r vs %r)" % (area_colour, off_colour))
+        shot("m735-3d-stretch-area.png")
+        pick_stretch("Off")
+        ok = yield ("until", lambda: override_prims() == 0, POLL_TIMEOUT_S)
+        check(ok, "Stretch Off drops the display overrides in 3D (%d)" % override_prims())
+        ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) <= RESTORE_TOLERANCE, POLL_TIMEOUT_S)
+        check(ok, "Stretch Off restores the centre's colour in 3D (%r vs %r)" % (centre_colour(), off_colour))
+        param(project2, "projection").setValue(0)
+        yield ("sleep", QUIET_MS)
 
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)

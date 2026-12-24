@@ -44,16 +44,41 @@ class QPainter;
 
 NATRON_NAMESPACE_ENTER
 
+class GeoUsdConvert;
+
+/**
+ * @brief The stretch metrics of each face of a mesh, by face id, from the worst of its triangles:
+ * the area ratio furthest from 1 in log2 and the largest angle distortion. measured is 0 for a
+ * face with no triangle measured, which has no uv or no positions.
+ **/
+struct SceneUVFaceStretch {
+    std::vector<float> areaRatio;
+    std::vector<float> angleDistortion;
+    std::vector<std::uint8_t> measured;
+
+    std::size_t faceCount() const
+    {
+        return measured.size();
+    }
+};
+
+/** @brief The per-face metrics of @p data over faceCount face ids; triangles of a face id past them are ignored. */
+std::shared_ptr<const SceneUVFaceStretch> sceneUVFaceStretch(const GeoUVViewData& data, std::size_t faceCount);
+
 /**
  * @brief One mesh's uv layout as the UV view shows it. path is the mesh prim's path, or the root
  * of the native geometry. A face belongs to the part facePart gives it, every face to part 0 when
  * facePart is empty; a part is highlighted when its path is a selected path or lies under one.
+ * faces holds the per-face metrics, by face index for a mesh prim and by primitive offset for the
+ * native geometry, whose convert is nativeConvert.
  **/
 struct SceneUVMesh {
     std::string path;
     GeoUVViewData data;
     std::vector<std::string> partPaths;
     std::vector<std::int32_t> facePart;
+    std::shared_ptr<const SceneUVFaceStretch> faces;
+    std::shared_ptr<const GeoUsdConvert> nativeConvert;
 };
 
 /**

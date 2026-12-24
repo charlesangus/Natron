@@ -1055,6 +1055,17 @@ rulesTakeAway(const SceneDrawFilter::Rules& rules,
 
 std::atomic<U64> engineConstructionCount(0);
 
+/**
+ * @brief The stretch heat map's display overrides: stage holds the mesh prims' by stage path,
+ * native the native geometry's by its convert's paths, which become scene index paths when the
+ * geometry is served from the scene index.
+ **/
+struct SceneStretchOverrides {
+    SceneDisplayOverrides stage;
+    SceneDisplayOverrides native;
+    std::weak_ptr<const GeoUsdConvert> nativeConvert;
+};
+
 struct SceneViewportRenderer::BudgetBoxesStamp {
     SceneDrawBoxes::BudgetPtr budget;
     std::shared_ptr<const SceneDrawBoxes::BudgetBoxSet> held;
@@ -1516,6 +1527,17 @@ struct SceneViewportRenderer::Implementation {
     std::shared_ptr<const SceneDisplayOverrides> shownOverrides;
     SceneDrawFilter* overridesFilter = nullptr;
     std::shared_ptr<const SceneDisplayOverrides> filterOverrides;
+    // The stretch heat map's overrides, and the merge with the editor's last made from them, kept
+    // so that the filter sees the same pointer until either changes. Need shownOverridesMutex.
+    std::shared_ptr<const SceneStretchOverrides> stretchOverrides;
+    std::shared_ptr<const SceneDisplayOverrides> mergedFromEditor;
+    std::shared_ptr<const SceneStretchOverrides> mergedFromStretch;
+    bool mergedNativeMapped = false;
+    std::shared_ptr<const SceneDisplayOverrides> mergedOverrides;
+    // Bumped by each new stretch overrides, and the count the last service took in: a frame is owed
+    // until they meet.
+    std::atomic<U64> stretchPosted { 0 };
+    std::atomic<U64> stretchAbsorbed { 0 };
     // The engine's render index, which its texture budget filter is found by; empty without one.
     std::string engineInstanceId;
     // Set by the render thread after a render, read by the main thread to ask for the frames that
@@ -5955,10 +5977,49 @@ struct SceneViewportRenderer::Implementation {
      * through the progressive render's, the engine's then holding none. Same needs as
      * serviceDrawFilter().
      **/
+    // The editor's overrides with the stretch heat map's over them; the editor's alone without it.
+    std::shared_ptr<const SceneDisplayOverrides> withStretchOverrides(const std::shared_ptr<const SceneDisplayOverrides>& editorOverrides)
+    {
+        std::shared_ptr<const SceneStretchOverrides> stretch;
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            stretch = stretchOverrides;
+        }
+        if (!stretch) {
+            return editorOverrides;
+        }
+        const std::shared_ptr<const GeoUsdConvert> nativeConvert = stretch->nativeConvert.lock();
+        const bool nativeMapped = nativeConvert && (geoSceneIndex->convert() == nativeConvert);
+        {
+            std::lock_guard<std::mutex> lock(shownOverridesMutex);
+            if (mergedOverrides && (mergedFromEditor == editorOverrides) && (mergedFromStretch == stretch) && (mergedNativeMapped == nativeMapped)) {
+                return mergedOverrides;
+            }
+        }
+        auto merged = std::make_shared<SceneDisplayOverrides>();
+        if (editorOverrides) {
+            *merged = *editorOverrides;
+        }
+        for (const auto& entry : stretch->stage) {
+            (*merged)[entry.first] = entry.second;
+        }
+        for (const auto& entry : stretch->native) {
+            (*merged)[nativeMapped ? geoSceneIndex->indexPath(entry.first) : entry.first] = entry.second;
+        }
+        std::lock_guard<std::mutex> lock(shownOverridesMutex);
+        mergedFromEditor = editorOverrides;
+        mergedFromStretch = stretch;
+        mergedNativeMapped = nativeMapped;
+        mergedOverrides = merged;
+
+        return mergedOverrides;
+    }
+
     void serviceDisplayOverrides(SceneDrawFilter* filter)
     {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
-        const std::shared_ptr<const SceneDisplayOverrides> overrides = editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>();
+        stretchAbsorbed.store(stretchPosted.load());
+        const std::shared_ptr<const SceneDisplayOverrides> overrides = withStretchOverrides(editor ? editor->displayOverrides() : std::shared_ptr<const SceneDisplayOverrides>());
         const bool storm = (rendererId == kRenderDelegateStormId);
         const std::shared_ptr<const SceneDisplayOverrides> stormOverrides = storm ? overrides : std::shared_ptr<const SceneDisplayOverrides>();
         bool apply = false;
@@ -7657,7 +7718,7 @@ SceneViewportRenderer::needsStageFrame() const
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
         || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
-        || _imp->livePatchesOwed || _imp->warmOwed || _imp->budgetOwed();
+        || _imp->livePatchesOwed || _imp->warmOwed || _imp->budgetOwed() || (_imp->stretchAbsorbed.load() != _imp->stretchPosted.load());
 }
 
 void
@@ -7920,6 +7981,24 @@ const std::vector<SceneViewportRenderer::DrawnBox>&
 SceneViewportRenderer::getDrawnBoxes() const
 {
     return _imp->drawnBoxes;
+}
+
+void
+SceneViewportRenderer::setStretchOverrides(const std::shared_ptr<const SceneStretchOverrides>& overrides)
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->shownOverridesMutex);
+        if (overrides == _imp->stretchOverrides) {
+            return;
+        }
+        _imp->stretchOverrides = overrides;
+        if (!overrides) {
+            _imp->mergedFromEditor.reset();
+            _imp->mergedFromStretch.reset();
+            _imp->mergedOverrides.reset();
+        }
+    }
+    _imp->stretchPosted.fetch_add(1);
 }
 
 std::size_t
@@ -9469,6 +9548,7 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
         SceneUVMesh mesh;
         mesh.path = entry.path;
         mesh.data = geoExtractUVView(input);
+        mesh.faces = sceneUVFaceStretch(mesh.data, entry.counts.size());
         ret.push_back(std::move(mesh));
     }
 
@@ -14780,6 +14860,13 @@ struct SceneViewport::Implementation {
     int uvTextureInput = 0;
     double uvTextureOpacity = 1.;
     SceneUVStretchEnum uvStretch = eSceneUVStretchOff;
+    // Builds the stretch heat map's overrides for 3D; a request while one runs builds again after
+    // it, and a generation bumped since it started drops its result.
+    QFutureWatcher<std::shared_ptr<const SceneStretchOverrides>>* stretchWatcher = nullptr;
+    bool stretchRunning = false;
+    bool stretchAgain = false;
+    U64 stretchGeneration = 0;
+    U64 stretchRunningGeneration = 0;
     NodeWPtr uvTextureViewer;
     QMetaObject::Connection uvTextureConnection;
     QFutureWatcher<SceneUVTextureFetch>* uvTextureWatcher = nullptr;
@@ -16134,8 +16221,28 @@ SceneViewport::SceneViewport(QWidget* parent)
         if (_imp->uvMode) {
             update();
         }
+        refreshStretchOverrides();
         publishUVState();
         syncDisplayActions();
+    });
+    _imp->stretchWatcher = new QFutureWatcher<std::shared_ptr<const SceneStretchOverrides>>(this);
+    QObject::connect(_imp->stretchWatcher, &QFutureWatcher<std::shared_ptr<const SceneStretchOverrides>>::finished, this, [this]() {
+        _imp->stretchRunning = false;
+        if (_imp->closing) {
+            return;
+        }
+        if (_imp->stretchAgain) {
+            _imp->stretchAgain = false;
+            refreshStretchOverrides();
+
+            return;
+        }
+        if ((_imp->stretchRunningGeneration != _imp->stretchGeneration) || (_imp->uvStretch == eSceneUVStretchOff)) {
+            return;
+        }
+        _imp->renderer.setStretchOverrides(_imp->stretchWatcher->result());
+        publishUVState();
+        update();
     });
     _imp->uvTextureWatcher = new QFutureWatcher<SceneUVTextureFetch>(this);
     QObject::connect(_imp->uvTextureWatcher, &QFutureWatcher<SceneUVTextureFetch>::finished, this, [this]() {
@@ -22877,6 +22984,7 @@ SceneViewport::paintGL()
 
         return;
     }
+    refreshUVSource();
     if (_imp->usesRenderThread && ((_imp->renderContextRebuilds > 0) || _imp->engineReleaseRunning)) {
         // A paint outside the hold, as a framebuffer grab: the render thread is making its context or
         // releasing GL objects the overlays and the refinement share, and the next paint after it
@@ -26815,8 +26923,117 @@ SceneViewport::setUVStretchMode(const QString& mode)
     }
     _imp->uvStretch = value;
     _imp->uvView.setStretchMode(value);
+    refreshUVSource();
+    refreshStretchOverrides();
     publishUVState();
     update();
+}
+
+namespace {
+GfVec3f
+stretchColour(const SceneUVFaceStretch& faces,
+              std::size_t face,
+              SceneUVStretchEnum mode)
+{
+    if ((face >= faces.faceCount()) || !faces.measured[face]) {
+        return GfVec3f(0.5f);
+    }
+    const GeoStretchColor c = (mode == eSceneUVStretchArea) ? geoStretchAreaColor(faces.areaRatio[face]) : geoStretchAngleColor(faces.angleDistortion[face]);
+
+    return GfVec3f(c.r, c.g, c.b);
+}
+
+struct StretchMeshInput {
+    std::string path;
+    std::shared_ptr<const SceneUVFaceStretch> faces;
+    std::shared_ptr<const GeoUsdConvert> nativeConvert;
+};
+
+std::shared_ptr<const SceneStretchOverrides>
+buildStretchOverrides(const std::vector<StretchMeshInput>& meshes,
+                      SceneUVStretchEnum mode)
+{
+    auto out = std::make_shared<SceneStretchOverrides>();
+    for (const StretchMeshInput& mesh : meshes) {
+        if (!mesh.faces) {
+            continue;
+        }
+        const SceneUVFaceStretch& faces = *mesh.faces;
+        if (!mesh.nativeConvert) {
+            if (!SdfPath::IsValidPathString(mesh.path)) {
+                continue;
+            }
+            SceneDisplayOverride entry;
+            entry.displayColor.resize(faces.faceCount());
+            GfVec3f* colours = entry.displayColor.data();
+            for (std::size_t face = 0; face < faces.faceCount(); ++face) {
+                colours[face] = stretchColour(faces, face, mode);
+            }
+            entry.interpolation = UsdGeomTokens->uniform;
+            out->stage[SdfPath(mesh.path)] = std::move(entry);
+            continue;
+        }
+        const GeoUsdConvert& convert = *mesh.nativeConvert;
+        const GeoDetailConstPtr detail = convert.detail();
+        if (!detail) {
+            continue;
+        }
+        // partitionElementValues() takes primitive values in dense order, the faces are by offset.
+        const GeoIndexMap& map = detail->indexMap(eGeoAttribClassPrimitive);
+        std::vector<GfVec3f> dense(std::size_t(map.size()), GfVec3f(0.5f));
+        for (GeoOffset offset = 0; offset < map.offsetSize(); ++offset) {
+            if (map.isLive(offset)) {
+                dense[std::size_t(map.indexFromOffset(offset))] = stretchColour(faces, std::size_t(offset), mode);
+            }
+        }
+        for (std::size_t part = 0; part < convert.partitionCount(); ++part) {
+            if (convert.partitionKind(part) != eGeoUsdPrimMesh) {
+                continue;
+            }
+            GeoUsdConvert::ElementValues values = convert.partitionElementValues(part, eGeoAttribClassPrimitive, dense);
+            if (values.interpolation.IsEmpty()) {
+                continue;
+            }
+            SceneDisplayOverride& entry = out->native[convert.partitionPath(part)];
+            entry.displayColor = std::move(values.values);
+            entry.interpolation = values.interpolation;
+        }
+        out->nativeConvert = mesh.nativeConvert;
+    }
+
+    return out;
+}
+} // anonymous namespace
+
+void
+SceneViewport::refreshStretchOverrides()
+{
+    if (!_imp->stretchWatcher || _imp->closing) {
+        return;
+    }
+    if (_imp->uvStretch == eSceneUVStretchOff) {
+        ++_imp->stretchGeneration;
+        _imp->stretchAgain = false;
+        _imp->renderer.setStretchOverrides(std::shared_ptr<const SceneStretchOverrides>());
+        update();
+
+        return;
+    }
+    if (_imp->stretchRunning) {
+        _imp->stretchAgain = true;
+
+        return;
+    }
+    std::vector<StretchMeshInput> meshes;
+    for (const SceneUVMesh& mesh : _imp->uvView.getSource().meshes) {
+        meshes.push_back(StretchMeshInput { mesh.path, mesh.faces, mesh.nativeConvert });
+    }
+    const SceneUVStretchEnum mode = _imp->uvStretch;
+    _imp->stretchRunning = true;
+    _imp->stretchRunningGeneration = ++_imp->stretchGeneration;
+    _imp->stretchWatcher->setFuture(QtConcurrent::run([meshes = std::move(meshes), mode]() {
+        return buildStretchOverrides(meshes, mode);
+    }));
 }
 
 void
@@ -26843,7 +27060,7 @@ SceneViewport::paintUV()
 void
 SceneViewport::refreshUVSource()
 {
-    if (!_imp->uvMode || !_imp->uvReadWatcher || _imp->closing) {
+    if ((!_imp->uvMode && (_imp->uvStretch == eSceneUVStretchOff)) || !_imp->uvReadWatcher || _imp->closing) {
         return;
     }
     Implementation::UVReadKey key;
@@ -26877,6 +27094,8 @@ SceneViewport::refreshUVSource()
                 SceneUVMesh mesh;
                 mesh.path = skipUnder;
                 mesh.data = geoExtractUVView(detail, source.attribute);
+                mesh.faces = sceneUVFaceStretch(mesh.data, std::size_t(detail.indexMap(eGeoAttribClassPrimitive).offsetSize()));
+                mesh.nativeConvert = convert;
                 std::size_t primitives = 0;
                 for (std::size_t i = 0; i < convert->partitionCount(); ++i) {
                     for (std::size_t offset : convert->partitionPrimitives(i)) {

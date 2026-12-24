@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #include <QCoreApplication>
@@ -202,6 +203,54 @@ pushLine(std::vector<GLfloat>* lines,
 }
 
 } // namespace
+
+std::shared_ptr<const SceneUVFaceStretch>
+sceneUVFaceStretch(const GeoUVViewData& data,
+                   std::size_t faceCount)
+{
+    auto faces = std::make_shared<SceneUVFaceStretch>();
+    faces->areaRatio.assign(faceCount, 1.f);
+    faces->angleDistortion.assign(faceCount, 0.f);
+    faces->measured.assign(faceCount, 0);
+    // How far from 1 a ratio is in log2, degenerate ratios furthest.
+    const auto areaBadness = [](float ratio) {
+        if (std::isnan(ratio) || (ratio <= 0.f) || std::isinf(ratio)) {
+            return std::numeric_limits<float>::infinity();
+        }
+
+        return std::abs(std::log2(ratio));
+    };
+    const auto angleBadness = [](float angle) {
+        return std::isnan(angle) ? std::numeric_limits<float>::infinity() : angle;
+    };
+    const bool hasArea = (data.triangleAreaRatio.size() == data.triangleCount());
+    const bool hasAngle = (data.triangleAngleDistortion.size() == data.triangleCount());
+    if (!hasArea || !hasAngle) {
+        return faces;
+    }
+    for (std::size_t i = 0; i < data.triangleCount(); ++i) {
+        const std::int32_t face = data.triangleFace[i];
+        if ((face < 0) || (std::size_t(face) >= faceCount)) {
+            continue;
+        }
+        const float area = data.triangleAreaRatio[i];
+        const float angle = data.triangleAngleDistortion[i];
+        if (!faces->measured[face]) {
+            faces->measured[face] = 1;
+            faces->areaRatio[face] = area;
+            faces->angleDistortion[face] = angle;
+            continue;
+        }
+        if (areaBadness(area) > areaBadness(faces->areaRatio[face])) {
+            faces->areaRatio[face] = area;
+        }
+        if (angleBadness(angle) > angleBadness(faces->angleDistortion[face])) {
+            faces->angleDistortion[face] = angle;
+        }
+    }
+
+    return faces;
+}
 
 std::string
 sceneUVChooseAttribute(const std::string& chosen,

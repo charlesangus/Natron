@@ -261,7 +261,8 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     _uvStretch = SceneBar::makeIconButton(this, "sceneUVStretch", "lucide/palette.svg", false);
     _uvStretch->setToolTip(tr("Stretch: colours the faces by how much the uv layout distorts the surface. "
                               "Area is blue where uv area is squeezed and red where it is stretched, against the mesh average; "
-                              "Angle is white where corner angles match the surface and red where they differ. Acts in the UV view."));
+                              "Angle is white where corner angles match the surface and red where they differ. "
+                              "In the 3D view each face takes the colour of its worst triangle."));
     QMenu* uvStretchMenu = new QMenu(_uvStretch);
     uvStretchMenu->setObjectName(QString::fromUtf8("sceneUVStretchMenu"));
     _uvStretch->setMenu(uvStretchMenu);
@@ -452,7 +453,7 @@ SceneToolBar::refreshTools()
     SceneBar::showActionChecked(_snap, snapActions.isEmpty() ? nullptr : snapActions[0]);
     _uvAttribute->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
-    _uvStretch->setEnabled(_shown && _viewport && _viewport->isUVMode());
+    _uvStretch->setEnabled(_shown && _viewport);
     refreshNodeHandle();
 }
 

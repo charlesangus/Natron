@@ -252,3 +252,47 @@ Every node task in this phase and the next two does the same set of things. It c
 - 2026-12-22 — P5 committed 31b202a223 (first implementer hit its turn cap; a second finished T6-T8).
 - 2026-12-22 — P6 committed d36519e8ee (21 icons, toolbar categories Generators/Filters/Time/Combine/Kernels, GUI scripts curve_operators_workflow and curve_kernel_graph_workflow). Gate 4 build green for P1-P3.
 - 2026-12-23 — Curve Output node (kernel_CurveOutput, V only) and title-bar tile icons in a033efb834/392fa26104. Gate 10 (run 51134904091) green: ctest 1556/0, 5 GUI scripts pass. UAT staged as build/appimages/Natron-m488-curve-operators.
+
+## Phase 488.8: UAT Round 2 — Curve Viewer Polish
+
+Decisions (user, 2026-12-24): whole-node viewer inputs; colours fixed per name at a readable lightness (no in-view reassignment); the viewer tile shows "Viewing: <node>" plus lock lines.
+
+- [ ] M488.P8.T1 — Remove the Viewed flag
+  - files: CurveNetwork.{h,cpp} (viewedNode knob, get/setViewedNode, getEditorNode fallback), Gui/NodeGraph40.cpp, NodeGraph.h, NodeGraph35.cpp, NodeGraph25.cpp, ActionShortcuts.{h,cpp}, GuiApplicationManager10.cpp, NodeGraphUndoRedo.{h,cpp} (viewed command), NodeGui.{h,cpp} (tile eye), CurveNetEditorContext.{h,cpp}, Tests/Network/CurveNetViewed_Test.cpp → CurveNetViewer_Test.cpp, docs/CurveNetViewer.md
+  - approach: delete approach A entirely; getEditorNode() = the Curve Viewer's shown input, null when none.
+  - verify: gtest CurveNetViewer*; `rg -i 'viewed(Node|Flag)|CurveViewed'` empty.
+  - size: M
+- [ ] M488.P8.T2 — Whole-node viewer inputs
+  - files: NetworkNode.h (port flag), NetworkPorts.cpp, CurveNetViewer.cpp, Gui/Edge.cpp, Gui/NodeGraph15.cpp, NodeGui.cpp
+  - approach: a whole-node input accepts any node of the network including ones with no outputs, keeps an empty output name; pipe starts at the node body. Demand pass ignores the viewer as a consumer.
+  - verify: gtest: Output connects to input1, undo/redo, save/reload, Output cook/demand unchanged, cycle check.
+  - size: L
+- [ ] M488.P8.T3 — Exactly one Curve Viewer per network (after T1, T2)
+  - files: NetworkNode.h, NetworkBuilder.cpp, CurveNetwork.cpp, Engine/AppInstance.cpp, Gui/NodeGraph40.cpp, toolbar/Tab menu
+  - approach: every network (GUI or Python/headless, new/loaded/pasted/duplicated) holds one viewer, input1 on Output; second refused; not user-deletable; removed from toolbar/Tab menu.
+  - verify: gtest for each creation path and undo; delete refused.
+  - size: M
+- [ ] M488.P8.T4 — No in-line insert for nodes without outputs
+  - files: Gui/NodeGraph05.cpp, Engine/NodeGroup.cpp
+  - approach: an output-less node created with a connected node selected is placed below and connected like an output node; downstream links untouched.
+  - verify: GUI test.
+  - size: S
+- [ ] M488.P8.T5 — Curve Viewer input locks (after T2)
+  - files: CurveNetViewer.{h,cpp}, Gui/NodeGraph30.cpp, NodeGraph25.cpp, CurveEditor.cpp, NodeGraphUndoRedo.{h,cpp}
+  - approach: Alt+N / Alt+Shift+N lock/unlock like the image Viewer (secret lockedInputN knobs, undoable, gone node cleared); N recalls a locked input in graph and Curve Editor; tile label "Viewing: <node>" plus lock lines.
+  - verify: gtest lock/recall/clear/undo; GUI Alt+2 on Wave, select Noise, 2 shows Wave.
+  - size: M
+- [ ] M488.P8.T6 — Viewer pipes hidden unless selected
+  - files: CurveNetViewer.cpp
+  - approach: default hideInputs true.
+  - verify: GUI pipe visibility check.
+  - size: S
+- [ ] M488.P8.T7 — Readable curve colours, fixed per name
+  - files: Gui/CurveWidget.cpp (colourForName), CurveNetCurveGui.cpp, CurveNetEditorContext.cpp
+  - approach: perceptual colour at fixed readable lightness, hue from a well-mixed name hash (so x/z, sx/sz differ); less dimming while cooking, none after an error.
+  - verify: gtest luminance floor over all hues and x/z hue separation; GUI contrast check; screenshot.
+  - size: M
+- [ ] M488.P8.T8 — GUI scripts and docs (last)
+  - files: Tests/gui/curve_editor_rows.py, curve_editor_view.py, curve_network_toolbar.py, curve_net_view.py, docs
+  - verify: Phase 488.7 gate list passes.
+  - size: M

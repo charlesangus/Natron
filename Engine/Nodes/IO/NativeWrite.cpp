@@ -2067,9 +2067,7 @@ void
 NativeWrite::onSequenceRenderFinished()
 {
     // Also while read back is off: what was cached while it was on no longer matches the files.
-    ++_reloadGeneration;
     purgeCaches();
-    markNodeHashDirty();
     scheduleReadBackStatusRefresh();
 }
 

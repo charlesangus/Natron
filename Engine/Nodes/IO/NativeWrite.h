@@ -425,9 +425,9 @@ private:
     KnobButtonWPtr _reload;
     KnobStringWPtr _readBackStatusKnob;
     std::atomic<bool> _readBackStatusPending { false };
-    // Part of the node hash but not of getOutputContentHash(): a Reload or a finished render moves
-    // the hash so that images cached under the old one are not served, while a file written
-    // before it still matches.
+    // Part of the node hash but not of getOutputContentHash(): a Reload moves the hash so that
+    // images cached under the old one are not served, while a file written before it still
+    // matches.
     std::atomic<U64> _reloadGeneration { 0 };
     // The files read back, kept until purgeCaches() (Reload, a finished render) so that rendering
     // a frame does not look at the disk again.

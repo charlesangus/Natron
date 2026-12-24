@@ -40,6 +40,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
 - 2026-12-24 — Catalogue context ids differ from the kernel graphs' own (`geo`→`geometry`, `particle`→`particles`, an alias in the catalogue). `kernelCatalogueContextId()` in `KernelContext.{h,cpp}` maps them, and GUI code resolves the id through `KernelCatalogue::context()`. A Code node keeps the context of the graph it was created in. `setAsKernelCode` is not exposed to Python, because `setAsMultiLine` isn't either.
 - 2026-12-24 — The View Code dialog's own read-only `KernelCodeEdit` class was renamed `KernelCodeView` to free the name. The highlighter colours `v@Cd`/`v[]@Cd` as attribute tokens; a trailing `[]` after the name is not a lexer form and stays plain. Colours are read when an editor is built, with no live theme reload.
 - 2026-12-24 — Explicit editor heights are stored in the node's layout (`NodeLayoutSerialization::knobHeights`, keyed by knob script name, YAML `knobHeights`), beside panel size and colour. They are GUI state, so three-way merge, snapshot diff and ApplyOps don't track them; only the ProjectMerge appearance copy carries them.
+- 2026-12-24 — Typing a closer over an identical next character steps over it, whether or not it was auto-inserted. The kernel editor font size is its own QSettings value (`KernelCodeEdit/fontSize`), shared by every kernel editor and separate from the script editor's size.
 
 ## Phase 954.1: Editor widget and highlighting
 
@@ -67,7 +68,7 @@ Replace the plain multi-line text box that edits kernel code (`AnimatingTextEdit
   - verify: GUI script case in `Tests/gui/m954_kernel_editor.py`: paste 40 lines and check the editor height stops at the cap; drag the handle (or set the height via the test hook), save, reload, check the height is restored.
   - size: M
 
-- [ ] M954.P1.T5 — Bracket matching, auto-close, comment toggle and font zoom
+- [x] M954.P1.T5 — Bracket matching, auto-close, comment toggle and font zoom (565f369f54)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`
   - approach: highlight the bracket matching the one at the cursor (string/comment aware, using the highlighter's block state); typing `( [ {` or `"` inserts the closer, typing the closer over an auto-inserted one steps over it, Backspace between an empty pair removes both; Ctrl+/ toggles `// ` on every selected line (comment all if any line is uncommented); Ctrl+wheel and Ctrl+=/Ctrl+- change the font size, stored in settings and shared by all kernel editors.
   - verify: gtest on a `KernelCodeEdit` instance driven with `QTest::keyClicks` (offscreen platform as other Gui tests do) covering auto-close, step-over, pair-delete, comment toggle on a mixed selection and the matched-bracket position.

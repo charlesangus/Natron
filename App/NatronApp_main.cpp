@@ -166,7 +166,7 @@ int main(int argc, char *argv[])
         const bool loaded = manager.load(argc, argv, args);
 #endif
         //exec() is called within the GuiApplicationManager
-        rc = manager.hasRefusedGLContext() ? 1 : (int)loaded;
+        rc = (manager.hasRefusedGLContext() || manager.hasLoadFailed()) ? 1 : (int)loaded;
     }
     AppManager::exitWithoutLibraryDestructors(rc);
 } // main

@@ -30,6 +30,7 @@
 
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -67,10 +68,19 @@
 #define kSplineWarpParamShutter "shutter"
 #define kSplineWarpParamOutputMask "outputMask"
 #define kSplineWarpParamCropToFormat "cropToFormat"
+#define kSplineWarpParamOutputUV "outputUV"
+#define kSplineWarpParamOutputUVLayer "outputUVLayer"
+#define kSplineWarpParamOutputVector "outputVector"
+#define kSplineWarpParamOutputVectorLayer "outputVectorLayer"
 
 // The channel outputMask writes the warped cookie mask to by default.
 #define kSplineWarpOutputMaskLayer "SplineWarpMask"
 #define kSplineWarpOutputMaskChannel "A"
+
+// The layers outputUV and outputVector write to by default: source UVs as U, V, B = 0 and A, and
+// the backward displacement as X and Y.
+#define kSplineWarpOutputUVLayer "SplineWarpUV"
+#define kSplineWarpOutputVectorLayer "SplineWarpVector"
 
 #define kSplineWarpSolverTps "tps"
 #define kSplineWarpSolverMesh "mesh"
@@ -161,6 +171,54 @@ public:
      **/
     virtual bool getInputsHoldingTransform(std::list<int>* inputs) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool getCanInverseWarp() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual unsigned getInverseWarpGpuStep() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return InverseWarpChain::eGpuStepSplineWarp;
+    }
+
+    /**
+     * @brief Offers the field on the Source unless the Map is connected, or the output is masked,
+     * mixed, limited to some channels, produces the outputMask layer, or averages motion-blur
+     * sub-frames: a consumer sampling through the field alone would render none of those.
+     **/
+    virtual bool canOfferInverseWarp(double time,
+                                     ViewIdx view,
+                                     bool draftRender,
+                                     int* inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The field over window followed by the crop to the Source's format, as the render
+     * samples it.
+     **/
+    virtual InverseWarpMapConstPtr getInverseWarpMap(double time,
+                                                     ViewIdx view,
+                                                     const RenderScale& scale,
+                                                     bool draftRender,
+                                                     const RectD& window) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Source, unless the render averages motion-blur sub-frames, whose fields a chain
+     * has no place for.
+     **/
+    virtual bool acceptsInverseWarpChain(int inputNb,
+                                         double time,
+                                         ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual double getInverseWarpChainFilterSupport(int inputNb,
+                                                    double time,
+                                                    ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The mode the field samples the Source under, so a chain through it samples the same.
+     **/
+    virtual std::optional<EdgeMode> getConcatenationEdgeMode(double time,
+                                                             ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     /**
      * @brief The outputMask layer, while a curve is an active cookie cutter and outputMask names
      * a channel of a layer other than colour.
@@ -168,9 +226,49 @@ public:
     virtual void addProducedPlanes(double time, ViewIdx view, std::list<ImageLayerDesc>* planes) OVERRIDE FINAL;
 
     /**
+     * @brief Every channel of a data plane is written, whatever the node's channel selection.
+     **/
+    virtual void addProducedPlanesChannels(double time,
+                                           ViewIdx view,
+                                           const std::list<ImageLayerDesc>& outputPlanes,
+                                           ProcessChannelsPerPlaneMap* processChannelsPerPlane) OVERRIDE FINAL;
+
+    /**
      * @brief The outputMask layer, one channel, when addProducedPlanes() produces it.
      **/
     bool getOutputMaskLayer(double time, ViewIdx view, ImageLayerDesc* layer) const;
+
+    enum DataPlaneEnum {
+        eDataPlaneNone,
+        // Source UVs normalised to the Source's format, for STMap.
+        eDataPlaneUV,
+        // The backward displacement in full-resolution pixels, for IDistort.
+        eDataPlaneVector
+    };
+
+    /**
+     * @brief The layer the data plane kind is written to, while its knob is on and its layer
+     * selector names a layer other than colour that neither outputMask nor, for the vectors, the
+     * UVs already write.
+     **/
+    bool getOutputDataLayer(DataPlaneEnum kind, double time, ViewIdx view, ImageLayerDesc* layer) const;
+
+    // Which data plane plane is, eDataPlaneNone for the warped Source and the outputMask plane.
+    DataPlaneEnum getDataPlaneKind(const ImageLayerDesc& plane, double time, ViewIdx view) const;
+
+    bool isDataPlane(const ImageLayerDesc& plane, double time, ViewIdx view) const
+    {
+        return getDataPlaneKind(plane, time, view) != eDataPlaneNone;
+    }
+
+    // Whether either data plane is produced at time.
+    bool hasDataPlane(double time, ViewIdx view) const;
+
+    // Whether Output UV or Output Vector is on at time, whatever its layer selector resolves to.
+    bool isDataOutputOn(double time, ViewIdx view) const;
+
+    // The default layer of kind, with its channels.
+    static ImageLayerDesc defaultOutputDataLayer(DataPlaneEnum kind);
 
     /**
      * @brief The times a render at time averages: with motion blur, the centres of motionBlur's
@@ -191,6 +289,7 @@ public:
     virtual void getPluginShortcuts(std::list<PluginActionShortcut>* shortcuts) OVERRIDE FINAL;
     virtual void refreshExtraStateAfterTimeChanged(bool isPlayback, double time) OVERRIDE FINAL;
     virtual void drawOverlay(double time, const RenderScale& renderScale, ViewIdx view) OVERRIDE FINAL;
+    virtual bool onOverlayPressPicksDrawnItem(double time, const QPointF& pos) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool onOverlayPenDown(double time, const RenderScale& renderScale, ViewIdx view, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, PenType pen) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool onOverlayPenMotion(double time, const RenderScale& renderScale, ViewIdx view, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool onOverlayPenUp(double time, const RenderScale& renderScale, ViewIdx view, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -199,7 +298,7 @@ public:
     virtual bool onOverlayKeyUp(double time, const RenderScale& renderScale, ViewIdx view, Key key, KeyboardModifiers modifiers) OVERRIDE FINAL;
     virtual bool onOverlayFocusLost(double time, const RenderScale& renderScale, ViewIdx view) OVERRIDE FINAL;
     virtual void onInteractViewportSelectionCleared() OVERRIDE FINAL;
-    virtual void onInteractViewportSelectionUpdated(const RectD& rectangle, bool onRelease) OVERRIDE FINAL;
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& selection, bool onRelease) OVERRIDE FINAL;
 
     // Draft renders are cached apart from full-quality ones.
     virtual bool supportsRenderQuality() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -344,9 +443,9 @@ private:
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief Accepts what the stages accept in float, unless the Source comes through a
-     * concatenated upstream transform, whose matrix the GPU path is not handed, or the Map's
-     * channel resolves to a layer of more than four channels.
+     * @brief Accepts what the stages accept in float, unless the Map's channel resolves to a
+     * layer of more than four channels, or the Source comes through concatenated nodes the GPU
+     * chain cannot map, under a mask, mix or channel limit, or, past a matrix, with motion blur.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -396,6 +495,16 @@ private:
 
     bool computeWarp(double time, ViewIdx view, const Settings& settings, Warp* warp);
 
+    // The field the render samples at full displacement for any mix above 0, the identity at 0,
+    // with the warp solved once and, where it can be, one field over the warped region in place of
+    // a few pixels' field per point.
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual OverlayPointMap::Kind overlayMapKind(double time,
+                                                 ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     /**
      * @brief The cookie mask at time over the cookie cutters' pixels at the scale, inside the
      * Source's format when cropping; null without an active cookie cutter.
@@ -414,8 +523,19 @@ private:
     // can show a layer no input carries.
     void registerOutputMaskLayer();
 
+    // Adds a data selector's default layer to the project's layers while it is selected, as
+    // registerOutputMaskLayer() does.
+    void registerOutputDataLayers();
+    // Enables each data layer selector while its knob is on.
+    void updateDataKnobsEnabled();
+
     // The Source's region of definition at full scale, null without a Source or when it fails.
     RectD getSourceBounds(double time, ViewIdx view);
+
+    // The rect the UV data plane spans from 0 to 1, in pixels at scale: the domain an STMap over
+    // the Source maps the UVs back into, the Source's format or, without one, its region of
+    // definition. Null without a Source.
+    RectI getUVDomain(double time, ViewIdx view, const RenderScale& scale);
 
     /**
      * @brief The warps a render at time averages, as getRenderTimes() gives their times. False
@@ -428,10 +548,13 @@ private:
     void growUnionRoD(const Warp& warp, const Settings& settings, const RectD& rod, RectD* extra, bool* any);
 
     // The field over window, from the sub-frame cache when the render averages several.
-    SplineWarpFieldConstPtr computeField(const Warp& warp, double time, const Settings& settings, const RectI& window, double scaleX, double scaleY, bool subFrame,
+    SplineWarpFieldConstPtr computeField(const Warp& warp, const Settings& settings, const RectI& window, double scaleX, double scaleY, bool subFrame,
                                          const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     double getOutputPixelAspectRatio(double time, ViewIdx view) const;
+
+    // Whether the knobs ask for motion-blur sub-frames, whether or not the warp moves through them.
+    bool hasMotionBlur(double time, ViewIdx view) const;
 
     void updateFilterVisibility(double time, ViewIdx view);
 
@@ -476,6 +599,10 @@ private:
     // The layer refreshOutputMaskLayer() last saw produced, empty for none. Main thread only.
     std::string _outputMaskLayer;
     KnobBoolWPtr _cropToFormat;
+    KnobBoolWPtr _outputUV;
+    KnobLayerSelectWPtr _outputUVLayer;
+    KnobBoolWPtr _outputVector;
+    KnobLayerSelectWPtr _outputVectorLayer;
     MapInput _map;
     // While syncAmountKnobs() sets the amount knobs, which must not write back.
     bool _syncingAmounts;
@@ -496,6 +623,11 @@ private:
     SplineWarpFieldCache _fields;
     SplineWarpFieldCache _subFrameFields;
     SplineWarpLruCache<CookieKey, SplineWarpCookieMask> _cookieMasks;
+    // The overlay mapping's last field: an upstream edit or a change of another leg of the chain
+    // prepares this leg again from the same warp, and building the field is most of that.
+    std::mutex _overlayFieldMutex;
+    U64 _overlayFieldHash = 0;
+    SplineWarpFieldConstPtr _overlayField;
 };
 
 NATRON_NAMESPACE_EXIT

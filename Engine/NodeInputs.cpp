@@ -186,8 +186,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
         return applyNodeRedirectionsUpstream(isPrecomp->getOutputNode(), useGuiInput);
     }
 
-    GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-    if (isInput) {
+    if (actsAsGroupInput(node->getEffectInstance().get())) {
         //The node is a group input,  jump to the corresponding input of the group
         NodeCollectionPtr collection = node->getGroup();
         assert(collection);
@@ -417,12 +416,9 @@ NodePtr
 Node::getBuilderOfResultNode() const
 {
     const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
-    if (!network || !network->layout().builderResult) {
-        return NodePtr();
-    }
-    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+    const NetworkBuilder* builder = network ? dynamic_cast<const NetworkBuilder*>(getGroup().get()) : nullptr;
 
-    return builder ? builder->getNode() : NodePtr();
+    return (builder && builder->isResultNode(*network)) ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -719,6 +715,37 @@ Node::initializeInputs()
     Q_EMIT inputsInitialized();
 } // Node::initializeInputs
 
+void
+Node::reorderInputSlots(const std::vector<int>& sourceSlots)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        const InputsV oldInputs = _imp->inputs;
+        const InputsV oldGuiInputs = _imp->guiInputs;
+        const std::vector<bool> oldVisibility = _imp->inputsVisibility;
+        const int newCount = (int)sourceSlots.size();
+        _imp->inputs.assign(newCount, NodeWPtr());
+        _imp->guiInputs.assign(newCount, NodeWPtr());
+        _imp->inputsVisibility.assign(newCount, true);
+        for (int i = 0; i < newCount; ++i) {
+            const int source = sourceSlots[i];
+            if (source < 0) {
+                continue;
+            }
+            if (source < (int)oldInputs.size()) {
+                _imp->inputs[i] = oldInputs[source];
+            }
+            if (source < (int)oldGuiInputs.size()) {
+                _imp->guiInputs[i] = oldGuiInputs[source];
+            }
+            if (source < (int)oldVisibility.size()) {
+                _imp->inputsVisibility[i] = oldVisibility[source];
+            }
+        }
+    }
+    markHashDirty();
+}
 
 bool
 Node::isInputConnected(int inputNb) const
@@ -1083,7 +1110,7 @@ Node::canConnectInput(const NodePtr& input,
     }
 
     // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
-    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+    if (NetworkPorts::checkInputConnection(input, *this, inputNumber) != NetworkPorts::eConnectionOk) {
         return eCanConnectInput_incompatiblePorts;
     }
 
@@ -1160,7 +1187,7 @@ Node::connectInput(const NodePtr & input,
     }
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1251,7 +1278,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     }
     if (curIn) {
         if (!feedsAnyInput(_imp->guiInputs, curIn.get())) {
-            QObject::disconnect(curIn.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+            QObject::disconnect(curIn.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
         }
         curIn->disconnectOutput(useGuiInputs, this);
     }
@@ -1259,7 +1286,7 @@ Node::replaceInputInternal(const NodePtr& input, int inputNumber, bool queueWhil
     stampDownstreamViewersOfEdit(this);
 
     ///Get notified when the input name has changed
-    QObject::connect(input.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
+    QObject::connect(input.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)), Qt::UniqueConnection);
 
     ///Notify the GUI
     if (GraphEditRecorder::isActive()) {
@@ -1484,7 +1511,7 @@ Node::disconnectInput(int inputNumber)
     }
 
     if (!feedsAnyInput(_imp->guiInputs, inputShared.get())) {
-        QObject::disconnect(inputShared.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
+        QObject::disconnect(inputShared.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInputLabelChanged(QString)));
     }
     inputShared->disconnectOutput(useGuiValues, this);
 
@@ -2043,7 +2070,7 @@ Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstream
 NodePtr
 Node::getPreferredInputNode() const
 {
-    GroupInput* isInput = dynamic_cast<GroupInput*>( _imp->effect.get() );
+    const bool isInput = actsAsGroupInput(_imp->effect.get());
     PrecompNode* isPrecomp = dynamic_cast<PrecompNode*>( _imp->effect.get() );
 
     if (isInput) {
@@ -2642,7 +2669,7 @@ Node::appendOwnContextReads(RenderContextReadSet* reads) const
 RenderContextReadSetConstPtr
 Node::getMemoizedContextReads(U64 generation) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::shared_lock<std::shared_mutex> l(_imp->contextReadsMutex);
 
     if (_imp->contextReadsGeneration != generation) {
         return RenderContextReadSetConstPtr();
@@ -2655,7 +2682,7 @@ void
 Node::setMemoizedContextReads(U64 generation,
                               const RenderContextReadSetConstPtr& reads) const
 {
-    std::lock_guard<std::mutex> l(_imp->contextReadsMutex);
+    std::lock_guard<std::shared_mutex> l(_imp->contextReadsMutex);
 
     _imp->contextReadsGeneration = generation;
     _imp->contextReads = reads;

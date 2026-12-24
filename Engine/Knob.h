@@ -2403,7 +2403,9 @@ public:
      * @brief What the Python expression source reads of the rfv object: the variable named by each
      * rfv.<name>, rfv('<name>') and rfv['<name>'], either quote, in code rather than in a string
      * or a comment. Any other use of the name rfv, such as passing it on, getattr() or a computed
-     * key, may read any variable and makes the result reads-all.
+     * key, may read any variable and makes the result reads-all. loop.<v>, loops.<name>.<v>
+     * and udim.<v> read the variable named; loop, loops.<name> or udim used otherwise read all of
+     * their variables, and loops used otherwise any variable.
      **/
     static RenderContextReadSet getRFVExpressionReads(const std::string& expression);
 
@@ -3638,6 +3640,16 @@ public:
     KnobHolder::MultipleParamsEditEnum getMultipleParamsEditLevel() const;
 
     void setMultipleParamsEditLevel(KnobHolder::MultipleParamsEditEnum level);
+
+    /**
+     * @brief Brackets a gesture, such as an overlay drag, whose multiple-edit commands fold into one
+     * undo step and never into a step made outside it (see UndoGesture). Main thread only.
+     **/
+    void beginUndoGesture();
+    void endUndoGesture();
+
+    // The open gesture's key, 0 when none is open.
+    quint64 getUndoGestureKey() const;
 
     virtual bool isProject() const
     {

@@ -1405,11 +1405,19 @@ runPassesCpu(EffectInstance& effect,
 bool
 canRecordPassesGpu(const StagePlan& plan,
                    const GpuQuery& query,
-                   const PassList& list)
+                   const PassList& list,
+                   const ImageLayerDesc& sourceLayer)
 {
 #ifdef NATRON_HAVE_GPU
     if (!canRunStagesGpu(plan, query) || !isRunnablePassList(list)) {
         return false;
+    }
+    if (sourceLayer != query.plane) {
+        // Without a recorder the finish would pass the source through, from another layer.
+        const int sourceNComps = sourceLayer.getNumComponents();
+        if ((sourceNComps < 1) || (sourceNComps > 4) || list.empty()) {
+            return false;
+        }
     }
 
     return list.empty() || (list.gpu && (!list.gpuAccepts || list.gpuAccepts(query)));
@@ -1417,6 +1425,7 @@ canRecordPassesGpu(const StagePlan& plan,
     Q_UNUSED(plan);
     Q_UNUSED(query);
     Q_UNUSED(list);
+    Q_UNUSED(sourceLayer);
 
     return false;
 #endif
@@ -1426,20 +1435,23 @@ StatusEnum
 recordPassesGpu(EffectInstance& effect,
                 const StagePlan& plan,
                 const GpuRenderArgs& args,
-                const PassList& list)
+                const PassList& list,
+                const ImageLayerDesc& sourceLayer)
 {
 #ifdef NATRON_HAVE_GPU
     const GpuQuery& query = args.query;
     const int sourceInput = plan.sourceInput;
-    if (!canRecordPassesGpu(plan, query, list) || (sourceInput < 0) || (sourceInput >= (int)args.inputs.size())) {
+    if (!canRecordPassesGpu(plan, query, list, sourceLayer) || (sourceInput < 0) || (sourceInput >= (int)args.inputs.size())) {
         return eStatusFailed;
     }
     const GpuImageView& src = args.inputs[sourceInput];
     const GpuImageView& dst = args.output;
     const int nComps = query.nComps;
+    const bool otherLayer = (sourceLayer != query.plane);
+    const int sourceNComps = otherLayer ? sourceLayer.getNumComponents() : nComps;
     const RectI& rect = args.outputRect;
     EffectInstancePtr input = effect.getInput(sourceInput);
-    if (!input || !isUsableGpuView(src, nComps) || !isUsableGpuView(dst, nComps) || isEmptyRect(rect) || !dst.bounds.contains(rect)) {
+    if (!input || !isUsableGpuView(src, sourceNComps) || !isUsableGpuView(dst, nComps) || isEmptyRect(rect) || !dst.bounds.contains(rect)) {
         return eStatusFailed;
     }
 
@@ -1474,8 +1486,10 @@ recordPassesGpu(EffectInstance& effect,
         return eStatusFailed;
     }
     // With a mix of 0 runPassesCpu() processes nothing, and the finish passes the source through.
-    const bool filtering = !list.empty() && (plan.mix != 0.);
-    const bool finish = !filtering || plan.applyMask || (plan.mix != 1.) || !plan.processChannels.all() || (divisor >= 0);
+    // A plane whose source is in another layer is neither mixed nor finished: the stages would blend
+    // it with pixels of that other layer.
+    const bool filtering = !list.empty() && (otherLayer || (plan.mix != 0.));
+    const bool finish = !otherLayer && (!filtering || plan.applyMask || (plan.mix != 1.) || !plan.processChannels.all() || (divisor >= 0));
 
     // The source view may extend past the input's region of definition; runPassesCpu() reads the
     // divisor there as 1, as the wrap does outside its source view.
@@ -1485,7 +1499,7 @@ recordPassesGpu(EffectInstance& effect,
     gpu::GpuRecordContext& ctx = args.context;
     GpuImageView source = wrapArgs.inputs[sourceInput];
     RectI sourceValid = valid;
-    if ((plan.stages.has(Stage::Premult) && (divisor >= 0)) || !filtering) {
+    if (!otherLayer && ((plan.stages.has(Stage::Premult) && (divisor >= 0)) || !filtering)) {
         // The source divided where the divisor is usable and zero outside the input, over the
         // extent the passes read, or over the window when nothing filters it.
         const RectI dividedRect = filtering ? domain : rect;
@@ -1526,7 +1540,9 @@ recordPassesGpu(EffectInstance& effect,
     }
 
     PassGpuIO io(ctx);
+    io.plane = query.plane;
     io.source = source;
+    io.sourceNComps = sourceNComps;
     io.sourceValid = sourceValid;
     io.edgeMode = list.edgeMode;
     io.filtered = filtered;
@@ -1603,6 +1619,7 @@ recordPassesGpu(EffectInstance& effect,
     Q_UNUSED(plan);
     Q_UNUSED(args);
     Q_UNUSED(list);
+    Q_UNUSED(sourceLayer);
 
     return eStatusFailed;
 #endif

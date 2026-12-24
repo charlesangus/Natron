@@ -404,7 +404,7 @@ PrecompNodePrivate::reloadProject(bool setWriteNodeChoice)
     QFileInfo file( QString::fromUtf8( filename.c_str() ) );
 
     if ( !file.exists() ) {
-        Dialogs::errorDialog( tr("Pre-Comp").toStdString(), tr("Pre-comp file not found.").toStdString() );
+        Notifications::error(tr("Pre-Comp").toStdString(), tr("Pre-comp file not found.").toStdString());
 
         return;
     }
@@ -502,7 +502,7 @@ PrecompNodePrivate::getWriteNodeFromPreComp() const
         std::stringstream ss;
         ss << tr("Could not find a node named %1 in the pre-comp project")
             .arg( QString::fromUtf8( userChoiceNodeName.id.c_str() ) ).toStdString();
-        Dialogs::errorDialog( tr("Pre-Comp").toStdString(), ss.str() );
+        Notifications::error(tr("Pre-Comp").toStdString(), ss.str());
 
         return NodePtr();
     }
@@ -566,7 +566,7 @@ PrecompNodePrivate::createReadNode()
         std::stringstream ss;
         ss << tr("No plugin capable of decoding %1 was found")
             .arg( QString::fromUtf8( ext.c_str() ) ).toStdString();
-        Dialogs::errorDialog( tr("Pre-Comp").toStdString(), ss.str() );
+        Notifications::error(tr("Pre-Comp").toStdString(), ss.str());
 
         return;
     }
@@ -700,7 +700,7 @@ PrecompNodePrivate::launchPreRender()
     NodePtr output = getWriteNodeFromPreComp();
 
     if (!output) {
-        Dialogs::errorDialog( tr("Pre-Render").toStdString(), tr("Selected write node does not exist.").toStdString() );
+        Notifications::error(tr("Pre-Render").toStdString(), tr("Selected write node does not exist.").toStdString());
 
         return;
     }

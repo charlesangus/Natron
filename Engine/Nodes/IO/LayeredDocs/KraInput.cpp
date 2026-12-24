@@ -598,6 +598,11 @@ namespace {
                 throw KraError("maindoc.xml has no IMAGE element");
             }
             _document->layers.assign(std::make_move_iterator(_topFirst.rbegin()), std::make_move_iterator(_topFirst.rend()));
+            _document->flattenRule = FlattenRule::InheritAlpha;
+            bottomFirst(&_document->root);
+            for (LayerGroup& group : _document->groups) {
+                bottomFirst(&group.children);
+            }
         }
 
     private:
@@ -605,7 +610,33 @@ namespace {
             std::string name;
             double opacity;
             bool visible;
+            int index;
         };
+
+        // maindoc.xml lists layers top first, and so are the stacks and layer indices built.
+        void bottomFirst(std::vector<StackEntry>* stack) const
+        {
+            std::reverse(stack->begin(), stack->end());
+            for (StackEntry& entry : *stack) {
+                if (entry.kind == StackEntry::Kind::Layer) {
+                    entry.index = (int)_topFirst.size() - 1 - entry.index;
+                }
+            }
+        }
+
+        std::vector<StackEntry>& stack()
+        {
+            return _groups.empty() ? _document->root : _document->groups[(std::size_t)_groups.back().index].children;
+        }
+
+        // Krita's alpha lock, inherit alpha, is a disabled alpha channel, which is the last of
+        // every colour space it reads here.
+        static bool inheritsAlpha(const QXmlStreamReader& xml)
+        {
+            const std::string channelFlags = attributeOf(xml, "channelflags");
+
+            return !channelFlags.empty() && channelFlags.back() == '0';
+        }
 
         void parseImage(QXmlStreamReader& xml)
         {
@@ -716,7 +747,20 @@ namespace {
                 if (_groups.size() >= kMaxGroupDepth) {
                     throw KraError("maindoc.xml nests groups more than " + std::to_string(kMaxGroupDepth) + " deep");
                 }
-                _groups.push_back(Group { name, opacityOf(xml), visibleOf(xml) });
+                LayerGroup group;
+                group.name = name;
+                group.blendMode = attributeOf(xml, "compositeop");
+                group.opacity = opacityOf(xml);
+                group.visible = visibleOf(xml);
+                group.passThrough = attributeOf(xml, "passthrough") == "1";
+                group.clipping = inheritsAlpha(xml);
+                StackEntry entry;
+                entry.kind = StackEntry::Kind::Group;
+                entry.index = (int)_document->groups.size();
+                entry.clipping = group.clipping;
+                stack().push_back(entry);
+                _document->groups.push_back(group);
+                _groups.push_back(Group { name, group.opacity, group.visible, entry.index });
                 std::vector<MaskRef> ignored;
                 while (xml.readNextStartElement()) {
                     if (xml.name() == QLatin1String("layers")) {
@@ -732,6 +776,9 @@ namespace {
                 return;
             }
             if (nodeType != "paintlayer") {
+                StackEntry placeholder;
+                placeholder.clipping = inheritsAlpha(xml);
+                stack().push_back(placeholder);
                 skip(groups, name, layerKindOf(nodeType));
                 xml.skipCurrentElement();
 
@@ -751,10 +798,7 @@ namespace {
             }
             layer.opacity = opacityOf(xml);
             layer.visible = visibleOf(xml);
-            // Krita's inherit alpha, its counterpart of clipping, is a disabled alpha channel,
-            // which is the last of every colour space it reads here.
-            const std::string channelFlags = attributeOf(xml, "channelflags");
-            layer.clipping = !channelFlags.empty() && channelFlags.back() == '0';
+            layer.clipping = inheritsAlpha(xml);
             const std::string filename = attributeOf(xml, "filename");
             const long long x = integerAttributeOf(xml, "x");
             const long long y = integerAttributeOf(xml, "y");
@@ -773,6 +817,9 @@ namespace {
                 }
             }
             if (animated) {
+                StackEntry placeholder;
+                placeholder.clipping = layer.clipping;
+                stack().push_back(placeholder);
                 skip(groups, name, "animated layer");
 
                 return;
@@ -798,6 +845,11 @@ namespace {
             }
 
             placePlane(pixels, &layer);
+            StackEntry entry;
+            entry.kind = StackEntry::Kind::Layer;
+            entry.index = (int)_topFirst.size();
+            entry.clipping = layer.clipping;
+            stack().push_back(entry);
             _topFirst.push_back(std::move(layer));
         }
 

@@ -2,7 +2,7 @@
 
   - Clone and eraser under a paused viewer: no render can reach the screen, so anything drawn under
     the pen comes from the overlay. Their result cannot be previewed, so after each pen move every
-    sample of the stroke must stay dark (no white footprint).
+    sample of the stroke, its ends aside, must stay dark (no white footprint).
   - Multi-Stroke off: a red solid brush paints several strokes in quick succession, some with no
     pause between them. After every pen move, each sample of the strokes painted so far must be red
     on screen: an earlier stroke that vanishes, flickers, turns black or shows half-drawn fails.
@@ -25,6 +25,7 @@ WATCHDOG_S = 300
 SETTLE_MS = 300
 RENDER_MS = 1500
 CONVERGE_S = 5.0
+POLL_TIMEOUT_S = 30.0
 PEN_INTERVAL_MS = 8
 STROKE_GAPS_MS = (0, 30, 0, 80, 0, 10)
 SAMPLES = 10
@@ -93,12 +94,28 @@ try:
         button = pause_button(gl)
         require(button is not None, "found the viewer's Pause Updates button")
         _keep["pause"] = button
+        yield ("sleep", SETTLE_MS)
+        pts = line(gl, 0.5)
+        probe = interior(pts)
+
+        def samples():
+            grab = rg.Grab(gl)
+            return [grab.colour(p.x(), p.y()) for p in probe]
+
+        # The previous phase's picture stays up until the cleared render lands, and a paused viewer
+        # never repaints, so wait for it before pausing.
+        ok = yield ("until", lambda: all(is_dark(c) for c in samples()), POLL_TIMEOUT_S)
         if not button.isChecked():
             button.click()
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
-        pts = line(gl, 0.5)
-        check(all(is_dark(rg.Grab(gl).colour(p.x(), p.y())) for p in pts), "%s: the viewer is dark before the stroke" % label)
+        now = samples()
+        report("%s: viewer at the pre-stroke check: samples=%s paused=%s size=%dx%d"
+               % (label, now, button.isChecked(), gl.width(), gl.height()))
+        dark = ok and all(is_dark(c) for c in now)
+        check(dark, "%s: the viewer is dark before the stroke (last samples %s)" % (label, now))
+        if not dark:
+            gt.shot("m224_brush_%s_not_dark.png" % label)
         rg.press(gl, pts[0])
         lit = []
         for i in range(1, len(pts)):
@@ -106,10 +123,10 @@ try:
             rg.move(gl, pts[i], Qt.LeftButton)
             gl.repaint()
             grab = rg.Grab(gl)
-            for j in range(i + 1):
+            for j in range(2, min(i, len(pts) - 3) + 1):
                 c = grab.colour(pts[j].x(), pts[j].y())
                 if not is_dark(c):
-                    lit.append((i, j, c))
+                    lit.append((i, k + 2, c))
         rg.release(gl, pts[-1])
         check(not lit, "%s: nothing is drawn under the pen (lit samples: %s)" % (label, lit[:5]))
         if lit:

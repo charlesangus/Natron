@@ -47,6 +47,7 @@
 
 #include <QDebug>
 
+#include "Engine/LargeBuffer.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
@@ -349,8 +350,8 @@ namespace {
 
     // Never shrinks, so a scratch reused across writes of varying sizes is cleared at most once
     // per growth; what the buffer held before is not kept.
-    template <typename T>
-    void growBuffer(std::vector<T>& buffer,
+    template <typename Buffer>
+    void growBuffer(Buffer& buffer,
                     std::size_t size)
     {
         if (buffer.size() < size) {
@@ -366,8 +367,8 @@ namespace {
                    const RowSource& rowSource,
                    const CancelCheck& cancelled,
                    std::size_t bandBytes,
-                   std::vector<float>& band,
-                   std::vector<unsigned char>& halfBand,
+                   LargeBuffer::Vector<float>& band,
+                   LargeBuffer::Vector<unsigned char>& halfBand,
                    std::string* error)
     {
         const OIIO::ImageSpec& spec = output.spec();
@@ -762,8 +763,8 @@ writeFile(const std::string& path,
 
     const RowOrder order = rowOrderFor(*output, target);
     WriteScratch ownScratch;
-    std::vector<float>& band = scratch ? scratch->band : ownScratch.band;
-    std::vector<unsigned char>& halfBand = scratch ? scratch->halfBand : ownScratch.halfBand;
+    LargeBuffer::Vector<float>& band = scratch ? scratch->band : ownScratch.band;
+    LargeBuffer::Vector<unsigned char>& halfBand = scratch ? scratch->halfBand : ownScratch.halfBand;
     for (int i = 0; i < partCount; ++i) {
         bool opened = false;
         {

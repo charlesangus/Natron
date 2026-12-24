@@ -49,6 +49,7 @@ namespace LayeredDocs {
 namespace {
     const int kMaxCanvasSide = 300000;
     const int kMaxLayerSide = 1 << 24;
+    const std::size_t kMaxGroupDepth = 256;
     // Deflate expands a byte to at most 1032, so ZIP data claiming more is refused before its
     // output is allocated.
     const std::uint64_t kMaxDeflateRatio = 1032;
@@ -288,6 +289,9 @@ namespace {
         bool hidden = false;
         std::string name;
         int section = kSectionNone;
+        // The blend mode a section divider records for its group, which is the group's own when
+        // present: files put "norm" in the record and "pass" here for a pass-through group.
+        std::string sectionBlendMode;
         std::string kind;
         Mask userMask;
         Mask realMask;
@@ -512,6 +516,9 @@ namespace {
             } else if (key == "lsct" || key == "lsdk") {
                 if (length >= 4) {
                     r.section = (int)in.u32();
+                }
+                if (length >= 12 && in.tag() == "8BIM") {
+                    r.sectionBlendMode = trimmed(in.tag());
                 }
             } else if (isOneOf(key, { "TySh", "tySh" })) {
                 text = true;
@@ -1170,13 +1177,35 @@ namespace {
             std::string name;
             double opacity;
             bool visible;
+            int index;
         };
         std::vector<Group> groups;
         std::vector<Layer> topFirst;
+        document->flattenRule = FlattenRule::BaseClipping;
+        // Each stack is built top first; layers are numbered from the top until the end.
+        const auto stackOf = [&document, &groups]() -> std::vector<StackEntry>& {
+            return groups.empty() ? document->root : document->groups[(std::size_t)groups.back().index].children;
+        };
         for (std::vector<Record>::const_reverse_iterator it = info.records.rbegin(); it != info.records.rend(); ++it) {
             const Record& record = *it;
             if (record.section == kSectionOpenFolder || record.section == kSectionClosedFolder) {
-                groups.push_back(Group { record.name, record.opacity, !record.hidden });
+                if (groups.size() >= kMaxGroupDepth) {
+                    throw PsdError("The layer groups nest more than " + std::to_string(kMaxGroupDepth) + " deep");
+                }
+                LayerGroup group;
+                group.name = record.name;
+                group.blendMode = record.sectionBlendMode.empty() ? record.blendMode : record.sectionBlendMode;
+                group.opacity = record.opacity;
+                group.visible = !record.hidden;
+                group.passThrough = group.blendMode == "pass";
+                group.clipping = record.clipping;
+                StackEntry entry;
+                entry.kind = StackEntry::Kind::Group;
+                entry.index = (int)document->groups.size();
+                entry.clipping = record.clipping;
+                stackOf().push_back(entry);
+                document->groups.push_back(group);
+                groups.push_back(Group { record.name, record.opacity, !record.hidden, entry.index });
                 continue;
             }
             if (record.section == kSectionEnd) {
@@ -1193,10 +1222,16 @@ namespace {
                 layer.groupOpacity *= group.opacity;
                 layer.groupVisible = layer.groupVisible && group.visible;
             }
+            StackEntry entry;
+            entry.clipping = record.clipping;
             if (!record.kind.empty()) {
                 document->skipped.push_back(joinedPath(layer.groups, layer.name) + " (" + record.kind + ")");
+                stackOf().push_back(entry);
                 continue;
             }
+            entry.kind = StackEntry::Kind::Layer;
+            entry.index = (int)topFirst.size();
+            stackOf().push_back(entry);
             layer.blendMode = record.blendMode;
             layer.opacity = record.opacity;
             layer.visible = !record.hidden;
@@ -1223,6 +1258,18 @@ namespace {
             topFirst.push_back(std::move(layer));
         }
         document->layers.assign(std::make_move_iterator(topFirst.rbegin()), std::make_move_iterator(topFirst.rend()));
+        const auto bottomFirst = [&topFirst](std::vector<StackEntry>* stack) {
+            std::reverse(stack->begin(), stack->end());
+            for (StackEntry& entry : *stack) {
+                if (entry.kind == StackEntry::Kind::Layer) {
+                    entry.index = (int)topFirst.size() - 1 - entry.index;
+                }
+            }
+        };
+        bottomFirst(&document->root);
+        for (LayerGroup& group : document->groups) {
+            bottomFirst(&group.children);
+        }
 
         if (realMergedData && in.size() - sectionEnd >= 2) {
             const bool alpha = info.mergedAlpha && channels > source->colourChannels;

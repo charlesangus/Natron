@@ -335,6 +335,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         RenderDelegates::setRenderFaultHook(std::function<void()>());
+        RenderDelegates::setRenderStartHook(std::function<void()>());
         HydraRender::setRendererSettings(kRenderDelegateUtilityId, std::map<std::string, PXR_NS::VtValue>());
         HydraRender::releaseAllCpuEngines();
         SceneQueryPool::instance().releaseIdle();
@@ -1265,6 +1266,36 @@ TEST_F(USDComponentThumbnailTest, AKnobChangeCancelsTheWriteThumbnailInFlight)
     RenderDelegates::setRenderFaultHook(std::function<void()>());
 
     EXPECT_EQ(1, renders.load());
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, ACancelAfterTheLastAbortCheckStartsNoRender)
+{
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    ASSERT_EQ(eStatusOK, write(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setResolution(output, 64, 64);
+
+    USDComponentOutput* writer = outputOf(output);
+    ASSERT_NE(writer, nullptr);
+    std::atomic<int> entered(0);
+    std::atomic<int> started(0);
+    RenderDelegates::setRenderFaultHook([writer, &entered]() {
+        if (entered.fetch_add(1) == 0) {
+            writer->cancelThumbnailWrite();
+        }
+    });
+    RenderDelegates::setRenderStartHook([&started]() { started.fetch_add(1); });
+    ASSERT_TRUE(writer->startThumbnailWrite());
+    ASSERT_TRUE(settleThumbnailWrite(output));
+    RenderDelegates::setRenderFaultHook(std::function<void()>());
+    RenderDelegates::setRenderStartHook(std::function<void()>());
+
+    EXPECT_EQ(1, entered.load());
+    EXPECT_EQ(0, started.load());
     EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
 }
 

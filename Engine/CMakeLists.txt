@@ -84,6 +84,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# Its camera menus list the scene inputs' cameras through the USD menu helpers.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
 # Native node registration fragments (see Engine/Nodes/NativeRegistry.h), aggregated into
 # NativeRegistryAll.inc. Sorted so the registration order does not depend on the filesystem.
@@ -211,6 +213,16 @@ qt_add_resources(NatronEngine ShaderManifest
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_map.json"
 )
+# The kernel node manifest and page layout Nodes/Network/Kernel/KernelNodeLibrary reads, as
+# :/Kernel/kernel.json and :/Kernel/kernel_layout.json.
+set(NatronEngine_KERNEL_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/Kernel/manifest")
+qt_add_resources(NatronEngine KernelManifest
+    PREFIX "/Kernel"
+    BASE "${NatronEngine_KERNEL_MANIFEST_DIR}"
+    FILES
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
+        "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
@@ -222,6 +234,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoBoolean.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageWrangle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeWrangle.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBSmoothSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
@@ -231,7 +244,11 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBWrite.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPython.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoEdit.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoToUSD.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVFlatten.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVLayout.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTexturePaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTransform.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrimitive.md
@@ -263,9 +280,13 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSmooth.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Particles/docs/ParticleKernelGraph.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDOpenPBR.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialSettings.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRenderGeometrySettings.md
 )
 # tools/shaders/audit_shader_nodes.py names each shader's page after its plug-in ID.
 file(GLOB NatronEngine_SHADER_NODE_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/shaders/*/*.md")
@@ -312,6 +333,7 @@ target_link_libraries(NatronEngine
         ${XDG_LIBS}
         ceres
         hoedown
+        mikktspace
         nanovdb
         mv
         openMVG
@@ -355,6 +377,10 @@ install(FILES ${NatronEngine_LIVE_TEXTURE_PLUGINFO} DESTINATION Resources/usd/na
 set(NatronEngine_PROJECT3D_GLSLFX ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/shaders/natronProject3D.glslfx)
 configure_file(${NatronEngine_PROJECT3D_GLSLFX} ${CMAKE_BINARY_DIR}/Resources/usd/natronLiveTexture/natronProject3D.glslfx COPYONLY)
 install(FILES ${NatronEngine_PROJECT3D_GLSLFX} DESTINATION Resources/usd/natronLiveTexture)
+# The layered UsdPreviewSurface Storm renders painted materials with, found the same way.
+set(NatronEngine_LAYERED_PREVIEW_GLSLFX ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/shaders/natronLayeredPreviewSurface.glslfx)
+configure_file(${NatronEngine_LAYERED_PREVIEW_GLSLFX} ${CMAKE_BINARY_DIR}/Resources/usd/natronLiveTexture/natronLayeredPreviewSurface.glslfx COPYONLY)
+install(FILES ${NatronEngine_LAYERED_PREVIEW_GLSLFX} DESTINATION Resources/usd/natronLiveTexture)
 # USDVolumeMaterial's Storm volume shader, found the same way (USDVolumeMaterial::getShaderPath).
 set(NatronEngine_VOLUME_GLSLFX ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/shaders/natronVolume.glslfx)
 configure_file(${NatronEngine_VOLUME_GLSLFX} ${CMAKE_BINARY_DIR}/Resources/usd/natronLiveTexture/natronVolume.glslfx COPYONLY)

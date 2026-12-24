@@ -92,21 +92,16 @@ skipWithoutOpenGL(const char* testName,
 // How long a thread holding its context bound waits for the other thread to hold its own.
 const qint64 kLatchTimeoutMs = 10000;
 
-// Forces GL rendering on in the GPU context pool and in the project, and raises the thread pool to at least 2 threads,
+// Forces GL rendering on in the GPU context pool and raises the thread pool to at least 2 threads,
 // restoring all of it however the test exits.
 // Under Mesa llvmpipe the pool reports GL rendering disabled, which leaves nothing for these tests to exercise, so the
 // guard overrides it; GL contexts then use the default renderer, the one AppManager already loaded GL with.
 class OpenGLRenderingGuard {
 public:
-    explicit OpenGLRenderingGuard(const ProjectPtr& project)
-        : _projectKnob(project->getKnobByNameAndType<KnobChoice>("gpuRendering"))
-        , _savedProject(_projectKnob ? _projectKnob->getValue() : 0)
-        , _savedPoolSize(QThreadPool::globalInstance()->maxThreadCount())
+    OpenGLRenderingGuard()
+        : _savedPoolSize(QThreadPool::globalInstance()->maxThreadCount())
     {
         appPTR->getGPUContextPool()->setRenderingEnabledForTests(true);
-        if (_projectKnob) {
-            _projectKnob->setValue(0);
-        }
         if (_savedPoolSize < 2) {
             QThreadPool::globalInstance()->setMaxThreadCount(2);
         }
@@ -115,23 +110,13 @@ public:
     ~OpenGLRenderingGuard()
     {
         QThreadPool::globalInstance()->setMaxThreadCount(_savedPoolSize);
-        if (_projectKnob) {
-            _projectKnob->setValue(_savedProject);
-        }
         appPTR->getGPUContextPool()->setRenderingEnabledForTests(std::nullopt);
-    }
-
-    bool isValid() const
-    {
-        return bool(_projectKnob);
     }
 
     OpenGLRenderingGuard(const OpenGLRenderingGuard&) = delete;
     OpenGLRenderingGuard& operator=(const OpenGLRenderingGuard&) = delete;
 
 private:
-    KnobChoicePtr _projectKnob;
-    int _savedProject;
     int _savedPoolSize;
 };
 
@@ -310,8 +295,7 @@ TEST_F(GLScheduler, PrivateContextsAreDistinctPerThread)
     if (skipWithoutOpenGL("PrivateContextsAreDistinctPerThread", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("PrivateContextsAreDistinctPerThread", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }
@@ -359,8 +343,7 @@ TEST_F(GLScheduler, GLNodeRendersInsideATaskAndStoresRAM)
     if (skipWithoutOpenGL("GLNodeRendersInsideATaskAndStoresRAM", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("GLNodeRendersInsideATaskAndStoresRAM", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }
@@ -396,8 +379,7 @@ TEST_F(GLScheduler, ConcurrentGLTasksBeyondTheContextLimitRenderOnCPU)
     if (skipWithoutOpenGL("ConcurrentGLTasksBeyondTheContextLimitRenderOnCPU", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("ConcurrentGLTasksBeyondTheContextLimitRenderOnCPU", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }
@@ -449,8 +431,7 @@ TEST_F(GLScheduler, NoGlContextWithoutAGlSuitePlugin)
     if (skipWithoutOpenGL("NoGlContextWithoutAGlSuitePlugin", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("NoGlContextWithoutAGlSuitePlugin", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }
@@ -491,8 +472,7 @@ TEST_F(GLScheduler, DirectPullGlNodeUsesItsThreadContext)
     if (skipWithoutOpenGL("DirectPullGlNodeUsesItsThreadContext", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("DirectPullGlNodeUsesItsThreadContext", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }
@@ -501,8 +481,6 @@ TEST_F(GLScheduler, DirectPullGlNodeUsesItsThreadContext)
     ASSERT_TRUE(bool(checker));
     NodePtr glNode;
     ASSERT_NO_FATAL_FAILURE(createGLNode(checker, &glNode));
-    KnobChoicePtr gpuKnob = std::dynamic_pointer_cast<KnobChoice>(glNode->getKnobByName("enableGPURendering"));
-    ASSERT_TRUE(bool(gpuKnob));
 
     // Contexts left by earlier tests count against the limit and could leave this thread none.
     GPUContextPool* pool = appPTR->getGPUContextPool();
@@ -514,7 +492,7 @@ TEST_F(GLScheduler, DirectPullGlNodeUsesItsThreadContext)
     layers.push_back(ImageLayerDesc::getRGBAComponents());
     std::string error;
 
-    gpuKnob->setValueFromID("Enabled", 0);
+    pool->setRenderingEnabledForTests(true);
     GlHostWrapTestEffect::glRenders() = 0;
     GlHostWrapTestEffect::cpuRenders() = 0;
     std::vector<RenderedPlane> gl;
@@ -525,7 +503,7 @@ TEST_F(GLScheduler, DirectPullGlNodeUsesItsThreadContext)
     EXPECT_FALSE(bool(pool->getContextForCurrentThread())) << "the direct pull kept its context after it returned";
     EXPECT_FALSE(OSGLContext::threadHasACurrentContext()) << "the direct pull left its context bound";
 
-    gpuKnob->setValueFromID("Disabled", 0);
+    pool->setRenderingEnabledForTests(false);
     GlHostWrapTestEffect::glRenders() = 0;
     std::vector<RenderedPlane> cpu;
     ASSERT_TRUE(renderNodePlanesDirect(glNode, 1., ViewIdx(0), 0, roi, layers, &cpu, &error)) << "CPU pass: " << error;
@@ -553,8 +531,7 @@ TEST_F(GLScheduler, ScheduledRendersAndDirectPullsShareTheContextLimit)
     if (skipWithoutOpenGL("ScheduledRendersAndDirectPullsShareTheContextLimit", appPTR->isOpenGLLoaded())) {
         return;
     }
-    OpenGLRenderingGuard guard(getApp()->getProject());
-    ASSERT_TRUE(guard.isValid());
+    OpenGLRenderingGuard guard;
     if (skipWithoutOpenGL("ScheduledRendersAndDirectPullsShareTheContextLimit", appPTR->getGPUContextPool()->isRenderingEnabled(), kGLRenderingDisabledMessage)) {
         return;
     }

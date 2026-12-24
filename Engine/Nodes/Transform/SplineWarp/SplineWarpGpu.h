@@ -38,7 +38,8 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The parameter block of splinewarp.slang, word for word: the sampling settings, the
  * field's window and the layout of its tables (SplineWarpField::getGpuTables()), where the
- * image sampled lies in its buffer, and the Map view (setSplineWarpGpuMap()).
+ * image sampled lies in its buffer, the Map view (setSplineWarpGpuMap()) and a data plane's
+ * settings (setSplineWarpGpuData()).
  **/
 struct SplineWarpGpuParams {
     uint32_t filter = 0;
@@ -80,9 +81,21 @@ struct SplineWarpGpuParams {
     int32_t lobes = 4;
     float bicubicB = 1.f / 3.f;
     float bicubicC = 1.f / 3.f;
+    // For a data plane (setSplineWarpGpuData()): the rect the UVs span from 0 to 1, the crop's
+    // format in pixels, and the render scale the vectors are divided by.
+    int32_t dataX1 = 0;
+    int32_t dataY1 = 0;
+    int32_t dataX2 = 0;
+    int32_t dataY2 = 0;
+    int32_t cropX1 = 0;
+    int32_t cropY1 = 0;
+    int32_t cropX2 = 0;
+    int32_t cropY2 = 0;
+    float scaleX = 1.f;
+    float scaleY = 1.f;
 };
 
-static_assert(sizeof(SplineWarpGpuParams) == 32 * 4, "splinewarp.slang reads 32 words");
+static_assert(sizeof(SplineWarpGpuParams) == 42 * 4, "splinewarp.slang reads 42 words");
 
 inline constexpr uint32_t kSplineWarpGpuSubFrameWords = 11;
 
@@ -102,6 +115,19 @@ inline constexpr uint32_t kSplineWarpGpuMapRead = 128;
 inline constexpr uint32_t kSplineWarpGpuMapInvert = 256;
 inline constexpr uint32_t kSplineWarpGpuMapSmooth = 512;
 inline constexpr uint32_t kSplineWarpGpuMapEdgeBlack = 1024;
+// The Source is upstream of concatenated nodes, whose chain the fourth bound buffer holds after
+// kSplineWarpGpuChainCropWords words of format crop: warpchain.slang's crop flags, then the rect.
+inline constexpr uint32_t kSplineWarpGpuChain = 2048;
+inline constexpr uint32_t kSplineWarpGpuChainCropWords = 5;
+// A data plane: each pixel's source coordinate, through the field, the Map and the crop, written
+// in place of a sample, as normalised UVs or as the backward displacement.
+inline constexpr uint32_t kSplineWarpGpuOutUV = 4096;
+inline constexpr uint32_t kSplineWarpGpuOutVector = 8192;
+// The data plane's coordinates are tested against the crop rect. Under kSplineWarpGpuCropBlack
+// the UVs' alpha is 0 where the averaged coordinate lies outside its half-open pixel rect;
+// otherwise each sub-frame's coordinate is clamped into it.
+inline constexpr uint32_t kSplineWarpGpuCrop = 16384;
+inline constexpr uint32_t kSplineWarpGpuCropBlack = 32768;
 
 // The image sampled: offset and stride in floats, bounds in pixels.
 inline void
@@ -118,6 +144,35 @@ setSplineWarpGpuSample(uint64_t offsetFloats,
     params->sampleX2 = bounds.x2;
     params->sampleY2 = bounds.y2;
     params->sampleNComps = (uint32_t)nComps;
+}
+
+// A data plane: uv selects the UVs over the vectors, normalised to uvDomain. With crop the
+// coordinates are cropped to cropRect: under blackCrop one outside it keeps its place with a zero
+// alpha, otherwise it is clamped into it.
+inline void
+setSplineWarpGpuData(bool uv,
+                     const RectI& uvDomain,
+                     bool crop,
+                     const RectI& cropRect,
+                     bool blackCrop,
+                     double scaleX,
+                     double scaleY,
+                     SplineWarpGpuParams* params)
+{
+    params->flags |= uv ? kSplineWarpGpuOutUV : kSplineWarpGpuOutVector;
+    params->dataX1 = uvDomain.x1;
+    params->dataY1 = uvDomain.y1;
+    params->dataX2 = uvDomain.x2;
+    params->dataY2 = uvDomain.y2;
+    if (crop) {
+        params->flags |= kSplineWarpGpuCrop | (blackCrop ? kSplineWarpGpuCropBlack : 0u);
+    }
+    params->cropX1 = cropRect.x1;
+    params->cropY1 = cropRect.y1;
+    params->cropX2 = cropRect.x2;
+    params->cropY2 = cropRect.y2;
+    params->scaleX = (float)scaleX;
+    params->scaleY = (float)scaleY;
 }
 
 // The Map's pixels: offset and stride in floats, bounds in pixels, and the component read.

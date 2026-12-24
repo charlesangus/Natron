@@ -1,6 +1,6 @@
 """A GUI test of plain Tab creation below one selected node: the created node is fed by the
 selection on the input auto-connect prefers, the inputs the selection can feed carry a halo, and
-Down/Up and the wheel move the connection among them. The selection's former outputs are moved onto
+Down/Up and Shift+wheel move the connection among them. The selection's former outputs are moved onto
 the created node as before, and one undo removes the node and gives them back. Escape instead
 discards the creation. Nothing cycles with no node or two nodes selected, or for a node with one
 input. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
@@ -11,7 +11,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/classic_tab_cycle.py <AppImage or build/fast/App/Natron>'
 
 Cases: (a) a Constant feeding the Viewer selected, Merge chosen: fed on A and spliced above the
-Viewer, highlights, Down to B, the wheel back to A, Down to B, Enter keeps; (b) one undo restores
+Viewer, highlights, Down to B, Shift+wheel back to A, Down to B, Enter keeps; (b) one undo restores
 Constant -> Viewer, redo replays B; (c) Escape discards the creation; (d) nothing selected and two
 nodes selected: no highlights; (e) a Dot, with one input: fed, no highlights.
 
@@ -182,13 +182,13 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 
-    def wheel(graph, notches):
+    def wheel(graph, notches, modifiers=Qt.ShiftModifier):
         """Turns the wheel over the graph's middle; positive notches scroll up."""
         vp = graph.viewport()
         pos = QPointF(vp.rect().center())
         glob = QPointF(vp.mapToGlobal(pos.toPoint()))
         QApplication.sendEvent(vp, QWheelEvent(pos, glob, QPoint(0, 0), QPoint(0, notches * WHEEL_NOTCH),
-                                               Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+                                               Qt.NoButton, modifiers, Qt.NoScrollPhase, False))
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 
@@ -234,6 +234,12 @@ try:
         check(connected_input(merge, constant) == [MERGE_A], "the wheel up moves it back to A (got %r)" % connected_input(merge, constant))
         yield from wheel(graph, -1)
         check(connected_input(merge, constant) == [MERGE_B], "the wheel down moves it to B again (got %r)" % connected_input(merge, constant))
+        scale_before = graph.transform().m11()
+        yield from wheel(graph, 1, Qt.NoModifier)
+        check(graph.transform().m11() != scale_before, "a plain wheel zooms the graph")
+        check(connected_input(merge, constant) == [MERGE_B], "a plain wheel leaves the connection on B (got %r)" % connected_input(merge, constant))
+        lit = highlights(graph, merge)
+        check(lit.get(MERGE_B) == "halo" and lit.get(MERGE_A) == "halo", "a plain wheel leaves the highlights (got %r)" % lit)
         yield from key(graph, Qt.Key_Return)
         lit = highlights(graph, merge)
         check(all(v == "" for v in lit.values()), "Enter clears the highlights (got %r)" % lit)

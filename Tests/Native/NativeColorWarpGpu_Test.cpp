@@ -241,9 +241,17 @@ TEST_F(NativeColorWarpGpuTest, OnlyColourPixelsGoToTheDevice)
     query.nComps = 2;
     EXPECT_FALSE(effect->canRenderOnGpu(query));
     query.nComps = 3;
+#ifdef NATRON_HAVE_GPU
     EXPECT_TRUE(effect->canRenderOnGpu(query));
+#else
+    EXPECT_FALSE(effect->canRenderOnGpu(query));
+#endif
     query.nComps = 4;
+#ifdef NATRON_HAVE_GPU
     EXPECT_TRUE(effect->canRenderOnGpu(query));
+#else
+    EXPECT_FALSE(effect->canRenderOnGpu(query));
+#endif
 }
 
 // The three pin sets in every warp space with each kernel, over three and four components and

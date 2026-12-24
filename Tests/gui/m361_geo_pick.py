@@ -248,7 +248,7 @@ try:
                 return pos
         return None
 
-    def hover_mode(index, positions, what, want):
+    def hover_mode(index, positions, what, want, drawn_at=None):
         ok = yield set_mode(index)
         require(ok, "%s mode is on" % MODES[index][0])
         hover_at(QPoint(3, 3))
@@ -259,7 +259,7 @@ try:
         if not check(hit is not None, "in %s mode, resting on %s shows what a click would pick (%r)" % (MODES[index][0], what, hovered())):
             return None
         yield settle()
-        check(differs(before, framebuffer(), around=hit), "the %s under the pointer is drawn highlighted" % what)
+        check(differs(before, framebuffer(), around=hit if drawn_at is None else drawn_at), "the %s under the pointer is drawn highlighted" % what)
         shot("m361-hover-%s.png" % MODES[index][0])
         return hit
 
@@ -398,7 +398,10 @@ try:
             click(hit)
             ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
             check(ok, "a click where the hover shows primitive %r picks it (%r)" % (shown, pattern()))
-        yield from hover_mode(0, around(centre), "the cube", lambda t: t.startswith("/"))
+        # An object's hover highlight is the outline of its bounds, which in the front view runs
+        # along the cube's square, far from the pointer at its centre.
+        yield from hover_mode(0, around(centre), "the cube", lambda t: t.startswith("/"),
+                              drawn_at=centre + QPoint(half_w, -half_h))
         report("NOTE Objects hover %r" % hovered())
         QApplication.sendEvent(view(), QEvent(QEvent.Leave))
         yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)

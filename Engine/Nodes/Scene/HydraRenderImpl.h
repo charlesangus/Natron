@@ -263,6 +263,10 @@ struct Request {
     // returns, when its engine is dropped. A request without one renders until its delegate
     // converges, however long that takes.
     std::function<bool()> aborted;
+    // The part of aborted that is safe to call from any thread, such as an atomic flag. render()
+    // reads it on the render thread before each pass, so a cancel stops the next pass at once
+    // instead of when aborted is next polled. Empty for none.
+    std::function<bool()> abortedAnyThread;
     // The threads a CPU delegate's engine may render on; any count when 0. Cycles and MoonRay take it
     // when an engine is made, so a count following the pool's load would remake them on each change:
     // callers pass one from the thread preferences (AppManager::getStableNCPUsForEffect()). Every
@@ -313,8 +317,9 @@ struct Request {
     // short rather than sized for throughput.
     bool interactive = false;
     // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
-    // does for the frame on screen: Natron Utility then returns after the next pass it shows, and Cycles and MoonRay
-    // once their sample count passes the count last returned, rather than at convergence. Only with interactive.
+    // does for the frame on screen: Natron Utility then returns after the next pass it shows, Cycles once its sample
+    // count passes the count last returned, and MoonRay once its count does or a new image arrives, rather than at
+    // convergence. Only with interactive.
     bool refine = false;
     // With refine, whether a frame left refining is returned as it stands, at the samples or passes it was last
     // returned at, rather than taken to its next pass, whatever the sequence. A frame not refining renders as without.
@@ -876,6 +881,9 @@ public:
         // The delegate's sample count when the frame was read, -1 if it reports none.
         int samples = -1;
         int maxSamples = 0;
+        // How many images MoonRay's session had sent when the frame was read, -1 if its stats
+        // carry no count, as for its final frame or another delegate's.
+        int imageCount = -1;
         // The frame is the restart's last: the refinement is done.
         bool converged = false;
         // Which restart the frame belongs to (getRestartCount() then), and its rank among the

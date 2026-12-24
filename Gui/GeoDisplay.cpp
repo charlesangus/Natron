@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -3322,6 +3323,8 @@ struct GeoDisplay::Implementation {
     std::atomic<U64> refreshReadds { 0 };
     std::atomic<int> refreshFrame { 0 };
     std::atomic<bool> hasRefreshFrame { false };
+    // editStage()'s, read under the stage lock it runs under.
+    std::uint64_t stagedAtNs = 0;
     std::atomic<long long> shownPoints { -1 };
     std::atomic<U64> authoredPointerVersion { 0 };
 
@@ -3335,6 +3338,9 @@ struct GeoDisplay::Implementation {
     std::shared_ptr<GeoViewerLayer> stagedGeometry;
     // The scene index stagedPayload() left the geometry to, null when it stacked its layer.
     GeoSceneIndex* stagedIndex = nullptr;
+    // The material assignment of the payload stagedPayload() was last given, which the stack it
+    // returns no longer carries.
+    std::shared_ptr<const GeoMaterialAssignment> stagedBinding;
     // The syncing thread's: what prepareEdits() worked out for serving preparedDetail from
     // preparedIndex, which editStage() commits while it still applies and drops either way, and
     // the convert it serves, whose field queries may begin once prepare() has adopted into it.
@@ -3574,6 +3580,28 @@ struct GeoDisplay::Implementation {
         return stagedGeometry && index && (index == stagedIndex);
     }
 
+    // The assignment @p index should serve: the staged one while the geometry is served from it.
+    std::shared_ptr<const GeoMaterialAssignment> bindingFor(GeoSceneIndex* index) const
+    {
+        return servesFromIndex(index) ? stagedBinding : std::shared_ptr<const GeoMaterialAssignment>();
+    }
+
+    // Whether @p index serves another assignment than bindingFor() names. Each sync may carry a new
+    // assignment object for the same binding, so they are told apart by content.
+    bool bindingOwed(GeoSceneIndex* index) const
+    {
+        if (!index) {
+            return false;
+        }
+        const std::shared_ptr<const GeoMaterialAssignment> served = index->materialBindings();
+        const std::shared_ptr<const GeoMaterialAssignment> wanted = bindingFor(index);
+        if (!served || !wanted) {
+            return served != wanted;
+        }
+
+        return served->hash != wanted->hash;
+    }
+
     struct AuthoredSurface {
         // Empty while it waits for its first, or for its first from another node.
         std::vector<GeoVDBDisplayMeshConstPtr> meshes;
@@ -3766,6 +3794,7 @@ GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
     }
     if (!geometry) {
         _imp->stagedGeometry.reset();
+        _imp->stagedBinding.reset();
         _imp->stagedIndex = nullptr;
         _imp->dropPreparedServe();
         _imp->layerStaged = false;
@@ -3799,22 +3828,12 @@ GeoDisplay::stagedGeometryPayload(const ScenePayload& payload,
         return payload;
     }
     GeoSceneIndex* const index = _imp->targetIndex();
-    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>());
-    ScenePayload geometryLayer;
-    if (index) {
-        geometry->closeLayer();
-    } else if (!geometry->openLayer(&geometryLayer, error)) {
-        geometryLayer = ScenePayload();
-        if (error && error->empty()) {
-            *error = "The viewer could not open its geometry layer.";
-        }
-    }
-    for (const SceneLayerEntry& entry : SceneOps::getLayers(geometryLayer)) {
-        base = SceneOps::appendEntry(base, entry);
-    }
+    bool layerStaged = false;
+    const ScenePayload base = SceneOps::withGeometryLayer(payload, !index, &layerStaged, error);
     _imp->stagedGeometry = geometry;
+    _imp->stagedBinding = payload.getGeometryBinding();
     _imp->stagedIndex = index;
-    _imp->layerStaged = !geometryLayer.isEmpty();
+    _imp->layerStaged = layerStaged;
     _imp->staged = true;
     if (index) {
         _imp->guideLayer.Reset();
@@ -3913,7 +3932,7 @@ GeoDisplay::hasGeometryEdits() const
 {
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
-    if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index)) {
+    if ((index && !fromIndex && index->convert()) || _imp->overlayStale(index) || _imp->bindingOwed(index)) {
         return true;
     }
     // A renderer switched since the staging restages the geometry at the sync it asks for.
@@ -4049,6 +4068,10 @@ GeoDisplay::editGeometry(SceneStage& stage,
     GeoSceneIndex* const index = _imp->targetIndex();
     const bool fromIndex = _imp->servesFromIndex(index);
     bool edited = false;
+    if (index && !fromIndex && index->materialBindings()) {
+        index->setMaterialBindings(nullptr);
+        edited = true;
+    }
     if (index && !fromIndex && index->convert()) {
         index->update(nullptr);
         edited = true;
@@ -4120,6 +4143,10 @@ GeoDisplay::editGeometry(SceneStage& stage,
                 ++_imp->refreshes;
             }
         }
+        if (_imp->bindingOwed(index)) {
+            index->setMaterialBindings(_imp->stagedBinding);
+            edited = true;
+        }
         convert = index->convert();
         _imp->refreshServedVolumes(index, convert);
     } else if (index == _imp->stagedIndex) {
@@ -4144,6 +4171,9 @@ GeoDisplay::editGeometry(SceneStage& stage,
     }
     int frame = 0;
     if (_imp->stagedGeometry->getServedFrame(&frame)) {
+        if (edited || !_imp->hasRefreshFrame || (_imp->refreshFrame != frame)) {
+            _imp->stagedAtNs = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
         _imp->refreshFrame = frame;
         _imp->hasRefreshFrame = true;
     }
@@ -4941,6 +4971,23 @@ long long
 GeoDisplay::getShownPointCount() const
 {
     return _imp->shownPoints;
+}
+
+bool
+GeoDisplay::getStagedFrame(int* frame,
+                           std::uint64_t* stagedAtNs) const
+{
+    if (!_imp->hasRefreshFrame) {
+        return false;
+    }
+    if (frame) {
+        *frame = _imp->refreshFrame;
+    }
+    if (stagedAtNs) {
+        *stagedAtNs = _imp->stagedAtNs;
+    }
+
+    return true;
 }
 
 bool

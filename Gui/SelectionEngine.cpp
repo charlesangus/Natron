@@ -547,4 +547,13 @@ SelectionEngine::addInstanceHighlight(const std::vector<InstanceSelector::Entry>
     return added;
 }
 
+void
+SelectionEngine::applyStageEdits(const UsdImagingGLRenderParams& params)
+{
+    if (!_renderer || !_isPopulated) {
+        return;
+    }
+    _PreSetTime(params);
+}
+
 NATRON_NAMESPACE_EXIT

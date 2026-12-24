@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -35,6 +35,7 @@ set(Tests_SOURCES
     CacheDiskTierProcess_Test.cpp
     CacheHostTier_Test.cpp
     CacheRetention_Test.cpp
+    MallocDefaults_Test.cpp
     CacheStress.cpp
     CacheStress_Test.cpp
     CacheStressConcurrent_Test.cpp
@@ -149,6 +150,11 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVFlatten_Test.cpp
+    GeoUVFlattenSolver_Test.cpp
+    GeoUVIslands_Test.cpp
+    GeoUVLayout_Test.cpp
+    GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
@@ -248,6 +254,7 @@ set(Tests_SOURCES
     RotoPaintDirectComposite_Test.cpp
     RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
+    RotoStrokeDabs_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
     LayerKnobsRender_Test.cpp
@@ -336,6 +343,7 @@ set(Tests_SOURCES
     RenderBothWaysSelf_Test.cpp
     RenderContext_Test.cpp
     RenderContextMetadata_Test.cpp
+    RenderContextUdim_Test.cpp
     RenderContextRequest_Test.cpp
     ModalDialogSites_Test.cpp
     NotificationCenter_Test.cpp
@@ -363,6 +371,7 @@ set(Tests_SOURCES
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UdimTileVersion_Test.cpp
     UserKnobEdit_Test.cpp
     ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
@@ -561,6 +570,7 @@ set(GuiTests_SOURCES
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp
     LayerChannelRow_Test.cpp
+    MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
@@ -583,10 +593,12 @@ set(GuiTests_SOURCES
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
+    PaintThroughHandles_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
     SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
+    SceneRenderPaintGate_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
@@ -696,7 +708,7 @@ if(NATRON_GPU)
 else()
     set(NATRON_GPU_BUILT OFF)
 endif()
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_GPU_BUILT ${NATRON_GPU_BUILT})\nset(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_GPU_BUILT ${NATRON_GPU_BUILT})\nset(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_GPU ${NATRON_GPU})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
 

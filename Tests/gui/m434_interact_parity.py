@@ -43,6 +43,9 @@ WATCHDOG_S = 540
 SETTLE_MS = 500
 RENDER_MS = 1500
 CROP = 256
+# A node's viewer toolbar rows come out of the viewer's height, and a crop that runs past the GL widget captures the
+# info bar below it, so the viewer gets this much more than the crop before the anchor is placed.
+VIEWER_HEADROOM = 160
 PARITY_TOLERANCE = int(os.environ.get("M434_PARITY_TOLERANCE", "40"))
 PARITY_RADIUS = int(os.environ.get("M434_PARITY_RADIUS", "0"))
 PARITY_MAX_BAD = float(os.environ.get("M434_PARITY_MAX_BAD", "0.03"))
@@ -60,7 +63,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, Q_ARG
     from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 
     import guitest as gt
     from guitest import check, report
@@ -98,6 +101,23 @@ try:
                 QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
                 QApplication.processEvents()
                 return True
+        return False
+
+    def grow_viewer(gl, extra):
+        """Moves extra pixels of height to the viewer's pane from its neighbour in the vertical splitter."""
+        child, w = gl, gl.parentWidget()
+        while w is not None:
+            if isinstance(w, QSplitter) and w.orientation() == Qt.Orientation.Vertical:
+                sizes = w.sizes()
+                i = w.indexOf(child)
+                others = [j for j in range(len(sizes)) if j != i and sizes[j] > extra]
+                if i >= 0 and others:
+                    sizes[i] += extra
+                    sizes[others[0]] -= extra
+                    w.setSizes(sizes)
+                    QApplication.processEvents()
+                    return True
+            child, w = w, w.parentWidget()
         return False
 
     def visible_viewer():
@@ -565,7 +585,12 @@ try:
         ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
         gt.require(ok, "the viewer publishes natronCanonicalToWidget")
         gl = held["gl"]
-        gt.require(gl.width() >= CROP and gl.height() >= CROP, "the viewer is at least %d px each way" % CROP)
+        short = CROP + VIEWER_HEADROOM - gl.height()
+        if short > 0:
+            gt.require(grow_viewer(gl, short), "the viewer's pane grows by %d px through its splitter" % short)
+            yield ("sleep", SETTLE_MS)
+        gt.require(gl.width() >= CROP and gl.height() >= CROP + VIEWER_HEADROOM,
+                   "the viewer is at least %d x %d px (%d x %d)" % (CROP, CROP + VIEWER_HEADROOM, gl.width(), gl.height()))
         cx, cy = to_canonical(gl.width() / 2.0, gl.height() / 2.0)
         held["anchor"] = (float(round(cx)), float(round(cy)))
         report("NOTE canonical to widget mapping %r, anchor %r" % (mapping(), held["anchor"]))

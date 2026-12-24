@@ -766,8 +766,8 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Feedback"));
-    _colorTrackballFeedback->setName("colorTrackballFeedback");
+    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
+    _colorTrackballFeedback->setName("editModeFeedback");
     {
         std::vector<ChoiceOption> entries;
         assert(entries.size() == (int)eColorTrackballFeedbackCrosshairReveal);
@@ -784,7 +784,7 @@ Settings::initializeKnobsUserInterface()
                                        tr("Show a crosshair cursor with a following HUD and never show the mode's graphic, not even during a stroke.").toStdString()));
         _colorTrackballFeedback->populateChoices(entries);
     }
-    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and global mode (on color and value knobs) show what a drag will do. \n"
+    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
                                                "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
                                                "mode's graphic at the press point. \n"
                                                "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "

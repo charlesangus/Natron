@@ -199,7 +199,7 @@ ColorWarpOp::createKnobs(KnobHolder* h,
     KnobColorWarpPinsPtr pinsKnob = AppManager::createKnob<KnobColorWarpPins>(h, EffectInstance::tr("Pins").toStdString());
     pinsKnob->setName(kColorWarpParamPins);
     pinsKnob->setHintToolTip(EffectInstance::tr("The pins, each mapping a source colour to a target colour. Click the viewer to add one; "
-                                                "select one to edit it below the list or with the colour global mode.")
+                                                "select one to edit it below the list or with the colour Edit Mode.")
                                  .toStdString());
     page->addKnob(pinsKnob);
     pins = pinsKnob;

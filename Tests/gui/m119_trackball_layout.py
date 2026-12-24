@@ -19,7 +19,7 @@ What it covers, one section each:
 - no-flash: no widget of the Grade panel paints at a geometry other than its settled one while
   the panel is folded and unfolded (a paint logger).
 - undo: a slider drag is one undo step, including a drag that starts on the marker.
-- fresh-engage: global mode starts in C on every fresh engage, and keeps its mode across a knob
+- fresh-engage: Edit Mode starts in C on every fresh engage, and keeps its mode across a knob
   switch while engaged.
 - engaged-highlight: the sunken block keeps the panel margin inside its frame and the row gap
   outside it (both measured on screen), and the knob label and channel slider inside it show the
@@ -27,14 +27,14 @@ What it covers, one section each:
   plain fill and takes an outline in the selection colour, around the row and its panel when open
   and around the row alone when closed; the global-mode button has no selection-colour fill; the
   outline moves with a Ctrl+Down knob switch and leaving the mode clears it.
-- feedback: for each value of the colorTrackballFeedback preference (Crosshair + reveal, Widget
+- feedback: for each value of the editModeFeedback preference (Crosshair + reveal, Widget
   cursor), the override cursor before, during and after a stroke, the following HUD on real
   pointer moves (also at the screen's edge), the reveal graphic at the press point, the widget
   cursor following, freezing on press and resuming on release; a modal dialog and repeated
   cycles leave no override cursor.
 - hud: the hint block's own window (Crosshair + reveal, no stroke) is a window, and its on-screen pixels match its own
   render.
-- right-click: a right-click ends global mode, restores the cursor, and opens no context menu.
+- right-click: a right-click ends Edit Mode, restores the cursor, and opens no context menu.
 - reveal: screenshots of the C, S, T and V graphics, S mid-drag (the disc recentres on the live
   hue, and only an x drag changes it), and a press at the screen's corner keeps the graphic on
   screen.
@@ -319,14 +319,14 @@ try:
         return found[0] if found else None
 
     pref_params = {n: NatronEngine.natron.getSettings().getParam(n)
-                   for n in ("colorTrackballFeedback", "colorTrackballWheelWidth")}
+                   for n in ("editModeFeedback", "colorTrackballWheelWidth")}
 
     def set_pref(name, value):
         pref_params[name].set(value)
         QApplication.processEvents()
 
     def set_feedback(value):
-        set_pref("colorTrackballFeedback", value)
+        set_pref("editModeFeedback", value)
 
     def set_wheel_width(value):
         set_pref("colorTrackballWheelWidth", value)
@@ -469,7 +469,7 @@ try:
         QApplication.processEvents()
         return a is not None
 
-    # ---- global mode state -----------------------------------------------------------------------
+    # ---- Edit Mode state -----------------------------------------------------------------------
 
     def engaged():
         return any(b.isChecked() for b in named("ColorGlobalModeButton"))
@@ -1005,7 +1005,7 @@ try:
 
         # =========================================================================================
         gt.section("fresh-engage")
-        require(trackball_action() is not None, "found the Ctrl+E global mode action")
+        require(trackball_action() is not None, "found the Ctrl+E Edit Mode action")
         globe = child_named(knob_row(gp, GAIN), "ColorGlobalModeButton")
         globe.click()
         yield ("sleep", SETTLE_MS)
@@ -1019,11 +1019,11 @@ try:
         yield ("sleep", 300)
         target_after = hud_knob()
         report("NOTE HUD target before Ctrl+Down %r, after %r" % (target_before, target_after))
-        check(target_after != target_before, "Ctrl+Down moves global mode to the next knob")
+        check(target_after != target_before, "Ctrl+Down moves Edit Mode to the next knob")
         check(hud_mode() == "S", "switching knob while engaged keeps mode S (HUD %r)" % hud_mode_text())
         send_key(Qt.Key_Escape)
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves global mode")
+        check(not engaged(), "Esc leaves Edit Mode")
         cc = create(CC_ID, 600, 0)
         ok = yield ("until", lambda: panel_of(cc) is not None, 20.0)
         yield ("sleep", PANEL_MS)
@@ -1036,7 +1036,7 @@ try:
         gt.shot("fresh-engage-second-node.png")
         ctrl_e()
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Ctrl+E again leaves global mode")
+        check(not engaged(), "Ctrl+E again leaves Edit Mode")
         raise_panel(grade)
         yield ("sleep", PANEL_MS)
 
@@ -1120,7 +1120,7 @@ try:
 
         selector.click()
         yield ("sleep", PANEL_MS)
-        check(engaged() and not selector.isChecked(), "closing gain's panel keeps global mode engaged")
+        check(engaged() and not selector.isChecked(), "closing gain's panel keeps Edit Mode engaged")
         lit = highlighted_backdrops(gp)
         if check(len(lit) == 1, "panel closed: the sunken block is still highlighted (%d)" % len(lit)):
             block = global_rect(lit[0])
@@ -1151,7 +1151,7 @@ try:
         yield ("sleep", PANEL_MS)
         target_after = hud_knob()
         report("NOTE highlight switch: HUD target before %r, after %r" % (target_before, target_after))
-        check(target_after != target_before, "Ctrl+Down moves global mode to the next knob")
+        check(target_after != target_before, "Ctrl+Down moves Edit Mode to the next knob")
         lit = highlighted_backdrops(gp)
         if check(len(lit) == 1, "after the switch: exactly one sunken block is highlighted (%d)" % len(lit)):
             check(not global_rect(lit[0]).intersects(global_rect(gain_row).adjusted(0, 2, 0, -2)), "after the switch: the highlight left gain's row")
@@ -1159,7 +1159,7 @@ try:
 
         send_key(Qt.Key_Escape)
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves global mode")
+        check(not engaged(), "Esc leaves Edit Mode")
         check(not highlighted_backdrops(gp), "after leaving: no sunken block is highlighted")
         if not selector.isChecked():
             selector.click()
@@ -1271,7 +1271,7 @@ try:
                 yield ("sleep", 200)
             send_key(Qt.Key_Escape)
             yield ("sleep", SETTLE_MS)
-            check(not engaged(), "%s: Esc leaves global mode" % name)
+            check(not engaged(), "%s: Esc leaves Edit Mode" % name)
             check(cursor_name() == "none", "%s: no override cursor after exit (%s)" % (name, cursor_name()))
             check(not reveal_shown(), "%s: no mode graphic after exit" % name)
             h = hud()
@@ -1298,7 +1298,7 @@ try:
         yield ("sleep", SETTLE_MS)
         send_key(Qt.Key_Shift, Qt.NoModifier, dialog)
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Crosshair + reveal: a modal dialog takes global mode down")
+        check(not engaged(), "Crosshair + reveal: a modal dialog takes Edit Mode down")
         check(QApplication.overrideCursor() is None, "Crosshair + reveal: a modal dialog leaves no override cursor (%s)" % cursor_name())
         dialog.close()
         dialog.deleteLater()
@@ -1334,7 +1334,7 @@ try:
             report("SHOT hud-on-screen.png and hud-own-render.png")
             send_key(Qt.Key_Escape)
             yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves global mode after the HUD check")
+        check(not engaged(), "Esc leaves Edit Mode after the HUD check")
 
         # =========================================================================================
         gt.section("right-click")
@@ -1352,7 +1352,7 @@ try:
             target = main_window().mapFromGlobal(centre)
             send_mouse(main_window(), QEvent.MouseButtonPress, target, Qt.RightButton, Qt.RightButton)
             yield ("sleep", 300)
-            check(not engaged(), "%s: a right-click ends global mode" % name)
+            check(not engaged(), "%s: a right-click ends Edit Mode" % name)
             check(QApplication.overrideCursor() is None, "%s: the cursor is restored after the right-click (%s)" % (name, cursor_name()))
             check(not reveal_shown(), "%s: no mode graphic after the right-click" % name)
             h = hud()

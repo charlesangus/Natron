@@ -1,4 +1,4 @@
-"""Evidence for the direction badges round the pointer in global mode, in the real application.
+"""Evidence for the direction badges round the pointer in Edit Mode, in the real application.
 
 Run with:
     docker exec natron-dev bash -c 'cd <tree> && \
@@ -36,7 +36,7 @@ WATCHDOG_S = 850
 SETTLE_MS = 400
 PANEL_MS = 900
 # The X server delivers the move from QCursor.setPos() asynchronously. Arriving after a
-# synthetic press, that buttonless real move reads as a release global mode never saw, which
+# synthetic press, that buttonless real move reads as a release Edit Mode never saw, which
 # ends the stroke before it starts.
 POINTER_SETTLE_MS = 300
 CENTRE_TOLERANCE_PX = 2
@@ -265,7 +265,7 @@ try:
         QApplication.processEvents()
         QTest.keyClick(win, Qt.Key_E, Qt.ControlModifier)
         QApplication.processEvents()
-        if not check(engaged(), "the Ctrl+E shortcut engages global mode"):
+        if not check(engaged(), "the Ctrl+E shortcut engages Edit Mode"):
             a = shortcut_action()
             if a is not None:
                 a.trigger()
@@ -292,7 +292,7 @@ try:
             ok = engaged() and title == "%s: %s" % (node.getScriptName(), knob_name)
         return check(ok, "Ctrl+E over %s.%s engages it (HUD title %r)" % (node.getLabel(), knob_name, title))
 
-    # ---- global mode readouts ------------------------------------------------------------------
+    # ---- Edit Mode readouts ------------------------------------------------------------------
 
     def pointer_hud():
         return first_named("ColorTrackballHudWindow")
@@ -486,7 +486,7 @@ try:
     # ---- sequences -----------------------------------------------------------------------------
 
     def mid_and_corner(tag, name, expected, what):
-        """With global mode engaged: the pills with the pointer mid-graph, then near the corner."""
+        """With Edit Mode engaged: the pills with the pointer mid-graph, then near the corner."""
         mid = graph_point()
         yield from move_pointer(mid)
         yield ("sleep", SETTLE_MS)
@@ -542,9 +542,9 @@ try:
         report("NOTE binary %s, screen %s, main window %s, DPI scale %.3f"
                % (QApplication.applicationFilePath(), fmt_rect(screen_rect()), fmt_rect(global_rect(win)), dpi_scale()))
         gt.close_all_panels()
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR_ONLY)
-        check(NatronEngine.natron.getSettings().getParam("colorTrackballFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
-              "the colorTrackballFeedback preference takes Crosshair only")
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR_ONLY)
+        check(NatronEngine.natron.getSettings().getParam("editModeFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
+              "the editModeFeedback preference takes Crosshair only")
 
         blur = create(BLUR_ID, 0, 0)
         transform = create(TRANSFORM_ID, 200, 0)
@@ -631,7 +631,7 @@ try:
 
         # ---- reveal ---------------------------------------------------------------------------
         gt.section("reveal")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         if engage_knob(blur, "size"):
             start = graph_point()
             yield from move_pointer(start)
@@ -663,25 +663,25 @@ try:
 
         # ---- widget-cursor --------------------------------------------------------------------
         gt.section("widget-cursor")
-        set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
         if engage_knob(blur, "size"):
             yield from move_pointer(graph_point())
             yield ("sleep", SETTLE_MS)
             check(not hud_shown(), "Widget cursor: no pointer window")
             check(reveal_shown(), "Widget cursor: the widget cursor's disc is up")
-            set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR_ONLY)
+            set_pref("editModeFeedback", FEEDBACK_CROSSHAIR_ONLY)
             yield ("sleep", SETTLE_MS)
             check(hud_shown() and pill_texts() == KIND_LABELS["size"],
                   "switching to Crosshair only mid-engage brings up the pills (%r)" % (pill_texts(),))
             check(not reveal_shown(), "switching to Crosshair only mid-engage drops the disc")
-            set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+            set_pref("editModeFeedback", FEEDBACK_WIDGET)
             yield ("sleep", SETTLE_MS)
             check(not hud_shown(), "switching back to Widget cursor mid-engage hides the pointer window")
         leave()
         yield ("sleep", SETTLE_MS)
         check(not hud_shown(), "the pointer window is down after leaving")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
-        check(not engaged(), "the run ends with global mode left")
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
+        check(not engaged(), "the run ends with Edit Mode left")
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

@@ -1924,7 +1924,7 @@ ColorGlobalModeTarget::detach()
 QString
 ColorGlobalModeTarget::strokeLabel() const
 {
-    return ColorTrackballGlobalMode::tr("Global %1").arg(colorGlobalModeKeyName(_strokeActive ? _strokeMode : _mode));
+    return ColorTrackballGlobalMode::tr("Edit Mode %1").arg(colorGlobalModeKeyName(_strokeActive ? _strokeMode : _mode));
 }
 
 KnobColorValue
@@ -2011,7 +2011,7 @@ ColorGlobalModeTarget::endStroke()
     _rememberedHue = _stroke.rememberedHueAfter(_strokeMode, _strokeRole, _strokeBasis, _strokeValue, _rates);
 
     if (ColorGlobalModeHook* hook = getHook()) {
-        hook->endEdit(_strokeValue, ColorTrackballGlobalMode::tr("Global %1").arg(colorGlobalModeKeyName(_strokeMode)));
+        hook->endEdit(_strokeValue, ColorTrackballGlobalMode::tr("Edit Mode %1").arg(colorGlobalModeKeyName(_strokeMode)));
     }
 }
 

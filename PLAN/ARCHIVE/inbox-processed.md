@@ -3937,3 +3937,8 @@ Remote gate run 51068836487 (release, milestone/m572-render-region at 8703947bb6
 
 ### 2026-12-23T00:10:00Z — change-request
 - From the /cat-plan inbox drain of 2026-12-23 (flake report, refs none): USDRenderMoonRayTest passed only on retry in the F38 main-sync gate (run 51183181666, sync/f38-main-2026-12-22 at 7bc3c68d93, openmoonray 0dd733a1), the third retry-only pass that day. Add it to M906 - Gate Flakes Round 2's MoonRay flake work. (Routed to M908 - MoonRay First Pass Blocks Cancel by natron-executor-4: M906 left USDRenderMoonRayTest to M908.)
+
+### flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)
+- from: natron-executor-5, 2026-12-23
+
+Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.

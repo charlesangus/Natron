@@ -8,11 +8,6 @@
 - **2026-12-23 · test failure · refs M779 · from natron-executor-6**
   M779 - USD Light Filters gate (run 51425533803, 409a1382ed): `USDLightFilterDelegates` (MoonRay ignores filterLink) and `USDLightTest` (:751, light:filters not authored) failed including the rerun; `USDRenderMoonRayLooksTest` timed out and passed on retry. A fixer is on the two failures in the lane.
 
-### flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)
-- from: natron-executor-5, 2026-12-23
-
-Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.
-
 ### 2026-12-23T02:10:00Z — info
 - Flake report (natron-executor-4, M906 - Gate Flakes Round 2): debug run 51239301002 on main 93424c738d, shard 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (55.5 s, then 23.8 s on rerun: still failed) and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (1806 ms) and passed on retry. Logs: `.worktrees/m906-main/build/remote/debug/ctest-shard2.log`. Evidence for M908 - MoonRay First Pass Blocks Cancel.
 
@@ -36,3 +31,7 @@ M779 - USD Light Filters gate1 (run 51460612372) failed in Dev image: check_mani
 ### 2026-12-23T10:00:02Z — change-request
 - refs: M908
 - Re-filed by the /cat-plan inbox drain of 2026-12-23 (original had no refs): add to M908 - MoonRay First Pass Blocks Cancel's evidence. Original: "2026-12-23T00:10:00Z — change-request" — - From the /cat-plan inbox drain of 2026-12-23 (flake report, refs none): USDRenderMoonRayTest passed only on retry in the F38 main-sync gate (run 51183181666, sync/f38-main-2026-12-22 at 7bc3c68d93, openmoonray 0dd733a1), the third retry-only pass that day. Add it to M906 - Gate Flakes Round 2's MoonRay flake work. (Routed to M908 - MoonRay First Pass Blocks Cancel by natron-executor-4: M906 left USDRenderMoonRayTest to M908.)
+
+### 2026-12-23T10:00:03Z — change-request
+- refs: M908
+- Re-filed by the /cat-plan inbox drain of 2026-12-23 (original had no refs): add to M908 - MoonRay First Pass Blocks Cancel's evidence. Original: "flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (M784 - Viewer Instance Picking gate 3)" — - from: natron-executor-5, 2026-12-23 Remote gate run 51240265827 (milestone/m784-viewer-instance-picking dddc356a0b): abort took 1.62 s against the 1 s bound (test 54.5 s); still failed on rerun. Unrelated to the change (viewer picking). Add to M908 - MoonRay First Pass Blocks Cancel's evidence.

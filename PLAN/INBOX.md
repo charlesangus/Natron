@@ -158,6 +158,10 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 5 (run 51607609539, 0aa04f3a24): `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` drew the stand-in 4 px wide instead of 8, and passed on retry. The branch touches no live-texture code.
 - **2026-12-24 · test-failure · refs M954** — from natron-executor-2, for the record. M954 gate 5: `Tests/gui/m954_kernel_editor.py` failed 2 checks. Reopen failed because the script saved to `.ntp`, not `.ntpz`. After undo, GeoWrangle kept a stale error because a cached cook never cleared it. Both fixed on the lane (f667e5b164). M902 - Anchor Navigation And History gate 3 (run 51608396826): `Tests/gui/m902_anchor_navigation.py` picker step hit a PySide wrapper-lifetime bug in the script, fixed on the lane (9715ee94c4).
 
+### 2026-12-24 — change-request — Storm renders a UsdPreviewSurface black under an untextured dome light
+- refs: none
+- In M791 - Retime Instances' render check (gate run 51623393785, `Tests/gui/m791_retime_instances.py`), blades with a yellow UsdPreviewSurface lit only by an untextured DomeLight render solid black in Storm through USDRender, with and without the node, while Cycles renders them yellow. Check whether Storm (HdStorm dome light without a texture file) lights the scene at all, and whether Natron should supply a constant-colour dome texture so Storm matches Cycles.
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

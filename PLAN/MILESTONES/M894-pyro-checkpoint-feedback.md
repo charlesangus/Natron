@@ -42,3 +42,4 @@ Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
 
 ## Decisions
 - P1.T1 and P1.T2 implemented in e43571ed4c (not yet compiled); Show Checkpoints posts the listing as an info note on the node; the status line prefixes "Save Checkpoints is off; " when saving is off. Gate 1 running (tests + GUI m894, m884_pyro_cache).
+- Gate 1 (run 51478112986): ctest 1582/1582, m884_pyro_cache 97/97; m894 script hung. Root cause: loop-node info notes (refreshLoopMessage) went through Node::message, which in GUI mode opens a modal dialog and stores nothing, and re-entered PyroSolver::postMessage's mutex inside the dialog's event loop. Fixed in 907fb0ead8: info notes use setQuietInfoMessage for every loop node (loop, ForEach, GeoSolver, Pyro). Gate 2 running with loop GUI scripts m402, m404, m615.

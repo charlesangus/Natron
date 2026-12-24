@@ -1,5 +1,12 @@
 ## Pending
 
+### 2026-12-24 — test-failure: runner link OOM on M873 gate2
+- type: test-failure
+- refs: M916
+- from: natron-executor-6
+
+Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789) died linking Tests/Tests: `ld terminated with signal 9 [Killed]`. Rerun with --failed.
+
 ### 2026-12-24 — test-failure: GeoAttribDelete debug assert in PR CI
 - type: test-failure
 - refs: M874

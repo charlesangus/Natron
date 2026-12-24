@@ -149,7 +149,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m177_background_frozen.py` passes with zero FAIL lines three times in one gate. A temporary run with the pause click removed fails the new "no frame added" check (run id in the commit message).
   - size: M
 
-- [ ] M907.P2.T2 — m127: switch to a view that differs from the default
+- [x] M907.P2.T2 — m127: switch to a view that differs from the default
   - files: `Tests/gui/m127_ocio.py` (~321-329), `Engine/Nodes/OCIO/OCIODisplay.cpp` (`OCIODisplayOp::refreshViewMenu` ~214-223, `displayChanged` ~228)
   - approach:
     - The menu is [Project default (<config default view>), view0, view1, ...]. The script moves from index 0 to 1, and on studio-config-v4.0.0's sRGB display, view0 is the default view, so the picture cannot change.

@@ -388,9 +388,9 @@ try:
         yield from show(1)
         rate = param(dissipate, TEMPERATURE_RATE_PARAM)
         check(rate.getValue() > 0.0, "the PyroDissipate cools temperature by default (rate %.4f)" % rate.getValue())
-        uncooled_ms = now_ms()
         rate.setValue(0.0)
-        yield from show(1, uncooled_ms)
+        # The view syncs only when the scene it is handed changes, and the rate can leave frame 1's
+        # scene as it was, so the new solve is waited for from frame 2 on, each seek making a sync.
         yield from solve_all()
         uncooled = (yield from write_maxima("uncooled")).get("temperature")
         require(uncooled is not None, "the uncooled solve exports a temperature volume")

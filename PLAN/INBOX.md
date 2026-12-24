@@ -4,3 +4,6 @@
 
 ### 2026-12-23 change-request (refs M916)
 F52 - Geometry Groups And Cleanup main-sync gate (run 51481208742, a76449ca6b) hit the runner link OOM again: `collect2: fatal error: ld terminated with signal 9 [Killed]` linking Tests/Tests. Rerun --failed.
+
+### 2026-12-23 change-request (refs M916)
+M874 - GeoAttribDelete Node gate1 (run 51482722432, 5d653fdc29) hit the runner link OOM: `ld terminated with signal 9` linking Tests/Tests. Rerun --failed.

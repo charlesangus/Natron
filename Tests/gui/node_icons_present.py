@@ -6,8 +6,7 @@ assignments of the specs built in code, each PLUGINID_* macro resolved through t
 Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
 NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
-hidden nodes) are reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are
-reported, not failed, and an entry that has gained an icon fails so the list only shrinks. The
+hidden nodes) are reported. A native node whose menu entry has no icon fails. The
 Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png;
 too tall for one column on the 1920x1080 screen, it must lie inside the screen's available area with
 every entry in view and its entries flowed into more than one column, rather than scrolling.
@@ -30,16 +29,6 @@ WATCHDOG_S = 120
 PROP_OWNED = "natronPluginOwned"
 PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
-
-KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip",
-    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
-    "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
-    "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
-    "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
-    "VDBWrite", "VolumeWrangle",
-})
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.
 NOT_NODESPEC = frozenset({
@@ -141,14 +130,7 @@ try:
         report("NOTE registered native nodes with no nodes-menu entry: %r" % absent)
         require(len(absent) < len(expected), "the nodes menu lists native nodes")
         iconless = sorted(pid for pid in expected if pid in actions and any(a.icon().isNull() for a in actions[pid]))
-        unexpected = [pid for pid in iconless if pid not in KNOWN_MISSING]
-        check(not unexpected, "every native node's menu entry has an icon (iconless %r)" % unexpected)
-        known = [pid for pid in iconless if pid in KNOWN_MISSING]
-        report("NOTE native nodes known to have no icon yet: %r" % known)
-        check(KNOWN_MISSING <= native, "every KNOWN_MISSING entry is a native node (unknown %r)"
-              % sorted(KNOWN_MISSING - native))
-        stale = sorted(pid for pid in KNOWN_MISSING if pid in expected and pid in actions and pid not in iconless)
-        check(not stale, "no KNOWN_MISSING entry has an icon (stale %r)" % stale)
+        check(not iconless, "every native node's menu entry has an icon (iconless %r)" % iconless)
 
         gt.section("shot")
         geo_menu, modify_action = None, None

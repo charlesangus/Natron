@@ -795,9 +795,17 @@ namespace {
         }
         RawMetadata::setMake(&metadata, header->make);
         RawMetadata::setModel(&metadata, header->model);
-        metadata.merge(PhotoMetadata::exifMetadata(file.begin(), file.getSize()), ImageMetadata::eMergePreferThis);
-        // Zero is EXIF's "unknown" for these, and the lens keys are absent rather than zero
-        // when the lens data is unknown.
+        // The file's own EXIF rationals are exact; rawspeed keeps the same tags as floats. Zero is
+        // EXIF's "unknown" for the lens values, so an unknown one must not displace rawspeed's, and
+        // the lens keys stay absent rather than zero when nothing knows them.
+        ImageMetadata fileExif = PhotoMetadata::exifMetadata(file.begin(), file.getSize());
+        for (const char* key : { kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataSubjectDistance }) {
+            const std::optional<double> value = fileExif.getDouble(key);
+            if (fileExif.contains(key) && !(value && std::isfinite(*value) && *value > 0.)) {
+                fileExif.remove(key);
+            }
+        }
+        metadata.merge(fileExif, ImageMetadata::eMergePreferOther);
         for (const char* key : { kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataSubjectDistance }) {
             const std::optional<double> value = metadata.getDouble(key);
             if (metadata.contains(key) && !(value && std::isfinite(*value) && *value > 0.)) {

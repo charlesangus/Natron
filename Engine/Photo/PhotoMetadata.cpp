@@ -247,7 +247,18 @@ standardFloat(const Exiv2::Exifdatum& d)
     if (d.count() == 0) {
         return std::nullopt;
     }
-    const double v = (double)d.toFloat(0);
+    double v = 0.;
+    const Exiv2::TypeId type = d.typeId();
+    if (type == Exiv2::unsignedRational || type == Exiv2::signedRational) {
+        // toFloat narrows to float, which would make 28/10 differ from the double exifMetadata() reports.
+        const Exiv2::Rational r = d.toRational(0);
+        if (r.second == 0) {
+            return std::nullopt;
+        }
+        v = (double)r.first / (double)r.second;
+    } else {
+        v = (double)d.toFloat(0);
+    }
     return std::isfinite(v) ? positive(v) : std::nullopt;
 }
 

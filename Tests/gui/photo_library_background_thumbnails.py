@@ -475,8 +475,12 @@ try:
             if not on_screen(row):
                 selection.select(model.index(row, 0), QItemSelectionModel.Select)
         yield ("sleep", SETTLE_MS)
+        rendered_before_regenerate = rendered()
         regenerate.trigger()
-        ok = yield ("until", lambda: find_worker() is not None and thumbnail_task_cancel_button() is not None, FILL_START_TIMEOUT_S)
+        # The cancel drops regenerations whose thumbnails are not yet discarded, so it waits for a
+        # render of one: the takes after it are missing and have work left for the re-enable.
+        ok = yield ("until", lambda: rendered() > rendered_before_regenerate and find_worker() is not None
+                    and thumbnail_task_cancel_button() is not None, FILL_START_TIMEOUT_S)
         require(ok, "the background renders show as one %r task (%d rows, worker %r)"
                 % (THUMBNAIL_TASK, len(thumbnail_task_rows()), find_worker()))
         knob_before = knob.getValue()

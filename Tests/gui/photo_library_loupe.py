@@ -438,7 +438,13 @@ try:
         check(len(sources()) == 2 and sources()[0].endswith("img_001.jpg") and sources()[1].endswith("img_002.jpg"),
               "A is img_001 and B is img_002 (%r)" % sources())
         untouched("two images")
-        yield ("sleep", 1500)
+
+        def compare_shows_both():
+            colours, _size = viewer_samples()
+            return any(near(c, image_a) for c in colours) and any(near(c, image_b) for c in colours)
+
+        yield ("until", settled(compare_shows_both), 20.0)
+        yield ("sleep", SETTLE_MS)
         compare_colours, compare_size = viewer_samples()
         check(any(near(c, image_a) for c in compare_colours),
               "the compare shows img_001's colour %r (view %r, %d samples, %d distinct: %r)"

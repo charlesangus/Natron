@@ -200,13 +200,32 @@ try:
         views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
         return views[0] if views else None
 
+    def show_node_graph():
+        """A finished Write render raises the Progress panel over the node graph's tab; bring the graph back."""
+        view = next(iter(gt.widgets_of("NodeGraph")), None)
+        if view is None:
+            return
+        tabs = view.parentWidget()
+        while tabs is not None and gt.class_name(tabs) != "TabWidget":
+            tabs = tabs.parentWidget()
+        if tabs is None:
+            return
+        for index in range(8):
+            if view.isVisible():
+                break
+            QMetaObject.invokeMethod(tabs, "makeCurrentTab", Q_ARG(int, index))
+            QApplication.processEvents()
+
     def open_crop_panel():
         """Steps that open the StillsCrop's settings panel again; returns whether its toolbar shows."""
         app.clearSelection()
         app.selectNode(held["crop"], True)
         QApplication.processEvents()
+        show_node_graph()
         gv = graph_view()
-        if gv is not None:
+        if gv is None:
+            report("NOTE no node graph on screen to open the StillsCrop panel from")
+        else:
             QMetaObject.invokeMethod(gv, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: tool_action("crop") is not None, POLL_TIMEOUT_S)
         return ok

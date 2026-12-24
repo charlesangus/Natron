@@ -971,6 +971,7 @@ TEST_F(PhotoLibraryBackgroundTest, TurningTheOptionOffStopsFurtherRenders)
 
     model.setBackgroundThumbnailsEnabled(true);
     EXPECT_TRUE(model.backgroundScanActive());
+    EXPECT_TRUE(waitFor([&] { return model.thumbnailRenderer().pendingCount() > 0 || model.thumbnailRenderer().workerRunning(); }, kRenderTimeoutMs)) << "turning it back on queues renders or starts the child";
     EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
 
     model.setCatalog(nullptr);
@@ -1027,6 +1028,7 @@ TEST_F(PhotoLibraryBackgroundTest, CancellingTheThumbnailWorkStopsItForTheSessio
 
     model.setBackgroundThumbnailsEnabled(true);
     EXPECT_TRUE(model.backgroundScanActive());
+    EXPECT_TRUE(waitFor([&] { return model.thumbnailRenderer().pendingCount() > 0 || model.thumbnailRenderer().workerRunning(); }, kRenderTimeoutMs)) << "turning it back on queues renders or starts the child";
     EXPECT_TRUE(waitFor([&] { return missing() == 0; }, kRenderTimeoutMs)) << missing();
     EXPECT_TRUE(waitFor([&] { return !model.thumbnailWorkActive(); }, 60000)) << "the work ends once the child exits on idle";
 

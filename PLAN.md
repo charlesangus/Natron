@@ -464,7 +464,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | done | M292, M474 | | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | done | M292 | | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | done | M292, M473, M474, M476 | natron-executor-4 | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | doing | M291, M292, M293, M473, M474, M475, M476 | natron-executor-6 | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -1380,3 +1380,4 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
+- **M478 - Cinema And Vintage Lens Prescriptions:** two quality limits for reconstructed lenses. (1) Apply the "no blurrier than 2.5x the seed design" limit only above 0.045 mm? It now rejects Cooke-style lenses that are already very sharp. (2) Allow 0.08 mm of edge blur instead of 0.06 mm for fast vintage spherical lenses? That passes Helios 40, K35 35mm and 55mm, and Super Speed Mk1 35mm. (3) Drop the reconstructions that stay poor after round 3, though the approved list has them? PM recommends yes to all.

@@ -83,7 +83,7 @@ Code (2026-12-03):
 
 ## Phase 735.2: Display aids
 
-- [ ] M735.P2.T1 — Texture background in UV mode
+- [x] M735.P2.T1 — Texture background in UV mode
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
   - approach: a toolbar choice of viewer input plus opacity; fetch that input's image as a live texture
     the way M233 - Live Node Textures does, and draw it on the 0–1 quad under the wireframe.

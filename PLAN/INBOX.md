@@ -12,3 +12,6 @@ M294 - ZDefocus Engine Revisit gate22 (run 51500576661, 0bfdd27a61) hit the runn
 ### 2026-12-24 change-request (refs M906)
 Tests/gui/m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed again on the M873 - Solver Re-Solve On Node Delete gate (run 51497206770, af9842db08), second time in a row — runner timing.
 - **2026-12-24 · flake · refs M906** — from natron-executor-5. M785 - Viewer Surface Snapping gate 6 (run 51501495695, b2dabb825d): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (56 s), passed on ctest retry.
+
+### 2026-12-24 change-request (refs M873)
+Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Texture Painting (#502), SceneViewport::setScene's early return skips the sync when GeoToUSD refreshes its served geometry layer in place (same layer identifier and stack hash), so the scene view doesn't update after a geometry edit at the current frame (m404_geo_solver.py `[edit]`). Fixed on the M873 branch (74b2161789: GeoLayers edit count, viewport resyncs when it changes); lands with F52 - Geometry Groups And Cleanup. Other PMs seeing m404 `[edit]` failures on main: this is the cause.

@@ -36,6 +36,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 - 2026-12-24 — Review round 1 (PR #788): a double-click on the banner now toggles once, not twice, and never reaches overlays. Two fast clicks on the chevron count as one toggle. While the toggle press is held, other buttons are swallowed. The collapsed line's hit area spans the viewer width but leaves out the colour-space inset.
 - 2026-12-24 — (user) The chevron is left-aligned, collapsed and expanded. When collapsed, the banner is only wide enough for the counts (for example "2 warnings, 1 error"), not full width, and shows no message text.
 - 2026-12-24 — (user) Approved the redone layout: left chevron, and a collapsed banner sized to its counts.
+- 2026-12-24 — Merged into F51 as 5c20a5cf03 (PR #788). Gate 3 (run 51594765313): GUI m899 70/70 and m326 30/30. ctest was green once the killed shard 1 was re-run.
 
 ## Phase 899.1: Banner
 

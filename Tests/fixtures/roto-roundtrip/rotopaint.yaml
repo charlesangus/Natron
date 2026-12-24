@@ -5,9 +5,12 @@ knobs:
 layers:
   P: {channels: ["x", "y", "z"], origin: 1}
   deepMatte: {channels: ["alpha"], origin: 1}
+  density: {channels: ["density"], origin: 1}
   depth: {channels: ["Z"], origin: 1}
   normal: {channels: ["x", "y", "z"], origin: 1}
   primId: {channels: ["id"], origin: 1}
+  temperature: {channels: ["temperature"], origin: 1}
+  vel: {channels: ["x", "y"], origin: 1}
 timeline: {current: 1}
 nodes:
   RotoPaint1:

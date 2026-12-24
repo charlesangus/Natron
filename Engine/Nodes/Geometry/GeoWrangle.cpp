@@ -39,6 +39,8 @@
 #include <variant>
 #include <vector>
 
+#include <QCoreApplication>
+#include <QMetaObject>
 #include <QString>
 #include <QThread>
 
@@ -452,6 +454,10 @@ GeoWrangle::route(double time,
         return Route::none();
     }
     // renderGeometry(), which clears a compile error once the snippet compiles, does not run.
+    {
+        std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+        _cookError = CookError();
+    }
     clearPersistentMessage(false);
 
     return Route::input(0, time);
@@ -489,7 +495,7 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     const GeoAttribClassEnum cls = setup.runOver;
     if (!compiled->program) {
         const std::string message = setup.compileError;
-        setPersistentMessage(eMessageTypeError, message);
+        postCookError(message, true, getContextFreeRenderHash());
         *errorMessage = message;
 
         return eStatusFailed;
@@ -509,12 +515,16 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     if (outcome.status == GeoKernelCook::Status::eFailed) {
-        setPersistentMessage(eMessageTypeError, outcome.error);
+        postCookError(outcome.error, false, getContextFreeRenderHash());
         *errorMessage = outcome.error;
 
         return eStatusFailed;
     }
 
+    {
+        std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+        _cookError = CookError();
+    }
     if (outcome.fallback.empty()) {
         clearPersistentMessage(false);
     } else {
@@ -523,6 +533,111 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = outcome.detail;
 
     return eStatusOK;
+}
+
+void
+GeoWrangle::postCookError(const std::string& message,
+                          bool compileError,
+                          U64 hash)
+{
+    std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+    _cookError.text = message;
+    _cookError.hash = hash;
+    _cookError.posted = true;
+    _cookError.compile = compileError;
+    setPersistentMessage(eMessageTypeError, message);
+}
+
+void
+GeoWrangle::takeBackCookError()
+{
+    std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+    if (!_cookError.posted) {
+        return;
+    }
+    const std::string text = _cookError.text;
+    _cookError = CookError();
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    QString shown;
+    int type = 0;
+    node->getPersistentMessage(&shown, &type, false);
+    if ((type == (int)eMessageTypeError) && (shown == QString::fromUtf8(text.c_str()))) {
+        clearPersistentMessage(false);
+    }
+}
+
+void
+GeoWrangle::refreshCompileError()
+{
+    const NodePtr node = getNode();
+    U64 current = 0;
+    if (!node || !node->getHashValueIfUpToDate(&current)) {
+        return;
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+        if (!_cookError.posted || !_cookError.compile || (current == _cookError.hash)) {
+            return;
+        }
+    }
+    KernelSetup setup;
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(getCurrentTime(), ViewIdx(0), &setup);
+
+    std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+    if (!_cookError.posted || !_cookError.compile || (current == _cookError.hash)) {
+        return;
+    }
+    if (compiled->program || setup.blank) {
+        takeBackCookError();
+    } else {
+        postCookError(setup.compileError, true, current);
+    }
+}
+
+void
+GeoWrangle::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+
+    // The geometry cache serves a result cooked before, under its own hash, without a cook, so an
+    // error from another hash would outlive the edit that fixed it, as an undo back to a good
+    // snippet does.
+    std::lock_guard<std::recursive_mutex> lock(_cookErrorLock);
+    if (!_cookError.posted) {
+        return;
+    }
+    // Not the hash given: another thread may have recomputed it since. While it is dirty, the
+    // recompute to come calls this again.
+    U64 current = 0;
+    const NodePtr node = getNode();
+    if (!node || !node->getHashValueIfUpToDate(&current) || (current == _cookError.hash)) {
+        return;
+    }
+    if (!_cookError.compile) {
+        takeBackCookError();
+
+        return;
+    }
+    // A broken snippet usually stays broken across an edit, and compiling here would read the
+    // user parameters in the middle of a hash recompute.
+    if (!QCoreApplication::instance() || _compileRefreshPending.exchange(true)) {
+        return;
+    }
+    const NodeWPtr weakNode = node;
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakNode]() {
+        const NodePtr owner = weakNode.lock();
+        GeoWrangle* const wrangle = owner ? dynamic_cast<GeoWrangle*>(owner->getEffectInstance().get()) : NULL;
+        if (!wrangle) {
+            return;
+        }
+        wrangle->_compileRefreshPending.store(false);
+        const AppInstancePtr app = wrangle->getApp();
+        if (owner->isActivated() && !owner->isBeingDestroyed() && app && !app->isQuitRequested()) {
+            wrangle->refreshCompileError();
+        } }, Qt::QueuedConnection);
 }
 
 NATRON_NAMESPACE_EXIT

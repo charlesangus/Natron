@@ -190,6 +190,18 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief Shows message as the node's error and remembers the hash it describes. */
+    void postCookError(const std::string& message,
+                       bool compileError,
+                       U64 hash);
+
+    /** @brief Clears the node's error when it is still the one postCookError() showed. */
+    void takeBackCookError();
+
+    /** @brief Recompiles the current snippet and shows or clears its compile error. Main thread only. */
+    void refreshCompileError();
 
     GeoAttribClassEnum runOver() const;
     std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,
@@ -202,6 +214,17 @@ private:
     KnobButtonWPtr _createParameters;
 
     GeoKernelCook _cook;
+
+    struct CookError {
+        std::string text;
+        U64 hash = 0;
+        bool posted = false;
+        bool compile = false;
+    };
+
+    std::recursive_mutex _cookErrorLock;
+    CookError _cookError;
+    std::atomic<bool> _compileRefreshPending { false };
 };
 
 NATRON_NAMESPACE_EXIT

@@ -17,17 +17,17 @@ Input-data refresh scales badly on long chains. `AppManager::clearAllCaches` →
 
 ## Phase 632.1: Profile and fix
 
-- [ ] M632.P1.T1 — Profile the refresh on a 70-Merge chain and a wide diamond graph
+- [x] M632.P1.T1 — Profile the refresh on a 70-Merge chain and a wide diamond graph (8d759512b8, m632-linear-input-data-refresh)
   - files: read-only: `Engine/Node.cpp` (:10488-:10600), `Engine/AppManager.cpp` (`clearAllCaches`), `Tests/GraphScalingConnect_Test.cpp` (:225, :411, :454); notes to `build/m632/profile.md`
   - approach: time the refresh at chain lengths 10/35/70/140 and count `refreshInputRelatedDataInternal` calls per node. Get stacks per the profiling recipe in the container (eu-stack; no perf). Identify which recursion revisits nodes.
   - verify: profile.md shows calls-per-node and time versus N, and names the super-linear site
   - size: M
-- [ ] M632.P1.T2 — Refresh each node once, in topological order
+- [x] M632.P1.T2 — Refresh each node once, in topological order (8d759512b8, m632-linear-input-data-refresh)
   - files: `Engine/Node.cpp` (`refreshInputRelatedDataInternal`, `forceComputeInputDependentDataOnAllTrees`), `Engine/AppManager.cpp`; `Tests/GraphScalingConnect_Test.cpp`
   - approach: compute one topological order of the affected trees with a visited set, then refresh each node once, so RotoPaint's re-dirty is seen by its consumers in the same pass. Add a scaling test asserting calls-per-node is 1 and that time at N=140 is under ~2.5x the time at N=70 (a loose bound against regression, not a benchmark).
   - verify: the new scaling test passes; `ctest -R "GraphScaling|RotoPaint|Node"` green; RotoPaintDirectCompositeTest cases each under 2 s locally
   - size: L
-- [ ] M632.P1.T3 — Drop M299's serial stopgap for RotoPaintDirectCompositeTest
+- [x] M632.P1.T3 — Drop M299's serial stopgap for RotoPaintDirectCompositeTest (8d759512b8, m632-linear-input-data-refresh)
   - files: `Tests/SuiteProperties.cmake` or wherever M299 serialised the test (find `RotoPaintDirectComposite` RUN_SERIAL)
   - approach: remove the RUN_SERIAL / serial-list entry M299 added.
   - verify: `ctest -j4 -R RotoPaintDirectComposite` passes in under a minute

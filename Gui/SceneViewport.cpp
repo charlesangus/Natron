@@ -16521,10 +16521,6 @@ SceneViewport::~SceneViewport()
             _imp->nodeGuideWork->latestCancelled->store(true);
         }
     }
-    delete _imp->staleCueCorner.data();
-    for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
-        delete edge.data();
-    }
     _imp->attribPaint.reset();
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());

@@ -150,7 +150,7 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
                                 .arg(QString::fromUtf8(reason.c_str()));
-            Dialogs::errorDialog(QCoreApplication::translate("NodeGraph", "Refused input").toStdString(),
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Refused input").toStdString(),
                                  error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatiblePorts) {
             std::string reason;

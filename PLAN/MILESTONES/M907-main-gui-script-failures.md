@@ -291,3 +291,4 @@ Reports filed against these scripts after the milestone was planned. (D3 L…) m
 ## Decisions
 
 - 2026-12-18 — **Already fixed on main:** m376's wrap (7ae33de55f) and scene_viewer_budget's band check (#612, through 372ad5babe) are fixed. Their tasks only confirm them. Planner, from `git log` on origin/main.
+- 2026-12-24 — Claimed by natron-executor-4 (user: pick up another milestone in parallel). Overlap check: `Tests/gui/node_icons_present.py` is also named by M487, M488 and M490, which only add icons or ids to it; disjoint regions, permitted. First step: a baseline fast GUI gate on main 15c739c11a over every script in scope, so tasks whose scripts already pass close with no change. P2.T6, P2.T7 and P2.T12 dispatched in parallel, since their causes are known.

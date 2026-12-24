@@ -3977,3 +3977,6 @@ M779 - USD Light Filters gate1 (run 51460612372) failed in Dev image: check_mani
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial PR CI (run 51475635536, 079ef3430b): passed only on retry: NatronUtilityGoldenTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayTest (refs M908).
 - drained 2026-12-23 by /cat-plan: added to M1015 - Gate Flakes Round 3 and, for MoonRay, M908 - MoonRay First Pass Blocks Cancel.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 2 (run 51489629412, 907fb0ead8): NatronUtilityRasterPart4 passed only on retry.
+- drained 2026-12-23 by /cat-plan: added to M1015 - Gate Flakes Round 3.

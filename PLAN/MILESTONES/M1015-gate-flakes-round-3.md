@@ -13,6 +13,7 @@ Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which close
 - `RotoHoverSpeed24PointsEmptySpace.EmptySpaceHoverIsCheap` (RotoHoverHitTest_Test.cpp:917, median 6.18 ms against 5 ms, test 103 s): failed once, passed on retry in M906 - Gate Flakes Round 2 debug run 51335514194 (76615dc540, shard 2, 8-way repeat load alongside). A timing check on a loaded debug runner.
 - `USDRenderMoonRayLooksTest` — timed out, passed on retry: M779 - USD Light Filters gate (run 51425533803, 409a1382ed). MoonRay, so it may belong to M908 - MoonRay First Pass Blocks Cancel per the note below.
 - `NatronUtilityGoldenTest`, `ParticleGpuBirthTest`, `ParticleSolverGpuGraphTest`: retry-only, M893 PR CI (run 51475635536, 079ef3430b).
+- `NatronUtilityRasterPart4`: retry-only, M894 gate 2 (run 51489629412, 907fb0ead8).
 - MoonRay retries (`USDRenderMoonRayTest`) belong to M908 - MoonRay First Pass Blocks Cancel, not here.
 
 - More non-MoonRay retries (NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderNodeTest.FreeGpuMemory…, NatronUtilityRasterPart4): see M908's "Inbox sightings folded in at claim".

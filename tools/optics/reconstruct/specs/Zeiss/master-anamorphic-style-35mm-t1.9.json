@@ -51,7 +51,7 @@
       18
     ]
   },
-  "seedCharacter": "The passing 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest passing 2x design in speed and package.",
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
   "bounds": {
     "minRadius": 8.75
   },
@@ -63,7 +63,7 @@
   ],
   "meta": {
     "product": "Master Anamorphic-style 35mm T1.9",
-    "basis": "passing Orion-style 40 mm reconstruction as seed, re-optimised to the published data",
+    "basis": "this library's Orion-style 40 mm reconstruction, re-optimised to the published data",
     "imageCircle": 29.26,
     "frame": "22.5x18.7",
     "squeeze": 2.0,

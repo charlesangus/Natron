@@ -50,7 +50,7 @@
       18
     ]
   },
-  "seedCharacter": "The passing 138 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest passing 1.5x full-frame design in focal length and package.",
+  "seedCharacter": "The 138 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest 1.5x full-frame design in focal length and package.",
   "bounds": {
     "minRadius": 23.75
   },
@@ -64,7 +64,7 @@
   ],
   "meta": {
     "product": "Atlas Mercury-style 95mm T2.2 1.5x",
-    "basis": "passing Mercury-style 138 mm reconstruction as seed, re-optimised to the published data",
+    "basis": "this library's Mercury-style 138 mm reconstruction, re-optimised to the published data",
     "imageCircle": 44.7,
     "frame": "36.7x25.54",
     "squeeze": 1.5,

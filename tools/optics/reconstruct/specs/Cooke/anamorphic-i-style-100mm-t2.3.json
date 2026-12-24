@@ -62,7 +62,7 @@
       19
     ]
   },
-  "seedCharacter": "The passing 100 mm 2x reconstruction of this toolkit (cylinder group ahead of a Speed Panchro-type base); chosen as the nearest passing 2x 100 mm design.",
+  "seedCharacter": "The 100 mm 2x reconstruction of this toolkit (cylinder group ahead of a Speed Panchro-type base); chosen as the nearest 2x 100 mm design.",
   "bounds": {
     "minRadius": 25.0
   },
@@ -74,7 +74,7 @@
   ],
   "meta": {
     "product": "Cooke Anamorphic/i-style 100mm T2.3",
-    "basis": "passing C-series-style 100 mm reconstruction as seed, re-optimised to the published data",
+    "basis": "this library's C-series-style 100 mm reconstruction, re-optimised to the published data",
     "imageCircle": 31.1,
     "frame": "22.8x18.7",
     "squeeze": 2.0,

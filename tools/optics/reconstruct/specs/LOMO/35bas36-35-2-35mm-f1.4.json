@@ -14,7 +14,7 @@
     ]
   },
   "seed": "tools/optics/reconstruct/seeds/reconstructed/orion-style-40mm-t2.zmx",
-  "seedCharacter": "The passing 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest passing 2x design in speed and package.",
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
   "variables": {
     "curvx": [
       1,
@@ -58,7 +58,7 @@
   ],
   "meta": {
     "product": "LOMO-style 35 BAS 36-35-2 35mm f/1.4 2x",
-    "basis": "passing Orion-style 40 mm reconstruction as seed, re-optimised to the catalogue first-order data",
+    "basis": "this library's Orion-style 40 mm reconstruction, re-optimised to the catalogue first-order data",
     "imageCircle": 28.9,
     "frame": "22x18.7",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Fast round-front 2x: an afocal cylinder attachment ahead of a fast base; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",

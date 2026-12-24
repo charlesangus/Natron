@@ -50,7 +50,7 @@
       18
     ]
   },
-  "seedCharacter": "The passing 72 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest passing 1.5x full-frame design in focal length and package.",
+  "seedCharacter": "The 72 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest 1.5x full-frame design in focal length and package.",
   "bounds": {
     "minRadius": 16.25
   },
@@ -62,7 +62,7 @@
   ],
   "meta": {
     "product": "Blazar Remus-style 65mm T2 1.5x",
-    "basis": "passing Mercury-style 72 mm reconstruction as seed, re-optimised to the published data",
+    "basis": "this library's Mercury-style 72 mm reconstruction, re-optimised to the published data",
     "imageCircle": 43.3,
     "frame": "36x24",
     "squeeze": 1.5,

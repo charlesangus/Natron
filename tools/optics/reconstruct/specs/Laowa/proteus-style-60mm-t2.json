@@ -1,5 +1,5 @@
 {
-  "vendor": "Laowa",
+  "vendor": "Venus Laowa",
   "name": "proteus-style-60mm-t2",
   "mode": "optimise",
   "seed": "tools/optics/reconstruct/seeds/reconstructed/orion-style-65mm-t2.zmx",
@@ -51,7 +51,7 @@
       18
     ]
   },
-  "seedCharacter": "The passing 65 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest passing 2x design in speed and package.",
+  "seedCharacter": "The 65 mm 2x front-anamorphic reconstruction of this toolkit (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
   "bounds": {
     "minRadius": 15.0
   },
@@ -63,7 +63,7 @@
   ],
   "meta": {
     "product": "Laowa Proteus-style 60mm T2 2x",
-    "basis": "passing Orion-style 65 mm reconstruction as seed, re-optimised to the published data",
+    "basis": "this library's Orion-style 65 mm reconstruction, re-optimised to the published data",
     "imageCircle": 33.7,
     "frame": "25.92x21.6",
     "squeeze": 2.0,

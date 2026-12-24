@@ -1,6 +1,6 @@
 #META product: Blazar Remus-style 100mm T2.8 1.5x
 #META confidence: reconstructed
-#META basis: passing Mercury-style 138 mm reconstruction as seed, re-optimised to the published data
+#META basis: this library's Mercury-style 138 mm reconstruction, re-optimised to the published data
 #META method: optimised
 #META source: https://www.newsshooter.com/2023/12/05/blazar-remus-1-5x-full-frame-anamorphic-lens-review/, https://patents.google.com/patent/US12379576B2/en
 #META blades: 16
@@ -10,10 +10,10 @@
 #META squeeze: 1.5
 #META imageCircle: 43.3
 #META frame: 36x24
-#META notes: stop: from T-stop, T2.8 at a T/F ratio of 1.1; Traced: fY 100 mm, fX 66.66 mm, squeeze 1.5, F# 2.55 in y, BFD 30 mm. X/Y focus split 0.00124 mm at infinity and -11.3 mm at 0.71 m; focus is by image-plane shift only.; seed character: The passing 138 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest passing 1.5x full-frame design in focal length and package.; Published specs (Blazar, via Newsshooter): 100 mm, T2.8, 1.5x, full frame 36 x 24 mm, 11 elements in 9 groups, 80 mm outer diameter (clear taken as 0.8 of it), close focus 0.71 m, 16 blades. Length not published. The seed has 11 elements; no diagram is published. The 42 mm patent seed drifted to a 166 mm back focus at 100 mm; the passing 138 mm design of the same family replaces it.
+#META notes: stop: from T-stop, T2.8 at a T/F ratio of 1.1; Traced: fY 100 mm, fX 66.66 mm, squeeze 1.5, F# 2.55 in y, BFD 30 mm. X/Y focus split 0.00124 mm at infinity and -11.3 mm at 0.71 m; focus is by image-plane shift only.; seed character: The 138 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest 1.5x full-frame design in focal length and package.; Published specs (Blazar, via Newsshooter): 100 mm, T2.8, 1.5x, full frame 36 x 24 mm, 11 elements in 9 groups, 80 mm outer diameter (clear taken as 0.8 of it), close focus 0.71 m, 16 blades. Length not published. The seed has 11 elements; no diagram is published. The 42 mm patent seed drifted to a 166 mm back focus at 100 mm; the passing 138 mm design of the same family replaces it.
 VERS 161019 507 33785
 MODE SEQ
-NAME Reconstruction: passing Mercury-style 138 mm reconstruction as seed, re-optimised to the published data
+NAME Reconstruction: this library's Mercury-style 138 mm reconstruction, re-optimised to the published data
 UNIT MM X W X CM MR CPMM
 FNUM 2.545 0
 SURF 0

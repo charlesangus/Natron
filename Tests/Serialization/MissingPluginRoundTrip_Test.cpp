@@ -231,7 +231,6 @@ TEST_F(MissingPluginRoundTripTest, SaveFollowsTheLiveConnectionsAndName)
     // Everything the placeholder cannot change is written back as it was read.
     Serialization::NodeSerialization expected = *original;
     expected.scriptName = resavedMissing->scriptName;
-    expected.label = resavedMissing->label;
     expected.inputs = resavedMissing->inputs;
     EXPECT_EQ(nodeYaml(expected), nodeYaml(*resavedMissing));
 

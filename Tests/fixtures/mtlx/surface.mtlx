@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <open_pbr_surface name="Surface" type="surfaceshader">
+    <input name="base_color" type="color3" value="0.8, 0.1, 0.1" />
+    <input name="base_weight" type="float" value="1" />
+    <input name="specular_roughness" type="float" value="0.35" />
+  </open_pbr_surface>
+  <surfacematerial name="OpenPbr" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="Surface" />
+  </surfacematerial>
+</materialx>

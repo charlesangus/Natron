@@ -30,6 +30,7 @@
 
 #include "EffectInstance.h"
 
+#include <atomic>
 #include <list>
 #include <map>
 #include <string>
@@ -385,12 +386,6 @@ public:
     /// Mt-Safe actions cache
     ActionsCachePtr actionsCache;
 
-#if NATRON_ENABLE_TRIMAP
-    struct ImageReservationStripes;
-    static ImageReservationStripes& imageReservationStripes();
-    static ImageBeingRenderedPtr acquireImageBeingRendered(const ImagePtr& img);
-#endif
-
     ///A cache for components available
     std::list<KnobIWPtr> overlaySlaves;
     bool runningClipPreferences; //only used on main thread
@@ -404,6 +399,20 @@ public:
     bool drawingPassiveOverlay; // only used on main thread
     // The draw list and the pen's hold on its handles; main thread only, never copied to clones.
     OverlayDrawList overlayDrawList;
+    OverlayDrawList overlayHoverDrawList;
+    std::atomic<unsigned long long> overlayContentVersion { 0 };
+    unsigned long long overlayBuildCount = 0;
+    bool overlayCacheValid = false;
+    unsigned long long overlayCachedVersion = 0;
+    double overlayCachedTime = 0.;
+    int overlayCachedView = 0;
+    unsigned int overlayCachedMipmapLevel = 0;
+    int overlayCachedZoomX = 0;
+    int overlayCachedZoomY = 0;
+    bool overlayCachedPassive = false;
+    U64 overlayCachedSignature = 0;
+    // The list holds anchored geometry placed for one viewer's pixel scale and viewport.
+    const OverlaySupport* overlayCachedViewport = nullptr;
     int overlayHoveredHandle = OverlayDrawList::kNoHandle;
     int overlayPressedHandle = OverlayDrawList::kNoHandle;
     QPointF overlayLastPenPos;
@@ -423,25 +432,14 @@ public:
     bool mustSyncPrivateData; //!< true if the effect's knobs were changed but instanceChanged could not be called (e.g. when loading a PyPlug), so that syncPrivateData should be called before the main-thread time-invariant derivation calls the clip preferences
     mutable QMutex mustSyncPrivateDataMutex; //!< protects mustSyncPrivateData
 
+    // Whether postWarpChainError() last posted an error, so a render without one clears it
+    // once rather than reading the node's message on every tile.
+    std::atomic<bool> warpChainErrorPosted { false };
+
 public:
     void runChangedParamCallback(KnobI* k, bool userEdited, const std::string & callback);
 
     void setDuringInteractAction(bool b);
-
-#if NATRON_ENABLE_TRIMAP
-    /**
-     * @brief Marks, on every image of imgs, the union of what is left to render in roi across all of them,
-     * and returns it in restToRender as non-overlapping rectangles. renderedElsewhere is set if any image has a portion of
-     * roi being rendered by another thread. Each image must later be passed to unmarkImageAsBeingRendered with restToRender.
-     **/
-    void markImagesAsBeingRendered(const std::vector<ImagePtr>& imgs, const RectI& roi, std::list<RectI>* restToRender, bool* renderedElsewhere);
-
-    /// False if roi could not be completed; retracted then tells whether a render was retracted from the cache.
-    bool waitForImageBeingRenderedElsewhere(const RectI& roi, const ImagePtr& img, bool* retracted);
-
-    /// keepPixels leaves the rects marked rendered for the image's holders while waiters still see a failure.
-    void unmarkImageAsBeingRendered(const ImagePtr& img, const std::list<RectI>& rects, bool renderFailed, bool retracted, bool keepPixels);
-#endif
 
     /**
      * @brief This function sets on the thread storage given in parameter all the arguments which

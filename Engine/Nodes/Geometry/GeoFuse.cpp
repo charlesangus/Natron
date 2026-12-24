@@ -649,7 +649,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
     }
 
     GeoElementMask snapMask;
-    if (!geoSelectElements(input, eGeoAttribClassPoint, params.group, &snapMask, error)) {
+    if (!geoSelectGroupAs(input, params.group, eGeoSelectionClassPoints, &snapMask, error)) {
         return false;
     }
     std::vector<std::array<double, 3>> positions(n);
@@ -677,7 +677,7 @@ GeoFuse::fusePoints(GeoDetailBuilder& builder,
     if (nearMode) {
         GeoElementMask targetMask;
         if (params.useTargetGroup) {
-            if (!geoSelectElements(targetDetail, eGeoAttribClassPoint, params.targetGroup, &targetMask, error)) {
+            if (!geoSelectGroupAs(targetDetail, params.targetGroup, eGeoSelectionClassPoints, &targetMask, error)) {
                 return false;
             }
         } else if (sameGeometry) {
@@ -1306,17 +1306,13 @@ GeoFuse::initializeKnobs()
         return k;
     };
 
-    _group = addString(tr("Group"), kGeoFuseParamGroup,
-                       tr("The points that snap, as a point group pattern: numbers and ranges (0-10, 0-20:2), group names, "
-                          "@attribute comparisons, ^ to remove from the selection and ! to invert a term. Empty for every point."),
-                       "");
+    _group.declare(this, parent, kGeoFuseParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points that snap."));
     _useTargetGroup = addBool(tr("Use Target Group"), kGeoFuseParamUseTargetGroup,
                               tr("Limits the points snapped to. Off, the points of the Group snap to each other, or to every point of the target geometry."),
                               false);
-    _targetGroup = addString(tr("Target Group"), kGeoFuseParamTargetGroup,
-                             tr("The points snapped to, as a point group pattern over the target geometry when one is connected, "
-                                "over the Source otherwise. Empty for every point."),
-                             "");
+    _targetGroup.declare(this, parent, kGeoFuseParamTargetGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                         tr("The points snapped to, over the target geometry when one is connected, over the Source otherwise."));
     _modifyTarget = addBool(tr("Modify Target"), kGeoFuseParamModifyTarget,
                             tr("Gives the target points outside the Group the combined position, snapped attributes and snapped groups too. "
                                "Ignored with a target geometry, which is never changed."),
@@ -1470,7 +1466,7 @@ GeoFuse::updateVisibility()
             weight->setAllDimensionsEnabled(geoReduceUsesWeights(outputMethod(output->getValue())));
         }
     }
-    enable(_useTargetGroup, _targetGroup.lock());
+    enable(_useTargetGroup, _targetGroup.groupKnob());
     if (const KnobBoolPtr modifyTarget = _modifyTarget.lock()) {
         const KnobBoolPtr useTargetGroup = _useTargetGroup.lock();
         modifyTarget->setAllDimensionsEnabled(useTargetGroup && useTargetGroup->getValue() && !getInput(1));
@@ -1536,9 +1532,9 @@ GeoFuse::readParams(double time,
                     ViewSpec view) const
 {
     GeoFuseParams p;
-    p.group = valueAt<std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.useTargetGroup = valueAt<bool>(_useTargetGroup, p.useTargetGroup, time, view);
-    p.targetGroup = valueAt<std::string>(_targetGroup, p.targetGroup, time, view);
+    p.targetGroup = _targetGroup.pattern(time, view);
     p.modifyTarget = valueAt<bool>(_modifyTarget, p.modifyTarget, time, view);
     p.positionAttribute = valueAt<std::string>(_positionAttribute, p.positionAttribute, time, view);
     p.snapTo = (GeoFuseSnapToEnum)std::clamp(valueAt<int>(_snapTo, (int)p.snapTo, time, view), 0, (int)eGeoFuseSnapToSpecifiedPoints);

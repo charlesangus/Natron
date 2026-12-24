@@ -410,7 +410,7 @@ geoMeasure(GeoDetailBuilder& builder,
 
         std::string error;
         GeoElementMask mask;
-        if (!geoSelectElements(detail, cls, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(detail, params.group, geoSelectionClassOf(cls), &mask, &error)) {
             return fail(error);
         }
 
@@ -573,11 +573,9 @@ GeoMeasure::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Group"), kGeoMeasureParamGroup,
-                                               tr("The elements that get a value: a group pattern over the Element Type (group names, globs, numbers, "
-                                                  "@attr comparisons, ! and ^). Empty is every element. Elements outside it still shape curvature, "
-                                                  "gradient and Laplacian."),
-                                               std::string());
+    _group.declare(this, page, kGeoMeasureParamGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                   tr("The elements that get a value, read in the Element Type. Elements outside it still shape curvature, gradient and Laplacian."));
+    _group.setClassKnob(kGeoMeasureParamElementType);
 
     std::vector<ChoiceOption> elements;
     elements.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("Write the value on each point.").toStdString()));
@@ -683,7 +681,7 @@ GeoMeasure::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoMeasureParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.elementType = (GeoMeasureElementEnum)std::clamp(valueAt<KnobChoice, int>(_elementType, (int)p.elementType, time, view), (int)eGeoMeasureElementPoints, (int)eGeoMeasureElementPrimitives);
     p.measure = (GeoMeasureKindEnum)std::clamp(valueAt<KnobChoice, int>(_measure, (int)p.measure, time, view), (int)eGeoMeasurePerimeter, (int)eGeoMeasureLaplacian);
     p.curvatureType = (GeoMeasureCurvatureEnum)std::clamp(valueAt<KnobChoice, int>(_curvatureType, (int)p.curvatureType, time, view), (int)eGeoMeasureCurvatureGaussian, (int)eGeoMeasureCurvatureMaxPrincipal);

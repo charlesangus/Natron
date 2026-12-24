@@ -30,12 +30,15 @@
 
 #include <array>
 #include <list>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOCOPYTOPOINTS "GeoCopyToPoints"
@@ -54,12 +57,6 @@
 #define kGeoCopyToPointsParamTargetAttributes "targetAttributes"
 
 NATRON_NAMESPACE_ENTER
-
-enum GeoCopySourceGroupTypeEnum {
-    eGeoCopySourceGroupTypeGuess = 0,
-    eGeoCopySourceGroupTypePoints,
-    eGeoCopySourceGroupTypePrimitives,
-};
 
 enum GeoCopyPivotEnum {
     eGeoCopyPivotOrigin = 0,
@@ -110,7 +107,8 @@ std::vector<GeoCopyAttributeRule> geoCopyAttributeRulesFromTable(const std::list
 
 struct GeoCopyToPointsParams {
     std::string sourceGroup;
-    GeoCopySourceGroupTypeEnum sourceGroupType = eGeoCopySourceGroupTypeGuess;
+    // Points or primitives; nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> sourceGroupType;
     std::string targetGroup;
     bool usePieceAttribute = false;
     std::string pieceAttribute = "variant";
@@ -209,9 +207,8 @@ private:
                                      ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _sourceGroup;
-    KnobChoiceWPtr _sourceGroupType;
-    KnobStringWPtr _targetGroup;
+    GeoGroupKnobs _sourceGroup;
+    GeoGroupKnobs _targetGroup;
     KnobBoolWPtr _usePieceAttribute;
     KnobStringWPtr _pieceAttribute;
     KnobBoolWPtr _packAndInstance;

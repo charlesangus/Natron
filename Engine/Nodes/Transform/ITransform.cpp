@@ -152,7 +152,7 @@ ITransform::onInputChanged(int inputNo)
     IWarp::onInputChanged(inputNo);
 
     KnobBoolPtr centerChanged = _op.centerChanged.lock();
-    if ((inputNo != kIWarpInputSource) || !getInput(kIWarpInputSource) || !centerChanged || centerChanged->getValue()) {
+    if ((inputNo != kIWarpInputSource) || !getInput(kIWarpInputSource) || !centerChanged || centerChanged->getValue() || getApp()->isApplyingGraphOps()) {
         return;
     }
     resetCenter(getApp()->getTimeLine()->currentFrame());

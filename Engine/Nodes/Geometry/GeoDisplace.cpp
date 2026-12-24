@@ -159,23 +159,11 @@ displaceGeometry(GeoDetailBuilder& detail,
                  std::string* errorMessage)
 {
     GeoElementMask points;
-    GeoGroupTypeEnum groupType = params.groupType;
-    if (groupType == eGeoGroupTypeGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypeEdges };
-        if (!geoGuessGroupType(detail.detail(), params.group, allowed, eGeoGroupTypePoints, &groupType, errorMessage)) {
-            return false;
-        }
-    }
-    if (groupType == eGeoGroupTypeEdges) {
-        std::set<GeoEdge> edges;
-        if (!geoSelectEdges(detail.detail(), params.group, &edges, errorMessage)) {
-            return false;
-        }
-        const std::vector<GeoEdge> sorted(edges.begin(), edges.end());
-        points = geoPromoteEdgesToPoints(detail.detail(), sorted);
-    } else if (!geoSelectElements(detail.detail(), eGeoAttribClassPoint, params.group, &points, errorMessage)) {
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail.detail(), params.group, params.groupType, GeoDisplace::groupRules(), &selection, errorMessage)) {
         return false;
     }
+    points = selection.points(detail.detail());
     if (params.displaceBy == eGeoDisplaceByImage) {
         if (!image) {
             if (errorMessage) {
@@ -266,6 +254,14 @@ displaceGeometry(GeoDetailBuilder& detail,
     return true;
 } // displaceGeometry
 
+const GeoGroupSelectionRules&
+GeoDisplace::groupRules()
+{
+    static const GeoGroupSelectionRules rules { { eGeoSelectionClassPoints, eGeoSelectionClassEdges }, eGeoSelectionClassPoints };
+
+    return rules;
+}
+
 GeoDisplace::GeoDisplace(NodePtr node)
     : NativeEffectBase(node)
 {
@@ -320,25 +316,7 @@ GeoDisplace::initializeKnobs()
         return knob;
     };
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoDisplaceParamGroup);
-    group->setHintToolTip(tr("The part of the geometry to move, as a group pattern over the group type: point numbers, edge point paths such as p0-1-2, group names and globs, @attribute comparisons; empty for every point.").toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("The selected points.").toStdString()));
-        options.push_back(ChoiceOption("edges", tr("Edges").toStdString(),
-                                       tr("The points at the ends of the selected edges, named by point paths such as p0-1-2 or edge groups.").toStdString()));
-        options.push_back(ChoiceOption("guess", tr("Guess from Group").toStdString(),
-                                       tr("The class the group pattern names: edge paths mean edges, a group name means the class that has it, "
-                                          "and plain numbers mean points.")
-                                           .toStdString()));
-        _groupType = createChoice(tr("Group Type"), kGeoDisplaceParamGroupType,
-                                  tr("Whether the group pattern selects points or edges."), options, 2);
-    }
+    _group.declare(this, page, kGeoDisplaceParamGroup, kGeoDisplaceParamGroupType, groupRules(), tr("The points to move."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("noise", tr("Noise").toStdString(),
@@ -542,16 +520,8 @@ GeoDisplace::readParams(double time,
             }
         }
     };
-    if (const KnobStringPtr group = _group.lock()) {
-        p.group = group->getValue();
-    }
-    if (const KnobChoicePtr groupType = _groupType.lock()) {
-        constexpr GeoGroupTypeEnum kTypes[] = { eGeoGroupTypePoints, eGeoGroupTypeEdges, eGeoGroupTypeGuess };
-        const int index = groupType->getValue();
-        if (index >= 0 && index < 3) {
-            p.groupType = kTypes[index];
-        }
-    }
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
     if (const KnobChoicePtr displaceBy = _displaceBy.lock()) {
         p.displaceBy = displaceBy->getValue() == (int)eGeoDisplaceByImage ? eGeoDisplaceByImage : eGeoDisplaceByNoise;
     }

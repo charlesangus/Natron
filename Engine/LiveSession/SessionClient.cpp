@@ -384,7 +384,7 @@ struct SessionClient::Implementation {
             return;
         }
         const std::string aside = LiveSession::uniqueScriptName(collection, name + "_", holder.get(), { name });
-        applyGraphOps(p, { Serialization::GraphOp(Serialization::RenameOp { holder->getNodeId(), aside, std::nullopt }) });
+        applyGraphOps(p, { Serialization::GraphOp(Serialization::RenameOp { holder->getNodeId(), aside }) });
     }
 
     void freeNameFor(const ProjectPtr& p,
@@ -431,18 +431,15 @@ struct SessionClient::Implementation {
             const Serialization::GraphOp& op = *it;
             std::string nodeId;
             std::string name;
-            std::optional<std::string> label;
             if (const Serialization::CreateNodeOp* create = std::get_if<Serialization::CreateNodeOp>(&op)) {
                 if (!create->node) {
                     continue;
                 }
                 nodeId = create->node->id;
                 name = create->node->scriptName;
-                label = create->node->label;
             } else if (const Serialization::RenameOp* rename = std::get_if<Serialization::RenameOp>(&op)) {
                 nodeId = rename->nodeId;
                 name = rename->scriptName;
-                label = rename->label;
             } else {
                 continue;
             }
@@ -453,10 +450,10 @@ struct SessionClient::Implementation {
                 continue;
             }
             NodePtr node = p->findNodeById(nodeId);
-            if (!node || ((node->getScriptName() == name) && (!label || (node->getLabel() == *label)))) {
+            if (!node || (node->getScriptName() == name)) {
                 continue;
             }
-            renames.push_back(Serialization::GraphOp(Serialization::RenameOp { nodeId, name, label }));
+            renames.push_back(Serialization::GraphOp(Serialization::RenameOp { nodeId, name }));
         }
         if (!renames.empty()) {
             std::reverse(renames.begin(), renames.end());

@@ -107,7 +107,7 @@ TEST(BitmapTest,
     ASSERT_TRUE( nonRenderedRects.empty() );
     ASSERT_TRUE( !memchr( map, 0, rod.area() ) );
 
-    ///More complex example where A,B,C,D are not rendered check that both trimap & bitmap yield the same result
+    /// More complex example where A,B,C,D are not rendered
     // BBBBBBBBBBBBBB
     // BBBBBBBBBBBBBB
     // CXXXXXXXXXXDDD
@@ -122,19 +122,6 @@ TEST(BitmapTest,
     nonRenderedRects.clear();
     bm.minimalNonMarkedRects(rod, nonRenderedRects);
     EXPECT_TRUE(nonRenderedRects.size() == 4);
-    nonRenderedRects.clear();
-    bool beingRenderedElseWhere = false;
-    bm.minimalNonMarkedRects_trimap(rod, nonRenderedRects, &beingRenderedElseWhere);
-    EXPECT_TRUE(nonRenderedRects.size() == 4);
-    ASSERT_TRUE(beingRenderedElseWhere == false);
-
-    nonRenderedRects.clear();
-    //Mark the A rectangle as being rendered
-    RectI aBox(0, 0, 20, 20);
-    bm.markForRendering(aBox);
-    bm.minimalNonMarkedRects_trimap(rod, nonRenderedRects, &beingRenderedElseWhere);
-    ASSERT_TRUE(beingRenderedElseWhere == true);
-    EXPECT_TRUE(nonRenderedRects.size() == 3);
 } // TEST
 
 namespace {
@@ -203,8 +190,7 @@ TEST(RectIDisjointUnionTest, DisjointListKeepsItsCoverAndNullRectsDropped)
     Bitmap bm(RectI(0, 0, 100, 100));
     bm.markForRendered(RectI(20, 20, 80, 80));
     std::list<RectI> rest;
-    bool beingRenderedElsewhere = false;
-    bm.minimalNonMarkedRects_trimap(RectI(0, 0, 100, 100), rest, &beingRenderedElsewhere);
+    bm.minimalNonMarkedRects(RectI(0, 0, 100, 100), rest);
     ASSERT_EQ(rest.size(), 4u);
 
     std::list<RectI> withNull = rest;

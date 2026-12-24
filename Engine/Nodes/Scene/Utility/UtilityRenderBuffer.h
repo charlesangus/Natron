@@ -54,6 +54,7 @@ class GpuBufferPool;
 class GpuDevice;
 class GpuKernel;
 class GpuKernelRegistry;
+class GpuPipelineCache;
 class GpuRecordContext;
 struct GpuBinding;
 struct GpuStatus;
@@ -66,9 +67,11 @@ NATRON_NAMESPACE_ENTER
 class UtilityDeviceFilm;
 struct UtilityFilmKernels;
 
-// The kernels a device film runs, made once per device. Null with *status set when the device cannot make them.
+// The kernels a device film runs, made once per device, and shared through pipelines when it is given, which must be
+// for device. Null with *status set when the device cannot make them.
 std::shared_ptr<const UtilityFilmKernels> makeUtilityFilmKernels(gpu::GpuDevice& device,
-                                                                 gpu::GpuStatus* status);
+                                                                 gpu::GpuStatus* status,
+                                                                 gpu::GpuPipelineCache* pipelines = nullptr);
 
 // A device film as a kernel other than the film's own accumulates into it, laid out as Kernels/FilmScatter.slang
 // reads and writes it. A dispatch binds at most bandRows rows of it, from a row bands start on.
@@ -172,6 +175,8 @@ public:
 private:
     std::shared_ptr<UtilityDeviceFilm> _film;
 };
+
+#endif // NATRON_HAVE_GPU
 
 class UtilityRenderBuffer;
 class UtilityPickSnapshot;
@@ -293,6 +298,7 @@ private:
     unsigned int _height = 0;
 };
 #endif
+#ifdef NATRON_HAVE_GPU
 
 /**
  * @brief One frame's depth, prim id and instance id kept on the device: for each pixel of the window the frame

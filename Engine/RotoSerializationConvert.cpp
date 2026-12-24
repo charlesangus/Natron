@@ -141,8 +141,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         link->trackName = serialization.trackLinkTrack;
         link->frozenX = serialization.trackFrozenX;
         link->frozenY = serialization.trackFrozenY;
-        _imp->trackLink = link;
-        _imp->guiTrackLink = link;
+        _imp->setTrackLink(&_imp->trackLink, link);
+        _imp->setTrackLink(&_imp->guiTrackLink, link);
         _imp->trackOffsets.x = serialization.trackOffsetX;
         _imp->trackOffsets.y = serialization.trackOffsetY;
         _imp->trackOffsets.leftX = serialization.trackOffsetLeftX;
@@ -151,8 +151,8 @@ BezierCP::fromSerialization(const Serialization::BezierCPSerialization& serializ
         _imp->trackOffsets.rightY = serialization.trackOffsetRightY;
         _imp->guiTrackOffsets = _imp->trackOffsets;
     } else {
-        _imp->trackLink.reset();
-        _imp->guiTrackLink.reset();
+        _imp->setTrackLink(&_imp->trackLink, BezierCPTrackLinkConstPtr());
+        _imp->setTrackLink(&_imp->guiTrackLink, BezierCPTrackLinkConstPtr());
     }
 }
 
@@ -284,7 +284,6 @@ RotoStrokeItem::toSerialization(Serialization::RotoStrokeItemSerialization* seri
 void
 RotoStrokeItem::fromSerialization(const Serialization::RotoStrokeItemSerialization& serialization)
 {
-    RotoDrawableItem::fromSerialization(serialization);
     {
         QMutexLocker k(&itemMutex);
         _imp->type = (RotoStrokeType)serialization.brushType;
@@ -306,7 +305,24 @@ RotoStrokeItem::fromSerialization(const Serialization::RotoStrokeItemSerializati
         }
     }
 
+    // Finishing a stroke centres its transform on the points at the current frame. The knobs are
+    // restored after it, so a loaded stroke keeps the centre it was saved with. A centre left out
+    // of the file was at its default.
     setStrokeFinished();
+    if (KnobDoublePtr center = getCenterKnob()) {
+        KnobI* knob = center.get();
+        KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
+        if (handler) {
+            handler->blockSignals(true);
+        }
+        for (int i = 0; i < knob->getDimension(); ++i) {
+            knob->resetToDefaultValue(i);
+        }
+        if (handler) {
+            handler->blockSignals(false);
+        }
+    }
+    RotoDrawableItem::fromSerialization(serialization);
 }
 
 void
@@ -324,6 +340,10 @@ RotoLayer::toSerialization(Serialization::RotoLayerSerialization* serialization)
         if (!knob->hasModifications()) {
             continue;
         }
+        serialization->knobs.push_back(Serialization::KnobSerialization());
+        knob->toSerialization(&serialization->knobs.back());
+    }
+    for (const KnobIPtr& knob : _imp->hostKnobs) {
         serialization->knobs.push_back(Serialization::KnobSerialization());
         knob->toSerialization(&serialization->knobs.back());
     }
@@ -359,18 +379,30 @@ RotoLayer::fromSerialization(const Serialization::RotoLayerSerialization& serial
     assert(thisLayer);
     RotoItem::fromSerialization(serialization);
     for (const Serialization::KnobSerialization& saved : serialization.knobs) {
-        for (const KnobIPtr& knob : _imp->knobs) {
-            if (knob->getName() != saved.name) {
-                continue;
+        KnobIPtr knob;
+        for (const KnobIPtr& transformKnob : _imp->knobs) {
+            if (transformKnob->getName() == saved.name) {
+                knob = transformKnob;
+                break;
             }
-            KnobIPtr savedKnob = createDetachedKnobFromSerialization(completeKnobSerializationForKnob(*knob, saved));
-            if (savedKnob) {
-                KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
-                handler->blockSignals(true);
-                knob->clone(savedKnob.get());
-                handler->blockSignals(false);
-            }
-            break;
+        }
+        if (!knob) {
+            knob = getHostKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(saved.name));
+        }
+        if (!knob) {
+            continue;
+        }
+        KnobIPtr savedKnob = createDetachedKnobFromSerialization(completeKnobSerializationForKnob(*knob, saved));
+        if (!savedKnob) {
+            continue;
+        }
+        KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
+        if (handler) {
+            handler->blockSignals(true);
+        }
+        knob->clone(savedKnob.get());
+        if (handler) {
+            handler->blockSignals(false);
         }
     }
     for (std::list<Serialization::RotoLayerChildSerialization>::const_iterator it = serialization.children.begin(); it != serialization.children.end(); ++it) {
@@ -399,6 +431,7 @@ RotoLayer::fromSerialization(const Serialization::RotoLayerSerialization& serial
         }
         case Serialization::eRotoLayerChildTypeLayer: {
             RotoLayerPtr layer(new RotoLayer(getContext(), kRotoLayerBaseName, thisLayer));
+            getContext()->onLayerCreated(layer);
             _imp->items.push_back(layer);
             getContext()->addLayer(layer);
             layer->fromSerialization(it->layer);

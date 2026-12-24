@@ -12,9 +12,14 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    MtlxTranslationScale
     # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
     # so beside other suites under `ctest -j` it passes the default timeout.
     RotoPaintDirectCompositeTest
+    # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
+    TrimapPublishBenchTest
+    # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
+    NatronUtilityGpuPhase
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of
@@ -22,7 +27,6 @@ set(_natron_serial_suites
 # several times over and starve their neighbours past the default timeout, so they run alone.
 set(_natron_core_hogging_suites
     NativeDenoiseProfiledReferenceTest
-    NativeDenoiseProfiledGpuTest
     NativeLoopFoldGpuTest
     NativeVectorGeneratorGpuTest
 )
@@ -38,8 +42,6 @@ set(_natron_long_suite_timeouts
     # Release: about 180 s per site (Bayer, X-Trans). Debug, alone: about 440 s and 500 s, as
     # the wavelet cases denoise the whole frame whatever the crop.
     NativeDenoiseProfiledReferenceTest 1800
-    # Debug llvmpipe: about 153 s alone.
-    NativeDenoiseProfiledGpuTest 900
     # Debug: about 440 s, almost all of it the 204,800 renders of the long feedback chain.
     NativeLoopFeedbackTest 1500
     # Whole optical-flow solves on llvmpipe, several in each case.
@@ -50,10 +52,12 @@ set(_natron_long_suite_timeouts
     # Debug llvmpipe on a loaded runner: 150 to 285 s with ten filters, most of it one frame per
     # filter and clamp, so it grows with the filter list and the wider kernels.
     NativeSplineWarpGpuTest 900
-    NativeFilterSpecGpuTest 900
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Debug: 164.5 s alone, and past 300 s under the 8-way repeat load, where each case took 28 to
+    # 31 s.
+    Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
@@ -69,6 +73,26 @@ set(_natron_long_suite_timeouts
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTableGpu 1200
+    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
+    USDTexturePaintTest 600
+    # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
+    # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
+    MtlxParityCyclesTest 1800
+    # One variant per MoonRay node family, twice, at about 0.85 s a card on a quiet runner; the full
+    # sweep (NATRON_MTLX_PARITY_FULL=1) of about 1400 cards took 1171 s.
+    MtlxParityMoonRayTest 900
+    # Debug: about 50 s alone and past 300 s beside other suites, one Cycles render per family.
+    USDRenderCyclesMtlxMathTest 900
+    # Debug: about 105 s alone.
+    USDRenderCyclesMtlxSurfacesTest 900
+    # About 42 s alone for its 48 sphere renders, about four times that beside other suites.
+    USDRenderMoonRayMtlxSurfacesTest 900
+    # Six 64 px renders per delegate at low sample counts; the timeout is headroom for a loaded runner.
+    USDOpenPBRRenderMoonRayTest 600
+    USDOpenPBRRenderCyclesTest 600
+    # Two 64 px renders of a MaterialX network per delegate at the same low sample counts.
+    USDMaterialBuilderMtlxRenderMoonRayTest 600
+    USDMaterialBuilderMtlxRenderCyclesTest 600
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.
@@ -78,10 +102,36 @@ set(_natron_long_suite_timeouts
     ProgressiveRenderTest 1500
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
-    # Twenty-five cases, twenty on llvmpipe at about 12 s each: about 250 s on a quiet runner, past
-    # 300 s under load. The stop bound each case checks is its own and stays as tight.
-    Backends/NatronUtilityCancelLatency 900
+    # Debug in the loaded four-way run: about 165 s, from the llvmpipe pipelines each case compiles.
+    NatronUtilityRasterPart2 900
+    # Debug in the loaded four-way run: about 175 s over the matrix rows, release about 145 s.
+    Rows/EdgePolicyMatrixTest 900
+    # About 145 to 160 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityDeep 900
+    # About 115 to 125 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityProjection 900
+    # About 87 s alone; in the loaded four-way run 66 s release, 72 s fast and 147 s debug, and past
+    # 300 s twice.
+    ParticleSolverGpuGraphTest 900
+    # In the loaded four-way run: 123 s debug, 173 s release and 260 s fast, with one golden alone
+    # taking 228 s; past 300 s once in debug.
+    USDRenderMoonRayLooksTest 900
+    # In the loaded eight-way release run: about 75 s for the Free GPU Memory case alone, and each progressive
+    # Natron Utility case compiles every kernel on a fresh device at the viewer worker's low priority, the lost-GPU
+    # case twice.
+    USDRenderNodeTest 900
 )
+
+# Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a
+# build with NATRON_GPU on. The other *Gpu* suites keep unguarded cases and register either way.
+if(NATRON_GPU)
+    list(APPEND _natron_core_hogging_suites NativeDenoiseProfiledGpuTest)
+    list(APPEND _natron_long_suite_timeouts
+        # Debug llvmpipe: about 153 s alone.
+        NativeDenoiseProfiledGpuTest 900
+        NativeFilterSpecGpuTest 900
+    )
+endif()
 
 set(_natron_long_suites "")
 set(_natron_long_timeouts "")
@@ -93,6 +143,32 @@ foreach(_item IN LISTS _natron_long_suite_timeouts)
     endif()
 endforeach()
 
+# Without the GPU backend, GPU-only suites compile to nothing and are not registered. The GPU build
+# still checks every name, so a rename is caught there; this one drops the absent suites.
+if(NOT NATRON_GPU_BUILT)
+    foreach(_list IN ITEMS _natron_serial_suites _natron_core_hogging_suites)
+        set(_kept "")
+        foreach(_suite IN LISTS ${_list})
+            if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
+                list(APPEND _kept "${_suite}")
+            endif()
+        endforeach()
+        set(${_list} ${_kept})
+    endforeach()
+    set(_kept_suites "")
+    set(_kept_timeouts "")
+    set(_natron_i 0)
+    foreach(_suite IN LISTS _natron_long_suites)
+        if(_suite IN_LIST NATRON_GTEST_SUITE_TESTS)
+            list(GET _natron_long_timeouts ${_natron_i} _timeout)
+            list(APPEND _kept_suites "${_suite}")
+            list(APPEND _kept_timeouts "${_timeout}")
+        endif()
+        math(EXPR _natron_i "${_natron_i} + 1")
+    endforeach()
+    set(_natron_long_suites ${_kept_suites})
+    set(_natron_long_timeouts ${_kept_timeouts})
+endif()
 foreach(_suite IN LISTS _natron_serial_suites _natron_core_hogging_suites _natron_long_suites)
     if(NOT _suite IN_LIST NATRON_GTEST_SUITE_TESTS)
         message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
@@ -176,6 +252,61 @@ if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
 
+# The MtlxManifest suite registers a probe MaterialX library from a fixture directory of its own.
+# USD reads the search path once per process, before any test runs, and the probe's nodedefs must
+# not reach the other suites of the shared binary, so only this suite's process gets the directory.
+if(NOT "MtlxManifest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxManifest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(MtlxManifest PROPERTIES ENVIRONMENT_MODIFICATION
+    "NATRON_TEST_CTEST_TIMEOUT_S=set:${NATRON_TEST_DEFAULT_TIMEOUT_S};PXR_MTLX_PLUGIN_SEARCH_PATHS=path_list_prepend:${CMAKE_CURRENT_LIST_DIR}/fixtures/mtlx/manifest-probe")
+
+# The MaterialX parity suite checks render output through a GL context and would otherwise pass by skipping.
+if(NOT "MtlxParity" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParity' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(MtlxParity PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The Cycles parity sweep renders a card per case through MaterialX's GLSL reference and Cycles; a build
+# without Cycles skips it, so only a bundled one may require it.
+if(NOT "MtlxParityCyclesTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityCyclesTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+if(NATRON_CYCLES_BUNDLED)
+    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_CYCLES=1")
+else()
+    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
+# The MoonRay parity sweep renders a card per case through MaterialX's GLSL reference and MoonRay; a
+# build without MoonRay skips it, so only a bundled one may require it.
+if(NOT "MtlxParityMoonRayTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityMoonRayTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+if(NATRON_MOONRAY_BUNDLED)
+    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_MOONRAY=1")
+else()
+    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
+# The USD read MaterialX suite includes a Storm render that needs a GL context and would otherwise pass by skipping.
+if(NOT "USDReadMtlxTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDReadMtlxTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDReadMtlxTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The USDOpenPBR Storm suite renders through a GL context and would otherwise pass by skipping.
+if(NOT "USDOpenPBRRenderStormTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDOpenPBRRenderStormTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDOpenPBRRenderStormTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
@@ -183,7 +314,11 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayPreviewRefractionTest
             USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
-            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest DelegateLightLevels CyclesLightLevels)
+            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
+            USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest USDRenderMoonRayMtlxSurfacesTest
+            USDRenderMoonRayMtlxTerminalsTest MtlxCoverage USDOpenPBRRenderMoonRayTest
+            USDMaterialBuilderMtlxRenderMoonRayTest USDRenderMoonRayMaterialSettingsTest
+            USDRenderMoonRayGeometrySettingsTest DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
@@ -198,6 +333,10 @@ if(NATRON_CYCLES_BUNDLED)
     foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
             USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
             USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
+            USDRenderCyclesMtlxTest USDRenderCyclesMtlxSurfacesTest USDRenderCyclesMtlxClosuresTest
+            USDRenderCyclesMtlxGeometryTest USDRenderCyclesMtlxDisplacementTest USDRenderCyclesMtlxVolumeTest
+            USDRenderCyclesMtlxTrueDisplacementTest USDRenderCyclesMtlxMathTest USDOpenPBRRenderCyclesTest
+            USDMaterialBuilderMtlxRenderCyclesTest USDRenderCyclesGeometrySettingsTest
             DelegateLightLevels CyclesLightLevels)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "

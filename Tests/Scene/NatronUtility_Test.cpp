@@ -60,6 +60,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -1823,6 +1824,104 @@ TEST(NatronUtilityRender, ForcedGpuFailsNamingTheTableOverTheStorageBufferRange)
 
     EXPECT_NE(std::string::npos, error.find("light records")) << error;
     EXPECT_NE(std::string::npos, error.find(std::to_string(kCappedStorageRange))) << error;
+}
+
+namespace {
+// Holds the making of every GPU executor on its thread until opened, then fails it, so that nothing compiles.
+struct ExecutorMakingGate {
+    std::mutex mutex;
+    std::condition_variable cond;
+    bool entered = false;
+    bool open = false;
+    bool left = false;
+};
+
+// Opens the gate and takes the hook away, however the test ends.
+class HeldExecutorMaking {
+public:
+    HeldExecutorMaking()
+        : gate(std::make_shared<ExecutorMakingGate>())
+    {
+        const std::shared_ptr<ExecutorMakingGate> held = gate;
+
+        UtilityRenderParam::setGpuExecutorHookForTests([held]() {
+            std::unique_lock<std::mutex> l(held->mutex);
+
+            held->entered = true;
+            held->cond.notify_all();
+            (void)held->cond.wait_for(l, std::chrono::seconds(30), [&held]() { return held->open; });
+            held->left = true;
+            throw std::runtime_error("the test failed the making");
+        });
+    }
+
+    ~HeldExecutorMaking()
+    {
+        openGate();
+        UtilityRenderParam::setGpuExecutorHookForTests(std::function<void()>());
+    }
+
+    void openGate()
+    {
+        {
+            const std::lock_guard<std::mutex> l(gate->mutex);
+
+            gate->open = true;
+        }
+        gate->cond.notify_all();
+    }
+
+    const std::shared_ptr<ExecutorMakingGate> gate;
+};
+} // anon namespace
+
+// The driver compiles each kernel in a call nothing stops, which takes seconds on a software device: a param going
+// meanwhile leaves the compilation to its thread, and the GPU context going away counts that thread, so that the
+// runtime is not destroyed under it.
+TEST(NatronUtilityRender, AParamGoingWhileItsExecutorCompilesNeitherWaitsForItNorLetsTheRuntimeGoUnderIt)
+{
+    UtilityGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+
+    const gpu::GpuRuntime& made = *appPTR->getGpuContext()->runtime();
+    HeldExecutorMaking making;
+
+    {
+        UtilityScene scene;
+        std::unique_ptr<UtilityRenderParam> param(new UtilityRenderParam(&scene, nullptr));
+        std::string unavailable;
+
+        param->stop(false);
+        EXPECT_TRUE(param->gpuExecutor(&unavailable) == nullptr) << "a stopped frame waited for the executor";
+
+        {
+            std::unique_lock<std::mutex> l(making.gate->mutex);
+
+            ASSERT_TRUE(making.gate->cond.wait_for(l, std::chrono::seconds(60), [&making]() { return making.gate->entered; }))
+                << "the executor's making did not start";
+        }
+        param.reset();
+    }
+    {
+        const std::lock_guard<std::mutex> l(making.gate->mutex);
+
+        EXPECT_FALSE(making.gate->left) << "the param waited for its executor's compilation";
+    }
+    EXPECT_FALSE(UtilityRenderParam::waitForGpuExecutorsMade(made, std::chrono::milliseconds(50)))
+        << "a context going away now would not wait for the compilation";
+    making.openGate();
+    EXPECT_TRUE(UtilityRenderParam::waitForGpuExecutorsMade(made, std::chrono::seconds(60)));
+
+    const std::lock_guard<std::mutex> l(making.gate->mutex);
+
+    EXPECT_TRUE(making.gate->left);
 }
 #endif // NATRON_HAVE_GPU
 

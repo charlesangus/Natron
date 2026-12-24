@@ -103,6 +103,18 @@ public:
     std::list<RotoItemPtr> getItems_mt_safe() const;
 
     /**
+     * @brief Adds a knob the hosting effect owns on this layer: it is saved, copied and hashed
+     * with the layer, and a change to it re-renders the host. Call from
+     * EffectInstance::onCurveLayerCreated() only, before the layer is loaded or cloned into.
+     **/
+    void addHostKnob(const KnobIPtr& knob);
+
+    // Only added by addHostKnob(), before the layer is shared, so reading them is MT-safe.
+    const std::list<KnobIPtr>& getHostKnobs() const;
+
+    KnobIPtr getHostKnobByName(const std::string& name) const;
+
+    /**
      * @brief The layer's transform knobs, named like a shape's. They move everything inside the
      * layer.
      **/
@@ -120,14 +132,34 @@ public:
     void getTransformAtTime(double time, Transform::Matrix3x3* matrix) const;
 
     /**
+     * @brief Moves with every content change of the layer's transform knobs: values, keys,
+     * expressions, links and drivers. MT-safe.
+     **/
+    U64 getKnobsGeneration() const;
+
+    /**
+     * @brief Whether the layer's own transform at a time follows from its knobs' content and that
+     * time alone, for the knobs generation given: false when a knob has an expression, a link, a
+     * driver or any other read outside itself. Main thread.
+     **/
+    bool transformFollowsKnobsContent(U64 knobsGeneration) const;
+
+    /**
      * @brief Appends the hash of the layer's transform knobs.
      **/
     void appendTransformContentHash(ContentHasher& h) const;
+
+    /**
+     * @brief As getContentHash(), but blind to skipped, one of the layer's items. MT-safe.
+     **/
+    U64 getContentHashWithout(const RotoItem* skipped) const;
 
 protected:
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
 
 private:
+    void appendLiveContentHashWithout(ContentHasher& h,
+                                      const RotoItem* skipped) const;
     void onTransformKnobChanged();
 
 private:

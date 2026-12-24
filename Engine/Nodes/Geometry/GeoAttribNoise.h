@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBNOISE "GeoAttribNoise"
@@ -96,7 +97,7 @@ enum GeoAttribNoiseFractalEnum {
 };
 
 struct GeoAttribNoiseParams {
-    // Read over the elements of attributeClass (see geoSelectElements()); empty selects all.
+    // Read over the elements of attributeClass (see geoSelectGroupAs()); empty selects all.
     std::string group;
     GeoAttribClassEnum attributeClass = eGeoAttribClassPoint;
     // Space-separated attribute names. One that is missing is created as float32 with
@@ -193,7 +194,7 @@ private:
                                     ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _attributeClass;
     KnobStringWPtr _attributes;
     KnobIntWPtr _size;

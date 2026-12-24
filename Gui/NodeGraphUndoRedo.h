@@ -34,8 +34,9 @@
 #include <string>
 #include <vector>
 
-#include <QPointF>
 #include <QCoreApplication>
+#include <QPointF>
+#include <QPointer>
 #include <QUndoCommand>
 
 #include "Global/GlobalDefines.h"
@@ -46,6 +47,8 @@
 #include "Gui/GuiFwd.h"
 #include "Gui/UndoGesture.h"
 
+#include "Engine/ProjectMerge.h"
+#include "Serialization/Ops/GraphOp.h"
 #include "Serialization/SerializationFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -218,6 +221,11 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
+    int getInputNb() const
+    {
+        return _inputNb;
+    }
+
 private:
     void apply(const NodeGuiWPtr& src,
                const std::string& output);
@@ -232,7 +240,8 @@ private:
 /*
  * @brief Connects attribute of a network node to output newOutput of newSrc, first showing the
  * attribute as a port when it is not one. Undo disconnects it, and hides it again when it was
- * hidden.
+ * hidden. setInput() moves the connection to another input of the node in place, leaving the
+ * attribute shown, so that the command still undoes to the state from before it first connected.
  */
 class PortPromoteConnectCommand
     : public QUndoCommand {
@@ -251,6 +260,12 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
+    /*
+     * @brief Called while the command is done: moves the connection to input inputNb. Returns
+     * false, leaving the connection where it was, when the node refuses it.
+     */
+    bool setInput(int inputNb);
+
 private:
     NodeGraph* _graph;
     NodeGuiWPtr _dst;
@@ -264,9 +279,10 @@ private:
 
 /*
  * @brief Connects a fixed end, an output or an input of one node, to a port of another node, the
- * other side of the connection, through PortConnectCommand. setPort() moves the connection to
- * another port of that node in place, so that the command still undoes to the state from before
- * it first connected.
+ * other side of the connection, through PortConnectCommand. An input that already has a source
+ * gets it back on undo, and when setPort() moves the connection away. setPort() moves the
+ * connection to another port of that node in place, so that the command still undoes to the state
+ * from before it first connected.
  */
 class PortWireCommand
     : public QUndoCommand {
@@ -285,7 +301,11 @@ public:
     virtual void undo() OVERRIDE;
     virtual void redo() OVERRIDE;
 
-    void setPort(const ConnectorHit& port);
+    /*
+     * @brief Moves the connection to port. Returns false, leaving the connection where it was,
+     * when the port is refused.
+     */
+    bool setPort(const ConnectorHit& port);
 
     const ConnectorHit& getPort() const
     {
@@ -306,10 +326,11 @@ private:
 };
 
 /*
- * @brief Connects the output of source to input inputNb of dst, an input that has no source,
- * through ConnectCommand. setInput() moves the connection to another input of dst in place, so that
- * the command still undoes to the state from before it first connected. A first connection dst
- * refuses makes the command obsolete.
+ * @brief Connects the output of source to input inputNb of dst through ConnectCommand. An input
+ * that already has a source gets it back on undo, and when setInput() moves the connection away.
+ * setInput() moves the connection to another input of dst in place, so that the command still
+ * undoes to the state from before it first connected. A first connection dst refuses makes the
+ * command obsolete.
  */
 class ClassicWireCommand
     : public QUndoCommand {
@@ -686,6 +707,8 @@ private:
     };
     typedef std::multimap<NodeWPtr, OutputLink, std::owner_less<NodeWPtr>> OutputLinksMap;
     OutputLinksMap _outputLinks;
+    // (original, copy): the copies hold the originals' IDs and origins while the command is done.
+    std::list<std::pair<NodeWPtr, NodeWPtr>> _identityPairs;
     NodeGuiWPtr _group;
     bool _firstRedoCalled;
     bool _isRedone;
@@ -725,6 +748,8 @@ private:
 
     NodeGraph* _graph;
     std::list<InlinedGroup> _groupNodes;
+    // (original, copy): the copies hold the originals' IDs and origins while the command is done.
+    std::list<std::pair<NodeWPtr, NodeWPtr>> _identityPairs;
     bool _firstRedoCalled;
 };
 
@@ -754,6 +779,88 @@ private:
     bool _locking;
     std::string _oldLock, _newLock;
     int _oldActiveA, _oldActiveB;
+};
+
+/**
+ * @brief A batch of graph operations applied to the open project as one undo step. Redo applies
+ * the forward operations and undo the inverse ones, both through applyGraphOps(); the nodes' GUIs
+ * come and go with the nodes the operations create and remove.
+ **/
+class ApplyGraphOpsCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(ApplyGraphOpsCommand)
+
+public:
+    /**
+     * @brief forward turns the project as it is when the command is first redone into the one
+     * inverse turns back.
+     **/
+    ApplyGraphOpsCommand(NodeGraph* graph,
+                         const ProjectPtr& project,
+                         const std::vector<Serialization::GraphOp>& forward,
+                         const std::vector<Serialization::GraphOp>& inverse,
+                         const QString& text,
+                         QUndoCommand* parent = 0);
+
+    virtual ~ApplyGraphOpsCommand();
+
+    virtual void undo();
+    virtual void redo();
+
+    /**
+     * @brief Applies ops to the project now, all or nothing, and records the change on the node
+     * graph's undo stack without applying it again. Returns one result per operation, as
+     * applyGraphOps() does. Nothing is recorded when the operations change nothing or one fails.
+     **/
+    static std::vector<Serialization::OpResult> applyAndPush(NodeGraph* graph,
+                                                             const ProjectPtr& project,
+                                                             const std::vector<Serialization::GraphOp>& ops,
+                                                             const QString& text);
+
+    /**
+     * @brief applyAndPush() as the applier ProjectMerge::updateFromTemplate() takes.
+     **/
+    static ProjectMerge::OpApplier makeApplier(NodeGraph* graph,
+                                               const ProjectPtr& project,
+                                               const QString& text);
+
+    /**
+     * @brief applyAndPush(), recording the change as a child of parent instead of pushing it.
+     **/
+    static std::vector<Serialization::OpResult> applyAndRecord(NodeGraph* graph,
+                                                               const ProjectPtr& project,
+                                                               const std::vector<Serialization::GraphOp>& ops,
+                                                               const QString& text,
+                                                               QUndoCommand* parent);
+
+    /**
+     * @brief Records the change from before to after, project snapshots taken around an edit already
+     * made, as a child of parent. Returns false, recording nothing, when they do not differ.
+     **/
+    static bool recordChange(NodeGraph* graph,
+                             const ProjectPtr& project,
+                             const Serialization::ProjectSerialization& before,
+                             const Serialization::ProjectSerialization& after,
+                             const QString& text,
+                             QUndoCommand* parent);
+
+private:
+    static ApplyGraphOpsCommand* makeCommand(NodeGraph* graph,
+                                             const ProjectPtr& project,
+                                             const Serialization::ProjectSerialization& before,
+                                             const Serialization::ProjectSerialization& after,
+                                             const QString& text,
+                                             QUndoCommand* parent);
+
+    void apply(const std::vector<Serialization::GraphOp>& ops);
+
+    // The graph may be a group's, which the operations themselves can delete.
+    Gui* _gui;
+    QPointer<NodeGraph> _graph;
+    ProjectWPtr _project;
+    std::vector<Serialization::GraphOp> _forward;
+    std::vector<Serialization::GraphOp> _inverse;
+    bool _firstRedoCalled;
 };
 
 NATRON_NAMESPACE_EXIT

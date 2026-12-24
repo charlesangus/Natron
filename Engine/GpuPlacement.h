@@ -87,6 +87,9 @@ struct PlacementInputs {
     // given has the members of the regions accepted so far on the GPU and every other task on the CPU. Unset, with
     // taskWeight unset too: every region is accepted.
     std::function<double(const FrameGraph&, const FrameGraph::Region&)> regionGain;
+
+    // Where the user asked the task to render. Unset: Auto for every task.
+    std::function<FrameGraph::UserPlacement(const FrameGraph::Task&)> userPlacement;
 };
 
 /**
@@ -119,8 +122,10 @@ const int kMaxRegionShrinkSteps = 16;
  * @brief Places the tasks of graph on the CPU or the GPU and groups the GPU ones into graph.regions, replacing any
  * previous placement.
  *
- * A task is a candidate when it is not cached and its effect can render it on the GPU. An identity task is never asked:
- * it joins the region of its dependency, whose device image it aliases, or stays on the CPU.
+ * A task is a candidate when it is not cached, the user did not force it onto the CPU, and its effect can render it on
+ * the GPU. An identity task is never asked: it joins the region of its dependency, whose device image it aliases, or
+ * stays on the CPU, as it always does when forced onto the CPU. Task::userPlacement records what
+ * PlacementInputs::userPlacement said about every task, even in a graph with a cycle.
  *
  * Tasks that read raw data form runs: those joined by a dependency between two of them. A run is all or nothing: when
  * one of its tasks is neither a candidate, nor cached, nor an identity, none of them is a candidate, since a mosaic
@@ -131,6 +136,9 @@ const int kMaxRegionShrinkSteps = 16;
  * does, else starts a region of its own. The invariant holds after every step, so each region is convex: no path leaves
  * it, through a CPU task or another region, and comes back, which is what lets a region run as one task. Each region is
  * then evaluated with regionGain, or by regionWeightGain() with taskWeight when only that is set, in topological order.
+ * A region holding a non-identity task forced onto the GPU is accepted without asking either, whatever its pixel count
+ * and weight, so it is never shrunk. Its Auto neighbours join it as they would join any region; forced-CPU ones are not
+ * candidates.
  *
  * A candidate that offers a render continuation joins the regions of its dependencies like any other, except that its
  * probe runs before the region and reads the dependencies it declares read (continuationReadsDependency) from the frame
@@ -149,6 +157,27 @@ const int kMaxRegionShrinkSteps = 16;
  * an edge from a member to a consumer outside that region; the exit's reason is the consumer's.
  **/
 void placeGraph(FrameGraph& graph, const PlacementInputs& inputs);
+
+/**
+ * @brief A task forced onto the GPU that placement left on the CPU, with the reason and detail placement recorded.
+ **/
+struct ForcedGpuFallback {
+    int task = -1;
+    FrameGraph::PlacementReason reason = FrameGraph::PlacementReason::None;
+    std::string detail;
+};
+
+/**
+ * @brief The tasks of a placed graph whose Task::userPlacement is Gpu and that are on the CPU, in index order, except
+ * for an identity task (Task::isIdentity, or one placement recorded as Identity), which only follows its dependency,
+ * and a Cached one, which renders nothing.
+ **/
+std::vector<ForcedGpuFallback> forcedGpuFallbacks(const FrameGraph& graph);
+
+/**
+ * @brief A short English text for reason, as the node badge and the log show it.
+ **/
+const char* placementReasonText(FrameGraph::PlacementReason reason);
 
 /**
  * @brief What placeGraphWithShadow() adds to the placement of the graph it is given.
@@ -259,14 +288,16 @@ bool makeGpuTaskPlanes(const FrameGraph::Task& task,
 PlacementInputs makeRenderPlacementInputs(const FrameRenderContextPtr& context);
 
 /**
- * @brief Places graph with makeRenderPlacementInputs() when isGpuPlacementAvailable(), and leaves it unchanged
- * otherwise. Returns whether it placed. A render starts here, so a GPU runtime lost by an earlier one is recreated
+ * @brief Places graph with makeRenderPlacementInputs() when isGpuPlacementAvailable(), and otherwise only stamps
+ * Task::userPlacement. Returns whether it placed. Unless recordsForcedFallbacks is false, as for a graph planned only to
+ * preview placement, it then tells each node forced onto the GPU whether it ran there: Node::setForcedGpuPlacementFallback()
+ * gets the reason it stayed on the CPU, or no GPU device when none was usable. A render starts here, so a GPU runtime lost by an earlier one is recreated
  * first when nothing holds it any more. While the GPU context is still initializing, it first waits for it when the
  * weight rule sends some region of the graph to the GPU, so that the first frame of a process is placed as a later one
  * would be. Same thread requirement as makeRenderPlacementInputs(). When given, shadow receives what
  * placeGraphWithShadow() returns, and is left untouched when this returns false.
  **/
-bool placeRenderGraph(FrameGraph& graph, const FrameRenderContextPtr& context, ShadowPlacement* shadow = nullptr);
+bool placeRenderGraph(FrameGraph& graph, const FrameRenderContextPtr& context, ShadowPlacement* shadow = nullptr, bool recordsForcedFallbacks = true);
 
 /**
  * @brief Places the graph of a render continuation's extension as placeRenderGraph() places a frame's, under the

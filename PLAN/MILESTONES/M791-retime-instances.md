@@ -30,7 +30,7 @@ References (2026-12-05):
 
 ## Phase 791.1: Node
 
-- [ ] M791.P1.T1 — USDRetimeInstances
+- [x] M791.P1.T1 — USDRetimeInstances (d468ca9728, milestone/m791-retime-instances)
   - files: `Engine/Nodes/Scene/USDRetimeInstances.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDRetimeInstances.md` (new), `Engine/CMakeLists.txt`, `Tests/USDRetimeInstances_Test.cpp` (new)
   - approach: Every knob above. Compute each instance's (offset, scale) or explicit frame and bucket it by Quantize. Author one retimed internal reference per (prototype, bucket) with `SdfLayerOffset(offset, scale)`, rewrite `protoIndices`, and resample transforms and primvars when asked.
   - verify: gtests on a prototype with an animated translate. Instance 0 with offset 10 shows at frame 1 the prototype's frame −9 value (layer offset semantics). Random Values with Quantize 1 over 1000 instances and range 0–23 makes at most 24 retimed prototypes. Static prototypes make none.
@@ -45,3 +45,4 @@ References (2026-12-05):
 
 ## Decisions
 - 2026-12-05 — Reopens M576's "Retime Instances: not chosen", to close the per-instance time offset gap (user, grill).
+- 2026-12-24 — Implementation: offset follows layer-offset semantics (offset 10 delays the animation; frame 1 shows prototype frame −9); Internal values are an Instance Values text table (`<selection> frameoffset=12` per line); Uniform/Normal distributions for Random Values; Explicit Frame on point instancers samples protoIndices per frame (Quantize does not merge across frames); Explicit Frame on native instances uses the Evaluation Frame value; the External Geometry input replaces the reference's geometry path control; reuses the Retime icon.

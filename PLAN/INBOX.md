@@ -150,6 +150,10 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - In the Cycles Hydra delegate (fork charlesangus/cycles@9d7eccb94ea5), `src/hydra/mesh.cpp` (~365-371) applies a constant `displayColor` with `_instances[0]->set_color(...)` only. Every other `ccl::Object` created for a PointInstancer's instances (`src/hydra/geometry.inl` ~178-188, 353) keeps the default 0.8 grey, so instances 1..N-1 render grey. `curves.cpp:161` and `pointcloud.cpp:161` have the same pattern. Repro: a PointInstancer of six Cubes with `primvars:displayColor = [(0.9, 0.8, 0.1)]` rendered in Cycles: one yellow, five grey. Fix: set the colour on every element of `_instances`, and again when the instance list is resized. Found by M791 - Retime Instances' render check (gate run 51594730040), which now uses a material instead.
 
+### 2026-12-24 — flake — MoonRay abort tests (M792 - Instance Overlap Removal gate 2)
+- refs: M906
+- Gate run 51596697719 on milestone/m792-instance-overlap-removal, shard 2: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (60 s) and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond (1.8 s) failed, both passed on retry.
+
 ## Applied
 
 ### 2026-12-24 — flake — USDRenderMoonRayTest abort (M791 - Retime Instances gate 2)

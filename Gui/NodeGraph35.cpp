@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/TimeLine.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AnchorPicker.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
@@ -1132,9 +1133,9 @@ NodeGraph::showMenu(const QPoint & pos)
     } else if (ret == createNode) {
         popCreateNodeDialog();
     } else if (ret == findAnchorAction) {
-        popAnchorPicker(AnchorPicker::eModeFind, pos);
+        popAnchorPicker(true, pos);
     } else if (ret == linkToAnchorAction) {
-        popAnchorPicker(AnchorPicker::eModeLink, pos);
+        popAnchorPicker(false, pos);
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

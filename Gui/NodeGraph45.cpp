@@ -210,21 +210,21 @@ NodeGraph::popFindDialog(const QPoint& p)
 void
 NodeGraph::findAnchor()
 {
-    popAnchorPicker(AnchorPicker::eModeFind, QCursor::pos());
+    popAnchorPicker(true, QCursor::pos());
 }
 
 void
 NodeGraph::linkToAnchor()
 {
-    popAnchorPicker(AnchorPicker::eModeLink, QCursor::pos());
+    popAnchorPicker(false, QCursor::pos());
 }
 
 void
-NodeGraph::popAnchorPicker(AnchorPicker::Mode mode,
+NodeGraph::popAnchorPicker(bool findMode,
                            const QPoint& globalPos)
 {
     const QPointF scenePos = mapToScene(mapFromGlobal(globalPos));
-    AnchorPicker* picker = new AnchorPicker(this, mode, scenePos, this);
+    AnchorPicker* picker = new AnchorPicker(this, findMode ? AnchorPicker::eModeFind : AnchorPicker::eModeLink, scenePos, this);
     const QSize size = picker->sizeHint();
 
     picker->move(globalPos.x() - size.width() / 2, globalPos.y() - size.height() / 2);

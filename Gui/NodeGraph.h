@@ -47,7 +47,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/NodeGraphI.h"
 #include "Engine/EngineFwd.h"
 
-#include "Gui/AnchorPicker.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphConnect.h"
 #include "Gui/NodeGraphPickUp.h"
@@ -635,7 +634,7 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 private:
-    void popAnchorPicker(AnchorPicker::Mode mode, const QPoint& globalPos);
+    void popAnchorPicker(bool findMode, const QPoint& globalPos);
 
     // Fits the view to the scene rectangle, never zooming in past 1.
     void fitSceneRect(const QRectF& rect);

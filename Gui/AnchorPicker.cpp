@@ -210,6 +210,21 @@ AnchorPicker::~AnchorPicker()
 {
 }
 
+// A deleted node is only deactivated and stays alive in the undo stack, so a live weak pointer is not enough.
+static NodeGuiPtr
+liveNode(const Entry& entry,
+         NodeGraph* graph)
+{
+    const NodeGuiPtr gui = entry.node.lock();
+    const NodePtr node = gui ? gui->getNode() : NodePtr();
+
+    if (!node || !node->isActivated() || (node->getGroup() != graph->getGroup())) {
+        return NodeGuiPtr();
+    }
+
+    return gui;
+}
+
 void
 AnchorPicker::onFilterChanged(const QString& filter)
 {
@@ -219,7 +234,7 @@ AnchorPicker::onFilterChanged(const QString& filter)
     _imp->list->clear();
     for (std::size_t index : order) {
         const Entry& entry = _imp->entries[index];
-        const NodeGuiPtr gui = entry.node.lock();
+        const NodeGuiPtr gui = liveNode(entry, _imp->graph);
         if (!gui) {
             continue;
         }
@@ -241,17 +256,19 @@ AnchorPicker::acceptCurrent()
     if (!item) {
         return;
     }
-    const NodeGuiPtr node = _imp->entries[item->data(Qt::UserRole).toInt()].node.lock();
+    const NodeGuiPtr node = liveNode(_imp->entries[item->data(Qt::UserRole).toInt()], _imp->graph);
+
+    if (!node) {
+        // Deleted or moved out of this level while the picker was open: keep it open on the live entries.
+        onFilterChanged(_imp->filter->text());
+
+        return;
+    }
     NodeGraph* graph = _imp->graph;
     const AnchorPicker::Mode mode = _imp->mode;
     const QPointF scenePos = _imp->scenePos;
 
     close();
-    // The pick may have been deleted, or moved out of this level, while the picker was open.
-    const NodePtr effectNode = node ? node->getNode() : NodePtr();
-    if (!effectNode || !effectNode->isActivated() || (effectNode->getGroup() != graph->getGroup())) {
-        return;
-    }
     if (mode == eModeFind) {
         graph->jumpToNode(node);
     } else {

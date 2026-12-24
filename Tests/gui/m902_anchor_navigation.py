@@ -43,6 +43,8 @@ TILES_GAP = 60
 FAR_TREE_ORIGIN = (6000, 6000)
 LINKED_TREE_ORIGIN = (9000, -3000)
 LONELY_ORIGIN = (12000, 3000)
+LOCAL_STOP_ORIGIN = (-9000, 6000)
+ANCHOR_STOP_ORIGIN = (-9000, -6000)
 
 try:
     import NatronEngine
@@ -536,6 +538,62 @@ try:
               "the jump frames Near, its Dot and the Link feeding it")
         check(not in_view(far) and not in_view(app.getNode(far_source_name)),
               "the jump does not frame the tree past the Link (view %r)" % (view_state(),))
+
+        def frame_stops_at(origin, anchor_name, make_stop):
+            """Jump to an anchor whose upstream passes a stop tile; the tile is framed, the source behind it is not."""
+            source = app.createNode("Constant", -1, None, props)
+            require(source is not None, "create a Constant", gt.plugin_problem("Constant"))
+            source.setPosition(origin[0], origin[1])
+            source_name = source.getScriptName()
+            gt.close_all_panels()
+            yield ("sleep", SETTLE_MS)
+            stop = yield from make_stop(app.getNode(source_name), origin)
+            stop_name = stop.getScriptName()
+            stop.setPosition(origin[0] + 3000, origin[1])
+            stop_dot = app.createNode("Dot", -1, None, props)
+            require(stop_dot is not None, "create a Dot", gt.plugin_problem("Dot"))
+            stop_dot.setPosition(origin[0] + 3000, origin[1] + 200)
+            require(stop_dot.connectInput(0, app.getNode(stop_name)), "connect the Dot to the stop tile")
+            stop_dot_name = stop_dot.getScriptName()
+            gt.close_all_panels()
+            yield ("sleep", SETTLE_MS)
+            yield from create_anchor_on(app.getNode(stop_dot_name), anchor_name)
+            target = app.getNode(anchor_name)
+            target.setPosition(origin[0] + 3000, origin[1] + 400)
+            target_links = links_of(anchor_name)
+            require(len(target_links) == 1, "the anchor %s has its link" % anchor_name)
+            target_links[0].setPosition(origin[0] + 3000, origin[1] + 3000)
+            yield ("sleep", SETTLE_MS)
+            graph.setTransform(QTransform())
+            centre_view_on(node_centre(target_links[0]))
+            check(not in_view(target), "%s is out of view before the jump" % anchor_name)
+            select(target_links[0])
+            yield from activate()
+            press(Qt.Key_J, Qt.AltModifier)
+            ok = yield ("until", lambda: selected_names() == [anchor_name], 5.0)
+            require(ok, "the jump selects %s" % anchor_name)
+            check(in_view(target) and in_view(app.getNode(stop_dot_name)) and in_view(app.getNode(stop_name)),
+                  "the jump frames %s, its Dot and the stop tile %s" % (anchor_name, stop_name))
+            check(not in_view(app.getNode(source_name)),
+                  "the jump does not frame the source behind the stop tile %s (view %r)" % (stop_name, view_state()))
+
+        def make_local_stop(source, origin):
+            locals_before = len(children(LOCAL_LINK_ID))
+            select(source)
+            yield from activate()
+            QMetaObject.invokeMethod(root_graph(), "createLocalLink")
+            ok = yield ("until", lambda: len(children(LOCAL_LINK_ID)) == locals_before + 1, 5.0)
+            require(ok, "Create Local Link made a Local Link")
+            local = children(LOCAL_LINK_ID)[-1]
+            yield ("sleep", SETTLE_MS)
+            return local
+
+        def make_anchor_stop(source, origin):
+            yield from create_anchor_on(source, "Stop")
+            return app.getNode("Stop")
+
+        yield from frame_stops_at(LOCAL_STOP_ORIGIN, "NearLocal", make_local_stop)
+        yield from frame_stops_at(ANCHOR_STOP_ORIGIN, "NearAnchor", make_anchor_stop)
 
         gt.section("9 cycle on an anchor without links")
         lonely_source = app.createNode("Constant", -1, None, props)

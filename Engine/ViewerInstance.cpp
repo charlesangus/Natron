@@ -524,6 +524,8 @@ ViewerInstance::createRenderEngine()
 
     // Emitted on the scheduler's thread; queued to the main thread, where the viewer's requests are made.
     QObject::connect(engine, &RenderEngine::renderFinished, imp, [imp](int) { imp->refineAfterPlayback(kRefineAfterPlaybackAttempts); });
+    // The requests an edit upstream of any input makes, which may give the plate another image.
+    QObject::connect(engine, &RenderEngine::currentFrameRenderRequestPosted, this, &ViewerInstance::plateChanged);
 
     return engine;
 }
@@ -1399,6 +1401,31 @@ ViewerInstance::initializeKnobs()
                                                        "input is always shown in 3D."));
     k.view3D = view3D;
 
+    KnobBoolPtr plateEnabled = createViewerKnob<KnobBool>(this, page, tr("Plate Enabled"), kViewerParamPlateEnabled,
+                                                          tr("While the 3D view looks through a camera, shows the image of the Plate "
+                                                             "Input behind the scene, fitted to the camera's film window."));
+    k.plateEnabled = plateEnabled;
+
+    KnobChoicePtr plateInput = createViewerKnob<KnobChoice>(this, page, tr("Plate Input"), kViewerParamPlateInput,
+                                                            tr("The viewer input whose image is the plate. An input with nothing "
+                                                               "connected, or no image at the frame, shows no plate."));
+    std::vector<ChoiceOption> plateInputs;
+    for (int i = 0; i < getNInputs(); ++i) {
+        const std::string number = std::to_string(i + 1);
+        plateInputs.push_back(ChoiceOption(number, number, std::string()));
+    }
+    plateInput->populateChoices(plateInputs);
+    k.plateInput = plateInput;
+
+    KnobDoublePtr plateOpacity = createViewerKnob<KnobDouble>(this, page, tr("Plate Opacity"), kViewerParamPlateOpacity,
+                                                              tr("How opaque the plate is behind the scene, from 0, hidden, to 1."));
+    plateOpacity->setMinimum(0.);
+    plateOpacity->setMaximum(1.);
+    plateOpacity->setDisplayMinimum(0.);
+    plateOpacity->setDisplayMaximum(1.);
+    plateOpacity->setDefaultValue(1.);
+    k.plateOpacity = plateOpacity;
+
     KnobGroupPtr budgetGroup = AppManager::createKnob<KnobGroup>(this, tr("Polygon Budget"));
     budgetGroup->setName(kViewerParamPolygonBudgetGroup);
     page->addKnob(budgetGroup);
@@ -1659,6 +1686,14 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
+    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput)) {
+        Q_EMIT plateChanged();
+
+        return true;
+    } else if (name == kViewerParamPlateOpacity) {
+        Q_EMIT plateOpacityChanged();
+
+        return true;
     } else if (name == kViewerParamView3D) {
         refreshActiveInputDataKind();
     } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
@@ -8317,6 +8352,109 @@ ViewerInstance::onInputChanged(int /*inputNb*/)
     refreshResolvedLayers();
     refreshActiveInputDataKind();
     Q_EMIT clipPreferencesChanged();
+    Q_EMIT plateChanged();
+}
+
+NodePtr
+ViewerInstance::getPlateSourceNode() const
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (const NodePtr owner = getPlateOverrideOwner()) {
+        return _imp->plateOverride.source.lock();
+    }
+    const KnobBoolPtr enabled = _imp->knobs.plateEnabled.lock();
+    const KnobChoicePtr input = _imp->knobs.plateInput.lock();
+    if (!enabled || !input || !enabled->getValue()) {
+        return NodePtr();
+    }
+    const EffectInstancePtr connected = getInput(input->getValue());
+
+    return connected ? connected->getNode() : NodePtr();
+}
+
+double
+ViewerInstance::getPlateOpacity() const
+{
+    const KnobDoublePtr knob = _imp->knobs.plateOpacity.lock();
+
+    return knob ? std::min(1., std::max(0., knob->getValue())) : 1.;
+}
+
+void
+ViewerInstance::setPlateSourceOverride(const NodePtr& owner,
+                                       const NodePtr& source)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    if (!owner || !source) {
+        clearPlateSourceOverride(plate.owner.lock());
+
+        return;
+    }
+    if ((plate.owner.lock() == owner) && (plate.source.lock() == source)) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : plate.connections) {
+        QObject::disconnect(connection);
+    }
+    plate.connections.clear();
+    plate.owner = owner;
+    plate.source = source;
+    const NodeWPtr weakOwner = owner;
+    const auto clear = [this, weakOwner]() {
+        if (const NodePtr ownerNode = weakOwner.lock()) {
+            clearPlateSourceOverride(ownerNode);
+        } else {
+            clearPlateSourceOverride();
+        }
+    };
+    plate.connections.push_back(QObject::connect(owner.get(), &Node::settingsPanelClosed, _imp.get(), [clear](bool closed) {
+        if (closed) {
+            clear();
+        }
+    }));
+    plate.connections.push_back(QObject::connect(owner.get(), &Node::deactivated, _imp.get(), [clear](bool) { clear(); }));
+    plate.connections.push_back(QObject::connect(owner.get(), &QObject::destroyed, _imp.get(), [clear]() { clear(); }));
+    if (source != owner) {
+        plate.connections.push_back(QObject::connect(source.get(), &Node::deactivated, _imp.get(), [clear](bool) { clear(); }));
+        plate.connections.push_back(QObject::connect(source.get(), &QObject::destroyed, _imp.get(), [clear]() { clear(); }));
+    }
+    Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
+}
+
+void
+ViewerInstance::clearPlateSourceOverride(const NodePtr& owner)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    const NodePtr current = plate.owner.lock();
+    const bool held = current || !plate.connections.empty();
+    if (!held || (owner && (owner != current))) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : plate.connections) {
+        QObject::disconnect(connection);
+    }
+    plate.connections.clear();
+    plate.owner.reset();
+    plate.source.reset();
+    Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
+}
+
+NodePtr
+ViewerInstance::getPlateOverrideOwner() const
+{
+    const ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    const NodePtr owner = plate.owner.lock();
+    const NodePtr source = plate.source.lock();
+    // Checked here too: a deletion that only deactivates leaves the nodes alive for undo.
+    if (!owner || !source || !owner->isActivated() || !source->isActivated()) {
+        return NodePtr();
+    }
+
+    return owner;
 }
 
 void

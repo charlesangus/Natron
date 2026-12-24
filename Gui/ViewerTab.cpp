@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iterator>
 #include <set>
 #include <stdexcept>
@@ -42,8 +43,10 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QMenu>
 #include <QPalette>
+#include <QSlider>
 #include <QVBoxLayout>
 
 #include "Engine/KnobTypes.h"
@@ -147,6 +150,9 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
     kViewerParamView3D,
+    kViewerParamPlateEnabled,
+    kViewerParamPlateInput,
+    kViewerParamPlateOpacity,
     kViewerParamSdfAdaptivity,
 };
 
@@ -988,6 +994,18 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect(_imp->maxSamplesBox, SIGNAL(valueChanged(double)), this, SLOT(onMaxSamplesBoxChanged(double)));
     QObject::connect(_imp->refinementPausedButton, SIGNAL(clicked(bool)), this, SLOT(onRefinementPausedButtonClicked(bool)));
     QObject::connect(_imp->renderEverythingButton, SIGNAL(clicked(bool)), this, SLOT(onRenderEverythingButtonClicked(bool)));
+    QObject::connect(_imp->sceneTopBar->getPlateButton(), &QAbstractButton::clicked, this, [this](bool on) {
+        editViewerKnobs(tr("Plate Enabled"), [this, on]() { _imp->setViewerValue<bool>(kViewerParamPlateEnabled, on); });
+        refreshPlateControls();
+    });
+    QObject::connect(_imp->sceneTopBar->getPlateInputBox(), &QComboBox::activated, this, [this](int index) {
+        editViewerKnobs(tr("Plate Input"), [this, index]() { _imp->setViewerValue<int>(kViewerParamPlateInput, index); });
+        refreshPlateControls();
+    });
+    QSlider* plateOpacity = _imp->sceneTopBar->getPlateOpacitySlider();
+    QObject::connect(plateOpacity, &QSlider::valueChanged, this, [this, plateOpacity](int value) {
+        editViewerKnobs(tr("Plate Opacity"), [this, value]() { _imp->setViewerValue<double>(kViewerParamPlateOpacity, value / 100.); }, (quint64) reinterpret_cast<quintptr>(plateOpacity));
+    });
 
     // Before the GL viewer, whose context menu holds them too.
     const struct
@@ -1501,6 +1519,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::plateOverrideChanged, this, [this]() { refreshPlateControls(); });
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
@@ -1680,6 +1699,7 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    _imp->sceneViewport->setPlateViewerNode(node->getNode());
     // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
     const std::function<NodePtr()> paintNode = [this]() -> NodePtr {
         Gui* gui = getGui();
@@ -2206,6 +2226,8 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         refreshMapSiblingOverlaysFromKnob();
     } else if (name == kViewerParamView3D) {
         refreshView3DButton();
+    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput) || (name == kViewerParamPlateOpacity)) {
+        refreshPlateControls();
     }
 }
 
@@ -2229,6 +2251,33 @@ ViewerTab::refreshAllFromViewerKnobs()
     }
     refreshMapSiblingOverlaysFromKnob();
     refreshView3DButton();
+    refreshPlateControls();
+}
+
+void
+ViewerTab::refreshPlateControls()
+{
+    if (!_imp->sceneTopBar || !_imp->viewerNode) {
+        return;
+    }
+    Button* enabled = _imp->sceneTopBar->getPlateButton();
+    QComboBox* input = _imp->sceneTopBar->getPlateInputBox();
+    QSlider* opacity = _imp->sceneTopBar->getPlateOpacitySlider();
+    QSignalBlocker b0(enabled), b1(input), b2(opacity);
+    const NodePtr overrideOwner = _imp->viewerNode->getPlateOverrideOwner();
+    _imp->sceneTopBar->setPlateOverrideOwner(overrideOwner ? QString::fromStdString(overrideOwner->getLabel()) : QString());
+    const bool on = overrideOwner || _imp->viewerValue<bool>(kViewerParamPlateEnabled, false);
+    enabled->setChecked(on);
+    enabled->setDown(on);
+    const int count = _imp->viewerNode->getNode()->getNInputs();
+    if (input->count() != count) {
+        input->clear();
+        for (int i = 0; i < count; ++i) {
+            input->addItem(QString::number(i + 1));
+        }
+    }
+    input->setCurrentIndex(_imp->viewerValue<int>(kViewerParamPlateInput, 0));
+    opacity->setValue((int)std::lround(_imp->viewerValue<double>(kViewerParamPlateOpacity, 1.) * 100.));
 }
 
 void

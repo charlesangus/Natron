@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/RectI.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
@@ -82,6 +83,7 @@ class TryWaiter;
 }
 
 class SceneStage;
+class LiveTextureBuffer;
 struct GeoNodeHandle;
 struct SceneDrawDelta;
 struct SceneDrawChange;
@@ -916,6 +918,23 @@ public:
 
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
+
+    /**
+     * @brief An image drawn behind the scene while looking through a camera: format fills the
+     * camera's film window across, its pixels pixelAspect wide, and buffer holds window, rows
+     * bottom-up, unpremultiplied. Graded as rendered pixels are, with the viewer's gain but not the
+     * camera's exposure, and put over the background at opacity.
+     **/
+    struct PlateImage {
+        std::shared_ptr<const LiveTextureBuffer> buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        double opacity = 1.;
+    };
+
+    // From the next render() on; an empty buffer draws no plate.
+    void setPlate(const PlateImage& plate);
 
     // The ground grid, drawn over the scene by default.
     void setShowGrid(bool show);
@@ -2235,6 +2254,23 @@ public:
     void refreshPolygonBudget();
 
     /**
+     * @brief The Viewer node whose plate the view shows behind the scene while it looks through a
+     * camera (ViewerInstance::getPlateSourceNode()). Its plateChanged() and plateOpacityChanged()
+     * refresh the plate.
+     **/
+    void setPlateViewerNode(const NodePtr& viewerNode);
+
+    /**
+     * @brief Fetches the plate's image again when its source, the frame or its upstream changed.
+     * Renders off the main thread. A change of the source, or of what it renders, aborts the fetch
+     * running; one of the frame only lets it finish and fetches the newest frame after it.
+     **/
+    void refreshPlate();
+
+    // Shows the viewer's Plate Opacity, without fetching the plate again.
+    void refreshPlateOpacity();
+
+    /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the
      * paths now, or nothing when it can. In the geometry context, creating from the selection
      * calls createFromComponents with the geometry shown, null for none, and the component
@@ -2976,6 +3012,9 @@ private:
 
     // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
     void publishPaintCounters();
+
+    // The plate as natronPlate* properties, for GUI tests.
+    void publishPlate();
 
     // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
     void publishPaintAttribution();

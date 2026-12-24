@@ -45,18 +45,18 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 
 ## Phase 1035.2: Value line
 
-- [ ] M1035.P2.T1 — Show the live value in the hint block
+- [x] M1035.P2.T1 — Show the live value in the hint block (f91a0bdfc4, m1035-edit-mode-readout-and-ruler)
   - files: `Gui/ColorTrackballHud.{h,cpp}`, the four `fillHudState` implementations, `Tests/ColorTrackballHud_Test.cpp`, `Tests/ValueKnobEditModeTarget_Test.cpp`, `Tests/TransformGroupEditModeTarget_Test.cpp`
   - approach: add `std::vector<ColorTrackballHudValue>` (name, text, dimmed) to `ColorTrackballHudState` and draw it under the title in both layouts, larger than the hint text. Format in one shared helper from the knob's decimals and the current gear. Numeric targets read the session's current values mid-stroke and the knob between strokes; colour targets use `getLiveValue()`. The controller already refreshes the block on `stateChanged` and `valueChanged`: check that each `moveStroke` reaches `updateHud`. Add the line to `lines()` and expose it as a `trackballHudValue` property for scripts.
   - verify: gtests check the text for a folded and a locked 2D knob, an int, a transform group's skew pair and a colour with alpha, the update after `moveStroke`, and that the block's width does not shrink during a stroke.
   - size: M
 
-- [ ] M1035.P2.T2 — Hint Display preference for the hint block
+- [x] M1035.P2.T2 — Hint Display preference for the hint block (f91a0bdfc4, m1035-edit-mode-readout-and-ruler)
   - files: `Engine/Settings.{h,cpp}` (Edit Mode group), `Gui/ColorTrackballHud.{h,cpp}`, the `fillHudState` implementations, `Tests/ColorTrackballHud_Test.cpp`, `Tests/SettingsColorTrackball_Test.cpp`
   - approach: (user, 2026-12-24) a choice preference `editModeHintDisplay`, label "Edit Mode Hint Display", in the Edit Mode prefs: Basic (default, everything as now), Advanced (the knob name, the mode hint line and the mode chips such as Q/W/E/R/A for transform), Expert (only the knob name, and none of the small helper labels around the rulers and discs such as Scale down / Scale up). The readout box is unaffected. The hint block no longer highlights the active gear in its key line (the graphic shows the gear).
   - verify: gtests lay out the block at each level and check which lines are present; the preference round-trips through save and restore.
   - size: M
-- [ ] M1035.P2.T3 — Edit Mode no longer twirls the knob open
+- [x] M1035.P2.T3 — Edit Mode no longer twirls the knob open (f91a0bdfc4, m1035-edit-mode-readout-and-ruler)
   - files: `Gui/EditModeController.cpp`, the targets that unfold or expand a knob on entry, the GUI scripts that assert it
   - approach: (user, 2026-12-24) entering Edit Mode must not unfold the knob's dimensions or expand its twirl in the panel; it was disruptive in practice. Remove that behaviour and the tests that expect it; dimension locks keep working on folded knobs.
   - verify: a GUI check that entering and leaving Edit Mode leaves the knob's folded state unchanged; the existing edit-mode GUI scripts pass after updating any assertion of the old unfold.
@@ -97,6 +97,7 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+- 2026-12-24 — P2 judgment calls (implementer): the value line stays at every hint level when no graphic is shown (Crosshair only), else that style would show no value; a folded knob locked to one dimension shows that dimension; collapsed parent groups still open so the knob is visible (only the knob twirl-open was removed).
 - 2026-12-24 — **Mockup round 4 approved (user).** The build follows build/m1035-mockup/render.py round 4 (in the m1035 worktree; scratch, kept until the milestone ships) as the visual reference, including Expert hiding the gear captions (segments stay lit).
 - 2026-12-24 — **Mockup round 3 feedback (user):** Advanced keeps the mode chips (QWERA for transform); Expert also drops the helper labels around the rulers and discs (Scale down/up etc.); the ruler visibly expands with extra ticks when geared slower and contracts when geared faster; rotate becomes a ruler instead of a dial, with an `editModeRotateClockwise` preference, on by default (up/right turns clockwise = reduces the value) (P3.T3).
 - 2026-12-24 — **Mockup round 2 feedback (user):** the gear readout under the disc and ruler gains the ×0.01 (Ctrl+Shift) segment; drop the active-gear highlight from the hint block; add a Hint Display preference with Basic / Advanced (knob name + mode hint) / Expert (knob name only) levels (P2.T2); Edit Mode stops twirling the knob open (P2.T3).

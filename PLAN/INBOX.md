@@ -1,9 +1,6 @@
 ## Pending
 
 ### 2026-12-23 change-request (refs M906)
-M779 - USD Light Filters gate2 (run 51472111798, ee1d2760b8): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory and SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit failed then passed on retry. USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed both attempts (1.119 s vs < 1 s), under investigation on the lane.
-
-### 2026-12-23 change-request (refs M906)
 F52 - Geometry Groups And Cleanup main-sync gate (run 51481208742, a76449ca6b): USDRenderMoonRayTest failed then passed on retry.
 
 ### 2026-12-23T23:47:13-05:00 — change-request

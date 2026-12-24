@@ -4002,3 +4002,7 @@ Tests/gui/m404_geo_solver.py on the M873 - Solver Re-Solve On Node Delete repro 
 ### 2026-12-23 change-request (refs M779)
 Follow-up from M779 - USD Light Filters: Storm, Cycles and Nucleon Utility ignore USD light filters entirely (probe table in M779's Decisions, gate run 51472111798). New milestone(s) wanted: light-filter support per delegate where the renderer can express it (Cycles light groups/falloff nodes, Storm barn-door/decay approximation, Nucleon Utility in-tree), so the USDLightFilter node's warning can shrink.
 - drained 2026-12-23 by /cat-plan: filed as M1038 - Storm Light Filters, M1039 - Cycles Light Filters and M1040 - Nucleon Utility Light Filters.
+
+### 2026-12-23 change-request (refs M906)
+M779 - USD Light Filters gate2 (run 51472111798, ee1d2760b8): USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory and SceneGizmoDragTest.DraggingAnArrowSetsTranslateAsOneUndoableEdit failed then passed on retry. USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed both attempts (1.119 s vs < 1 s), under investigation on the lane.
+- drained 2026-12-23 by /cat-plan: added to M1015 - Gate Flakes Round 3 and, for MoonRay, M908 - MoonRay First Pass Blocks Cancel.

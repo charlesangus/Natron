@@ -2036,9 +2036,20 @@ Node::getDeclaredDisabledInput() const
     return spec ? spec->disabledInput : -1;
 }
 
+bool
+Node::outputsNothingWhenDisabled() const
+{
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+
+    return spec && spec->disabledOutputsNothing;
+}
+
 int
 Node::getDisabledInput() const
 {
+    if (outputsNothingWhenDisabled()) {
+        return -1;
+    }
     const int declared = getDeclaredDisabledInput();
 
     return (declared != -1) ? declared : getPreferredInput();
@@ -2047,6 +2058,9 @@ Node::getDisabledInput() const
 NodePtr
 Node::getDisabledInputNode() const
 {
+    if (outputsNothingWhenDisabled()) {
+        return NodePtr();
+    }
     if (getDeclaredDisabledInput() != -1) {
         return getInput(getDisabledInput());
     }

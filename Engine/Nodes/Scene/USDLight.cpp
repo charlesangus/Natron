@@ -25,6 +25,7 @@
 
 #include "USDLight.h"
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
@@ -35,6 +36,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -452,7 +454,8 @@ USDLight::initializeKnobs()
                                                           tr("The light filters that modify this light (the light:filters relationship). "
                                                              "Plain paths are authored as given, for filters other nodes author; a "
                                                              "pattern is matched against this node's own light. A match that is not a "
-                                                             "light filter is left out, with a warning.")));
+                                                             "light filter is left out, with a warning. The filters connected to the "
+                                                             "Filter inputs follow these, each listed once.")));
 
     KnobGroupPtr shaping = makeGroup(shapingAndShadowPage, tr("Shaping"), kUSDLightParamShapingGroup, true);
     shaping->setHintToolTip(tr("Narrows the light into a spotlight or an IES profile (ShapingAPI). Area lights only."));
@@ -666,6 +669,7 @@ USDLight::getIESPath() const
 
 bool
 USDLight::authorLayer(const SceneLayerEdit& edit,
+                      const std::vector<std::string>& inputFilters,
                       std::string* errorMessage) const
 {
     {
@@ -856,6 +860,12 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
 
             return false;
         }
+        for (const std::string& inputFilter : inputFilters) {
+            const PXR_NS::SdfPath filter(inputFilter);
+            if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
+                filters.push_back(filter);
+            }
+        }
         authored = filters.empty() || light.CreateFiltersRel().SetTargets(filters);
     }
 
@@ -912,14 +922,77 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     return SceneNodeAuthoring::authorTransform(_transform, PXR_NS::UsdGeomXformable(prim), edit, errorMessage);
 } // USDLight::authorLayer
 
+SceneEvaluationContext
+USDLight::getSceneInputContext(int inputNb,
+                               const SceneEvaluationContext& ctx,
+                               double /*time*/,
+                               ViewIdx /*view*/) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        return ctx;
+    }
+
+    return SceneNodeAuthoring::getLightFilterInputContext(&_graftMemo, (std::size_t)inputNb, ctx, primPath->getValue());
+}
+
+void
+USDLight::mapSceneInputReach(int inputNb,
+                             double /*time*/,
+                             ViewIdx /*view*/,
+                             const std::vector<std::string>& in,
+                             std::vector<std::string>* out) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        *out = in;
+
+        return;
+    }
+    SceneNodeAuthoring::mapLightFilterInputReach(&_graftMemo, (std::size_t)inputNb, primPath->getValue(), in, out);
+}
+
+bool
+USDLight::acceptsAutoConnectWith(const NodePtr& selected) const
+{
+    return selected && (selected->getPluginID() == PLUGINID_NATRON_USDLIGHTFILTER);
+}
+
 StatusEnum
-USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
+USDLight::renderScene(const SceneRenderActionArgs& args,
                       ScenePayload* outputScene,
                       std::string* errorMessage)
 {
+    KnobStringPtr primPath = _primPath.lock();
+    if (!primPath) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return eStatusFailed;
+    }
+
+    std::vector<ScenePayload> inputs;
+    std::vector<SceneEvaluationContext> inputContexts;
+    bool anyInput = false;
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        inputs.push_back(args.getInputScene(i));
+        inputContexts.push_back(args.getInputContext(i));
+        anyInput = anyInput || !inputs.back().isEmpty();
+    }
+    SceneLightFilterGraft graft;
+    if (anyInput && !SceneNodeAuthoring::graftLightFilterInputs(inputs, inputContexts, primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
     SceneLayerReads reads;
-    reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
-    if (!emitSceneLayer(ScenePayload(), reads, [this](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, error); }, outputScene, errorMessage)) {
+    // With no filter grafted the layer reads nothing upstream, as a light without inputs.
+    reads.upstream = graft.filterPaths.empty() ? SceneLayerMemo::Key::eUpstreamReadNothing : SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = graft.filterPaths.empty() ? 0 : graft.factsDigest;
+    const std::vector<std::string> inputFilters = graft.filterPaths;
+    if (!emitSceneLayer(graft.payload, reads, [this, inputFilters](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, inputFilters, error); }, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
@@ -956,7 +1029,10 @@ USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
             warnings += QString::fromStdString(_filterWarning);
         }
     }
-    if (!PrimSelector::isBlank(_filters.getExpression())) {
+    for (std::size_t input : graft.leftOutInputs) {
+        warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(input + 1);
+    }
+    if (!PrimSelector::isBlank(_filters.getExpression()) || anyInput) {
         for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
             warnings += QString::fromStdString(line);
         }

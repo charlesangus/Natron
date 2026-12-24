@@ -197,6 +197,10 @@ struct SceneGraftPrimsArgs {
     // The context each input was evaluated on, index for index with inputs. Empty:
     // SceneEvaluationContext::current() for every input.
     std::vector<SceneEvaluationContext> inputContexts;
+    // Authors the relationship targets and connections that lie under no grafted prim of their
+    // input as the input names them, rather than leaving them out, and leaves them out of
+    // unmappedLinks: for grafted prims whose links point at prims the scene around them defines.
+    bool keepUnmappedTargets = false;
 };
 
 /**
@@ -349,7 +353,7 @@ bool reparentRoots(const SceneReparentArgs& args,
  * it, one under another prim the same input grafts moves to where that prim landed (the deepest
  * grafted source holding it wins), and one under
  * /<passThroughRoot> stays there, that root then grafted at its own path. The rest are left out
- * and listed in unmappedLinks, when given.
+ * and listed in unmappedLinks, when given, unless args.keepUnmappedTargets authors them unchanged.
  *
  * When grafts is given, it receives where each grafted prim landed, as SceneRootGraft entries.
  * Returns false with *errorMessage set when a graft names an input that args lacks, a source or
@@ -420,6 +424,32 @@ void mapGraftReach(SceneGraftMemo* memo,
                    const std::string& passThroughRoot,
                    const std::vector<std::string>& in,
                    std::vector<std::string>* out);
+
+/**
+ * @brief For a graftPrims() whose prims all land under destinationPath, the load set input
+ * inputIndex is read with, for an output evaluated on loadSet in the context contextId: what
+ * loadSet includes at and under each prim the last graft of memo for that context and input put
+ * there, at and under its source, and destinationPath's rule for the rest of the input. Null
+ * (everything) for a null set, an invalid destination, or a set naming rules under
+ * destinationPath that no prim that graft put there accounts for, as before the first graft.
+ **/
+SceneLoadSetPtr mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                                     U64 contextId,
+                                     std::size_t inputIndex,
+                                     const SceneLoadSetPtr& loadSet,
+                                     const std::string& destinationPath);
+
+/**
+ * @brief Sets *out to the reach in, gathered on the paths of input inputIndex of the graftPrims()
+ * memo holds for SceneEvaluationContext::current(), as paths of its output, for prims grafted
+ * under destinationPath: a path at or under a grafted source moves with it, and any other path
+ * becomes destinationPath, where a prim found there once loaded would land.
+ **/
+void mapGraftPrimsReach(SceneGraftMemo* memo,
+                        std::size_t inputIndex,
+                        const std::string& destinationPath,
+                        const std::vector<std::string>& in,
+                        std::vector<std::string>* out);
 
 /**
  * @brief The load set the input of a scene applying moves, each a (source, target) pair as

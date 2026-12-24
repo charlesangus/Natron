@@ -30,11 +30,13 @@
 
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/AuthoredKnobSet.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -67,6 +69,8 @@
 #define kUSDLightParamPoleAxis "poleAxis"
 #define kUSDLightParamPortals "portals"
 #define kUSDLightParamFilters "filters"
+
+#define kUSDLightFilterInputCount 16
 
 // The Cycles light input the delegate reads into Light::use_caustics.
 #define kUSDLightCyclesUseCausticsAttribute "inputs:cycles:light:use_caustics"
@@ -105,6 +109,10 @@ struct SceneLayerEdit;
  * can apply ShapingAPI; ShadowAPI is applied once any shadow input is set. Texture and IES paths
  * are authored whether or not they resolve (they may on the farm or through a pipeline resolver);
  * one that does not resolve here sets a node warning naming it.
+ *
+ * Each Filter input's light filters are grafted under the light (SceneNodeAuthoring::
+ * graftLightFilterInputs()), so they move with it, and appended to light:filters after the ones
+ * the Filters knob names, each listed once.
  **/
 class USDLight
     : public NativeEffectBase {
@@ -131,6 +139,10 @@ public:
         eVisibleInRenderOff
     };
 
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Filter", .kind = eDataKindScene, .role = InputRole::Variadic, .optional = true, .count = kUSDLightFilterInputCount, .firstNumber = 1 },
+    };
+
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDLIGHT,
         .label = "USDLight",
@@ -138,6 +150,7 @@ public:
                        "Every input of the light's schema is written unchanged; the colour is in the project working space. "
                        "Area lights can be shaped into spotlights or IES profiles, and any light can carry shadow settings. "
                        "Texture and IES files are authored even when they do not resolve, with a warning. "
+                       "Light filters connected to the Filter inputs are placed under the light and attached to it. "
                        "Animated knobs are written as time samples.",
         .grouping = PLUGIN_GROUP_USD_LIGHTS,
         .majorVersion = 1,
@@ -145,7 +158,9 @@ public:
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDLight.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
+        .inputs = kInputs,
         .primPathKnob = kSceneParamPrimPath,
+        .disabledOutputsNothing = true,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -175,6 +190,21 @@ private:
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual SceneEvaluationContext getSceneInputContext(int inputNb,
+                                                        const SceneEvaluationContext& ctx,
+                                                        double time,
+                                                        ViewIdx view) const OVERRIDE FINAL;
+
+    virtual void mapSceneInputReach(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    const std::vector<std::string>& in,
+                                    std::vector<std::string>* out) const OVERRIDE FINAL;
+
+    // Only a USDLightFilter: the Filter inputs are the light's only inputs, and any other scene
+    // there is left out with a warning.
+    virtual bool acceptsAutoConnectWith(const NodePtr& selected) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     void refreshKnobVisibility();
 
     LightTypeEnum getLightType() const;
@@ -187,7 +217,9 @@ private:
 
     static bool isShapeable(LightTypeEnum type);
 
+    // inputFilters: the grafted light filters of the Filter inputs, listed after the knob's.
     bool authorLayer(const SceneLayerEdit& edit,
+                     const std::vector<std::string>& inputFilters,
                      std::string* errorMessage) const;
 
     KnobStringWPtr _primPath;
@@ -240,6 +272,8 @@ private:
     mutable std::string _portalWarning;
     mutable std::mutex _filterWarningLock;
     mutable std::string _filterWarning;
+    // Mutable for mapSceneInputReach(), which reads what the last graft of a context named.
+    mutable SceneGraftMemo _graftMemo;
 };
 
 NATRON_NAMESPACE_EXIT

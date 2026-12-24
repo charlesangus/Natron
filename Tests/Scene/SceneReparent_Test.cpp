@@ -882,6 +882,36 @@ TEST(SceneReparentTest, GraftedPrimsLinkingEachOtherKeepTheirLinks)
     EXPECT_TRUE(targets.empty());
 }
 
+TEST(SceneReparentTest, GraftPrimsKeepingUnmappedTargetsAuthorsThemAsGiven)
+{
+    const ScenePayload input = stack({ makeLayer("def Xform \"World\"\n{\n"
+                                                 "    def Xform \"geo\"\n    {\n"
+                                                 "        rel mixed = [</World/geo>, </World/other/X>, </World/looks/M>]\n    }\n"
+                                                 "    def Scope \"looks\"\n    {\n        def Material \"M\"\n        {\n        }\n    }\n"
+                                                 "    def Xform \"other\"\n    {\n    }\n}\n") });
+    SceneGraftMemo memo;
+    SceneGraftPrimsArgs args = graftOntoShot({ input }, { graftOf(0, "/World/geo", "/Shot/geo"), graftOf(0, "/World/looks", "/Shot/mtl") });
+    args.keepUnmappedTargets = true;
+    std::vector<SceneUnmappedLink> unmapped;
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(graft(args, &memo, NULL, &unmapped));
+
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(unmapped.empty());
+    std::vector<PXR_NS::SdfPath> targets;
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/geo")).GetRelationship(PXR_NS::TfToken("mixed")).GetTargets(&targets);
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/Shot/geo"), PXR_NS::SdfPath("/World/other/X"), PXR_NS::SdfPath("/Shot/mtl/M") }), targets);
+
+    // Turning the option off on the same memo authors the graft without them again.
+    args.keepUnmappedTargets = false;
+    stage = SceneOps::compose(graft(args, &memo, NULL, &unmapped));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    ASSERT_EQ(1u, unmapped.size());
+    EXPECT_EQ("/World/other/X", unmapped[0].targetPath);
+    targets.clear();
+    stage->GetPrimAtPath(PXR_NS::SdfPath("/Shot/geo")).GetRelationship(PXR_NS::TfToken("mixed")).GetTargets(&targets);
+    EXPECT_EQ(std::vector<PXR_NS::SdfPath>({ PXR_NS::SdfPath("/Shot/geo"), PXR_NS::SdfPath("/Shot/mtl/M") }), targets);
+}
+
 TEST(SceneReparentTest, GraftPrimsRejectsTheAbsoluteRoot)
 {
     SceneGraftMemo memo;

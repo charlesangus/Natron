@@ -12,8 +12,8 @@ Authors a UsdLux light at Prim Path (default `/` and the node's name, such as `/
 | Dome | `DomeLight` or `DomeLight_1` | Texture File, Texture Format, Guide Radius, Pole Axis, Portals |
 | Portal | `PortalLight` | Width, Height |
 
-The node has no input and is a scene source; combine it with other scenes through
-USDMerge, or put it under a USDXformPrim. A knob that does not belong to the chosen type is
+The node is a scene source: its only inputs are the optional Filter inputs (see Filter
+Inputs). Combine it with other scenes through USDMerge, or put it under a USDXformPrim. A knob that does not belong to the chosen type is
 hidden and authors nothing; its value stays on the node, so switching back finds it again.
 
 The transform knobs, animation and prim path rules are those of USDCamera. Every
@@ -117,6 +117,33 @@ authors, so the filters modify this light.
 - Blank authors nothing.
 
 Whether the filters change the render depends on the renderer; see USDLightFilter.
+
+## Filter Inputs
+
+Filter1 to Filter16 take light filters, such as those USDLightFilter authors, and attach
+them to the light in one step. A new connector appears as each one is connected.
+
+- Each light filter in an input's scene is placed under the light, keeping its name: a
+  filter at `/World/Barn` on a light at `/Key` becomes `/Key/Barn`. Filters of the same
+  name are renamed with a number, such as `/Key/Barn_1`. A filter nested under another
+  filter comes along with it.
+- Nothing else in the input's scene is placed: geometry merged in with a filter is left
+  out, so it is not copied under the light.
+- A placed filter is a child of the light, so its transform is relative to the light and
+  follows it.
+- Every light gets its own copy of a filter connected to it. To share one filter between
+  lights, merge it into the scene and name it in Filters instead.
+- The light's `filters` relationship lists the Filters targets first, then the light
+  filters of Filter1, Filter2 and so on, in the order each scene holds them. A filter
+  already listed is not listed again.
+- An input whose scene holds no light filter is left out, with a warning naming the
+  input, such as "Filter2 holds no light filter".
+- Includes, Excludes, Projector and the other relationships of a placed filter keep the
+  paths they name, so they still point at the geometry of the scene around the light
+  wherever the filter sat in its own scene. A path to another filter placed from the
+  same input, such as a Combine filter's members, follows that filter under the light.
+- With no Filter input connected the light is authored exactly as without them.
+- A disabled light outputs nothing, whatever its Filter inputs hold.
 
 ## Shaping
 

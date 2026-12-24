@@ -36,6 +36,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -73,6 +74,7 @@
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdLux/lightFilter.h>
 
 #include <QDir>
 #include <QString>
@@ -2183,6 +2185,150 @@ mapMaterialInputReach(SceneGraftMemo* memo,
                       std::vector<std::string>* out)
 {
     SceneOps::mapGraftReach(memo, 0, primPath, std::string(), in, out);
+}
+
+namespace {
+    // The root prims of input and, depth first, the light filters under them, memoized in memo.
+    bool
+    findLightFilters(const ScenePayload& input,
+                     const SceneLoadSetPtr& loadSet,
+                     SceneGraftMemo* memo,
+                     SceneGraftMemo::FoundLightFilters* found,
+                     std::string* errorMessage)
+    {
+        if (memo->findLightFilters(input, loadSet, found)) {
+            return true;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(input, loadSet, errorMessage);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = EffectInstance::tr("USD could not compose a Filter input.").toStdString();
+            }
+
+            return false;
+        }
+        *found = SceneGraftMemo::FoundLightFilters();
+        for (const PXR_NS::UsdPrim& root : stage->GetPseudoRoot().GetChildren()) {
+            found->rootPaths.push_back(root.GetPath().GetString());
+            for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root)) {
+                if (prim.IsA<PXR_NS::UsdLuxLightFilter>()) {
+                    found->filterPaths.push_back(prim.GetPath().GetString());
+                }
+            }
+        }
+        memo->rememberLightFilters(input, loadSet, *found);
+
+        return true;
+    }
+} // anonymous namespace
+
+bool
+graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
+                       const std::vector<SceneEvaluationContext>& inputContexts,
+                       const std::string& primPath,
+                       const std::string& layerTag,
+                       const NodePtr& author,
+                       SceneGraftMemo* memo,
+                       SceneLightFilterGraft* graft,
+                       std::string* errorMessage)
+{
+    *graft = SceneLightFilterGraft();
+    if (!PXR_NS::SdfPath::IsValidPathString(primPath) || !PXR_NS::SdfPath(primPath).IsAbsolutePath() || !PXR_NS::SdfPath(primPath).IsPrimPath()) {
+        *errorMessage = EffectInstance::tr("\"%1\" is not an absolute prim path to place the Filter inputs under.").arg(QString::fromStdString(primPath)).toStdString();
+
+        return false;
+    }
+    const PXR_NS::SdfPath light(primPath);
+
+    SceneGraftPrimsArgs args;
+    args.carryInputMetadata = true;
+    args.keepUnmappedTargets = true;
+    args.layerTag = layerTag;
+    args.author = author;
+    std::set<std::string> taken;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const SceneEvaluationContext& context = (i < inputContexts.size()) ? inputContexts[i] : SceneEvaluationContext::current();
+        args.inputs.push_back(inputs[i]);
+        args.inputContexts.push_back(context);
+        if (inputs[i].isEmpty()) {
+            continue;
+        }
+        SceneGraftMemo::FoundLightFilters found;
+        if (!findLightFilters(inputs[i], context.loadSet, memo, &found, errorMessage)) {
+            return false;
+        }
+        // A load under any root can bring a filter in, or take one away.
+        if (context.reach && !found.rootPaths.empty()) {
+            context.reach->add(found.rootPaths);
+        }
+        if (found.filterPaths.empty()) {
+            graft->leftOutInputs.push_back(i);
+            continue;
+        }
+        std::vector<SceneGraftPrim> placed;
+        for (const std::string& filterPath : found.filterPaths) {
+            const PXR_NS::SdfPath filter(filterPath);
+            // Depth first: a filter's ancestors come before it.
+            const std::vector<SceneGraftPrim>::const_iterator outer = std::find_if(placed.begin(), placed.end(), [&filter](const SceneGraftPrim& prim) {
+                return filter.HasPrefix(prim.sourcePath);
+            });
+            if (outer != placed.end()) {
+                graft->filterPaths.push_back(filter.ReplacePrefix(outer->sourcePath, outer->graftedPath).GetString());
+                continue;
+            }
+            const std::string leaf = filter.GetName();
+            std::string name = leaf;
+            for (int n = 1; taken.count(name); ++n) {
+                name = leaf + "_" + std::to_string(n);
+            }
+            taken.insert(name);
+            SceneGraftPrim prim;
+            prim.inputIndex = i;
+            prim.sourcePath = filter;
+            prim.graftedPath = light.AppendChild(PXR_NS::TfToken(name));
+            placed.push_back(prim);
+            graft->filterPaths.push_back(prim.graftedPath.GetString());
+        }
+        args.grafts.insert(args.grafts.end(), placed.begin(), placed.end());
+    }
+
+    if (!args.grafts.empty() && !SceneOps::graftPrims(args, memo, &graft->payload, NULL, NULL, errorMessage)) {
+        if (errorMessage->empty()) {
+            *errorMessage = EffectInstance::tr("Could not place the Filter inputs under the light.").toStdString();
+        }
+
+        return false;
+    }
+
+    ContentHasher facts;
+    appendUpstreamMetadata(graft->payload, &facts);
+    facts.appendU64(graft->filterPaths.size());
+    for (const std::string& filter : graft->filterPaths) {
+        facts.appendString(filter);
+    }
+    graft->factsDigest = facts.finalize();
+
+    return true;
+} // graftLightFilterInputs
+
+SceneEvaluationContext
+getLightFilterInputContext(SceneGraftMemo* memo,
+                           std::size_t inputIndex,
+                           const SceneEvaluationContext& ctx,
+                           const std::string& primPath)
+{
+    return SceneEvaluationContext(ctx.id, SceneOps::mapGraftPrimsLoadSet(memo, ctx.id, inputIndex, ctx.loadSet, primPath));
+}
+
+void
+mapLightFilterInputReach(SceneGraftMemo* memo,
+                         std::size_t inputIndex,
+                         const std::string& primPath,
+                         const std::vector<std::string>& in,
+                         std::vector<std::string>* out)
+{
+    SceneOps::mapGraftPrimsReach(memo, inputIndex, primPath, in, out);
 }
 
 bool

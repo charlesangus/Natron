@@ -29,6 +29,7 @@
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/domeLight_1.h>
 #include <pxr/usd/usdLux/lightAPI.h>
+#include <pxr/usd/usdLux/lightFilter.h>
 #include <pxr/usd/usdLux/portalLight.h>
 #include <pxr/usd/usdLux/shadowAPI.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
@@ -56,7 +57,10 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDLightFilter.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -1017,4 +1021,298 @@ TEST_F(USDLightTest, ShadowInputsAreAuthoredOnlyOnceTheirToggleIsOn)
         ASSERT_TRUE(prim.IsValid());
         EXPECT_FALSE(prim.HasAPI<PXR_NS::UsdLuxShadowAPI>());
     }
+}
+
+namespace {
+NodePtr
+lightFilterAt(const NodePtr& filter,
+              const std::string& primPath)
+{
+    KnobStringPtr path = std::dynamic_pointer_cast<KnobString>(filter->getKnobByName(kSceneParamPrimPath));
+
+    EXPECT_TRUE(path != nullptr);
+    if (path) {
+        path->setValue(primPath);
+    }
+
+    return filter;
+}
+
+PXR_NS::SdfPathVector
+filtersOf(const PXR_NS::UsdPrim& light)
+{
+    PXR_NS::SdfPathVector targets;
+
+    light.GetRelationship(PXR_NS::TfToken("light:filters")).GetTargets(&targets);
+
+    return targets;
+}
+
+PXR_NS::SdfPathVector
+targetsOf(const PXR_NS::UsdStageRefPtr& stage,
+          const std::string& primPath,
+          const std::string& relationship)
+{
+    PXR_NS::SdfPathVector targets;
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(primPath));
+
+    EXPECT_TRUE(prim.IsValid()) << primPath;
+    prim.GetRelationship(PXR_NS::TfToken(relationship)).GetTargets(&targets);
+
+    return targets;
+}
+} // anonymous namespace
+
+TEST_F(USDLightTest, FilterInputsAreGraftedUnderTheLightAndAttachedInOrder)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+    EXPECT_EQ(kUSDLightFilterInputCount, light->getNInputs());
+    EXPECT_EQ(std::string("Filter1"), light->getInputLabel(0));
+    EXPECT_EQ(std::string("Filter16"), light->getInputLabel(kUSDLightFilterInputCount - 1));
+    NodePtr first = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    NodePtr second = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Gobo");
+    ASSERT_TRUE(first && second);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_TRUE(filtersOf(prim).empty());
+    EXPECT_FALSE(light->hasPersistentMessage());
+
+    ASSERT_TRUE(light->connectInput(second, 1));
+    ASSERT_TRUE(light->connectInput(first, 0));
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Barn")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Gobo")).IsValid());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn")).IsA<PXR_NS::UsdLuxLightFilter>());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Gobo")).IsA<PXR_NS::UsdLuxLightFilter>());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn"), PXR_NS::SdfPath(lightPath + "/Gobo") }), filtersOf(prim));
+    const std::string warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Renderers that ignore light filters: Storm, Natron Utility, Cycles.")) << warning;
+
+    // The light's transform carries its filters.
+    KnobDoublePtr translate = knobOf<KnobDouble>(light, kSceneParamTranslate);
+    ASSERT_TRUE(translate != nullptr);
+    translate->setValue(3., ViewSpec::all(), 0);
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    const PXR_NS::UsdGeomXformable filter(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn")));
+    ASSERT_TRUE(bool(filter));
+    EXPECT_NEAR(3., filter.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode::Default()).ExtractTranslation()[0], 1e-9);
+
+    light->disconnectInput(0);
+    light->disconnectInput(1);
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Gobo")).IsValid());
+    EXPECT_TRUE(filtersOf(prim).empty());
+    EXPECT_FALSE(light->hasPersistentMessage());
+}
+
+TEST_F(USDLightTest, FilterInputsFollowTheKnobsTargetsEachListedOnce)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    ASSERT_TRUE(light && filter);
+    KnobStringPtr filters = knobOf<KnobString>(light, kUSDLightParamFilters);
+    ASSERT_TRUE(filters != nullptr);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    ASSERT_TRUE(light->connectInput(filter, 0));
+
+    filters->setValue("/World/Shared " + lightPath + "/Barn");
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Shared"), PXR_NS::SdfPath(lightPath + "/Barn") }), filtersOf(prim));
+
+    filters->setValue(std::string("/World/Shared"));
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Shared"), PXR_NS::SdfPath(lightPath + "/Barn") }), filtersOf(prim));
+}
+
+TEST_F(USDLightTest, AFilterInputHoldingNoLightFilterIsLeftOutWithAWarning)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr cube = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCUBE));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    ASSERT_TRUE(light && cube && filter);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    const std::string cubeName = cube->getScriptName_mt_safe();
+
+    ASSERT_TRUE(light->connectInput(cube, 0));
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/" + cubeName)).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/" + cubeName)).IsValid());
+    EXPECT_TRUE(filtersOf(prim).empty());
+    std::string warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Filter1 holds no light filter")) << warning;
+
+    ASSERT_TRUE(light->connectInput(filter, 1));
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/" + cubeName)).IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn") }), filtersOf(prim));
+    warning = warningOf(light);
+    EXPECT_NE(std::string::npos, warning.find("Filter1 holds no light filter")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Filter2 holds")) << warning;
+}
+
+TEST_F(USDLightTest, FilterInputsKeepTheirLinksOutOfTheGraftAsGiven)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Cookie");
+    ASSERT_TRUE(light && filter);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    setChoice(filter, kUSDLightFilterParamType, "CookieLightFilter");
+    KnobStringPtr projector = knobOf<KnobString>(filter, USDLightFilter::getMoonRayKnobName("CookieLightFilter", "projector"));
+    KnobStringPtr includes = knobOf<KnobString>(filter, kUSDLightFilterParamIncludes);
+    ASSERT_TRUE(projector != nullptr);
+    ASSERT_TRUE(includes != nullptr);
+    projector->setValue(std::string("/World/Projector"));
+    includes->setValue(std::string("/World/Ball"));
+    ASSERT_TRUE(light->connectInput(filter, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    const std::string grafted = lightPath + "/Cookie";
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(grafted) }), filtersOf(prim));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Projector") }), targetsOf(stage, grafted, "moonray:projector"));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Ball") }), targetsOf(stage, grafted, "collection:filterLink:includes"));
+    const std::string warning = warningOf(light);
+    EXPECT_EQ(std::string::npos, warning.find("/World/Ball")) << warning;
+
+    // An edit of the filter's knobs reaches the light's copy.
+    includes->setValue(std::string("/World/Hero"));
+    prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/Hero") }), targetsOf(stage, grafted, "collection:filterLink:includes"));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(grafted) }), filtersOf(prim));
+}
+
+TEST_F(USDLightTest, FilterInputsWithTheSameRootNameAreRenamed)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr first = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    NodePtr second = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    ASSERT_TRUE(light && first && second);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    ASSERT_TRUE(light->connectInput(first, 0));
+    ASSERT_TRUE(light->connectInput(second, 1));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn"), PXR_NS::SdfPath(lightPath + "/Barn_1") }), filtersOf(prim));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Barn_1")).IsA<PXR_NS::UsdLuxLightFilter>());
+}
+
+TEST_F(USDLightTest, ANestedFilterKeepsItsLeafNameAndItsLinksIntoItsScene)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/World/Filter");
+    ASSERT_TRUE(light && filter);
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    KnobStringPtr excludes = knobOf<KnobString>(filter, kUSDLightFilterParamExcludes);
+    ASSERT_TRUE(excludes != nullptr);
+    excludes->setValue(std::string("/World/B"));
+    ASSERT_TRUE(light->connectInput(filter, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    const std::string grafted = lightPath + "/Filter";
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(grafted)).IsA<PXR_NS::UsdLuxLightFilter>());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/World")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(grafted) }), filtersOf(prim));
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/World/B") }), targetsOf(stage, grafted, "collection:filterLink:excludes"));
+}
+
+TEST_F(USDLightTest, OnlyTheLightFiltersOfAFilterInputArePlacedUnderTheLight)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr cube = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCUBE));
+    NodePtr barn = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/World/Barn");
+    NodePtr combine = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/World/Combine");
+    ASSERT_TRUE(light && merge && cube && barn && combine);
+    setChoice(combine, kUSDLightFilterParamType, "CombineLightFilter");
+    KnobStringPtr members = knobOf<KnobString>(combine, USDLightFilter::getMoonRayKnobName("CombineLightFilter", "light_filters"));
+    ASSERT_TRUE(members != nullptr);
+    members->setValue(std::string("/World/Barn"));
+    const std::string lightPath = "/" + light->getScriptName_mt_safe();
+    KnobStringPtr cubePath = knobOf<KnobString>(cube, kSceneParamPrimPath);
+    ASSERT_TRUE(cubePath != nullptr);
+    cubePath->setValue(std::string("/World/Mesh"));
+    ASSERT_TRUE(merge->connectInput(cube, 0));
+    ASSERT_TRUE(merge->connectInput(barn, 1));
+    ASSERT_TRUE(merge->connectInput(combine, 2));
+    ASSERT_TRUE(light->connectInput(merge, 0));
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdPrim prim = composeLight(light, &stage);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/Mesh")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(lightPath + "/World")).IsValid());
+    // Both from one input: their order is the order the merged scene lists them in.
+    PXR_NS::SdfPathVector attached = filtersOf(prim);
+    std::sort(attached.begin(), attached.end());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn"), PXR_NS::SdfPath(lightPath + "/Combine") }), attached);
+    // The Combine filter's member was placed from the same input, so the link follows it.
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath(lightPath + "/Barn") }), targetsOf(stage, lightPath + "/Combine", "moonray:light_filters"));
+    const std::string warning = warningOf(light);
+    EXPECT_EQ(std::string::npos, warning.find("holds no light filter")) << warning;
+}
+
+TEST_F(USDLightTest, ADisabledLightOutputsWhatItWouldWithNoFilterInput)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = lightFilterAt(createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER)), "/Barn");
+    ASSERT_TRUE(light && bare && filter);
+    ASSERT_TRUE(light->connectInput(filter, 0));
+    light->setNodeDisabled(true);
+    bare->setNodeDisabled(true);
+
+    ScenePayload disabled;
+    ScenePayload disabledBare;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, light->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &disabled, &error)) << error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, bare->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &disabledBare, &error)) << error;
+    EXPECT_EQ(disabledBare.isEmpty(), disabled.isEmpty());
+    EXPECT_EQ(-1, light->getDisabledInput());
+    EXPECT_FALSE(bool(light->getDisabledInputNode()));
+    EXPECT_EQ(light->getEffectInstance(), light->getEffectInstance()->getNearestNonDisabled(1.));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(disabled);
+    if (stage) {
+        EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Barn")).IsValid());
+    }
+
+    light->setNodeDisabled(false);
+    PXR_NS::UsdStageRefPtr enabled;
+    const PXR_NS::UsdPrim prim = composeLight(light, &enabled);
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_EQ(PXR_NS::SdfPathVector({ PXR_NS::SdfPath("/" + light->getScriptName_mt_safe() + "/Barn") }), filtersOf(prim));
+}
+
+TEST_F(USDLightTest, CreatingALightAutoConnectsOnlyALightFilter)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr filter = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHTFILTER));
+    NodePtr cube = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCUBE));
+    ASSERT_TRUE(light && filter && cube);
+
+    EXPECT_TRUE(light->getEffectInstance()->acceptsAutoConnectWith(filter));
+    EXPECT_FALSE(light->getEffectInstance()->acceptsAutoConnectWith(cube));
+    EXPECT_FALSE(light->getEffectInstance()->acceptsAutoConnectWith(NodePtr()));
+    EXPECT_TRUE(cube->getEffectInstance()->acceptsAutoConnectWith(light));
 }

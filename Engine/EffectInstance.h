@@ -706,6 +706,15 @@ public:
     }
 
     /**
+     * @brief Whether this node, just created in the node graph with selected the selected node,
+     * is connected to it there. A node whose inputs take only some kind of node declines the rest.
+     **/
+    virtual bool acceptsAutoConnectWith(const NodePtr& /*selected*/) const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    /**
      * @brief Is inputNb a mask ? In which case the effect will have an additional mask parameter.
      **/
     virtual bool isInputMask(int /*inputNb*/) const WARN_UNUSED_RETURN

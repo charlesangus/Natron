@@ -988,3 +988,55 @@ TEST_F(USDLightFilterDelegates, AFalloffEditOnALiveEngineMatchesAFreshRender)
         HydraRender::releaseAllCpuEngines();
     }
 }
+
+// The filter sits beside the excluded ball under /World, so the render shows whether its Excludes path
+// still names the ball once the filter is placed under the light.
+TEST_F(USDLightFilterDelegates, AFilterInputRendersAsTheKnobAttachedFilter)
+{
+    static const char* const kNestedFilterPath = "/World/Decay";
+    FilterGraph graph;
+    ASSERT_TRUE(makeGraph(&graph));
+    ASSERT_TRUE(setString(graph.filter, kSceneParamPrimPath, kNestedFilterPath));
+    ASSERT_TRUE(setString(graph.filter, kUSDLightFilterParamExcludes, "/World/B"));
+
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        if (delegate.id != kMoonRayRendererId) {
+            continue;
+        }
+        Frame unfilteredFrame;
+        Frame knobFrame;
+        Frame inputFrame;
+
+        const bool rendered = setString(graph.light, kUSDLightParamFilters, std::string()) && renderGraphFresh(delegate, graph, &unfilteredFrame)
+            && setString(graph.light, kUSDLightParamFilters, kNestedFilterPath) && renderGraphFresh(delegate, graph, &knobFrame)
+            && setString(graph.light, kUSDLightParamFilters, std::string());
+        if (rendered) {
+            graph.merge->disconnectInput(2);
+            EXPECT_TRUE(graph.light->connectInput(graph.filter, 0));
+        }
+        const bool renderedInput = rendered && renderGraphFresh(delegate, graph, &inputFrame);
+        graph.light->disconnectInput(0);
+        EXPECT_TRUE(graph.merge->connectInput(graph.filter, 2));
+        HydraRender::releaseAllCpuEngines();
+        if (!renderedInput) {
+            continue;
+        }
+
+        const Levels unfiltered = levelsOf(unfilteredFrame);
+        const Levels knob = levelsOf(knobFrame);
+        const Levels input = levelsOf(inputFrame);
+        const std::string table = levelsRow(delegate.name, "nodes, unfiltered", unfiltered) + levelsRow(delegate.name, "knob, decay excluding B", knob)
+            + levelsRow(delegate.name, "Filter1, decay excluding B", input);
+        printRow(table);
+
+        const bool links = RenderDelegates::honoursLightFilters(delegate.id) && RenderDelegates::honoursFilterLinks(delegate.id);
+        EXPECT_STREQ(verdictName(expectedVerdict(links)), verdictName(linkVerdict(unfiltered, knob))) << delegate.name << "'s knob-attached filter; measured:\n"
+                                                                                                      << table;
+        EXPECT_TRUE(allUnchanged(knob, input)) << delegate.name << ": the Filter1 filter renders unlike the knob-attached one; measured:\n"
+                                               << table;
+        if (links) {
+            EXPECT_TRUE(unchanged(input.ballB, unfiltered.ballB)) << delegate.name << ": the excluded ball B is filtered through Filter1; measured:\n"
+                                                                  << table;
+        }
+    }
+}

@@ -134,6 +134,8 @@ struct GraftSlot {
     // The name each root is grafted under, index for index with rootNames; a passed-through
     // root keeps its own.
     std::vector<std::string> childNames;
+    // graftPrims(): SceneGraftPrimsArgs::keepUnmappedTargets.
+    bool keepUnmappedTargets = false;
     // Null layer for an input without roots.
     SceneLayerEntry graft;
     // The load set rootNames, links and passThroughHoldsGprim were read on.
@@ -146,6 +148,9 @@ struct GraftSlot {
 
 // Evaluation contexts a node keeps a layer for at once: the renders' and a few viewers'.
 const std::size_t kSceneLayerMemoSlots = 4;
+// A light graft searches each of its inputs, so its memo holds the searches of several inputs
+// for each of the evaluation contexts kSceneLayerMemoSlots allows.
+const std::size_t kLightFilterSearchSlots = 16 * kSceneLayerMemoSlots;
 
 // What reparentRoots() last grafted for one evaluation context.
 struct GraftContext {
@@ -177,6 +182,15 @@ struct SceneGraftMemo::State {
     // Most recently used first, at most kSceneLayerMemoSlots.
     std::list<MaterialSlot> materials;
     U64 materialSearchCount = 0;
+
+    struct LightFilterSlot {
+        ScenePayload input;
+        SceneLoadSetPtr loadSet;
+        SceneGraftMemo::FoundLightFilters found;
+    };
+    // Most recently used first, at most kLightFilterSearchSlots.
+    std::list<LightFilterSlot> lightFilters;
+    U64 lightFilterSearchCount = 0;
 
     GraftContext* find(U64 context)
     {
@@ -6325,6 +6339,8 @@ namespace {
                     const PXR_NS::SdfPath grafted = graftedTargetOf(slot, graft, target);
                     if (!grafted.IsEmpty()) {
                         targets.push_back(grafted);
+                    } else if (slot.keepUnmappedTargets) {
+                        targets.push_back(target);
                     }
                 }
                 if (link.isConnection) {
@@ -6396,7 +6412,7 @@ namespace {
             if (read && !sameRead(slot, *read)) {
                 continue;
             }
-            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || (slot.timeCodesPerSecond != graft->timeCodesPerSecond) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
+            if (graft && (!slot.graft.layer || (slot.destinationPath != graft->destinationPath) || (slot.passThroughRoot != graft->passThroughRoot) || (slot.keepUnmappedTargets != graft->keepUnmappedTargets) || (slot.childNames != graft->childNames) || (slot.carryMetadata != graft->carryMetadata) || (slot.timeCodesPerSecond != graft->timeCodesPerSecond) || !sameGrafts(slot.grafts, graft->grafts) || !sameLinks(slot.links, graft->links))) {
                 continue;
             }
             if (consumed) {
@@ -6482,6 +6498,7 @@ namespace {
             h.appendU64(slot.input.getStackHash());
             h.appendString(slot.destinationPath);
             h.appendString(slot.passThroughRoot);
+            h.appendBool(slot.keepUnmappedTargets);
             h.appendBool(slot.carryMetadata);
             h.appendDouble(slot.timeCodesPerSecond);
             h.appendU64(slot.grafts.size());
@@ -6585,6 +6602,9 @@ namespace {
             unmappedLinks->clear();
             for (std::size_t i = 0; i < committed.slots.size(); ++i) {
                 const GraftSlot& slot = committed.slots[i];
+                if (slot.keepUnmappedTargets) {
+                    continue;
+                }
                 for (const InputLink& link : slot.links) {
                     for (const GraftEntry& owner : slot.grafts) {
                         if (!link.property.HasPrefix(owner.source) || !leavesGraft(owner, link.targets)) {
@@ -6968,6 +6988,7 @@ graftPrims(const SceneGraftPrimsArgs& args,
         slot.timeCodesPerSecond = args.carryInputMetadata ? 0. : args.base.getMetadata().timeCodesPerSecond;
         slot.passThroughRoot = args.passThroughRoot;
         slot.passThroughForced = args.passThroughForced;
+        slot.keepUnmappedTargets = args.keepUnmappedTargets;
         slot.loadSet = inputContext.loadSet;
         for (const SceneGraftPrim& graft : args.grafts) {
             if (graft.inputIndex == i) {
@@ -7356,6 +7377,102 @@ mapGraftReach(SceneGraftMemo* memo,
         }
     }
 } // mapGraftReach
+
+namespace {
+    // The prims the last graftPrims() of memo for context put in for input inputIndex, passed
+    // through roots left out.
+    std::vector<GraftEntry>
+    getLastPrimGrafts(SceneGraftMemo* memo,
+                      U64 context,
+                      std::size_t inputIndex)
+    {
+        std::vector<GraftEntry> grafts;
+        if (!memo) {
+            return grafts;
+        }
+        SceneGraftMemo::State& state = memo->getState();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        const GraftContext* grafted = state.find(context);
+        if (!grafted || (inputIndex >= grafted->slots.size()) || grafted->slots[inputIndex].readsRoots) {
+            return grafts;
+        }
+        for (const GraftEntry& entry : grafted->slots[inputIndex].grafts) {
+            if (!entry.passedThrough) {
+                grafts.push_back(entry);
+            }
+        }
+
+        return grafts;
+    }
+} // anonymous namespace
+
+SceneLoadSetPtr
+mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                     U64 contextId,
+                     std::size_t inputIndex,
+                     const SceneLoadSetPtr& loadSet,
+                     const std::string& destinationPath)
+{
+    if (!loadSet || loadSet->getEntries().empty()) {
+        return SceneLoadSetPtr();
+    }
+    const PXR_NS::SdfPath destination = loadSetPath(destinationPath);
+    if (destination.IsEmpty() || destination.IsAbsoluteRootPath() || !hasValidPaths(*loadSet)) {
+        return SceneLoadSetPtr();
+    }
+    const std::vector<GraftEntry> grafts = getLastPrimGrafts(memo, contextId, inputIndex);
+    for (const SceneLoadSet::Entry& entry : loadSet->getEntries()) {
+        const PXR_NS::SdfPath path(entry.path);
+        if ((path == destination) || !path.HasPrefix(destination)) {
+            continue;
+        }
+        const bool accounted = std::any_of(grafts.begin(), grafts.end(), [&path](const GraftEntry& graft) {
+            return path.HasPrefix(graft.grafted);
+        });
+        // The rule may be for a prim of this input that lands there once read.
+        if (!accounted) {
+            return SceneLoadSetPtr();
+        }
+    }
+    const SceneLoadSet::RuleEnum destinationRule = (loadSet->getRuleAt(destinationPath) == SceneLoadSet::eRuleAll) ? SceneLoadSet::eRuleAll : SceneLoadSet::eRuleNone;
+    std::vector<SceneLoadSet::Entry> entries(1, SceneLoadSet::Entry { std::string("/"), destinationRule });
+    for (const GraftEntry& graft : grafts) {
+        appendMovedSubtree(*loadSet, graft.grafted, graft.source, &entries);
+    }
+
+    return makeMappedLoadSet(entries);
+} // mapGraftPrimsLoadSet
+
+void
+mapGraftPrimsReach(SceneGraftMemo* memo,
+                   std::size_t inputIndex,
+                   const std::string& destinationPath,
+                   const std::vector<std::string>& in,
+                   std::vector<std::string>* out)
+{
+    out->clear();
+    if (in.empty()) {
+        return;
+    }
+    const PXR_NS::SdfPath destination = loadSetPath(destinationPath);
+    if (destination.IsEmpty() || destination.IsAbsoluteRootPath()) {
+        out->push_back("/");
+
+        return;
+    }
+    const std::vector<GraftEntry> grafts = getLastPrimGrafts(memo, SceneEvaluationContext::current().id, inputIndex);
+    for (const std::string& prefix : in) {
+        const PXR_NS::SdfPath path = loadSetPath(prefix);
+        const std::vector<GraftEntry>::const_iterator holding = path.IsEmpty() ? grafts.end() : std::find_if(grafts.begin(), grafts.end(), [&path](const GraftEntry& graft) {
+            return path.HasPrefix(graft.source);
+        });
+        if (holding != grafts.end()) {
+            addOnce(path.ReplacePrefix(holding->source, holding->grafted).GetString(), out);
+        } else {
+            addOnce(destinationPath, out);
+        }
+    }
+} // mapGraftPrimsReach
 
 namespace {
     // loadSet, which an output with source moved to target is evaluated on, as the input is read
@@ -8120,6 +8237,7 @@ SceneGraftMemo::invalidate()
     _state->overrides.invalidate();
     _state->contexts.clear();
     _state->materials.clear();
+    _state->lightFilters.clear();
 }
 
 U64
@@ -8184,6 +8302,51 @@ SceneGraftMemo::getMaterialSearchCount() const
     std::lock_guard<std::mutex> lock(_state->mutex);
 
     return _state->materialSearchCount;
+}
+
+bool
+SceneGraftMemo::findLightFilters(const ScenePayload& input,
+                                 const SceneLoadSetPtr& loadSet,
+                                 FoundLightFilters* found) const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    for (std::list<State::LightFilterSlot>::iterator it = _state->lightFilters.begin(); it != _state->lightFilters.end(); ++it) {
+        if (it->input.isSameStack(input) && (it->input.getStackHash() == input.getStackHash()) && SceneOps::sameLoadSet(it->loadSet, loadSet)) {
+            _state->lightFilters.splice(_state->lightFilters.begin(), _state->lightFilters, it);
+            *found = _state->lightFilters.front().found;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+SceneGraftMemo::rememberLightFilters(const ScenePayload& input,
+                                     const SceneLoadSetPtr& loadSet,
+                                     const FoundLightFilters& found)
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    State::LightFilterSlot slot;
+
+    slot.input = input;
+    slot.loadSet = loadSet;
+    slot.found = found;
+    _state->lightFilters.push_front(slot);
+    if (_state->lightFilters.size() > kLightFilterSearchSlots) {
+        _state->lightFilters.pop_back();
+    }
+    ++_state->lightFilterSearchCount;
+}
+
+U64
+SceneGraftMemo::getLightFilterSearchCount() const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+
+    return _state->lightFilterSearchCount;
 }
 
 SceneGraftMemo::State&

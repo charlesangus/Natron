@@ -844,6 +844,8 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
 
         if ( selectedNodes.empty() || serialization) {
             autoConnect = false;
+        } else if ((selectedNodes.size() == 1) && !node->getEffectInstance()->acceptsAutoConnectWith(selectedNodes.front()->getNode())) {
+            autoConnect = false;
         }
         double xPosHint = serialization ? std::numeric_limits<int>::min() : args.getProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 0);
         double yPosHint = serialization ? std::numeric_limits<int>::min() : args.getProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 1);

@@ -15,11 +15,15 @@ Checks:
     that ignore light filters, whatever its Type;
   - the USDLight carries no filter warning until its Filters knob names the filter's prim path, then
     carries it, and loses it again once Filters is cleared;
-  - both of the USDLight's tabs fit its panel without scrolling, with Filters set.
+  - both of the USDLight's tabs fit its panel without scrolling, with Filters set;
+  - with two USDLightFilters connected to the USDLight's Filter1 and Filter2, the light shows those two
+    connectors and a spare Filter3 after them, carries the renderers warning with Filters blank and no
+    left-out warning, and loses the warning again once both are disconnected.
 
 Screenshots for sign-off, each a full screen plus the panel crop (_panel): m779_panel_light_filter,
 m779_panel_decay, m779_panel_barn_door, m779_panel_cookie, m779_panel_combine (the filter's panel
-with that Type) and m779_light_filters_panel (the USDLight's Shaping And Shadow tab with Filters set).
+with that Type), m779_light_filters_panel (the USDLight's Shaping And Shadow tab with Filters set) and
+m779_light_filter_inputs (the graph with both filters on the light's Filter inputs, its panel open).
 
 Run through Tests/gui/run-gui-test.sh, at 1920x1080. Screenshots and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -42,14 +46,16 @@ SHOT_TYPES = [("lightFilter", "light_filter"), ("DecayLightFilter", "decay"), ("
               ("CookieLightFilter", "cookie"), ("CombineLightFilter", "combine")]
 FILTER_PATH = "/lights/filter"
 LIGHT_PATH = "/lights/spot"
+LEFT_OUT = "holds no light filter"
 IGNORING = "ignore light filters"
 IGNORING_RENDERERS = ("Storm", "Natron Utility", "Cycles")
 TABS = ("Controls", "Shaping And Shadow")
 SKIPPED_ATTRIBUTES = ("node_xform",)
+FILTER_INPUTS = 16
 
 try:
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, QMetaObject, QRect
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QRect, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QScrollArea, QTabBar, QTabWidget
 
@@ -241,6 +247,25 @@ try:
     def message(node):
         return str(node.getPersistentMessage() or "")
 
+    def drawn_inputs(node):
+        """The inputs whose connector node's graph item draws: the connector dots of the vertical node
+        style, else the visible input arrows of the classic one."""
+        graph = graph_view()
+        if graph is None:
+            return []
+        rects = QMetaObject.invokeMethod(graph, "nodeDecorationRects", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                         Q_ARG(str, node.getScriptName())) or []
+        dots = sorted(int(str(r[0]).split(":")[1]) for r in rects if str(r[0]).startswith("input:"))
+        if dots:
+            return dots
+        drawn = []
+        for i in range(node.getMaxInputCount()):
+            edge = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                            Q_ARG(str, node.getScriptName()), Q_ARG(int, i)) or []
+            if len(edge) > 1 and edge[1]:
+                drawn.append(i)
+        return drawn
+
     # The knob naming of USDLightFilter: a knob is its attribute's camelCase name when every class
     # that has the attribute agrees on it, else prefixed with the class's words.
     def words_of(text):
@@ -400,6 +425,39 @@ try:
         param(light, "filters").setValue("")
         ok = yield ("until", lambda: IGNORING not in message(light), POLL_TIMEOUT_S)
         check(ok, "clearing Filters removes the filter warning from the USDLight (%r)" % message(light))
+
+        gt.section("filter_inputs")
+        inputs = [make("USDLightFilter", 100 + 200 * i, -250) for i in range(2)]
+        for i, node in enumerate(inputs):
+            node.setScriptName("input_filter%d" % (i + 1))
+        check(light.getMaxInputCount() == FILTER_INPUTS,
+              "the USDLight has %d Filter inputs (%d)" % (FILTER_INPUTS, light.getMaxInputCount()))
+        check(str(light.getInputLabel(2)) == "Filter3", "the third input is Filter3 (%r)" % str(light.getInputLabel(2)))
+        for i, node in enumerate(inputs):
+            require(light.connectInput(i, node), "connect %s into Filter%d" % (node.getScriptName(), i + 1))
+        ok = yield ("until", lambda: drawn_inputs(light) == [0, 1, 2], POLL_TIMEOUT_S)
+        check(ok, "the USDLight shows Filter1, Filter2 and a spare Filter3 (drawn %r)" % (drawn_inputs(light),))
+        check(light.getInput(2) is None, "the spare Filter3 is free")
+        ok = yield ("until", lambda: IGNORING in message(light), POLL_TIMEOUT_S)
+        text = message(light)
+        check(ok, "connected Filter inputs give the USDLight the filter warning with Filters blank (%r)" % text)
+        check(LEFT_OUT not in text, "no connected filter is left out (%r)" % text)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the scene view shows the scene with the Filter inputs connected")
+        ok = yield from open_panel(light)
+        require(ok, "open the USDLight's panel")
+        graph = graph_view()
+        if graph is not None:
+            x, y = light.getPosition()[0:2]
+            graph.centerOn(x, y)
+        yield ("sleep", SETTLE_MS)
+        panel_shot(light, "m779_light_filter_inputs")
+        gt.close_all_panels()
+
+        for i in range(len(inputs)):
+            light.disconnectInput(i)
+        ok = yield ("until", lambda: IGNORING not in message(light), POLL_TIMEOUT_S)
+        check(ok, "disconnecting the Filter inputs removes the filter warning (%r)" % message(light))
 
         graph = graph_view()
         check(graph is not None, "the node graph is brought back to the front")

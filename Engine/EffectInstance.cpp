@@ -7940,7 +7940,7 @@ EffectInstance::getNearestNonDisabled(double time) const
 {
     NodePtr node = getNode();
 
-    if (!node->isNodeDisabled(time)) {
+    if (!node->isNodeDisabled(time) || node->outputsNothingWhenDisabled()) {
         return node->getEffectInstance();
     } else if (node->getDeclaredDisabledInput() != -1) {
         const EffectInstancePtr passThrough = getInput(node->getDeclaredDisabledInput());
@@ -8039,6 +8039,11 @@ EffectInstance::getNearestNonDisabledPrevious(double time, int* inputNb)
 {
     assert(getNode()->isNodeDisabled(time));
 
+    if (getNode()->outputsNothingWhenDisabled()) {
+        *inputNb = -1;
+
+        return shared_from_this();
+    }
     const int declaredInput = getNode()->getDeclaredDisabledInput();
     if (declaredInput != -1) {
         const EffectInstancePtr passThrough = getInput(declaredInput);

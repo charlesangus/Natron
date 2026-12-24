@@ -5,9 +5,10 @@ Authors a light filter prim at Prim Path (default `/` and the node's name, such 
 the light that reaches the scene: it is attached to the lights it modifies through the
 Filters knob of USDLight, and it can be limited to some prims with Includes and Excludes.
 
-The node has no input and is a scene source; combine it with other scenes through
-USDMerge, or put it under a USDXformPrim. The filter has to be in the same scene as the
-light that names it, so merge the two before the renderer.
+The node has no input and is a scene source. Either connect it to a Filter input of a
+USDLight, or combine it with other scenes through USDMerge and name it in the light's
+Filters knob; the filter has to be in the same scene as the light that names it, so merge
+the two before the renderer.
 
 ## Type
 
@@ -66,8 +67,21 @@ them as well.
 
 ## Attaching to a light
 
-Set the Filters knob of a USDLight to the filter's prim path. The light's `filters`
-relationship then lists the filter.
+There are two ways:
+
+- Connect the filter to one of the light's Filter inputs (Filter1 to Filter16). The filter
+  is placed under the light, so its transform is relative to the light, and the light's
+  `filters` relationship lists it. The filter keeps its name, so `/World/Barn` on a light
+  at `/Key` becomes `/Key/Barn`. Each light connected to the filter gets its own copy;
+  other prims merged into the same input are not copied. Includes, Excludes and
+  Projector keep the paths they name, so they still point into the scene around the
+  light.
+- Set the Filters knob of a USDLight to the filter's prim path and merge the filter into
+  the scene. The filter stays where it is, and any number of lights can name the same
+  one.
+
+A light lists its Filters targets first, then its Filter inputs in order, each filter once.
+See USDLight.
 
 ## Renderers
 
@@ -91,8 +105,8 @@ Fade a spot light with distance:
 - USDLightFilter: Type Decay, Falloff Far on, Far Start and Far End set to the distances
   where the light starts to fade and where it is gone. At its defaults Decay changes
   nothing.
-- USDLight Filters: the filter's prim path, such as `/USDLightFilter1`.
-- USDMerge: the light and the filter.
+- USDLight: the filter connected to Filter1. Or, with the filter merged in, Filters set to
+  the filter's prim path, such as `/USDLightFilter1`.
 
 Keep a gobo off the floor:
 

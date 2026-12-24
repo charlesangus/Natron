@@ -1027,7 +1027,7 @@ future core work has solid ground to build on.
 | M971 | Renderer Switch Mid-Render Leaves Viewer Stuck | todo | - |  | E9 | F56 |  | [M971-renderer-switch-mid-render-leaves-viewer-stuck.md](PLAN/MILESTONES/M971-renderer-switch-mid-render-leaves-viewer-stuck.md) |
 | M972 | Denoised MoonRay Grain And Cycles Dark Arc | todo | M513 |  | E9 | F55 |  | [M972-denoised-moonray-grain-and-cycles-dark-arc.md](PLAN/MILESTONES/M972-denoised-moonray-grain-and-cycles-dark-arc.md) |
 | M973 | Vertical Node Style GUI Bench | todo | M524 |  | E10 |  |  | [M973-vertical-node-style-gui-bench.md](PLAN/MILESTONES/M973-vertical-node-style-gui-bench.md) |
-| M952 | Kernel Function Catalogue | doing | - | natron-executor-2 | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
+| M952 | Kernel Function Catalogue | done | - | natron-executor-2 | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
 | M953 | Kernel Language Reference | todo | M952 |  | E32 |  |  | [M953-kernel-language-reference.md](PLAN/MILESTONES/M953-kernel-language-reference.md) |
 | M954 | Kernel Code Editor And Highlighting | todo | M952 |  | E32 | F54 |  | [M954-kernel-code-editor-and-highlighting.md](PLAN/MILESTONES/M954-kernel-code-editor-and-highlighting.md) |
 | M955 | Kernel Autocompletion | todo | M954 |  | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |

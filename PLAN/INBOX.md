@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-1. M735 - UV View Display release gate 8 (run from m735-g8, 7c49107794): `USDRenderMoonRayTest` failed once in shard 2 and passed on retry (MoonRay abort flake).
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions full gate (run 51618405183, 52ddf5a20a): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and passed on retry.
 - M294 - ZDefocus Engine Revisit VM run 2 (RTX 3060, 19 cores, .local/vast/runs/cloud-gpu-20261224T165807Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted again (GPU dispatch > 60 s); the traced 4K bench finished no frame in 900 s on GPU or CPU; thin-lens branch is slower than main (GPU 8.8 vs 6.9 s/frame; CPU frame 6 at 15 m focus 103 s vs 11.9 s). Being diagnosed on the M294 lane.

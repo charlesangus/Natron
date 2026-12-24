@@ -242,7 +242,7 @@ OfxImageEffectInstance::setPersistentMessage(const char* type,
         } else if (std::strcmp(type, kOfxMessageWarning) == 0) {
             effect->setPersistentMessage(eMessageTypeWarning, message);
         } else if (std::strcmp(type, kOfxMessageMessage) == 0) {
-            effect->getNode()->setQuietInfoMessage(message);
+            effect->setPersistentMessage(eMessageTypeInfo, message);
         }
     }
 

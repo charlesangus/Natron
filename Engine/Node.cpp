@@ -7948,15 +7948,7 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
-    // Renders repeat the same info, which a batch log should show once.
-    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
-        return;
-    }
-    if (appPTR->isBackground()) {
-        std::cout << "Persistent message: " << content << std::endl;
-    } else {
-        Q_EMIT persistentMessageChanged();
-    }
+    postPersistentMessage(eMessageTypeInfo, content, false, 0, NULL);
 }
 
 void
@@ -8037,9 +8029,11 @@ Node::postPersistentMessage(MessageTypeEnum type,
             Q_EMIT persistentMessageChanged();
         }
     } else {
-        std::cout << "Persistent message: " << content << std::endl;
-
-        storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        const bool changed = storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        // Renders repeat the same info, which a batch log should show once.
+        if (changed || (type != eMessageTypeInfo)) {
+            std::cout << "Persistent message: " << content << std::endl;
+        }
     }
 }
 

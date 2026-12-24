@@ -648,9 +648,7 @@ ParticleEmitImage::renderGeometry(const GeoRenderActionArgs& args,
     const StatusEnum status = input ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
                                     : renderGeometryGenerator(birth, outputDetail, errorMessage);
     if ((status == eStatusOK) && !result.info.empty()) {
-        if (const NodePtr infoNode = getNode()) {
-            infoNode->setQuietInfoMessage(result.info);
-        }
+        setPersistentMessage(eMessageTypeInfo, result.info);
     } else {
         clearPersistentMessage(false);
     }
@@ -684,9 +682,7 @@ ParticleEmitImage::gpuEmit(GeoDetailBuilder& particles,
         *error = std::string("ParticleEmitImage: ") + e.what();
     }
     if (born && !result.info.empty()) {
-        if (const NodePtr infoNode = getNode()) {
-            infoNode->setQuietInfoMessage(result.info);
-        }
+        setPersistentMessage(eMessageTypeInfo, result.info);
     } else {
         clearPersistentMessage(false);
     }

@@ -854,9 +854,7 @@ GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
     if (outcome.fallback.empty()) {
         clearPersistentMessage(false);
     } else {
-        if (const NodePtr infoNode = getNode()) {
-            infoNode->setQuietInfoMessage("Ran on the CPU: " + outcome.fallback);
-        }
+        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + outcome.fallback);
     }
     *outputDetail = outcome.detail;
 

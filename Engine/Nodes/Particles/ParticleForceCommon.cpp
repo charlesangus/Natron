@@ -35,7 +35,6 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 
@@ -290,9 +289,7 @@ ParticleForceNode::renderForce(const GeoRenderActionArgs& args,
         setPersistentMessage(eMessageTypeWarning,
                              tr("%1 particles have a mass of 0 or less and take no force.").arg((qlonglong)result.massless).toStdString());
     } else if ((status == eStatusOK) && !result.info.empty()) {
-        if (const NodePtr infoNode = getNode()) {
-            infoNode->setQuietInfoMessage(result.info);
-        }
+        setPersistentMessage(eMessageTypeInfo, result.info);
     } else {
         clearPersistentMessage(false);
     }

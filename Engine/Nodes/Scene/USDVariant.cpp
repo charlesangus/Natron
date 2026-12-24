@@ -35,7 +35,6 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -440,13 +439,11 @@ USDVariant::renderScene(const SceneRenderActionArgs& args,
         for (const std::string& path : lacking) {
             paths.push_back(QString::fromStdString(path));
         }
-        if (const NodePtr infoNode = getNode()) {
-            infoNode->setQuietInfoMessage(tr("No variant set \"%1\" on %2: the selection is authored there anyway "
-                                             "and has no effect until such a set composes there.")
-                                              .arg(QString::fromStdString(setName))
-                                              .arg(paths.join(QString::fromUtf8(", ")))
-                                              .toStdString());
-        }
+        setPersistentMessage(eMessageTypeInfo, tr("No variant set \"%1\" on %2: the selection is authored there anyway "
+                                                  "and has no effect until such a set composes there.")
+                                                   .arg(QString::fromStdString(setName))
+                                                   .arg(paths.join(QString::fromUtf8(", ")))
+                                                   .toStdString());
     }
 
     return eStatusOK;

@@ -51,7 +51,6 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
@@ -2749,9 +2748,7 @@ GeoRemesh::renderGeometry(const GeoRenderActionArgs& args,
         if (info.empty()) {
             clearPersistentMessage(false);
         } else {
-            if (const NodePtr infoNode = getNode()) {
-                infoNode->setQuietInfoMessage(info);
-            }
+            setPersistentMessage(eMessageTypeInfo, info);
         }
     }
 

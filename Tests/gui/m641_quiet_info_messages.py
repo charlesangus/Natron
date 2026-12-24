@@ -1,5 +1,5 @@
-"""A node's warning is replaced by a quiet info report once its input renders cleanly, and no
-informational dialog opens while USDToGeo and USDRender cook.
+"""A node's error is replaced by a quiet info report once its input renders cleanly, and no
+informational dialog or notification opens while USDToGeo and USDRender cook.
 
 Graph: USDRead1 (a scene written to the work dir: the mesh /World/A, a camera /World/Cam, a typeless prim /World/Plain
 that USDToGeo skips and reports) -> USDToGeo1 -> GeoToUSD1 (Scene input from USDRead1) ->
@@ -7,10 +7,13 @@ USDRender1; Viewer1 on USDToGeo1, then on USDRender1.
 
 Checks:
  1. USDToGeo1 with a malformed Prim Pattern shows an error, and no modal dialog is open;
- 2. with the pattern fixed, the error is gone from USDToGeo1: its message is empty or an info
-    report, which lists the skipped /World/Plain, and no modal dialog is open;
+ 2. with the pattern fixed, USDToGeo1's error is replaced by an info report stored on the node
+    that lists the skipped /World/Plain, no modal dialog is open, and no notification titled
+    after USDToGeo1 was posted;
  3. a USDWrite cook of the GeoToUSD1 and a .pfm Write cook of USDRender1, each blocking the main
-    thread, leave no modal dialog open and USDToGeo1 without an error.
+    thread, leave no modal dialog open and USDToGeo1 without an error;
+ 4. over the whole run no notification is titled after USDToGeo1, GeoToUSD1 or USDRender1, the
+    route an unstored info message takes.
 
 Run through Tests/gui/run-gui-test.sh. Results.txt goes to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -58,6 +61,7 @@ try:
     import NatronEngine
     from PySide6.QtWidgets import QApplication, QMessageBox
 
+    import notification_common as nc
     from guitest import OUT, check, node_error, plugin_problem, report, require, run, section, viewer_up
 
     work_dir = os.path.join(OUT, "work")
@@ -94,6 +98,15 @@ try:
     def message_type(node):
         return node.getPersistentMessageType()
 
+    def check_no_node_notification(label, nodes):
+        names = [n.getLabel() for n in nodes]
+        yield from nc.open_history()
+        titles = nc.titles()
+        yield from nc.close_history()
+        report("NOTE notification titles %s: %r" % (label, titles))
+        posted = [t for t in titles if t in names]
+        check(not posted, "%s: no notification is titled after %r (got %r)" % (label, names, posted))
+
     read = make("USDRead", 0, 0)
     read.getParam("filename").setValue(scene_path)
     to_geo = make("USDToGeo", 0, 100)
@@ -120,8 +133,9 @@ try:
 
     def steps():
         yield ("sleep", SETTLE_MS)
+        yield from nc.clear_history()
 
-        section("warn")
+        section("error")
         require(viewer.connectInput(0, to_geo), "connect the Viewer to USDToGeo1")
         ok = yield ("until", lambda: bool(node_error(to_geo)), POLL_TIMEOUT_S)
         require(ok, "USDToGeo1 shows an error for the malformed pattern (%r)" % (to_geo.getPersistentMessage(),))
@@ -134,15 +148,17 @@ try:
         to_geo.getParam("primPattern").setValue(GOOD_PATTERN)
         ok = yield ("until", lambda: not node_error(to_geo), POLL_TIMEOUT_S)
         require(ok, "USDToGeo1's error is cleared once the pattern is fixed (%r)" % (to_geo.getPersistentMessage(),))
+        ok = yield ("until", lambda: bool(to_geo.getPersistentMessage()), POLL_TIMEOUT_S)
         message = to_geo.getPersistentMessage() or ""
-        check(not message or message_type(to_geo) == MessageType.eMessageTypeInfo,
-              "what remains is an info report or nothing (type %r)" % (message_type(to_geo),))
         report("NOTE USDToGeo1 message after the fix: %r" % (message,))
-        check(not message or "/World/Plain" in message,
-              "an info report names the skipped /World/Plain (%r)" % (message,))
+        check(ok and bool(message), "USDToGeo1 keeps an info report on the node")
+        check(message_type(to_geo) == MessageType.eMessageTypeInfo,
+              "the stored message is an info report (type %r)" % (message_type(to_geo),))
+        check("/World/Plain" in message, "the info report names the skipped /World/Plain (%r)" % (message,))
         check_no_dialog("after the clean render")
         yield ("sleep", SETTLE_MS)
         check_no_dialog("after the info report settles")
+        yield from check_no_node_notification("after the clean render", [to_geo])
 
         section("cooks")
         if os.path.exists(probe_path):
@@ -171,6 +187,7 @@ try:
         check(ok, "the viewer shows the USDRender")
         yield ("sleep", SETTLE_MS)
         check_no_dialog("after the viewer cooks USDRender")
+        yield from check_no_node_notification("after every cook", [to_geo, to_usd, render])
 
     run(steps())
 except Exception:

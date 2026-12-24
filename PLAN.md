@@ -834,7 +834,7 @@ future core work has solid ground to build on.
 | M736 | GeoUVEdit Select And Transform | todo | M735, M605 |  | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
 | M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
 | M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
-| M739 | Look-Through Plate Background | doing | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
+| M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
 | M740 | GeoPin Object Solve | todo | M739, M605, M726 |  | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
 | M741 | GeoPin Camera Solve And Export | todo | M740 |  | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
 | M742 | GeoScatter Houdini Parity | todo | M727, M430 |  | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |

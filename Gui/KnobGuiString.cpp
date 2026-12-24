@@ -82,6 +82,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiMacros.h"
 #include "Gui/KernelCodeEdit.h"
 #include "Gui/KernelCodeWindow.h"
+#include "Gui/KernelFindBar.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
@@ -431,6 +432,7 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _textEdit(0)
     , _kernelEdit(0)
     , _kernelHandle(0)
+    , _kernelFind(0)
     , _richTextOptions(0)
     , _richTextOptionsLayout(0)
     , _fontCombo(0)
@@ -460,6 +462,8 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
         if (knob->isKernelCode()) {
             _kernelEdit = new KernelCodeEdit(shared_from_this(), _container);
             _mainLayout->addWidget(_kernelEdit);
+            _kernelFind = new KernelFindBar(_kernelEdit, _container);
+            _mainLayout->addWidget(_kernelFind);
             QObject::connect(_kernelEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()));
             _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             _kernelHandle = new KernelCodeResizeHandle(_kernelEdit, _container);
@@ -1713,6 +1717,7 @@ KnobGuiString::_hide()
 
     if (_kernelEdit) {
         _kernelEdit->hide();
+        _kernelFind->hide();
         _kernelHandle->hide();
     } else if (knob->isMultiLine()) {
         assert(_textEdit);

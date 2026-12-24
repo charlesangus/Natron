@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 #include "Gui/KernelCodeEdit.h"
+#include "Gui/KernelFindBar.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -58,6 +59,7 @@ KernelCodeWindow::KernelCodeWindow(const KnobGuiPtr& knob,
     layout->setSpacing(2);
     _editor = new KernelCodeEdit(knob, this);
     layout->addWidget(_editor, 1);
+    layout->addWidget(new KernelFindBar(_editor, this));
     _status = new QLabel(this);
     _status->setObjectName(QString::fromUtf8("kernelCodeStatus"));
     _status->setStyleSheet(QString::fromUtf8("color: rgb(235, 60, 60);"));

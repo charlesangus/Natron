@@ -61,6 +61,7 @@ NATRON_NAMESPACE_ENTER
 class KernelCodeEdit;
 class KernelCodeWindow;
 class KernelCodeResizeHandle;
+class KernelFindBar;
 
 class AnimatingTextEdit
     : public QTextEdit
@@ -330,6 +331,7 @@ private:
     AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
     KernelCodeEdit* _kernelEdit; //< if kernel code
     KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
+    KernelFindBar* _kernelFind; //< between _kernelEdit and _kernelHandle
     QPointer<KernelCodeWindow> _kernelWindow; //< the pop-out of _kernelEdit while open
     QWidget* _richTextOptions;
     QHBoxLayout* _richTextOptionsLayout;

@@ -222,6 +222,8 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
     , _diagnosisTimer(new QTimer(this))
     , _diagnosisGeneration(0)
+    , _findCaseSensitive(false)
+    , _findBarShown(false)
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -254,6 +256,14 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     });
     QObject::connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
         updateBracketMatch();
+        if (!_findPattern.isEmpty()) {
+            Q_EMIT findStateChanged();
+        }
+    });
+    QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!_findPattern.isEmpty()) {
+            recomputeFindMatches();
+        }
     });
     liveEditors().append(this);
     updateHeight();
@@ -335,6 +345,14 @@ KernelCodeEdit::updateBracketMatch()
             }
         }
     }
+    for (int start : _findMatches) {
+        QTextEdit::ExtraSelection selection;
+        selection.format.setBackground(QColor(150, 120, 40));
+        selection.cursor = textCursor();
+        selection.cursor.setPosition(start);
+        selection.cursor.setPosition(start + _findPattern.size(), QTextCursor::KeepAnchor);
+        selections.append(selection);
+    }
     if (_errorRange.hasSelection()) {
         QTextEdit::ExtraSelection selection;
         selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
@@ -355,6 +373,145 @@ KernelCodeEdit::updateBracketMatch()
         }
     }
     setExtraSelections(selections);
+}
+
+void
+KernelCodeEdit::recomputeFindMatches()
+{
+    _findMatches.clear();
+    if (!_findPattern.isEmpty()) {
+        const QString text = toPlainText();
+        const Qt::CaseSensitivity cs = _findCaseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        int from = 0;
+        while ((from = text.indexOf(_findPattern, from, cs)) >= 0) {
+            _findMatches.append(from);
+            from += _findPattern.size();
+        }
+    }
+    highlightCurrentLine();
+    updateBracketMatch();
+    Q_EMIT findStateChanged();
+}
+
+void
+KernelCodeEdit::setFindPattern(const QString& pattern,
+                               bool caseSensitive)
+{
+    _findPattern = pattern;
+    _findCaseSensitive = caseSensitive;
+    recomputeFindMatches();
+}
+
+int
+KernelCodeEdit::findCurrentIndex() const
+{
+    const QTextCursor cursor = textCursor();
+
+    if (!cursor.hasSelection() || cursor.selectionEnd() - cursor.selectionStart() != _findPattern.size()) {
+        return 0;
+    }
+    const int idx = _findMatches.indexOf(cursor.selectionStart());
+
+    return idx + 1;
+}
+
+bool
+KernelCodeEdit::findNext(bool forward)
+{
+    if (_findMatches.isEmpty()) {
+        return false;
+    }
+    const QTextCursor current = textCursor();
+    int target = -1;
+    if (forward) {
+        for (int start : _findMatches) {
+            if (start >= current.selectionEnd()) {
+                target = start;
+                break;
+            }
+        }
+        if (target < 0) {
+            target = _findMatches.first();
+        }
+    } else {
+        for (int i = _findMatches.size() - 1; i >= 0; --i) {
+            if (_findMatches.at(i) + _findPattern.size() <= current.selectionStart()) {
+                target = _findMatches.at(i);
+                break;
+            }
+        }
+        if (target < 0) {
+            target = _findMatches.last();
+        }
+    }
+    QTextCursor cursor = current;
+    cursor.setPosition(target);
+    cursor.setPosition(target + _findPattern.size(), QTextCursor::KeepAnchor);
+    setTextCursor(cursor);
+    ensureCursorVisible();
+
+    return true;
+}
+
+bool
+KernelCodeEdit::replaceCurrent(const QString& replacement)
+{
+    if (isReadOnly()) {
+        return false;
+    }
+    bool replaced = false;
+    if (findCurrentIndex() > 0) {
+        QTextCursor cursor = textCursor();
+        cursor.insertText(replacement);
+        setTextCursor(cursor);
+        replaced = true;
+    }
+    findNext(true);
+
+    return replaced;
+}
+
+int
+KernelCodeEdit::replaceAll(const QString& replacement)
+{
+    if (isReadOnly() || _findMatches.isEmpty()) {
+        return 0;
+    }
+    const QVector<int> matches = _findMatches;
+    const int length = _findPattern.size();
+    QTextCursor cursor(document());
+    cursor.beginEditBlock();
+    for (int i = matches.size() - 1; i >= 0; --i) {
+        cursor.setPosition(matches.at(i));
+        cursor.setPosition(matches.at(i) + length, QTextCursor::KeepAnchor);
+        cursor.insertText(replacement);
+    }
+    cursor.endEditBlock();
+
+    return matches.size();
+}
+
+bool
+KernelCodeEdit::isFindKey(const QKeyEvent* e) const
+{
+    if (modCASIsControl(e) && (e->key() == Qt::Key_F || e->key() == Qt::Key_H)) {
+        return true;
+    }
+
+    return _findBarShown && e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier;
+}
+
+bool
+KernelCodeEdit::event(QEvent* e)
+{
+    // Without accepting the override the application-level shortcuts for these keys fire instead.
+    if (e->type() == QEvent::ShortcutOverride && isFindKey(static_cast<QKeyEvent*>(e))) {
+        e->accept();
+
+        return true;
+    }
+
+    return LineNumberedPlainTextEdit::event(e);
 }
 
 bool
@@ -892,6 +1049,16 @@ KernelCodeEdit::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (isReturn && ((e->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) && autoIndentOnReturn()) {
+        e->accept();
+
+        return;
+    }
+    if (isFindKey(e)) {
+        if (e->key() == Qt::Key_Escape) {
+            Q_EMIT findCloseRequested();
+        } else {
+            Q_EMIT findRequested(e->key() == Qt::Key_H);
+        }
         e->accept();
 
         return;

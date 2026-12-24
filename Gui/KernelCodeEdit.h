@@ -34,11 +34,13 @@
 #include <QPair>
 #include <QString>
 #include <QTextCursor>
+#include <QVector>
 
 #include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/ScriptTextEdit.h"
 
+class QKeyEvent;
 class QTimer;
 class QToolButton;
 
@@ -153,9 +155,63 @@ public:
         return _diagnosticMessage;
     }
 
+    /**
+     * @brief Sets the text the editor marks as matches; an empty pattern marks nothing. The marks
+     * are drawn together with the current-line, bracket and error marks.
+     **/
+    void setFindPattern(const QString& pattern,
+                        bool caseSensitive);
+
+    int findMatchCount() const
+    {
+        return _findMatches.size();
+    }
+
+    /**
+     * @brief The 1-based number of the match the selection covers, or 0 when it covers none.
+     **/
+    int findCurrentIndex() const;
+
+    /**
+     * @brief Selects the next (or previous) match after (before) the selection, wrapping around.
+     * Returns false when there is no match.
+     **/
+    bool findNext(bool forward);
+
+    /**
+     * @brief Replaces the selected match when there is one, then selects the next. Returns whether
+     * a match was replaced.
+     **/
+    bool replaceCurrent(const QString& replacement);
+
+    /**
+     * @brief Replaces every match as one undoable edit and returns how many there were.
+     **/
+    int replaceAll(const QString& replacement);
+
+    /**
+     * @brief Tells the editor whether a find bar is open, which makes Esc close it.
+     **/
+    void setFindBarShown(bool shown)
+    {
+        _findBarShown = shown;
+    }
+
 Q_SIGNALS:
 
     void editingFinished();
+
+    /**
+     * @brief Raised on Ctrl+F (false) and Ctrl+H (true).
+     **/
+    void findRequested(bool withReplace);
+
+    void findCloseRequested();
+
+    /**
+     * @brief Raised when the matches or the selection changed.
+     **/
+    void findStateChanged();
 
     /**
      * @brief Raised when the user, not setCodeText(), changed the text.
@@ -173,6 +229,7 @@ Q_SIGNALS:
     void explicitHeightChanged(int height);
 
 protected:
+    virtual bool event(QEvent* e) OVERRIDE FINAL;
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
     virtual void resizeEvent(QResizeEvent* e) OVERRIDE FINAL;
     virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;
@@ -197,6 +254,8 @@ private:
     void runDiagnosis();
     void applyDiagnosis(bool hasError, int line, int column, const QString& message);
     void clearDiagnosis();
+    void recomputeFindMatches();
+    bool isFindKey(const QKeyEvent* e) const;
 
     virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
@@ -228,6 +287,10 @@ private:
     QTextCursor _errorRange;
     QString _diagnosticMessage;
     QString _diagnosticStatus;
+    QString _findPattern;
+    bool _findCaseSensitive;
+    bool _findBarShown;
+    QVector<int> _findMatches;
 };
 
 /**

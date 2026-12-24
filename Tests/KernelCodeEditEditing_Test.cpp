@@ -154,3 +154,113 @@ TEST(KernelCodeEditEditing, FontSizeIsSharedByEveryEditor)
     EXPECT_EQ(before, a.font().pointSize());
     KernelCodeEdit::setSharedFontSize(0);
 }
+
+namespace {
+
+const char* const kThreePositions = "@P = a;\nb = @P;\nc = @P;";
+
+int
+selectionStart(const KernelCodeEdit& edit)
+{
+    return edit.textCursor().selectionStart();
+}
+
+} // namespace
+
+TEST(KernelCodeEditEditing, FindCountsMatchesAndNextCyclesThemWithWrap)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+
+    edit.setPlainText(QString::fromUtf8(kThreePositions));
+    placeCursor(edit, 0);
+    edit.setFindPattern(QString::fromUtf8("@P"), true);
+    EXPECT_EQ(3, edit.findMatchCount());
+
+    const QString plain = text(edit);
+    const int first = plain.indexOf(QString::fromUtf8("@P"));
+    const int second = plain.indexOf(QString::fromUtf8("@P"), first + 1);
+    const int third = plain.indexOf(QString::fromUtf8("@P"), second + 1);
+
+    EXPECT_TRUE(edit.findNext(true));
+    EXPECT_EQ(first, selectionStart(edit));
+    EXPECT_EQ(1, edit.findCurrentIndex());
+    EXPECT_TRUE(edit.findNext(true));
+    EXPECT_EQ(second, selectionStart(edit));
+    EXPECT_TRUE(edit.findNext(true));
+    EXPECT_EQ(third, selectionStart(edit));
+    EXPECT_TRUE(edit.findNext(true));
+    EXPECT_EQ(first, selectionStart(edit));
+    EXPECT_TRUE(edit.findNext(false));
+    EXPECT_EQ(third, selectionStart(edit));
+    EXPECT_EQ(3, edit.findCurrentIndex());
+}
+
+TEST(KernelCodeEditEditing, FindHonoursTheCaseToggle)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+
+    edit.setPlainText(QString::fromUtf8("@P @p"));
+    edit.setFindPattern(QString::fromUtf8("@p"), false);
+    EXPECT_EQ(2, edit.findMatchCount());
+    edit.setFindPattern(QString::fromUtf8("@p"), true);
+    EXPECT_EQ(1, edit.findMatchCount());
+    edit.setFindPattern(QString(), true);
+    EXPECT_EQ(0, edit.findMatchCount());
+    EXPECT_FALSE(edit.findNext(true));
+}
+
+TEST(KernelCodeEditEditing, ReplaceAllIsOneUndoableEdit)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+    const QString original = QString::fromUtf8(kThreePositions);
+
+    edit.setPlainText(original);
+    edit.document()->clearUndoRedoStacks();
+    edit.setFindPattern(QString::fromUtf8("@P"), true);
+
+    EXPECT_EQ(3, edit.replaceAll(QString::fromUtf8("@N")));
+    EXPECT_EQ(QString::fromUtf8("@N = a;\nb = @N;\nc = @N;"), text(edit));
+    EXPECT_EQ(0, edit.findMatchCount());
+
+    edit.undo();
+    EXPECT_EQ(original, text(edit));
+    EXPECT_FALSE(edit.document()->isUndoAvailable());
+}
+
+TEST(KernelCodeEditEditing, ReplaceCurrentReplacesTheSelectedMatchAndAdvances)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+
+    edit.setPlainText(QString::fromUtf8(kThreePositions));
+    placeCursor(edit, 0);
+    edit.setFindPattern(QString::fromUtf8("@P"), true);
+    EXPECT_TRUE(edit.findNext(true));
+    EXPECT_TRUE(edit.replaceCurrent(QString::fromUtf8("@N")));
+    EXPECT_EQ(QString::fromUtf8("@N = a;\nb = @P;\nc = @P;"), text(edit));
+    EXPECT_EQ(2, edit.findMatchCount());
+    EXPECT_EQ(1, edit.findCurrentIndex());
+}
+
+TEST(KernelCodeEditEditing, FindShortcutsAskForTheBar)
+{
+    KernelCodeEdit edit(KnobGuiPtr(), 0);
+    int plain = 0;
+    int withReplace = 0;
+    int closed = 0;
+
+    QObject::connect(&edit, &KernelCodeEdit::findRequested, &edit, [&](bool replace) {
+        (replace ? withReplace : plain)++;
+    });
+    QObject::connect(&edit, &KernelCodeEdit::findCloseRequested, &edit, [&]() { closed++; });
+
+    QTest::keyClick(&edit, Qt::Key_F, Qt::ControlModifier);
+    QTest::keyClick(&edit, Qt::Key_H, Qt::ControlModifier);
+    QTest::keyClick(&edit, Qt::Key_Escape);
+    EXPECT_EQ(1, plain);
+    EXPECT_EQ(1, withReplace);
+    EXPECT_EQ(0, closed);
+    edit.setFindBarShown(true);
+    QTest::keyClick(&edit, Qt::Key_Escape);
+    EXPECT_EQ(1, closed);
+    EXPECT_EQ(QString(), text(edit));
+}

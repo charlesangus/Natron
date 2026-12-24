@@ -47,27 +47,135 @@ Link::initializeKnobs()
     }
 }
 
-void
-Link::onInputChanged(int inputNo)
-{
-    EffectInstance::onInputChanged(inputNo);
-    if (_local) {
-        return;
-    }
+namespace {
+const char kArrow[] = "\xE2\x86\x92";
+}
 
-    NodePtr source = getNode()->getRealInput(inputNo);
-    if (!source || (source->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+void
+Link::dropListeners()
+{
+    QObject::disconnect(_renamed);
+    QObject::disconnect(_recoloured);
+    QObject::disconnect(_sourceDeleted);
+}
+
+void
+Link::setTileLabel(const std::string& text)
+{
+    KnobStringPtr label = getKnobByNameAndType<KnobString>(kUserLabelKnobName);
+
+    if (label) {
+        label->setValue(text);
+    }
+}
+
+void
+Link::syncColor(const Node& source)
+{
+    if (source.hasUserColor()) {
+        double r, g, b;
+        source.getUserColor(&r, &g, &b);
+        getNode()->setColor(r, g, b);
+    } else {
+        getNode()->resetColor();
+    }
+}
+
+void
+Link::warnLostSource(const std::string& message)
+{
+    _warned = true;
+    setPersistentMessage(eMessageTypeWarning, message);
+}
+
+void
+Link::followSource(const NodePtr& source)
+{
+    _source = source;
+    _sourceName = source->getLabel_mt_safe();
+    if (_local) {
+        setTileLabel("Local: " + _sourceName);
+
         return;
     }
 
     KnobStringPtr sourceId = std::dynamic_pointer_cast<KnobString>(source->getKnobByName(kAnchorParamAnchorId));
     KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
     KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
-    if (!sourceId || !id || !name) {
+    if (sourceId && id) {
+        id->setValue(sourceId->getValue());
+    }
+    if (name) {
+        name->setValue(_sourceName);
+    }
+    setTileLabel(std::string(kArrow) + " " + _sourceName);
+    syncColor(*source);
+}
+
+void
+Link::onInputChanged(int inputNo)
+{
+    EffectInstance::onInputChanged(inputNo);
+
+    NodePtr source = getNode()->getRealInput(inputNo);
+    const NodePtr previous = _source.lock();
+
+    if (!source) {
+        // Only a link that had a source has anything to report: a link loaded or created without
+        // one is not an orphan.
+        if (_sourceName.empty() || _warned) {
+            return;
+        }
+        dropListeners();
+        const std::string kind = _local ? "Source " : "Anchor ";
+        if (!previous) {
+            warnLostSource(kind + _sourceName + " no longer exists");
+
+            return;
+        }
+        // A deliberate disconnect leaves the source alive, so the first message stands unless the
+        // source is deleted afterwards.
+        warnLostSource(kind + _sourceName + " is disconnected");
+        _sourceDeleted = QObject::connect(previous.get(), &Node::deactivated, this, [this, kind](bool) {
+            if (!getNode()->getRealInput(0)) {
+                setPersistentMessage(eMessageTypeWarning, kind + _sourceName + " no longer exists");
+            } }, Qt::SingleShotConnection);
+
         return;
     }
-    id->setValue(sourceId->getValue());
-    name->setValue(source->getLabel_mt_safe());
+    dropListeners();
+    if (!_local && (source->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        return;
+    }
+
+    if (_warned) {
+        _warned = false;
+        clearPersistentMessage(false);
+    }
+    followSource(source);
+
+    const NodeWPtr weak = source;
+    _renamed = QObject::connect(source.get(), &Node::scriptNameChanged, this, [this](const QString& newName) {
+        _sourceName = newName.toStdString();
+        if (_local) {
+            setTileLabel("Local: " + _sourceName);
+
+            return;
+        }
+        KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+        if (name) {
+            name->setValue(_sourceName);
+        }
+        setTileLabel(std::string(kArrow) + " " + _sourceName);
+    });
+    if (!_local) {
+        _recoloured = QObject::connect(source.get(), &Node::userColorChanged, this, [this, weak]() {
+            NodePtr anchor = weak.lock();
+            if (anchor) {
+                syncColor(*anchor);
+            }
+        });
+    }
 }
 
 NATRON_NAMESPACE_EXIT

@@ -219,3 +219,116 @@ TEST_F(AnchorLinkTest, TheAnchorIdSurvivesASaveAndLoad)
     EXPECT_EQ(id, stringKnob(link2, kAnchorParamAnchorId));
     EXPECT_EQ(anchor2, link2->getRealInput(0));
 }
+
+namespace {
+const char kArrowPrefix[] = "\xE2\x86\x92 ";
+}
+
+TEST_F(AnchorLinkTest, ALinkFollowsItsAnchorsNameAndColour)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+    EXPECT_EQ(std::string(kArrowPrefix) + anchor->getLabel_mt_safe(), stringKnob(link, kUserLabelKnobName));
+
+    anchor->setScriptName("Plate");
+    ASSERT_EQ(std::string("Plate"), anchor->getLabel_mt_safe());
+    EXPECT_EQ(std::string("Plate"), stringKnob(link, kLinkParamAnchorName));
+    EXPECT_EQ(std::string(kArrowPrefix) + "Plate", stringKnob(link, kUserLabelKnobName));
+
+    anchor->setColor(0.25, 0.5, 0.75);
+    ASSERT_TRUE(link->hasUserColor());
+    double r = 0., g = 0., b = 0.;
+    link->getUserColor(&r, &g, &b);
+    EXPECT_EQ(0.25, r);
+    EXPECT_EQ(0.5, g);
+    EXPECT_EQ(0.75, b);
+
+    anchor->resetColor();
+    EXPECT_FALSE(link->hasUserColor());
+}
+
+TEST_F(AnchorLinkTest, ALocalLinkFollowsItsSourcesName)
+{
+    NodePtr constant = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(constant, nullptr);
+    ASSERT_NE(local, nullptr);
+    ASSERT_TRUE(connect(constant, local));
+    EXPECT_EQ("Local: " + constant->getLabel_mt_safe(), stringKnob(local, kUserLabelKnobName));
+
+    constant->setScriptName("Backdrop_Colour");
+    ASSERT_EQ(std::string("Backdrop_Colour"), constant->getLabel_mt_safe());
+    EXPECT_EQ(std::string("Local: Backdrop_Colour"), stringKnob(local, kUserLabelKnobName));
+}
+
+TEST_F(AnchorLinkTest, DeletingTheAnchorWarnsTheLinkAndUndoingClearsIt)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+
+    const std::string id = stringKnob(anchor, kAnchorParamAnchorId);
+    const std::string name = anchor->getLabel_mt_safe();
+    EXPECT_FALSE(link->hasPersistentMessage());
+
+    anchor->deactivate();
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_EQ(id, stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_EQ(name, stringKnob(link, kLinkParamAnchorName));
+    ASSERT_TRUE(link->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    link->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(QString::fromUtf8("Anchor ") + QString::fromStdString(name) + QString::fromUtf8(" no longer exists"), message);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+
+    anchor->activate();
+    EXPECT_EQ(anchor, link->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+    EXPECT_EQ(id, stringKnob(link, kAnchorParamAnchorId));
+}
+
+TEST_F(AnchorLinkTest, DeletingALocalLinksSourceWarnsIt)
+{
+    NodePtr constant = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(constant, nullptr);
+    ASSERT_NE(local, nullptr);
+    ASSERT_TRUE(connect(constant, local));
+    const QString name = QString::fromStdString(constant->getLabel_mt_safe());
+
+    constant->deactivate();
+    ASSERT_TRUE(local->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    local->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(QString::fromUtf8("Source ") + name + QString::fromUtf8(" no longer exists"), message);
+
+    constant->activate();
+    EXPECT_FALSE(local->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, AnAnchorWithoutAnInputWarnsNothingAndADisconnectedLinkSaysSo)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+    EXPECT_FALSE(anchor->hasPersistentMessage());
+
+    link->disconnectInput(0);
+    ASSERT_TRUE(link->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    link->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(QString::fromUtf8("Anchor ") + QString::fromStdString(anchor->getLabel_mt_safe()) + QString::fromUtf8(" is disconnected"), message);
+
+    ASSERT_TRUE(connect(anchor, link));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}

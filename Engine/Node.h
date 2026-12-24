@@ -3103,6 +3103,12 @@ Q_SIGNALS:
     void canRedoChanged(bool);
 
     void scriptNameChanged(QString);
+
+    /**
+     * @brief Emitted when the user colour is set, changed or reset, whichever path did it.
+     **/
+    void userColorChanged();
+
     void inputEdgeLabelChanged(int, QString);
 
     void inputVisibilityChanged(int);

@@ -26,6 +26,10 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <string>
+
+#include <QMetaObject>
+
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
@@ -49,6 +53,7 @@ public:
          bool local)
         : NoOpBase(n)
         , _local(local)
+        , _warned(false)
     {
     }
 
@@ -80,7 +85,19 @@ protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
 private:
+    void followSource(const NodePtr& source);
+    void warnLostSource(const std::string& message);
+    void setTileLabel(const std::string& text);
+    void syncColor(const Node& source);
+    void dropListeners();
+
     bool _local;
+    NodeWPtr _source;
+    std::string _sourceName;
+    bool _warned;
+    QMetaObject::Connection _renamed;
+    QMetaObject::Connection _recoloured;
+    QMetaObject::Connection _sourceDeleted;
 };
 
 class LocalLink

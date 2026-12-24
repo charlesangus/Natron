@@ -12106,16 +12106,23 @@ Node::setLayoutFromGuiUserColor(bool hasColor,
                                 double g,
                                 double b)
 {
+    bool changed;
     {
         QMutexLocker k(&_imp->layoutMutex);
 
+        const double newColor[3] = { hasColor ? r : 0., hasColor ? g : 0., hasColor ? b : 0. };
+        changed = (_imp->userColorSet != hasColor) || (_imp->userColor[0] != newColor[0])
+            || (_imp->userColor[1] != newColor[1]) || (_imp->userColor[2] != newColor[2]);
         _imp->userColorSet = hasColor;
-        _imp->userColor[0] = hasColor ? r : 0.;
-        _imp->userColor[1] = hasColor ? g : 0.;
-        _imp->userColor[2] = hasColor ? b : 0.;
+        _imp->userColor[0] = newColor[0];
+        _imp->userColor[1] = newColor[1];
+        _imp->userColor[2] = newColor[2];
     }
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onNodeLayoutChanged(this);
+    }
+    if (changed) {
+        Q_EMIT userColorChanged();
     }
 }
 

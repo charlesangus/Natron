@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -45,9 +46,13 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoFile.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -97,6 +102,16 @@ setDouble(const NodePtr& node,
           double value)
 {
     if (std::shared_ptr<KnobDouble> knob = knobOf<KnobDouble>(node, name)) {
+        knob->setValue(value);
+    }
+}
+
+void
+setBool(const NodePtr& node,
+        const char* name,
+        bool value)
+{
+    if (std::shared_ptr<KnobBool> knob = knobOf<KnobBool>(node, name)) {
         knob->setValue(value);
     }
 }
@@ -164,6 +179,113 @@ prototypesOf(const PXR_NS::UsdStageRefPtr& stage)
 
     return targets;
 }
+
+// The x translation the prototype of instance index of /World/inst shows at time.
+double
+prototypeXOf(const PXR_NS::UsdStageRefPtr& stage,
+             std::size_t index,
+             double time)
+{
+    const PXR_NS::VtIntArray indices = protoIndicesOf(stage, time);
+    const PXR_NS::SdfPathVector prototypes = prototypesOf(stage);
+    EXPECT_LT(index, indices.size());
+    if (index >= indices.size()) {
+        return std::nan("");
+    }
+    const int prototype = indices[index];
+    EXPECT_TRUE((prototype >= 0) && ((std::size_t)prototype < prototypes.size()));
+    if ((prototype < 0) || ((std::size_t)prototype >= prototypes.size())) {
+        return std::nan("");
+    }
+    const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(prototypes[(std::size_t)prototype]));
+    EXPECT_TRUE(bool(xformable));
+    PXR_NS::GfMatrix4d transform(1.);
+    bool resets = false;
+    if (!xformable || !xformable.GetLocalTransformation(&transform, &resets, PXR_NS::UsdTimeCode(time))) {
+        return std::nan("");
+    }
+
+    return transform.ExtractTranslation()[0];
+}
+
+// The x of element index of the vector array attribute name of /World/inst at time.
+template <typename Vec>
+double
+elementXOf(const PXR_NS::UsdStageRefPtr& stage,
+           const char* name,
+           std::size_t index,
+           double time)
+{
+    const PXR_NS::UsdAttribute attribute = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")).GetAttribute(PXR_NS::TfToken(name));
+    PXR_NS::VtArray<Vec> values;
+    EXPECT_TRUE(attribute && attribute.Get(&values, PXR_NS::UsdTimeCode(time))) << name;
+    EXPECT_LT(index, values.size()) << name;
+    if (index >= values.size()) {
+        return std::nan("");
+    }
+
+    return values[index][0];
+}
+
+std::vector<double>
+timeSamplesOf(const PXR_NS::UsdStageRefPtr& stage,
+              const char* path,
+              const char* name)
+{
+    std::vector<double> times;
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    EXPECT_TRUE(bool(prim)) << path;
+    if (prim) {
+        prim.GetAttribute(PXR_NS::TfToken(name)).GetTimeSamples(&times);
+    }
+
+    return times;
+}
+
+// Points with a frameoffset attribute, and an id attribute when ids is not empty.
+GeoDetail
+pointsOf(const std::vector<float>& offsets,
+         const std::vector<float>& ids)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)offsets.size());
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        b.setPointPosition(first + (GeoOffset)i, double(i), 0., 0.);
+    }
+    GeoAttributeDesc offsetDesc;
+    offsetDesc.name = "frameoffset";
+    GeoAttribute& offsetAttribute = b.addAttribute(eGeoAttribClassPoint, offsetDesc);
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        offsetAttribute.set<float>((std::size_t)(first + (GeoOffset)i), offsets[i]);
+    }
+    if (!ids.empty()) {
+        GeoAttributeDesc idDesc;
+        idDesc.name = "id";
+        GeoAttribute& idAttribute = b.addAttribute(eGeoAttribClassPoint, idDesc);
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            idAttribute.set<float>((std::size_t)(first + (GeoOffset)i), ids[i]);
+        }
+    }
+
+    return b.finish();
+}
+
+// An instancer of two instances of the animated /World/Proto, with ids when ids is set.
+std::string
+twoInstancesOf(const char* ids)
+{
+    std::ostringstream text;
+    text << "def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n        rel prototypes = </World/Proto>\n"
+         << "        int[] protoIndices = [0, 0]\n        point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n";
+    if (ids) {
+        text << "        int64[] ids = " << ids << "\n";
+    }
+    text << "    }\n    def Xform \"Proto\"\n    {\n"
+         << "        double3 xformOp:translate.timeSamples = {\n            -20: (-20, 0, 0),\n            20: (20, 0, 0),\n        }\n"
+         << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text.str();
+}
 } // anonymous namespace
 
 class USDRetimeInstancesTest
@@ -180,29 +302,57 @@ protected:
         BaseTest::TearDown();
     }
 
-    // A USDRead of a file holding body.
-    NodePtr readUsda(const std::string& body)
+    // A new temporary file path ending in extension, removed after the test.
+    std::string newFile(const std::string& extension)
     {
         static std::atomic<int> counter(0);
         const std::filesystem::path path = std::filesystem::temp_directory_path()
-            / ("usd_retime_instances_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + ".usda");
+            / ("usd_retime_instances_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter++) + extension);
+        _files.push_back(path);
+
+        return path.string();
+    }
+
+    // A USDRead of a file holding body.
+    NodePtr readUsda(const std::string& body)
+    {
+        const std::string path = newFile(".usda");
         {
             std::ofstream file(path);
             file << "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
                  << body;
         }
-        _files.push_back(path);
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         EXPECT_TRUE(bool(node));
         if (node) {
             KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(node->getKnobByName(kUSDReadParamFile));
             EXPECT_TRUE(bool(file));
             if (file) {
-                file->setValue(path.string());
+                file->setValue(path);
             }
         }
 
         return node;
+    }
+
+    // A GeoFile reading detail, connected to the External Geometry input of node.
+    NodePtr connectGeometry(const NodePtr& node,
+                            const GeoDetail& detail)
+    {
+        const std::string path = newFile(".ngeo");
+        geoFileWrite(detail, path);
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOFILE));
+        EXPECT_TRUE(bool(reader));
+        if (reader) {
+            KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(reader->getKnobByName(kGeoFileParamFile));
+            EXPECT_TRUE(bool(file));
+            if (file) {
+                file->setValue(path);
+            }
+            EXPECT_TRUE(node->connectInput(reader, 1));
+        }
+
+        return reader;
     }
 
     NodePtr retime(const NodePtr& input,
@@ -425,4 +575,262 @@ TEST_F(USDRetimeInstancesTest, StaticPrototypesAreNotRetimed)
     for (int index : indices) {
         EXPECT_EQ(0, index);
     }
+}
+
+TEST_F(USDRetimeInstancesTest, StaticProtoIndicesAreWrittenOnce)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(sceneOf(2, true));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frameoffset=10\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(timeSamplesOf(stage, "/World/inst", "protoIndices").empty());
+    const PXR_NS::VtIntArray indices = protoIndicesOf(stage, 12.);
+    ASSERT_EQ(2u, indices.size());
+    EXPECT_EQ(1, indices[0]);
+    EXPECT_EQ(0, indices[1]);
+}
+
+TEST_F(USDRetimeInstancesTest, ProtoIndicesAreSampledWhereTheInputChanges)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda("def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n"
+                            "        rel prototypes = [</World/Proto>, </World/Still>]\n"
+                            "        int[] protoIndices.timeSamples = {\n            1: [0, 1],\n            12: [1, 0],\n        }\n"
+                            "        point3f[] positions = [(0, 0, 0), (1, 0, 0)]\n    }\n"
+                            "    def Xform \"Proto\"\n    {\n"
+                            "        double3 xformOp:translate.timeSamples = {\n            -20: (-20, 0, 0),\n            20: (20, 0, 0),\n        }\n"
+                            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                            "    def Sphere \"Still\"\n    {\n    }\n}\n");
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frameoffset=10\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const std::vector<double> times = timeSamplesOf(stage, "/World/inst", "protoIndices");
+    ASSERT_EQ(2u, times.size());
+    EXPECT_DOUBLE_EQ(1., times[0]);
+    EXPECT_DOUBLE_EQ(12., times[1]);
+    const PXR_NS::VtIntArray first = protoIndicesOf(stage, 1.);
+    ASSERT_EQ(2u, first.size());
+    EXPECT_EQ(2, first[0]);
+    EXPECT_EQ(1, first[1]);
+    const PXR_NS::VtIntArray later = protoIndicesOf(stage, 12.);
+    ASSERT_EQ(2u, later.size());
+    EXPECT_EQ(1, later[0]);
+    EXPECT_EQ(0, later[1]);
+    EXPECT_NEAR(-9., prototypeXOf(stage, 0, 1.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, PositionsAreSampledOnlyWhereTheyCanChange)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda("def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n"
+                            "        rel prototypes = </World/Proto>\n        int[] protoIndices = [0, 0]\n"
+                            "        point3f[] positions.timeSamples = {\n            0: [(0, 0, 0), (100, 0, 0)],\n"
+                            "            10: [(10, 0, 0), (110, 0, 0)],\n        }\n    }\n"
+                            "    def Sphere \"Proto\"\n    {\n    }\n}\n");
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setBool(node, kUSDRetimeInstancesParamRetimeTransforms, true);
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frameoffset=5\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const std::vector<double> times = timeSamplesOf(stage, "/World/inst", "positions");
+    const std::vector<double> expected = { 1., 5., 10., 15. };
+    EXPECT_EQ(expected, times);
+    EXPECT_NEAR(2., elementXOf<PXR_NS::GfVec3f>(stage, "positions", 0, 7.), 1e-5);
+    EXPECT_NEAR(107., elementXOf<PXR_NS::GfVec3f>(stage, "positions", 1, 7.), 1e-5);
+    EXPECT_NEAR(0., elementXOf<PXR_NS::GfVec3f>(stage, "positions", 0, 3.), 1e-5);
+    EXPECT_NEAR(10., elementXOf<PXR_NS::GfVec3f>(stage, "positions", 0, 20.), 1e-5);
+}
+
+TEST_F(USDRetimeInstancesTest, TimeScaleScalesVelocitiesAndAccelerations)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda("def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n"
+                            "        rel prototypes = </World/Proto>\n        int[] protoIndices = [0]\n"
+                            "        point3f[] positions.timeSamples = {\n            0: [(0, 0, 0)],\n            10: [(10, 0, 0)],\n        }\n"
+                            "        vector3f[] velocities.timeSamples = {\n            0: [(1, 0, 0)],\n            10: [(3, 0, 0)],\n        }\n"
+                            "        vector3f[] accelerations = [(4, 0, 0)]\n    }\n"
+                            "    def Sphere \"Proto\"\n    {\n    }\n}\n");
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setBool(node, kUSDRetimeInstancesParamRetimeTransforms, true);
+    setBool(node, kUSDRetimeInstancesParamUseTimeScale, true);
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> timescale=2\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(5., elementXOf<PXR_NS::GfVec3f>(stage, "positions", 0, 10.), 1e-5);
+    EXPECT_NEAR(1., elementXOf<PXR_NS::GfVec3f>(stage, "velocities", 0, 10.), 1e-5);
+    EXPECT_NEAR(0.75, elementXOf<PXR_NS::GfVec3f>(stage, "velocities", 0, 5.), 1e-5);
+    EXPECT_NEAR(1., elementXOf<PXR_NS::GfVec3f>(stage, "accelerations", 0, 10.), 1e-5);
+    EXPECT_TRUE(timeSamplesOf(stage, "/World/inst", "accelerations").empty());
+}
+
+TEST_F(USDRetimeInstancesTest, ExplicitFrameHoldsTheFrameItNames)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(sceneOf(2, true));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamRetimeMethod, "explicitFrame");
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frame=5\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(5., prototypeXOf(stage, 0, 1.), 1e-9);
+    EXPECT_NEAR(5., prototypeXOf(stage, 0, 10.), 1e-9);
+    EXPECT_NEAR(5., prototypeXOf(stage, 0, 24.), 1e-9);
+    EXPECT_NEAR(10., prototypeXOf(stage, 1, 10.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, NativeReferenceKeepsTheAssetTimeCodesPerSecond)
+{
+    setProjectRange(1, 48);
+    const std::string asset = newFile(".usda");
+    {
+        std::ofstream file(asset);
+        file << "#usda 1.0\n(\n    defaultPrim = \"Asset\"\n    timeCodesPerSecond = 48\n)\n"
+             << "def Xform \"Asset\"\n{\n"
+             << "    double3 xformOp:translate.timeSamples = {\n        0: (0, 0, 0),\n        96: (96, 0, 0),\n    }\n"
+             << "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n";
+    }
+    NodePtr read = readUsda("def Xform \"World\"\n{\n    def Xform \"a\" (\n        prepend references = @" + asset + "@\n    )\n    {\n    }\n}\n");
+    NodePtr node = retime(read, "/World/a");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamType, "nativeInstances");
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/a frameoffset=10\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/a")));
+    ASSERT_TRUE(bool(xformable));
+    PXR_NS::GfMatrix4d transform(1.);
+    bool resets = false;
+    ASSERT_TRUE(xformable.GetLocalTransformation(&transform, &resets, PXR_NS::UsdTimeCode(34.)));
+    EXPECT_NEAR(48., transform.ExtractTranslation()[0], 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, ExternalGeometryMatchesByIndex)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(twoInstancesOf("[7, 3]"));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamRetimeUsing, "externalGeometry");
+    connectGeometry(node, pointsOf({ 10.f, 0.f }, { 3.f, 7.f }));
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(-9., prototypeXOf(stage, 0, 1.), 1e-9);
+    EXPECT_NEAR(1., prototypeXOf(stage, 1, 1.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, ExternalGeometryMatchesByTheInstanceIds)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(twoInstancesOf("[7, 3]"));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamRetimeUsing, "externalGeometry");
+    setBool(node, kUSDRetimeInstancesParamMatchById, true);
+    connectGeometry(node, pointsOf({ 10.f, 0.f }, { 3.f, 7.f }));
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(1., prototypeXOf(stage, 0, 1.), 1e-9);
+    EXPECT_NEAR(-9., prototypeXOf(stage, 1, 1.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, MatchByIdFallsBackToTheIndexWithoutIds)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(twoInstancesOf(nullptr));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDRetimeInstancesParamRetimeUsing, "externalGeometry");
+    setBool(node, kUSDRetimeInstancesParamMatchById, true);
+    connectGeometry(node, pointsOf({ 10.f, 0.f }, { 0.f, 1.f }));
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(-9., prototypeXOf(stage, 0, 1.), 1e-9);
+    EXPECT_NEAR(1., prototypeXOf(stage, 1, 1.), 1e-9);
+}
+
+TEST_F(USDRetimeInstancesTest, AnUnreadableInstanceValuesLineIsAnError)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(sceneOf(2, true));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "# offsets\n/World/inst<0> frameoffset=ten\n");
+
+    ScenePayload payload;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), SceneEvaluationContext()), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("Line 2 of Instance Values")) << error;
+}
+
+TEST_F(USDRetimeInstancesTest, RandomOffsetsFollowTheInstanceIds)
+{
+    setProjectRange(1, 24);
+    const auto offsetOfLast = [this](const char* ids,
+                                     int count) {
+        std::ostringstream text;
+        text << "def Xform \"World\"\n{\n    def PointInstancer \"inst\"\n    {\n        rel prototypes = </World/Proto>\n"
+             << "        int[] protoIndices = [" << (count == 3 ? "0, 0, 0" : "0, 0") << "]\n"
+             << "        point3f[] positions = [" << (count == 3 ? "(0, 0, 0), (1, 0, 0), (2, 0, 0)" : "(0, 0, 0), (2, 0, 0)") << "]\n"
+             << "        int64[] ids = " << ids << "\n    }\n    def Xform \"Proto\"\n    {\n"
+             << "        double3 xformOp:translate.timeSamples = {\n            -40: (-40, 0, 0),\n            40: (40, 0, 0),\n        }\n"
+             << "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+        NodePtr read = readUsda(text.str());
+        NodePtr node = retime(read, "/World/inst");
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return std::nan("");
+        }
+        setChoice(node, kUSDRetimeInstancesParamRetimeUsing, "randomValues");
+        setInt(node, kUSDRetimeInstancesParamFrameOffsetVariations, 24);
+        setDouble(node, kUSDRetimeInstancesParamFrameOffsetMin, 1.);
+        setDouble(node, kUSDRetimeInstancesParamFrameOffsetMax, 24.);
+        const PXR_NS::UsdStageRefPtr stage = composed(node);
+        EXPECT_TRUE(bool(stage));
+
+        return stage ? 1. - prototypeXOf(stage, (std::size_t)count - 1, 1.) : std::nan("");
+    };
+    const double withAll = offsetOfLast("[10, 11, 12]", 3);
+    const double withoutOne = offsetOfLast("[10, 12]", 2);
+    EXPECT_GE(withAll, 1.);
+    EXPECT_DOUBLE_EQ(withAll, withoutOne);
+}
+
+TEST_F(USDRetimeInstancesTest, UnchangedInputsAreNotReadAgain)
+{
+    setProjectRange(1, 24);
+    NodePtr read = readUsda(sceneOf(2, true));
+    NodePtr node = retime(read, "/World/inst");
+    ASSERT_TRUE(bool(node));
+    const std::shared_ptr<USDRetimeInstances> effect = std::dynamic_pointer_cast<USDRetimeInstances>(node->getEffectInstance());
+    ASSERT_TRUE(bool(effect));
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frameoffset=10\n");
+
+    ASSERT_TRUE(bool(composed(node)));
+    const U64 first = effect->getReadCount();
+    EXPECT_GE(first, 1u);
+    ASSERT_TRUE(bool(composed(node)));
+    EXPECT_EQ(first, effect->getReadCount());
+    setString(node, kUSDRetimeInstancesParamInstanceValues, "/World/inst<0> frameoffset=4\n");
+    const PXR_NS::UsdStageRefPtr changed = composed(node);
+    ASSERT_TRUE(bool(changed));
+    EXPECT_EQ(first + 1, effect->getReadCount());
+    EXPECT_NEAR(-3., prototypeXOf(changed, 0, 1.), 1e-9);
 }

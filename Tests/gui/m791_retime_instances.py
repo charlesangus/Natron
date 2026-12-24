@@ -4,7 +4,7 @@ in Storm and in Cycles.
 Graph: USDRead of a generated stage (a long-lens camera, a dome light, and a point instancer of six
 instances of one thin blade with a yellow UsdPreviewSurface, whose scale and rotation are animated over
 a 24 frame loop) into
-USDRetimeInstances (Retime Using Random Values, 24 frame offsets from 0 to 23, time scale fixed at 1)
+USDRetimeInstances (Retime Using Random Values, 24 frame offsets from 0 to 23, Use Time Scale off)
 into USDRenderSettings (renderer under test, 960x360) into USDRender, with a Write on the USDRender.
 Where the instances' blades sit in the picture is known from the camera, so each instance has a
 column of the image to itself, wide enough that a blade leaning its furthest stays inside it.
@@ -14,12 +14,12 @@ Checks:
     prototype, a RetimedPrototypes group of copies, and protoIndices that use at least 3 distinct
     prototypes (this localises a failure that the pixel checks only report as "all in step");
   - per renderer (one missing from the Default Renderer menu fails, as does one that writes no image),
-    on the rendered pixels, a blade being the pixels that differ from the border colour:
+    on the rendered pixels, a blade being the pixels that differ from the border colour, and two
+    columns differing at a blade pixel of one that has no blade pixel of the other within EDGE_SLACK
+    pixels, so antialiased edges falling a fraction of a pixel apart do not count:
       without the node (the USDRenderSettings fed by the USDRead) at frame 13: every column holds a
         blade and no two columns differ by more than SAME_TOLERANCE pixels, since every instance is in
         step;
-    two columns differ at a blade pixel of one that has no blade pixel of the other within
-    EDGE_SLACK pixels, so antialiased edges falling a fraction of a pixel apart do not count;
       with the node at frames 1 and 13: every column holds a blade, at least half of the pairs of
         columns differ by DIFFER_MIN pixels or more, and the most different pair by MIN_SPREAD or more,
         since the instances are in different phases.
@@ -187,7 +187,7 @@ try:
 
     knobs = {}
     for name in ("type", "instances", "retimeUsing", "frameOffsetMin", "frameOffsetMax", "frameOffsetVariations",
-                 "frameOffsetSeed", "timeScaleMin", "timeScaleMax", "timeScaleVariations"):
+                 "frameOffsetSeed"):
         knobs[name] = retime.getParam(name)
         require(knobs[name] is not None, "USDRetimeInstances has a %s parameter" % name)
     options = [str(o) for o in knobs["retimeUsing"].getOptions()]
@@ -199,9 +199,6 @@ try:
     knobs["frameOffsetMax"].setValue(float(LOOP_FRAMES - 1))
     knobs["frameOffsetVariations"].setValue(LOOP_FRAMES)
     knobs["frameOffsetSeed"].setValue(SEED)
-    knobs["timeScaleMin"].setValue(1.0)
-    knobs["timeScaleMax"].setValue(1.0)
-    knobs["timeScaleVariations"].setValue(1)
 
     require(retime.connectInput(0, read), "connect the USDRetimeInstances to the USDRead")
     require(settings.connectInput(0, retime), "connect the USDRenderSettings to the USDRetimeInstances")

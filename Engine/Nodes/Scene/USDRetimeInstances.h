@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
@@ -137,6 +139,9 @@ public:
 
     virtual ~USDRetimeInstances();
 
+    // How many times the instances were read from a stage, for tests.
+    U64 getReadCount() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -151,6 +156,9 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void refreshEnabledKnobs();
+
+    // What was last read of the inputs; defined in USDRetimeInstances.cpp.
+    struct ReadCache;
 
     PrimSelector _instances;
     KnobChoiceWPtr _type;
@@ -186,6 +194,7 @@ private:
     KnobStringWPtr _explicitFrameAttribute;
     KnobStringWPtr _explicitFramePrimvar;
     PrimPatternCache _matches;
+    std::unique_ptr<ReadCache> _readCache;
 };
 
 NATRON_NAMESPACE_EXIT

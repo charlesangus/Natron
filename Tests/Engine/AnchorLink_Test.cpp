@@ -7,6 +7,7 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -331,4 +332,91 @@ TEST_F(AnchorLinkTest, AnAnchorWithoutAnInputWarnsNothingAndADisconnectedLinkSay
 
     ASSERT_TRUE(connect(anchor, link));
     EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ADuplicateAnchorNameIsRefusedAndTheNameKept)
+{
+    NodePtr first = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr second = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    first->setScriptName("Plate");
+    ASSERT_EQ(std::string("Plate"), first->getLabel_mt_safe());
+
+    const std::string before = second->getLabel_mt_safe();
+    EXPECT_THROW(second->setScriptName("Plate"), std::runtime_error);
+    EXPECT_EQ(before, second->getLabel_mt_safe());
+    EXPECT_EQ(std::string("Plate"), first->getLabel_mt_safe());
+}
+
+TEST_F(AnchorLinkTest, ANewAnchorAdoptsTheOrphanedLinksOfTheSameName)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    const std::string oldId = stringKnob(anchor, kAnchorParamAnchorId);
+
+    anchor->deactivate();
+    ASSERT_TRUE(link->getRealInput(0) == nullptr);
+
+    NodePtr replacement = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(replacement, nullptr);
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    replacement->setScriptName("Plate");
+    ASSERT_EQ(std::string("Plate"), replacement->getLabel_mt_safe());
+
+    const std::string newId = stringKnob(replacement, kAnchorParamAnchorId);
+    ASSERT_FALSE(newId.empty());
+    EXPECT_NE(oldId, newId);
+    EXPECT_EQ(replacement, link->getRealInput(0));
+    EXPECT_EQ(newId, stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_FALSE(link->hasPersistentMessage());
+
+    replacement->deactivate();
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_TRUE(link->hasPersistentMessage());
+    EXPECT_EQ(std::string("Plate"), stringKnob(link, kLinkParamAnchorName));
+}
+
+TEST_F(AnchorLinkTest, AnAnchorInAnotherGroupAdoptsNothing)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    anchor->deactivate();
+
+    NodePtr groupNode = createAtRoot(PLUGINID_NATRON_GROUP);
+    ASSERT_NE(groupNode, nullptr);
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance());
+    ASSERT_NE(group, nullptr);
+    NodePtr inner = createIn(PLUGINID_NATRON_ANCHOR, group);
+    ASSERT_NE(inner, nullptr);
+    inner->setScriptName("Plate");
+    ASSERT_EQ(std::string("Plate"), inner->getLabel_mt_safe());
+
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+}
+
+TEST_F(AnchorLinkTest, ARenamedAnchorAdoptsTheOrphanedLinksOfTheNewName)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    anchor->deactivate();
+
+    NodePtr other = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(other, nullptr);
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    other->setScriptName("Plate");
+    EXPECT_EQ(other, link->getRealInput(0));
+    EXPECT_EQ(stringKnob(other, kAnchorParamAnchorId), stringKnob(link, kAnchorParamAnchorId));
 }

@@ -69,8 +69,13 @@ public:
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
 
+    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
+
+private:
+    void adoptOrphanedLinks();
 };
 
 NATRON_NAMESPACE_EXIT

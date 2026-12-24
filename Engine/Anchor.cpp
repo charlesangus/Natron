@@ -10,6 +10,9 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -44,6 +47,40 @@ Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
 
     if (id && id->getValue().empty()) {
         id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    }
+    adoptOrphanedLinks();
+}
+
+void
+Anchor::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    adoptOrphanedLinks();
+}
+
+void
+Anchor::adoptOrphanedLinks()
+{
+    const NodePtr self = getNode();
+    const NodeCollectionPtr group = self->getGroup();
+
+    // A load restores the saved connections itself, and an orphan saved as such stays one.
+    if (!group || !self->isActivated() || self->getApp()->getProject()->isLoadingProject()) {
+        return;
+    }
+
+    const std::string name = self->getLabel_mt_safe();
+    // The group is edited while it is walked, so the walk is over a copy.
+    const NodesList nodes = group->getNodes();
+
+    for (const NodePtr& candidate : nodes) {
+        if ((candidate == self) || !candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_LINK) || candidate->getRealInput(0)) {
+            continue;
+        }
+        KnobStringPtr linkName = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kLinkParamAnchorName));
+        if (!linkName || (linkName->getValue() != name)) {
+            continue;
+        }
+        group->connectNodes(0, self, candidate);
     }
 }
 

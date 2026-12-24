@@ -1120,6 +1120,7 @@ future core work has solid ground to build on.
 | M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
 | M1057 | Anamorphic Chief Ray Search On The GPU | todo | M478 | natron-executor-networked-1 | E24 |  |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | doing | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
+| M1059 | SplineWarp Warp Page Fits | todo |  |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
 
 # Epics
 

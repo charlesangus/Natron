@@ -919,6 +919,23 @@ public:
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
+    /**
+     * @brief An image drawn behind the scene while looking through a camera: format fills the
+     * camera's film window across, its pixels pixelAspect wide, and buffer holds window, rows
+     * bottom-up, unpremultiplied. Graded as rendered pixels are, with the viewer's gain but not the
+     * camera's exposure, and put over the background at opacity.
+     **/
+    struct PlateImage {
+        std::shared_ptr<const LiveTextureBuffer> buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        double opacity = 1.;
+    };
+
+    // From the next render() on; an empty buffer draws no plate.
+    void setPlate(const PlateImage& plate);
+
     // The ground grid, drawn over the scene by default.
     void setShowGrid(bool show);
 

@@ -1,6 +1,6 @@
 """ColorWarp pins in the real application: a click in the viewer adds a pin on the colour under
 the pointer, a drag moves it, Delete removes the selected pin, a right-click on a pin removes that
-pin, and the global mode's C stroke pushes the selected pin's target. In the global mode Ctrl+Down,
+pin, and the Edit Mode's C stroke pushes the selected pin's target. In the Edit Mode Ctrl+Down,
 Ctrl+Up and Ctrl-scroll step through the selected pin's target, strength and falloff before the
 other knobs, and a stroke on strength or falloff changes that value. Each edit is one undo step,
 and redo puts it back.
@@ -10,7 +10,7 @@ is added with a viewer click and two through the pins parameter's Python API. Th
 with Ctrl+E over the pin list and a C stroke, which has to change the viewer's colour, then pressed
 off its centre in the viewer without moving, which has to leave it, and dragged by a known amount,
 which it has to follow; the third is selected and deleted with Delete. The first is then stepped
-through in the global mode, its strength and falloff stroked, and last it is removed with a
+through in the Edit Mode, its strength and falloff stroked, and last it is removed with a
 right-click, while a right-click away from every pin still opens the viewer's menu. Saves a
 screenshot of every step.
 
@@ -32,7 +32,7 @@ SETTLE_MS = 500
 RENDER_MS = 1500
 STROKE_MS = 300
 # The X server delivers the move from QCursor.setPos() asynchronously; a buttonless real move
-# arriving after a synthetic press would end the global mode stroke before it starts.
+# arriving after a synthetic press would end the Edit Mode stroke before it starts.
 POINTER_SETTLE_MS = 300
 DRAG_STEPS = 12
 DRAG_BY = (120, -60)  # viewer pixels: right and up
@@ -306,24 +306,24 @@ try:
         tree = pin_list(warp)
         check(tree is not None and tree.topLevelItemCount() == 3, "the pin list shows three pins")
 
-        gt.section("push-with-global-mode")
+        gt.section("push-with-Edit Mode")
         pins.setSelectedPin(0)
         yield ("sleep", SETTLE_MS)
         before = target_of(pins, 0)
         tree = pin_list(warp)
         require(tree is not None, "found the pin list to hover")
-        require(engage_over(tree.viewport()), "Ctrl+E over the pin list engages the global mode")
+        require(engage_over(tree.viewport()), "Ctrl+E over the pin list engages the Edit Mode")
         report("NOTE the HUD names %r" % (hud_knob(),))
         send_key(Qt.Key_C)
         yield ("sleep", SETTLE_MS)
-        gt.shot("m458-global-mode.png")
+        gt.shot("m458-Edit Mode.png")
         yield from stroke(60, -30)
         pushed = target_of(pins, 0)
         check(pushed != before, "a C stroke pushes the selected pin's target (%r -> %r)" % (before, pushed))
         check(target_of(pins, 1) == (0.2, 0.3, 0.6), "the other pins keep their targets")
         send_key(Qt.Key_Escape)
         yield ("sleep", RENDER_MS)
-        check(not engaged(), "Esc leaves the global mode")
+        check(not engaged(), "Esc leaves the Edit Mode")
         pushed_colour = viewer_colour()
         check(not near(pushed_colour, untouched), "the pushed target changes the viewer (%r -> %r)" % (untouched, pushed_colour))
         gt.shot("m458-pushed.png")
@@ -345,7 +345,7 @@ try:
         report("NOTE pin %r strength %r falloff %r" % (name, strength_before, falloff_before))
         tree = pin_list(warp)
         require(tree is not None, "found the pin list to hover")
-        require(engage_over(tree.viewport()), "Ctrl+E over the pin list engages the global mode again")
+        require(engage_over(tree.viewport()), "Ctrl+E over the pin list engages the Edit Mode again")
         ok = yield hud_is(name + " Target")
         check(ok, "the HUD starts on the pin's target (%r)" % (hud_knob(),))
         send_key(Qt.Key_Down, Qt.ControlModifier)
@@ -389,7 +389,7 @@ try:
         check(ok, "Ctrl-scroll down enters the pins on the target (%r)" % (hud_knob(),))
         send_key(Qt.Key_Escape)
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves the global mode")
+        check(not engaged(), "Esc leaves the Edit Mode")
         undo_redo(False)
         ok = yield ("until", lambda: abs(pins.getPinFalloff(0, app.timelineGetTime()) - falloff_before) < 1e-9, POLL_TIMEOUT_S)
         check(ok, "one undo puts the falloff back (%r)" % (pins.getPinFalloff(0, app.timelineGetTime()),))

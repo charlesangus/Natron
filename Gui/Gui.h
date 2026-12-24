@@ -837,7 +837,7 @@ public Q_SLOTS:
      * @brief Ctrl+E, application-wide: exits the global colour trackball mode if it is
      * engaged, else resolves and engages its target, or does nothing when there is none.
      **/
-    void onColorTrackballActionTriggered();
+    void onEditModeActionTriggered();
 
     void onUserCommandTriggered();
 

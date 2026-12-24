@@ -1,4 +1,4 @@
-"""A GUI test of the panel's knob edit mode: the header pencil and the right-click "Edit parameters"
+"""A GUI test of the panel's knob edit mode: the header pencil and the right-click "Knob Edit Mode"
 entry toggle it, user knobs are selectable in it and built-in knobs are not, and a node whose
 parameters can't be edited has both entries disabled. Driven by Tests/gui/run-gui-test.sh.
 
@@ -28,7 +28,7 @@ from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 
-EDIT_ITEM = "Edit parameters"
+EDIT_ITEM = "Knob Edit Mode"
 
 # Wrappers of the clicked widgets and of the popups are kept for the run: PySide marks a widget's
 # child wrappers deleted once a temporary wrapper of the widget is collected.
@@ -173,7 +173,7 @@ def steps():
           "the editor's menu has %r enabled and checked (entries %r)" % (EDIT_ITEM, seen["entries"]))
     gt.require(seen["chosen"], "chose %r from the editor's menu" % EDIT_ITEM)
     ok = yield ("until", lambda: not cm.is_editing(blur), 5.0)
-    check(ok, "Edit parameters turns edit mode off")
+    check(ok, "Knob Edit Mode turns edit mode off")
     check(not cm.pencil(blur).isChecked(), "the pencil follows the menu entry")
     check(not palette_visible(blur), "the palette is gone after leaving edit mode")
     check(cm.param(blur, "float1") is not None, "the user float survives leaving edit mode")
@@ -183,7 +183,7 @@ def steps():
           "the panel's menu has %r enabled and unchecked outside edit mode (entries %r)" % (EDIT_ITEM, seen["entries"]))
     gt.require(seen["chosen"], "chose %r from the panel's menu" % EDIT_ITEM)
     ok = yield ("until", lambda: cm.is_editing(blur), 5.0)
-    check(ok, "Edit parameters turns edit mode back on")
+    check(ok, "Knob Edit Mode turns edit mode back on")
     cm.set_editing(blur, False)
     ok = yield ("until", lambda: not cm.is_editing(blur), 5.0)
     check(ok, "the pencil turns edit mode off")
@@ -257,7 +257,7 @@ def steps():
     yield ("sleep", 300)
     cm.toggle_from_menu(blur)
     yield ("sleep", 300)
-    check(not cm.is_editing(blur), "Edit parameters does nothing on that node")
+    check(not cm.is_editing(blur), "Knob Edit Mode does nothing on that node")
     gt.shot("m373_edit_not_editable.png")
 
 

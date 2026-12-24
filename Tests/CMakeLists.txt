@@ -170,8 +170,8 @@ set(Tests_SOURCES
     VolumeWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
-    GlobalModeKind_Test.cpp
-    GlobalModeStroke_Test.cpp
+    EditModeKind_Test.cpp
+    EditModeStroke_Test.cpp
     GpuContext_Test.cpp
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
@@ -544,7 +544,7 @@ set(GuiTests_SOURCES
     ColorKnobUndoMerge_Test.cpp
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
-    ColorTrackballGlobalMode_Test.cpp
+    EditModeController_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
@@ -560,7 +560,7 @@ set(GuiTests_SOURCES
     GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GeoTransformHandles_Test.cpp
-    GlobalModeTargeting_Test.cpp
+    EditModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
@@ -609,11 +609,11 @@ set(GuiTests_SOURCES
     TabMenuBridge_Test.cpp
     TextRenderer_Test.cpp
     ThemedIcon_Test.cpp
-    TransformGroupGlobalModeTarget_Test.cpp
+    TransformGroupEditModeTarget_Test.cpp
     UndoHistory_Test.cpp
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
-    ValueKnobGlobalModeTarget_Test.cpp
+    ValueKnobEditModeTarget_Test.cpp
     VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp

@@ -222,8 +222,8 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionCloseTab "closeTab"
 #define kShortcutDescActionCloseTab "Close Tab"
 
-#define kShortcutIDActionColorTrackball "colorTrackball"
-#define kShortcutDescActionColorTrackball "Engage Global Mode on the Hovered or Last-Touched Knob"
+#define kShortcutIDActionEditMode "editMode"
+#define kShortcutDescActionEditMode "Edit Mode on the Selected, Hovered or Last-Touched Knob"
 
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"

@@ -395,7 +395,7 @@ KnobGuiValue::removeSpecificGui()
 }
 
 QWidget*
-KnobGuiValue::getGlobalModeRowWidget() const
+KnobGuiValue::getEditModeRowWidget() const
 {
     return _imp->container;
 }
@@ -406,7 +406,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     connectKnobSignalSlots();
 
     _imp->container = new QWidget( layout->parentWidget() );
-    _imp->container->setProperty(globalModeKnobTouchTagPropertyName(), QVariant::fromValue(QPointer<KnobGui>(this)));
+    _imp->container->setProperty(editModeKnobTouchTagPropertyName(), QVariant::fromValue(QPointer<KnobGui>(this)));
     QHBoxLayout* containerLayout = new QHBoxLayout(_imp->container);
 
     containerLayout->setContentsMargins(0, 0, 0, 0);

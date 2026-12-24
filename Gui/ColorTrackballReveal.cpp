@@ -113,31 +113,31 @@ colorTrackballRevealPosition(const QPoint& centre,
 }
 
 ColorTrackballRevealLabels
-colorTrackballRevealDirectionLabels(ColorGlobalModeEnum mode)
+colorTrackballRevealDirectionLabels(ColorEditModeEnum mode)
 {
     // U+2212 MINUS SIGN, not a hyphen.
     const QString minus = QString(QChar(0x2212));
     ColorTrackballRevealLabels labels;
 
     switch (mode) {
-    case eColorGlobalModeS:
+    case eColorEditModeS:
         labels.right = QString::fromUtf8("+") + revealText("Hue");
         labels.left = minus + revealText("Hue");
         labels.top = QString::fromUtf8("+") + revealText("Sat");
         labels.bottom = minus + revealText("Sat");
         break;
-    case eColorGlobalModeT:
+    case eColorEditModeT:
         // Tint is positive toward magenta, and a drag up raises it.
         labels.right = revealText("Warmer");
         labels.left = revealText("Cooler");
         labels.top = revealText("Less green");
         labels.bottom = revealText("Greener");
         break;
-    case eColorGlobalModeV:
+    case eColorEditModeV:
         labels.right = labels.top = QString::fromUtf8("+") + revealText("Val");
         labels.left = labels.bottom = minus + revealText("Val");
         break;
-    case eColorGlobalModeC:
+    case eColorEditModeC:
         break;
     }
 
@@ -145,32 +145,32 @@ colorTrackballRevealDirectionLabels(ColorGlobalModeEnum mode)
 }
 
 QPointF
-colorTrackballRevealDiscPuck(ColorGlobalModeEnum mode,
+colorTrackballRevealDiscPuck(ColorEditModeEnum mode,
                              ColorKnobRoleEnum role,
                              double strokeDx,
                              double strokeDy,
                              const TrackballRates& rates)
 {
     switch (mode) {
-    case eColorGlobalModeS: {
+    case eColorEditModeS: {
         SliderRange hue = sliderMapping(eColorSliderKindHue, role, rates);
         SliderRange sat = sliderMapping(eColorSliderKindSat, role, rates);
 
         return QPointF(travelAcross(hue, strokeDx * rates.hueDegreesPerPixel), travelAcross(sat, -strokeDy * rates.satPlanePerPixel));
     }
-    case eColorGlobalModeT: {
+    case eColorEditModeT: {
         SliderRange temp = sliderMapping(eColorSliderKindTemp, role, rates);
         SliderRange tint = sliderMapping(eColorSliderKindTint, role, rates);
 
         return QPointF(travelAcross(temp, strokeDx * tempRatePerPixel(rates, role)), travelAcross(tint, -strokeDy * tintRatePerPixel(rates, role)));
     }
-    case eColorGlobalModeV: {
+    case eColorEditModeV: {
         SliderRange value = sliderMapping(eColorSliderKindValue, role, rates);
         double s = travelAcross(value, (strokeDx - strokeDy) * valueRatePerPixel(rates, role));
 
         return QPointF(s * kInvSqrt2, s * kInvSqrt2);
     }
-    case eColorGlobalModeC:
+    case eColorEditModeC:
         break;
     }
 
@@ -191,8 +191,8 @@ colorTrackballRevealWheelState(ColorKnobRoleEnum role,
     state.anchor = start;
     state.offset = offsetBetween(toPlane(role, basis, start), toPlane(role, basis, live));
     if (!state.offset.valid) {
-        state.offset.x = strokeDx * rates.globalTrackballPlanePerPixel;
-        state.offset.y = -strokeDy * rates.globalTrackballPlanePerPixel;
+        state.offset.x = strokeDx * rates.editModePlanePerPixel;
+        state.offset.y = -strokeDy * rates.editModePlanePerPixel;
         state.offset.valid = true;
     }
 
@@ -205,7 +205,7 @@ ColorTrackballReveal::ColorTrackballReveal()
     , _disc(nullptr)
     , _valueDisc(nullptr)
     , _showingValue(false)
-    , _mode(eColorGlobalModeC)
+    , _mode(eColorEditModeC)
     , _role(eColorKnobRoleGain)
     , _basis(kRec709LumaWeights)
     , _pills()
@@ -271,12 +271,12 @@ ColorTrackballReveal::setKnob(ColorKnobRoleEnum role,
 }
 
 void
-ColorTrackballReveal::setMode(ColorGlobalModeEnum mode)
+ColorTrackballReveal::setMode(ColorEditModeEnum mode)
 {
     _mode = mode;
     _showingValue = false;
     _valueDisc->hide();
-    if (mode == eColorGlobalModeC) {
+    if (mode == eColorEditModeC) {
         _disc->hide();
         _wheel->show();
     } else {
@@ -287,7 +287,7 @@ ColorTrackballReveal::setMode(ColorGlobalModeEnum mode)
 }
 
 void
-ColorTrackballReveal::setValueKind(GlobalModeKindEnum kind)
+ColorTrackballReveal::setValueKind(EditModeKindEnum kind)
 {
     _showingValue = true;
     _wheel->hide();
@@ -383,7 +383,7 @@ ColorTrackballReveal::getModeWidget() const
     if (_showingValue) {
         return _valueDisc;
     }
-    if (_mode == eColorGlobalModeC) {
+    if (_mode == eColorEditModeC) {
         return _wheel;
     }
 
@@ -397,7 +397,7 @@ ColorTrackballReveal::setStroke(const KnobColorValue& start,
                                 double strokeDy,
                                 const TrackballRates& rates)
 {
-    if (_mode == eColorGlobalModeC) {
+    if (_mode == eColorEditModeC) {
         ColorTrackballRevealWheelState state = colorTrackballRevealWheelState(_role, _basis, start, live, strokeDx, strokeDy, rates);
 
         _wheel->setValue(state.anchor);

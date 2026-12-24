@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef NATRON_ENGINE_GLOBALMODESTROKE_H
-#define NATRON_ENGINE_GLOBALMODESTROKE_H
+#ifndef NATRON_ENGINE_EDITMODESTROKE_H
+#define NATRON_ENGINE_EDITMODESTROKE_H
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -30,7 +30,7 @@
 
 #include <vector>
 
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -38,7 +38,7 @@ NATRON_NAMESPACE_ENTER
  * @brief Stroke rates at gear 1 (no modifier held), gathered here so tuning them is not a hunt
  * through widget code. Kinds not listed move by the knob's own increment per pixel.
  **/
-struct GlobalModeValueRates {
+struct EditModeValueRates {
     double translateUnitsPerPixel = 1.0;
     double rotateDegreesPerPixel = 0.25;
     double scaleFractionPerPixel = 0.005;
@@ -47,26 +47,26 @@ struct GlobalModeValueRates {
 /**
  * @brief Every dimension moves together, rather than one locked dimension.
  **/
-const int kGlobalModeLockAll = -1;
+const int kEditModeLockAll = -1;
 
 /**
  * @brief What a stroke edits: the values it starts from, one per dimension (skewX then skewY for
  * a skew stroke, which spans both knobs), each dimension's increment, whether the knob holds
- * integers, and the locked dimension or kGlobalModeLockAll. A lock at or beyond the dimension
+ * integers, and the locked dimension or kEditModeLockAll. A lock at or beyond the dimension
  * count is ignored and every dimension moves.
  **/
-struct GlobalModeValueStrokeSpec {
-    GlobalModeKindEnum kind = eGlobalModeKindGeneric;
+struct EditModeValueStrokeSpec {
+    EditModeKindEnum kind = eEditModeKindGeneric;
     std::vector<double> increments;
     bool isInt = false;
-    int lockDimension = kGlobalModeLockAll;
+    int lockDimension = kEditModeLockAll;
     // A rotate knob whose positive angles turn clockwise, so that the stroke still turns the
     // image counter-clockwise on right-or-up travel.
     bool clockwisePositive = false;
 };
 
 /**
- * @brief One click-drag stroke on a numeric knob, as ColorGlobalModeStroke is for colour: the
+ * @brief One click-drag stroke on a numeric knob, as ColorEditModeStroke is for colour: the
  * accumulated pointer travel is applied to the values the stroke started from rather than step
  * by step, so many small moves land where one big move would and a drag back returns to the
  * start; an integer knob therefore steps by whole units once enough travel has built up. Each
@@ -78,14 +78,14 @@ struct GlobalModeValueStrokeSpec {
  * (lowering a clockwisePositive angle), scale grows by scaleFractionPerPixel compounded per
  * pixel, and size and generic add their increment per pixel. Colour and ineligible kinds leave the start untouched.
  **/
-class GlobalModeValueStroke {
+class EditModeValueStroke {
 public:
-    GlobalModeValueStroke();
+    EditModeValueStroke();
 
     void begin(const std::vector<double>& start);
     void addMove(double dx, double dy, double gearFactor);
 
-    std::vector<double> evaluate(const GlobalModeValueStrokeSpec& spec, const GlobalModeValueRates& rates) const;
+    std::vector<double> evaluate(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates) const;
 
     const std::vector<double>& getStart() const
     {
@@ -111,25 +111,25 @@ private:
 /**
  * @brief The transform-group knob a key switches to. Center drags as translate does.
  **/
-enum GlobalModeGroupMemberEnum {
-    eGlobalModeGroupMemberTranslate,
-    eGlobalModeGroupMemberRotate,
-    eGlobalModeGroupMemberScale,
-    eGlobalModeGroupMemberSkew,
-    eGlobalModeGroupMemberCenter
+enum EditModeGroupMemberEnum {
+    eEditModeGroupMemberTranslate,
+    eEditModeGroupMemberRotate,
+    eEditModeGroupMemberScale,
+    eEditModeGroupMemberSkew,
+    eEditModeGroupMemberCenter
 };
 
-enum GlobalModeValueKeyActionEnum {
-    eGlobalModeValueKeyNone,
-    eGlobalModeValueKeyLockAll,
-    eGlobalModeValueKeyLockDimension,
-    eGlobalModeValueKeySwitchMember
+enum EditModeValueKeyActionEnum {
+    eEditModeValueKeyNone,
+    eEditModeValueKeyLockAll,
+    eEditModeValueKeyLockDimension,
+    eEditModeValueKeySwitchMember
 };
 
-struct GlobalModeValueKeyAction {
-    GlobalModeValueKeyActionEnum action = eGlobalModeValueKeyNone;
-    int dimension = kGlobalModeLockAll;
-    GlobalModeGroupMemberEnum member = eGlobalModeGroupMemberTranslate;
+struct EditModeValueKeyAction {
+    EditModeValueKeyActionEnum action = eEditModeValueKeyNone;
+    int dimension = kEditModeLockAll;
+    EditModeGroupMemberEnum member = eEditModeGroupMemberTranslate;
 };
 
 /**
@@ -138,8 +138,8 @@ struct GlobalModeValueKeyAction {
  * translate/rotate/scale/skew/center, 1/2 lock x/y and A moves both. dimensionCount is the
  * active knob's (2 for skew); a lock at or beyond it maps to none, as does any other key.
  **/
-GlobalModeValueKeyAction classifyGlobalModeValueKey(int key, bool inGroup, int dimensionCount);
+EditModeValueKeyAction classifyEditModeValueKey(int key, bool inGroup, int dimensionCount);
 
 NATRON_NAMESPACE_EXIT
 
-#endif // NATRON_ENGINE_GLOBALMODESTROKE_H
+#endif // NATRON_ENGINE_EDITMODESTROKE_H

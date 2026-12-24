@@ -64,10 +64,10 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-    enum ColorTrackballFeedbackEnum {
-        eColorTrackballFeedbackCrosshairReveal = 0,
-        eColorTrackballFeedbackWidgetCursor,
-        eColorTrackballFeedbackCrosshairOnly
+    enum EditModeFeedbackEnum {
+        eEditModeFeedbackCrosshairReveal = 0,
+        eEditModeFeedbackWidgetCursor,
+        eEditModeFeedbackCrosshairOnly
     };
 
     enum ColorTrackballWheelWidthEnum {
@@ -393,7 +393,7 @@ public:
 
     bool useCursorPositionIncrements() const;
 
-    ColorTrackballFeedbackEnum getColorTrackballFeedback() const;
+    EditModeFeedbackEnum getEditModeFeedback() const;
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
@@ -774,7 +774,7 @@ private:
     KnobBoolPtr _renderOnEditingFinished;
     KnobIntPtr _maxPanelsOpened;
     KnobBoolPtr _useCursorPositionIncrements;
-    KnobChoicePtr _colorTrackballFeedback;
+    KnobChoicePtr _editModeFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
 #ifdef Q_OS_WIN

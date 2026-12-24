@@ -291,9 +291,9 @@ KnobWidgetDnD::startDrag()
 
     QString textThirdLine;
     if (editing && plainDrag) {
-        textThirdLine = tr("Drop it on a panel in edit mode");
+        textThirdLine = tr("Drop it on a panel in Knob Edit Mode");
     } else if (editing) {
-        textThirdLine = tr("Drop it on a parameter's label, or on a panel in edit mode for a copy of the whole parameter");
+        textThirdLine = tr("Drop it on a parameter's label, or on a panel in Knob Edit Mode for a copy of the whole parameter");
     } else if (dragDim == -1) {
         textThirdLine = tr("Drag it to the label of another parameter of the same type");
     } else {

@@ -76,7 +76,7 @@ public:
     const TrackballRates& rates() const;
 
     // A relative drag moves this many range units per pixel (before the gear) when it is
-    // positive, so a slider can share a gesture rate with the wheel locks and the global mode;
+    // positive, so a slider can share a gesture rate with the wheel locks and the Edit Mode;
     // zero or less spreads the range over the track width instead, so the rate follows the size
     // down to the minimum track length, below which it stays at that length's rate.
     void setRelativeRatePerPixel(double unitsPerPixel);

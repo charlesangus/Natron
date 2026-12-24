@@ -35,33 +35,33 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/EditModeKind.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/GlobalModeKind.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Transform/Transform.h"
 
 #include "Gui/ColorAdjustPanel.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
+#include "Gui/EditModeController.h"
 #include "Gui/KnobGuiColor.h"
-#include "Gui/TransformGroupGlobalModeTarget.h"
-#include "Gui/ValueKnobGlobalModeTarget.h"
+#include "Gui/TransformGroupEditModeTarget.h"
+#include "Gui/ValueKnobEditModeTarget.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
-class GlobalModeTargetingTest
-    : public GlobalModeNodeTest {
+class EditModeTargetingTest
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _page.reset(new QWidget());
         new QVBoxLayout(_page.get());
-        _panel.reset(new GlobalModeTestContainer(_page.get()));
+        _panel.reset(new EditModeTestContainer(_page.get()));
 
         _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
         _grade = create(PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
@@ -76,7 +76,7 @@ protected:
         _page.reset();
         _transform.reset();
         _grade.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     // Builds knob's widgets on the page, the way a settings panel lays out one row.
@@ -110,13 +110,13 @@ protected:
     }
 
     std::unique_ptr<QWidget> _page;
-    std::unique_ptr<GlobalModeTestContainer> _panel;
+    std::unique_ptr<EditModeTestContainer> _panel;
     std::vector<KnobGuiPtr> _guis;
     NodePtr _transform;
     NodePtr _grade;
 };
 
-TEST_F(GlobalModeTargetingTest, HoverFindsTheKnobUnderThePointer)
+TEST_F(EditModeTargetingTest, HoverFindsTheKnobUnderThePointer)
 {
     KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
     KnobGuiPtr multiply = buildRow(_grade->getKnobByName(kGradeParamMultiply));
@@ -127,23 +127,23 @@ TEST_F(GlobalModeTargetingTest, HoverFindsTheKnobUnderThePointer)
     KnobGuiValue* translateValue = dynamic_cast<KnobGuiValue*>(translate.get());
     KnobGuiColor* multiplyColor = dynamic_cast<KnobGuiColor*>(multiply.get());
 
-    ASSERT_TRUE(translateValue && translateValue->getGlobalModeRowWidget());
+    ASSERT_TRUE(translateValue && translateValue->getEditModeRowWidget());
     ASSERT_TRUE(multiplyColor && multiplyColor->getAdjustPanel());
 
-    QWidget* translateRow = translateValue->getGlobalModeRowWidget();
+    QWidget* translateRow = translateValue->getEditModeRowWidget();
     QWidget* insideTranslateRow = new QWidget(translateRow);
 
-    EXPECT_EQ(translate.get(), globalModeKnobAt(translateRow));
-    EXPECT_EQ(translate.get(), globalModeKnobAt(insideTranslateRow));
-    EXPECT_EQ(multiply.get(), globalModeKnobAt(multiplyColor->getAdjustPanel()));
-    EXPECT_EQ((KnobGui*)0, globalModeKnobAt(_page.get()));
-    EXPECT_EQ((KnobGui*)0, globalModeKnobAt(0));
+    EXPECT_EQ(translate.get(), editModeKnobAt(translateRow));
+    EXPECT_EQ(translate.get(), editModeKnobAt(insideTranslateRow));
+    EXPECT_EQ(multiply.get(), editModeKnobAt(multiplyColor->getAdjustPanel()));
+    EXPECT_EQ((KnobGui*)0, editModeKnobAt(_page.get()));
+    EXPECT_EQ((KnobGui*)0, editModeKnobAt(0));
 
-    EXPECT_TRUE(isGlobalModeKnob(translate.get()));
-    EXPECT_TRUE(isGlobalModeKnob(multiply.get()));
+    EXPECT_TRUE(isEditModeKnob(translate.get()));
+    EXPECT_TRUE(isEditModeKnob(multiply.get()));
 }
 
-TEST_F(GlobalModeTargetingTest, HoveredKnobEngagesTheRightTarget)
+TEST_F(EditModeTargetingTest, HoveredKnobEngagesTheRightTarget)
 {
     const char* names[] = {
         kTransformNodeParamTranslate,
@@ -159,31 +159,31 @@ TEST_F(GlobalModeTargetingTest, HoveredKnobEngagesTheRightTarget)
     }
 
     KnobGuiPtr skewY = _panel->getKnobGui(_transform->getKnobByName(kTransformNodeParamSkewY));
-    std::shared_ptr<TransformGroupGlobalModeTarget> group = std::dynamic_pointer_cast<TransformGroupGlobalModeTarget>(makeGlobalModeTarget(globalModeKnobAt(dynamic_cast<KnobGuiValue*>(skewY.get())->getGlobalModeRowWidget())));
+    std::shared_ptr<TransformGroupEditModeTarget> group = std::dynamic_pointer_cast<TransformGroupEditModeTarget>(makeEditModeTarget(editModeKnobAt(dynamic_cast<KnobGuiValue*>(skewY.get())->getEditModeRowWidget())));
 
     ASSERT_TRUE(bool(group));
-    EXPECT_EQ(eGlobalModeGroupMemberSkew, group->getMember());
+    EXPECT_EQ(eEditModeGroupMemberSkew, group->getMember());
     // Stepping looks the current knob up by getKnobGui(); reporting skewX here would step back onto skewY forever.
     EXPECT_EQ(skewY.get(), group->getKnobGui());
 
     KnobGuiPtr multiply = buildRow(_grade->getKnobByName(kGradeParamMultiply));
-    std::shared_ptr<GlobalModeTarget> colour = makeGlobalModeTarget(multiply.get());
+    std::shared_ptr<EditModeTarget> colour = makeEditModeTarget(multiply.get());
 
     ASSERT_TRUE(bool(colour));
     EXPECT_EQ(multiply.get(), colour->getKnobGui());
-    EXPECT_FALSE(bool(std::dynamic_pointer_cast<ValueGlobalModeTargetBase>(colour)));
+    EXPECT_FALSE(bool(std::dynamic_pointer_cast<ValueEditModeTargetBase>(colour)));
 }
 
-TEST_F(GlobalModeTargetingTest, CtrlDownStepsFromTheLastColourKnobOntoANumericKnob)
+TEST_F(EditModeTargetingTest, CtrlDownStepsFromTheLastColourKnobOntoANumericKnob)
 {
-    // Every Grade knob in declaration order, filtered as orderedGlobalModeKnobs filters a panel.
+    // Every Grade knob in declaration order, filtered as orderedEditModeKnobs filters a panel.
     const std::vector<KnobIPtr>& knobs = _grade->getEffectInstance()->getKnobs();
     std::vector<KnobGui*> ordered;
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
         KnobGuiPtr gui = buildRow(knobs[i]);
 
-        if (gui && isGlobalModeKnob(gui.get())) {
+        if (gui && isEditModeKnob(gui.get())) {
             ordered.push_back(gui.get());
         }
     }
@@ -214,14 +214,14 @@ TEST_F(GlobalModeTargetingTest, CtrlDownStepsFromTheLastColourKnobOntoANumericKn
     ASSERT_EQ(lastColour + 1, next);
     EXPECT_FALSE(dynamic_cast<KnobGuiColor*>(ordered[next]));
 
-    std::shared_ptr<ValueKnobGlobalModeTarget> value = std::dynamic_pointer_cast<ValueKnobGlobalModeTarget>(makeGlobalModeTarget(ordered[next]));
+    std::shared_ptr<ValueKnobEditModeTarget> value = std::dynamic_pointer_cast<ValueKnobEditModeTarget>(makeEditModeTarget(ordered[next]));
 
     ASSERT_TRUE(bool(value));
     EXPECT_EQ(ordered[next], value->getKnobGui());
     EXPECT_EQ(lastColour, stepColorKnobIndex(infos, next, -1));
 }
 
-TEST_F(GlobalModeTargetingTest, SteppingStaysOnTheEngagedKnobsPage)
+TEST_F(EditModeTargetingTest, SteppingStaysOnTheEngagedKnobsPage)
 {
     const std::vector<KnobIPtr>& knobs = _grade->getEffectInstance()->getKnobs();
     std::vector<KnobGui*> ordered;
@@ -231,7 +231,7 @@ TEST_F(GlobalModeTargetingTest, SteppingStaysOnTheEngagedKnobsPage)
     for (std::size_t i = 0; i < knobs.size(); ++i) {
         KnobGuiPtr gui = buildRow(knobs[i]);
 
-        if (!gui || !isGlobalModeKnob(gui.get())) {
+        if (!gui || !isEditModeKnob(gui.get())) {
             continue;
         }
         ordered.push_back(gui.get());

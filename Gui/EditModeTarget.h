@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Gui_GlobalModeTarget_h
-#define Gui_GlobalModeTarget_h
+#ifndef Gui_EditModeTarget_h
+#define Gui_EditModeTarget_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -48,13 +48,13 @@ struct ColorTrackballHudState;
 struct ColorTrackballRevealLabels;
 
 /**
- * @brief Undoes or redoes on panel's own undo stack, as every global-mode target does between
+ * @brief Undoes or redoes on panel's own undo stack, as every Edit Mode target does between
  * strokes. Does nothing for a null panel.
  **/
-void undoOnGlobalModePanel(DockablePanel* panel, bool redo);
+void undoOnEditModePanel(DockablePanel* panel, bool redo);
 
 /**
- * @brief What the global mode controller (ColorTrackballGlobalMode) drives while engaged: one
+ * @brief What the Edit Mode controller (EditModeController) drives while engaged: one
  * knob, or a group of knobs edited together, with its own stroke maths, keys, hint block legend
  * and reveal graphic. The controller owns everything shared by every kind of target: the event
  * filter, the gearing, the edge warp, the wheel notches, the right-click exit, the HUD and
@@ -63,9 +63,9 @@ void undoOnGlobalModePanel(DockablePanel* panel, bool redo);
  * A target holds its knobs weakly. Once any of getKnobGuis() is destroyed the controller drops
  * the target without calling anything on it.
  **/
-class GlobalModeTarget {
+class EditModeTarget {
 public:
-    virtual ~GlobalModeTarget() { }
+    virtual ~EditModeTarget() { }
 
     /**
      * @brief The knob the target is on: the one stepping moves from and touching records.
@@ -111,7 +111,7 @@ public:
 
     virtual void undoBetweenStrokes(bool redo)
     {
-        undoOnGlobalModePanel(getPanel(), redo);
+        undoOnEditModePanel(getPanel(), redo);
     }
 
     /**
@@ -141,31 +141,31 @@ public:
 
     /**
      * @brief Which part of its knob the target drives, for a knob that offers several (see
-     * GlobalModePartsProvider); 0 otherwise.
+     * EditModePartsProvider); 0 otherwise.
      **/
-    virtual int getGlobalModePart() const
+    virtual int getEditModePart() const
     {
         return 0;
     }
 };
 
 /**
- * @brief A KnobGui the global mode drives in several parts, one target each: stepping to the next
+ * @brief A KnobGui the Edit Mode drives in several parts, one target each: stepping to the next
  * or previous knob goes through its parts in order first, and coming back to it from the knob
  * after it lands on its last part.
  **/
-class GlobalModePartsProvider {
+class EditModePartsProvider {
 public:
-    virtual ~GlobalModePartsProvider() { }
+    virtual ~EditModePartsProvider() { }
 
-    virtual int getGlobalModePartCount() const = 0;
+    virtual int getEditModePartCount() const = 0;
 
     /**
      * @brief The target for part, null when that part has nothing to drive right now.
      **/
-    virtual std::shared_ptr<GlobalModeTarget> makeGlobalModePartTarget(int part) = 0;
+    virtual std::shared_ptr<EditModeTarget> makeEditModePartTarget(int part) = 0;
 };
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Gui_GlobalModeTarget_h
+#endif // Gui_EditModeTarget_h

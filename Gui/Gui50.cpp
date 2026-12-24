@@ -25,38 +25,38 @@
 
 #include "Gui.h"
 
-#include <cassert>
 #include <algorithm> // min, max
-#include <map>
+#include <cassert>
 #include <list>
 #include <locale>
-#include <utility>
+#include <map>
 #include <stdexcept>
+#include <utility>
 
-#include <QtGlobal> // for Q_OS_*
 #include <QDebug>
 #include <QThread>
 #include <QTimer>
+#include <QtGlobal> // for Q_OS_*
 
 #include <QApplication> // qApp
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
-#include <QMimeData>
 #include <QKeyEvent>
+#include <QMimeData>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
-#include <QMenuBar>
-#include <QToolButton>
-#include <QProgressDialog>
+#include <QCheckBox>
 #include <QClipboard>
-#include <QVBoxLayout>
-#include <QTreeWidget>
-#include <QThread>
+#include <QCursor>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QProgressDialog>
 #include <QTabBar>
 #include <QTextEdit>
-#include <QLineEdit>
-#include <QCursor>
-#include <QCheckBox>
+#include <QThread>
+#include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
+#include <QVBoxLayout>
 #ifdef Q_WS_X11
 #include <QX11Info>
 #endif
@@ -77,13 +77,13 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ActionShortcuts.h"
 #include "Gui/AssetGalleryCreate.h"
 #include "Gui/AssetGalleryModel.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ComboBox.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/CurveWidget.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/EditModeController.h"
 #include "Gui/ExportGroupTemplateDialog.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
@@ -113,8 +113,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <ofxImageEffect.h>
 
 #if defined(Q_OS_WIN)
-#include <winuser.h>
 #include <wingdi.h>
+#include <winuser.h>
 #endif
 
 
@@ -997,9 +997,9 @@ Gui::onCloseTabTriggered()
 }
 
 void
-Gui::onColorTrackballActionTriggered()
+Gui::onEditModeActionTriggered()
 {
-    ColorTrackballGlobalMode* mode = ColorTrackballGlobalMode::instanceFor(this);
+    EditModeController* mode = EditModeController::instanceFor(this);
 
     if (mode && mode->isEngaged()) {
         mode->exit();
@@ -1007,18 +1007,18 @@ Gui::onColorTrackballActionTriggered()
         return;
     }
 
-    KnobGui* target = resolveGlobalModeKnob(this, QApplication::widgetAt(QCursor::pos()));
+    KnobGui* target = resolveEditModeKnob(this, QApplication::widgetAt(QCursor::pos()));
 
     if (!target) {
         return;
     }
     if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(target)) {
-        color->engageGlobalMode();
+        color->engageEditMode();
 
         return;
     }
     if (mode) {
-        mode->engage(makeGlobalModeTarget(target));
+        mode->engage(makeEditModeTarget(target));
     }
 }
 

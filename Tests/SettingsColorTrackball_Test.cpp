@@ -50,7 +50,7 @@ struct ChangeCounter {
 TEST_F(BaseTest, ColorTrackballSettingsDefaultToCrosshairRevealAndAThird)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
 
     ASSERT_TRUE(bool(feedback));
@@ -59,7 +59,7 @@ TEST_F(BaseTest, ColorTrackballSettingsDefaultToCrosshairRevealAndAThird)
     EXPECT_EQ((int)Settings::eColorTrackballWheelWidthThird, size->getDefaultValue(0));
     EXPECT_EQ(3u, feedback->getEntries_mt_safe().size());
     EXPECT_EQ(4u, size->getEntries_mt_safe().size());
-    EXPECT_EQ(Settings::eColorTrackballFeedbackCrosshairReveal, settings->getColorTrackballFeedback());
+    EXPECT_EQ(Settings::eEditModeFeedbackCrosshairReveal, settings->getEditModeFeedback());
     EXPECT_EQ(Settings::eColorTrackballWheelWidthThird, settings->getColorTrackballWheelWidth());
     EXPECT_DOUBLE_EQ(1. / 3., settings->getColorTrackballWheelFraction());
 }
@@ -82,7 +82,7 @@ TEST_F(BaseTest, ColorTrackballWheelWidthMapsToItsFraction)
 TEST_F(BaseTest, ColorTrackballSettingsEmitSettingChangedOncePerChange)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
     ASSERT_TRUE(bool(feedback));
     ASSERT_TRUE(bool(size));
@@ -98,10 +98,10 @@ TEST_F(BaseTest, ColorTrackballSettingsEmitSettingChangedOncePerChange)
         }
     });
 
-    feedback->setValue(Settings::eColorTrackballFeedbackWidgetCursor);
+    feedback->setValue(Settings::eEditModeFeedbackWidgetCursor);
     EXPECT_EQ(1, counter.feedback);
     EXPECT_EQ(0, counter.size);
-    EXPECT_EQ(Settings::eColorTrackballFeedbackWidgetCursor, settings->getColorTrackballFeedback());
+    EXPECT_EQ(Settings::eEditModeFeedbackWidgetCursor, settings->getEditModeFeedback());
 
     size->setValue(Settings::eColorTrackballWheelWidthHalf);
     EXPECT_EQ(1, counter.feedback);
@@ -109,14 +109,14 @@ TEST_F(BaseTest, ColorTrackballSettingsEmitSettingChangedOncePerChange)
     EXPECT_EQ(Settings::eColorTrackballWheelWidthHalf, settings->getColorTrackballWheelWidth());
 
     QObject::disconnect(connection);
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairReveal);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairReveal);
     size->setValue(Settings::eColorTrackballWheelWidthThird);
 }
 
 TEST_F(BaseTest, ColorTrackballSettingsRoundTripThroughSaveAndRestore)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobChoicePtr size = settings->getKnobByNameAndType<KnobChoice>("colorTrackballWheelWidth");
     KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
     ASSERT_TRUE(bool(feedback));
@@ -125,21 +125,21 @@ TEST_F(BaseTest, ColorTrackballSettingsRoundTripThroughSaveAndRestore)
     const bool savedEnabled = saveEnabled->getValue();
     saveEnabled->setValue(true);
 
-    feedback->setValue(Settings::eColorTrackballFeedbackWidgetCursor);
+    feedback->setValue(Settings::eEditModeFeedbackWidgetCursor);
     size->setValue(Settings::eColorTrackballWheelWidthFifth);
     std::vector<KnobI*> knobs;
     knobs.push_back(feedback.get());
     knobs.push_back(size.get());
     settings->saveSettings(knobs, false, false);
 
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairReveal);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairReveal);
     size->setValue(Settings::eColorTrackballWheelWidthThird);
     settings->restoreKnobsFromSettings(knobs);
 
-    EXPECT_EQ(Settings::eColorTrackballFeedbackWidgetCursor, settings->getColorTrackballFeedback());
+    EXPECT_EQ(Settings::eEditModeFeedbackWidgetCursor, settings->getEditModeFeedback());
     EXPECT_EQ(Settings::eColorTrackballWheelWidthFifth, settings->getColorTrackballWheelWidth());
 
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairReveal);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairReveal);
     size->setValue(Settings::eColorTrackballWheelWidthThird);
     settings->saveSettings(knobs, false, false);
     saveEnabled->setValue(savedEnabled);
@@ -148,30 +148,30 @@ TEST_F(BaseTest, ColorTrackballSettingsRoundTripThroughSaveAndRestore)
 TEST_F(BaseTest, ColorTrackballCrosshairOnlyIsOffByDefaultAndPersists)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("colorTrackballFeedback");
+    KnobChoicePtr feedback = settings->getKnobByNameAndType<KnobChoice>("editModeFeedback");
     KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
     ASSERT_TRUE(bool(feedback));
     ASSERT_TRUE(bool(saveEnabled));
 
     const std::vector<ChoiceOption> entries = feedback->getEntries_mt_safe();
     ASSERT_EQ(3u, entries.size());
-    EXPECT_EQ(std::string("crosshairOnly"), entries[Settings::eColorTrackballFeedbackCrosshairOnly].id);
-    EXPECT_EQ(std::string("Crosshair only"), entries[Settings::eColorTrackballFeedbackCrosshairOnly].label);
-    EXPECT_NE((int)Settings::eColorTrackballFeedbackCrosshairOnly, feedback->getDefaultValue(0));
+    EXPECT_EQ(std::string("crosshairOnly"), entries[Settings::eEditModeFeedbackCrosshairOnly].id);
+    EXPECT_EQ(std::string("Crosshair only"), entries[Settings::eEditModeFeedbackCrosshairOnly].label);
+    EXPECT_NE((int)Settings::eEditModeFeedbackCrosshairOnly, feedback->getDefaultValue(0));
 
     const bool savedEnabled = saveEnabled->getValue();
     saveEnabled->setValue(true);
 
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairOnly);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairOnly);
     std::vector<KnobI*> knobs;
     knobs.push_back(feedback.get());
     settings->saveSettings(knobs, false, false);
 
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairReveal);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairReveal);
     settings->restoreKnobsFromSettings(knobs);
-    EXPECT_EQ(Settings::eColorTrackballFeedbackCrosshairOnly, settings->getColorTrackballFeedback());
+    EXPECT_EQ(Settings::eEditModeFeedbackCrosshairOnly, settings->getEditModeFeedback());
 
-    feedback->setValue(Settings::eColorTrackballFeedbackCrosshairReveal);
+    feedback->setValue(Settings::eEditModeFeedbackCrosshairReveal);
     settings->saveSettings(knobs, false, false);
     saveEnabled->setValue(savedEnabled);
 }

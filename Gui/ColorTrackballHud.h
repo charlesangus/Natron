@@ -54,7 +54,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The key that selects mode: "C", "S", "T" or "V".
  **/
-QString colorGlobalModeKeyName(ColorGlobalModeEnum mode);
+QString colorEditModeKeyName(ColorEditModeEnum mode);
 
 /**
  * @brief The flags of the trackball's windows that follow or sit by the pointer: a frameless
@@ -63,7 +63,7 @@ QString colorGlobalModeKeyName(ColorGlobalModeEnum mode);
 Qt::WindowFlags colorTrackballFollowCursorWindowFlags();
 
 /**
- * @brief What the global trackball mode's hint block shows, gathered by the controller so the
+ * @brief What the Edit Mode's hint block shows, gathered by the controller so the
  * widget needs no reference to the knob or the node.
  **/
 struct ColorTrackballHudChip {
@@ -75,7 +75,7 @@ struct ColorTrackballHudChip {
 
 struct ColorTrackballHudState {
     QString knobLabel;
-    ColorGlobalModeEnum mode = eColorGlobalModeC;
+    ColorEditModeEnum mode = eColorEditModeC;
     double gear = 1.0;
     /// "First knob." / "Last knob.", or empty.
     QString endOfListMessage;
@@ -154,7 +154,7 @@ QColor colorTrackballHudFill();
 QColor colorTrackballHudEdge();
 
 /**
- * @brief The user's selection colour, which lit keys and the global-mode outlines use.
+ * @brief The user's selection colour, which lit keys and the Edit Mode outlines use.
  **/
 QColor colorTrackballHudAccent();
 
@@ -208,7 +208,7 @@ private:
 };
 
 /**
- * @brief The global trackball mode's hint block: the knob's name, the C, S, T and V keys with
+ * @brief The Edit Mode's hint block: the knob's name, the C, S, T and V keys with
  * the active one filled in the selection colour, the gear hints with the held one lit, the
  * accept and knob-switch keys, a line on how C works in C, and the end-of-list message when
  * set. It sits under the reveal's disc, or in ColorTrackballPointerHud by the pointer while no
@@ -234,7 +234,7 @@ public:
     /**
      * @brief The lit mode key and gear hint (see colorTrackballHudLitGear).
      **/
-    ColorGlobalModeEnum litKey() const { return _state.mode; }
+    ColorEditModeEnum litKey() const { return _state.mode; }
     int litGear() const;
 
     virtual QSize sizeHint() const OVERRIDE FINAL;
@@ -252,7 +252,7 @@ private:
 };
 
 /**
- * @brief The window that follows the pointer while global mode shows no mode graphic: the
+ * @brief The window that follows the pointer while Edit Mode shows no mode graphic: the
  * target's direction pills round the pointer, laid out by colorTrackballPointerBadgeLayout(),
  * with the hint block under the bottom one, or the block alone where no pill has text. Made
  * with colorTrackballFollowCursorWindowFlags(), so it never takes input or focus, and masked
@@ -311,7 +311,7 @@ private:
 /**
  * @brief A WA_TransparentForMouseEvents overlay kept the same size as, and on top of, a window
  * (the application main window, or a FloatingWidget holding the properties bin or a viewer)
- * for as long as the global trackball mode is engaged, painting a 3px border in the user's
+ * for as long as the Edit Mode is engaged, painting a 3px border in the user's
  * selection colour (Settings::getSelectionColor) so the whole window reads as "the trackball
  * mode is live" no matter where the pointer happens to be, since a stroke can start anywhere.
  *

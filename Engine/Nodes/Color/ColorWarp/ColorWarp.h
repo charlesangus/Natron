@@ -80,7 +80,7 @@ struct ColorWarpOp {
         .description = "Warp colours with pins. Each pin maps a source colour to a target colour with a strength; "
                        "colours near a pin move with it, and the move fades with distance in the warp space.\n"
                        "Click the viewer to add a pin on the colour under the pointer, drag a pin to pick another "
-                       "colour, and push the selected pin's target with the colour global mode (Ctrl+E).\n"
+                       "colour, and push the selected pin's target with the colour Edit Mode (Ctrl+E).\n"
                        "Right-click a pin to remove it. Ctrl-scroll or Ctrl-Up/Ctrl-Down steps through the selected "
                        "pin's target, strength and falloff before other knobs.\n"
                        "Show 3D View draws the colour-space view as an inset in the viewer corner chosen by View "

@@ -1830,24 +1830,24 @@ applyEdit(ColorKnobRoleEnum role,
 }
 
 ChromaEditResult
-globalModeEdit(ColorGlobalModeEnum mode,
-               ColorKnobRoleEnum role,
-               const LumaBasis& basis,
-               const KnobColorValue& v,
-               double dx,
-               double dy,
-               double gearFactor,
-               const TrackballRates& rates,
-               double rememberedHueDegrees)
+editModeEdit(ColorEditModeEnum mode,
+             ColorKnobRoleEnum role,
+             const LumaBasis& basis,
+             const KnobColorValue& v,
+             double dx,
+             double dy,
+             double gearFactor,
+             const TrackballRates& rates,
+             double rememberedHueDegrees)
 {
     switch (mode) {
-    case eColorGlobalModeC: {
-        double rate = rates.globalTrackballPlanePerPixel * gearFactor;
+    case eColorEditModeC: {
+        double rate = rates.editModePlanePerPixel * gearFactor;
 
         return translate(role, basis, v, dx * rate, -dy * rate);
     }
 
-    case eColorGlobalModeS: {
+    case eColorEditModeS: {
         ColorEdit hueEdit;
 
         hueEdit.axis = eColorAxisHue;
@@ -1864,7 +1864,7 @@ globalModeEdit(ColorGlobalModeEnum mode,
         return moved.valid ? moved : rotated;
     }
 
-    case eColorGlobalModeT: {
+    case eColorEditModeT: {
         ColorEdit ttEdit;
 
         ttEdit.axis = eColorAxisTempTint;
@@ -1874,7 +1874,7 @@ globalModeEdit(ColorGlobalModeEnum mode,
         return applyEdit(role, basis, v, ttEdit, rememberedHueDegrees);
     }
 
-    case eColorGlobalModeV: {
+    case eColorEditModeV: {
         ColorEdit valueEdit;
 
         valueEdit.axis = eColorAxisValue;

@@ -77,7 +77,7 @@ srgbDisplay(float* rgb,
 
 QImage
 renderMode(ColorModeDiscWidget& disc,
-           ColorGlobalModeEnum mode,
+           ColorEditModeEnum mode,
            const ColorModeDiscWidget::DisplayConverter& converter = &identity)
 {
     disc.setDisplayConverter(converter);
@@ -250,10 +250,10 @@ TEST(ColorModeDiscWidget, SaturationRimRunsSixtyDegreesEitherSideOfTheHue)
     disc.setCentreValue(eColorKnobRoleGain, valueWithHue(basis, 40.0));
     EXPECT_EQ(40, disc.getCentreHue());
 
-    QImage image = renderMode(disc, eColorGlobalModeS, &srgbDisplay);
+    QImage image = renderMode(disc, eColorEditModeS, &srgbDisplay);
 
     ASSERT_FALSE(image.isNull());
-    // A drag right turns the hue up, as globalModeEdit's S does for a positive dx.
+    // A drag right turns the hue up, as editModeEdit's S does for a positive dx.
     EXPECT_NEAR(0.0, signedDegrees(okHueOf(rimAt(disc, image, 180.0)) - legendHueOf(basis, -20.0)), 3.0);
     EXPECT_NEAR(0.0, signedDegrees(okHueOf(rimAt(disc, image, 0.0)) - legendHueOf(basis, 100.0)), 3.0);
     // The -Sat edge is neutral grey.
@@ -269,7 +269,7 @@ TEST(ColorModeDiscWidget, SaturationRimFollowsTheLiveHue)
 
     disc.setBasis(basis);
     disc.setCentreValue(eColorKnobRoleGain, valueWithHue(basis, 40.0));
-    renderMode(disc, eColorGlobalModeS, &srgbDisplay);
+    renderMode(disc, eColorEditModeS, &srgbDisplay);
 
     disc.setCentreValue(eColorKnobRoleGain, valueWithHue(basis, 100.0));
     EXPECT_EQ(100, disc.getCentreHue());
@@ -302,7 +302,7 @@ TEST(ColorModeDiscWidget, TemperatureRimIsWarmAtTheRightAndMagentaAtTheTop)
 
     disc.setBasis(rec709());
 
-    QImage image = renderMode(disc, eColorGlobalModeT, &srgbDisplay);
+    QImage image = renderMode(disc, eColorEditModeT, &srgbDisplay);
 
     ASSERT_FALSE(image.isNull());
 
@@ -333,7 +333,7 @@ TEST(ColorModeDiscWidget, TemperatureRimIsWarmAtTheRightAndMagentaAtTheTop)
 TEST(ColorModeDiscWidget, ValueRunsFromBlackThroughMidGreyToWhite)
 {
     ColorModeDiscWidget disc;
-    QImage image = renderMode(disc, eColorGlobalModeV, &srgbDisplay);
+    QImage image = renderMode(disc, eColorEditModeV, &srgbDisplay);
 
     ASSERT_FALSE(image.isNull());
 
@@ -360,7 +360,7 @@ TEST(ColorModeDiscWidget, NoModeDrawsThePlainHueRing)
 {
     const LumaBasis basis = rec709();
 
-    for (ColorGlobalModeEnum mode : { eColorGlobalModeS, eColorGlobalModeT, eColorGlobalModeV }) {
+    for (ColorEditModeEnum mode : { eColorEditModeS, eColorEditModeT, eColorEditModeV }) {
         ColorModeDiscWidget disc;
 
         disc.setBasis(basis);
@@ -386,7 +386,7 @@ TEST(ColorModeDiscWidget, NoModeDrawsThePlainHueRing)
             differing += (diff > 60) ? 1 : 0;
         }
         EXPECT_GE(differing, 4) << "mode " << (int)mode;
-        if (mode != eColorGlobalModeT) {
+        if (mode != eColorEditModeT) {
             // T's rim circles white, so it holds every hue; its layout is checked on its own.
             EXPECT_LE(hueSpan(eightRimSamples(disc, image)), 300.0) << "mode " << (int)mode;
         }
@@ -396,7 +396,7 @@ TEST(ColorModeDiscWidget, NoModeDrawsThePlainHueRing)
 TEST(ColorModeDiscWidget, PuckBeyondTheRimIsClampedOntoIt)
 {
     ColorModeDiscWidget disc;
-    QImage before = renderMode(disc, eColorGlobalModeV);
+    QImage before = renderMode(disc, eColorEditModeV);
 
     disc.setPuck(QPointF(2.0, 2.0));
 
@@ -445,7 +445,7 @@ TEST(ColorModeDiscWidget, RingIsTheWheelsRingInTheSamePlace)
 
     disc.setBasis(basis);
 
-    QImage image = renderMode(disc, eColorGlobalModeC);
+    QImage image = renderMode(disc, eColorEditModeC);
 
     wheel.resize(disc.size());
     EXPECT_DOUBLE_EQ(wheel.getRingOuterRadius(), disc.getRingOuterRadius());

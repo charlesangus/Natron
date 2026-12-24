@@ -48,10 +48,10 @@ class QWidget;
 
 NATRON_NAMESPACE_ENTER
 
-class GlobalModeTarget;
+class EditModeTarget;
 
 /**
- * @brief One colour knob candidate for global-mode targeting: its script name (to match the
+ * @brief One colour knob candidate for Edit Mode targeting: its script name (to match the
  * Grade/ColorCorrect fallback knobs by name) and whether it is currently a legal target
  * (not secret, recursively, and not disabled on its first dimension).
  **/
@@ -73,7 +73,7 @@ const char* colorKnobTouchTagPropertyName();
  * @brief The same for every KnobGuiValue's row, with a QPointer<KnobGui> as the value. A
  * colour knob carries both; its colour tag wins.
  **/
-const char* globalModeKnobTouchTagPropertyName();
+const char* editModeKnobTouchTagPropertyName();
 
 /**
  * @brief The fallback chain from the Design notes: the last-touched knob if it is still a
@@ -148,7 +148,7 @@ private:
 };
 
 /**
- * @brief The current global-mode target on this Gui: the topmost node panel's last-touched
+ * @brief The current Edit Mode target on this Gui: the topmost node panel's last-touched
  * colour knob, falling back through pickTargetIndex, or null when the topmost node has no
  * usable colour knob.
  **/
@@ -166,17 +166,17 @@ void revealKnobInPanel(DockablePanel* panel, const KnobIPtr& knob);
 void scrollWidgetIntoView(QWidget* widget);
 
 /**
- * @brief Whether knobGui can take global mode: a colour knob with an adjustment panel, or a
+ * @brief Whether knobGui can take Edit Mode: a colour knob with an adjustment panel, or a
  * numeric value knob of an eligible kind, in either case visible and enabled.
  **/
-bool isGlobalModeKnob(KnobGui* knobGui);
+bool isEditModeKnob(KnobGui* knobGui);
 
 /**
- * @brief Every knob in the panel that can take global mode, colour or numeric, in declaration
+ * @brief Every knob in the panel that can take Edit Mode, colour or numeric, in declaration
  * order, which is the order Ctrl+Up and Ctrl+Down step through. When samePageAs is given, only the
  * knobs on its settings page are returned, so stepping stays on the page of the engaged knob.
  **/
-std::vector<KnobGui*> orderedGlobalModeKnobs(DockablePanel* panel, KnobGui* samePageAs = 0);
+std::vector<KnobGui*> orderedEditModeKnobs(DockablePanel* panel, KnobGui* samePageAs = 0);
 
 /**
  * @brief The entries of knobs that sit on the same top-level settings page as reference, in
@@ -189,24 +189,24 @@ std::vector<KnobGui*> restrictToPageOf(const std::vector<KnobGui*>& knobs, KnobG
  * group with knobGui's member active for one of its node's transform interact knobs, or a lone
  * value target. Null for anything else.
  **/
-std::shared_ptr<GlobalModeTarget> makeGlobalModeTarget(KnobGui* knobGui);
+std::shared_ptr<EditModeTarget> makeEditModeTarget(KnobGui* knobGui);
 
 /**
- * @brief The global-mode knob whose row holds widget, found through the touch tags, or null.
+ * @brief The Edit Mode knob whose row holds widget, found through the touch tags, or null.
  **/
-KnobGui* globalModeKnobAt(QWidget* widget);
+KnobGui* editModeKnobAt(QWidget* widget);
 
 /**
  * @brief Records knobGui as last touched on its Gui's tracker.
  **/
-void touchGlobalModeKnob(KnobGui* knobGui);
+void touchEditModeKnob(KnobGui* knobGui);
 
 /**
  * @brief The knob Ctrl+E engages: the eligible knob under the pointer when it sits in a node
  * panel, else the topmost node panel's last-touched eligible knob of any kind, else the colour
  * fallback of resolveColorTrackballTarget, else the panel's first eligible knob.
  **/
-KnobGui* resolveGlobalModeKnob(Gui* gui, QWidget* hovered);
+KnobGui* resolveEditModeKnob(Gui* gui, QWidget* hovered);
 
 NATRON_NAMESPACE_EXIT
 

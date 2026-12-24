@@ -1,9 +1,9 @@
-"""Evidence for global mode on numeric knobs, in the real application.
+"""Evidence for Edit Mode on numeric knobs, in the real application.
 
 Run with:
     docker exec natron-dev bash -c 'cd <tree> && \
         NATRON_GUI_TEST_OUT=build/m173-shots GUI_TEST_TIMEOUT=1200 \
-        Tests/gui/run-gui-test.sh Tests/gui/m173_value_global_mode.py <Natron binary or AppImage>'
+        Tests/gui/run-gui-test.sh Tests/gui/m173_value_edit_mode.py <Natron binary or AppImage>'
 
 Sections, each with numbers and captioned screenshots (a NOTE "caption" line precedes each SHOT):
 - hover: Ctrl+E (the real shortcut) engages the numeric knob under the pointer inside a node's
@@ -53,7 +53,7 @@ SETTLE_MS = 400
 PANEL_MS = 900
 STROKE_MS = 150
 # The X server delivers the move from QCursor.setPos() asynchronously. Arriving after a
-# synthetic press, that buttonless real move reads as a release global mode never saw, which
+# synthetic press, that buttonless real move reads as a release Edit Mode never saw, which
 # ends the stroke before it starts.
 POINTER_SETTLE_MS = 300
 REVEAL_DIAMETER = 240
@@ -348,7 +348,7 @@ try:
             send_key(Qt.Key_Escape)
         QApplication.processEvents()
 
-    # ---- global mode readouts ------------------------------------------------------------------
+    # ---- Edit Mode readouts ------------------------------------------------------------------
 
     def hud_block():
         return first_named("ColorTrackballHudBlock", True)
@@ -472,7 +472,7 @@ try:
                      "Ctrl+E over %s.%s engages it (HUD title %r, expected %r)" % (node.getLabel(), knob_name, title, expect))
 
     def crosshair_only_stroke(tag, name, read):
-        """From an engaged global mode, with the Crosshair only feedback: checks that no disc comes up
+        """From an engaged Edit Mode, with the Crosshair only feedback: checks that no disc comes up
         on engage, on the press or mid-drag, that the cross stays the cursor and the hint block stays up,
         that the stroke edits the knob and that one Ctrl+Z undoes it."""
         yield ("sleep", SETTLE_MS)
@@ -515,7 +515,7 @@ try:
         report("NOTE binary %s, screen %s, DPI scale %.3f"
                % (QApplication.applicationFilePath(), fmt_rect(screen_rect()), dpi_scale()))
         gt.close_all_panels()
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
 
         blur = create(BLUR_ID, 0, 0)
         transform = create(TRANSFORM_ID, 200, 0)
@@ -525,7 +525,7 @@ try:
         yield ("sleep", PANEL_MS)
         for n in (blur, transform, position, grade):
             require(panel_of(n) is not None, "%s panel opened" % n.getLabel())
-        check(shortcut_action() is not None, "the main window has the Ctrl+E global-mode action")
+        check(shortcut_action() is not None, "the main window has the Ctrl+E Edit Mode action")
 
         # ---- hover ----------------------------------------------------------------------------
         gt.section("hover")
@@ -537,7 +537,7 @@ try:
             shoot(hud_block(), "hover-blur-size", "HUD for Blur size engaged by hover: title Blur1: size, lock chips Q W (E R dimmed) and A, rate line")
         leave()
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves global mode and restores the cursor (%s)" % cursor_name())
+        check(not engaged(), "Esc leaves Edit Mode and restores the cursor (%s)" % cursor_name())
 
         if engage_on(transform, "rotate"):
             yield ("sleep", SETTLE_MS)
@@ -780,7 +780,7 @@ try:
 
         # ---- reveal ---------------------------------------------------------------------------
         gt.section("reveal")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         if engage_on(transform, "rotate"):
             start = graph_point()
             QCursor.setPos(start)
@@ -811,7 +811,7 @@ try:
         leave()
         yield ("sleep", SETTLE_MS)
 
-        set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
         glyphs = {}
 
         def capture(label):
@@ -858,7 +858,7 @@ try:
         # ---- cursor ---------------------------------------------------------------------------
         gt.section("cursor")
         for feedback, before_name in ((FEEDBACK_CROSSHAIR, "cross"), (FEEDBACK_WIDGET, "blank")):
-            set_pref("colorTrackballFeedback", feedback)
+            set_pref("editModeFeedback", feedback)
             tag = "Crosshair" if feedback == FEEDBACK_CROSSHAIR else "Widget cursor"
             setv(blur, "size", 10.0, 10.0)
             if engage_on(blur, "size"):
@@ -904,7 +904,7 @@ try:
 
         # ---- hud ------------------------------------------------------------------------------
         gt.section("hud")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
             block = hud_block()
@@ -1000,7 +1000,7 @@ try:
 
         # ---- colour ---------------------------------------------------------------------------
         gt.section("colour")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         for d in range(4):
             grade.getParam(GAIN).setValue(1.0, d)
         QApplication.processEvents()
@@ -1015,7 +1015,7 @@ try:
                 send_key(key)
                 check(hud_mode() == mode or hud_mode() is None, "%s picks mode %s (HUD %r)" % (chr(key), mode, hud_mode()))
             yield ("sleep", SETTLE_MS)
-            shoot(hud_block(), "colour-hud", "Colour global mode on Grade gain: the unchanged colour HUD in mode C")
+            shoot(hud_block(), "colour-hud", "Colour Edit Mode on Grade gain: the unchanged colour HUD in mode C")
             g0 = val(grade, GAIN)
             yield from stroke(40, -20)
             g1 = val(grade, GAIN)
@@ -1026,7 +1026,7 @@ try:
             check(val(grade, GAIN) == g0, "one Ctrl+Z restores gain (%s)" % fmt(val(grade, GAIN)))
             send_key(Qt.Key_Escape)
             yield ("sleep", SETTLE_MS)
-            check(not engaged(), "Esc leaves colour global mode (%s)" % cursor_name())
+            check(not engaged(), "Esc leaves colour Edit Mode (%s)" % cursor_name())
         else:
             report("NOTE could not hover the Grade gain")
         drop_stale_wrappers()
@@ -1035,9 +1035,9 @@ try:
 
         # ---- crosshair-only -------------------------------------------------------------------
         gt.section("crosshair-only")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR_ONLY)
-        check(NatronEngine.natron.getSettings().getParam("colorTrackballFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
-              "the colorTrackballFeedback preference takes Crosshair only")
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR_ONLY)
+        check(NatronEngine.natron.getSettings().getParam("editModeFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
+              "the editModeFeedback preference takes Crosshair only")
         setv(blur, "size", 10.0, 10.0)
         if engage_on(blur, "size"):
             yield from crosshair_only_stroke("Blur size", "crosshair-only-blur-size", lambda: val(blur, "size"))
@@ -1072,7 +1072,7 @@ try:
         leave()
         yield ("sleep", SETTLE_MS)
 
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         setv(blur, "size", 10.0, 10.0)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
@@ -1088,13 +1088,13 @@ try:
             yield ("sleep", SETTLE_MS)
         leave()
         yield ("sleep", SETTLE_MS)
-        set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
             check(reveal_shown(), "back to Widget cursor: the disc is up from engage again")
         leave()
         yield ("sleep", SETTLE_MS)
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         check(cursor_name() == "none", "the run ends with no override cursor (%s)" % cursor_name())
         faulthandler.cancel_dump_traceback_later()
 

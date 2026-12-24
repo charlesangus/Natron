@@ -416,8 +416,8 @@ Gui::registerFloatingWindow(FloatingWidget* window)
         _imp->_floatingWindows.push_back(window);
     }
     k.unlock();
-    if (window && _imp->actionColorTrackball) {
-        window->addAction(_imp->actionColorTrackball);
+    if (window && _imp->actionEditMode) {
+        window->addAction(_imp->actionEditMode);
     }
     if (window && _imp->actionToggleInteractive) {
         window->addAction(_imp->actionToggleInteractive);
@@ -438,8 +438,8 @@ Gui::unregisterFloatingWindow(FloatingWidget* window)
         _imp->_floatingWindows.erase(found);
     }
     k.unlock();
-    if (window && _imp->actionColorTrackball) {
-        window->removeAction(_imp->actionColorTrackball);
+    if (window && _imp->actionEditMode) {
+        window->removeAction(_imp->actionEditMode);
     }
     if (window && _imp->actionToggleInteractive) {
         window->removeAction(_imp->actionToggleInteractive);

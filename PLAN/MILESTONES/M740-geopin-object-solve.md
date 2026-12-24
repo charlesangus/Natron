@@ -71,7 +71,7 @@ Code (2026-12-03):
 
 ## Phase 740.2: Node
 
-- [ ] M740.P2.T1 — GeoPin node, native geometry
+- [x] M740.P2.T1 — GeoPin node, native geometry (e1d5b6ac60, milestone/m740-geopin-object-solve)
   - files: `Engine/Nodes/Geometry/GeoPin.{h,cpp,reg.inc}` (new), `Engine/Nodes/Geometry/docs/GeoPin.md`
     (new), `Engine/CMakeLists.txt`, `Tests/GeoPin_Test.cpp` (new)
   - approach: inputs Source, Camera, Plate; knobs Mode (Camera greyed until M741), Solve Scale, pin table
@@ -82,7 +82,7 @@ Code (2026-12-03):
     interpolate between frames; pin table round-trips through save/load.
   - size: L
 
-- [ ] M740.P2.T2 — GeoPin on USD scenes
+- [x] M740.P2.T2 — GeoPin on USD scenes (e1d5b6ac60, milestone/m740-geopin-object-solve)
   - files: `Engine/Nodes/Geometry/GeoPin.{h,cpp}`, `Tests/Scene/GeoPinScene_Test.cpp` (new)
   - approach: polymorphic like M726: with a scene on Source, a Prim Path knob picks the prim; anchors use
     the prim's mesh points; the solved transform is authored as an xform override (as USDEditTransform

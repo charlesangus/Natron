@@ -1123,12 +1123,6 @@ protected:
 
     virtual void createGui();
 
-    // The plug-in icon and the frame behind it, or NULL when the node has none.
-    NodeGraphPixmapItem* getPluginIconItem() const
-    {
-        return _pluginIcon;
-    }
-
     QGraphicsRectItem* getPluginIconFrame() const
     {
         return _pluginIconFrame;

@@ -92,3 +92,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - from: natron-executor-7
 - F45 - Stills Library gate (run 51517297327, 40425c74be): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (`reads >= 50` got 14 in 466 ms on the optimised build). The branch touches no Geo code; the test's writer holds the mutex across serve and sync, so the reader starves on an unfair `std::mutex`. Needs a fairer handoff in the test (from M720 - Level-Set Isosurface Display). `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` passed only on retry again.
+
+### 2026-12-24 — flake — M785 - Viewer Surface Snapping PR CI 51543333103 (debug ctest)
+- refs: M906
+- USDRenderMoonRayTest (abort) failed in the main pass (115 s), passed on rerun.
+- USDTexturePaintPrepareTest (300 s) and USDTexturePaintTest (600 s) timed out in the main pass, passed on rerun (330 s). Main's CI 51478804851 passes them at 193/300 s and 490/600 s, so both run close to their limits under debug; consider raising the timeouts or slimming the tests (F11 - Texture Painting).

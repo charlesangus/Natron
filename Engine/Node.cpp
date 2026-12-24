@@ -5371,7 +5371,7 @@ Node::moveNodePageAfterBuilderPages()
         return;
     }
     _imp->effect->removeKnobFromList(nodePage.get());
-    _imp->effect->insertKnob(lastPageIndex, nodePage);
+    _imp->effect->insertKnob((int)knobs.size(), nodePage);
 }
 
 void

@@ -493,15 +493,7 @@ TEST_F(USDMaterialBuilderTest, TheHelpPagesCarryTheBundledReferences)
 TEST_F(USDMaterialBuilderTest, ThePanelOpensOnTheControlsPageAndKeepsTheNodePage)
 {
     ASSERT_TRUE(_builder != nullptr);
-    const std::vector<KnobIPtr> knobs = _builder->getEffectInstance()->getKnobs_mt_safe();
-    std::vector<std::string> pages;
-    for (const KnobIPtr& knob : knobs) {
-        // The panel skips a page with no children (the empty "Settings" page), so it never shows as a tab.
-        KnobPage* page = dynamic_cast<KnobPage*>(knob.get());
-        if (page && !page->getChildren().empty()) {
-            pages.push_back(knob->getLabel());
-        }
-    }
+    const std::vector<std::string> pages = visiblePageLabels(_builder);
     ASSERT_FALSE(pages.empty());
     EXPECT_EQ(std::string("Controls"), pages.front());
     EXPECT_NE(pages.end(), std::find(pages.begin(), pages.end(), std::string(NATRON_PARAMETER_PAGE_NAME_EXTRA)));

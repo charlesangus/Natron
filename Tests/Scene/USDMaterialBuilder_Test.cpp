@@ -496,7 +496,9 @@ TEST_F(USDMaterialBuilderTest, ThePanelOpensOnTheControlsPageAndKeepsTheNodePage
     const std::vector<KnobIPtr> knobs = _builder->getEffectInstance()->getKnobs_mt_safe();
     std::vector<std::string> pages;
     for (const KnobIPtr& knob : knobs) {
-        if (dynamic_cast<KnobPage*>(knob.get())) {
+        // The panel skips a page with no children (the empty "Settings" page), so it never shows as a tab.
+        KnobPage* page = dynamic_cast<KnobPage*>(knob.get());
+        if (page && !page->getChildren().empty()) {
             pages.push_back(knob->getLabel());
         }
     }

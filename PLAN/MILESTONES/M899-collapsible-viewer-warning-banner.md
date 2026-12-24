@@ -66,7 +66,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 
 ## Phase 899.2: GUI check
 
-- [ ] M899.P2.T1 — GUI script for collapse and the preference
+- [x] M899.P2.T1 — GUI script for collapse and the preference
   - files: `Tests/gui/m899_viewer_banner_collapse.py`
   - approach: Model it on `Tests/gui/m326_viewer_warning_banner.py`: two SlitScan warnings plus a missing-file Read error into a Merge and a Viewer. Steps:
     1. The default is expanded: the banner height covers every wrapped line.

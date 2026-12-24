@@ -80,7 +80,7 @@ Existing pieces:
     - `anchorId` survives a project save/load round trip.
   - size: M
 
-- [ ] M900.P1.T2 — Links follow their anchor and source
+- [x] M900.P1.T2 — Links follow their anchor and source
   - files: `Engine/Link.cpp`, `Engine/Link.h`, `Engine/Anchor.cpp`, `Engine/Node.h`/`Engine/Node.cpp` (only if a colour-changed signal must be added), `Tests/Engine/AnchorLink_Test.cpp`
   - approach:
     - A Link listens to its connected anchor's `labelChanged` and colour change. On each it updates `anchorName`, its label (`→ <name>`) and its colour, with no undo entry of its own, so the anchor's undo reverts both.
@@ -180,3 +180,4 @@ Existing pieces:
 - 2026-12-18 — Anchor names are unique per graph level (user).
 - 2026-12-18 — Create Anchor adds one Link by default, behind the `createLinkWithAnchor` preference (user).
 - 2026-12-18 — Link edges show only while the link or its source is selected, drawn dashed (user).
+- 2026-12-23 — Links follow `Node::scriptNameChanged` (Node has no `labelChanged`; a node label is its script name) and a new `Node::userColorChanged`; the tile text is written to the node's Label knob for now, and a deliberate disconnect warns "is disconnected", distinct from a deleted source.

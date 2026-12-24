@@ -296,8 +296,9 @@ Yes to list only these. A name ending in "(patent)" is a design transcribed from
 example, nearly always a patent. A name ending in "(reconstruction)" is a design built to match the
 lens's published figures, such as its focal length, stop, squeeze and image circle. Reconstructions
 are not the makers' real designs, which are not public: use them for the general look of that type
-of lens, not as a match for a particular one. The browser's details show each lens's sources,
-confidence and character.
+of lens, not as a match for a particular one. The filter also lists the Canon K35 24mm T1.5 and Canon
+K35 50mm T1.3, which carry neither tag: each is another database lens under the cine lens's name, and
+its notes say which. The browser's details show each lens's sources, confidence and character.
 
 **Lens browser.** The Browse button (`lensBrowse`) opens the lens browser on the node's lens:
 vendors on the left, a searchable table of lenses, and preview tabs for the selected one. Cross

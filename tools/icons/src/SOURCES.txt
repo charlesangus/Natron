@@ -8,3 +8,7 @@ GeoSolverBegin.svg, GeoSolverEnd.svg | circular arrow after Lucide rotate-cw (co
 MetadataCompare.svg, MetadataContribute.svg, MetadataModify.svg, MetadataRemove.svg, MetadataTimeCode.svg, MetadataView.svg | tag outline after Lucide tag; MetadataModify and MetadataView marks after Lucide pencil and eye (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 MetadataCopy.svg | tag pair after Lucide tags (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 OCIOCDLTransform.svg, OCIOColorSpace.svg, OCIODisplay.svg, OCIOFileTransform.svg, OCIOLookTransform.svg | monitor, file and eye outlines after Lucide monitor, file and eye; OCIOCDLTransform sliders after Lucide sliders-vertical (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+AddLayers.svg, RemoveLayers.svg | stacked layers after Lucide layers (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+Shuffle.svg, ShuffleCopy.svg | crossing arrows after Lucide shuffle (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+Read.svg | arrow into a frame after Lucide log-in (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+LoopBegin.svg, LoopEnd.svg | loop arrows after Lucide repeat (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

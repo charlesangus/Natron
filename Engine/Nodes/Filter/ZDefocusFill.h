@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -76,6 +77,16 @@ void seedRow(const float* hole,
              int y,
              int32_t* seeds);
 
+/// seedRow() over columns x1 .. x2 - 1 of row y alone.
+void seedRow(const float* hole,
+             const float* weight,
+             int width,
+             int height,
+             int y,
+             int x1,
+             int x2,
+             int32_t* seeds);
+
 /**
  * @brief Row y of one jump-flood step: each pixel's nearest seed among its own and those of the
  * eight pixels step away, in from, a tie going to the seed first in row order.
@@ -85,6 +96,16 @@ void floodRow(const int32_t* from,
               int height,
               int y,
               int step,
+              int32_t* to);
+
+/// floodRow() over columns x1 .. x2 - 1 of row y alone.
+void floodRow(const int32_t* from,
+              int width,
+              int height,
+              int y,
+              int step,
+              int x1,
+              int x2,
               int32_t* to);
 
 /**
@@ -104,6 +125,27 @@ void fillRow(const float* hole,
              int y,
              int32_t* seed,
              float* scale);
+
+/// fillRow() over columns x1 .. x2 - 1 of row y alone.
+void fillRow(const float* hole,
+             const float* weight,
+             const float* reach,
+             const float* radius,
+             const int32_t* nearest,
+             int width,
+             int y,
+             int x1,
+             int x2,
+             int32_t* seed,
+             float* scale);
+
+/// Whether fillRow() may fill a pixel whose nearer coverage is hole and whose group's weight is weight, as it tests it.
+inline bool
+isHole(float hole,
+       float weight)
+{
+    return !(std::min(hole, 1.f - weight) <= kMinHole);
+}
 
 /**
  * @brief How far from a seed of signed blur radius seedRadius a pixel hidden by nearer content of

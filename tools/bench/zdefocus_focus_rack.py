@@ -147,6 +147,10 @@ def launch():
         "BENCH_RENDER_DIR": render_dir,
         "BENCH_OUT": results,
         "NATRON_LENS_TABLE_LOG": bake_log,
+        # The disk tier outlives the process, so a CPU run after a GPU run of the same scene would
+        # otherwise restore the GPU run's frames instead of rendering them. The RAM cache dies with
+        # the process and every frame of a run has its own focal plane, so it never serves one.
+        "NATRON_CACHE_DISK_TIER": "off",
     })
     if args.cpu:
         env["NATRON_GPU"] = "off"

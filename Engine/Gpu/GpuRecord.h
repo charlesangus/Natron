@@ -232,6 +232,10 @@ public:
     // to later draws. Both offset and size must be multiples of 4, and the size at most 65536 bytes.
     GpuStatus updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
 
+    // As updateBuffer(), for data of any size: copies it into a staging buffer the context holds and records one copy
+    // from it, ordered and made visible as copyBuffer() is, rather than one write and barrier per 65536 bytes.
+    GpuStatus uploadBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
+
     // The halves, on the context's own family, of the ownership transfers of uploads and downloads made with
     // ComputeHandoff::Record and StreamOptions::family set to handoffFamily(); the range must match the
     // transfer's exactly.

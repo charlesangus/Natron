@@ -147,6 +147,18 @@ GpuBuffer::invalidate(VkDeviceSize offset, VkDeviceSize bytes) const
 }
 
 GpuStatus
+GpuBuffer::flush(VkDeviceSize offset, VkDeviceSize bytes) const
+{
+    if (kind_ != GpuBufferKind::Staging || !allocation_) {
+        return reject(VK_ERROR_MEMORY_MAP_FAILED, "GpuBuffer::flush: not a staging buffer");
+    }
+    if (offset > size_ || bytes > size_ - offset) {
+        return reject(VK_ERROR_INITIALIZATION_FAILED, "GpuBuffer::flush: the range is out of bounds");
+    }
+    return device_->check(vmaFlushAllocation(device_->allocator(), allocation_, offset, bytes), "vmaFlushAllocation");
+}
+
+GpuStatus
 GpuBuffer::createDeviceLocal(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFlags usage, GpuBuffer& out)
 {
     out.reset();

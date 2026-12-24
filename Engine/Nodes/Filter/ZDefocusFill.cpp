@@ -83,7 +83,20 @@ seedRow(const float* hole,
         int y,
         int32_t* seeds)
 {
-    for (int x = 0; x < width; ++x) {
+    seedRow(hole, weight, width, height, y, 0, width, seeds);
+}
+
+void
+seedRow(const float* hole,
+        const float* weight,
+        int width,
+        int height,
+        int y,
+        int x1,
+        int x2,
+        int32_t* seeds)
+{
+    for (int x = x1; x < x2; ++x) {
         const std::size_t i = (std::size_t)y * (std::size_t)width + (std::size_t)x;
         bool clear = weight[i] >= kSeedWeight;
         for (int dy = -1; clear && (dy <= 1); ++dy) {
@@ -111,7 +124,20 @@ floodRow(const int32_t* from,
          int step,
          int32_t* to)
 {
-    for (int x = 0; x < width; ++x) {
+    floodRow(from, width, height, y, step, 0, width, to);
+}
+
+void
+floodRow(const int32_t* from,
+         int width,
+         int height,
+         int y,
+         int step,
+         int x1,
+         int x2,
+         int32_t* to)
+{
+    for (int x = x1; x < x2; ++x) {
         int32_t best = from[(std::size_t)y * (std::size_t)width + (std::size_t)x];
         int64_t bestDistance = (best >= 0) ? distance2(x, y, best, width) : INT64_MAX;
         for (int dy = -step; dy <= step; dy += step) {
@@ -169,7 +195,23 @@ fillRow(const float* hole,
         int32_t* seed,
         float* scale)
 {
-    for (int x = 0; x < width; ++x) {
+    fillRow(hole, weight, reach, radius, nearest, width, y, 0, width, seed, scale);
+}
+
+void
+fillRow(const float* hole,
+        const float* weight,
+        const float* reach,
+        const float* radius,
+        const int32_t* nearest,
+        int width,
+        int y,
+        int x1,
+        int x2,
+        int32_t* seed,
+        float* scale)
+{
+    for (int x = x1; x < x2; ++x) {
         const std::size_t i = (std::size_t)y * (std::size_t)width + (std::size_t)x;
         seed[i] = -1;
         scale[i] = 0.f;

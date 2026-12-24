@@ -1395,3 +1395,82 @@ TEST_F(NativeZDefocusGpuTest, SideInputsShareARegionWithTheSourceProducer)
     EXPECT_GT(diff.compared, 0u);
     EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
+
+// The run table the GPU gathers from: after whatever words come before it, one entry per held
+// kernel in LensBandRuns order, the word of its first run and its run count, 0 for a null or empty
+// kernel, with a margin its centre; then each distinct kernel's runs once, in the order first met.
+TEST(NativeZDefocusRunTableTest, RunTableLaysEachKernelOnceAfterTheEntries)
+{
+    const BokehRunCache::Runs a = std::make_shared<const std::vector<BokehRun>>(std::vector<BokehRun> { BokehRun { 1, -2, 3, 0.25f }, BokehRun { -1, 0, 1, 0.5f } });
+    const BokehRunCache::Runs b = std::make_shared<const std::vector<BokehRun>>(std::vector<BokehRun> { BokehRun { 0, -1, 2, 0.75f } });
+    const BokehRunCache::Runs empty = std::make_shared<const std::vector<BokehRun>>();
+    LensBand band;
+    band.j1 = 0;
+    band.j2 = 2;
+    const std::vector<uint32_t> before = { 7u, 8u, 9u };
+
+    for (int margin = 0; margin <= 1; ++margin) {
+        LensBandRuns runs;
+        runs.cells.columns = 2;
+        runs.cells.rows = 2;
+        runs.margin = margin;
+        runs.reserve({ band });
+        const std::size_t n = runs.size(band);
+        ASSERT_GE(n, 4u);
+        for (std::size_t k = 0; k < n; ++k) {
+            const BokehRunCache::Runs pick[4] = { a, b, BokehRunCache::Runs(), empty };
+            runs.runs[k] = pick[k % 4];
+            if (margin > 0) {
+                LensCellCentre& c = runs.centres[k];
+                c.x = 0.5 * (double)k;
+                c.y = -0.25 * (double)k;
+                c.loX = -(int)k;
+                c.hiX = (int)k;
+                c.loY = -1;
+                c.hiY = 2;
+            }
+        }
+
+        std::vector<uint32_t> words = before;
+        std::size_t table = 0;
+        appendLensRunTable(runs, band, &words, &table);
+
+        const std::size_t stride = (margin > 0) ? 8 : 2;
+        std::vector<uint32_t> expected = before;
+        expected.resize(before.size() + stride * n, 0u);
+        std::vector<const std::vector<BokehRun>*> laid;
+        std::vector<uint32_t> firstWord;
+        for (std::size_t k = 0; k < n; ++k) {
+            const BokehRunCache::Runs& kernel = runs.runs[k];
+            if (!kernel || kernel->empty()) {
+                continue;
+            }
+            const std::size_t at = (std::size_t)(std::find(laid.begin(), laid.end(), kernel.get()) - laid.begin());
+            if (at == laid.size()) {
+                laid.push_back(kernel.get());
+                firstWord.push_back((uint32_t)expected.size());
+                for (const BokehRun& run : *kernel) {
+                    expected.push_back((uint32_t)run.dy);
+                    expected.push_back((uint32_t)run.dx0);
+                    expected.push_back((uint32_t)run.length);
+                    expected.push_back(std::bit_cast<uint32_t>(run.weight));
+                }
+            }
+            uint32_t* const entry = expected.data() + before.size() + stride * k;
+            entry[0] = firstWord[at];
+            entry[1] = (uint32_t)kernel->size();
+            if (margin > 0) {
+                const LensCellCentre& c = runs.centres[k];
+                entry[2] = std::bit_cast<uint32_t>((float)c.x);
+                entry[3] = std::bit_cast<uint32_t>((float)c.y);
+                entry[4] = (uint32_t)c.loX;
+                entry[5] = (uint32_t)c.hiX;
+                entry[6] = (uint32_t)c.loY;
+                entry[7] = (uint32_t)c.hiY;
+            }
+        }
+        EXPECT_EQ(before.size(), table) << margin;
+        EXPECT_EQ(2u, laid.size()) << margin;
+        EXPECT_TRUE(expected == words) << margin;
+    }
+}

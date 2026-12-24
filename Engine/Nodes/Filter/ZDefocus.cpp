@@ -179,6 +179,10 @@ shapeOf(int kernelType)
     }
 }
 
+// The side of the tiles the CPU skips the gathers of where a slice has nothing to spread: small
+// enough to follow a slice's outline, large enough that the masks cost nothing beside the gathers.
+const int kOccupancyTile = 32;
+
 struct ZDefocusLayer {
     std::vector<BokehRun> runs;
     // A kernel that leaves the image unchanged: the layer is its weighted source.
@@ -226,6 +230,18 @@ struct ZDefocusState {
     std::vector<LensBandRuns> bands;
     int coverageGroups = 1;
     std::size_t lensTaps = 1;
+    // With lens aberrations, what slice k's kernel for a group reads around each pixel, before any
+    // is built.
+    std::function<ZDefocusReach(int, int)> lensReach;
+
+    // Per plane job, for the slice being composited: per scratch row, whether its layer has a
+    // value in each tile column, as its prefix tables are built; the tiles it has one in; per
+    // channel group, the tiles its gather needs; and with lens aberrations, per band of
+    // bands(window), whether each of the band's held kernels is read, at LensBandRuns::index().
+    std::vector<unsigned char> rowOccupied;
+    ZDefocusTileMask occupied;
+    std::vector<ZDefocusTileMask> needed;
+    std::vector<std::vector<unsigned char>> bandCells;
 
     std::mutex mutex;
     std::unique_ptr<double[]> tables;
@@ -264,6 +280,15 @@ struct ZDefocusState {
             group.reset(new float[groupPixels]);
             groupCapacity = groupPixels;
         }
+        const std::size_t occupancy = (std::size_t)scratch.height * (std::size_t)tileColumns(scratch);
+        if (rowOccupied.size() < occupancy) {
+            rowOccupied.resize(occupancy);
+        }
+    }
+
+    static int tileColumns(const PassScratch& scratch)
+    {
+        return (scratch.width + kOccupancyTile - 1) / kOccupancyTile;
     }
 
     /// The index in cocRect of the first pixel of row y of scratch.
@@ -312,6 +337,31 @@ struct ZDefocusState {
     std::vector<int32_t> fillSeed;
     std::vector<float> fillScale;
     int fillOpener = -1;
+    // Per scratch row, the first and last pixel fillRow() may fill, -1 for none; and the bounds of
+    // those, x1, y1, x2 and y2, empty when there are none. The seeds, the flood and the fill only
+    // run within the flood's reach of them, since nothing farther changes what fills them.
+    std::vector<int> fillFirst;
+    std::vector<int> fillLast;
+    int fillBox[4] = { 0, 0, 0, 0 };
+
+    /**
+     * @brief The columns [*x1, *x2) of row y of scratch within margin pixels of fillBox, false
+     * when the row has none.
+     **/
+    bool fillSpan(const PassScratch& scratch,
+                  int y,
+                  int margin,
+                  int* x1,
+                  int* x2) const
+    {
+        if ((fillBox[0] >= fillBox[2]) || (y < fillBox[1] - margin) || (y >= fillBox[3] + margin)) {
+            return false;
+        }
+        *x1 = std::max(0, fillBox[0] - margin);
+        *x2 = std::min(scratch.width, fillBox[2] + margin);
+
+        return *x1 < *x2;
+    }
 
     void reserveSplits(int nPlanes)
     {
@@ -347,6 +397,10 @@ struct ZDefocusState {
             flood[1].resize(pixels);
             fillSeed.resize(pixels);
             fillScale.resize(pixels);
+        }
+        if (fillFirst.size() < (std::size_t)scratch.height) {
+            fillFirst.resize((std::size_t)scratch.height);
+            fillLast.resize((std::size_t)scratch.height);
         }
     }
 
@@ -665,14 +719,28 @@ prefixWorker(const ZDefocusStatePtr& state,
         const std::size_t planeSize = ZDefocusState::tablePlaneSize(scratch);
         const PassScratch* buffers = &scratch;
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>((std::size_t)scratch.width * 2);
+        const int tiles = ZDefocusState::tileColumns(scratch);
+        unsigned char* const occupied = state->rowOccupied.data();
 
-        return [s, k, tables, planeSize, buffers, rows](int y) {
+        return [s, k, tables, planeSize, buffers, rows, tiles, occupied](int y) {
             const int width = buffers->width;
             const int nPlanes = buffers->nPlanes;
             float* const w = rows->data();
             float* const layer = w + width;
             const std::size_t tableRow = (std::size_t)y * (width + 1);
+            unsigned char* const occ = occupied + (std::size_t)y * (std::size_t)tiles;
+            std::fill(occ, occ + tiles, 0);
+            // As bokehPrefixRow() counts them: a value that is not finite adds nothing.
+            const auto mark = [occ, tiles, width](const float* v) {
+                for (int t = 0; t < tiles; ++t) {
+                    const int end = std::min(width, (t + 1) * kOccupancyTile);
+                    for (int x = t * kOccupancyTile; !occ[t] && (x < end); ++x) {
+                        occ[t] = (std::isfinite(v[x]) && (v[x] != 0.f)) ? 1 : 0;
+                    }
+                }
+            };
             s->weightRow(*buffers, k, y, w);
+            mark(w);
             bokehPrefixRow(w, width, tables + (std::size_t)nPlanes * planeSize + tableRow);
             const bool plain = s->plain(k);
             for (int p = 0; p < nPlanes; ++p) {
@@ -684,10 +752,200 @@ prefixWorker(const ZDefocusStatePtr& state,
                 } else {
                     s->layerRow(*buffers, k, y, p, 0, width, layer);
                 }
+                mark(layer);
                 bokehPrefixRow(layer, width, tables + (std::size_t)p * planeSize + tableRow);
             }
         };
     };
+}
+
+/**
+ * @brief Into bandCells, for each band of slice k's lens over the window, whether a gather over
+ * the needed tiles of the window reads each held kernel: with a traced lens, the four cells
+ * lensBlendGatherRow() blends at each pixel, otherwise the cell forEachSegment() and rowOf() put it in.
+ **/
+void
+findNeededCells(ZDefocusState* s,
+                const PassScratch& scratch,
+                int k,
+                const std::function<bool()>& cancelled)
+{
+    const LensAberration& lens = *s->sliceLens[k];
+    const LensBandRuns& held = s->bands[(std::size_t)s->sliceBand[k]];
+    const std::vector<LensBand> bandList = lens.bands(s->window, kMinBandRows);
+    const int x1 = std::clamp(s->window.x1 - scratch.rect.x1, 0, scratch.width);
+    const int x2 = std::clamp(s->window.x2 - scratch.rect.x1, x1, scratch.width);
+    const int rx1 = scratch.rect.x1;
+    const int ry1 = scratch.rect.y1;
+    const bool blend = held.margin > 0;
+    const int groups = lens.groupCount();
+    const bool skip = ZDefocus::tileSkipping();
+
+    // Per window column, the lowest and highest cell column a pixel there reads.
+    std::vector<int> columnLo((std::size_t)std::max(0, x2 - x1));
+    std::vector<int> columnHi(columnLo.size());
+    const int iLo = held.cells.i1 - held.margin;
+    const int iHi = held.cells.i1 + held.cells.columns + held.margin - 2;
+    if (blend) {
+        for (int x = x1; x < x2; ++x) {
+            double fx = 0.;
+            double fy = 0.;
+            lens.gridPosition(rx1 + x, ry1, &fx, &fy);
+            columnLo[(std::size_t)(x - x1)] = std::clamp((int)std::floor(fx), iLo, iHi);
+            columnHi[(std::size_t)(x - x1)] = columnLo[(std::size_t)(x - x1)] + 1;
+        }
+    } else {
+        lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
+            std::fill(columnLo.begin() + (xa - rx1 - x1), columnLo.begin() + (xb - rx1 - x1), i);
+            std::fill(columnHi.begin() + (xa - rx1 - x1), columnHi.begin() + (xb - rx1 - x1), i);
+        });
+    }
+
+    s->bandCells.resize(bandList.size());
+    for (std::size_t bi = 0; bi < bandList.size(); ++bi) {
+        const LensBand& b = bandList[bi];
+        std::vector<unsigned char>& cells = s->bandCells[bi];
+        // Once cancelled, every kernel, so that no pass that still runs reads one never built.
+        const bool mark = skip && !(cancelled && cancelled());
+        cells.assign(held.size(b), mark ? 0 : 1);
+        if (!mark) {
+            continue;
+        }
+        const int y1 = std::clamp(std::max(b.y1, s->window.y1) - ry1, 0, scratch.height);
+        const int y2 = std::clamp(std::min(b.y2, s->window.y2) - ry1, y1, scratch.height);
+        const int jLo = b.j1 - held.margin;
+        const int jHi = b.j2 + held.margin - 2;
+        const auto rowRange = [&](int y, int* lo, int* hi) {
+            if (!blend) {
+                *lo = *hi = lens.rowOf(ry1 + y);
+
+                return;
+            }
+            double fx = 0.;
+            double fy = 0.;
+            lens.gridPosition(rx1 + x1, ry1 + y, &fx, &fy);
+            *lo = std::clamp((int)std::floor(fy), jLo, jHi);
+            *hi = *lo + 1;
+        };
+        const int heldColumns = held.heldColumns();
+        const int heldRows = held.heldRows(b);
+        for (int g = 0; g < groups; ++g) {
+            if (s->groupSharp[k][g]) {
+                continue;
+            }
+            const ZDefocusTileMask& needed = s->needed[(std::size_t)g];
+            for (int ty = y1 / kOccupancyTile; ty * kOccupancyTile < y2; ++ty) {
+                int jMin = INT_MAX;
+                int jMax = INT_MIN;
+                for (int y = std::max(y1, ty * kOccupancyTile); y < std::min(y2, (ty + 1) * kOccupancyTile); ++y) {
+                    int lo = 0;
+                    int hi = 0;
+                    rowRange(y, &lo, &hi);
+                    jMin = std::min(jMin, lo);
+                    jMax = std::max(jMax, hi);
+                }
+                for (int tx = x1 / kOccupancyTile; tx * kOccupancyTile < x2; ++tx) {
+                    if (!needed.at(tx, ty)) {
+                        continue;
+                    }
+                    int iMin = INT_MAX;
+                    int iMax = INT_MIN;
+                    for (int x = std::max(x1, tx * kOccupancyTile); x < std::min(x2, (tx + 1) * kOccupancyTile); ++x) {
+                        iMin = std::min(iMin, columnLo[(std::size_t)(x - x1)]);
+                        iMax = std::max(iMax, columnHi[(std::size_t)(x - x1)]);
+                    }
+                    for (int j = std::max(jMin, b.j1 - held.margin); j <= std::min(jMax, b.j1 - held.margin + heldRows - 1); ++j) {
+                        for (int i = std::max(iMin, iLo); i <= std::min(iMax, iLo + heldColumns - 1); ++i) {
+                            cells[held.index(b, g, i, j)] = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+} // findNeededCells
+
+/**
+ * @brief On line 0 alone, from the occupancy prefixWorker() found for slice k: the tiles each
+ * channel group's gather needs, every tile when tile skipping is off, and with lens aberrations
+ * the kernels the gathers over those read.
+ **/
+Worker
+occupancyWorker(const ZDefocusStatePtr& state,
+                int k)
+{
+    return [state, k](const PassScratch& scratch) -> PassRowFn {
+        state->reserve(scratch);
+        ZDefocusState* s = state.get();
+        const PassScratch* buffers = &scratch;
+        const std::function<bool()> cancelled = passCancelled(scratch);
+
+        return [s, k, buffers, cancelled](int y) {
+            if (y != 0) {
+                return;
+            }
+            const int width = buffers->width;
+            const int height = buffers->height;
+            const int tiles = ZDefocusState::tileColumns(*buffers);
+            ZDefocusTileMask& occupied = s->occupied;
+            occupied.reset(kOccupancyTile, width, height, 0);
+            for (int row = 0; row < height; ++row) {
+                const unsigned char* const occ = &s->rowOccupied[(std::size_t)row * (std::size_t)tiles];
+                unsigned char* const bits = &occupied.bits[(std::size_t)(row / kOccupancyTile) * (std::size_t)tiles];
+                for (int t = 0; t < tiles; ++t) {
+                    bits[t] = bits[t] | occ[t];
+                }
+            }
+            const bool skip = ZDefocus::tileSkipping();
+            const int groups = s->lens ? s->lens->groupCount() : 1;
+            s->needed.resize((std::size_t)groups);
+            for (int g = 0; g < groups; ++g) {
+                ZDefocusTileMask& needed = s->needed[(std::size_t)g];
+                if (!skip) {
+                    needed.reset(kOccupancyTile, width, height, 1);
+                } else if (!s->lens) {
+                    ZDefocus::neededTiles(occupied, ZDefocus::runsReach(s->layers[k].runs), s->edgeMode, &needed);
+                } else if (s->groupSharp[k][g]) {
+                    needed.reset(kOccupancyTile, width, height, 0);
+                } else {
+                    ZDefocus::neededTiles(occupied, s->lensReach(k, g), s->edgeMode, &needed);
+                }
+            }
+            if (s->lens) {
+                findNeededCells(s, *buffers, k, cancelled);
+            }
+        };
+    };
+}
+
+/**
+ * @brief gather(xa, xb) over the pieces of columns x1 .. x2 - 1 of row y in tiles needed has, into
+ * dst + xa - x1, and 0 over the rest: what a gather there gives, since it reads only zeros.
+ **/
+template <typename F>
+void
+gatherNeeded(const ZDefocusTileMask& needed,
+             int y,
+             int x1,
+             int x2,
+             float* dst,
+             F gather)
+{
+    const int ty = y / needed.tile;
+    int x = x1;
+    while (x < x2) {
+        const bool on = needed.at(x / needed.tile, ty);
+        int end = std::min(x2, (x / needed.tile + 1) * needed.tile);
+        while ((end < x2) && (needed.at(end / needed.tile, ty) == on)) {
+            end = std::min(x2, end + needed.tile);
+        }
+        if (on) {
+            gather(x, end);
+        } else {
+            std::fill(dst + (x - x1), dst + (end - x1), 0.f);
+        }
+        x = end;
+    }
 }
 
 // The largest difference in blur radius, in full-size pixels, between slices that composite as one
@@ -813,7 +1071,9 @@ compositeWorker(const ZDefocusStatePtr& state,
                 s->weightRow(*buffers, k, y, w);
                 std::copy(w + x1, w + x2, a);
             } else {
-                bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, layer.runs, y, x1, x2, s->edgeMode, acc->data(), a);
+                gatherNeeded(s->needed[0], y, x1, x2, a, [&](int xa, int xb) {
+                    bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, layer.runs, y, xa, xb, s->edgeMode, acc->data(), a + (xa - x1));
+                });
             }
             const int m = x2 - x1;
             const float* const groupAlpha = addToGroup(a, group + (std::size_t)nPlanes * stride + row + x1, opens, closes, m);
@@ -826,7 +1086,9 @@ compositeWorker(const ZDefocusStatePtr& state,
                         c[i] = (a[i] > 0.f && std::isfinite(src[i])) ? a[i] * src[i] : 0.f;
                     }
                 } else {
-                    bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, layer.runs, y, x1, x2, s->edgeMode, acc->data(), c);
+                    gatherNeeded(s->needed[0], y, x1, x2, c, [&](int xa, int xb) {
+                        bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, layer.runs, y, xa, xb, s->edgeMode, acc->data(), c + (xa - x1));
+                    });
                 }
                 const float* const groupColour = addToGroup(c, group + (std::size_t)p * stride + row + x1, opens, closes, m);
                 if (closes) {
@@ -913,9 +1175,10 @@ finishWorker(const ZDefocusStatePtr& state)
 Worker
 lensBuildWorker(const ZDefocusStatePtr& state,
                 int k,
-                const LensBand& b)
+                const LensBand& b,
+                std::size_t bandIndex)
 {
-    return [state, k, b](const PassScratch& scratch) -> PassRowFn {
+    return [state, k, b, bandIndex](const PassScratch& scratch) -> PassRowFn {
         ZDefocusState* s = state.get();
         const int nLines = scratch.height;
         const unsigned used = s->lens->groupsOf(scratch.channelBits.data(), scratch.nPlanes);
@@ -923,7 +1186,7 @@ lensBuildWorker(const ZDefocusStatePtr& state,
 
         LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
 
-        return [s, k, b, nLines, used, cancelled, band](int line) {
+        return [s, k, b, bandIndex, nLines, used, cancelled, band](int line) {
             std::size_t first = 0;
             std::size_t end = 0;
             spreadItems(line, nLines, band->size(b), &first, &end);
@@ -932,7 +1195,7 @@ lensBuildWorker(const ZDefocusStatePtr& state,
                 int i = 0;
                 int j = 0;
                 band->item(b, item, &group, &i, &j);
-                const bool skip = s->groupSharp[k][group] || !(used & (1u << group));
+                const bool skip = s->groupSharp[k][group] || !(used & (1u << group)) || !s->bandCells[bandIndex][item];
                 band->runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j, cancelled);
                 if ((band->margin > 0) && band->runs[item]) {
                     int capX = 0;
@@ -1013,12 +1276,15 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         std::copy(w + x1, w + x2, a);
                         continue;
                     }
-                    if (blend) {
-                        lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), a);
-                        continue;
-                    }
-                    lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
-                        bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, band->at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), a + (xa - rx1 - x1));
+                    gatherNeeded(s->needed[(std::size_t)g], y, x1, x2, a, [&](int xa, int xb) {
+                        if (blend) {
+                            lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, xa, xb, s->edgeMode, blend.get(), a + (xa - x1));
+
+                            return;
+                        }
+                        lens.forEachSegment(rx1 + xa, rx1 + xb, [&](int sa, int sb, int i) {
+                            bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, band->at(b, g, i, j), y, sa - rx1, sb - rx1, s->edgeMode, acc->data(), a + (sa - rx1 - x1));
+                        });
                     });
                 }
                 for (int g = 0; g < groups; ++g) {
@@ -1036,11 +1302,16 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         for (int x = 0; x < x2 - x1; ++x) {
                             c[x] = (a[x] > 0.f && std::isfinite(src[x])) ? a[x] * src[x] : 0.f;
                         }
-                    } else if (blend) {
-                        lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, x1, x2, s->edgeMode, blend.get(), c);
                     } else {
-                        lens.forEachSegment(rx1 + x1, rx1 + x2, [&](int xa, int xb, int i) {
-                            bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, band->at(b, g, i, j), y, xa - rx1, xb - rx1, s->edgeMode, acc->data(), c + (xa - rx1 - x1));
+                        gatherNeeded(s->needed[(std::size_t)g], y, x1, x2, c, [&](int xa, int xb) {
+                            if (blend) {
+                                lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, xa, xb, s->edgeMode, blend.get(), c + (xa - x1));
+
+                                return;
+                            }
+                            lens.forEachSegment(rx1 + xa, rx1 + xb, [&](int sa, int sb, int i) {
+                                bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, band->at(b, g, i, j), y, sa - rx1, sb - rx1, s->edgeMode, acc->data(), c + (sa - rx1 - x1));
+                            });
                         });
                     }
                     const float* const groupColour = addToGroup(c, group + (std::size_t)p * stride + row + x1, opens, closes, m);
@@ -1239,8 +1510,9 @@ appendLensComposite(const ZDefocusStatePtr& state,
     if (held.runs.empty()) {
         held.reserve(bands);
     }
-    for (const LensBand& b : bands) {
-        Pass build = Pass::point(false, lensBuildWorker(state, k, b));
+    for (std::size_t bi = 0; bi < bands.size(); ++bi) {
+        const LensBand& b = bands[bi];
+        Pass build = Pass::point(false, lensBuildWorker(state, k, b, bi));
         build.slot = 2;
         list->passes.push_back(build);
 
@@ -1314,15 +1586,54 @@ fillHoleWorker(const ZDefocusStatePtr& state,
         float* const seedWeight = state->fillSeedWeight.data();
         float* const radius = state->fillRadius.data();
         const int nearest = s->groupNearest[opener];
+        int* const first = state->fillFirst.data();
+        int* const last = state->fillLast.data();
         const PassScratch* buffers = &scratch;
 
-        return [s, opener, hole, weight, reach, seedHole, seedWeight, radius, nearest, buffers](int y) {
+        return [s, opener, hole, weight, reach, seedHole, seedWeight, radius, nearest, first, last, buffers](int y) {
             const std::size_t base = s->cocIndex(*buffers, y);
             const std::size_t row = (std::size_t)y * (std::size_t)buffers->width;
+            first[y] = -1;
+            last[y] = -1;
             for (int x = 0; x < buffers->width; ++x) {
                 const std::size_t i = row + (std::size_t)x;
                 s->groupCoverage(base + x, nearest, opener, hole + i, weight + i, reach + i, seedHole + i, seedWeight + i, radius + i);
+                if (ZDefocusFill::isHole(hole[i], weight[i])) {
+                    first[y] = (first[y] < 0) ? x : first[y];
+                    last[y] = x;
+                }
             }
+        };
+    };
+}
+
+/// fillBox from the rows' holes, on line 0 alone.
+Worker
+fillBoxWorker(const ZDefocusStatePtr& state)
+{
+    return [state](const PassScratch& scratch) -> PassRowFn {
+        state->reserveFill(scratch);
+        ZDefocusState* s = state.get();
+        const PassScratch* buffers = &scratch;
+
+        return [s, buffers](int y) {
+            if (y != 0) {
+                return;
+            }
+            int box[4] = { 0, 0, 0, 0 };
+            bool any = false;
+            for (int row = 0; row < buffers->height; ++row) {
+                const int first = s->fillFirst[(std::size_t)row];
+                if (first < 0) {
+                    continue;
+                }
+                box[0] = any ? std::min(box[0], first) : first;
+                box[2] = any ? std::max(box[2], s->fillLast[(std::size_t)row] + 1) : s->fillLast[(std::size_t)row] + 1;
+                box[1] = any ? box[1] : row;
+                box[3] = row + 1;
+                any = true;
+            }
+            std::copy(box, box + 4, s->fillBox);
         };
     };
 }
@@ -1336,13 +1647,19 @@ fillSeedWorker(const ZDefocusStatePtr& state)
 {
     return [state](const PassScratch& scratch) -> PassRowFn {
         state->reserveFill(scratch);
+        const ZDefocusState* s = state.get();
         const float* const hole = state->fillSeedHole.data();
         const float* const weight = state->fillSeedWeight.data();
         int32_t* const seeds = state->flood[0].data();
+        const int margin = ZDefocusFill::floodReach(state->floodSteps);
         const PassScratch* buffers = &scratch;
 
-        return [hole, weight, seeds, buffers](int y) {
-            ZDefocusFill::seedRow(hole, weight, buffers->width, buffers->height, y, seeds);
+        return [s, hole, weight, seeds, margin, buffers](int y) {
+            int x1 = 0;
+            int x2 = 0;
+            if (s->fillSpan(*buffers, y, margin, &x1, &x2)) {
+                ZDefocusFill::seedRow(hole, weight, buffers->width, buffers->height, y, x1, x2, seeds);
+            }
         };
     };
 }
@@ -1354,13 +1671,20 @@ fillFloodWorker(const ZDefocusStatePtr& state,
 {
     return [state, i](const PassScratch& scratch) -> PassRowFn {
         state->reserveFill(scratch);
+        const ZDefocusState* s = state.get();
         const int32_t* const from = state->flood[i % 2].data();
         int32_t* const to = state->flood[(i + 1) % 2].data();
         const int step = state->floodSteps[i];
+        // What the later steps read of this one's result: a step reads step pixels from those it writes.
+        const int margin = ZDefocusFill::floodReach(std::vector<int>(state->floodSteps.begin() + i + 1, state->floodSteps.end()));
         const PassScratch* buffers = &scratch;
 
-        return [from, to, step, buffers](int y) {
-            ZDefocusFill::floodRow(from, buffers->width, buffers->height, y, step, to);
+        return [s, from, to, step, margin, buffers](int y) {
+            int x1 = 0;
+            int x2 = 0;
+            if (s->fillSpan(*buffers, y, margin, &x1, &x2)) {
+                ZDefocusFill::floodRow(from, buffers->width, buffers->height, y, step, x1, x2, to);
+            }
         };
     };
 }
@@ -1383,10 +1707,23 @@ fillWorker(const ZDefocusStatePtr& state,
         const int32_t* const nearest = state->flood[state->floodSteps.size() % 2].data();
         int32_t* const seed = state->fillSeed.data();
         float* const scale = state->fillScale.data();
+        const ZDefocusState* s = state.get();
         const PassScratch* buffers = &scratch;
 
-        return [hole, weight, reach, radius, nearest, seed, scale, buffers](int y) {
-            ZDefocusFill::fillRow(hole, weight, reach, radius, nearest, buffers->width, y, seed, scale);
+        return [s, hole, weight, reach, radius, nearest, seed, scale, buffers](int y) {
+            const int width = buffers->width;
+            const std::size_t row = (std::size_t)y * (std::size_t)width;
+            int x1 = 0;
+            int x2 = 0;
+            if (!s->fillSpan(*buffers, y, 0, &x1, &x2)) {
+                x1 = x2 = width;
+            }
+            // Past the holes fillRow() fills nothing.
+            std::fill(seed + row, seed + row + x1, -1);
+            std::fill(scale + row, scale + row + x1, 0.f);
+            std::fill(seed + row + x2, seed + row + width, -1);
+            std::fill(scale + row + x2, scale + row + width, 0.f);
+            ZDefocusFill::fillRow(hole, weight, reach, radius, nearest, width, y, x1, x2, seed, scale);
         };
     };
 }
@@ -1400,6 +1737,10 @@ appendFill(const ZDefocusStatePtr& state,
     Pass holes = Pass::point(false, fillHoleWorker(state, opener));
     holes.slot = 2;
     list->passes.push_back(holes);
+
+    Pass box = Pass::point(false, fillBoxWorker(state));
+    box.slot = 2;
+    list->passes.push_back(box);
 
     Pass seeds = Pass::point(false, fillSeedWorker(state));
     seeds.slot = 2;
@@ -1470,6 +1811,10 @@ resultPasses(int haloX,
             Pass prefix = Pass::point(false, prefixWorker(state, k));
             prefix.slot = 2;
             list.passes.push_back(prefix);
+
+            Pass occupancy = Pass::point(false, occupancyWorker(state, k));
+            occupancy.slot = 2;
+            list.passes.push_back(occupancy);
         }
         if (state->lens) {
             appendLensComposite(state, k, &list);
@@ -3041,6 +3386,112 @@ ZDefocus::tracedCaps(const ZDefocusParams& params,
     tracedKernelCaps(table, params.traced, tracedRelativeDefocus(cocAtInfinity, coc), radiusX, radiusY, infX, infY, kMaxRadius, capX, capY);
 }
 
+namespace {
+std::atomic<bool> tileSkippingOn { true };
+}
+
+bool
+ZDefocus::tileSkipping()
+{
+    return tileSkippingOn.load(std::memory_order_relaxed);
+}
+
+void
+ZDefocus::setTileSkipping(bool skip)
+{
+    tileSkippingOn.store(skip, std::memory_order_relaxed);
+}
+
+ZDefocusReach
+ZDefocus::runsReach(const std::vector<BokehRun>& runs)
+{
+    ZDefocusReach reach;
+    bool any = false;
+    for (const BokehRun& run : runs) {
+        if (run.length <= 0) {
+            continue;
+        }
+        // bokehGatherRow(): pixel x reads [x - dx0 - length + 1, x - dx0] of row y - dy.
+        const int x0 = -run.dx0 - run.length + 1;
+        const int x1 = -run.dx0;
+        reach.x0 = any ? std::min(reach.x0, x0) : x0;
+        reach.x1 = any ? std::max(reach.x1, x1) : x1;
+        reach.y0 = any ? std::min(reach.y0, -run.dy) : -run.dy;
+        reach.y1 = any ? std::max(reach.y1, -run.dy) : -run.dy;
+        any = true;
+    }
+
+    return reach;
+}
+
+ZDefocusReach
+ZDefocus::radiusReach(int radiusX,
+                      int radiusY)
+{
+    ZDefocusReach reach;
+    reach.x0 = -std::max(0, radiusX);
+    reach.x1 = std::max(0, radiusX);
+    reach.y0 = -std::max(0, radiusY);
+    reach.y1 = std::max(0, radiusY);
+
+    return reach;
+}
+
+void
+ZDefocus::neededTiles(const ZDefocusTileMask& occupied,
+                      const ZDefocusReach& reach,
+                      EdgeMode edgeMode,
+                      ZDefocusTileMask* needed)
+{
+    needed->reset(occupied.tile, occupied.width, occupied.height, 0);
+    if (reach.empty() || needed->bits.empty()) {
+        return;
+    }
+    const int tile = occupied.tile;
+    const int columns = occupied.columns;
+    const int rows = occupied.rows;
+    const std::size_t stride = (std::size_t)columns + 1;
+    std::vector<int> sum(stride * ((std::size_t)rows + 1), 0);
+    for (int ty = 0; ty < rows; ++ty) {
+        for (int tx = 0; tx < columns; ++tx) {
+            sum[(ty + 1) * stride + tx + 1] = (occupied.at(tx, ty) ? 1 : 0) + sum[ty * stride + tx + 1] + sum[(ty + 1) * stride + tx] - sum[ty * stride + tx];
+        }
+    }
+    // Stretch reads the nearest edge pixel for any past it, Black reads nothing there.
+    const bool stretch = edgeMode == EdgeMode::Stretch;
+    const auto source = [stretch](int lo, int hi, int size, int* a, int* b) {
+        if (stretch) {
+            *a = std::clamp(lo, 0, size - 1);
+            *b = std::clamp(hi, 0, size - 1);
+        } else {
+            *a = std::max(lo, 0);
+            *b = std::min(hi, size - 1);
+        }
+
+        return *a <= *b;
+    };
+    for (int ty = 0; ty < rows; ++ty) {
+        int ya = 0;
+        int yb = 0;
+        if (!source(ty * tile + reach.y0, std::min(occupied.height, (ty + 1) * tile) - 1 + reach.y1, occupied.height, &ya, &yb)) {
+            continue;
+        }
+        const int t0 = ya / tile;
+        const int t1 = yb / tile + 1;
+        for (int tx = 0; tx < columns; ++tx) {
+            int xa = 0;
+            int xb = 0;
+            if (!source(tx * tile + reach.x0, std::min(occupied.width, (tx + 1) * tile) - 1 + reach.x1, occupied.width, &xa, &xb)) {
+                continue;
+            }
+            const int s0 = xa / tile;
+            const int s1 = xb / tile + 1;
+            const int count = sum[t1 * stride + s1] - sum[t0 * stride + s1] - sum[t1 * stride + s0] + sum[t0 * stride + s0];
+            needed->bits[(std::size_t)ty * (std::size_t)columns + (std::size_t)tx] = (count > 0) ? 1 : 0;
+        }
+    }
+}
+
 void
 ZDefocus::halo(const ZDefocusParams& params,
                const PassContext& context,
@@ -3484,6 +3935,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         if (cancel.check() || tally.over()) {
             return eStatusFailed;
         }
+        meta.reserve((std::size_t)(tally.bytes() / sizeof(uint32_t)));
         std::vector<std::size_t> columnMaps(grids.size(), 0);
         std::vector<std::size_t> rowMaps(grids.size(), 0);
         for (std::size_t g = 0; g < grids.size(); ++g) {
@@ -3577,12 +4029,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (!ctx.scratch(meta.size() * sizeof(uint32_t), metaBuffer) || !metaBuffer || !ctx.scratch(workFloats * sizeof(float), work) || !work) {
         return eStatusFailed;
     }
-    const std::span<const std::byte> bytes = std::as_bytes(std::span<const uint32_t>(meta));
-    const std::size_t kChunk = 65536;
-    for (std::size_t offset = 0; offset < bytes.size(); offset += kChunk) {
-        if (!ctx.updateBuffer(*metaBuffer, offset, bytes.subspan(offset, std::min(kChunk, bytes.size() - offset)))) {
-            return eStatusFailed;
-        }
+    if (!ctx.uploadBuffer(*metaBuffer, 0, std::as_bytes(std::span<const uint32_t>(meta)))) {
+        return eStatusFailed;
     }
 
     ZDefocusGpuBuffers buffers;
@@ -4376,6 +4824,14 @@ setUpLens(const ZDefocusParams& params,
         state->caps = [table, params, context, sliceList, sliceRadii](int k, int group, int* capX, int* capY) {
             ZDefocus::tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), sliceRadii[k][group].first, sliceRadii[k][group].second, sliceList[k].shapeScale, capX, capY);
         };
+        // A traced kernel is cut to its caps, and lensCellCentre() keeps it within them when the blend moves it.
+        state->lensReach = [state](int k, int group) {
+            int capX = 0;
+            int capY = 0;
+            state->caps(k, group, &capX, &capY);
+
+            return ZDefocus::radiusReach(capX, capY);
+        };
     } else if (image) {
         const uint64_t hash = BokehRunCache::imageHash(image->values.data(), image->width, image->height);
         state->kernel = [cache, image, hash, lenses, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
@@ -4390,6 +4846,13 @@ setUpLens(const ZDefocusParams& params,
             const std::pair<double, double>& r = sliceRadii[k][group];
 
             return cache->runs(clipped, r.first, r.second);
+        };
+    }
+    if (!table) {
+        state->lensReach = [sliceRadii](int k, int group) {
+            const std::pair<double, double>& r = sliceRadii[k][group];
+
+            return ZDefocus::radiusReach(BokehKernel::extent(r.first), BokehKernel::extent(r.second));
         };
     }
     state->lens = lens;

@@ -75,6 +75,10 @@ public:
     // host-coherent. Call it after waiting for the submission that wrote it and before reading.
     GpuStatus invalidate(VkDeviceSize offset, VkDeviceSize bytes) const;
 
+    // Makes what the host wrote through mapped() of a Staging buffer visible to the device, whose memory need not
+    // be host-coherent. Call it after writing and before the submission that reads it.
+    GpuStatus flush(VkDeviceSize offset, VkDeviceSize bytes) const;
+
     VkDeviceMemory memory() const { return memory_; }
     VkDeviceSize memoryOffset() const { return memoryOffset_; }
 

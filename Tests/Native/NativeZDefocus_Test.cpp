@@ -4701,3 +4701,330 @@ TEST_F(NativeZDefocusTest, AutoLayersMatchADenseRenderOnAHighlightRamp)
     std::printf("Hybrid slope error %.6f at x %d (radius %.1f), dense slope up to %.6f\n", slopeError, worst, worst >= 0 ? radiusAt(worst) : 0., denseSlope);
     EXPECT_LE(slopeError, 0.1 * denseSlope);
 }
+
+namespace {
+
+// Turns ZDefocus's tile skipping off while it lives, and back on whatever the test does.
+struct NoTileSkipping {
+    NoTileSkipping()
+    {
+        ZDefocus::setTileSkipping(false);
+    }
+
+    ~NoTileSkipping()
+    {
+        ZDefocus::setTileSkipping(true);
+    }
+};
+
+// What neededTiles() should give: each tile whose pixels read, at any offset of reach, a pixel of
+// an occupied tile, clamped into the image under Stretch and skipped past it under Black.
+ZDefocusTileMask
+neededByEveryPixel(const ZDefocusTileMask& occupied,
+                   const ZDefocusReach& reach,
+                   EdgeMode edgeMode)
+{
+    ZDefocusTileMask needed;
+    needed.reset(occupied.tile, occupied.width, occupied.height, 0);
+    for (int y = 0; y < occupied.height; ++y) {
+        for (int x = 0; x < occupied.width; ++x) {
+            bool reads = false;
+            for (int dy = reach.y0; !reads && (dy <= reach.y1); ++dy) {
+                for (int dx = reach.x0; !reads && (dx <= reach.x1); ++dx) {
+                    int sx = x + dx;
+                    int sy = y + dy;
+                    if (edgeMode == EdgeMode::Stretch) {
+                        sx = std::clamp(sx, 0, occupied.width - 1);
+                        sy = std::clamp(sy, 0, occupied.height - 1);
+                    } else if ((sx < 0) || (sy < 0) || (sx >= occupied.width) || (sy >= occupied.height)) {
+                        continue;
+                    }
+                    reads = occupied.at(sx / occupied.tile, sy / occupied.tile);
+                }
+            }
+            if (reads) {
+                needed.bits[(std::size_t)(y / occupied.tile) * (std::size_t)occupied.columns + (std::size_t)(x / occupied.tile)] = 1;
+            }
+        }
+    }
+
+    return needed;
+}
+
+} // anon namespace
+
+// The tiles a gather needs are those whose pixels read an occupied tile, at the edges as each
+// edge mode reads, for reaches that stay inside the image and ones that lie wholly past it.
+TEST(NativeZDefocusTilesTest, NeededTilesAreThoseThatReadAnOccupiedTile)
+{
+    uint32_t state = 12345u;
+    const auto next = [&state](int n) {
+        state = state * 1664525u + 1013904223u;
+
+        return (int)((state >> 8) % (uint32_t)n);
+    };
+    for (int trial = 0; trial < 80; ++trial) {
+        ZDefocusTileMask occupied;
+        occupied.reset(8, 17 + next(20), 9 + next(20), 0);
+        for (unsigned char& bit : occupied.bits) {
+            bit = (next(5) == 0) ? 1 : 0;
+        }
+        ZDefocusReach reach;
+        reach.x0 = next(50) - 35;
+        reach.x1 = reach.x0 + next(10);
+        reach.y0 = next(50) - 15;
+        reach.y1 = reach.y0 + next(10);
+        for (EdgeMode mode : { EdgeMode::Black, EdgeMode::Stretch }) {
+            ZDefocusTileMask needed;
+            ZDefocus::neededTiles(occupied, reach, mode, &needed);
+            const ZDefocusTileMask expected = neededByEveryPixel(occupied, reach, mode);
+            ASSERT_EQ(expected.bits.size(), needed.bits.size());
+            EXPECT_TRUE(expected.bits == needed.bits) << "trial " << trial << " stretch " << (mode == EdgeMode::Stretch);
+        }
+    }
+
+    // A reach wholly past the top reads nothing under Black, and the top row under Stretch.
+    ZDefocusTileMask occupied;
+    occupied.reset(8, 32, 24, 0);
+    occupied.bits[2 * 4 + 1] = 1;
+    ZDefocusReach above;
+    above.x0 = above.x1 = 0;
+    above.y0 = above.y1 = 30;
+    ZDefocusTileMask needed;
+    ZDefocus::neededTiles(occupied, above, EdgeMode::Black, &needed);
+    EXPECT_EQ(0, std::count(needed.bits.begin(), needed.bits.end(), 1));
+    ZDefocus::neededTiles(occupied, above, EdgeMode::Stretch, &needed);
+    EXPECT_EQ(3, std::count(needed.bits.begin(), needed.bits.end(), 1));
+    EXPECT_TRUE(needed.at(1, 0) && needed.at(1, 1) && needed.at(1, 2));
+
+    // A gather of no runs reads nothing.
+    ZDefocus::neededTiles(occupied, ZDefocus::runsReach(std::vector<BokehRun>()), EdgeMode::Stretch, &needed);
+    EXPECT_EQ(0, std::count(needed.bits.begin(), needed.bits.end(), 1));
+}
+
+// runsReach() is what bokehGatherRow() reads: a lone source pixel reaches exactly the output
+// pixels the reach's offsets put it under.
+TEST(NativeZDefocusTilesTest, RunsReachIsWhatTheGatherReads)
+{
+    const std::vector<BokehRun> runs = { BokehRun { 2, -3, 4, 0.5f }, BokehRun { -1, 1, 2, 0.25f } };
+    const ZDefocusReach reach = ZDefocus::runsReach(runs);
+    const int width = 24;
+    const int height = 16;
+    const int sx = 11;
+    const int sy = 7;
+    std::vector<float> source((std::size_t)width * height, 0.f);
+    source[(std::size_t)sy * width + sx] = 1.f;
+    std::vector<double> tables((std::size_t)(width + 1) * height);
+    for (int y = 0; y < height; ++y) {
+        bokehPrefixRow(source.data() + (std::size_t)y * width, width, tables.data() + (std::size_t)y * (width + 1));
+    }
+    std::vector<double> acc(width);
+    std::vector<float> row(width);
+    for (int y = 0; y < height; ++y) {
+        bokehGatherRow(tables.data(), width, height, runs, y, 0, width, EdgeMode::Black, acc.data(), row.data());
+        for (int x = 0; x < width; ++x) {
+            const bool within = (sx - x >= reach.x0) && (sx - x <= reach.x1) && (sy - y >= reach.y0) && (sy - y <= reach.y1);
+            if (!within) {
+                EXPECT_EQ(0.f, row[x]) << x << "," << y;
+            }
+        }
+    }
+    EXPECT_EQ(-2, reach.x0);
+    EXPECT_EQ(3, reach.x1);
+    EXPECT_EQ(-2, reach.y0);
+    EXPECT_EQ(1, reach.y1);
+}
+
+// The seeds, the flood and the fill kept within the flood's reach of the holes' bounds give the
+// fill of the whole window, whatever the buffers held before.
+TEST(NativeZDefocusFillTest, FillBoundedToTheHolesMatchesTheWholeWindow)
+{
+    const int width = 72;
+    const int height = 54;
+    const std::size_t pixels = (std::size_t)width * height;
+    std::vector<float> hole(pixels, 0.f);
+    std::vector<float> weight(pixels, 0.f);
+    std::vector<float> reach(pixels, 0.f);
+    std::vector<float> radius(pixels, 3.f);
+    uint32_t state = 777u;
+    const auto unit = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (float)(state >> 8) / (float)(1u << 24);
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            weight[i] = (x < 40) ? 0.4f + 0.6f * unit() : 0.f;
+            hole[i] = ((x >= 30) && (x < 44) && (y >= 20) && (y < 31)) ? unit() : 0.f;
+            reach[i] = -2.f - 6.f * unit();
+            radius[i] = 1.f + 4.f * unit();
+        }
+    }
+    const std::vector<int> steps = ZDefocusFill::floodSteps(12.);
+
+    // The whole window.
+    std::vector<int32_t> flood[2] = { std::vector<int32_t>(pixels), std::vector<int32_t>(pixels) };
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, flood[0].data());
+    }
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(flood[i % 2].data(), width, height, y, steps[i], flood[(i + 1) % 2].data());
+        }
+    }
+    std::vector<int32_t> seed(pixels);
+    std::vector<float> scale(pixels);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), flood[steps.size() % 2].data(), width, y, seed.data(), scale.data());
+    }
+
+    // Within reach of the holes alone, over buffers holding a seed that is not the nearest.
+    int box[4] = { width, height, 0, 0 };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            if (ZDefocusFill::isHole(hole[i], weight[i])) {
+                box[0] = std::min(box[0], x);
+                box[1] = std::min(box[1], y);
+                box[2] = std::max(box[2], x + 1);
+                box[3] = std::max(box[3], y + 1);
+            }
+        }
+    }
+    ASSERT_LT(box[0], box[2]);
+    const auto span = [&](int y, int margin, int* x1, int* x2) {
+        if ((y < box[1] - margin) || (y >= box[3] + margin)) {
+            return false;
+        }
+        *x1 = std::max(0, box[0] - margin);
+        *x2 = std::min(width, box[2] + margin);
+
+        return *x1 < *x2;
+    };
+    std::vector<int32_t> bounded[2] = { std::vector<int32_t>(pixels, 5), std::vector<int32_t>(pixels, 5) };
+    for (int y = 0; y < height; ++y) {
+        int x1 = 0;
+        int x2 = 0;
+        if (span(y, ZDefocusFill::floodReach(steps), &x1, &x2)) {
+            ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, x1, x2, bounded[0].data());
+        }
+    }
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const int margin = ZDefocusFill::floodReach(std::vector<int>(steps.begin() + i + 1, steps.end()));
+        for (int y = 0; y < height; ++y) {
+            int x1 = 0;
+            int x2 = 0;
+            if (span(y, margin, &x1, &x2)) {
+                ZDefocusFill::floodRow(bounded[i % 2].data(), width, height, y, steps[i], x1, x2, bounded[(i + 1) % 2].data());
+            }
+        }
+    }
+    std::vector<int32_t> boundedSeed(pixels, -1);
+    std::vector<float> boundedScale(pixels, 0.f);
+    for (int y = 0; y < height; ++y) {
+        int x1 = 0;
+        int x2 = 0;
+        if (span(y, 0, &x1, &x2)) {
+            ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), bounded[steps.size() % 2].data(), width, y, x1, x2, boundedSeed.data(), boundedScale.data());
+        }
+    }
+    std::size_t filled = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        EXPECT_EQ(seed[i], boundedSeed[i]) << i;
+        EXPECT_EQ(std::bit_cast<uint32_t>(scale[i]), std::bit_cast<uint32_t>(boundedScale[i])) << i;
+        filled += (seed[i] >= 0) ? 1 : 0;
+    }
+    EXPECT_GT(filled, 0u) << "the case fills something";
+}
+
+namespace {
+
+/**
+ * Renders zdefocus over the window with tile skipping on and off, and expects the same bits;
+ * label names the case.
+ **/
+void
+expectTileSkippingIsExact(const NodePtr& zdefocus,
+                          const RectI& window,
+                          const std::string& label)
+{
+    RenderedPlane skipped;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &skipped)) << label;
+    RenderedPlane everywhere;
+    {
+        NoTileSkipping off;
+        ASSERT_TRUE(renderRGBA(zdefocus, window, &everywhere)) << label;
+    }
+    ASSERT_EQ(everywhere.pixels.size(), skipped.pixels.size()) << label;
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < skipped.pixels.size(); ++i) {
+        differing += (std::bit_cast<uint32_t>(skipped.pixels[i]) != std::bit_cast<uint32_t>(everywhere.pixels[i])) ? 1 : 0;
+    }
+    EXPECT_EQ(0u, differing) << label;
+}
+
+} // anon namespace
+
+// Skipping the kernels and gathers of tiles a slice spreads nothing to leaves every bit of the
+// output as gathering everywhere does: for the thin lens's kernels at either edge mode, with
+// Edge Split and Fill Behind, with the cat-eye and chromatic aberration, and through a traced lens.
+TEST_F(NativeZDefocusTest, TileSkippingIsBitIdentical)
+{
+    const int width = 224;
+    const int height = 160;
+    setFormat(width, height);
+    const RectI format(0, 0, width, height);
+    // Depth in alpha: a far background, then small boxes just behind, just in front of and far in
+    // front of the focus, and a lone highlight, each slice holding only a few tiles.
+    NodePtr source = makeConstant(format, { 0.2, 0.4, 0.6, 2. });
+    source = makeBoxOver(source, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, 0.52 });
+    source = makeBoxOver(source, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, 0.48 });
+    source = makeBoxOver(source, RectI(90, 100, 120, 130), { 3., 2., 1., 0.3 });
+    source = makeBoxOver(source, RectI(200, 140, 201, 141), { 8., 8., 8., 0.1 });
+    ASSERT_TRUE(bool(source));
+    const RectI windows[] = { format, RectI(60, 50, 170, 150) };
+
+    for (const char* edge : { "black", "stretch" }) {
+        for (const char* type : { kZDefocusParamKernelTypeDisc, kZDefocusParamKernelTypeBlades }) {
+            NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14.);
+            ASSERT_TRUE(bool(zdefocus));
+            ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+            ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(type)));
+            ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(edge)));
+            for (const RectI& window : windows) {
+                expectTileSkippingIsExact(zdefocus, window, std::string(edge) + " " + type);
+            }
+        }
+    }
+
+    NodePtr shipping = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14., true);
+    ASSERT_TRUE(bool(shipping));
+    ASSERT_TRUE(setKnobValues(shipping, kZDefocusParamMaxSize, { 24. }));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(shipping, window, "edge split and fill");
+    }
+
+    NodePtr catEye = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 14.);
+    ASSERT_TRUE(bool(catEye));
+    ASSERT_TRUE(setKnobValues(catEye, kBokehParamCatEye, { 1. }));
+    ASSERT_TRUE(setKnobValues(catEye, kBokehParamChromaticAberration, { 0.5 }));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(catEye, window, "cat-eye");
+    }
+
+    // The same boxes in metres, the background far behind the 10 m focus.
+    NodePtr metres = makeConstant(format, { 0.2, 0.4, 0.6, 40. });
+    metres = makeBoxOver(metres, RectI(20, 18, 52, 40), { 0.9, 0.7, 0.2, 12. });
+    metres = makeBoxOver(metres, RectI(150, 30, 176, 70), { 0.1, 0.8, 0.5, 3. });
+    metres = makeBoxOver(metres, RectI(90, 100, 120, 130), { 3., 2., 1., 0.5 });
+    metres = makeBoxOver(metres, RectI(200, 140, 201, 141), { 8., 8., 8., 0.3 });
+    ASSERT_TRUE(bool(metres));
+    NodePtr traced = makeZDefocus(metres, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(traced));
+    ASSERT_TRUE(setTracedDoubleGauss(traced));
+    for (const RectI& window : windows) {
+        expectTileSkippingIsExact(traced, window, "traced");
+    }
+    EXPECT_TRUE(persistentMessage(traced).isEmpty()) << persistentMessage(traced).toStdString();
+}

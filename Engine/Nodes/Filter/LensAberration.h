@@ -648,6 +648,13 @@ public:
         return _over.load(std::memory_order_relaxed);
     }
 
+    /// The bytes counted so far.
+    uint64_t bytes()
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _bytes;
+    }
+
 private:
     std::mutex _mutex;
     std::set<std::pair<std::size_t, const std::vector<BokehRun>*>> _stored;

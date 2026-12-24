@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -612,6 +613,28 @@ GpuRecordContext::updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::s
     dep.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd_, &dep);
     return {};
+}
+
+GpuStatus
+GpuRecordContext::uploadBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data)
+{
+    if (GpuStatus s = recordable("GpuRecordContext::uploadBuffer"); !s) {
+        return s;
+    }
+    if (!dst || data.empty() || (data.size() % 4) != 0 || (offset % 4) != 0 || offset > dst.size()
+        || data.size() > dst.size() - offset) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::uploadBuffer: invalid range" };
+    }
+    const std::shared_ptr<GpuBuffer> staging = std::make_shared<GpuBuffer>();
+    if (GpuStatus s = GpuBuffer::createStaging(device(), data.size(), kGpuBufferDefaultUsage, *staging); !s) {
+        return s;
+    }
+    std::memcpy(staging->mapped(), data.data(), data.size());
+    if (GpuStatus s = staging->flush(0, data.size()); !s) {
+        return s;
+    }
+    hold(staging);
+    return copyBuffer(*staging, 0, dst, offset, data.size());
 }
 
 GpuStatus

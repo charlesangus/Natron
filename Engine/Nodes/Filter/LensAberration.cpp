@@ -626,7 +626,6 @@ appendLensRunTable(const LensBandRuns& runs,
         std::map<const std::vector<BokehRun>*, std::pair<uint32_t, uint32_t>>::const_iterator found = stored.find(kernel.get());
         if (found == stored.end()) {
             const std::pair<uint32_t, uint32_t> entry((uint32_t)words->size(), (uint32_t)kernel->size());
-            words->reserve(words->size() + 4 * kernel->size());
             for (const BokehRun& run : *kernel) {
                 words->push_back((uint32_t)run.dy);
                 words->push_back((uint32_t)run.dx0);

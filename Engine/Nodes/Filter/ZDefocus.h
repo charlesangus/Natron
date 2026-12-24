@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -251,6 +252,55 @@ struct ZDefocusSlice {
     }
 };
 
+/**
+ * @brief A coarse mask over a width x height image cut into square tiles of side tile, columns x
+ * rows of them, row by row from the bottom: which tiles hold, or need, anything.
+ **/
+struct ZDefocusTileMask {
+    int tile = 32;
+    int width = 0;
+    int height = 0;
+    int columns = 0;
+    int rows = 0;
+    std::vector<unsigned char> bits;
+
+    /// Every tile of a width x height image set to value.
+    void reset(int tileSide,
+               int imageWidth,
+               int imageHeight,
+               unsigned char value)
+    {
+        tile = std::max(1, tileSide);
+        width = std::max(0, imageWidth);
+        height = std::max(0, imageHeight);
+        columns = (width + tile - 1) / tile;
+        rows = (height + tile - 1) / tile;
+        bits.assign((std::size_t)columns * (std::size_t)rows, value);
+    }
+
+    bool at(int tx,
+            int ty) const WARN_UNUSED_RETURN
+    {
+        return bits[(std::size_t)ty * (std::size_t)columns + (std::size_t)tx] != 0;
+    }
+};
+
+/**
+ * @brief The offsets from an output pixel to the source pixels a gather reads, x0 .. x1 and
+ * y0 .. y1, both inclusive; empty when the gather reads nothing.
+ **/
+struct ZDefocusReach {
+    int x0 = 0;
+    int x1 = -1;
+    int y0 = 0;
+    int y1 = -1;
+
+    bool empty() const WARN_UNUSED_RETURN
+    {
+        return (x0 > x1) || (y0 > y1);
+    }
+};
+
 class ZDefocus
     : public StagedImageEffect {
 public:
@@ -471,6 +521,30 @@ public:
                                       const std::shared_ptr<BokehRunCache>& cache,
                                       const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>(),
                                       const DefocusKernelImage* kernelImage = nullptr) WARN_UNUSED_RETURN;
+
+    /// What bokehGatherRow() of runs reads around each pixel.
+    static ZDefocusReach runsReach(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
+
+    /// What a kernel reading at most radiusX and radiusY pixels, or a traced one cut to caps of those, reads.
+    static ZDefocusReach radiusReach(int radiusX,
+                                     int radiusY) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Into needed, over occupied's image and tiles, the tiles where a gather reading reach
+     * around each pixel, under edgeMode, reads any of occupied's tiles. A gather everywhere else
+     * reads only zeros, and so gives exactly 0.
+     **/
+    static void neededTiles(const ZDefocusTileMask& occupied,
+                            const ZDefocusReach& reach,
+                            EdgeMode edgeMode,
+                            ZDefocusTileMask* needed);
+
+    /**
+     * @brief Whether CPU renders skip the kernels and gathers of tiles neededTiles() leaves out,
+     * on unless a test turns it off to compare with renders that gather everywhere.
+     **/
+    static bool tileSkipping() WARN_UNUSED_RETURN;
+    static void setTileSkipping(bool skip);
 
     /// Whether a render of params reads the Aperture, FrontFilter or, with kernelConnected, Kernel input.
     static bool readsSideInputs(const ZDefocusParams& params,

@@ -34,6 +34,10 @@ Code (2026-12-03):
   GeoEdit does.
 - A seam vertex selected as an edge end: only the vertices on the picked side of the seam move.
 
+## Decisions
+
+- 2026-12-24 — Claimed stacked on M735 - UV View Display's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
+
 ## Phase 736.1: Node
 
 - [ ] M736.P1.T1 — GeoUVEdit node core

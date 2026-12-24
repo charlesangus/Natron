@@ -39,6 +39,7 @@ Code (2026-12-03):
 - 2026-12-03 — Camera mode outputs a USD camera; Export Camera creates a baked camera node (user: "export
   camera as action creates a baked camera node, node outputs usd camera which user can merge into a
   stream or manipulate at will").
+- 2026-12-24 — Claimed stacked on M740 - GeoPin Object Solve's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
 
 ## Phase 741.1: Camera solve
 

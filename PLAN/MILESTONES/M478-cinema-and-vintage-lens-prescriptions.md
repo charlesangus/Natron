@@ -106,19 +106,19 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: pytest passes; the calibration rebuilds of the Cooke Anamorphic/i 40 and Master Anamorphic 50 pass `--check` with P2.T7's default thresholds, including T-S ≤ 0.25 mm and spot ≤ 0.06 mm.
   - size: L
 
-- [ ] M478.P2.T8 — Batch 5: composed front-anamorphic reconstructions
+- [x] M478.P2.T8 — Batch 5: composed front-anamorphic reconstructions
   - files: `tools/optics/reconstruct/specs/`, `tools/optics/patent-lenses/<vendor>/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved front-anamorphic reconstructions (e.g. LOMO, Kowa, Panavision C, B&L, Technovision, Isco), composed per T6 within T7's thresholds.
   - verify: as the phase intro says, plus squeeze within 2% and X/Y focus coincident at infinity within the depth of focus.
   - size: M
 
-- [ ] M478.P2.T9 — Batch 6: optimised anamorphic reconstructions
+- [x] M478.P2.T9 — Batch 6: optimised anamorphic reconstructions
   - files: as T8
   - approach: The approved optimised anamorphic reconstructions calibrated on Z8/A1/A28 families (CANDIDATES.md section 6, T9a), optimised from the nearest patent seed.
   - verify: as T8.
   - size: M
 
-- [ ] M478.P2.T10 — Batch 7: spherical cine reconstructions
+- [x] M478.P2.T10 — Batch 7: spherical cine reconstructions
   - files: as T8
   - approach: The approved vintage and Soviet spherical reconstructions (CANDIDATES.md section 6, T10a: Helios, Jupiter, Tair, Mir, OKS), optimised from the nearest patent seed with catalogue first-order data.
   - verify: as the phase intro says.
@@ -130,13 +130,13 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: as P2.T4.
   - size: M
 
-- [ ] M478.P2.T12 — Batch 6b: remaining optimised anamorphic reconstructions
+- [x] M478.P2.T12 — Batch 6b: remaining optimised anamorphic reconstructions
   - files: as P2.T8
   - approach: CANDIDATES.md section 6, T9b, as P2.T9.
   - verify: as P2.T8.
   - size: M
 
-- [ ] M478.P2.T13 — Batch 7b: cine spherical reconstructions
+- [x] M478.P2.T13 — Batch 7b: cine spherical reconstructions
   - files: as P2.T8
   - approach: CANDIDATES.md section 6, T10b (cine primes with specs only, e.g. Cooke S4/i-style, Ultra Prime-style), as P2.T10.
   - verify: as the phase intro says.
@@ -195,3 +195,4 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 - 2026-12-24 — **LOMO 35BAS10-1 (PM):** passes `--check` with no limit loosened after a restart that scored the real image end; engine bake pending. The coverage figure the tool prints is a softened score, not millimetres (this lens was 0.25 mm short when it read 0.012).
 - 2026-12-24 — **Chief-ray walk-out (PM):** c0eb3a53ca fixes the CPU search in LensTable.cpp and ships Kowa Prominar 40 and Panavision C40 (82 patent and reconstructed lenses). Across 31 other lenses nothing newly fails; entries move within the search's stopping tolerance. fisheye10 now solves 0.7 of the field (87.7 degrees), which is fully vignetted, so its outer field goes dark instead of repeating the 0.6 bokeh. lenstable.slang has its own search and still needs the same change.
 - 2026-12-24 — **Limits applied (PM):** 048658f28d. 13 more reconstructions pass: Cooke Anamorphic/i 32 and 50 and full-frame 40 and 50, Speed Panchro 32, Panchro Classic 32, Helios 40, K35 35 and 55, Super Speed Mk1 35, Remus 100, LOMO 35NAS4 75 and 35BAS10-1; engine bakes pending. Dropped (25): Mercury 36 and 95, Great Joy 50, Cooke Anamorphic/i 75 and full-frame 75 and 100, Panchro Classic 25, K35 18, Tair-11 133, OKS Tair 150, 200 and 300, Nanomorph 50 and 65, Proteus 35, LOMO 35BAS13-1 300 and 35BAS36 35, Saturn 35, Venus 35, Technovision 32, Master Anamorphic 35, 60, 75 and 100, Super Speed Mk2 18. The Summilux-C 18 keeps its patent design; the refit is dropped.
+- 2026-12-24 — **Reconstruction batches closed (PM):** c07500254a ships all 13; 95 patent and reconstructed lenses, every CPU bake clean. The `Bundled2` bake shard could exceed its 1200 s limit in debug, mostly because Nanomorph 35 takes 175 s to bake against a median near 36 s; going to 12 shards, and that lens is being looked at.

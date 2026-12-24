@@ -1110,7 +1110,7 @@ future core work has solid ground to build on.
 | M1048 | MaterialX Projection And Volumes | todo | M1046, M1050 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
 | M1049 | Search Path Colour File Gaps | todo |  |  |  |  |  | [M1049-search-path-colour-file-gaps.md](PLAN/MILESTONES/M1049-search-path-colour-file-gaps.md) |
 | M1050 | Node Shading Through Integrations | todo | M1042, M1043 |  | E34 | F66 |  | [M1050-node-shading-through-integrations.md](PLAN/MILESTONES/M1050-node-shading-through-integrations.md) |
-| M1051 | Lights Through Integrations | todo | M1046, M567, M778, M779, M781, M782 |  | E34 | F66 |  | [M1051-lights-through-integrations.md](PLAN/MILESTONES/M1051-lights-through-integrations.md) |
+| M1051 | Lights Through Integrations | todo | M1046, M1050, M567, M778, M779, M781, M782 |  | E34 | F66 |  | [M1051-lights-through-integrations.md](PLAN/MILESTONES/M1051-lights-through-integrations.md) |
 | M1052 | Renderer Capabilities And Conformance | todo | M1045, M1047, M1048, M1050, M1051 |  | E34 | F66 |  | [M1052-renderer-capabilities-and-conformance.md](PLAN/MILESTONES/M1052-renderer-capabilities-and-conformance.md) |
 
 # Epics

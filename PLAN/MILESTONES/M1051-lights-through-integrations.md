@@ -6,7 +6,7 @@ Give lights and light filters renderer-neutral controls that each integration tr
 - Light linking is registered by hand for `"Cycles"` and `"Moonray"` (`UtilityRendererPlugin.cpp:registerPathTracerLightLinking`).
 - USDLightFilter's Type menu is a plain type plus MoonRay's classes from `moonray_lightfilters.json`, stored as `moonray:class`.
 
-The neutral filter format is a `UsdLuxLightFilter` prim with `natron:filter:type` and `natron:filter:<parameter>` attributes. A renderer whose delegate reads its own attributes, such as MoonRay, has a hook that writes them on the same prim when the node authors it. A renderer that translates at render time reads the neutral ones.
+The neutral filter format is a `UsdLuxLightFilter` prim with `natron:filter:type` and `natron:filter:<parameter>` attributes. They are translated at render time, as looks are in M1050 - Node Shading Through Integrations: a renderer whose delegate reads its own attributes, such as MoonRay, has a translator that adds them to the light filter in its scene index. Other renderers read the neutral ones. Native attributes authored on the prim are applied last and win.
 
 ## Scope
 
@@ -29,7 +29,7 @@ The neutral filter format is a `UsdLuxLightFilter` prim with `natron:filter:type
 
 **Assumptions:**
 - Unverified: MoonRay's decay, barn door, rod and cookie classes cover the neutral parameters without a fork change.
-- Unverified: hdMoonray accepts a filter prim carrying the extra `natron:filter:*` attributes.
+- Unverified: hdMoonray picks up `moonray:class` and its parameters from the `light` container a scene index supplies. M779 - USD Light Filters' fork fix supplies them that way from the USD adapter.
 
 ## Phase 1051.1: Facts and settings
 
@@ -47,7 +47,7 @@ The neutral filter format is a `UsdLuxLightFilter` prim with `natron:filter:type
 
 - [ ] M1051.P1.T3 — One neutral light group attribute
   - files: `Engine/Nodes/Scene/USDLight.cpp`, `Engine/Nodes/Scene/USDRenderSettings.cpp`, `Engine/Nodes/Scene/Renderers/*Integration.cpp`, `Engine/Nodes/Scene/Utility/UtilityLight.cpp`, `Tests/Scene/USDLight_Test.cpp`
-  - approach: M781 - Light Group Authoring writes `inputs:lightgroup` plus each renderer's own attribute. Move the renderer-specific writes, and the AOV names that request a group (`cycles:lightgroup:<g>` and the others), into integration hooks. Do the same for the geometry light node from M782 - Geometry Light Node.
+  - approach: M781 - Light Group Authoring writes `inputs:lightgroup` plus each renderer's own attribute. Translate the neutral attribute to each renderer's own at render time instead of writing both, and move the AOV names that request a group (`cycles:lightgroup:<g>` and the others) into integration hooks. Do the same for the geometry light node from M782 - Geometry Light Node.
   - verify: light-group AOV tests pass unchanged for Cycles, MoonRay and Nucleon Utility; the node files name none of the three attributes.
   - size: M
 
@@ -55,7 +55,7 @@ The neutral filter format is a `UsdLuxLightFilter` prim with `natron:filter:type
 
 - [ ] M1051.P2.T1 — Neutral filter types with MoonRay's translation
   - files: `Engine/Nodes/Scene/USDLightFilter.{h,cpp}`, `Engine/Nodes/Scene/LightFilterFormat.{h,cpp}` (new), `Engine/Nodes/Scene/Renderers/MoonRayIntegration.cpp`, `Tests/Scene/USDLightFilter_Test.cpp`, `Tests/Scene/USDLightFilterDelegates_Test.cpp`
-  - approach: define the parameters of the four types in scene units, with names from the common subset of UsdLux conventions and MoonRay's classes, and record the list in `## Decisions`. Show it to the user before the node changes. `LightFilterFormat` reads and writes the attributes and is shared with the renderers that will read them. MoonRay's hook writes `moonray:class` and its attributes on the same prim.
+  - approach: define the parameters of the four types in scene units, with names from the common subset of UsdLux conventions and MoonRay's classes, and record the list in `## Decisions`. Show it to the user before the node changes. `LightFilterFormat` reads and writes the attributes and is shared with the renderers that will read them. MoonRay's translator adds `moonray:class` and its attributes in the scene index, and USDWrite adds them to exports, so an exported rig works in MoonRay elsewhere.
   - verify: gtest — each type round-trips; the delegate probe shows MoonRay honouring each neutral type, matching the same filter set up with MoonRay's own class.
   - size: L
 

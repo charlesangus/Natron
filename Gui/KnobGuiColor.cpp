@@ -25,8 +25,8 @@
 
 #include "KnobGuiColor.h"
 
-#include <cfloat>
 #include <algorithm> // min, max
+#include <cfloat>
 #include <stdexcept>
 
 CLANG_DIAG_OFF(deprecated)
@@ -69,12 +69,12 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/Button.h"
 #include "Gui/ClickableLabel.h"
-#include "Gui/ColorGlobalModeHook.h"
+#include "Gui/ColorEditModeHook.h"
 #include "Gui/ColorKnobEditSession.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ComboBox.h"
 #include "Gui/CurveGui.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeController.h"
 #include "Gui/FocusChain.h"
 #include "Gui/GroupBoxLabel.h"
 #include "Gui/Gui.h"
@@ -97,11 +97,11 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
-ColorGlobalModeHook::DisplayConverter
+ColorEditModeHook::DisplayConverter
 makeColorPickingDisplayConverter(const ProjectColorManagementPtr& colorManagement)
 {
     if (!colorManagement) {
-        return ColorGlobalModeHook::DisplayConverter();
+        return ColorEditModeHook::DisplayConverter();
     }
 
     std::weak_ptr<ProjectColorManagement> weak = colorManagement;
@@ -283,7 +283,7 @@ public:
         if (_highlighted != highlighted) {
             _highlighted = highlighted;
             // Read by the GUI evidence scripts, which cannot reach this class.
-            setProperty("colorGlobalModeHighlighted", highlighted);
+            setProperty("colorEditModeHighlighted", highlighted);
             update();
         }
     }
@@ -480,7 +480,7 @@ KnobGuiColor::KnobGuiColor(KnobIPtr knob,
     , _colorLabel(0)
     , _colorSelector(0)
     , _colorSelectorButton(0)
-    , _globalModeButton(0)
+    , _editModeButton(0)
     , _lastColor()
     , _useSimplifiedUI(true)
     , _adjustPanelHost()
@@ -493,7 +493,7 @@ KnobGuiColor::KnobGuiColor(KnobIPtr knob,
     , _openBlockWidgets()
     , _paddedLabelCell()
     , _paddedFieldCell()
-    , _globalModeHighlighted(false)
+    , _editModeHighlighted(false)
 {
     KnobColorPtr k = _knob.lock();
     assert(k);
@@ -623,13 +623,13 @@ KnobGuiColor::isColorEditable() const
 }
 
 QWidget*
-KnobGuiColor::getGlobalModeRowWidget() const
+KnobGuiColor::getEditModeRowWidget() const
 {
     return _rowContainer.data();
 }
 
 QWidget*
-KnobGuiColor::getGlobalModeColumnWidget() const
+KnobGuiColor::getEditModeColumnWidget() const
 {
     QVBoxLayout* columnLayout = getBelowRowColumnLayout();
 
@@ -637,10 +637,10 @@ KnobGuiColor::getGlobalModeColumnWidget() const
 }
 
 void
-KnobGuiColor::engageGlobalMode()
+KnobGuiColor::engageEditMode()
 {
     Gui* gui = getGui();
-    ColorTrackballGlobalMode* mode = gui ? ColorTrackballGlobalMode::instanceFor(gui) : 0;
+    EditModeController* mode = gui ? EditModeController::instanceFor(gui) : 0;
 
     if (!mode || !hasAdjustPanel()) {
         return;
@@ -649,24 +649,24 @@ KnobGuiColor::engageGlobalMode()
 }
 
 void
-KnobGuiColor::setGlobalModeHighlighted(bool highlighted)
+KnobGuiColor::setEditModeHighlighted(bool highlighted)
 {
-    if (_globalModeButton) {
-        _globalModeButton->setChecked(highlighted);
+    if (_editModeButton) {
+        _editModeButton->setChecked(highlighted);
     }
-    if (_globalModeHighlighted == highlighted) {
+    if (_editModeHighlighted == highlighted) {
         return;
     }
-    _globalModeHighlighted = highlighted;
+    _editModeHighlighted = highlighted;
     if (hasAdjustPanel()) {
         refreshOpenBackdrop();
     }
 }
 
 bool
-KnobGuiColor::isGlobalModeHighlighted() const
+KnobGuiColor::isEditModeHighlighted() const
 {
-    return _globalModeHighlighted;
+    return _editModeHighlighted;
 }
 
 ProjectColorManagementPtr
@@ -899,7 +899,7 @@ KnobGuiColor::refreshOpenBackdrop()
     const int fullIndex = grid ? grid->indexOf(fullWidthRow) : -1;
     const bool open = isAdjustPanelExpanded() && !_adjustPanelHost->isHidden() && fullWidthRow && !fullWidthRow->isHidden() && (fieldIndex >= 0) && (fullIndex >= 0);
     // Engaged with the panel closed, the block still marks the knob, around its row alone.
-    const bool rowOnly = !open && _globalModeHighlighted && (fieldIndex >= 0) && !field->isHidden() && _colorSelectorButton && !_colorSelectorButton->isHidden();
+    const bool rowOnly = !open && _editModeHighlighted && (fieldIndex >= 0) && !field->isHidden() && _colorSelectorButton && !_colorSelectorButton->isHidden();
 
     setOpenBlockTagged(false);
     if (_openBackdrop) {
@@ -967,7 +967,7 @@ KnobGuiColor::refreshOpenBackdrop()
         QObject::connect(fullWidthRow, &QObject::destroyed, _openBackdrop.data(), &QObject::deleteLater);
     }
     AdjustPanelBackdrop* backdrop = static_cast<AdjustPanelBackdrop*>(_openBackdrop.data());
-    backdrop->setHighlighted(_globalModeHighlighted);
+    backdrop->setHighlighted(_editModeHighlighted);
     backdrop->setBottomGap(rowGap);
     grid->addWidget(_openBackdrop.data(), firstRow, 0, lastRow - firstRow + 1, std::max(1, grid->columnCount()));
     _openBackdrop->lower();
@@ -1159,20 +1159,20 @@ KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
         refreshAdjustPanelToolTip(false);
         containerLayout->addWidget(_colorSelectorButton);
 
-        _globalModeButton = new QToolButton(containerLayout->widget());
-        _globalModeButton->setObjectName(QString::fromUtf8("ColorGlobalModeButton"));
-        _globalModeButton->setFixedSize(medSize);
-        QIcon globalModeIcon;
-        appPTR->getIcon(NATRON_PIXMAP_COLOR_GLOBAL_TRACKBALL, NATRON_MEDIUM_BUTTON_ICON_SIZE, &globalModeIcon);
-        _globalModeButton->setIcon(globalModeIcon);
-        _globalModeButton->setIconSize(medIconSize);
-        _globalModeButton->setCheckable(true);
-        _globalModeButton->setChecked(false);
-        _globalModeButton->setAutoRaise(false);
-        _globalModeButton->setFocusPolicy(Qt::NoFocus);
-        _globalModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Engage Edit Mode (Ctrl+E) on this knob: press C (hue+saturation trackball), S (hue on x, saturation on y), T (temperature/tint) or V (value) to pick what a click-drag anywhere adjusts, until Esc or Enter accepts, or the shortcut is pressed again."), NATRON_NAMESPACE::WhiteSpaceNormal));
-        QObject::connect(_globalModeButton, &QToolButton::clicked, this, &KnobGuiColor::engageGlobalMode);
-        containerLayout->addWidget(_globalModeButton);
+        _editModeButton = new QToolButton(containerLayout->widget());
+        _editModeButton->setObjectName(QString::fromUtf8("ColorEditModeButton"));
+        _editModeButton->setFixedSize(medSize);
+        QIcon editModeIcon;
+        appPTR->getIcon(NATRON_PIXMAP_COLOR_EDIT_MODE, NATRON_MEDIUM_BUTTON_ICON_SIZE, &editModeIcon);
+        _editModeButton->setIcon(editModeIcon);
+        _editModeButton->setIconSize(medIconSize);
+        _editModeButton->setCheckable(true);
+        _editModeButton->setChecked(false);
+        _editModeButton->setAutoRaise(false);
+        _editModeButton->setFocusPolicy(Qt::NoFocus);
+        _editModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Engage Edit Mode (Ctrl+E) on this knob: press C (hue+saturation trackball), S (hue on x, saturation on y), T (temperature/tint) or V (value) to pick what a click-drag anywhere adjusts, until Esc or Enter accepts, or the shortcut is pressed again."), NATRON_NAMESPACE::WhiteSpaceNormal));
+        QObject::connect(_editModeButton, &QToolButton::clicked, this, &KnobGuiColor::engageEditMode);
+        containerLayout->addWidget(_editModeButton);
 
         // The panel has a row of its own, from the label column to the row's last button.
         setBelowRowWidgetFullWidth(true);
@@ -1323,8 +1323,8 @@ KnobGuiColor::_hide()
     }
     _colorLabel->hide();
     _colorSelectorButton->hide();
-    if (_globalModeButton) {
-        _globalModeButton->hide();
+    if (_editModeButton) {
+        _editModeButton->hide();
     }
     if (_adjustPanelHost) {
         _adjustPanelHost->hide();
@@ -1340,13 +1340,13 @@ KnobGuiColor::_show()
     }
     KnobGui::showWidget(_colorLabel);
     KnobGui::showWidget(_colorSelectorButton);
-    if (_globalModeButton) {
-        KnobGui::showWidget(_globalModeButton);
+    if (_editModeButton) {
+        KnobGui::showWidget(_editModeButton);
     }
     if (isAdjustPanelExpanded()) {
         KnobGui::showWidget(_adjustPanelHost);
         refreshOpenBackdrop();
-    } else if (_globalModeHighlighted && hasAdjustPanel()) {
+    } else if (_editModeHighlighted && hasAdjustPanel()) {
         refreshOpenBackdrop();
     }
 }

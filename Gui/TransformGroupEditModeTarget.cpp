@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "TransformGroupGlobalModeTarget.h"
+#include "TransformGroupEditModeTarget.h"
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -46,7 +46,7 @@ namespace {
 QString
 groupText(const char* text)
 {
-    return QCoreApplication::translate("TransformGroupGlobalModeTarget", text);
+    return QCoreApplication::translate("TransformGroupEditModeTarget", text);
 }
 
 KnobGuiPtr
@@ -56,31 +56,31 @@ guiFor(KnobGuiContainerI* container,
     return (container && knob) ? container->getKnobGui(knob) : KnobGuiPtr();
 }
 
-GlobalModeKindEnum
-kindOf(GlobalModeGroupMemberEnum member)
+EditModeKindEnum
+kindOf(EditModeGroupMemberEnum member)
 {
     switch (member) {
-    case eGlobalModeGroupMemberTranslate:
-    case eGlobalModeGroupMemberCenter:
-        return eGlobalModeKindTranslate;
-    case eGlobalModeGroupMemberRotate:
-        return eGlobalModeKindRotate;
-    case eGlobalModeGroupMemberScale:
-        return eGlobalModeKindScale;
-    case eGlobalModeGroupMemberSkew:
-        return eGlobalModeKindSkew;
+    case eEditModeGroupMemberTranslate:
+    case eEditModeGroupMemberCenter:
+        return eEditModeKindTranslate;
+    case eEditModeGroupMemberRotate:
+        return eEditModeKindRotate;
+    case eEditModeGroupMemberScale:
+        return eEditModeKindScale;
+    case eEditModeGroupMemberSkew:
+        return eEditModeKindSkew;
     }
 
-    return eGlobalModeKindTranslate;
+    return eEditModeKindTranslate;
 }
 
 } // namespace
 
-TransformGroupGlobalModeTarget::TransformGroupGlobalModeTarget(KnobGuiContainerI* container,
-                                                               const TransformInteractKnobs& knobs,
-                                                               GlobalModeGroupMemberEnum member,
-                                                               const KnobI* entryKnob)
-    : ValueGlobalModeTargetBase()
+TransformGroupEditModeTarget::TransformGroupEditModeTarget(KnobGuiContainerI* container,
+                                                           const TransformInteractKnobs& knobs,
+                                                           EditModeGroupMemberEnum member,
+                                                           const KnobI* entryKnob)
+    : ValueEditModeTargetBase()
     , _translate(guiFor(container, knobs.translate))
     , _rotate(guiFor(container, knobs.rotate))
     , _scale(guiFor(container, knobs.scale))
@@ -89,32 +89,32 @@ TransformGroupGlobalModeTarget::TransformGroupGlobalModeTarget(KnobGuiContainerI
     , _center(guiFor(container, knobs.center))
     , _member(member)
     , _skewOnY(knobs.skewY && (entryKnob == knobs.skewY.get()))
-    , _lock(kGlobalModeLockAll)
+    , _lock(kEditModeLockAll)
 {
 }
 
-TransformGroupGlobalModeTarget::~TransformGroupGlobalModeTarget()
+TransformGroupEditModeTarget::~TransformGroupEditModeTarget()
 {
 }
 
 bool
-TransformGroupGlobalModeTarget::memberOf(const TransformInteractKnobs& knobs,
-                                         const KnobI* knob,
-                                         GlobalModeGroupMemberEnum* member)
+TransformGroupEditModeTarget::memberOf(const TransformInteractKnobs& knobs,
+                                       const KnobI* knob,
+                                       EditModeGroupMemberEnum* member)
 {
     if (!knob) {
         return false;
     }
     if (knob == knobs.translate.get()) {
-        *member = eGlobalModeGroupMemberTranslate;
+        *member = eEditModeGroupMemberTranslate;
     } else if (knob == knobs.rotate.get()) {
-        *member = eGlobalModeGroupMemberRotate;
+        *member = eEditModeGroupMemberRotate;
     } else if (knob == knobs.scale.get()) {
-        *member = eGlobalModeGroupMemberScale;
+        *member = eEditModeGroupMemberScale;
     } else if ((knob == knobs.skewX.get()) || (knob == knobs.skewY.get())) {
-        *member = eGlobalModeGroupMemberSkew;
+        *member = eEditModeGroupMemberSkew;
     } else if (knob == knobs.center.get()) {
-        *member = eGlobalModeGroupMemberCenter;
+        *member = eEditModeGroupMemberCenter;
     } else {
         return false;
     }
@@ -123,25 +123,25 @@ TransformGroupGlobalModeTarget::memberOf(const TransformInteractKnobs& knobs,
 }
 
 std::vector<KnobGuiPtr>
-TransformGroupGlobalModeTarget::memberKnobGuis(GlobalModeGroupMemberEnum member) const
+TransformGroupEditModeTarget::memberKnobGuis(EditModeGroupMemberEnum member) const
 {
     std::vector<KnobGuiPtr> result;
     KnobGuiPtr knobGui;
 
     switch (member) {
-    case eGlobalModeGroupMemberTranslate:
+    case eEditModeGroupMemberTranslate:
         knobGui = _translate.lock();
         break;
-    case eGlobalModeGroupMemberRotate:
+    case eEditModeGroupMemberRotate:
         knobGui = _rotate.lock();
         break;
-    case eGlobalModeGroupMemberScale:
+    case eEditModeGroupMemberScale:
         knobGui = _scale.lock();
         break;
-    case eGlobalModeGroupMemberCenter:
+    case eEditModeGroupMemberCenter:
         knobGui = _center.lock();
         break;
-    case eGlobalModeGroupMemberSkew: {
+    case eEditModeGroupMemberSkew: {
         KnobGuiPtr x = _skewX.lock();
         KnobGuiPtr y = _skewY.lock();
 
@@ -163,12 +163,12 @@ TransformGroupGlobalModeTarget::memberKnobGuis(GlobalModeGroupMemberEnum member)
 }
 
 bool
-TransformGroupGlobalModeTarget::hasMember(GlobalModeGroupMemberEnum member) const
+TransformGroupEditModeTarget::hasMember(EditModeGroupMemberEnum member) const
 {
     const std::vector<KnobGuiPtr> knobGuis = memberKnobGuis(member);
 
     for (std::size_t i = 0; i < knobGuis.size(); ++i) {
-        if (!knobGuis[i]->isSecretRecursive() && hasGlobalModeWritableDimension(knobGuis[i]->getKnob())) {
+        if (!knobGuis[i]->isSecretRecursive() && hasEditModeWritableDimension(knobGuis[i]->getKnob())) {
             return true;
         }
     }
@@ -177,9 +177,9 @@ TransformGroupGlobalModeTarget::hasMember(GlobalModeGroupMemberEnum member) cons
 }
 
 KnobGui*
-TransformGroupGlobalModeTarget::getKnobGui() const
+TransformGroupEditModeTarget::getKnobGui() const
 {
-    if ((_member == eGlobalModeGroupMemberSkew) && _skewOnY) {
+    if ((_member == eEditModeGroupMemberSkew) && _skewOnY) {
         if (KnobGuiPtr y = _skewY.lock()) {
             return y.get();
         }
@@ -191,7 +191,7 @@ TransformGroupGlobalModeTarget::getKnobGui() const
 }
 
 std::vector<KnobGui*>
-TransformGroupGlobalModeTarget::getKnobGuis() const
+TransformGroupEditModeTarget::getKnobGuis() const
 {
     std::vector<KnobGui*> result;
     const KnobGuiWPtr* all[6] = { &_translate, &_rotate, &_scale, &_skewX, &_skewY, &_center };
@@ -206,15 +206,15 @@ TransformGroupGlobalModeTarget::getKnobGuis() const
 }
 
 std::vector<KnobGuiPtr>
-TransformGroupGlobalModeTarget::getStrokeKnobGuis() const
+TransformGroupEditModeTarget::getStrokeKnobGuis() const
 {
     return memberKnobGuis(_member);
 }
 
-GlobalModeValueStrokeSpec
-TransformGroupGlobalModeTarget::getStrokeSpec() const
+EditModeValueStrokeSpec
+TransformGroupEditModeTarget::getStrokeSpec() const
 {
-    GlobalModeValueStrokeSpec spec;
+    EditModeValueStrokeSpec spec;
 
     spec.kind = kindOf(_member);
     spec.lockDimension = _lock;
@@ -223,29 +223,29 @@ TransformGroupGlobalModeTarget::getStrokeSpec() const
 }
 
 QString
-TransformGroupGlobalModeTarget::getStrokeLabel() const
+TransformGroupEditModeTarget::getStrokeLabel() const
 {
     return groupText("Global edit");
 }
 
 bool
-TransformGroupGlobalModeTarget::handleKey(int key,
-                                          Qt::KeyboardModifiers modifiers,
-                                          bool /*strokeActive*/)
+TransformGroupEditModeTarget::handleKey(int key,
+                                        Qt::KeyboardModifiers modifiers,
+                                        bool /*strokeActive*/)
 {
     if (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
         return false;
     }
 
     // Every member edits two axes except rotate; the lock keys stay meaningful across a switch.
-    const GlobalModeValueKeyAction action = classifyGlobalModeValueKey(key, true, 2);
+    const EditModeValueKeyAction action = classifyEditModeValueKey(key, true, 2);
 
     switch (action.action) {
-    case eGlobalModeValueKeyNone:
+    case eEditModeValueKeyNone:
         return false;
-    case eGlobalModeValueKeyLockAll:
-    case eGlobalModeValueKeyLockDimension: {
-        const int lock = (action.action == eGlobalModeValueKeyLockAll) ? kGlobalModeLockAll : action.dimension;
+    case eEditModeValueKeyLockAll:
+    case eEditModeValueKeyLockDimension: {
+        const int lock = (action.action == eEditModeValueKeyLockAll) ? kEditModeLockAll : action.dimension;
 
         if (lock == _lock) {
             return false;
@@ -255,12 +255,12 @@ TransformGroupGlobalModeTarget::handleKey(int key,
 
         return true;
     }
-    case eGlobalModeValueKeySwitchMember: {
+    case eEditModeValueKeySwitchMember: {
         if ((action.member == _member) || !hasMember(action.member)) {
             return false;
         }
 
-        const GlobalModeGroupMemberEnum member = action.member;
+        const EditModeGroupMemberEnum member = action.member;
 
         switchStrokeKnobs([this, member]() {
             _member = member;
@@ -275,24 +275,24 @@ TransformGroupGlobalModeTarget::handleKey(int key,
 }
 
 void
-TransformGroupGlobalModeTarget::fillHudState(ColorTrackballHudState* state) const
+TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
 {
     KnobGui* active = getKnobGui();
     KnobIPtr knob = active ? active->getKnob() : KnobIPtr();
 
-    state->knobLabel = globalModeValueTitle(knob);
+    state->knobLabel = editModeValueTitle(knob);
 
     struct MemberChip {
         const char* key;
         const char* caption;
-        GlobalModeGroupMemberEnum member;
+        EditModeGroupMemberEnum member;
     };
     const MemberChip members[5] = {
-        { "Q", QT_TRANSLATE_NOOP("TransformGroupGlobalModeTarget", "Translate"), eGlobalModeGroupMemberTranslate },
-        { "W", QT_TRANSLATE_NOOP("TransformGroupGlobalModeTarget", "Rotate"), eGlobalModeGroupMemberRotate },
-        { "E", QT_TRANSLATE_NOOP("TransformGroupGlobalModeTarget", "Scale"), eGlobalModeGroupMemberScale },
-        { "R", QT_TRANSLATE_NOOP("TransformGroupGlobalModeTarget", "Skew"), eGlobalModeGroupMemberSkew },
-        { "T", QT_TRANSLATE_NOOP("TransformGroupGlobalModeTarget", "Center"), eGlobalModeGroupMemberCenter },
+        { "Q", QT_TRANSLATE_NOOP("TransformGroupEditModeTarget", "Translate"), eEditModeGroupMemberTranslate },
+        { "W", QT_TRANSLATE_NOOP("TransformGroupEditModeTarget", "Rotate"), eEditModeGroupMemberRotate },
+        { "E", QT_TRANSLATE_NOOP("TransformGroupEditModeTarget", "Scale"), eEditModeGroupMemberScale },
+        { "R", QT_TRANSLATE_NOOP("TransformGroupEditModeTarget", "Skew"), eEditModeGroupMemberSkew },
+        { "T", QT_TRANSLATE_NOOP("TransformGroupEditModeTarget", "Center"), eEditModeGroupMemberCenter },
     };
     std::vector<ColorTrackballHudChip> memberRow;
 
@@ -307,7 +307,7 @@ TransformGroupGlobalModeTarget::fillHudState(ColorTrackballHudState* state) cons
     }
     state->chipRows.push_back(memberRow);
 
-    const bool oneAxis = (_member == eGlobalModeGroupMemberRotate);
+    const bool oneAxis = (_member == eEditModeGroupMemberRotate);
     std::vector<ColorTrackballHudChip> axisRow;
     const char* axisKeys[3] = { "1", "2", "A" };
 
@@ -317,9 +317,9 @@ TransformGroupGlobalModeTarget::fillHudState(ColorTrackballHudState* state) cons
         chip.key = QString::fromUtf8(axisKeys[i]);
         if (i == 2) {
             chip.caption = groupText("Both");
-            chip.lit = !oneAxis && (_lock == kGlobalModeLockAll);
+            chip.lit = !oneAxis && (_lock == kEditModeLockAll);
         } else {
-            const bool skew = (_member == eGlobalModeGroupMemberSkew);
+            const bool skew = (_member == eEditModeGroupMemberSkew);
 
             chip.caption = (i == 0) ? (skew ? groupText("Skew X") : groupText("X")) : (skew ? groupText("Skew Y") : groupText("Y"));
             chip.lit = (_lock == i);
@@ -329,22 +329,22 @@ TransformGroupGlobalModeTarget::fillHudState(ColorTrackballHudState* state) cons
     }
     state->chipRows.push_back(axisRow);
     switch (_member) {
-    case eGlobalModeGroupMemberTranslate:
+    case eEditModeGroupMemberTranslate:
         state->rateLine = groupText("Translate: 1 image px per px");
         break;
-    case eGlobalModeGroupMemberRotate:
+    case eEditModeGroupMemberRotate:
         state->rateLine = groupText("Rotate: 0.25\u00B0 per px  (right/up CCW)");
         break;
-    case eGlobalModeGroupMemberScale:
+    case eEditModeGroupMemberScale:
         state->rateLine = groupText("Scale: 0.5% per px, uniform");
         break;
-    case eGlobalModeGroupMemberSkew:
+    case eEditModeGroupMemberSkew:
         state->rateLine = groupText("Skew: x drag \u2192 Skew X, y drag \u2192 Skew Y");
         break;
-    case eGlobalModeGroupMemberCenter:
+    case eEditModeGroupMemberCenter:
         state->rateLine = groupText("Center: 1 image px per px");
         break;
     }
-} // TransformGroupGlobalModeTarget::fillHudState
+} // TransformGroupEditModeTarget::fillHudState
 
 NATRON_NAMESPACE_EXIT

@@ -69,9 +69,9 @@ public:
     virtual ~KnobGuiValue() OVERRIDE;
 
     /**
-     * @brief The knob's own row of fields, which global mode outlines while it edits the knob.
+     * @brief The knob's own row of fields, which Edit Mode outlines while it edits the knob.
      **/
-    QWidget* getGlobalModeRowWidget() const;
+    QWidget* getEditModeRowWidget() const;
 
     virtual void removeSpecificGui() OVERRIDE FINAL;
     virtual KnobIPtr getKnob() const OVERRIDE FINAL;

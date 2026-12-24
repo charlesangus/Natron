@@ -86,7 +86,7 @@ const QColor kKeyFill(40, 40, 40);
 const QColor kKeyEdge(110, 110, 110);
 const QColor kLitKeyText(20, 20, 20);
 
-const ColorGlobalModeEnum kModes[4] = { eColorGlobalModeC, eColorGlobalModeS, eColorGlobalModeT, eColorGlobalModeV };
+const ColorEditModeEnum kModes[4] = { eColorEditModeC, eColorEditModeS, eColorEditModeT, eColorEditModeV };
 
 QString
 hudText(const char* text)
@@ -206,16 +206,16 @@ paintPanel(QPainter& painter,
 } // namespace
 
 QString
-colorGlobalModeKeyName(ColorGlobalModeEnum mode)
+colorEditModeKeyName(ColorEditModeEnum mode)
 {
     switch (mode) {
-    case eColorGlobalModeC:
+    case eColorEditModeC:
         return QString::fromUtf8("C");
-    case eColorGlobalModeS:
+    case eColorEditModeS:
         return QString::fromUtf8("S");
-    case eColorGlobalModeT:
+    case eColorEditModeT:
         return QString::fromUtf8("T");
-    case eColorGlobalModeV:
+    case eColorEditModeV:
         return QString::fromUtf8("V");
     }
 
@@ -503,7 +503,7 @@ ColorTrackballHudBlock::setState(const ColorTrackballHudState& state)
     _state = state;
     // For scripts, which see this as a plain QWidget.
     setProperty("trackballHudKnob", state.knobLabel);
-    setProperty("trackballHudMode", colorGlobalModeKeyName(state.mode));
+    setProperty("trackballHudMode", colorEditModeKeyName(state.mode));
 
     const QSize s = sizeHint();
 
@@ -518,8 +518,8 @@ ColorTrackballHudBlock::lines() const
 {
     QStringList keys;
 
-    for (ColorGlobalModeEnum m : kModes) {
-        keys << colorGlobalModeKeyName(m);
+    for (ColorEditModeEnum m : kModes) {
+        keys << colorEditModeKeyName(m);
     }
 
     QStringList out;
@@ -544,7 +544,7 @@ ColorTrackballHudBlock::lines() const
         return out;
     }
     out << _state.knobLabel << keys.join(QString::fromUtf8(" ")) << gearHints().join(gearSeparator()) << keyHints();
-    if (_state.mode == eColorGlobalModeC) {
+    if (_state.mode == eColorEditModeC) {
         out << chromaHint();
     }
     if (!_state.endOfListMessage.isEmpty()) {
@@ -630,7 +630,7 @@ ColorTrackballHudBlock::sizeHint() const
 
     double h = kBlockPadTop + kTitleAdvance + kKeyAdvance + 2 * kHintAdvance + kBlockPadBottom;
 
-    if (_state.mode == eColorGlobalModeC) {
+    if (_state.mode == eColorEditModeC) {
         w = std::max(w, hint.horizontalAdvance(chromaHint()));
         h += kHintAdvance;
     }
@@ -698,7 +698,7 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
         double kx = cx - 0.5 * (4 * kw + 3 * gap);
 
         painter.setFont(pixelFont(font(), kHintFontPx, true));
-        for (ColorGlobalModeEnum m : kModes) {
+        for (ColorEditModeEnum m : kModes) {
             const bool isLit = (m == _state.mode);
             const QRectF key(kx, y, kw, kh);
 
@@ -706,7 +706,7 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
             painter.setBrush(isLit ? accent : kKeyFill);
             painter.drawRoundedRect(key.adjusted(0.5, 0.5, -0.5, -0.5), dpiY(3.0), dpiY(3.0));
             painter.setPen(isLit ? kLitKeyText : kDimColour);
-            painter.drawText(key, Qt::AlignCenter, colorGlobalModeKeyName(m));
+            painter.drawText(key, Qt::AlignCenter, colorEditModeKeyName(m));
             kx += kw + gap;
         }
         y += dpiY(kKeyAdvance);
@@ -737,7 +737,7 @@ ColorTrackballHudBlock::paintEvent(QPaintEvent* /*e*/)
     QStringList rest;
 
     rest << keyHints();
-    if (!isValueLayout() && (_state.mode == eColorGlobalModeC)) {
+    if (!isValueLayout() && (_state.mode == eColorEditModeC)) {
         rest << chromaHint();
     }
     if (!_state.endOfListMessage.isEmpty()) {

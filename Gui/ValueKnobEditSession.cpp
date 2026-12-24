@@ -36,7 +36,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/AppManager.h"
 #include "Engine/Curve.h"
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
@@ -195,7 +195,7 @@ ValueKnobEditSession::collectSlots(const std::vector<KnobGuiPtr>& knobGuis,
                 slot.knob = knob;
                 slot.dimension = d;
                 slot.isInt = bool(asInt);
-                slot.writable = isGlobalModeDimensionWritable(knob, d);
+                slot.writable = isEditModeDimensionWritable(knob, d);
                 slot.start = asInt ? (double)asInt->getValue(d) : asDouble->getValue(d);
                 slot.current = slot.start;
                 index = (int)_slots.size();

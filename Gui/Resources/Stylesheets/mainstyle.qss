@@ -38,7 +38,7 @@ Natron--NodeSettingsPanel[_selected="false"] {
     border-radius: 2px;
 }
 
-/* A colour knob with its adjust panel open, or with global mode engaged on it: the cells of
+/* A colour knob with its adjust panel open, or with Edit Mode engaged on it: the cells of
    its row and panel let the sunken block painted under them (KnobGuiColor's backdrop) show
    through. Plain containers, labels and slider tracks go transparent; fields and buttons keep
    their own backgrounds. A knob label only in its plain state: its animation and selection

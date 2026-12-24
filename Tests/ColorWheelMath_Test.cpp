@@ -1322,13 +1322,13 @@ TEST(ColorWheelMath, GlobalSYDragMovesSaturationAtTenPercentOfTheWheelsOwnRate)
     TrackballRates rates;
     KnobColorValue neutral = makeValue(1.0, 1.0, 1.0, 1.0);
 
-    ChromaEditResult fullSpeed = globalModeEdit(eColorGlobalModeS, eColorKnobRoleGain, basis, neutral,
-                                                0.0, -100.0, gear(false, false), rates, 0.0);
+    ChromaEditResult fullSpeed = editModeEdit(eColorEditModeS, eColorKnobRoleGain, basis, neutral,
+                                              0.0, -100.0, gear(false, false), rates, 0.0);
     ASSERT_TRUE(fullSpeed.valid);
     EXPECT_NEAR(3.5e-3, planeSaturation(toPlane(eColorKnobRoleGain, basis, fullSpeed.value)), 1e-9);
 
-    ChromaEditResult geared = globalModeEdit(eColorGlobalModeS, eColorKnobRoleGain, basis, neutral,
-                                             0.0, -100.0, gear(true, false), rates, 0.0);
+    ChromaEditResult geared = editModeEdit(eColorEditModeS, eColorKnobRoleGain, basis, neutral,
+                                           0.0, -100.0, gear(true, false), rates, 0.0);
     ASSERT_TRUE(geared.valid);
     EXPECT_NEAR(3.5e-4, planeSaturation(toPlane(eColorKnobRoleGain, basis, geared.value)), 1e-9);
 }
@@ -1340,8 +1340,8 @@ TEST(ColorWheelMath, GlobalSXDragRotatesHueAtHalfADegreePerPixel)
     KnobColorValue chromatic = makeValue(1.2, 1.0, 0.9, 1.0);
     double startHue = planeHue(toPlane(eColorKnobRoleGain, basis, chromatic));
 
-    ChromaEditResult edited = globalModeEdit(eColorGlobalModeS, eColorKnobRoleGain, basis, chromatic,
-                                             40.0, 0.0, gear(false, false), rates, startHue);
+    ChromaEditResult edited = editModeEdit(eColorEditModeS, eColorKnobRoleGain, basis, chromatic,
+                                           40.0, 0.0, gear(false, false), rates, startHue);
 
     ASSERT_TRUE(edited.valid);
     double expectedHue = std::fmod(startHue + 40.0 * rates.hueDegreesPerPixel + 360.0, 360.0);
@@ -1354,8 +1354,8 @@ TEST(ColorWheelMath, GlobalCDragTranslatesThePlaneLikeTheWheelsOwnTrackball)
     TrackballRates rates;
     KnobColorValue neutral = makeValue(1.0, 1.0, 1.0, 1.0);
 
-    ChromaEditResult edited = globalModeEdit(eColorGlobalModeC, eColorKnobRoleGain, basis, neutral,
-                                             64.0, 0.0, gear(false, false), rates, 0.0);
+    ChromaEditResult edited = editModeEdit(eColorEditModeC, eColorKnobRoleGain, basis, neutral,
+                                           64.0, 0.0, gear(false, false), rates, 0.0);
 
     ASSERT_TRUE(edited.valid);
     PlanePoint q = toPlane(eColorKnobRoleGain, basis, edited.value);
@@ -1371,12 +1371,12 @@ TEST(ColorWheelMath, GlobalCDragIsLinearInTheMoveDistance)
     TrackballRates rates;
     KnobColorValue chromatic = makeValue(1.2, 1.0, 0.9, 1.0);
 
-    ChromaEditResult oneMove = globalModeEdit(eColorGlobalModeC, eColorKnobRoleGain, basis, chromatic,
-                                              40.0, -25.0, gear(false, false), rates, 0.0);
-    ChromaEditResult firstHalf = globalModeEdit(eColorGlobalModeC, eColorKnobRoleGain, basis, chromatic,
-                                                20.0, -12.5, gear(false, false), rates, 0.0);
-    ChromaEditResult secondHalf = globalModeEdit(eColorGlobalModeC, eColorKnobRoleGain, basis, firstHalf.value,
-                                                 20.0, -12.5, gear(false, false), rates, 0.0);
+    ChromaEditResult oneMove = editModeEdit(eColorEditModeC, eColorKnobRoleGain, basis, chromatic,
+                                            40.0, -25.0, gear(false, false), rates, 0.0);
+    ChromaEditResult firstHalf = editModeEdit(eColorEditModeC, eColorKnobRoleGain, basis, chromatic,
+                                              20.0, -12.5, gear(false, false), rates, 0.0);
+    ChromaEditResult secondHalf = editModeEdit(eColorEditModeC, eColorKnobRoleGain, basis, firstHalf.value,
+                                               20.0, -12.5, gear(false, false), rates, 0.0);
 
     ASSERT_TRUE(oneMove.valid);
     ASSERT_TRUE(secondHalf.valid);
@@ -1391,32 +1391,32 @@ TEST(ColorWheelMath, GlobalVUsesDxMinusDyAtTheRolesValueRate)
     TrackballRates rates;
 
     KnobColorValue gainV = makeValue(1.0, 1.0, 1.0, 1.0);
-    ChromaEditResult gainResult = globalModeEdit(eColorGlobalModeV, eColorKnobRoleGain, basis, gainV,
-                                                 10.0, -10.0, gear(false, false), rates, 0.0);
+    ChromaEditResult gainResult = editModeEdit(eColorEditModeV, eColorKnobRoleGain, basis, gainV,
+                                               10.0, -10.0, gear(false, false), rates, 0.0);
     double expectedStops = 20.0 * rates.valueStopPerPixelRatio;
     EXPECT_NEAR(std::pow(2.0, expectedStops), luma(basis, gainResult.value.rgb), 1e-12);
 
     KnobColorValue offsetV = makeValue(0.0, 0.0, 0.0, 0.0, false);
-    ChromaEditResult offsetResult = globalModeEdit(eColorGlobalModeV, eColorKnobRoleOffset, basis, offsetV,
-                                                   10.0, -10.0, gear(false, false), rates, 0.0);
+    ChromaEditResult offsetResult = editModeEdit(eColorEditModeV, eColorKnobRoleOffset, basis, offsetV,
+                                                 10.0, -10.0, gear(false, false), rates, 0.0);
     double expectedDelta = 20.0 * rates.valuePerPixelOffset;
     EXPECT_NEAR(expectedDelta, luma(basis, offsetResult.value.rgb), 1e-12);
 }
 
-TEST(ColorWheelMath, GlobalTModeKeepsLumaExactForRatioAndOffsetRoles)
+TEST(ColorWheelMath, EditTModeKeepsLumaExactForRatioAndOffsetRoles)
 {
     LumaBasis basis = acescg();
     TrackballRates rates;
 
     KnobColorValue gainV = makeValue(1.2, 1.0, 0.9, 1.0);
-    ChromaEditResult gainResult = globalModeEdit(eColorGlobalModeT, eColorKnobRoleGain, basis, gainV,
-                                                 15.0, -8.0, gear(false, false), rates, 0.0);
+    ChromaEditResult gainResult = editModeEdit(eColorEditModeT, eColorKnobRoleGain, basis, gainV,
+                                               15.0, -8.0, gear(false, false), rates, 0.0);
     ASSERT_TRUE(gainResult.valid);
     expectLumaAndAlphaKept(eColorKnobRoleGain, basis, gainV, gainResult);
 
     KnobColorValue offsetV = makeValue(0.05, -0.02, 0.03, 0.0, false);
-    ChromaEditResult offsetResult = globalModeEdit(eColorGlobalModeT, eColorKnobRoleOffset, basis, offsetV,
-                                                   15.0, -8.0, gear(false, false), rates, 0.0);
+    ChromaEditResult offsetResult = editModeEdit(eColorEditModeT, eColorKnobRoleOffset, basis, offsetV,
+                                                 15.0, -8.0, gear(false, false), rates, 0.0);
     ASSERT_TRUE(offsetResult.valid);
     expectLumaAndAlphaKept(eColorKnobRoleOffset, basis, offsetV, offsetResult);
 }

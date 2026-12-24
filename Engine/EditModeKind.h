@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef NATRON_ENGINE_GLOBALMODEKIND_H
-#define NATRON_ENGINE_GLOBALMODEKIND_H
+#ifndef NATRON_ENGINE_EDITMODEKIND_H
+#define NATRON_ENGINE_EDITMODEKIND_H
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -36,37 +36,37 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief How global mode drags a knob, which also picks its reveal glyph and key legend.
+ * @brief How Edit Mode drags a knob, which also picks its reveal glyph and key legend.
  **/
-enum GlobalModeKindEnum {
-    eGlobalModeKindIneligible,
-    eGlobalModeKindColor,
-    eGlobalModeKindTranslate,
-    eGlobalModeKindRotate,
-    eGlobalModeKindScale,
-    eGlobalModeKindSize,
-    eGlobalModeKindSkew,
-    eGlobalModeKindGenericSpatial2D,
-    eGlobalModeKindGeneric
+enum EditModeKindEnum {
+    eEditModeKindIneligible,
+    eEditModeKindColor,
+    eEditModeKindTranslate,
+    eEditModeKindRotate,
+    eEditModeKindScale,
+    eEditModeKindSize,
+    eEditModeKindSkew,
+    eEditModeKindGenericSpatial2D,
+    eEditModeKindGeneric
 };
 
 /**
- * @brief Whether a global-mode gesture may write this dimension: it must be enabled, and one
+ * @brief Whether an Edit Mode gesture may write this dimension: it must be enabled, and one
  * driven by an expression or a link is left to its driver.
  **/
-bool isGlobalModeDimensionWritable(const KnobIPtr& knob, int dimension);
+bool isEditModeDimensionWritable(const KnobIPtr& knob, int dimension);
 
 /**
- * @brief Whether isGlobalModeDimensionWritable() holds for at least one of knob's dimensions.
+ * @brief Whether isEditModeDimensionWritable() holds for at least one of knob's dimensions.
  **/
-bool hasGlobalModeWritableDimension(const KnobIPtr& knob);
+bool hasEditModeWritableDimension(const KnobIPtr& knob);
 
 /**
- * @brief Whether global mode may target knob at all: a colour knob, whose gesture writes every
+ * @brief Whether Edit Mode may target knob at all: a colour knob, whose gesture writes every
  * channel at once, when its first dimension is enabled; any other knob when
- * hasGlobalModeWritableDimension() holds.
+ * hasEditModeWritableDimension() holds.
  **/
-bool isGlobalModeKnobEditable(const KnobIPtr& knob);
+bool isEditModeKnobEditable(const KnobIPtr& knob);
 
 /**
  * @brief The role a knob's script name or label suggests, matched case-insensitively against
@@ -78,13 +78,13 @@ bool isGlobalModeKnobEditable(const KnobIPtr& knob);
 ValueRoleEnum valueRoleFromName(const std::string& scriptName, const std::string& label);
 
 /**
- * @brief The global-mode kind of knob. Colour knobs are always colour. Otherwise a knob that is
+ * @brief The Edit Mode kind of knob. Colour knobs are always colour. Otherwise a knob that is
  * neither a KnobDouble nor a KnobInt, or with no writable dimension, is ineligible; an
  * explicit value role wins; then the name/label heuristic; then a 2D spatial double is
  * genericSpatial2D; any other numeric knob is generic.
  **/
-GlobalModeKindEnum classifyGlobalModeKind(const KnobIPtr& knob);
+EditModeKindEnum classifyEditModeKind(const KnobIPtr& knob);
 
 NATRON_NAMESPACE_EXIT
 
-#endif // NATRON_ENGINE_GLOBALMODEKIND_H
+#endif // NATRON_ENGINE_EDITMODEKIND_H

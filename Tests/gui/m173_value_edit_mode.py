@@ -3,7 +3,7 @@
 Run with:
     docker exec natron-dev bash -c 'cd <tree> && \
         NATRON_GUI_TEST_OUT=build/m173-shots GUI_TEST_TIMEOUT=1200 \
-        Tests/gui/run-gui-test.sh Tests/gui/m173_value_global_mode.py <Natron binary or AppImage>'
+        Tests/gui/run-gui-test.sh Tests/gui/m173_value_edit_mode.py <Natron binary or AppImage>'
 
 Sections, each with numbers and captioned screenshots (a NOTE "caption" line precedes each SHOT):
 - hover: Ctrl+E (the real shortcut) engages the numeric knob under the pointer inside a node's
@@ -525,7 +525,7 @@ try:
         yield ("sleep", PANEL_MS)
         for n in (blur, transform, position, grade):
             require(panel_of(n) is not None, "%s panel opened" % n.getLabel())
-        check(shortcut_action() is not None, "the main window has the Ctrl+E global-mode action")
+        check(shortcut_action() is not None, "the main window has the Ctrl+E Edit Mode action")
 
         # ---- hover ----------------------------------------------------------------------------
         gt.section("hover")

@@ -29,27 +29,27 @@
 
 #include <gtest/gtest.h>
 
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 #include "Engine/Nodes/Transform/Transform.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
-#include "Gui/TransformGroupGlobalModeTarget.h"
+#include "Gui/TransformGroupEditModeTarget.h"
 #include "Gui/ValueModeDiscWidget.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
-class TransformGroupGlobalModeTargetTest
-    : public GlobalModeNodeTest {
+class TransformGroupEditModeTargetTest
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
         ASSERT_TRUE(bool(_transform));
 
@@ -70,7 +70,7 @@ protected:
 
         KnobGuiPtr rotateGui = container().guiFor(_rotate);
 
-        _target = std::dynamic_pointer_cast<TransformGroupGlobalModeTarget>(makeGlobalModeTarget(rotateGui.get()));
+        _target = std::dynamic_pointer_cast<TransformGroupEditModeTarget>(makeEditModeTarget(rotateGui.get()));
         ASSERT_TRUE(bool(_target));
     }
 
@@ -84,7 +84,7 @@ protected:
         _skewY.reset();
         _center.reset();
         _transform.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     void stroke(double dx,
@@ -102,12 +102,12 @@ protected:
     KnobDoublePtr _skewX;
     KnobDoublePtr _skewY;
     KnobDoublePtr _center;
-    std::shared_ptr<TransformGroupGlobalModeTarget> _target;
+    std::shared_ptr<TransformGroupEditModeTarget> _target;
 };
 
-TEST_F(TransformGroupGlobalModeTargetTest, EngagingRotateStrokesRotateOnly)
+TEST_F(TransformGroupEditModeTargetTest, EngagingRotateStrokesRotateOnly)
 {
-    EXPECT_EQ(eGlobalModeGroupMemberRotate, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberRotate, _target->getMember());
     EXPECT_EQ(_rotate.get(), _target->getKnobGui()->getKnob().get());
 
     const double rotate = _rotate->getValue(0);
@@ -119,14 +119,14 @@ TEST_F(TransformGroupGlobalModeTargetTest, EngagingRotateStrokesRotateOnly)
     EXPECT_DOUBLE_EQ(tx, _translate->getValue(0));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, QSwitchesToTranslate)
+TEST_F(TransformGroupEditModeTargetTest, QSwitchesToTranslate)
 {
     const double rotate = _rotate->getValue(0);
     const double tx = _translate->getValue(0);
     const double ty = _translate->getValue(1);
 
     EXPECT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
-    EXPECT_EQ(eGlobalModeGroupMemberTranslate, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberTranslate, _target->getMember());
 
     stroke(10., -5.);
 
@@ -135,13 +135,13 @@ TEST_F(TransformGroupGlobalModeTargetTest, QSwitchesToTranslate)
     EXPECT_DOUBLE_EQ(rotate, _rotate->getValue(0));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, RStrokesBothSkewsInOneUndoStep)
+TEST_F(TransformGroupEditModeTargetTest, RStrokesBothSkewsInOneUndoStep)
 {
     const double skewX = _skewX->getValue(0);
     const double skewY = _skewY->getValue(0);
 
     EXPECT_TRUE(_target->handleKey(Qt::Key_R, Qt::NoModifier, false));
-    EXPECT_EQ(eGlobalModeGroupMemberSkew, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberSkew, _target->getMember());
 
     const int before = container().undoStack.count();
 
@@ -156,7 +156,7 @@ TEST_F(TransformGroupGlobalModeTargetTest, RStrokesBothSkewsInOneUndoStep)
     EXPECT_DOUBLE_EQ(skewY, _skewY->getValue(0));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, SwitchingMemberMidStrokeIsStillOneUndoStep)
+TEST_F(TransformGroupEditModeTargetTest, SwitchingMemberMidStrokeIsStillOneUndoStep)
 {
     const double rotate = _rotate->getValue(0);
     const double tx = _translate->getValue(0);
@@ -166,7 +166,7 @@ TEST_F(TransformGroupGlobalModeTargetTest, SwitchingMemberMidStrokeIsStillOneUnd
     ASSERT_TRUE(_target->beginStroke());
     _target->moveStroke(20., 0., 1.);
     EXPECT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, true));
-    EXPECT_EQ(eGlobalModeGroupMemberTranslate, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberTranslate, _target->getMember());
     EXPECT_TRUE(_target->isStroking());
     _target->moveStroke(10., -5., 1.);
     _target->endStroke();
@@ -189,20 +189,20 @@ TEST_F(TransformGroupGlobalModeTargetTest, SwitchingMemberMidStrokeIsStillOneUnd
     EXPECT_DOUBLE_EQ(ty + 5., _translate->getValue(1));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, AMemberWithEveryDimensionDisabledCannotBeSwitchedTo)
+TEST_F(TransformGroupEditModeTargetTest, AMemberWithEveryDimensionDisabledCannotBeSwitchedTo)
 {
     _translate->setEnabled(0, false);
     _translate->setEnabled(1, false);
 
-    EXPECT_FALSE(_target->hasMember(eGlobalModeGroupMemberTranslate));
+    EXPECT_FALSE(_target->hasMember(eEditModeGroupMemberTranslate));
     EXPECT_FALSE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
-    EXPECT_EQ(eGlobalModeGroupMemberRotate, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberRotate, _target->getMember());
 
     _translate->setEnabled(1, true);
-    EXPECT_TRUE(_target->hasMember(eGlobalModeGroupMemberTranslate));
+    EXPECT_TRUE(_target->hasMember(eEditModeGroupMemberTranslate));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, TwoLocksTheStrokeToY)
+TEST_F(TransformGroupEditModeTargetTest, TwoLocksTheStrokeToY)
 {
     EXPECT_TRUE(_target->handleKey(Qt::Key_R, Qt::NoModifier, false));
     EXPECT_TRUE(_target->handleKey(Qt::Key_2, Qt::NoModifier, false));
@@ -228,14 +228,14 @@ TEST_F(TransformGroupGlobalModeTargetTest, TwoLocksTheStrokeToY)
     EXPECT_DOUBLE_EQ(ty + 10., _translate->getValue(1));
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, SwitchingToTheActiveMemberIsIgnored)
+TEST_F(TransformGroupEditModeTargetTest, SwitchingToTheActiveMemberIsIgnored)
 {
     EXPECT_FALSE(_target->handleKey(Qt::Key_W, Qt::NoModifier, false));
     EXPECT_FALSE(_target->handleKey(Qt::Key_W, Qt::ControlModifier, false));
-    EXPECT_EQ(eGlobalModeGroupMemberRotate, _target->getMember());
+    EXPECT_EQ(eEditModeGroupMemberRotate, _target->getMember());
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, HudLightsTheActiveMember)
+TEST_F(TransformGroupEditModeTargetTest, HudLightsTheActiveMember)
 {
     ColorTrackballHudState state;
 
@@ -249,9 +249,9 @@ TEST_F(TransformGroupGlobalModeTargetTest, HudLightsTheActiveMember)
     EXPECT_FALSE(state.rateLine.isEmpty());
 }
 
-TEST_F(TransformGroupGlobalModeTargetTest, DirectionLabelsFollowTheActiveMember)
+TEST_F(TransformGroupEditModeTargetTest, DirectionLabelsFollowTheActiveMember)
 {
-    const ColorTrackballRevealLabels rotate = valueModeRevealDirectionLabels(eGlobalModeKindRotate);
+    const ColorTrackballRevealLabels rotate = valueModeRevealDirectionLabels(eEditModeKindRotate);
     ColorTrackballRevealLabels labels = _target->directionLabels();
 
     EXPECT_FALSE(labels.right.isEmpty());
@@ -262,7 +262,7 @@ TEST_F(TransformGroupGlobalModeTargetTest, DirectionLabelsFollowTheActiveMember)
 
     ASSERT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
 
-    const ColorTrackballRevealLabels translate = valueModeRevealDirectionLabels(eGlobalModeKindTranslate);
+    const ColorTrackballRevealLabels translate = valueModeRevealDirectionLabels(eEditModeKindTranslate);
 
     labels = _target->directionLabels();
     EXPECT_EQ(translate.right, labels.right);

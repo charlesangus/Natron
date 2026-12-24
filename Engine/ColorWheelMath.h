@@ -414,18 +414,18 @@ std::vector<PlanePoint> drawLocus(const LumaBasis& basis, const PlanePoint& anch
 double gear(bool ctrlHeld, bool shiftHeld);
 
 /**
- * @brief Every per-pixel and per-notch rate the wheel or the global trackball mode applies, gathered in one place so retuning any of them is a one-line change here rather than
+ * @brief Every per-pixel and per-notch rate the wheel or the Edit Mode applies, gathered in one place so retuning any of them is a one-line change here rather than
  * a hunt through widget code. Values are at gear 1 (no modifier held); gear() scales them.
  *
  * wheelRim is the trackball's starting radius in plane units. The rates that move chroma
  * (hue, saturation, temp, tint) are tuned per axis rather than derived from wheelRim, because
  * round-tripping them through a shared "chroma per pixel" constant would tie the saturation
  * and temperature controls' feel together for no reason other than sharing a formula.
- * globalTrackballPlanePerPixel is the one rate that is derived from wheelRim: global C mode is
+ * editModePlanePerPixel is the one rate that is derived from wheelRim: Edit Mode C is
  * a plain 2D translate with no hue or saturation axis of its own to tune separately, so it
  * crosses wheelRim in 64 px.
  *
- * satPlanePerPixel is global S mode's y-axis, an explicit saturation control, unlike the wheel
+ * satPlanePerPixel is Edit Mode S's y-axis, an explicit saturation control, unlike the wheel
  * trackball (which moves hue and saturation together and keeps its own, faster feel) or
  * global S's x-axis (hue, its own rate). The panel's sliders use none of these: each maps
  * its own track width onto its range (sliderMapping).
@@ -437,7 +437,7 @@ double gear(bool ctrlHeld, bool shiftHeld);
  **/
 struct TrackballRates {
     double wheelRim = 0.035;
-    double globalTrackballPlanePerPixel = wheelRim / 64.0;
+    double editModePlanePerPixel = wheelRim / 64.0;
     double hueDegreesPerPixel = 0.5;
     double satPlanePerPixel = 3.5e-5;
     double valueStopPerPixelRatio = 0.01;
@@ -452,8 +452,8 @@ struct TrackballRates {
 
 /**
  * @brief The Value, Temp and Tint per-pixel rates, picked by whether role is a ratio role or
- * Offset (see TrackballRates). Shared by the wheel's held-key locks and the global trackball
- * mode, so both feel identical for the same role.
+ * Offset (see TrackballRates). Shared by the wheel's held-key locks and the Edit
+ * Mode, so both feel identical for the same role.
  **/
 double valueRatePerPixel(const TrackballRates& rates, ColorKnobRoleEnum role);
 double tempRatePerPixel(const TrackballRates& rates, ColorKnobRoleEnum role);
@@ -462,7 +462,7 @@ double tintRatePerPixel(const TrackballRates& rates, ColorKnobRoleEnum role);
 /**
  * @brief Which gesture a ColorEdit carries out. Trackball is the wheel's own 2D drag; Hue, Sat,
  * Value and TempTint are the individual axes that the sliders, the wheel's held-key locks and
- * the global trackball mode all funnel through applyEdit.
+ * the Edit Mode all funnel through applyEdit.
  **/
 enum ColorAxisEnum {
     eColorAxisTrackball,
@@ -489,7 +489,7 @@ struct ColorEdit {
 };
 
 /**
- * @brief The single dispatcher every wheel, slider and the global trackball mode calls once
+ * @brief The single dispatcher every wheel, slider and the Edit Mode calls once
  * they have turned their own input into a ColorEdit: it is the only place that needs to know
  * how each axis maps onto the roles' value and chroma edits above. rememberedHueDegrees is
  * only read by Sat edits that start from a neutral value, where the plane point has no hue of
@@ -498,31 +498,31 @@ struct ColorEdit {
 ChromaEditResult applyEdit(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& v, const ColorEdit& edit, double rememberedHueDegrees);
 
 /**
- * @brief Which property a click-drag in the global trackball mode adjusts. C is a relative 2D
+ * @brief Which property a click-drag in the Edit Mode adjusts. C is a relative 2D
  * translate in the chroma plane, exactly like the wheel's own trackball drag: dx and -dy at
- * globalTrackballPlanePerPixel move the plane point directly, so C reads no remembered hue. S
+ * editModePlanePerPixel move the plane point directly, so C reads no remembered hue. S
  * splits the same drag into two one-dimensional edits, x = hue and y = saturation, and does
  * grow saturation back out along rememberedHueDegrees when it starts from neutral. T is temp (x, right = warmer) and tint (y, up = magenta), and V is
  * value from dx - dy, so either screen axis brightens or darkens depending on its sign.
  **/
-enum ColorGlobalModeEnum {
-    eColorGlobalModeC,
-    eColorGlobalModeS,
-    eColorGlobalModeT,
-    eColorGlobalModeV
+enum ColorEditModeEnum {
+    eColorEditModeC,
+    eColorEditModeS,
+    eColorEditModeT,
+    eColorEditModeV
 };
 
 /**
- * @brief One global-mode pointer move, turned into the matching ColorEdit(s) through
+ * @brief One Edit Mode pointer move, turned into the matching ColorEdit(s) through
  * TrackballRates and applied through applyEdit. dx and dy are raw screen pixels; gearFactor is
  * gear()'s result for whatever is held.
  *
- * C is a single translate() step, dx and -dy scaled by globalTrackballPlanePerPixel. S rotates
+ * C is a single translate() step, dx and -dy scaled by editModePlanePerPixel. S rotates
  * hue then moves saturation, in that order. Rotating a neutral value is a no-op, so a caller
  * that wants an S drag starting on white to grow saturation along the hue it has been dragged
  * to passes that hue as rememberedHueDegrees.
  **/
-ChromaEditResult globalModeEdit(ColorGlobalModeEnum mode, ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& v, double dx, double dy, double gearFactor, const TrackballRates& rates, double rememberedHueDegrees);
+ChromaEditResult editModeEdit(ColorEditModeEnum mode, ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& v, double dx, double dy, double gearFactor, const TrackballRates& rates, double rememberedHueDegrees);
 
 /**
  * @brief Which of the panel's five sliders this is: Hue, Sat, Value, Temp or Tint. This is a

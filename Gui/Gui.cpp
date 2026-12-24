@@ -28,8 +28,8 @@
 #include <cassert>
 #include <stdexcept>
 
-#include <QtGlobal> // for Q_OS_*
 #include <QDebug>
+#include <QtGlobal> // for Q_OS_*
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QAction>
@@ -50,10 +50,10 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Global/StrUtils.h"
 
 #include "Gui/ActionShortcuts.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/EditModeController.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
@@ -715,7 +715,7 @@ Gui::createMenuActions()
     // own app-wide filter, exits it. QAction::changed() keeps this current across a rebind.
     {
         ActionWithShortcut* action = _imp->actionColorTrackball;
-        ColorTrackballGlobalMode* mode = ColorTrackballGlobalMode::instanceFor(this);
+        EditModeController* mode = EditModeController::instanceFor(this);
         auto syncBindings = [action, mode]() {
             QList<QKeySequence> bindings;
             const std::list<QKeySequence> bound = appPTR->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupGlobal), QString::fromUtf8(kShortcutIDActionColorTrackball));

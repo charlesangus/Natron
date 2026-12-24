@@ -170,18 +170,18 @@ tempTintDirections(const LumaBasis& basis,
 }
 
 // What a drag of (dx, dy) does, in units of the disc radius with dy running down as screen
-// pixels do, as display-encoded sRGB. Each axis takes globalModeEdit's sign for the same pixel
+// pixels do, as display-encoded sRGB. Each axis takes editModeEdit's sign for the same pixel
 // delta. Only the hues come from the working space and the display conversion; lightness and
 // chroma are the legend's own, so the disc reads as a map of directions, not as swatches.
 struct LegendSampler {
-    ColorGlobalModeEnum mode;
+    ColorEditModeEnum mode;
     double centreHue;
     std::vector<double> hues;
     OkLab patches[4];
     bool patchesValid;
     double greyL;
 
-    LegendSampler(ColorGlobalModeEnum m,
+    LegendSampler(ColorEditModeEnum m,
                   const LumaBasis& basis,
                   const ColorModeDiscWidget::DisplayConverter& converter,
                   double hue,
@@ -192,7 +192,7 @@ struct LegendSampler {
         , patchesValid(false)
         , greyL(midGreyLightness())
     {
-        if (mode != eColorGlobalModeT) {
+        if (mode != eColorEditModeT) {
             return;
         }
 
@@ -220,7 +220,7 @@ struct LegendSampler {
         double rgb[3] = { kGrey, kGrey, kGrey };
 
         switch (mode) {
-        case eColorGlobalModeS: {
+        case eColorEditModeS: {
             if (hues.empty()) {
                 break;
             }
@@ -230,7 +230,7 @@ struct LegendSampler {
             okLchToGamutLinearSrgb(displayLegendHueLightness(h), kDisplayLegendChroma * clamp01((1.0 - dy) / 2.0), h, rgb);
             break;
         }
-        case eColorGlobalModeT: {
+        case eColorEditModeT: {
             if (!patchesValid) {
                 break;
             }
@@ -259,7 +259,7 @@ struct LegendSampler {
             okLchToGamutLinearSrgb(L, fade * std::hypot(lab.a, lab.b), std::atan2(lab.b, lab.a), rgb);
             break;
         }
-        case eColorGlobalModeV: {
+        case eColorEditModeV: {
             // Divided by sqrt 2 so the ends land on the rim's diagonal instead of plateauing
             // before it.
             const double t = std::max(-1.0, std::min(1.0, (dx - dy) / kSqrt2));
@@ -272,7 +272,7 @@ struct LegendSampler {
             }
             break;
         }
-        case eColorGlobalModeC:
+        case eColorEditModeC:
         default:
             break;
         }
@@ -301,7 +301,7 @@ ColorModeDiscWidget::CacheKey::operator==(const CacheKey& other) const
 
 ColorModeDiscWidget::ColorModeDiscWidget(QWidget* parent)
     : QWidget(parent)
-    , _mode(eColorGlobalModeS)
+    , _mode(eColorEditModeS)
     , _basis(kRec709LumaWeights, kRec709ToXYZ)
     , _converter()
     , _generation(0)
@@ -321,7 +321,7 @@ ColorModeDiscWidget::~ColorModeDiscWidget()
 }
 
 void
-ColorModeDiscWidget::setMode(ColorGlobalModeEnum mode)
+ColorModeDiscWidget::setMode(ColorEditModeEnum mode)
 {
     if (mode == _mode) {
         return;
@@ -375,7 +375,7 @@ ColorModeDiscWidget::setCentreHue(double degrees)
         return;
     }
     _hue = hue;
-    if (_mode == eColorGlobalModeS) {
+    if (_mode == eColorEditModeS) {
         update();
     }
 }
@@ -457,8 +457,8 @@ ColorModeDiscWidget::cacheKey(int size,
 
     key.size = size;
     key.dpr = devicePixelRatioForCache();
-    key.mode = withMode ? _mode : eColorGlobalModeS;
-    key.hue = (withMode && (_mode == eColorGlobalModeS)) ? _hue : 0;
+    key.mode = withMode ? _mode : eColorEditModeS;
+    key.hue = (withMode && (_mode == eColorEditModeS)) ? _hue : 0;
     key.generation = _generation;
     key.valid = true;
 
@@ -499,7 +499,7 @@ ColorModeDiscWidget::gradientImage() const
 
     image.fill(Qt::transparent);
 
-    LegendSampler sampler(_mode, _basis, _converter, _hue, (_mode == eColorGlobalModeS) ? planeHues() : std::vector<double>());
+    LegendSampler sampler(_mode, _basis, _converter, _hue, (_mode == eColorEditModeS) ? planeHues() : std::vector<double>());
     double RoDev = Ro * dpr;
     double Rdev = R * dpr;
 
@@ -580,7 +580,7 @@ ColorModeDiscWidget::paintEvent(QPaintEvent* /*e*/)
 
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p.drawImage(QPointF(c.x() - Ro, c.y() - Ro), (_mode == eColorGlobalModeC) ? ringImage() : gradientImage());
+    p.drawImage(QPointF(c.x() - Ro, c.y() - Ro), (_mode == eColorEditModeC) ? ringImage() : gradientImage());
     drawColorWheelRingOutlines(p, c, R, Ri, Ro);
 
     QPointF pos = getPuckWidgetPos();

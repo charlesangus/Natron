@@ -457,7 +457,7 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_COLOR_ADJUST_DROPDOWN:
         path = NATRON_ICONS_PATH "lucide/chevrons-down.svg";
         break;
-    case NATRON_PIXMAP_COLOR_GLOBAL_TRACKBALL:
+    case NATRON_PIXMAP_COLOR_EDIT_MODE:
         path = NATRON_ICONS_PATH "lucide/expand.svg";
         break;
     case NATRON_PIXMAP_OVERLAY:

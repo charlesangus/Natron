@@ -29,27 +29,27 @@
 
 #include <gtest/gtest.h>
 
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 #include "Engine/Nodes/Filter/Blur.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
-#include "Gui/ValueKnobGlobalModeTarget.h"
+#include "Gui/ValueKnobEditModeTarget.h"
 #include "Gui/ValueModeDiscWidget.h"
 
-#include "GlobalModeTestSupport.h"
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
-class ValueKnobGlobalModeTargetTest
-    : public GlobalModeNodeTest {
+class ValueKnobEditModeTargetTest
+    : public EditModeNodeTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
-        GlobalModeNodeTest::SetUp();
+        EditModeNodeTest::SetUp();
         _blur = create(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR);
         ASSERT_TRUE(bool(_blur));
         _size = doubleKnob(_blur, kBlurParamSize);
@@ -60,7 +60,7 @@ protected:
         _sizeGui = container().guiFor(_size);
         ASSERT_TRUE(bool(_sizeGui));
 
-        _target = std::dynamic_pointer_cast<ValueKnobGlobalModeTarget>(makeGlobalModeTarget(_sizeGui.get()));
+        _target = std::dynamic_pointer_cast<ValueKnobEditModeTarget>(makeEditModeTarget(_sizeGui.get()));
         ASSERT_TRUE(bool(_target));
     }
 
@@ -70,7 +70,7 @@ protected:
         _sizeGui.reset();
         _size.reset();
         _blur.reset();
-        GlobalModeNodeTest::TearDown();
+        EditModeNodeTest::TearDown();
     }
 
     void stroke(double dx,
@@ -84,18 +84,18 @@ protected:
     NodePtr _blur;
     KnobDoublePtr _size;
     KnobGuiPtr _sizeGui;
-    std::shared_ptr<ValueKnobGlobalModeTarget> _target;
+    std::shared_ptr<ValueKnobEditModeTarget> _target;
 };
 
-TEST_F(ValueKnobGlobalModeTargetTest, BlurSizeIsALoneValueTarget)
+TEST_F(ValueKnobEditModeTargetTest, BlurSizeIsALoneValueTarget)
 {
     EXPECT_EQ(_sizeGui.get(), _target->getKnobGui());
-    EXPECT_NE(eGlobalModeKindIneligible, _target->getKind());
-    EXPECT_NE(eGlobalModeKindColor, _target->getKind());
-    EXPECT_EQ(kGlobalModeLockAll, _target->getLockDimension());
+    EXPECT_NE(eEditModeKindIneligible, _target->getKind());
+    EXPECT_NE(eEditModeKindColor, _target->getKind());
+    EXPECT_EQ(kEditModeLockAll, _target->getLockDimension());
 }
 
-TEST_F(ValueKnobGlobalModeTargetTest, StrokeMovesBothDimensionsUniformly)
+TEST_F(ValueKnobEditModeTargetTest, StrokeMovesBothDimensionsUniformly)
 {
     stroke(40., 0.);
 
@@ -111,7 +111,7 @@ TEST_F(ValueKnobGlobalModeTargetTest, StrokeMovesBothDimensionsUniformly)
     EXPECT_DOUBLE_EQ(10., _size->getValue(1));
 }
 
-TEST_F(ValueKnobGlobalModeTargetTest, QLocksTheStrokeToX)
+TEST_F(ValueKnobEditModeTargetTest, QLocksTheStrokeToX)
 {
     EXPECT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
     EXPECT_EQ(0, _target->getLockDimension());
@@ -122,18 +122,18 @@ TEST_F(ValueKnobGlobalModeTargetTest, QLocksTheStrokeToX)
     EXPECT_DOUBLE_EQ(10., _size->getValue(1));
 
     EXPECT_TRUE(_target->handleKey(Qt::Key_A, Qt::NoModifier, false));
-    EXPECT_EQ(kGlobalModeLockAll, _target->getLockDimension());
+    EXPECT_EQ(kEditModeLockAll, _target->getLockDimension());
 }
 
-TEST_F(ValueKnobGlobalModeTargetTest, LockKeysPastTheDimensionCountAndModifiedKeysAreIgnored)
+TEST_F(ValueKnobEditModeTargetTest, LockKeysPastTheDimensionCountAndModifiedKeysAreIgnored)
 {
     EXPECT_FALSE(_target->handleKey(Qt::Key_E, Qt::NoModifier, false));
     EXPECT_FALSE(_target->handleKey(Qt::Key_R, Qt::NoModifier, false));
     EXPECT_FALSE(_target->handleKey(Qt::Key_Q, Qt::ControlModifier, false));
-    EXPECT_EQ(kGlobalModeLockAll, _target->getLockDimension());
+    EXPECT_EQ(kEditModeLockAll, _target->getLockDimension());
 }
 
-TEST_F(ValueKnobGlobalModeTargetTest, HudShowsTheLockChipsAndARateLine)
+TEST_F(ValueKnobEditModeTargetTest, HudShowsTheLockChipsAndARateLine)
 {
     ColorTrackballHudState state;
 
@@ -144,11 +144,11 @@ TEST_F(ValueKnobGlobalModeTargetTest, HudShowsTheLockChipsAndARateLine)
     EXPECT_TRUE(state.knobLabel.contains(QString::fromUtf8(kBlurParamSize)));
 }
 
-TEST_F(ValueKnobGlobalModeTargetTest, DirectionLabelsAreTheKindsRevealLabels)
+TEST_F(ValueKnobEditModeTargetTest, DirectionLabelsAreTheKindsRevealLabels)
 {
-    ASSERT_EQ(eGlobalModeKindSize, _target->getKind());
+    ASSERT_EQ(eEditModeKindSize, _target->getKind());
 
-    const ColorTrackballRevealLabels expected = valueModeRevealDirectionLabels(eGlobalModeKindSize);
+    const ColorTrackballRevealLabels expected = valueModeRevealDirectionLabels(eEditModeKindSize);
     const ColorTrackballRevealLabels labels = _target->directionLabels();
 
     EXPECT_FALSE(labels.right.isEmpty());

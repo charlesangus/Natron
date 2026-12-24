@@ -42,7 +42,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/ColorWheelMath.h"
-#include "Engine/GlobalModeKind.h"
+#include "Engine/EditModeKind.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,7 +71,7 @@ struct ColorTrackballRevealLabels {
     QString bottom;
 };
 
-ColorTrackballRevealLabels colorTrackballRevealDirectionLabels(ColorGlobalModeEnum mode);
+ColorTrackballRevealLabels colorTrackballRevealDirectionLabels(ColorEditModeEnum mode);
 
 /**
  * @brief The puck on the S, T or V disc, in units of the disc's radius (x right, y up), not yet
@@ -79,7 +79,7 @@ ColorTrackballRevealLabels colorTrackballRevealDirectionLabels(ColorGlobalModeEn
  * scaled per axis so a stroke at gear 1 reaches the rim where it has moved the axis by half the
  * panel slider's range (sliderMapping); the puck starts in the centre and travels with the stroke.
  **/
-QPointF colorTrackballRevealDiscPuck(ColorGlobalModeEnum mode, ColorKnobRoleEnum role, double strokeDx, double strokeDy, const TrackballRates& rates);
+QPointF colorTrackballRevealDiscPuck(ColorEditModeEnum mode, ColorKnobRoleEnum role, double strokeDx, double strokeDy, const TrackballRates& rates);
 
 /**
  * @brief What the C reveal's ColorWheelWidget is given: the value it is anchored on and its puck
@@ -95,7 +95,7 @@ struct ColorTrackballRevealWheelState {
 ColorTrackballRevealWheelState colorTrackballRevealWheelState(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& start, const KnobColorValue& live, double strokeDx, double strokeDy, const TrackballRates& rates);
 
 /**
- * @brief The global trackball mode's mode graphic: a ColorWheelWidget in C and a
+ * @brief The Edit Mode's mode graphic: a ColorWheelWidget in C and a
  * ColorModeDiscWidget in S, T and V, with a direction pill outside the ring on each side in S, T
  * and V and the hint block (ColorTrackballHudBlock) underneath, in a frameless top-level window
  * masked to those shapes that never takes input or focus, so events keep going to whatever is
@@ -132,7 +132,7 @@ public:
      * @brief Shows the wheel for C and the disc for the others, in place. The pills are the
      * target's, set by setPillTexts(). The disc keeps its place on screen.
      **/
-    void setMode(ColorGlobalModeEnum mode);
+    void setMode(ColorEditModeEnum mode);
 
     /**
      * @brief What the hint block under the disc shows. The disc keeps its place on screen.
@@ -143,10 +143,10 @@ public:
      * @brief Shows the value disc for kind in place of the colour wheel or mode disc, until the
      * next setMode().
      **/
-    void setValueKind(GlobalModeKindEnum kind);
+    void setValueKind(EditModeKindEnum kind);
 
     /**
-     * @brief The direction pills, from the target's GlobalModeTarget::directionLabels(); an
+     * @brief The direction pills, from the target's EditModeTarget::directionLabels(); an
      * empty label hides its pill. The disc keeps its place on screen.
      **/
     void setPillTexts(const ColorTrackballRevealLabels& labels);
@@ -166,7 +166,7 @@ public:
         return _valueDisc;
     }
 
-    ColorGlobalModeEnum getMode() const
+    ColorEditModeEnum getMode() const
     {
         return _mode;
     }
@@ -234,7 +234,7 @@ private:
     ColorModeDiscWidget* _disc;
     ValueModeDiscWidget* _valueDisc;
     bool _showingValue;
-    ColorGlobalModeEnum _mode;
+    ColorEditModeEnum _mode;
     ColorKnobRoleEnum _role;
     LumaBasis _basis;
     ColorTrackballPill* _pills[4];

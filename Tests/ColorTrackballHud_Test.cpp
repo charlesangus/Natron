@@ -49,7 +49,7 @@ NATRON_NAMESPACE_USING
 
 namespace {
 ColorTrackballHudState
-stateFor(ColorGlobalModeEnum mode)
+stateFor(ColorEditModeEnum mode)
 {
     ColorTrackballHudState state;
 
@@ -63,17 +63,17 @@ stateFor(ColorGlobalModeEnum mode)
 
 TEST(ColorTrackballHud, ModeKeyNames)
 {
-    EXPECT_EQ(QString::fromUtf8("C"), colorGlobalModeKeyName(eColorGlobalModeC));
-    EXPECT_EQ(QString::fromUtf8("S"), colorGlobalModeKeyName(eColorGlobalModeS));
-    EXPECT_EQ(QString::fromUtf8("T"), colorGlobalModeKeyName(eColorGlobalModeT));
-    EXPECT_EQ(QString::fromUtf8("V"), colorGlobalModeKeyName(eColorGlobalModeV));
+    EXPECT_EQ(QString::fromUtf8("C"), colorEditModeKeyName(eColorEditModeC));
+    EXPECT_EQ(QString::fromUtf8("S"), colorEditModeKeyName(eColorEditModeS));
+    EXPECT_EQ(QString::fromUtf8("T"), colorEditModeKeyName(eColorEditModeT));
+    EXPECT_EQ(QString::fromUtf8("V"), colorEditModeKeyName(eColorEditModeV));
 }
 
 TEST(ColorTrackballHud, BlockShowsTheKnobNameKeysAndHintsInOrder)
 {
     ColorTrackballHudBlock block;
 
-    block.setState(stateFor(eColorGlobalModeS));
+    block.setState(stateFor(eColorEditModeS));
 
     const QStringList lines = block.lines();
 
@@ -82,7 +82,7 @@ TEST(ColorTrackballHud, BlockShowsTheKnobNameKeysAndHintsInOrder)
     EXPECT_EQ(QString::fromUtf8("C S T V"), lines[1]);
     EXPECT_EQ(QString::fromUtf8("Ctrl 10x slower   Shift 4x faster   Ctrl+Shift 100x slower"), lines[2]);
     EXPECT_EQ(QString::fromUtf8("Esc/Enter: accept   Ctrl+up/down: switch knob"), lines[3]);
-    EXPECT_EQ(eColorGlobalModeS, block.litKey());
+    EXPECT_EQ(eColorEditModeS, block.litKey());
     EXPECT_EQ(-1, block.litGear());
     EXPECT_GT(block.width(), 0);
     EXPECT_GT(block.height(), 0);
@@ -91,7 +91,7 @@ TEST(ColorTrackballHud, BlockShowsTheKnobNameKeysAndHintsInOrder)
 TEST(ColorTrackballHud, BlockAddsTheChromaHintInCAndTheEndOfListMessage)
 {
     ColorTrackballHudBlock block;
-    ColorTrackballHudState state = stateFor(eColorGlobalModeC);
+    ColorTrackballHudState state = stateFor(eColorEditModeC);
 
     block.setState(state);
 
@@ -106,11 +106,11 @@ TEST(ColorTrackballHud, BlockAddsTheChromaHintInCAndTheEndOfListMessage)
     EXPECT_EQ(state.endOfListMessage, block.lines()[5]);
     EXPECT_GT(block.height(), plainHeight);
 
-    state.mode = eColorGlobalModeV;
+    state.mode = eColorEditModeV;
     state.endOfListMessage.clear();
     block.setState(state);
     EXPECT_EQ(4, block.lines().size());
-    EXPECT_EQ(eColorGlobalModeV, block.litKey());
+    EXPECT_EQ(eColorEditModeV, block.litKey());
 }
 
 TEST(ColorTrackballHud, BlockLightsTheHeldGear)
@@ -121,7 +121,7 @@ TEST(ColorTrackballHud, BlockLightsTheHeldGear)
     EXPECT_EQ(2, colorTrackballHudLitGear(gear(true, true)));
 
     ColorTrackballHudBlock block;
-    ColorTrackballHudState state = stateFor(eColorGlobalModeT);
+    ColorTrackballHudState state = stateFor(eColorEditModeT);
 
     state.gear = gear(true, false);
     block.setState(state);

@@ -1,4 +1,4 @@
-"""Evidence for the colour-panel layout and the global-mode feedback designs.
+"""Evidence for the colour-panel layout and the Edit Mode feedback designs.
 
 Run with:
     docker exec natron-dev bash -c 'cd <tree> && \
@@ -25,7 +25,7 @@ What it covers, one section each:
   outside it (both measured on screen), and the knob label and channel slider inside it show the
   block's fill instead of their own background. While engaged, the target knob's block keeps the
   plain fill and takes an outline in the selection colour, around the row and its panel when open
-  and around the row alone when closed; the global-mode button has no selection-colour fill; the
+  and around the row alone when closed; the Edit Mode button has no selection-colour fill; the
   outline moves with a Ctrl+Down knob switch and leaving the mode clears it.
 - feedback: for each value of the editModeFeedback preference (Crosshair + reveal, Widget
   cursor), the override cursor before, during and after a stroke, the following HUD on real
@@ -472,7 +472,7 @@ try:
     # ---- Edit Mode state -----------------------------------------------------------------------
 
     def engaged():
-        return any(b.isChecked() for b in named("ColorGlobalModeButton"))
+        return any(b.isChecked() for b in named("ColorEditModeButton"))
 
     def hud():
         # The pointer window holding the hint block, by the pointer while engaged in Crosshair +
@@ -588,7 +588,7 @@ try:
 
     def highlighted_backdrops(root):
         return [w for w in live_children(root)
-                if w.objectName() == "ColorAdjustOpenBackdrop" and w.isVisible() and w.property("colorGlobalModeHighlighted")]
+                if w.objectName() == "ColorAdjustOpenBackdrop" and w.isVisible() and w.property("colorEditModeHighlighted")]
 
     def selection_rgb():
         """The theme's selection colour as the stylesheet and the block's outline get it."""
@@ -601,7 +601,7 @@ try:
 
     def covering_windows(w):
         """The global rects of the visible top-level windows other than w's own that overlap w on
-        screen: global mode's hint block follows the pointer and can sit over the block, and a
+        screen: Edit Mode's hint block follows the pointer and can sit over the block, and a
         screen grab sees it."""
         r = global_rect(w)
         own = ptr(w.window())
@@ -804,8 +804,8 @@ try:
         require(row is not None, "found the Grade's gain row")
         column = row.parentWidget()
         selector = child_named(row, "ColorSelectorButton")
-        globe = child_named(row, "ColorGlobalModeButton")
-        require(selector is not None and globe is not None, "the gain row has its ▾ and global-mode buttons")
+        globe = child_named(row, "ColorEditModeButton")
+        require(selector is not None and globe is not None, "the gain row has its ▾ and Edit Mode buttons")
 
         # The bin is one scroll area for every open panel; the Grade and the Blur together can be taller
         # than it, and the scrollbar that appears then takes 15 px from every row's width.
@@ -1006,10 +1006,10 @@ try:
         # =========================================================================================
         gt.section("fresh-engage")
         require(trackball_action() is not None, "found the Ctrl+E Edit Mode action")
-        globe = child_named(knob_row(gp, GAIN), "ColorGlobalModeButton")
+        globe = child_named(knob_row(gp, GAIN), "ColorEditModeButton")
         globe.click()
         yield ("sleep", SETTLE_MS)
-        check(engaged(), "the global-mode button engages the mode on gain")
+        check(engaged(), "the Edit Mode button engages the mode on gain")
         check(hud_mode() == "C", "a fresh engage starts in C (HUD %r)" % hud_mode_text())
         send_key(Qt.Key_S)
         yield ("sleep", 200)
@@ -1044,7 +1044,7 @@ try:
         gt.section("engaged-highlight")
         gain_row = knob_row(gp, GAIN)
         selector = child_named(gain_row, "ColorSelectorButton")
-        globe = child_named(gain_row, "ColorGlobalModeButton")
+        globe = child_named(gain_row, "ColorEditModeButton")
         if not selector.isChecked():
             selector.click()
             yield ("sleep", PANEL_MS)
@@ -1088,7 +1088,7 @@ try:
         check(not highlighted_backdrops(gp), "before engaging, no sunken block is highlighted")
         globe.click()
         yield ("sleep", SETTLE_MS)
-        check(engaged(), "the global-mode button engages the mode on gain")
+        check(engaged(), "the Edit Mode button engages the mode on gain")
         check(gain_row.property("_natronColorTrackballTarget") is None, "the row carries no target border property")
         lit = highlighted_backdrops(gp)
         if check(len(lit) == 1, "panel open: exactly one sunken block is highlighted (%d)" % len(lit)):
@@ -1111,10 +1111,10 @@ try:
                       % (rgb_name(probe["fill"]), rgb_name(plain_probe["fill"])))
                 check(probe["frame"] == plain_probe["frame"], "panel open: engaging leaves the block's frame where it was (%s, plain %s)"
                       % (fmt_rect(probe["frame"]), fmt_rect(plain_probe["frame"])))
-        check(globe.isChecked(), "the global-mode button reads as checked while engaged")
+        check(globe.isChecked(), "the Edit Mode button reads as checked while engaged")
         globe_after = screen_pixel(globe, QPoint(2, 2))
-        report("NOTE global-mode button background %s unchecked, %s checked" % (rgb_name(globe_before), rgb_name(globe_after)))
-        check(pixel_distance(globe_after, selection) > 60, "the checked global-mode button has no selection-colour fill (%s)"
+        report("NOTE Edit Mode button background %s unchecked, %s checked" % (rgb_name(globe_before), rgb_name(globe_after)))
+        check(pixel_distance(globe_after, selection) > 60, "the checked Edit Mode button has no selection-colour fill (%s)"
               % rgb_name(globe_after))
         crop_widget(gp, "engaged-panel-open", 4)
 
@@ -1179,7 +1179,7 @@ try:
             QCursor.setPos(centre)
             yield ("sleep", 200)
             check(cursor_name() == "none", "%s: no override cursor before engaging (%s)" % (name, cursor_name()))
-            globe = child_named(knob_row(gp, GAIN), "ColorGlobalModeButton")
+            globe = child_named(knob_row(gp, GAIN), "ColorEditModeButton")
             globe.click()
             yield ("sleep", SETTLE_MS)
             if not check(engaged(), "%s: engaged on gain" % name):
@@ -1282,14 +1282,14 @@ try:
         set_feedback(0)
         yield ("sleep", SETTLE_MS)
         for cycle in (1, 2):
-            child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+            child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
             yield ("sleep", SETTLE_MS)
             check(cursor_name() == "cross", "Crosshair + reveal cycle %d: engage sets a cross cursor (%s)" % (cycle, cursor_name()))
             ctrl_e()
             yield ("sleep", SETTLE_MS)
         check(not engaged() and cursor_name() == "none" and QApplication.overrideCursor() is None,
               "Crosshair + reveal: two engage/exit cycles leave no override cursor (%s)" % cursor_name())
-        child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+        child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
         yield ("sleep", SETTLE_MS)
         dialog = QDialog(main_window())
         dialog.setWindowTitle("m119 modal")
@@ -1312,7 +1312,7 @@ try:
         yield ("sleep", SETTLE_MS)
         QCursor.setPos(screen_rect().center())
         yield ("sleep", 200)
-        child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+        child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
         yield ("sleep", SETTLE_MS)
         h = hud()
         if check(engaged() and h is not None, "engaged for the HUD check"):
@@ -1344,7 +1344,7 @@ try:
             yield ("sleep", SETTLE_MS)
             QCursor.setPos(centre)
             yield ("sleep", 200)
-            child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+            child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
             yield ("sleep", SETTLE_MS)
             if not check(engaged(), "%s: engaged before the right-click" % name):
                 continue
@@ -1375,7 +1375,7 @@ try:
         for mode_key, mode in ((Qt.Key_C, "C"), (Qt.Key_S, "S"), (Qt.Key_T, "T"), (Qt.Key_V, "V")):
             set_gain(grade, start_gain)
             yield ("sleep", 200)
-            child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+            child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
             yield ("sleep", SETTLE_MS)
             send_key(mode_key)
             yield ("sleep", 200)
@@ -1411,7 +1411,7 @@ try:
         for axis, delta in (("x", (70, 0)), ("y", (0, -70))):
             set_gain(grade, start_gain)
             yield ("sleep", 200)
-            child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+            child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
             yield ("sleep", SETTLE_MS)
             send_key(Qt.Key_S)
             yield ("sleep", 200)
@@ -1445,7 +1445,7 @@ try:
             send_key(Qt.Key_Escape)
             yield ("sleep", SETTLE_MS)
         set_gain(grade, start_gain)
-        child_named(knob_row(gp, GAIN), "ColorGlobalModeButton").click()
+        child_named(knob_row(gp, GAIN), "ColorEditModeButton").click()
         yield ("sleep", SETTLE_MS)
         corner = QPoint(screen_rect().left() + 3, screen_rect().top() + 3)
         global_press(corner)

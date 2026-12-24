@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Gui_ValueKnobGlobalModeTarget_h
-#define Gui_ValueKnobGlobalModeTarget_h
+#ifndef Gui_ValueKnobEditModeTarget_h
+#define Gui_ValueKnobEditModeTarget_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -38,40 +38,40 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EditModeKind.h"
+#include "Engine/EditModeStroke.h"
 #include "Engine/EngineFwd.h"
-#include "Engine/GlobalModeKind.h"
-#include "Engine/GlobalModeStroke.h"
 
-#include "Gui/GlobalModeTarget.h"
+#include "Gui/EditModeTarget.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/ValueKnobEditSession.h"
 
 NATRON_NAMESPACE_ENTER
 
 struct ColorTrackballHudChip;
-class GlobalModeRowHighlight;
+class EditModeRowHighlight;
 
 /**
  * @brief "<node label>: <knob script name>", the hint block's title for a value target.
  **/
-QString globalModeValueTitle(const KnobIPtr& knob);
+QString editModeValueTitle(const KnobIPtr& knob);
 
 /**
  * @brief The hint block's rate line for a lone knob of kind (the knob's own increment for size
  * and generic knobs, its label for a 2D spatial one).
  **/
-QString globalModeValueRateLine(GlobalModeKindEnum kind, const KnobIPtr& knob);
+QString editModeValueRateLine(EditModeKindEnum kind, const KnobIPtr& knob);
 
 /**
  * @brief What value targets share: one stroke at a time over one or two numeric knobs, written
  * through a ValueKnobEditSession so each stroke is one undo step, the edited rows outlined, and
  * the kind's glyph on the reveal.
  **/
-class ValueGlobalModeTargetBase
-    : public GlobalModeTarget {
+class ValueEditModeTargetBase
+    : public EditModeTarget {
 public:
-    ValueGlobalModeTargetBase();
-    virtual ~ValueGlobalModeTargetBase() OVERRIDE;
+    ValueEditModeTargetBase();
+    virtual ~ValueEditModeTargetBase() OVERRIDE;
 
     virtual DockablePanel* getPanel() const OVERRIDE;
     virtual void attach() OVERRIDE;
@@ -91,7 +91,7 @@ public:
     /**
      * @brief The kind the reveal and the stroke maths use right now.
      **/
-    GlobalModeKindEnum getStrokeKind() const
+    EditModeKindEnum getStrokeKind() const
     {
         return getStrokeSpec().kind;
     }
@@ -106,7 +106,7 @@ protected:
      * @brief The stroke maths' kind and lock; increments and isInt are filled in from the
      * knobs.
      **/
-    virtual GlobalModeValueStrokeSpec getStrokeSpec() const = 0;
+    virtual EditModeValueStrokeSpec getStrokeSpec() const = 0;
 
     virtual QString getStrokeLabel() const = 0;
 
@@ -129,39 +129,39 @@ protected:
     void refreshHighlight();
 
 private:
-    GlobalModeValueStrokeSpec fullSpec() const;
+    EditModeValueStrokeSpec fullSpec() const;
 
-    GlobalModeValueRates _rates;
+    EditModeValueRates _rates;
     ValueKnobEditSession _session;
-    GlobalModeValueStroke _stroke;
-    std::vector<QPointer<GlobalModeRowHighlight>> _highlights;
+    EditModeValueStroke _stroke;
+    std::vector<QPointer<EditModeRowHighlight>> _highlights;
     bool _attached;
 };
 
 /**
- * @brief Global mode on one KnobDouble or KnobInt outside a transform group. Q/W/E/R lock the
+ * @brief Edit Mode on one KnobDouble or KnobInt outside a transform group. Q/W/E/R lock the
  * stroke to dimension 1-4 and A frees it again; a lock past the knob's dimensions is ignored. A
  * lone skew knob edits its X/Y sibling with it when the node has one, x drag on skew X and y on
  * skew Y.
  **/
-class ValueKnobGlobalModeTarget
-    : public ValueGlobalModeTargetBase {
+class ValueKnobEditModeTarget
+    : public ValueEditModeTargetBase {
 public:
-    explicit ValueKnobGlobalModeTarget(const KnobGuiPtr& knobGui);
-    virtual ~ValueKnobGlobalModeTarget() OVERRIDE;
+    explicit ValueKnobEditModeTarget(const KnobGuiPtr& knobGui);
+    virtual ~ValueKnobEditModeTarget() OVERRIDE;
 
     virtual KnobGui* getKnobGui() const OVERRIDE FINAL;
     virtual std::vector<KnobGui*> getKnobGuis() const OVERRIDE FINAL;
     virtual bool handleKey(int key, Qt::KeyboardModifiers modifiers, bool strokeActive) OVERRIDE FINAL;
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL;
 
-    GlobalModeKindEnum getKind() const
+    EditModeKindEnum getKind() const
     {
         return _kind;
     }
 
     /**
-     * @brief The locked slot, or kGlobalModeLockAll.
+     * @brief The locked slot, or kEditModeLockAll.
      **/
     int getLockDimension() const
     {
@@ -170,7 +170,7 @@ public:
 
 protected:
     virtual std::vector<KnobGuiPtr> getStrokeKnobGuis() const OVERRIDE FINAL;
-    virtual GlobalModeValueStrokeSpec getStrokeSpec() const OVERRIDE FINAL;
+    virtual EditModeValueStrokeSpec getStrokeSpec() const OVERRIDE FINAL;
     virtual QString getStrokeLabel() const OVERRIDE FINAL;
 
 private:
@@ -179,10 +179,10 @@ private:
     KnobGuiWPtr _knobGui;
     KnobGuiWPtr _skewSibling;
     bool _siblingFirst;
-    GlobalModeKindEnum _kind;
+    EditModeKindEnum _kind;
     int _lock;
 };
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Gui_ValueKnobGlobalModeTarget_h
+#endif // Gui_ValueKnobEditModeTarget_h

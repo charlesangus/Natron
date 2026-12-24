@@ -23,7 +23,7 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 Screen grabs leave the cursor out, so every pointer screenshot marks the pointer with a thin red
 cross. Edge warps happen only on real (spontaneous) stroke moves, which a script cannot send while
 a synthetic button is held, so the window following a warp is checked by the GUI unit test
-ColorTrackballGlobalModePointerHud.AnEdgeWarpTakesThePointerWindowToTheScreenCentre instead.
+EditModeControllerPointerHud.AnEdgeWarpTakesThePointerWindowToTheScreenCentre instead.
 """
 import os
 import sys

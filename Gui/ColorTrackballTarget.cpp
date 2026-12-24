@@ -40,25 +40,25 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EditModeKind.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/GlobalModeKind.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
 #include "Engine/Nodes/Color/Grade.h"
 
-#include "Gui/ColorGlobalModeHook.h"
-#include "Gui/ColorTrackballGlobalMode.h"
+#include "Gui/ColorEditModeHook.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeController.h"
 #include "Gui/Gui.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiContainerHelper.h"
 #include "Gui/KnobGuiValue.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
-#include "Gui/TransformGroupGlobalModeTarget.h"
-#include "Gui/ValueKnobGlobalModeTarget.h"
+#include "Gui/TransformGroupEditModeTarget.h"
+#include "Gui/ValueKnobEditModeTarget.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -69,9 +69,9 @@ colorKnobTouchTagPropertyName()
 }
 
 const char*
-globalModeKnobTouchTagPropertyName()
+editModeKnobTouchTagPropertyName()
 {
-    return "_natronGlobalModeKnobTouchTag";
+    return "_natronEditModeKnobTouchTag";
 }
 
 namespace {
@@ -315,7 +315,7 @@ ColorKnobTouchTracker::eventFilter(QObject* watched,
     QEvent::Type t = event->type();
 
     if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::FocusIn)) {
-        if (KnobGui* owner = globalModeKnobAt(qobject_cast<QWidget*>(watched))) {
+        if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
             touch(owner);
         }
     }
@@ -422,7 +422,7 @@ scrollWidgetIntoView(QWidget* widget)
 }
 
 bool
-isGlobalModeKnob(KnobGui* knobGui)
+isEditModeKnob(KnobGui* knobGui)
 {
     if (!knobGui || knobGui->isSecretRecursive()) {
         return false;
@@ -430,10 +430,10 @@ isGlobalModeKnob(KnobGui* knobGui)
 
     KnobIPtr knob = knobGui->getKnob();
 
-    if (ColorGlobalModeHookProvider* provider = dynamic_cast<ColorGlobalModeHookProvider*>(knobGui)) {
-        return knob && knob->isEnabled(0) && bool(provider->makeColorGlobalModeHook());
+    if (ColorEditModeHookProvider* provider = dynamic_cast<ColorEditModeHookProvider*>(knobGui)) {
+        return knob && knob->isEnabled(0) && bool(provider->makeColorEditModeHook());
     }
-    if (!isGlobalModeKnobEditable(knob)) {
+    if (!isEditModeKnobEditable(knob)) {
         return false;
     }
     if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(knobGui)) {
@@ -443,9 +443,9 @@ isGlobalModeKnob(KnobGui* knobGui)
         return false;
     }
 
-    const GlobalModeKindEnum kind = classifyGlobalModeKind(knob);
+    const EditModeKindEnum kind = classifyEditModeKind(knob);
 
-    return (kind != eGlobalModeKindIneligible) && (kind != eGlobalModeKindColor);
+    return (kind != eEditModeKindIneligible) && (kind != eEditModeKindColor);
 }
 
 std::vector<KnobGui*>
@@ -469,8 +469,8 @@ restrictToPageOf(const std::vector<KnobGui*>& knobs,
 }
 
 std::vector<KnobGui*>
-orderedGlobalModeKnobs(DockablePanel* panel,
-                       KnobGui* samePageAs)
+orderedEditModeKnobs(DockablePanel* panel,
+                     KnobGui* samePageAs)
 {
     std::vector<KnobGui*> result;
 
@@ -483,7 +483,7 @@ orderedGlobalModeKnobs(DockablePanel* panel,
     for (KnobsGuiMapping::const_iterator it = mapping.begin(); it != mapping.end(); ++it) {
         KnobGui* knobGui = it->second.get();
 
-        if (isGlobalModeKnob(knobGui)) {
+        if (isEditModeKnob(knobGui)) {
             result.push_back(knobGui);
         }
     }
@@ -491,37 +491,37 @@ orderedGlobalModeKnobs(DockablePanel* panel,
     return samePageAs ? restrictToPageOf(result, samePageAs) : result;
 }
 
-std::shared_ptr<GlobalModeTarget>
-makeGlobalModeTarget(KnobGui* knobGui)
+std::shared_ptr<EditModeTarget>
+makeEditModeTarget(KnobGui* knobGui)
 {
     KnobGuiPtr owner = knobGui ? knobGui->weak_from_this().lock() : KnobGuiPtr();
 
     if (!owner) {
-        return std::shared_ptr<GlobalModeTarget>();
+        return std::shared_ptr<EditModeTarget>();
     }
-    if (ColorGlobalModeHookProvider* provider = dynamic_cast<ColorGlobalModeHookProvider*>(owner.get())) {
-        std::shared_ptr<ColorGlobalModeHook> hook = provider->makeColorGlobalModeHook();
+    if (ColorEditModeHookProvider* provider = dynamic_cast<ColorEditModeHookProvider*>(owner.get())) {
+        std::shared_ptr<ColorEditModeHook> hook = provider->makeColorEditModeHook();
 
-        return hook ? std::make_shared<ColorGlobalModeTarget>(hook) : std::shared_ptr<GlobalModeTarget>();
+        return hook ? std::make_shared<ColorEditModeTarget>(hook) : std::shared_ptr<EditModeTarget>();
     }
     if (KnobGuiColorPtr color = std::dynamic_pointer_cast<KnobGuiColor>(owner)) {
         if (!color->hasAdjustPanel()) {
-            return std::shared_ptr<GlobalModeTarget>();
+            return std::shared_ptr<EditModeTarget>();
         }
 
-        return std::make_shared<ColorGlobalModeTarget>(color);
+        return std::make_shared<ColorEditModeTarget>(color);
     }
 
     KnobIPtr knob = owner->getKnob();
 
     if (!knob || !dynamic_cast<KnobGuiValue*>(knobGui)) {
-        return std::shared_ptr<GlobalModeTarget>();
+        return std::shared_ptr<EditModeTarget>();
     }
 
-    const GlobalModeKindEnum kind = classifyGlobalModeKind(knob);
+    const EditModeKindEnum kind = classifyEditModeKind(knob);
 
-    if ((kind == eGlobalModeKindIneligible) || (kind == eGlobalModeKindColor)) {
-        return std::shared_ptr<GlobalModeTarget>();
+    if ((kind == eEditModeKindIneligible) || (kind == eEditModeKindColor)) {
+        return std::shared_ptr<EditModeTarget>();
     }
 
     EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
@@ -529,18 +529,18 @@ makeGlobalModeTarget(KnobGui* knobGui)
 
     if (node) {
         const TransformInteractKnobs group = node->getTransformInteractKnobs(knob.get());
-        GlobalModeGroupMemberEnum member = eGlobalModeGroupMemberTranslate;
+        EditModeGroupMemberEnum member = eEditModeGroupMemberTranslate;
 
-        if (TransformGroupGlobalModeTarget::memberOf(group, knob.get(), &member)) {
-            return std::make_shared<TransformGroupGlobalModeTarget>(knobGui->getContainer(), group, member, knob.get());
+        if (TransformGroupEditModeTarget::memberOf(group, knob.get(), &member)) {
+            return std::make_shared<TransformGroupEditModeTarget>(knobGui->getContainer(), group, member, knob.get());
         }
     }
 
-    return std::make_shared<ValueKnobGlobalModeTarget>(owner);
-} // makeGlobalModeTarget
+    return std::make_shared<ValueKnobEditModeTarget>(owner);
+} // makeEditModeTarget
 
 KnobGui*
-globalModeKnobAt(QWidget* widget)
+editModeKnobAt(QWidget* widget)
 {
     for (QWidget* w = widget; w; w = w->parentWidget()) {
         QVariant colorTag = w->property(colorKnobTouchTagPropertyName());
@@ -549,7 +549,7 @@ globalModeKnobAt(QWidget* widget)
             return colorTag.value<QPointer<KnobGuiColor>>().data();
         }
 
-        QVariant valueTag = w->property(globalModeKnobTouchTagPropertyName());
+        QVariant valueTag = w->property(editModeKnobTouchTagPropertyName());
 
         if (valueTag.isValid()) {
             return valueTag.value<QPointer<KnobGui>>().data();
@@ -560,7 +560,7 @@ globalModeKnobAt(QWidget* widget)
 }
 
 void
-touchGlobalModeKnob(KnobGui* knobGui)
+touchEditModeKnob(KnobGui* knobGui)
 {
     Gui* gui = knobGui ? knobGui->getGui() : 0;
     ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
@@ -571,12 +571,12 @@ touchGlobalModeKnob(KnobGui* knobGui)
 }
 
 KnobGui*
-resolveGlobalModeKnob(Gui* gui,
-                      QWidget* hovered)
+resolveEditModeKnob(Gui* gui,
+                    QWidget* hovered)
 {
-    KnobGui* underPointer = globalModeKnobAt(hovered);
+    KnobGui* underPointer = editModeKnobAt(hovered);
 
-    if (underPointer && dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer()) && isGlobalModeKnob(underPointer)) {
+    if (underPointer && dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer()) && isEditModeKnob(underPointer)) {
         return underPointer;
     }
 
@@ -589,16 +589,16 @@ resolveGlobalModeKnob(Gui* gui,
     ColorKnobTouchTracker* tracker = ColorKnobTouchTracker::instanceFor(gui);
     KnobGui* touched = tracker ? tracker->lastTouchedAnyKind(panel) : 0;
 
-    if (isGlobalModeKnob(touched)) {
+    if (isEditModeKnob(touched)) {
         return touched;
     }
     if (KnobGuiColor* color = resolveColorTrackballTarget(gui)) {
         return color;
     }
 
-    const std::vector<KnobGui*> knobs = orderedGlobalModeKnobs(panel);
+    const std::vector<KnobGui*> knobs = orderedEditModeKnobs(panel);
 
     return knobs.empty() ? 0 : knobs.front();
-} // resolveGlobalModeKnob
+} // resolveEditModeKnob
 
 NATRON_NAMESPACE_EXIT

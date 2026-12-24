@@ -63,7 +63,7 @@ GCC_ONLY_DIAG_ON(class-memaccess)
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief What a numeric knob's value stands for, which picks how global mode drags it.
+ * @brief What a numeric knob's value stands for, which picks how Edit Mode drags it.
  **/
 enum ValueRoleEnum {
     eValueRoleNone,

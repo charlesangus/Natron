@@ -3,8 +3,8 @@ It is driven by Tests/gui/run-gui-test.sh, not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
-        NATRON_GUI_TEST_OUT=build/m399-gui/tab-after-global-mode GUI_TEST_TIMEOUT=600 \
-        Tests/gui/run-gui-test.sh Tests/gui/m399_tab_after_global_mode.py <AppImage or build/fast/App/Natron>'
+        NATRON_GUI_TEST_OUT=build/m399-gui/tab-after-Edit Mode GUI_TEST_TIMEOUT=600 \
+        Tests/gui/run-gui-test.sh Tests/gui/m399_tab_after_edit_mode.py <AppImage or build/fast/App/Natron>'
 
 The pointer, the buttons and the keys are driven through the X server's XTEST extension, so Qt
 sees the same events a user makes: pointer grabs, enter and leave crossings, keyboard focus and
@@ -17,7 +17,7 @@ focus), the case hovers the knob in its settings panel, engages with Ctrl+E, str
 node graph, exits, and then brings the pointer to the graph either by leaving it for the panel
 and coming back (a fresh Enter) or by a move that stays inside it (no Enter). It then checks
 that no override cursor is left, that a probe key reaches the graph, and that a real Tab opens
-the tab menu, which is closed with Esc before the next case. A baseline without global mode runs
+the tab menu, which is closed with Esc before the next case. A baseline without Edit Mode runs
 first, so a harness problem is not mistaken for the bug. A last case takes the stroke's grab
 away mid-stroke from inside the application and checks that only the stroke ends.
 

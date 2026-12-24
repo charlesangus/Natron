@@ -29,70 +29,48 @@ This section was scouted from the pinned sources on 2026-12-18. The pin is `tool
 
 ## Options
 
-These are ranked as the user directed. Phase 908.1 adds measured numbers to each before the user picks.
+Ranked 2026-12-24 (P1.T2, opus consultant) from the measured Findings. **Recommended: (i-b) + (iii) for the watchdog**, with (i-a) optional and (i-c) dropped. The cancel lands about 0.31 s into pass 1. Loaded, the sync left after the cancel is a median 0.25 s, max 0.47 s on the small scene, and at most 0.15 s on the heavy one. Idle, the cancel always lands in connect, after sync has ended.
 
-**(i) Patch our MoonRay forks so a stop is honoured inside the pass (expected route).** There are three parts, which can be taken separately.
-- (i-a) **Asynchronous session start in hdMoonray.**
-  - How it works: `ArrasRenderer::endUpdate` starts `connect()` on its own thread and returns at once with a "Connecting" status, just as it already returns while "Waiting for engine". The first later pass that finds the session connected and its engine ready sends the scene.
-  - Pros:
-    - The biggest block leaves `Render()` altogether, so a first pass costs about a sync.
-    - Every render starts sooner, not just aborted ones.
-    - No cancel path is needed for that step.
-  - Cons and implications:
-    - It adds a thread to `ArrasRenderer`. The destructor must cancel or join that thread, so the reaper's teardown has to wait for it, or cancel it with (i-b).
-    - Natron's `ProgressStall` (~325-350) must treat "Connecting" as a startup status. It is bounded by `kDelegateStartupStall`.
-    - `restartRenderer`, the reconnect paths and `mFailedConnects` must work with a connect still in flight.
-- (i-b) **Cancellable session creation in arras4_core, plus `Stop` in hdMoonray.**
-  - How it works:
-    - arras4_core: add an SDK/`Client` call that sets `LocalSession::mConnectCancelled` and wakes `start()`. `start()` then throws `SessionError` and stops the spawned process through its existing failure path.
-    - hdMoonray: `RenderDelegate` implements `IsStopSupported`/`Stop`/`IsStopped`/`Restart`. `Stop` cancels a connect in flight, and `endUpdate` skips the send while the delegate is stopped. `Restart` clears the flag and reconnects if needed.
-  - Pros:
-    - Natron's existing `RenderCancel::stopEngine` path starts working for MoonRay, with no Natron threading change.
-    - A stopped engine can be kept and restarted (~3669) instead of being discarded. That may avoid respawning `execComp` after every abort, which bears on the 40.8 s slow next render.
-  - Cons and implications:
-    - It changes two forks (arras4_core first, then hdMoonray).
-    - It does not shorten sync or the full-scene send.
-    - Natron's keep-or-discard choice for a stopped MoonRay engine must be revisited, because a session cancelled mid-connect has nothing to restart.
-- (i-c) **Interruptible sync and send.**
-  - How it works:
-    - While the delegate is stopped, the prims' `Sync` returns early with its dirty bits left set, so the render index keeps those prims dirty.
-    - `BinaryWriter` gets a per-object abort check (a scene_rdl2 patch, which means a new fork, since scene_rdl2 is fetched unpatched from upstream today).
-  - Pros: it bounds the abort on heavy scenes too.
-  - Cons and implications:
-    - It touches every prim type, and possibly a new fork.
-    - Hydra's dirty-bit handling must be proven correct for a sync that was cut short. The engine is usually discarded after a cancel anyway, which limits the risk.
-    - Worth doing only if 908.1 shows sync or the send is a large share.
+| option | idle abort | loaded small / heavy | forks |
+|---|---|---|---|
+| today | 0.35 s | 1.84 / 1.94 s (max 3.25) | - |
+| (i-a) | ~0.02 s (one poll) | ≤0.47 / ≤0.15 s; ≤0.47 s more if the cancel lands mid-send | hdMoonray |
+| (i-b) | ≤0.15 s | ≤0.47 / ≤0.15 s; ≤0.47 s more if the cancel lands mid-send | arras4_core, hdMoonray |
+| (i-c) adds | - | sync/send rest → ~0.05 s | + new scene_rdl2 fork |
+| (iii) on cancel | ~0.02 s | ~0.02 s, any delegate | none |
 
-**(ii) An existing in-process API.**
-- Findings from the scout:
-  - `HdRenderDelegate::Stop` is unimplemented in hdMoonray.
-  - `Pause` does not cut the connect wait.
-  - `UsdImagingGLEngine` cannot interrupt its sync.
-  - The Arras SDK cannot cancel `createSession`.
-- The one in-process path is the `hd_moonray_debug` plugin. Its `RndrRenderer` runs MoonRay's `RenderContext` inside Natron and stops it with `stopFrame()` (`plugin/hd_moonray_debug/RndrRenderer.cc` ~307).
-- Pros: no fork change for the render's own stop.
-- Cons and implications:
-  - A MoonRay crash would take Natron down.
-  - Our Arras-only work does not apply to it: DeepFrame bands, forwarded computation errors, "Loading scene".
-  - Its sync blocks in the same way.
-  - Phase 908.1 confirms there is no other in-process API. The expected finding is "none usable".
+**(i-b) Cancellable session creation + `Stop` (recommended).**
+- How: `Stop` sets a stopped flag. If a connect is in flight it calls a new `SDK::cancelCreateSession()`, which sets `LocalSession::mConnectCancelled`; `connectProc` already polls it every 100 ms. When it exits with no peer, `start()` throws into its existing catch, which calls `abandon()` then `stop()` (`mProcess->terminate(false)`, no wait). `endUpdate` skips the connect and the send while stopped.
+- Latency: a cancel during sync (19/20 loaded runs) waits only the rest of sync, because `endUpdate` then never connects. A cancel during connect (10/10 idle) waits ≤0.1 s plus the join. Worst measured case about 0.5 s loaded.
+- Files: arras4_core `arras4_client/lib/client/local/LocalSession.{h,cc}`, `LocalSessions.{h,cc}`, `arras4_client/lib/client/api/Client.{h,cc}`, `arras4_client/lib/sdk/sdk.{h,cc}`, `sdk_impl.h`; hdMoonray `lib/hydramoonray/RenderDelegate.{h,cc}`, `lib/hydramoonray/Renderer.h`, `lib/hydramoonray/NullRenderer.h`, `plugin/hd_moonray/ArrasRenderer.{h,cc}` (`plugin/hd_moonray_debug/RndrRenderer.{h,cc}` only if the new methods are pure virtual; give them defaults instead). All checked to exist at the pins (hdMoonray 81e0333027, arras4_core 9d549db579).
+- Pros: Natron's existing `RenderCancel` path (`IsStopRendererSupported() && StopRenderer()`, `HydraRenderImpl.cpp` ~1100) starts working for MoonRay; no Natron threading change; teardown kills `execComp` at once.
+- Cons: two forks change, in order; `Stop` runs on another thread while `connect()` holds `mMutex`, so it may use only atomics (`mPaused` is a plain bool, `ArrasRenderer.h` ~94, so the stopped flag must be atomic); a cancelled connect has nothing to restart, so Natron discards that engine (908.3).
 
-**(iii) Abandon the pass in Natron (fallback).**
-- How it works:
-  - The job's state moves off the caller's stack onto the heap: the request copy, the `RenderCancel`, the progress watch and the outputs.
-  - Once a cancel or a watchdog stall is seen, `runAndWait` stops waiting and returns.
-  - The job runs on until `Render()` returns, then takes the cancelled-pass path (`discardEngine`, the reaper), and its results are dropped.
-  - The next job queues behind it, as every job already does. A job cancelled while still queued is skipped.
-- Pros:
-  - `render()` returns within one poll (20 ms) for every delegate, whatever the delegate does.
-  - It is the only fix for a pass that ignores every stop: the watchdog's stuck case, PR #714 finding 0.
-- Cons and implications:
-  - The abandoned pass keeps using CPU and memory until it ends, which delays the next render on that thread.
-  - `render`, `renderWindow` and `recordDeviceWindow` must copy their state in and out.
-  - A scene write waiting on the render thread's quiesce still waits for the pass.
-- **Needed whatever the pick:** the watchdog's stuck case needs it, so Phase 908.4 builds the abandonable jobs and triggers them on a watchdog stall. Triggering them on a user cancel as well is conditional on the user's pick.
+**(i-a) Asynchronous connect (optional).**
+- Latency: the same bound as (i-b), or one poll when the cancel lands in connect.
+- Files: hdMoonray `plugin/hd_moonray/ArrasRenderer.{h,cc}` (`connect` ~98, `endUpdate` ~607, `restartRenderer` ~83, destructor ~88), plus Natron's `ProgressStall` "Connecting" status.
+- Pro: started at engine creation, the connect overlaps sync, so every first render starts ~0.22 s sooner idle and ~0.56 s loaded.
+- Cons: without (i-b) the destructor must join a connect it cannot cancel (0.43-2.88 s, up to the 20 s timeout) and every abort leaves an `execComp` spawning; after 8 such joins the reaper is full and destroys inline. Size L; `mFailedConnects` and reconnect need rework. Worth it for start-up speed, not for abort.
 
-A shorter first pass (one sample, small buckets) is not on the list. The scout shows the samples are rendered in `execComp`, not in the blocking call, so a lower sample count would not shorten the wait.
+**(i-c) Interruptible sync and send: dropped.**
+- Files: hdMoonray `lib/hydramoonray/{GeometryMixin,Mesh,BasisCurves,Points,Volume,Material,Instancer}.cc`, the `toBytes` call in `ArrasRenderer.cc` ~634, scene_rdl2 `BinaryWriter.{h,cc}` (a new fork).
+- Why dropped: the measured sync rest (≤0.47 s) and send (0.21-0.47 s) both fit in 1 s, and the heavy scene's sync (0.35 s) was no larger than the small one's. Cost: every prim type, dirty-bit risk, a new fork. Revisit only if a gate with a real scene misses the bound.
+
+**(ii) An existing in-process API: none usable (confirmed at the pins).**
+- hdMoonray `RenderDelegate.h` ~79-85 has only `IsPauseSupported`/`Pause`/`Resume`, no `Stop`/`IsStopSupported`/`Restart`; `Renderer.h` has `pause`/`resume`/`restartRenderer` only.
+- `UsdImagingGLEngine` (v25.08 `engine.h` ~561-589) offers only Pause/Stop/Restart, forwarded to the delegate; nothing interrupts sync.
+- `SDK::createSession` (`sdk.h` ~111) has no cancel or timeout parameter; the 20 s `CONNECT_TIMEOUT_MS` (`LocalSession.cc` ~39) is internal. `waitForEngineReady(maxSeconds)` is not on the connect path; `endUpdate` calls only `isEngineReady()`. `SDK::pause` → `Client::pause` → `pauseSession` does not touch the connect wait.
+- Partial refutation: `endUpdate` returns early when `mPaused` is set (`ArrasRenderer.cc` ~610), so a `PauseRenderer()` landing during sync skips the connect today. Not usable: `mPaused` is non-atomic and set cross-thread, it misses the connect phase (the idle case), and it leaves a paused engine with no session. (i-b) is the proper form of the same idea.
+- `hd_moonray_debug` (`RndrRenderer::stopFrame` ~307) runs MoonRay in Natron's process, so a crash takes Natron down; out of scope.
+
+**(iii) Abandon in Natron.**
+- Latency: about one 20 ms poll, any delegate.
+- Costs: with no fork change the abandoned MoonRay pass still runs the whole connect (0.9-2.9 s loaded) and spawns `execComp` before being discarded; the next render on that thread queues behind it; heap job state across `render`/`renderWindow`/`recordDeviceWindow` is size L; a scene write still waits for the pass.
+- **Required in any case:** abandon on a watchdog stall (908.4.T1-T3), the only cure for a pass that ignores every stop (PR #714 finding 0). Abandon on a user cancel (908.4.T4) only if the (i-b) gate prints a MoonRay abort over 1 s.
+
+**Bound to verify at the gate (1 s, not widened):** with (i-b), idle ≤0.2 s and loaded ≤0.6 s, small and heavy scenes. When that holds, the RUN_SERIAL interim (PR #782) is dropped.
+
+A shorter first pass stays off the list: the samples render in `execComp`, not in the call that blocks. Caveat: the bounds come from the test's fixed cancel time (~0.31 s in); a cancel at the very start of a much larger sync waits the whole sync (largest measured 0.77 s) — the only case where (i-c) or user-cancel abandon would matter.
 
 ## Scope
 
@@ -135,7 +113,7 @@ A shorter first pass (one sample, small buckets) is not on the list. The scout s
 
 **Assumptions:**
 - Natron uses the `hd_moonray` (Arras) plugin in local mode, so every render runs in an `execComp` child process (`kMoonRayRendererId` "HdMoonrayRendererPlugin", `Engine/Nodes/Scene/MoonRayAovs.h`).
-- The first pass's `endUpdate` usually finds the engine not ready, so the full-scene send lands in a later pass. 908.1.T1 confirms this.
+- ~~The first pass's `endUpdate` usually finds the engine not ready, so the full-scene send lands in a later pass.~~ Refuted by 908.1.T1: the scene was sent in pass 1 in all 35 measured runs (`isEngineReady()` is already true right after connect).
 - The 3451 "passes" of the slow next render are `entry.trace.passes`, which counts the poll loop's `Render()` calls (~3764), not samples.
 
 ## Evidence
@@ -451,7 +429,7 @@ Neither Hydra sync nor the scene send dominates: sync is not larger than with th
   - verify: A table in `## Findings` (added below `## Evidence`) gives the three numbers for each scene and load level, with the commands used, so anyone can re-run them. Every number comes from a run, not an estimate.
   - size: M
 
-- [ ] M908.P1.T2 — Rank the options with the measurements and confirm no in-process API exists
+- [x] M908.P1.T2 — Rank the options with the measurements and confirm no in-process API exists
   - files: this milestone file (`## Options`, `## Findings`); read-only: hdMoonray `lib/hydramoonray/RenderDelegate.{h,cc}`, `plugin/hd_moonray_debug/RndrRenderer.cc`; arras4_core `arras4_client/lib/sdk/sdk.{h,cc}`, `arras4_client/lib/client/api/Client.{h,cc}`, `arras4_client/lib/client/local/LocalSessions.{h,cc}`; USD `pxr/usdImaging/usdImagingGL/engine.h`
   - approach:
     - Confirm or refute each (ii) finding against the pinned headers: `Stop`, `Pause`, any cancel or timeout on `createSession`/`waitForEngineReady`, any interrupt on `UsdImagingGLEngine`.

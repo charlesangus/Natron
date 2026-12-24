@@ -75,7 +75,7 @@ setString(const NodePtr& node,
           const char* name,
           const std::string& value)
 {
-    if (std::shared_ptr<KnobString> knob = knobOf<KnobString>(node, name)) {
+    if (KnobStringBasePtr knob = knobOf<KnobStringBase>(node, name)) {
         knob->setValue(value);
     }
 }

@@ -64,7 +64,8 @@ valueAt(const std::weak_ptr<Knob<T>>& knob,
         ViewSpec view)
 {
     if (const std::shared_ptr<Knob<T>> locked = knob.lock()) {
-        return locked->getValueAtTime(time, 0, view);
+        // knobChanged reports ViewSpec::all() for changes that apply to every view, which a value read rejects.
+        return locked->getValueAtTime(time, 0, view.isAll() ? ViewSpec(0) : view);
     }
 
     return fallback;

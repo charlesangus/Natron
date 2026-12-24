@@ -146,6 +146,9 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - `Tests/gui/node_icons_present.py` fails on F50's branch (main merged): "[menu icons] every native node's menu entry has an icon" lists EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear (F39 - Edge Extend Family) and USDMaterialSettings, USDRenderGeometrySettings (F26 - MaterialX Rendering) as iconless. Seen in M790 - Assign Prototypes gate run 51594633865. Add icons (tools/icons/src/<Node>.svg + Gui/Resources/Images/NativeNodes/<Node>.png) or drop them from the check if they are not menu nodes.
 
+## Applied
+
 ### 2026-12-24 — flake — m784_instance_picking.py reads the selection before deferred clicks replay
 - refs: M784
 - M790 - Assign Prototypes' GUI script flaked (run 51613935357): the viewer defers clicks while the stage is busy (`natronSceneDeferredClicks`, replayed by `SceneViewport::serviceDeferredInput`), and a `click()` helper that reads `natronSceneSelection` right after `processEvents()` credits an earlier click's result to the current point. M790's script now waits for `natronSceneDeferredClicks` to reach 0. `Tests/gui/m784_instance_picking.py` has the same helper and can flake the same way; give it the same wait.
+- applied: 2026-12-24 by natron-executor-5

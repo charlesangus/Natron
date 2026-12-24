@@ -118,7 +118,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
 
 ## Phase 1028.3: Docs
 
-- [ ] M1028.P3.T1 — Design note
+- [x] M1028.P3.T1 — Design note
   - files: new docs/design/icc-engine.md; docs/cache-invalidation/ (one entry)
   - approach: Explain the split between OpenColorIO and lcms2, the chain, the clamp at the file profile, the four paper/ink cases, the content keys and why the config copy has its processor cache off. Name no other application.
   - verify: the note matches the code; the comment and doc checkers pass.

@@ -87,18 +87,18 @@ Acceptance sketch:
   - approach: Follow USDLightLink's files from e327d55d06. Never name other applications.
   - verify: the KnobLabel test and usd_toolbar_menu.py pass
   - size: M
-- [ ] M779.P4.T3 — Xvfb GUI script with panel screenshots (76c0af59fa, awaiting gate and screenshot OK)
+- [x] M779.P4.T3 — Xvfb GUI script with panel screenshots (76c0af59fa; framing 2202d2fb65; gate9 GUI 128/128; screenshots approved 2026-12-24)
   - files: Tests/gui/m779_usd_light_filters.py (new)
   - approach: Ground card, spot USDLight, and USDLightFilter merged into the Viewer at 1920x1080. Per type, only its own knobs show. Filters and warnings appear. Screenshots m779_panel_<type> and m779_light_filters_panel.
   - verify: the script passes via remote --gui
   - size: M
 
-- [ ] M779.P3.T3 — Graft-keep option, and USDLight Filter inputs that graft and attach filters
+- [x] M779.P3.T3 — Graft-keep option, and USDLight Filter inputs that graft and attach filters
   - files: `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`SceneReparentArgs`, target remap ~6584-6602), `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}` (new `graftLightFilterInputs` beside `graftMaterialInput` ~2152), `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`, `Tests/Scene/SceneReparent_Test.cpp`
   - approach: add opt-in `keepUnmappedTargets` to `SceneReparentArgs` (default off) so targets outside the grafted roots (filterLink includes/excludes, Cookie/Rod `projector`, Combine `light_filters`) are authored as given instead of dropped. Helper: drop inputs holding no UsdLuxLightFilter (warn "FilterN holds no light filter"), `reparentRoots` with autoRename + keep-unmapped, destination = the light's Prim Path, collect filter paths depth-first in input order, `factsDigest`. USDLight: variadic scene input `Filter1..Filter16` (InputRole::Variadic, count 16, firstNumber 1, optional, last spec); `renderScene` emits on the graft payload with `eUpstreamReadFacts`; `authorLayer` writes `light:filters` = Filters knob targets first, then input filters, de-duplicated; `getSceneInputContext`/`mapSceneInputReach` per inputNb as SceneReparentNode does; the ignoring-renderers warning also fires when a Filter input is connected. Old gtest (no GTEST_SKIP, no ASSERT_TRUE(ptr)).
   - verify: tests — two filters on Filter1/Filter2 grafted under the light with `light:filters` in order; knob target + input without duplicates; a cube input left out with a warning; filterLink and `projector` targets kept as given; same-root-name collision auto-renamed; disconnect restores the unfiltered light; a filter knob edit re-authors; SceneReparent with the flag off still drops and reports unmapped targets.
   - size: L
-- [ ] M779.P3.T4 — Filter-input render check, docs and GUI screenshot
+- [x] M779.P3.T4 — Filter-input render check, docs and GUI screenshot
   - files: `Tests/Scene/USDLightFilterDelegates_Test.cpp`, `Engine/Nodes/Scene/docs/USDLight.md`, `Engine/Nodes/Scene/docs/USDLightFilter.md`, `Tests/gui/m779_usd_light_filters.py`
   - approach: a MoonRay case with a decay filter on Filter1 plus an Excludes matching the P4.T1 knob-attached render. Docs: Filter inputs, placement under the light, light-relative transforms, one copy per light (share via the knob), order and de-duplication, the left-out warning; no other applications named. GUI: connect two USDLightFilters to the spot light's Filter1/Filter2, check the spare Filter3 connector and warning, screenshot `m779_light_filter_inputs` (full + `_panel`).
   - verify: remote gate green with MoonRay required; `--gui` m779_usd_light_filters.py and m778_usdlight_full_schema.py pass; screenshots approved by the user.
@@ -119,3 +119,4 @@ Acceptance sketch:
 - 2026-12-24 (user): add a Filters input to USDLight, like the convenience material input, that places each connected filter's prim in the hierarchy and adds it to `light:filters` in one go; it should take several filters. Folded into M779 before merge (new Phase 3 task(s), design by an opus consultant); the panel screenshots are redone afterwards.
 - 2026-12-24 (user): Filter inputs — connected filters become children of the light (light-relative transforms, one copy per light, the knob shares one filter); `light:filters` order is knob targets first, then Filter1..N; 16 inputs. Design by an opus consultant (graft like the Material input via reparentRoots; a new opt-in keepUnmappedTargets keeps filterLink/projector targets that point outside the graft).
 - 2026-12-24 (PM): the first Filter-input implementation grafted each input's whole root prims, which duplicated any non-filter prims under the light and let USD remap in-root link targets (a filter at /World/Filter excluding /World/B pointed at /<light>/World/B). Reworked to graft only the UsdLuxLightFilter prims, each as a child of the light with its leaf name, targets outside the filter kept as given. A disabled USDLight keeps its old behaviour, and creating a USDLight only auto-wires a selected USDLightFilter.
+- 2026-12-24 (user): all seven panel and filter-input screenshots approved. Gate7 (run 51588712426) green apart from the GeoDisplayMarkers flake fixed on the M873 lane; round-2 review closed (9 fixed).

@@ -38,12 +38,12 @@
 
 #include "Global/GLIncludes.h" // must come before qopengl.h
 
-#include <QOpenGLWidget>
 #include <QtCore/QPoint>
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QVariant>
+#include <QtWidgets/QWidget>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -62,15 +62,20 @@
 
 class QAction;
 class QContextMenuEvent;
+class QImage;
 class QKeyEvent;
 class QMenu;
 class QMouseEvent;
+class QOpenGLContext;
 class QOpenGLContextGroup;
+class QPaintDevice;
 class QPainter;
 class QResizeEvent;
 class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
+
+class MtlxColour;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -299,7 +304,8 @@ public:
      **/
     bool setScene(const ScenePayload& payload, double frame, double framesPerSecond, std::string* error);
 
-    void setFrame(double frame, double framesPerSecond);
+    // True when the stage editor would author something else at the frame.
+    bool setFrame(double frame, double framesPerSecond);
 
     // Shows nothing. Keeps the stage and the engine for the next scene.
     void clearScene();
@@ -322,10 +328,123 @@ public:
     void setReadEndedCallback(const std::function<void()>& callback);
 
     /**
+     * @brief For tests: true takes the viewer lock exclusively on a thread of its own, as an edit
+     * does, and returns once it is held; false lets it go without calling the read-ended callback,
+     * as a holder that announces no end does. Main thread.
+     **/
+    void holdStageForTests(bool hold);
+
+    /**
+     * @brief Main thread: calls the read-ended callback, from a thread of its own, once the viewer
+     * lock has been free to take exclusively since this call. For input a busy stage deferred,
+     * whatever holds the lock and whether or not that holder announces its end.
+     **/
+    void wakeWhenStageFree();
+
+    /**
+     * @brief Before what the read-ended callback reaches is destroyed: waits out a wake under way,
+     * and wakeWhenStageFree() does nothing after it. Lets a test's hold go first. Any thread, once
+     * the main thread no longer calls wakeWhenStageFree().
+     **/
+    void stopWakingWhenStageFree();
+
+    /**
+     * @brief For tests: how many times wakeWhenStageFree()'s thread has taken the free lock and
+     * gone on to call the read-ended callback.
+     **/
+    U64 getStageFreeWakeCount() const;
+
+    /**
      * @brief Called, on any thread, when stage loads held back for a scene being torn down can
      * run. Cleared by the owner before it is destroyed.
      **/
     void setLoadsWakeCallback(const std::function<void()>& callback);
+
+    /**
+     * @brief The number of frames that wrote live paint into a Storm engine so far.
+     **/
+    quint64 getLivePatchUploadCount() const;
+
+    /**
+     * @brief Subscribes to live paint composed on the GPU, which the next frame writes into the
+     * textures its Storm engine holds; arrived is called, from the painting thread, when some is
+     * delivered. A null arrived unsubscribes. Called on the main thread only, as are the two below.
+     **/
+    void watchLivePaint(const std::function<void()>& arrived);
+    // How live paint reaches this context's textures, as NATRON_VIEWER_HANDOFF names it; empty until
+    // some has.
+    QString getLivePaintRung() const;
+    // Texture levels read back to the host to rebuild mip levels under live paint.
+    quint64 getLivePatchReadbacks() const;
+    // The live-texture identifiers the materials of this context's Storm engine recorded, as of its last frame. Any thread.
+    quint64 getLiveIdentifierCount() const;
+    // The live paint deliveries written so far: composed on the device, and in host memory.
+    quint64 getLiveDeviceDeliveryCount() const;
+    quint64 getLiveHostDeliveryCount() const;
+    // Of those, the ones that carried a stroke's paint as it was drawn, as LivePaintGl counts them.
+    quint64 getLiveStrokeDeliveryCount() const;
+    // steady_clock nanoseconds when a stroke's last publish was last written here, or 0.
+    quint64 getLiveLastDeliveryWrittenAtNs() const;
+    // The LivePaintFeed::Delivery::finalSequence last written here and when, or 0.
+    quint64 getLiveFinalSequence() const;
+    quint64 getLiveFinalWrittenAtNs() const;
+    // The deliveries written here that brought texels laid since the publish before them.
+    quint64 getLiveLaidDeliveryCount() const;
+    // The live paint deliveries that have arrived to be written here, written or not. Any thread.
+    quint64 getLiveArrivalCount() const;
+    // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
+    quint64 getLiveHostTexelsChanged() const;
+    quint64 getLiveHostTexelsChangedAtNs() const;
+
+    // The counters above that a frame carries, as of its render.
+    struct LiveStamp {
+        quint64 uploads = 0;
+        quint64 deviceDeliveries = 0;
+        quint64 hostDeliveries = 0;
+        quint64 strokeDeliveries = 0;
+        quint64 hostTexelsChanged = 0;
+        quint64 finalSequence = 0;
+        quint64 laidDeliveries = 0;
+        // The greatest LivePaintFeed::Delivery::laidFromNs written here, or 0: the frame shows every
+        // input the paint read before that steady_clock moment.
+        quint64 laidFromNs = 0;
+        // Every delivery up to this getLiveArrivalCount() had been written when the frame rendered.
+        quint64 arrivalsTaken = 0;
+    };
+    LiveStamp getLiveStamp() const;
+
+    // What a frame's renders took, as steady_clock nanoseconds since its epoch for startNs and endNs.
+    struct FrameTimes {
+        quint64 startNs = 0;
+        quint64 endNs = 0;
+        int passes = 0;
+        // The textures streamed in and what that took, live paint deliveries left out.
+        quint64 streamBytes = 0;
+        quint64 streamNs = 0;
+        // Writing the live paint deliveries, split as LivePaintGl::ConsumeTimes splits it.
+        quint64 consumeNs = 0;
+        quint64 deliveries = 0;
+        quint64 chooseNs = 0;
+        quint64 importNs = 0;
+        quint64 waitNs = 0;
+        quint64 writeNs = 0;
+        quint64 mipsNs = 0;
+        // LivePaintGl::warm() at a requestLivePaintWarm().
+        quint64 warmNs = 0;
+        // The Storm renders.
+        quint64 executeNs = 0;
+    };
+    // The frames of the last 128 rendered that overlap [fromNs, toNs], oldest first. Any thread.
+    std::vector<FrameTimes> getFrameTimes(quint64 fromNs, quint64 toNs) const;
+    // The start of the last frame rendered, 0 before any. Any thread.
+    quint64 getLastFrameStartNs() const;
+
+    /**
+     * @brief Has the next frame do what the first live paint delivery would do first (LivePaintGl::warm()),
+     * so that a stroke about to start does not. isLivePaintWarm() is false until a frame has.
+     **/
+    void requestLivePaintWarm();
+    bool isLivePaintWarm() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -404,8 +523,20 @@ public:
                        std::size_t revealBatch,
                        std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::time_point());
 
+    /**
+     * @brief How a render thread job that finds the viewer lock taken waits for it, so that the
+     * thread goes on looking after what it owes the view meanwhile. begin is called once, pause
+     * between tries without the lock, and claim once it is taken: false lets it go and pauses
+     * again. Without pause and claim, the job blocks on the lock.
+     **/
+    struct StageLockWait {
+        std::function<void()> begin;
+        std::function<void()> pause;
+        std::function<bool()> claim;
+    };
+
     /** @brief Render thread. Sends what postDrawDelta() queued to the engine's filter. */
-    void applyPendingDrawDeltas();
+    void applyPendingDrawDeltas(const StageLockWait& wait = StageLockWait());
 
     /**
      * @brief Takes in one change of the viewer's draw states: posts its delta as postDrawDelta()
@@ -438,6 +569,10 @@ public:
     // The passes the last Storm frame ran, and whether the fill was complete when it began. Any thread.
     int getLastFramePasses() const;
     bool wasFillCompleteAtLastFrameStart() const;
+    // The frame the stage editor's geometry was evaluated at that the last renderBackgroundFrame()
+    // drew, and when it was put on the stage (steady clock, ns); false when it drew none. Render
+    // thread.
+    bool getLastFrameStagedFrame(int* frame, quint64* stagedAtNs) const;
 
     /** @brief The image of the last reveal step is on screen, so the next step may go. */
     void noteDrawRevealPresented();
@@ -561,9 +696,18 @@ public:
      * image and only draws the overlays. Needs the context of render() current. Renders up to a
      * few passes, and after the first ends early for stopBackgroundFrame() or a thread waiting to
      * edit the stage; then it keeps nothing for render() to reuse. True if it rendered a pass;
-     * *finished, if given, tells whether the image converged.
+     * *finished, if given, tells whether the image converged. Waits for the viewer lock through wait.
      **/
-    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr);
+    bool renderBackgroundFrame(unsigned int fbo, bool* finished = nullptr, const StageLockWait& wait = StageLockWait());
+
+    /**
+     * @brief The budget and the loads it held back as the engine last rendered: what the budget
+     * boxes and held boxes over that render stand for, whatever is applied by the time it is shown.
+     * Defined in the source. Null before the first render. The thread holding the engine, after
+     * renderBackgroundFrame().
+     **/
+    struct BudgetBoxesStamp;
+    std::shared_ptr<const BudgetBoxesStamp> getRenderedBudgetBoxes() const;
 
     /**
      * @brief Draws the overlays (grid, boxes, guides, transform handles) into fbo of the current
@@ -571,9 +715,12 @@ public:
      * depth-tested against the depth buffer fbo has. Main thread, in any context sharing the one of
      * render(), for frames rendered elsewhere: it never waits for the viewer lock, and when a sync
      * holds it draws what it last read of the stage. The GL objects it makes belong to that context
-     * and go with releaseOverlayGL(). Leaves the GL state as it found it.
+     * and go with releaseOverlayGL(). Leaves the GL state as it found it. frameBoxes, from
+     * getRenderedBudgetBoxes() as the frame under the overlays rendered, gives the budget boxes and
+     * held boxes drawn; without it they are those applied now.
      **/
-    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false);
+    void drawOverlays(unsigned int fbo, int width, int height, bool standIn = false,
+                      const std::shared_ptr<const BudgetBoxesStamp>& frameBoxes = std::shared_ptr<const BudgetBoxesStamp>());
 
     /**
      * @brief Whether drawOverlays() keeps a stand-in for the scene ready: one box per model prim
@@ -1341,10 +1488,10 @@ public:
     };
 
     /**
-     * @brief releaseGL() for a context about to go, never waiting for another thread's Storm work
-     * or engine build or destruction: an engine whose destruction would is handed back instead,
-     * for its caller to destroy later in a context sharing with this one. Null if none was.
-     * Needs the context of render() current.
+     * @brief releaseGL() for a context about to go, never waiting for the viewer lock or another
+     * thread's Storm work or engine build or destruction: an engine whose destruction would is
+     * handed back instead, for its caller to destroy later in a context sharing with this one.
+     * Null if none was. Needs the context of render() current, on the thread render() runs on.
      **/
     std::unique_ptr<RetiredEngines> releaseGLRetiringEngines();
 
@@ -1402,6 +1549,12 @@ public:
     // The background colour as it shows: through the display transform, without the viewer's gain
     // and gamma, which act on rendered pixels only.
     void getBackgroundColor(float rgb[3]) const;
+
+    /**
+     * @brief The colour the progressive render converts MaterialX constants into; null leaves them
+     * as authored. A change of its cacheKey() retranslates the materials and restarts the render.
+     **/
+    void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
 
     /**
      * @brief The cap on the samples per pixel of a progressive render; <= 0 for the delegate's
@@ -1602,7 +1755,7 @@ private:
 };
 
 /**
- * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a QOpenGLWidget, with
+ * @brief The viewer tab's view of a scene input: SceneViewportRenderer in a widget, with
  * the camera driven from the mouse, prim picking, and a context menu for the draw mode and the
  * camera to look through, and transform handles that drag a node's knobs. Shows an error message
  * in place of the scene when there is one.
@@ -1611,17 +1764,22 @@ private:
  * finds the worker syncing keeps the last frame, and the widget repaints once the sync is done.
  *
  * The engine lives on the widget's render thread, in a context of its own sharing textures with the
- * widget's, drawing into a texture that paints copy to the screen. A QOpenGLWidget's context cannot
- * leave the main thread, and an engine cannot change context. A frame that takes in a stage change
- * renders there with the main thread free, showing the old image or a composing status meanwhile;
- * any other frame is a paint waiting for the render thread to draw. Where Qt or the driver cannot
- * share a context across threads, the engine stays in the widget's context on the main thread.
+ * view's, drawing into a texture that composes copy. An engine cannot change context. A frame that
+ * takes in a stage change renders there with the main thread free, showing the old image or a
+ * composing status meanwhile; any other frame is a compose waiting for the render thread to draw.
+ * Where Qt or the driver cannot share a context across threads, the engine stays in the view's
+ * context on the main thread.
+ *
+ * A compose draws the frame and the overlays into a target of the view's context on the main thread;
+ * a ScenePresentWindow filling the widget copies it to the screen and swaps on a thread of its own,
+ * so that the main thread never waits for the display. update() asks for a compose, at most one per
+ * swap.
  *
  * The stage opens with payloads unloaded. requestLoad() and requestUnload() go through a thread of
  * their own, so that slow file opens hold up neither syncs nor the main thread.
  **/
 class SceneViewport
-    : public QOpenGLWidget {
+    : public QWidget {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
     GCC_DIAG_SUGGEST_OVERRIDE_ON
@@ -1630,6 +1788,13 @@ public:
     explicit SceneViewport(QWidget* parent = nullptr);
 
     ~SceneViewport() override;
+
+    // Asks for a compose. Hides QWidget::update(): the widget itself paints only for grabs.
+    void update();
+
+    // Asks for the overlays drawn with QPainter to be painted again and shown over the frame the
+    // window has, without a compose: for changes to them alone, such as the brush outline's.
+    void updateOverlay();
 
     /**
      * @brief Shows payload once the worker has synced it; a newer call before that replaces it.
@@ -1662,9 +1827,18 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
+    // Informational lines under the HUD, such as what a display source's binding leaves untextured. Replaces the previous lines.
+    void setHudMessages(const QStringList& messages);
+
+    // The camera the viewer's image-scene display renders through, offered first in the Look
+    // Through menu while the stage has it. Never looked through unless picked. Empty for none.
+    void setRenderCameraPath(const QString& path);
+
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
-    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown);
+    // natronSceneStaleCueShownRect is the corner part in what the window last swapped to the
+    // screen, null when that shows none.
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
@@ -1879,6 +2053,12 @@ public:
     void openPatternSelect();
 
     /**
+     * @brief The parent for widgets shown over the view, such as the group list. It covers the
+     * view and holds the present window, so that a native child of it stacks above the scene.
+     **/
+    QWidget* overlayParent() const;
+
+    /**
      * @brief Replaces the component selection with what the group @p pattern selects in the
      * geometry shown, in the pick mode's type, or points while prims are picked. False with
      * @p error set for a malformed pattern or when no geometry is shown.
@@ -1912,9 +2092,37 @@ public:
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
      * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
-     * camera projection GeoUVProject has none).
+     * camera projection GeoUVProject has none). A paint node's handle is its painting: a
+     * USDTexturePaint's on a stage, a GeoAttribPaint's on geometry, and a GeoTexturePaint's in
+     * either, as the view of it shows the geometry it binds to as a scene.
      **/
     bool drawsHandleOf(const NodePtr& node) const;
+
+    /**
+     * @brief Sets the function that names the texture paint node the view paints: one with its
+     * settings panel open, or null for none. While it names one and the node handle tool shows
+     * it, a left drag with no modifier paints that node through the view's camera, unless the
+     * mouse bindings give it to navigation; the other bindings keep their actions. Under any other
+     * tool nothing paints, and the brush and paint-through handles are not drawn. Opening the
+     * panel switches to the node handle tool. Navigating, and the Bake Paint key, close the
+     * session being painted and queue its bake.
+     **/
+    void setPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Sets the function that names the GeoAttribPaint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, the view shows its Attribute.
+     * While the node handle tool shows it too, left or middle drags with no modifier, Shift or Ctrl
+     * paint the operation its knobs bind there, unless the mouse bindings give the drag to
+     * navigation, and Ctrl+Shift with a left drag or the wheel resizes the brush.
+     **/
+    void setAttribPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Reads the GeoAttribPaint node to paint again: one that stops being it ends its open
+     * stroke and stops showing its Attribute. Called when a settings panel opens or closes.
+     **/
+    void refreshAttribPaintTarget();
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1927,6 +2135,9 @@ public:
     void setTransformTool(int tool);
 
     int getTransformTool() const;
+
+    // False for the node handle tool while no node offers a handle, so that its key passes on.
+    bool offersTransformTool(int tool) const;
 
     // Translate, rotate, scale and back to translate; from the select tool, translate.
     void cycleTransformTool();
@@ -2147,8 +2358,43 @@ public:
      **/
     bool isDrawPolicyPending() const;
 
+    /**
+     * @brief Whether a press, click or drag the stage deferred still has to land: a click or a
+     * replayed drag queued, a press under way that has yet to find its handle or prim, or a
+     * handle drag's end still to be written. Main thread.
+     **/
+    bool hasDeferredInput() const;
+
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
+
+    /**
+     * @brief For paint benchmarks: publishes the counters publishPaintCounters() does, and what
+     * the paint nodes, tile files, image cache and allocator hold. Scripts call it before reading
+     * them, since syncs alone may never come. Main thread.
+     **/
+    Q_INVOKABLE void refreshPaintCounters();
+
+    /**
+     * @brief For paint benchmarks: whether the views compare the host texels live paint writes with
+     * what their textures held, for natronPenUpHostTexelsChanged. Each comparison reads the texture
+     * back and stalls the frame. Main thread.
+     **/
+    Q_INVOKABLE void countHostTexelsChanged(bool count);
+
+    /**
+     * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
+     * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
+     * For paint benchmarks only: the trim stalls the main thread, which the measure needs, since
+     * no frame may allocate between the two readings.
+     **/
+    Q_INVOKABLE QVariantMap measureMallocTrim();
+
+    /**
+     * @brief Writes malloc_info() XML, every arena's free chunks by size, to path, creating its
+     * directory. Returns false, with nothing written, when it cannot. Main thread.
+     **/
+    Q_INVOKABLE bool dumpMallocInfo(const QString& path);
 
 public Q_SLOTS:
     /**
@@ -2302,9 +2548,6 @@ Q_SIGNALS:
     void scopedDrawProgress(const QString& text, bool running);
 
 protected:
-    void initializeGL() override;
-    void resizeGL(int w, int h) override;
-    void paintGL() override;
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     // Offers a pen event at pos, in widget pixels, to the overlay pen handler; whether it took it.
@@ -2323,6 +2566,35 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
+    // The view's context and the present window, made at the first show.
+    void ensureView();
+    void initializeView();
+    void releaseView();
+    QOpenGLContext* context() const;
+    // Makes the view's context current with the compose target bound.
+    bool makeCurrent();
+    void doneCurrent();
+    GLuint defaultFramebufferObject() const;
+    void postCompose();
+    // A grab composes whatever the pacing; on screen the present window shows the view.
+    void compose(bool forGrab);
+    void paintGL();
+    // Paints the overlays into an image and hands it to the present window if it differs from
+    // the last one; returns whether it did.
+    bool paintOverlayImage();
+    // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
+    void paintOverlay(QPainter& painter);
+    // The last compose with the overlays over it, as the window shows them, at the view's device
+    // pixel ratio; null without one.
+    QImage readComposed();
+    void onFrameSwapped(quint64 serial, qint64 swappedAtNs, quint64 overlaySequence, qint64 takenAtNs, qint64 swapStartNs);
+    void onFrameCopied(quint64 serial);
+    // Whether the compose asked for now may run while the window still swaps the frame composed
+    // last, rather than wait for that swap.
+    bool composesDuringSwap();
+    // Delivers to the view an input event that reached the present window, mapped to the view.
+    void forwardPresentInput(QEvent* e);
+
     // Walks on with the kind-scoped draw state edit under way; returns its status line.
     QString stepScopedDraw();
 
@@ -2358,11 +2630,15 @@ private:
      **/
     void syncTransformChoices();
 
-    // False for the node handle tool while no node offers a handle, so that its key passes on.
-    bool offersTransformTool(int tool) const;
-
     // Gives the node handle tool way to Select once no node offers a handle and no drag holds it.
     void leaveNodeHandleToolWithoutNode();
+
+    /**
+     * @brief Takes up a paint node's panel opened since the last paint, which turns the Node Handle
+     * tool on, before a press, hover or tool pick is handled: the press paints without waiting for a
+     * repaint, and the picked tool is not overridden by the next one.
+     **/
+    void followOpenedPaintNode();
 
     /**
      * @brief Hands the pick mode and component selection to the view's guides and highlight, and
@@ -2463,6 +2739,66 @@ private:
     // Forgets the mouse gesture under way.
     void clearGesture();
 
+    /**
+     * @brief Offers a Ctrl+left press at pos (widget coordinates) to the painted node as its clone
+     * source. True when the node took it, the gesture then cleared; the caller accepts the event.
+     **/
+    bool pressSetsCloneSource(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers);
+
+    /**
+     * @brief Begins a stroke on the painted node at pos (widget coordinates) with pressure. False
+     * when no node is painted or its tool is not a brush.
+     **/
+    bool beginPaint(const QPointF& pos, double pressure, double timestamp);
+
+    /**
+     * @brief With a brush picked and the cursor over the view, asks the Direct painted node to ready
+     * a pen-down through the view's camera; once the camera stops moving, to draw its depth map again.
+     * Another painted node, or a tool that is no brush, cancels what was asked of the last one.
+     **/
+    void maybePreparePaint();
+    // Tells the node maybePreparePaint() asked that this view drew what its preparation left. Polled.
+    void checkPaintPrepareShown();
+
+    void continuePaint(const QPointF& pos, double pressure, double timestamp);
+
+    void endPaint();
+
+    // Closes the painted node's session, queueing its bake: the camera moved, or Bake Paint.
+    void closePaintSession();
+
+    // Follows the painted node: connects to its baker's progress, drops the overlays of another node.
+    void followPaintNode();
+
+    // Asks for refreshPaintOverlays() at most every 100 ms.
+    void schedulePaintRefresh();
+
+    /**
+     * @brief Renders the strokes of the session being painted, and of the closed ones whose bake
+     * has not landed, into the images paintGL() draws over the view. A closed session's image is
+     * kept as it was painted and dropped when its bake lands. The rendering runs on a worker, one
+     * refresh at a time; the images are swapped in here when it ends.
+     **/
+    void refreshPaintOverlays();
+
+    // Draws the unbaked buffers, brush ring and bake progress; paintGL(), inside its painter.
+    void drawPaintOverlays(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    /**
+     * @brief Draws the preview of the painted node's active paint-through input and, in Screen
+     * mode, its handles. Asks for a refresh when the preview shown or rendering is not of the
+     * current state, and aborts a render whose camera the view has left.
+     **/
+    void drawPaintThroughPreview(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    // Begins dragging the paint-through handle under pos (widget coordinates); false when none is there.
+    bool beginPaintThroughDrag(const QPointF& pos);
+
+    void dragPaintThrough(const QPointF& pos);
+
+    // Ends the handle drag, writing the placement as one undo step when commit is set and it moved.
+    void endPaintThroughDrag(bool commit);
+
     // Whether navigation moves the camera looked through, not the free camera.
     bool navigatesLockedCamera() const;
 
@@ -2547,7 +2883,7 @@ private:
     // frame running for a view the camera or size has left ends at its next pass.
     void refreshPaintHold();
 
-    // Main thread: starts the frame a paint asked for, once the window has composed that paint.
+    // Main thread: starts the frame a paint asked for, once the compose of that paint is swapped.
     void startOwedFrame();
 
     // Main thread, the widget's new context current: has the render thread make its context, or
@@ -2597,8 +2933,10 @@ private:
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
 
-    // Draws the composing status over what the framebuffer has, or the background if it has no scene.
+    // Clears the framebuffer to the background if it has no scene, and has the overlays show the
+    // composing status alone.
     void paintComposingStatus();
+    void paintComposingStatusText(QPainter& painter);
     void noteBlankPaint();
     void notePresent(const char* branch);
 
@@ -2635,6 +2973,18 @@ private:
 
     // Emits outOfDateChanged() when isOutOfDate() has changed since the last call.
     void publishOutOfDate();
+
+    // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
+    void publishPaintCounters();
+
+    // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
+    void publishPaintAttribution();
+
+    // Where the last stroke's paint time went, and pen-up to its last frame carrying a patch.
+    void publishStrokePhases();
+
+    // Publishes the dab-to-display timings of the stroke that just ended, or clears them at pen-down.
+    void publishStrokeTiming(bool finished);
 
     bool isComposing() const;
 

@@ -18,7 +18,9 @@
  * ***** END LICENSE BLOCK ***** */
 
 // Rule for anyone adding a knob: the label is the readable form of the script name
-// (matrixSize -> "Matrix Size"); a group or page prefix of the name may be dropped from the label.
+// (matrixSize -> "Matrix Size", base_color -> "Base Color"); a group or page prefix of the name may be
+// dropped from the label. Acronyms are read from upper case only (UVScale -> "UV Scale"), so a
+// lowercase acronym in a name such as specular_ior reads "Specular Ior".
 // A knob that cannot follow the rule needs an entry in KnobLabelExemptions.txt of the form
 // "<pluginId|preferences> <knobName> reason: <text>" with a written reason. An exemption that no
 // longer mismatches, or that is not a "reason: <text>" line, fails the test.
@@ -98,7 +100,7 @@ isDimensionD(const std::string& name, std::size_t i)
         return false;
     }
 
-    return (i + 1 == name.size()) || std::isupper((unsigned char)name[i + 1]);
+    return (i + 1 == name.size()) || std::isupper((unsigned char)name[i + 1]) || (name[i + 1] == '_');
 }
 
 std::string
@@ -107,10 +109,21 @@ readableName(const std::string& name)
     std::string out;
     const std::size_t n = name.size();
     bool startOfWord = true;
+    bool underscoreBreak = false;
 
     for (std::size_t i = 0; i < n; ++i) {
         const unsigned char c = (unsigned char)name[i];
-        if (i > 0) {
+        if (c == '_') {
+            underscoreBreak = true;
+            continue;
+        }
+        if (underscoreBreak) {
+            underscoreBreak = false;
+            if (!out.empty()) {
+                out += ' ';
+            }
+            startOfWord = true;
+        } else if (i > 0) {
             const unsigned char prev = (unsigned char)name[i - 1];
             bool split = false;
             if (std::isdigit(c) && std::isalpha(prev)) {
@@ -349,6 +362,13 @@ TEST(KnobLabelsReadableName, FollowsTheRule)
     EXPECT_EQ("Show 3D", readableName("show3D"));
     EXPECT_EQ("Show 3D View", readableName("show3DView"));
     EXPECT_EQ("Size2 X", readableName("size2X"));
+    EXPECT_EQ("Base Color", readableName("base_color"));
+    EXPECT_EQ("Transmission Dispersion Abbe Number", readableName("transmission_dispersion_abbe_number"));
+    EXPECT_EQ("Specular Ior", readableName("specular_ior"));
+    EXPECT_EQ("Tde4 Curvature X", readableName("tde4_Curvature_X"));
+    EXPECT_EQ("Enable Mask Mask", readableName("enableMask_Mask"));
+    EXPECT_EQ("Coat 3D Normal", readableName("coat_3D_normal"));
+    EXPECT_EQ("Pt A", readableName("_pt__a_"));
 }
 
 TEST(KnobLabelsForbiddenWords, NamesNoOtherApplication)
@@ -406,7 +426,6 @@ TEST_F(KnobLabelsTest, LabelsMatchScriptNames)
         if (id == PLUGINID_NATRON_MISSING_PLUGIN) {
             Serialization::NodeSerializationPtr missing = std::make_shared<Serialization::NodeSerialization>();
             missing->scriptName = "Missing1";
-            missing->label = "Missing1";
             missing->pluginID = "com.example.NotInstalled";
             args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, missing);
         }

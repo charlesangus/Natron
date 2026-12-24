@@ -1071,7 +1071,6 @@ TEST_F(LiveSessionPersonalViewerTest, NearSimultaneousJoinsGetSeparateViewers)
         create.node = std::make_shared<Serialization::NodeSerialization>(*made->node);
         create.node->id = nodeId;
         create.node->scriptName = "Viewer_" + owner;
-        create.node->label = create.node->scriptName;
 
         return create;
     };

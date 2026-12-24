@@ -255,8 +255,8 @@ TEST_F(KernelContextNodesTest, GraphInputsCarryTheContextOutputs)
         const NodePtr node = g->getGroupInputNode(i);
         ASSERT_TRUE(node != NULL) << i;
         EXPECT_EQ(std::string(PLUGINID_KERNEL_GRAPHINPUT), node->getPluginID());
-        EXPECT_EQ("Input " + std::to_string(i), node->getLabel());
-        EXPECT_EQ("Input " + std::to_string(i), g->getInputLabel(i));
+        EXPECT_EQ("Input" + std::to_string(i), node->getLabel());
+        EXPECT_EQ("Input" + std::to_string(i), g->getInputLabel(i));
         KernelGraphInputNode* input = effectOf<KernelGraphInputNode>(node);
         ASSERT_TRUE(input != nullptr) << i;
         EXPECT_EQ(i, input->getInputIndex());

@@ -64,6 +64,13 @@ struct FrameGraph {
         Gpu
     };
 
+    // Where the user asked a task to render. Auto leaves it to placement.
+    enum class UserPlacement {
+        Auto,
+        Cpu,
+        Gpu
+    };
+
     /**
      * @brief Why placeGraph() kept a task out of the region of a dependency: on the CPU, or, for WouldFormCycle only,
      * possibly in a region of its own or of another dependency.
@@ -91,7 +98,14 @@ struct FrameGraph {
         WouldFormCycle,
 
         // The region gains nothing with this task, or was given up with it.
-        CostModel
+        CostModel,
+
+        // The user forced the task onto the CPU.
+        UserCpu,
+
+        // No GPU is usable, so nothing was placed. placeGraph() never gives it; it names why a forced-GPU task ran on
+        // the CPU when placement could not run.
+        NoGpuDevice
     };
 
     struct Task {
@@ -166,6 +180,9 @@ struct FrameGraph {
         double pixelAspectRatio = 1.;
 
         Device device = Device::Cpu;
+
+        // What PlacementInputs::userPlacement said about the task the last time it was placed.
+        UserPlacement userPlacement = UserPlacement::Auto;
 
         // Where renderRoI allocates the task's images when it runs on its own.
         StorageModeEnum storage = eStorageModeRAM;

@@ -268,6 +268,90 @@ GpuPipelineCache::clearMemory()
     entries_.clear();
     lru_.clear();
     rasters_.clear();
+    kernels_.clear();
+}
+
+GpuStatus
+GpuPipelineCache::kernel(const GpuKernelDesc& desc, std::shared_ptr<GpuKernel>& out)
+{
+    out.reset();
+    const size_t spirvBytes = desc.spirv ? desc.spirvWords * sizeof(uint32_t) : 0;
+    std::string fields(desc.entry ? desc.entry : "");
+    fields += '\0';
+    const uint32_t scalars[] = { desc.storageBufferCount, desc.pushConstantBytes, desc.groupSize[0], desc.groupSize[1],
+                                 desc.groupSize[2], desc.reflect ? 1u : 0u };
+    fields.append(reinterpret_cast<const char*>(scalars), sizeof scalars);
+    uint64_t hi = fnv1a(desc.spirv, spirvBytes);
+    hi = fnv1a(fields.data(), fields.size(), hi);
+    uint64_t lo = fnv1a(desc.spirv, spirvBytes, 0x84222325cbf29ce4ull ^ spirvBytes);
+    lo = fnv1a(fields.data(), fields.size(), lo);
+    const std::string name = hex(&hi, 8) + hex(&lo, 8) + ":" + std::to_string(spirvBytes);
+
+    std::shared_future<Result> future;
+    std::promise<Result> promise;
+    bool owner = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = kernels_.find(name);
+        if (it != kernels_.end()) {
+            ++stats_.kernelHits;
+            out = it->second;
+            return {};
+        }
+        auto fl = kernelInflight_.find(name);
+        if (fl != kernelInflight_.end()) {
+            ++stats_.kernelHits;
+            future = fl->second;
+        } else {
+            future = promise.get_future().share();
+            kernelInflight_.emplace(name, future);
+            owner = true;
+        }
+    }
+
+    if (owner) {
+        Result result;
+        try {
+            std::unique_ptr<GpuKernel> built;
+            result.status = GpuKernel::create(device_, desc, built);
+            result.kernel = std::move(built);
+        } catch (const std::exception& e) {
+            result.status = GpuStatus { VK_ERROR_UNKNOWN, std::string("pipeline cache failed: ") + e.what() };
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            kernelInflight_.erase(name);
+            if (result.status && result.kernel) {
+                kernels_[name] = result.kernel;
+                ++stats_.kernelBuilds;
+            }
+        }
+        promise.set_value(std::move(result));
+    }
+
+    const Result& r = future.get();
+    if (!r.status) {
+        return r.status;
+    }
+    out = r.kernel;
+    return {};
+}
+
+GpuStatus
+GpuPipelineCache::kernel(GpuPipelineCache* cache, GpuDevice& device, const GpuKernelDesc& desc,
+                         std::shared_ptr<GpuKernel>& out)
+{
+    if (cache) {
+        if (&cache->device_ != &device) {
+            out.reset();
+            return { VK_ERROR_INITIALIZATION_FAILED, "GpuPipelineCache::kernel: the cache is for another device" };
+        }
+        return cache->kernel(desc, out);
+    }
+    std::unique_ptr<GpuKernel> built;
+    GpuStatus status = GpuKernel::create(device, desc, built);
+    out = std::move(built);
+    return status;
 }
 
 GpuStatus

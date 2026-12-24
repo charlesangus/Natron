@@ -74,7 +74,11 @@
 #                        background load does not (a test's own ENVIRONMENT
 #                        property still wins).
 #                        Repeatable; NAME starts NATRON_ or GTEST_, VALUE may not
-#                        contain whitespace.
+#                        contain whitespace. Two are read by the repeat step itself:
+#                        NATRON_REPEAT_GTEST_EXCLUDE=<Suite.Case[:Suite.Case...]> drops
+#                        those gtest cases from every iteration, and
+#                        NATRON_REPEAT_KEEP_GOING=1 runs all N iterations and reports,
+#                        per case, how many of them FAILED.
 #   --appimage        -> also package the AppImage and download it into build/remote/<preset>/.
 #                        Without it (or --gui or --debug-symbols, which imply it) the
 #                        run builds no AppImage. Use it for UAT builds and for a run
@@ -87,16 +91,17 @@
 #                        --debuginfo-path and <exe>.bin.syms listings for
 #                        heavy_scene_stack_window.py --symbols. The AppImage is the
 #                        same one a run without it ships.
-#   --measure-link-memory -> debug only; after the build (even a failed one), re-link
-#                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
-#                        lld and mold on a plain -g tree it builds itself with the
-#                        low-memory option off, plus one row for the tree as
-#                        configured (tools/ci/local/measure-link-memory.sh), and
-#                        download the peak-memory table and link logs into
-#                        build/remote/debug/link-memory/. The table is printed at the end.
+#   --measure-link-memory -> debug or release only; after the build (even a failed one),
+#                        re-link Tests under GNU ld, --no-keep-memory,
+#                        --reduce-memory-overheads, lld and mold. Both presets build a
+#                        plain -g tree with the low-memory option off (a full ccache-off
+#                        build, so the run takes much longer), plus one row for the tree
+#                        as configured (tools/ci/local/measure-link-memory.sh). The peak-memory table
+#                        and link logs are downloaded into
+#                        build/remote/<preset>/link-memory/. The table is printed at the end.
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
-#                        -gsplit-dwarf debug tree remotely and measures its Tests
-#                        link, adding a full build to the run time.
+#                        -gsplit-dwarf tree of the same preset remotely and measures its
+#                        Tests link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
@@ -494,8 +499,8 @@ if [[ -z "${ATTACH}" && -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_AP
     exit 1
 fi
 
-if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" != "debug" ]]; then
-    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug Tests link, so they need the debug preset" >&2
+if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" == "fast" ]]; then
+    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug or release Tests link, so they need the debug or release preset" >&2
     usage
     exit 1
 fi

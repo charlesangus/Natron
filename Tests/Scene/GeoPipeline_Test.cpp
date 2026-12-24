@@ -856,7 +856,7 @@ TEST_F(GeoPipelineTest, ConnectingTheModeInputSwitchesTheMode)
     KnobChoice* displaceBy = knob<KnobChoice>(displace, kGeoDisplaceParamDisplaceBy);
     ASSERT_TRUE(projection != NULL);
     ASSERT_TRUE(displaceBy != NULL);
-    ASSERT_EQ((int)eGeoUVProjectionPlanar, projection->getValue());
+    ASSERT_EQ((int)eGeoUVProjectionOrthographic, projection->getValue());
     ASSERT_EQ((int)eGeoDisplaceByNoise, displaceBy->getValue());
 
     wire(scene, project, 1);
@@ -869,7 +869,7 @@ TEST_F(GeoPipelineTest, ConnectingTheModeInputSwitchesTheMode)
     EXPECT_EQ((int)eGeoUVProjectionCamera, projection->getValue());
     EXPECT_EQ((int)eGeoDisplaceByImage, displaceBy->getValue());
 
-    projection->setValue((int)eGeoUVProjectionPlanar);
+    projection->setValue((int)eGeoUVProjectionOrthographic);
     wire(scene, project, 1);
     EXPECT_EQ((int)eGeoUVProjectionCamera, projection->getValue());
 }

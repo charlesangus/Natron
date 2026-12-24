@@ -61,8 +61,8 @@ NATRON_NAMESPACE_ENTER
 struct SceneLayerEdit;
 
 /**
- * @brief Reads a USD file (.usd, .usda, .usdc, .usdz) or, through USD's Alembic file-format
- * plug-in, an .abc file, as a scene.
+ * @brief Reads a USD file (.usd, .usda, .usdc, .usdz), a MaterialX file (.mtlx) or, through USD's
+ * Alembic file-format plug-in, an .abc file, as a scene.
  *
  * Its layer sublayers the file, so the file's prims keep their paths, and carries the file's
  * stage metadata (up axis, meters per unit, default prim, time codes per second). Time maps by
@@ -84,7 +84,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDREAD,
         .label = "USDRead",
-        .description = "Read a USD file (.usd, .usda, .usdc, .usdz) or an Alembic file (.abc) as a scene. "
+        .description = "Read a USD file (.usd, .usda, .usdc, .usdz), a MaterialX file (.mtlx) or an Alembic file (.abc) as a scene. "
                        "The file's prims keep their paths and the stage keeps the file's up axis and units, unless "
                        "Match Project Up Axis or Match Project Units converts them to the project's. "
                        "Time maps by seconds: a frame reads the file at the timecode of the same instant, "

@@ -360,6 +360,19 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 
 /**
+ * @brief The stack the delegates that draw the stage itself show for payload: payload's layers
+ * with the geometry layer's own layers appended after them, then the overs of the payload's
+ * material assignment (GeoMaterialAssignment::overs). Without @p openLayer the geometry layer is
+ * closed and adds none, nor do the overs, which the scene index serving the geometry serves as
+ * bindings instead. The result carries no geometry and no assignment. *layerStaged tells whether
+ * the geometry layer added any layer; @p error and @p layerStaged may be null.
+ **/
+ScenePayload withGeometryLayer(const ScenePayload& payload,
+                               bool openLayer,
+                               bool* layerStaged,
+                               std::string* error);
+
+/**
  * @brief payload's stack with every entry flagged as context (SceneLayerEntry::context): the same
  * layers, composing the same stage with the same metadata, under another stack hash, and no
  * region left open.

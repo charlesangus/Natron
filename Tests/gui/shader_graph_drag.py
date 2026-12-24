@@ -218,7 +218,10 @@ try:
         release(viewport, end)
         yield ("sleep", SETTLE_MS)
         expect_connection("compatible drop", bsdf, "base_color", texture, "color")
-        check(lit(bsdf, "input", "base_color") == "", "the highlights are cleared after the drop")
+        got = (lit(math, "output", "value"), lit(math, "input", "value1"))
+        check(got == ("", ""), "the pipe's own highlights are cleared after the drop (got %r)" % (got,))
+        check(lit(bsdf, "input", "base_color") == "halo",
+              "after the drop, base_color keeps a halo while the connection can be moved (got %r)" % lit(bsdf, "input", "base_color"))
 
         gt.section("drag onto an incompatible port")
         start = point(bsdf, "output", "BSDF")
@@ -241,6 +244,8 @@ try:
               "the status bar gives the reason (got %r)" % message)
         expect_connection("refused drop", math, "value1", None, None)
         expect_connection("refused drop", bsdf, "base_color", texture, "color")
+        got = (lit(bsdf, "input", "base_color"), lit(math, "input", "value1"))
+        check(got == ("", ""), "no highlight is left after the refused drop (got %r)" % (got,))
 
         gt.section("pick a pipe up by its destination end")
         start = point(bsdf, "input", "base_color") - QPointF(PIPE_END_OFFSET, 0)

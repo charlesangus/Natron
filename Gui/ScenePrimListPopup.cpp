@@ -265,11 +265,18 @@ ScenePrimListModel::fetchBatch()
         }
         batch.notLoaded = parent.HasAuthoredPayloads() && !parent.IsLoaded();
         const Usd_PrimFlagsPredicate predicate = childPredicate();
+        const auto skipPreview = [](UsdPrim candidate) {
+            while (isScenePreviewRoot(candidate)) {
+                candidate = candidate.GetFilteredNextSibling(childPredicate());
+            }
+
+            return candidate;
+        };
         UsdPrim prim;
         if (lastName.empty()) {
             const UsdPrimSiblingRange children = parent.GetFilteredChildren(predicate);
             if (!children.empty()) {
-                prim = *children.begin();
+                prim = skipPreview(*children.begin());
             }
         } else {
             const UsdPrim last = parent.GetChild(TfToken(lastName));
@@ -277,9 +284,9 @@ ScenePrimListModel::fetchBatch()
                 batch.lost = true;
                 return;
             }
-            prim = last.GetFilteredNextSibling(predicate);
+            prim = skipPreview(last.GetFilteredNextSibling(predicate));
         }
-        for (int n = 0; prim && (n < kBatchSize); ++n, prim = prim.GetFilteredNextSibling(predicate)) {
+        for (int n = 0; prim && (n < kBatchSize); ++n, prim = skipPreview(prim.GetFilteredNextSibling(predicate))) {
             Private::Row row;
             batch.lastName = prim.GetName().GetString();
             row.name = QString::fromStdString(batch.lastName);

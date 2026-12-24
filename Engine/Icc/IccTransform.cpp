@@ -338,15 +338,15 @@ IccTransform::proof(const Ptr& file, const Step& paper, Simulation simulation, Q
 }
 
 IccTransform::Ptr
-IccTransform::distance(const IccProfile::Ptr& picture, const IccProfile::Ptr& target, QString* error)
+IccTransform::distance(const IccProfile::Ptr& picture, const IccProfile::Ptr& target, QString* error, bool blackPointCompensation)
 {
     if (!checkRole(picture, "picture", false, error) || !checkRole(target, "target", true, error)) {
         return Ptr();
     }
     const Intent relative = eIntentRelativeColorimetric;
     const LinkPtr reference = Link::create(*picture, relative, nullptr, relative, false, error);
-    const LinkPtr there = reference ? Link::create(*picture, relative, target.get(), relative, false, error) : LinkPtr();
-    const LinkPtr back = there ? Link::create(*target, relative, nullptr, relative, false, error) : LinkPtr();
+    const LinkPtr there = reference ? Link::create(*picture, relative, target.get(), relative, blackPointCompensation, error) : LinkPtr();
+    const LinkPtr back = there ? Link::create(*target, relative, nullptr, relative, blackPointCompensation, error) : LinkPtr();
     if (!back) {
         return Ptr();
     }

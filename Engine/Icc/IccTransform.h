@@ -110,10 +110,11 @@ public:
 
     /**
      * @brief One value per pixel: the dE76 between the picture's colour and what is left of it
-     * after a relative colorimetric round trip, without black point compensation, through
-     * @p target (RGB or CMYK). Near 0 for a colour the target can hold.
+     * after a relative colorimetric round trip through @p target (RGB or CMYK). Near 0 for a
+     * colour the target can hold. Without @p blackPointCompensation every black deeper than the
+     * target's own is far; with it, such a black is near.
      **/
-    static Ptr distance(const IccProfile::Ptr& picture, const IccProfile::Ptr& target, QString* error);
+    static Ptr distance(const IccProfile::Ptr& picture, const IccProfile::Ptr& target, QString* error, bool blackPointCompensation = false);
 
     // 3, or 1 for distance().
     int outputChannels() const { return _isDistance ? 1 : 3; }

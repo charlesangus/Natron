@@ -551,6 +551,26 @@ TEST(IccTransform, DistanceSeparatesPrintableColours)
     EXPECT_GT(f[1], 5.f);
 }
 
+TEST(IccTransform, DistanceBlackPointCompensationForgivesDeeperBlacks)
+{
+    QString error;
+    const IccTransform::Ptr off = IccTransform::distance(displayP3(), printer(), &error);
+    const IccTransform::Ptr on = IccTransform::distance(displayP3(), printer(), &error, true);
+    ASSERT_TRUE(off != nullptr && on != nullptr) << error.toStdString();
+    // Black is deeper than the ink; a light grey and white are inside the printer either way.
+    const Floats in { 0.f, 0.f, 0.f, 0.05f, 0.05f, 0.05f, 0.6f, 0.6f, 0.6f, 1.f, 1.f, 1.f };
+    const Floats far = run(off, in);
+    const Floats near = run(on, in);
+    EXPECT_GT(far[0], 5.f);
+    EXPECT_LT(near[0], 1.f);
+    EXPECT_LT(near[2], 1.f);
+    EXPECT_LT(near[3], 1.f);
+    std::printf("black distance: %.3f without, %.3f with compensation\n", far[0], near[0]);
+
+    const IccTransform::Ptr green = IccTransform::distance(displayP3(), printer(), &error, true);
+    EXPECT_GT(run(green, Floats { 0.f, 1.f, 0.f })[0], 20.f);
+}
+
 TEST(IccTransform, BlackPointCompensationOnlyWhereItApplies)
 {
     const Floats in = grid(9);

@@ -23,7 +23,7 @@ Code facts (`origin/main` 15c739c11a, 2026-12-23): about 60 files match `GlobalM
 
 ## Phase 1034.1: User-facing names
 
-- [ ] M1034.P1.T1 — Rename the mode to Edit Mode in every user-facing string
+- [x] M1034.P1.T1 — Rename the mode to Edit Mode in every user-facing string (2dbd1e8375, m1034-edit-mode-rename)
   - files: `Gui/ActionShortcuts.h` (~225), `Gui/GuiApplicationManager10.cpp` (~933), `Engine/Settings.{h,cpp}` (~763-796), `Gui/KnobGuiColor.cpp` (button tooltip ~1173), `Gui/ColorTrackballGlobalMode.cpp` (`strokeLabel`, "Global %1"), `Engine/Nodes/Color/ColorWarp/{ColorWarp.h,ColorWarp.cpp,docs/ColorWarp.md}`, the Python tests that read these names
   - approach: shortcut id `colorTrackball` becomes `editMode`, with the description "Edit Mode on the Selected, Hovered or Last-Touched Knob". The preference becomes script name `editModeFeedback`, label "Edit Mode Feedback", with its tooltip reworded to "Edit Mode". Undo labels read "Edit Mode C" and so on. ColorWarp's help and docs say "Edit Mode". Grep all of `Gui`, `Engine`, `Documentation` and `Tests/gui` case-insensitively for "global mode" and "global trackball".
   - verify: `git grep -niE "global (trackball )?mode" -- Engine Gui Documentation Tests/gui` returns nothing user-facing; `syntax-check.py` is clean on the touched files.

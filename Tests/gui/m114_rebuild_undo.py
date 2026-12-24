@@ -13,8 +13,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 The edits are made the way a user makes them: typing into spin boxes of the node's panel, and
 deleting a parameter's keys with Ctrl+A/Backspace in the curve editor. The user parameter is added
 from Python (createDoubleParam + refreshUserParamsGUI), which rebuilds the panel through the same
-recreateUserKnobs call as the Manage User Params dialog's OK button; the dialog's nested modal
-add-parameter dialog is not driven. Adding a parameter is not itself an undoable edit.
+recreateUserKnobs call as the in-panel knob editor. Adding a parameter is not itself an undoable edit.
 """
 import os
 import sys

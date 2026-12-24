@@ -370,11 +370,9 @@ public:
     bool isSecretRecursive() const;
 
     KnobIPtr createDuplicateOnNode(EffectInstance* effect,
-                                  bool makeAlias,
-                                  const KnobPagePtr& page,
-                                  const KnobGroupPtr& group,
-                                  int indexInParent);
-
+                                   const KnobPagePtr& page,
+                                   const KnobGroupPtr& group,
+                                   int indexInParent);
 
     static bool shouldSliderBeVisible(int sliderMin,
                                       int sliderMax)

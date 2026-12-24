@@ -1180,7 +1180,6 @@ KnobGui::onPromoteToProjectActionTriggered()
 
 KnobIPtr
 KnobGui::createDuplicateOnNode(EffectInstance* effect,
-                               bool makeAlias,
                                const KnobPagePtr& page,
                                const KnobGroupPtr& group,
                                int indexInParent)
@@ -1188,22 +1187,6 @@ KnobGui::createDuplicateOnNode(EffectInstance* effect,
     ///find-out to which node that master knob belongs to
     assert( getKnob()->getHolder()->getApp() );
     KnobIPtr knob = getKnob();
-
-    if (!makeAlias) {
-        for (int i = 0; i < knob->getDimension(); ++i) {
-            std::string expr = knob->getExpression(i);
-            if ( !expr.empty() ) {
-                StandardButtonEnum rep = Dialogs::questionDialog( tr("Expression").toStdString(), tr("This operation will create "
-                                                                                                     "an expression link between this parameter and the new parameter on the group"
-                                                                                                     " which will wipe the current expression(s).\n"
-                                                                                                     "Continue anyway?").toStdString(), false,
-                                                                  StandardButtons(eStandardButtonOk | eStandardButtonCancel) );
-                if (rep != eStandardButtonYes) {
-                    return KnobIPtr();
-                }
-            }
-        }
-    }
 
     EffectInstance* isEffect = dynamic_cast<EffectInstance*>( knob->getHolder() );
     if (!isEffect) {
@@ -1217,14 +1200,14 @@ KnobGui::createDuplicateOnNode(EffectInstance* effect,
                                             page,
                                             group,
                                             indexInParent,
-                                            makeAlias,
+                                            true,
                                             newKnobName,
                                             knob->getLabel(),
                                             knob->getHintToolTip(),
                                             true,
                                             true);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog( tr("Error while creating parameter").toStdString(), e.what() );
+        Notifications::error(tr("Error while creating parameter").toStdString(), e.what());
 
         return KnobIPtr();
     }

@@ -1519,6 +1519,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->staleCueTimer.setTimerType(Qt::PreciseTimer);
     QObject::connect(&_imp->staleCueTimer, &QTimer::timeout, this, &ViewerTab::onStaleCueTimeout);
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleChanged, this, &ViewerTab::onViewerStaleChanged);
+    QObject::connect(_imp->viewerNode, &ViewerInstance::plateOverrideChanged, this, [this]() { refreshPlateControls(); });
     QObject::connect(_imp->viewerNode, &ViewerInstance::staleProgressed, this, &ViewerTab::onViewerStaleProgressed);
 
     _imp->mustSetUpPlaybackButtonsTimer.setSingleShot(true);
@@ -2263,7 +2264,9 @@ ViewerTab::refreshPlateControls()
     QComboBox* input = _imp->sceneTopBar->getPlateInputBox();
     QSlider* opacity = _imp->sceneTopBar->getPlateOpacitySlider();
     QSignalBlocker b0(enabled), b1(input), b2(opacity);
-    const bool on = _imp->viewerValue<bool>(kViewerParamPlateEnabled, false);
+    const NodePtr overrideOwner = _imp->viewerNode->getPlateOverrideOwner();
+    _imp->sceneTopBar->setPlateOverrideOwner(overrideOwner ? QString::fromStdString(overrideOwner->getLabel()) : QString());
+    const bool on = overrideOwner || _imp->viewerValue<bool>(kViewerParamPlateEnabled, false);
     enabled->setChecked(on);
     enabled->setDown(on);
     const int count = _imp->viewerNode->getNode()->getNInputs();

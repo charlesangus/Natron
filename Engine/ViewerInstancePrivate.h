@@ -724,7 +724,7 @@ public:
         KnobBoolWPtr applyCameraExposure;
         KnobBoolWPtr view3D;
         KnobBoolWPtr plateEnabled;
-        KnobChoiceWPtr plateInput; // the input number
+        KnobChoiceWPtr plateInput;
         KnobDoubleWPtr plateOpacity;
     };
     Knobs knobs;

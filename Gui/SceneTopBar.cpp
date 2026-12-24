@@ -93,8 +93,6 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _plate->setCheckable(true);
     _plate->setChecked(false);
     _plate->setDown(false);
-    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Plate: show the plate input behind the scene while looking through a camera"),
-                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
     layout->addWidget(_plate);
 
     _plateInput = new QComboBox(this);
@@ -110,6 +108,7 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _plateOpacity->setFixedWidth(TO_DPIX(70));
     _plateOpacity->setToolTip(tr("Plate Opacity: how opaque the plate is behind the scene, from 0 to 1."));
     layout->addWidget(_plateOpacity);
+    refreshPlateEnabled();
 
     layout->addWidget(SceneBar::makeSeparator(this, false));
 
@@ -206,9 +205,25 @@ void
 SceneTopBar::refreshPlateEnabled()
 {
     const bool enabled = _active && _viewport && !_viewport->getRenderer().getLookThroughCamera().empty();
-    _plate->setEnabled(enabled);
-    _plateInput->setEnabled(enabled);
+    const bool overridden = !_plateOverrideOwner.isEmpty();
+    // The override shows its source whatever Plate Enabled and Plate Input say, so they are shown
+    // as in force and left alone while it lasts.
+    _plate->setEnabled(enabled && !overridden);
+    _plateInput->setEnabled(enabled && !overridden);
     _plateOpacity->setEnabled(enabled);
+    const QString tip = overridden ? tr("Plate: shown for %1 while its settings panel is open").arg(_plateOverrideOwner)
+                                   : tr("Plate: show the plate input behind the scene while looking through a camera");
+    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tip, NATRON_NAMESPACE::WhiteSpaceNormal));
+}
+
+void
+SceneTopBar::setPlateOverrideOwner(const QString& owner)
+{
+    if (owner == _plateOverrideOwner) {
+        return;
+    }
+    _plateOverrideOwner = owner;
+    refreshPlateEnabled();
 }
 
 void

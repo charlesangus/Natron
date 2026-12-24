@@ -2255,44 +2255,20 @@ public:
 
     /**
      * @brief The Viewer node whose plate the view shows behind the scene while it looks through a
-     * camera (ViewerInstance::getPlateSourceNode()). Its plateChanged() refreshes the plate.
+     * camera (ViewerInstance::getPlateSourceNode()). Its plateChanged() and plateOpacityChanged()
+     * refresh the plate.
      **/
     void setPlateViewerNode(const NodePtr& viewerNode);
 
     /**
-     * @brief The plate's image as last fetched for the current frame. buffer is empty when there is
-     * no plate: no source, not looking through a camera, or no image at the frame. The buffer holds
-     * window, in the source's full-scale pixels, and format is the part the film window fits: the
-     * source's format, whose pixels are pixelAspect wide.
-     **/
-    struct Plate {
-        std::shared_ptr<const LiveTextureBuffer> buffer;
-        RectI format;
-        RectI window;
-        double pixelAspect = 1.;
-        double opacity = 1.;
-        // The source's fully qualified name and the live texture URI buffer is stored under.
-        std::string sourceName;
-        std::string uri;
-        double frame = 0.;
-        // Bumped whenever buffer changes.
-        unsigned long long revision = 0;
-    };
-
-    const Plate& getPlate() const;
-
-    /**
-     * @brief The plate's buffer as an RGBA float texture of the context current now, which must be
-     * the widget's own, uploaded on the first call after the plate changed; 0 when there is none.
-     * Rows run bottom-up and the colour is not premultiplied.
-     **/
-    GLuint plateTexture();
-
-    /**
      * @brief Fetches the plate's image again when its source, the frame or its upstream changed.
-     * Renders off the main thread; a fetch for another source or frame aborts the one running.
+     * Renders off the main thread. A change of the source, or of what it renders, aborts the fetch
+     * running; one of the frame only lets it finish and fetches the newest frame after it.
      **/
     void refreshPlate();
+
+    // Shows the viewer's Plate Opacity, without fetching the plate again.
+    void refreshPlateOpacity();
 
     /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the

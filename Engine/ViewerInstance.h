@@ -913,7 +913,6 @@ public:
      **/
     NodePtr getPlateSourceNode() const WARN_UNUSED_RETURN;
 
-    // Plate Opacity, 0 to 1.
     double getPlateOpacity() const WARN_UNUSED_RETURN;
 
     /**
@@ -1203,11 +1202,18 @@ Q_SIGNALS:
     void sceneEvaluated(int textureIndex);
 
     /**
-     * @brief Emitted on the main thread when the plate's source or settings changed, or a render
-     * of the current frame was asked for, as an edit upstream of any input asks: the source's
-     * image may then be another.
+     * @brief Emitted on the main thread when the plate's source changed, Plate Enabled or Plate
+     * Input among others, or a render of the current frame was asked for, as an edit upstream of
+     * any input asks: the source's image may then be another. Emitted in bursts while a knob is
+     * dragged.
      **/
     void plateChanged();
+
+    // Emitted on the main thread when Plate Opacity changed, which needs no new image.
+    void plateOpacityChanged();
+
+    // Emitted on the main thread when a plate source override started or ended.
+    void plateOverrideChanged();
 
     // getGpuPlacementSnapshot() changed. Emitted from the thread that published it, a render thread or the viewer's
     // planner, and not during playback.

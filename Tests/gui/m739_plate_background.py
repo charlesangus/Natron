@@ -4,7 +4,8 @@ camera the 3D view draws a viewer input's image behind the scene, filling the ca
 Graph: a red Constant (1920x1080) into Viewer1 input 1; a USDCamera and a USDCube (moved in front of
 the camera by a USDXformPrim) into a USDMerge into Viewer1 input 2. The script checks the top bar's
 plate button, input choice and opacity slider, the plate's pixels in a screen grab, the knob-to-button
-binding, the film offset moving the scene and not the plate, and the top bar's width.
+binding, the film offset moving the scene and not the plate, the top bar's width, and the plate
+following the frame while an animated Constant is stepped through frames as playback does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m739-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -23,6 +24,8 @@ CUBE_DISTANCE = 6.0
 FILM_OFFSET_MM = 12.0
 MIN_SHIFT_PX = 15
 CORNER_INSET = 10
+PLAYBACK_FRAMES = (2, 3, 4, 5, 6)
+PLAYBACK_STEP_MS = 40
 
 try:
     from PySide6.QtCore import Qt
@@ -314,6 +317,35 @@ try:
         check(not hidden, "the plate widgets are all visible in the top bar (hidden: %r)" % (hidden,))
         right = max((w.mapTo(top, w.rect().topRight()).x() for w in (plate, plate_input, plate_opacity)), default=0)
         check(right <= SCREEN_WIDTH, "the plate widgets end inside 1920 px (%d)" % right)
+
+        pyviewer = app.getViewer(viewer.getScriptName())
+        require(pyviewer is not None, "the viewer has a Python handle")
+        _held.append(pyviewer)
+        pyviewer.seek(1)
+        ok = yield ("until", lambda: abs(float(prop("natronPlateFrame") or 0.0) - 1.0) < 0.5, POLL_TIMEOUT_S)
+        check(ok, "the plate is fetched at frame 1 (%r)" % (prop("natronPlateFrame"),))
+        color = param(constant, "color")
+        color.setValueAtTime(0.0, 1, 1)
+        color.setValueAtTime(0.05, PLAYBACK_FRAMES[-1], 1)
+        yield settle()
+        fetches_before = int(prop("natronPlateFetches") or 0)
+        seen = []
+        for frame in PLAYBACK_FRAMES:
+            pyviewer.seek(frame)
+            QApplication.processEvents()
+            yield ("sleep", PLAYBACK_STEP_MS)
+            seen.append(prop("natronPlateFrame"))
+        last = float(PLAYBACK_FRAMES[-1])
+        ok = yield ("until", lambda: abs(float(prop("natronPlateFrame") or 0.0) - last) < 0.5, POLL_TIMEOUT_S)
+        report("NOTE plate frames seen while stepping: %r" % (seen,))
+        check(ok, "the plate follows the frame of an animated source to %d (%r)" % (PLAYBACK_FRAMES[-1], prop("natronPlateFrame")))
+        fetches_after = int(prop("natronPlateFetches") or 0)
+        check(fetches_after > fetches_before, "stepping an animated source fetches new plate images (%d to %d)"
+              % (fetches_before, fetches_after))
+        check(plate_ready(), "the plate is still the Constant after stepping (%r)" % (prop("natronPlateSource"),))
+        color.removeAnimation(1)
+        pyviewer.seek(1)
+        yield settle()
 
         pick("Free Camera")
         ok = yield ("until", lambda: not prop("natronSceneLookThrough"), POLL_TIMEOUT_S)

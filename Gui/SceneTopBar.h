@@ -78,6 +78,13 @@ public:
     QSlider* getPlateOpacitySlider() const;
 
     /**
+     * @brief The label of the node whose plate source override is in force, empty when none is.
+     * While one is, the plate button and input choice are disabled and the button's tooltip
+     * names the node.
+     **/
+    void setPlateOverrideOwner(const QString& owner);
+
+    /**
      * @brief Adds the viewer controls of node to the tool options, after a divider and node's
      * label, which follows renames. The divider and label show while container does; the area
      * takes no room while empty.
@@ -108,6 +115,7 @@ private:
     Button* _plate;
     QComboBox* _plateInput;
     QSlider* _plateOpacity;
+    QString _plateOverrideOwner;
     bool _active;
     Label* _maxSamplesLabel;
     SpinBox* _maxSamples;

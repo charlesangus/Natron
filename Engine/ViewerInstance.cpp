@@ -1686,8 +1686,12 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
-    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput) || (name == kViewerParamPlateOpacity)) {
+    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput)) {
         Q_EMIT plateChanged();
+
+        return true;
+    } else if (name == kViewerParamPlateOpacity) {
+        Q_EMIT plateOpacityChanged();
 
         return true;
     } else if (name == kViewerParamView3D) {
@@ -8416,6 +8420,7 @@ ViewerInstance::setPlateSourceOverride(const NodePtr& owner,
         plate.connections.push_back(QObject::connect(source.get(), &QObject::destroyed, _imp.get(), [clear]() { clear(); }));
     }
     Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
 }
 
 void
@@ -8435,6 +8440,7 @@ ViewerInstance::clearPlateSourceOverride(const NodePtr& owner)
     plate.owner.reset();
     plate.source.reset();
     Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
 }
 
 NodePtr

@@ -1117,14 +1117,21 @@ TEST_F(ViewerKnobsTest, PlateKnobsAndSourceOverride)
     input->setValue(1);
     EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
     EXPECT_GE(changes, 3);
+    // An opacity change needs no new plate image.
+    int opacityChanges = 0;
+    QObject::connect(viewer, &ViewerInstance::plateOpacityChanged, [&opacityChanges]() { ++opacityChanges; });
     opacity->setValue(0.25);
     EXPECT_DOUBLE_EQ(0.25, viewer->getPlateOpacity());
+    EXPECT_GE(opacityChanges, 1);
 
     // The override wins over the knobs, even with Plate Enabled off.
     enabled->setValue(false);
     changes = 0;
+    int overrideChanges = 0;
+    QObject::connect(viewer, &ViewerInstance::plateOverrideChanged, [&overrideChanges]() { ++overrideChanges; });
     viewer->setPlateSourceOverride(owner, dot1);
     EXPECT_EQ(1, changes);
+    EXPECT_EQ(1, overrideChanges);
     EXPECT_TRUE(viewer->getPlateOverrideOwner() == owner);
     EXPECT_TRUE(viewer->getPlateSourceNode() == dot1);
 

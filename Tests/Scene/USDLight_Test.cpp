@@ -184,8 +184,8 @@ TEST_F(USDLightTest, EachTypeAuthorsItsUsdLuxPrimWithTheSharedInputs)
     NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
     ASSERT_TRUE(bool(light));
     EXPECT_TRUE(light->getEffectInstance()->producesSceneData());
-    EXPECT_EQ(0, light->getNInputs());
-    EXPECT_EQ(0, light->getEffectInstance()->getNInputs());
+    EXPECT_EQ(kUSDLightFilterInputCount, light->getNInputs());
+    EXPECT_EQ(kUSDLightFilterInputCount, light->getEffectInstance()->getNInputs());
     KnobColor* color = dynamic_cast<KnobColor*>(light->getKnobByName(kUSDLightParamColor).get());
     KnobDouble* intensity = dynamic_cast<KnobDouble*>(light->getKnobByName(kUSDLightParamIntensity).get());
     KnobDouble* exposure = dynamic_cast<KnobDouble*>(light->getKnobByName(kUSDLightParamExposure).get());

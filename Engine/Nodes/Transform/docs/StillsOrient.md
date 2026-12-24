@@ -44,7 +44,7 @@ StillsOrient does not concatenate. An upstream Transform, StillsCrop or LensCorr
 its own filter first, and StillsOrient then moves its whole pixels. Overlays of upstream nodes
 follow the turn in the viewer.
 
-The node is part of the default raw take, between StillsCrop and RenderOutput.
+The node is part of the default raw take, right after the develop chain, before the bake Write, so the baked file holds upright pixels and `exif/Orientation` 1. In a take of a non-raw image it follows the Read, before StillsCrop.
 
 Tolerance:
 

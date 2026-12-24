@@ -429,6 +429,7 @@ struct RawTakeNodes {
     NodePtr profiled;
     NodePtr neural; // null when it could not be created
     NodePtr denoise;
+    NodePtr orient;
     NodePtr bake;
 };
 
@@ -465,8 +466,14 @@ buildRawDevelop(const AppInstancePtr& app, const NodePtr& read, const std::strin
         nodes->neural.reset();
     }
 
+    // Upright before the bake, so the baked file holds the oriented pixels and Orientation 1.
+    nodes->orient = createGraphNode(app, PLUGINID_NATRON_STILLSORIENT);
+    if (!nodes->orient || !NodeCollection::connectNodes(0, chain.colorCalibration, nodes->orient)) {
+        return "Cannot create the orientation of the take";
+    }
+
     nodes->bake = createGraphNode(app, PLUGINID_NATRON_WRITE);
-    if (!nodes->bake || !NodeCollection::connectNodes(0, chain.colorCalibration, nodes->bake)) {
+    if (!nodes->bake || !NodeCollection::connectNodes(0, nodes->orient, nodes->bake)) {
         return "Cannot create the develop bake Write of the take";
     }
     TakeName mainTake;
@@ -602,14 +609,17 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         }
     }
 
-    const NodePtr crop = createGraphNode(app, PLUGINID_NATRON_STILLSCROP);
-    if (!crop || !crop->connectInput(raw ? rawNodes.bake : read, 0)) {
-        return "Cannot create the crop of the take";
+    NodePtr orient = rawNodes.orient;
+    if (!raw) {
+        orient = createGraphNode(app, PLUGINID_NATRON_STILLSORIENT);
+        if (!orient || !orient->connectInput(read, 0)) {
+            return "Cannot create the orientation of the take";
+        }
     }
 
-    const NodePtr orient = createGraphNode(app, PLUGINID_NATRON_STILLSORIENT);
-    if (!orient || !orient->connectInput(crop, 0)) {
-        return "Cannot create the orientation of the take";
+    const NodePtr crop = createGraphNode(app, PLUGINID_NATRON_STILLSCROP);
+    if (!crop || !crop->connectInput(raw ? rawNodes.bake : orient, 0)) {
+        return "Cannot create the crop of the take";
     }
 
     CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
@@ -619,28 +629,29 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     if (!output || !viewer) {
         return "Cannot create the default take graph";
     }
-    if (!output->connectInput(orient, 0) || !viewer->connectInput(output, 0)) {
+    if (!output->connectInput(crop, 0) || !viewer->connectInput(output, 0)) {
         return "Cannot connect the default take graph";
     }
 
     std::vector<NodePtr> column;
     if (raw) {
         const RawDevelop::Chain& chain = rawNodes.chain;
-        column = { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, rawNodes.denoise, chain.inputColor, chain.colorCalibration, rawNodes.bake };
+        column = { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, rawNodes.denoise, chain.inputColor, chain.colorCalibration, rawNodes.orient, rawNodes.bake };
+    } else {
+        column.push_back(orient);
     }
     column.push_back(crop);
-    column.push_back(orient);
     column.push_back(output);
     column.push_back(viewer);
     layoutTakeGraph(read, column, raw ? &rawNodes : nullptr);
 
-    // The crop is the last step, so the format the user works on is the prepared size before it.
-    setTakeProjectSettings(project, raw ? rawNodes.denoise : read);
+    // The crop is the last step, so the format the user works on is the oriented size before it.
+    setTakeProjectSettings(project, orient);
 
     return std::string();
 }
 
-// The prepared size before the crop: the denoise Switch of a raw develop, else the Read.
+// The oriented size before the crop: the StillsOrient, else the denoise Switch of a raw develop or the Read.
 NodePtr
 formatSourceOf(const NodePtr& crop)
 {
@@ -648,7 +659,7 @@ formatSourceOf(const NodePtr& crop)
     NodePtr first = node;
     for (int depth = 0; node && depth < 64; ++depth) {
         const EffectInstancePtr effect = node->getEffectInstance();
-        if (node->getPluginID() == PLUGINID_NATRON_SWITCH || (effect && effect->isReader())) {
+        if (node->getPluginID() == PLUGINID_NATRON_STILLSORIENT || node->getPluginID() == PLUGINID_NATRON_SWITCH || (effect && effect->isReader())) {
             return node;
         }
         node = node->getInput(0);

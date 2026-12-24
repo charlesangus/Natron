@@ -9,7 +9,7 @@ Asserts, with two copies of the CR2 fixture imported into a new catalog:
     default script names, and at most one RawNeuralDenoise (none leaves the Switch's input 2 empty);
   - the wiring Read > RawPrepare > RawTemperature > RawHighlights > RawDemosaic > Switch
     (input 0 straight, 1 through DenoiseProfiled, 2 through RawNeuralDenoise from RawHighlights) >
-    RawInputColor > RawColorCalibration > Write > StillsCrop > StillsOrient > RenderOutput > Viewer;
+    RawInputColor > RawColorCalibration > StillsOrient > Write > StillsCrop > RenderOutput > Viewer;
   - the crop has Sets Project Format off;
   - the Switch's which is 0; the Write has Read Back on, its file is <image>.v001.develop.exr and its
     Render button is enabled;
@@ -261,10 +261,10 @@ try:
             ("the Switch's input 1 is DenoiseProfiled", input_name(denoise, 1), name(profiled)),
             ("RawInputColor reads the Switch", input_name(input_color, 0), name(denoise)),
             ("RawColorCalibration reads RawInputColor", input_name(calibration, 0), name(input_color)),
-            ("the bake Write reads RawColorCalibration", input_name(bake, 0), name(calibration)),
+            ("StillsOrient reads RawColorCalibration", input_name(orient, 0), name(calibration)),
+            ("the bake Write reads StillsOrient", input_name(bake, 0), name(orient)),
             ("the crop reads the bake Write", input_name(crop, 0), name(bake)),
-            ("StillsOrient reads the crop", input_name(orient, 0), name(crop)),
-            ("RenderOutput reads StillsOrient", input_name(render_output, 0), name(orient)),
+            ("RenderOutput reads the crop", input_name(render_output, 0), name(crop)),
             ("the Viewer reads RenderOutput", input_name(viewer, 0), name(render_output)),
         ]
         for label, actual, expected in wiring:

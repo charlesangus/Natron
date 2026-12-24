@@ -419,11 +419,11 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
     const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
     EXPECT_NE(std::string("crop"), crop->getScriptName());
-    EXPECT_EQ(reads.front(), crop->getInput(0));
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSORIENT).size());
     const NodePtr orient = nodesOf(PLUGINID_NATRON_STILLSORIENT).front();
-    EXPECT_EQ(crop, orient->getInput(0));
-    EXPECT_EQ(orient, output->getInput(0));
+    EXPECT_EQ(reads.front(), orient->getInput(0));
+    EXPECT_EQ(orient, crop->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
     KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
     ASSERT_TRUE(setsFormat != nullptr);
     EXPECT_FALSE(setsFormat->getValue());
@@ -614,10 +614,10 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     EXPECT_EQ(neural, denoise->getInput(2));
     EXPECT_EQ(denoise, inputColor->getInput(0));
     EXPECT_EQ(inputColor, calibration->getInput(0));
-    EXPECT_EQ(calibration, bake->getInput(0));
+    EXPECT_EQ(calibration, orient->getInput(0));
+    EXPECT_EQ(orient, bake->getInput(0));
     EXPECT_EQ(bake, crop->getInput(0));
-    EXPECT_EQ(crop, orient->getInput(0));
-    EXPECT_EQ(orient, output->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
     EXPECT_EQ(output, viewer->getInput(0));
 
     EXPECT_NE(std::string("crop"), crop->getScriptName());

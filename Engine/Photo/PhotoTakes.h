@@ -105,10 +105,10 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// templatePath with its Read nodes re-pointed at imagePath, as createTake describes, and its bake
 /// Writes at the main take's version 1 (repointBakeWrites), so a template made from another
 /// image's take never names that image's bake file. An empty
-/// templatePath builds Read, a StillsCrop, a StillsOrient, RenderOutput with an empty purpose, and Viewer; for a
+/// templatePath builds Read, a StillsOrient, a StillsCrop, RenderOutput with an empty purpose, and Viewer; for a
 /// camera raw image the Read goes through the Develop RAW chain with a Switch (0: none, 1: DenoiseProfiled,
 /// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
-/// bake Write (bakeFileFor the main take's version 1) feeds the crop. Every node keeps its default
+/// StillsOrient follows RawColorCalibration and a bake Write (bakeFileFor the main take's version 1) between it and the crop. Every node keeps its default
 /// script name; the bake Write is told apart by isBakeWrite. That project is frames 1-1 with Lock
 /// Range on, at the format the Switch outputs for a raw image and the Read's otherwise, and the
 /// crop, which does not set the project format, leaves it alone. Saves nothing. Call from the main thread.
@@ -127,7 +127,7 @@ void syncTakeProjectFormat(const ProjectPtr& project);
 std::string writeDefaultDevelop(const std::string& imagePath, const std::string& templatePath, std::string* outPath);
 
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty
-/// builds Read, StillsCrop, StillsOrient, RenderOutput with an empty purpose, and Viewer) with its Read nodes re-pointed at
+/// builds Read, StillsOrient, StillsCrop, RenderOutput with an empty purpose, and Viewer) with its Read nodes re-pointed at
 /// the image, saved as take.format() with version 1. The Read nodes re-pointed are those whose
 /// file is empty or kPhotoTemplateImagePlaceholder; a template without any takes its only Read;
 /// a template with none, or with several and no placeholder, is refused. An empty takeName makes

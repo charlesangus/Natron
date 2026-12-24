@@ -22,7 +22,7 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 - An early stop inside the `transfers` loop leaves shared lineage layers half-filled (`SceneStage.cpp` ~636-641): check before the change block only, or mark the stage for teardown.
 - An aborted resolve is not cached as a failure (`SceneLensSource.cpp` ~357-366) nor posted as "could not compose" (`USDRender.cpp` ~1104-1110, ~1165-1172).
 - Repeated scrubs: at most one in-flight build per key, so builds don't pile up.
-- What an abandoned build does (finish and pool, or stop and drop) is the open question below.
+- An abandoned build (its starting render aborted, no waiter left) finishes in the background and its complete stage goes back to the pool; at most one in-flight build per key bounds the cost.
 
 **Assumptions:**
 - The abort source is the existing `aborted()` lambda pattern (`USDRender.cpp` ~2707, ~2734; `EffectInstance::aborted`, `EffectInstance.cpp` ~911).
@@ -39,7 +39,7 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 
 - [ ] M965.P1.T2 — Build missing stages on a worker and let `borrow` wait abortably
   - files: `Engine/Nodes/Scene/SceneQueryPool.{h,cpp}` (h ~119-121, cpp ~156-221, `giveBack` ~223)
-  - approach: keep in-flight builds in a list under `_mutex`, keyed by (`isSameStack`, `isSameLoadSet`). A borrower joins a matching build or starts one. The worker takes its own ReadScope, builds with `stop`, then hands the stage to the first live waiter, or per the abandoned-build decision below. The borrower waits on a condvar in ~10 ms slices that poll `aborted`, holding a `WaitScope`. On abort it returns an invalid lease with `Lease::wasAborted()` true and no error message. An empty `aborted` keeps today's synchronous path. Watch the worker + `WaitScope` interaction with `runExclusive`.
+  - approach: keep in-flight builds in a list under `_mutex`, keyed by (`isSameStack`, `isSameLoadSet`). A borrower joins a matching build or starts one. The worker takes its own ReadScope, builds with `stop`, then hands the stage to the first live waiter, or to `giveBack` (pooled, complete) when no waiter is left; a build that was stopped early goes to `SceneTeardown` instead. The borrower waits on a condvar in ~10 ms slices that poll `aborted`, holding a `WaitScope`. On abort it returns an invalid lease with `Lease::wasAborted()` true and no error message. An empty `aborted` keeps today's synchronous path. Watch the worker + `WaitScope` interaction with `runExclusive`.
   - verify: `SceneQueryPoolAbort.*` with a payload of many payload arcs, timed with `steady_clock` against a `kCancelBound` of 500 ms (as `Tests/Scene/NatronUtilityCancel_Test.cpp` ~114-117): the abort returns within the bound; the next borrow of that key gets a complete stage; two borrowers share one build. Same gtest constraints. `--ctest-regex SceneQueryPool`.
   - size: L
 
@@ -56,3 +56,5 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
 ## Decisions
 
 - 2026-12-24 — Claimed by natron-executor-4 (F34 - Scene Lens Distortion member) and elaborated from an opus scout: the blocking case is the borrower composing itself inside one uninterruptible `SdfChangeBlock`, not waiting on another borrower, so the build moves to a worker.
+- 2026-12-24 — **An abandoned build finishes and is pooled** (user): the re-render after a scrub or knob change reuses the stage; only the abort latency is bounded. Rejected: stop at the next checkpoint and drop the half-built stage.
+- 2026-12-24 — P1.T1 ad122699f1 on milestone/m965-cancellable-scene-stage-borrowing (`sync`/`applyLoadSet` take `stop` + `bool* stopped`; tests SceneStageStop.*; syntax-checked). Its ctest runs in the same remote gate as P1.T2's to save a runner build.

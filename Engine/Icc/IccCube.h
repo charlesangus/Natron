@@ -119,6 +119,9 @@ public:
     // 1 for the colour contents.
     double distanceScale() const { return _distanceScale; }
 
+    // The encoding the cube was sampled from: Description::input.
+    const IccProfile::Ptr& inputProfile() const { return _input; }
+
     // The encoding of the colours: wideContainer() for a proof, the monitor's profile for a monitor;
     // null for a distance cube.
     const IccProfile::Ptr& outputProfile() const { return _outputProfile; }
@@ -143,6 +146,7 @@ private:
     int _gridSize;
     int _channels;
     double _distanceScale;
+    IccProfile::Ptr _input;
     IccProfile::Ptr _outputProfile;
     std::vector<float> _values;
 };

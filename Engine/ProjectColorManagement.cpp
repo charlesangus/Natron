@@ -1001,6 +1001,23 @@ ProjectColorManagement::DisplayTail::create(const std::shared_ptr<const IccProfi
         return Ptr();
     }
 
+    const auto sameEncoding = [](const std::shared_ptr<const IccProfile>& a, const std::shared_ptr<const IccProfile>& b) {
+        return a && b && (a->sha256() == b->sha256());
+    };
+    if (proof && !sameEncoding(proof->inputProfile(), input)) {
+        setError(error, "The proof cube was baked for another input encoding than the display tail's");
+
+        return Ptr();
+    }
+    if (monitor.cube) {
+        const std::shared_ptr<const IccProfile> expected = proof ? proof->outputProfile() : input;
+        if (!sameEncoding(monitor.cube->inputProfile(), expected)) {
+            setError(error, proof ? "The monitor cube was not baked for the proof's output container" : "The monitor cube was baked for another input encoding than the display tail's");
+
+            return Ptr();
+        }
+    }
+
     std::shared_ptr<DisplayTail> tail(new DisplayTail);
     if (proof || monitor.cube) {
         tail->_inputEncoding = input ? inputEncodingOf(*input) : -1;

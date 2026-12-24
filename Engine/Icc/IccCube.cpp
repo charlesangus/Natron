@@ -203,6 +203,7 @@ IccCube::bake(const Description& d, const std::atomic<bool>* cancel, QString* er
     cube->_gridSize = d.gridSize;
     cube->_channels = transform->outputChannels();
     cube->_distanceScale = d.content == eContentDistance ? d.distanceScale : 1.;
+    cube->_input = d.input;
     cube->_outputProfile = transform->outputProfile();
 
     const int n = d.gridSize;

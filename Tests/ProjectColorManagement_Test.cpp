@@ -551,6 +551,35 @@ TEST(ProjectColorManagement, ADisplayTailRefusesStagesItCannotApply)
     EXPECT_FALSE(refused(wide, IccCube::Ptr(), ofCube));
 }
 
+TEST(ProjectColorManagement, ADisplayTailRefusesCubesBakedForAnotherInput)
+{
+    const IccProfile::Ptr wide = IccTransform::wideContainer();
+    const IccProfile::Ptr p3 = IccProfile::builtin(IccProfile::eBuiltinDisplayP3);
+    const IccProfile::Ptr monitor = profileFrom(IccTestProfiles::monitorRgb(), "monitor.icc");
+    const IccCube::Ptr proofOfWide = bakeCube(proofOf(wide, 9));
+    const IccCube::Ptr monitorFromWide = bakeCube(monitorOf(wide, monitor, 9));
+    const IccCube::Ptr monitorFromP3 = bakeCube(monitorOf(p3, monitor, 9));
+    const auto isMade = [](const IccProfile::Ptr& input, const IccCube::Ptr& proof, const IccCube::Ptr& cube) {
+        DisplayTail::Monitor monitorStage;
+        monitorStage.cube = cube;
+        std::string error;
+
+        return DisplayTail::create(input, proof, monitorStage, &error) != nullptr;
+    };
+
+    EXPECT_TRUE(isMade(wide, proofOfWide, IccCube::Ptr()));
+    EXPECT_FALSE(isMade(p3, proofOfWide, IccCube::Ptr()));
+    EXPECT_FALSE(isMade(sRGBProfile(), proofOfWide, monitorFromWide));
+
+    EXPECT_TRUE(isMade(wide, IccCube::Ptr(), monitorFromWide));
+    EXPECT_FALSE(isMade(p3, IccCube::Ptr(), monitorFromWide));
+    EXPECT_TRUE(isMade(p3, IccCube::Ptr(), monitorFromP3));
+
+    EXPECT_TRUE(isMade(wide, proofOfWide, monitorFromWide));
+    EXPECT_FALSE(isMade(wide, proofOfWide, monitorFromP3));
+    EXPECT_FALSE(isMade(wide, IccCube::Ptr(), monitorFromP3));
+}
+
 TEST(ProjectColorManagement, ATailedProcessorMatchesTheProfilesDirectly)
 {
     ProjectColorManagement cm;

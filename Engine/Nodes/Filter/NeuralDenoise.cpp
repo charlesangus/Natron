@@ -587,6 +587,7 @@ NeuralDenoise::knobChanged(KnobI* k,
                            bool /*originatedFromMainThread*/)
 {
     if (_model && (k == _model->modelKnob().get())) {
+        _model->knobChanged(k);
         releaseFrame();
         _colourspace.modelChanged();
         refreshKnobsForModel();

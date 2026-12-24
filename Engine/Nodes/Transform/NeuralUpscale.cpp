@@ -479,6 +479,7 @@ NeuralUpscale::knobChanged(KnobI* k,
         return true;
     }
     if (_model && (k == _model->modelKnob().get())) {
+        _model->knobChanged(k);
         syncScaleToModel();
         _colourspace.modelChanged();
 

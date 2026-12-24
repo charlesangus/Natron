@@ -133,6 +133,7 @@ inline constexpr NodeSpec kCardProject25DNodeSpec = {
     .grouping = PLUGIN_GROUP_TRANSFORM,
     .majorVersion = PLUGIN_MAJOR_NATRON_CARDPROJECT25D,
     .minorVersion = 0,
+    .icon = NATRON_IMAGES_PATH "NativeNodes/CardProject25D.png",
     .inputs = kCardProject25DInputs,
 };
 

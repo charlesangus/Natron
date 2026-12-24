@@ -13,3 +13,4 @@ Shuffle.svg, ShuffleCopy.svg | crossing arrows after Lucide shuffle (commit 7056
 Read.svg | arrow into a frame after Lucide log-in (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 LoopBegin.svg, LoopEnd.svg | loop arrows after Lucide repeat (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 VDBAnalysis.svg, VDBCombine.svg, VDBConvert.svg, VDBFromParticles.svg, VDBFromPolygons.svg, VDBRead.svg, VDBRename.svg, VDBResample.svg, VDBReshapeSDF.svg, VDBSmoothSDF.svg, VDBWrite.svg, VolumeWrangle.svg | marks after Lucide chart, circle, arrow, triangle, square, grid, wave and braces primitives on the Natron-drawn vdb.svg cloud (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+USDTexturePaint.svg, USDLayerTexturePaint.svg | brush after Lucide brush (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

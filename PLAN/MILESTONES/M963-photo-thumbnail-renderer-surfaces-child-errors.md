@@ -19,13 +19,13 @@ The code lives on `feature/f45-photo-library`.
 
 ## Phase 963.1: Keep the child's errors
 
-- [ ] M963.P1.T1 — Forward the child's stderr into the failure message and the error log
+- [x] M963.P1.T1 — Forward the child's stderr into the failure message and the error log
   - files: `Engine/Photo/PhotoThumbnailRenderer.cpp` (the worker process setup ~805-820, `setStandardErrorFile(QProcess::nullDevice())`, `onWorkerGone`, the "failed to start several times in a row" path)
   - approach: stop discarding stderr. Read it as it arrives (`readyReadStandardError`) into a bounded per-worker tail, for example the last 20 lines. When a worker dies, put the tail into the message `onWorkerGone` reports, and log it once to the GUI's error log, rate-limited to one entry per worker restart. stdout may stay discarded unless the child reports there.
   - verify: a test starts the renderer with a child argument that fails at startup (an unknown `--setting`), and checks that the failure message contains the child's error line.
   - size: M
 
-- [ ] M963.P1.T2 — Test the real child with the production arguments
+- [x] M963.P1.T2 — Test the real child with the production arguments
   - files: `Engine/Photo/PhotoThumbnailRenderer.cpp` (factor the argument list ~790-805 into a function the test can call), the photo thumbnail tests on `feature/f45-photo-library` (find them from `PhotoThumbnailRenderer`)
   - approach: build the child's argument list through one function used by both the renderer and a new test. The test launches the real NatronRenderer child with it and checks that it starts and renders one thumbnail. A renamed preference then fails ctest by name, not in the GUI. Bundled old gtest: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: the test passes. With one `--setting` name temporarily changed to a nonexistent one, it fails and names the setting.

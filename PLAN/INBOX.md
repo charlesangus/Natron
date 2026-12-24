@@ -85,7 +85,7 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (58.3 s), passed on retry. Independent of the F45 diff. Same suite flaked in F45 gate 51517297327.
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 4 (run 51543647041, 4318fc9e46): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 2 (run 51528906075, 3db96204e4): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
-- **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today).
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today). Again in F45 gate run 51627565421 (5ab3c40405), Test 1 of 2 (44.3 s), passed on retry.
 
 ### 2026-12-24 — test-failure: M779 gate5 failures
 - type: test-failure

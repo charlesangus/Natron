@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reconstructs a plausible lens prescription from published specs and seed designs.
 
-usage: reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet]
+usage: reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet] [--verbose]
 
 The spec format and the two modes (compose, optimise) are described in README.md next to this file.
 The output goes to tools/optics/patent-lenses/<vendor>/<name>.zmx unless --out is given. With --out
@@ -66,10 +66,18 @@ FRONT_BAND = 0.07
 # A solve ending this far (a fraction of the target) past a band has met it, as far as growing the
 # band's weight could tell: the residual there is too small to steer by.
 BAND_SLACK = 0.01
-# When a solve ends with a band or bfdMin missed, its weight is multiplied by this and the solve
-# continues from where it stopped, up to CONSTRAINT_STAGES times in all.
+# When a solve ends with a band or bfdMin missed, its weight is multiplied by this, up to
+# GROWTH_LIMIT in all, and the solve continues from where it stopped, up to CONSTRAINT_STAGES times.
 CONSTRAINT_GROWTH = 10.0
 CONSTRAINT_STAGES = 3
+GROWTH_LIMIT = 100.0
+# These grow with the most grown constraint: left behind, they become the cheapest thing to give up.
+TARGET_TERMS = ("efl", "squeeze", "fnum", "focus")
+# A constraint stage whose worst spot ends over this many times where it began, and over --check's
+# spotMax, has paid for the constraint with the image.
+SPOT_LOSS = 1.5
+# Relative change of the cost, and of the variables, at which a solve has stopped getting anywhere.
+SOLVE_TOLERANCE = 1e-7
 # Even-asphere orders a spec may vary; coefficient An multiplies r**n.
 ASPHERE_ORDERS = (4, 6, 8, 10, 12, 14, 16)
 # Default bounds: the conic, and each asphere term's departure (mm) at the surface's rim.
@@ -84,6 +92,9 @@ CIRCLE_ROUNDING = 1.005
 # The rims' corner bundle follows the solved corner ray out to this many times the paraxial field
 # tangent: past it the ray is an extrapolation that would size the rims for nothing real.
 CORNER_REACH = 1.6
+# The light the rims are sized to pass at the frame corner, over the share --check asks for there:
+# room for the ring of rays that sizes them being a polygon and for the corner ray's own tolerance.
+CORNER_LIGHT_MARGIN = 1.125
 # Seconds between saves of the best lens so far.
 SAVE_INTERVAL = 120.0
 
@@ -93,7 +104,7 @@ METHODS = {"compose": "composed", "optimise": "optimised"}
 
 # Every key a spec may have, by section. None marks a leaf; a set lists a section's keys.
 SPEC_KEYS = {
-    "vendor": None, "name": None, "mode": None, "seed": None, "seedCharacter": None, "glassVendor": None,
+    "vendor": None, "name": None, "mode": None, "seed": None, "start": None, "seedCharacter": None, "glassVendor": None,
     "maxEvaluations": None, "sources": None, "wavelengths": None,
     "targets": {"efl", "squeeze", "tstop", "tfRatio", "fnum", "bfdMin", "flange", "length", "frontDiameter", "gate", "closeFocus", "offAxisPupil"},
     "compose": {"attachment", "prime", "gap", "free", "afocalGap", "attachmentScale"},
@@ -153,6 +164,8 @@ def validate(data, path=None):
         raise spec_error(path, "unknown mode %r (compose or optimise)" % data["mode"])
     if "efl" not in data["targets"] or not ("tstop" in data["targets"] or "fnum" in data["targets"]):
         raise spec_error(path, "targets need efl and either tstop or fnum")
+    if "start" in data and data["mode"] != "optimise":
+        raise spec_error(path, "'start' needs mode optimise")
     validate_meta(data, path)
     variables = data.get("variables", {})
     for kind in ("curv", "curvx", "thick", "glass", "conic"):
@@ -340,10 +353,17 @@ def covered(lens, tracer, spec, py, px):
     return gap, ray * min(1.0, CORNER_REACH * paraxial / max(math.hypot(*ray[2:]), 1e-9))
 
 
+def corner_pupil(spec):
+    """The pupil fraction of the bundle the rims let through at the frame corner. The light a bundle
+    carries goes with its area, so this is the root of the share --check asks for, with a margin. A
+    bundle as wide as the gate's grows the rims until the elements' edges turn negative."""
+    return min(spec.pupil, math.sqrt(CORNER_LIGHT_MARGIN * criteria(spec)["cornerLight"]))
+
+
 def rims(lens, tracer, spec, py, px, corner=None):
     """Per-surface clear semi-diameter for the full aperture on axis and the vignetted bundles out to
     the corners of the gate, at every wavelength, and the RMS overshoot (mm) of the rays lost.
-    corner adds a bundle around the chief ray that lands in the frame's corner: under barrel
+    corner adds a narrow bundle around the chief ray that lands in the frame's corner: under barrel
     distortion the gate's paraxial tangents land short of it, and rims sized for those alone can
     leave the corner dark."""
     grid = T.pupil_grid(3)
@@ -352,7 +372,7 @@ def rims(lens, tracer, spec, py, px, corner=None):
     bundles = [T.field_rays(lens, fx * tx, fy * ty, grid * (1 if fx == fy == 0 else spec.pupil), py, px, start_z=T.start_z(lens)) for fx, fy in fields]
     beams = [(P, D) for P, (_, D) in zip(aimed(tracer, bundles, "rims"), bundles)]
     if corner is not None:
-        beams.append(C.chief_bundle(corner, grid * spec.pupil, lens, py, px))
+        beams.append(C.chief_bundle(corner, grid * corner_pupil(spec), lens, py, px))
     Ps, Ds, Ws = [], [], []
     for P, D in beams:
         for w in range(len(tracer.wavelengths)):
@@ -577,37 +597,42 @@ def evaluate(lens, spec, cauchy=()):
     squeeze = py["efl"] / px["efl"]
     length = lens.total_track() + py["bfd"] - spec.flange
     front = 2 * rim[0]
-    r = [
-        w["efl"] * (py["efl"] - f) / (1e-3 * f),
-        w["squeeze"] * (squeeze - spec.squeeze) / (1e-3 * spec.squeeze),
-        w["fnum"] * (py["fNumber"] - spec.fnum) / (1e-3 * spec.fnum),
-        w["focus"] * (px["backFocusZ"] - py["backFocusZ"]) / (1e-4 * f),
-        w["bfd"] * _hinge(spec.bfd_min - py["bfd"]) / 0.01,
-        w["length"] * (_hinge(abs(length - spec.length) - LENGTH_BAND * spec.length) / (0.01 * spec.length) if spec.length else 0.0),
-        w["front"] * (_hinge(abs(front - spec.front) - FRONT_BAND * spec.front) / (0.01 * spec.front) if spec.front else 0.0),
-        w["rays"] * lost_rim / 0.01,
-    ]
-    r += [w["coverage"] * x / 0.1 for x in gap]
-    r += [w["rays"] * x / 0.01 for x in lost]
-    r += [w["spot"] * x / 0.01 for x in spot]
-    r += [w["astig"] * x / 0.02 for x in astig]
-    r += [w["curvature"] * x / 0.01 for m in "yx" for x in turn[m]]
-    r += [w["edge"] * _hinge(-e) / 0.01 for e in edges(lens, rim, spec.frozen)]
-    r += [w["glass"] * glass_distance(lens.surfaces[i], spec.vendor) / 0.01 for i in sorted(cauchy)]
-    # A held zone is free within tol and costs steeply past it, like the length and front bands.
     departures = sag_departures(lens, spec.holds)
-    for (_, _, tol, weight, _), d in zip(spec.holds, departures):
-        r += list(w["sag"] * weight * np.maximum(np.abs(d) - tol, 0.0) / (0.1 * tol))
     dist_weight = float((spec.distortion or {}).get("weight", w["distortion"]))
-    r += [dist_weight * (distortion[m] - target) / 0.1 for m, target in terms]
+    parts = [
+        ("efl", [w["efl"] * (py["efl"] - f) / (1e-3 * f)]),
+        ("squeeze", [w["squeeze"] * (squeeze - spec.squeeze) / (1e-3 * spec.squeeze)]),
+        ("fnum", [w["fnum"] * (py["fNumber"] - spec.fnum) / (1e-3 * spec.fnum)]),
+        ("focus", [w["focus"] * (px["backFocusZ"] - py["backFocusZ"]) / (1e-4 * f)]),
+        ("bfd", [w["bfd"] * _hinge(spec.bfd_min - py["bfd"]) / 0.01]),
+        ("length", [w["length"] * (_hinge(abs(length - spec.length) - LENGTH_BAND * spec.length) / (0.01 * spec.length) if spec.length else 0.0)]),
+        ("front", [w["front"] * (_hinge(abs(front - spec.front) - FRONT_BAND * spec.front) / (0.01 * spec.front) if spec.front else 0.0)]),
+        ("rays", [w["rays"] * lost_rim / 0.01]),
+        ("coverage", [w["coverage"] * x / 0.1 for x in gap]),
+        ("rays", [w["rays"] * x / 0.01 for x in lost]),
+        ("spot", [w["spot"] * x / 0.01 for x in spot]),
+        ("astig", [w["astig"] * x / 0.02 for x in astig]),
+        ("curvature", [w["curvature"] * x / 0.01 for m in "yx" for x in turn[m]]),
+        ("edge", [w["edge"] * _hinge(-e) / 0.01 for e in edges(lens, rim, spec.frozen)]),
+        ("glass", [w["glass"] * glass_distance(lens.surfaces[i], spec.vendor) / 0.01 for i in sorted(cauchy)]),
+        # A held zone is free within tol and costs steeply past it, like the length and front bands.
+        ("sag", [x for (_, _, tol, weight, _), d in zip(spec.holds, departures) for x in w["sag"] * weight * np.maximum(np.abs(d) - tol, 0.0) / (0.1 * tol)]),
+        ("distortion", [dist_weight * (distortion[m] - target) / 0.1 for m, target in terms]),
+    ]
+    costs, r = {}, []
+    for name, values in parts:
+        values = np.nan_to_num(np.array(values, dtype=float), nan=FAIL, posinf=FAIL, neginf=-FAIL)
+        costs[name] = costs.get(name, 0.0) + 0.5 * float((values ** 2).sum())
+        r.append(values)
     report = {
         "efl": py["efl"], "eflX": px["efl"], "squeeze": squeeze, "fnum": py["fNumber"], "bfd": py["bfd"],
         "focusSplit": px["backFocusZ"] - py["backFocusZ"], "length": length, "frontDiameter": front,
         "spots": spot, "astigmatism": astig, "curvatureTurnBack": turn, "rim": rim, "lostRays": max(lost + [lost_rim]),
         "coverageShortfall": [float(x) for x in gap],
         "distortion": distortion, "sagDeparture": [float(np.abs(d).max()) for d in departures],
+        "costs": costs,
     }
-    return np.nan_to_num(np.array(r), nan=FAIL, posinf=FAIL, neginf=-FAIL), report
+    return np.concatenate(r), report
 
 
 def violations(report, spec):
@@ -701,46 +726,109 @@ def scale_for(lens, v, spec):
     return SCALES[kind]
 
 
+def target_miss(report, spec):
+    """How far the worst first-order target is off, in units of --check's tolerance for it."""
+    c = criteria(spec)
+    return max(
+        abs(report["efl"] / spec.efl - 1) / c["efl"],
+        abs(report["squeeze"] / spec.squeeze - 1) / c["squeeze"],
+        abs(report["fnum"] / spec.fnum - 1) / c["fnum"],
+        abs(report["focusSplit"]) / c["focusSplit"],
+    )
+
+
+def losses(before, after, spec):
+    """What a stage gave up, from evaluate()'s reports of the lenses it began and ended with: its
+    first-order targets, by ending outside --check's tolerance and further off than it began, or its
+    spots (see SPOT_LOSS)."""
+    if before is None:
+        return []
+    if after is None:
+        return ["targets", "spots"]
+    out = []
+    if target_miss(after, spec) > max(1.0, target_miss(before, spec)):
+        out.append("targets")
+    if max(after["spots"]) > max(SPOT_LOSS * max(before["spots"]), criteria(spec)["spotMax"]):
+        out.append("spots")
+    return out
+
+
+def grow(growth, missed):
+    """The weight factors of the next constraint stage, by term, from the last stage's."""
+    out = dict(growth)
+    for k in missed:
+        out[k] = min(out.get(k, 1.0) * CONSTRAINT_GROWTH, GROWTH_LIMIT)
+    top = max(out.values(), default=1.0)
+    if top > 1.0:
+        out.update({k: top for k in TARGET_TERMS})
+    return out
+
+
 def optimise(lens, spec, variables, cauchy=()):
     """Least squares on the variables. Length, front diameter and bfdMin act as hard constraints:
     free inside their bands, and when a solve ends outside one, its weight grows and the solve goes
     on from there. A heavy weight from the start would pull the design into the band before the
-    image terms have shaped it."""
+    image terms have shaped it. A stage that meets a constraint by giving up the targets or the
+    spots is undone."""
     if not variables or spec.max_nfev <= 0:
         return lens
     lo, hi = zip(*(bounds_for(lens, v, spec) for v in variables))
     x = np.clip([get(lens, v) for v in variables], lo, hi)
     work = lens.copy()
+    phase = "glass phase" if cauchy else "shape phase"
+    traced = 0
 
-    def residuals(x):
+    def assess(x):
+        nonlocal traced
+        traced += 1
         for v, value in zip(variables, x):
             put(work, v, value)
-        r, report = evaluate(work, spec, cauchy)
+        return evaluate(work, spec, cauchy)
+
+    def residuals(x):
+        r, report = assess(x)
         if spec.progress and report is not None:
             spec.progress.record(work, 0.5 * float((r ** 2).sum()), cauchy)
         return r
 
-    weights = dict(spec.weights)
-    budget = spec.max_nfev
+    def solve(x, stage, budget):
+        nonlocal traced
+        began, traced = time.monotonic(), 0
+        if spec.progress:
+            spec.progress.begin(phase, stage)
+        start = 0.5 * float((residuals(x) ** 2).sum())
+        result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[scale_for(lens, v, spec) for v in variables], max_nfev=budget, xtol=SOLVE_TOLERANCE, ftol=SOLVE_TOLERANCE, verbose=2 if spec.verbose else 0)
+        report = assess(result.x)[1]
+        costs = sorted(((v, k) for k, v in report["costs"].items() if v > 0), reverse=True) if report else []
+        missed = violations(report, spec)
+        print("%s, %s: %d of %d evaluations (%d lenses traced, %.0f s); stopped: %s; cost %.4g -> %.4g (%s)%s" % (
+            phase, stage, result.nfev, budget, traced, time.monotonic() - began, result.message.rstrip("."), start, result.cost,
+            ", ".join("%s %.3g" % (k, v) for v, k in costs), "; outside: " + ", ".join(missed) if missed else ""), file=sys.stderr, flush=True)
+        return result.x, report, result.status
+
+    weights = spec.weights
     try:
-        for stage in range(CONSTRAINT_STAGES + 1):
-            if spec.progress:
-                spec.progress.begin("glass phase" if cauchy else "shape phase", stage)
-            start = 0.5 * (residuals(x) ** 2).sum()
-            result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[scale_for(lens, v, spec) for v in variables], max_nfev=budget, xtol=1e-12, ftol=1e-12)
-            x = result.x
-            residuals(x)
-            missed = violations(evaluate(work.copy(), spec, cauchy)[1], spec)
-            if spec.verbose:
-                print("least_squares: %d evaluations, cost %.4g -> %.4g, %s%s" % (result.nfev, start, result.cost, result.message, "; outside: " + ", ".join(missed) if missed else ""), file=sys.stderr)
+        x, report, status = solve(x, "stage 0", spec.max_nfev)
+        growth = {}
+        for stage in range(1, CONSTRAINT_STAGES + 1):
+            missed = violations(report, spec)
             # A constraint stage that ends inside every band but out of evaluations has spent them
             # pulling the design in; the grown weights cost nothing inside the bands, so the solve
             # goes on with them to win back the image quality the pull cost.
-            if stage == CONSTRAINT_STAGES or not missed and (stage == 0 or result.status != 0):
+            if not missed and (stage == 1 or status != 0):
                 break
-            for k in missed:
-                spec.weights[k] *= CONSTRAINT_GROWTH
-            budget = max(spec.max_nfev // 2, 20)
+            grown = grow(growth, missed)
+            if grown == growth and status != 0:
+                break
+            growth = grown
+            spec.weights = {k: v * growth.get(k, 1.0) for k, v in weights.items()}
+            name = "stage %d" % stage
+            y, after, status = solve(x, name, max(spec.max_nfev // 2, 20))
+            lost = losses(report, after, spec)
+            if lost:
+                print("%s, %s: rejected, as it lost the %s; keeping the lens it began with" % (phase, name, " and the ".join(lost)), file=sys.stderr, flush=True)
+                break
+            x, report = y, after
     finally:
         spec.weights = weights
     out = lens.copy()
@@ -955,7 +1043,15 @@ def optimise_mode(spec):
         s.c, s.cx = (0.0, c) if meridian == "x" else (c, 0.0)
     apply_glass(lens, spec)
     variables, glass = spec_variables(lens, spec)
-    return run_phases(lens, spec, variables, glass)
+    if "start" not in spec.data:
+        return run_phases(lens, spec, variables, glass)
+    # The holds stay on the seed's sag: a start has already used up some of their tolerance.
+    spec.holds = make_holds(lens, spec)
+    start = T.load(spec.data["start"])
+    if len(start.surfaces) != len(lens.surfaces) or start.stop != lens.stop:
+        raise SystemExit("reconstruct.py: the start %s has not the seed's surfaces and stop, so the spec's surface numbers do not fit it" % spec.data["start"])
+    start.fnum = spec.fnum
+    return optimise(start, spec, spec_variables(start, spec)[0])
 
 
 # Output
@@ -1139,7 +1235,7 @@ class Progress:
         self.spec, self.path = spec, path
         self.best = None
         self.evaluations = 0
-        self.phase, self.stage, self.cost = "", 0, math.inf
+        self.phase, self.stage, self.cost = "", "", math.inf
         self.saved, self.changed = time.monotonic(), False
 
     def begin(self, phase, stage):
@@ -1151,7 +1247,7 @@ class Progress:
         self.evaluations += 1
         if cost < self.cost:
             self.cost = cost
-            self.best = (lens.copy(), sorted(cauchy), "%s, stage %d, cost %.4g" % (self.phase, self.stage, cost))
+            self.best = (lens.copy(), sorted(cauchy), "%s, %s, cost %.4g" % (self.phase, self.stage, cost))
             self.changed = True
         if self.changed and time.monotonic() - self.saved >= SAVE_INTERVAL:
             self.save()
@@ -1222,7 +1318,7 @@ def main(argv=None):
     parser.add_argument("--out")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--verbose", action="store_true", help="print each solve's progress")
+    parser.add_argument("--verbose", action="store_true", help="print every iteration of each solve")
     args = parser.parse_args(argv)
     spec = Spec(json.loads(Path(args.spec).read_text()), args.spec)
     spec.verbose = args.verbose

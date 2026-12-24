@@ -16,6 +16,7 @@
     "closeFocus": 910
   },
   "seed": "tools/optics/reconstruct/seeds/composed/prominar-40mm-t2.3.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/Kowa__prominar-40mm-t2.3.zmx",
   "seedCharacter": "Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
   "variables": {
     "curv": [
@@ -67,7 +68,7 @@
   "bounds": {
     "minRadius": 10.0
   },
-  "maxEvaluations": 700,
+  "maxEvaluations": 230,
   "sources": [
     "https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf",
     "https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf",

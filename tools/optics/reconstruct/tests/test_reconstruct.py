@@ -15,6 +15,7 @@ import reconstruct as R  # noqa: E402
 import trace as T  # noqa: E402
 
 DATA = HERE / "data"
+STARTS = HERE.parent / "seeds" / "starts"
 SEEDS = HERE.parent / "seeds"
 LENSES = [
     "Tests/fixtures/optics/biconic.zmx",
@@ -224,6 +225,73 @@ def test_coverage_shortfall_grows_steadily_with_the_image_asked_for():
     steps = np.diff(gaps)
     assert (steps >= 0).all()
     assert steps.max() < 0.6
+
+
+def _furthest_landing(lens):
+    """The furthest image position (mm) along x that any chief ray reaches, by scanning the field
+    tangent finely without coverage()'s search."""
+    probe = C.Probe(lens, C.stated_coverage(lens)[0])
+    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
+    far, x, step = 0.0, 0.0, 0.0
+    with np.errstate(all="ignore"):
+        for tangent in np.arange(0.01, 4.0, 0.01):
+            before = x
+            x += step
+            for _ in range(20):
+                q = np.array([[x, 0.0, tangent, 0.0], [x + 1e-4, 0.0, tangent, 0.0]])
+                F, valid, _ = C.chief_miss(probe.tracer, q, np.zeros((2, 2)), image_z)
+                if not valid.all():
+                    return far
+                if abs(F[0, 0]) < 1e-8:
+                    break
+                x -= F[0, 0] * 1e-4 / (F[1, 0] - F[0, 0])
+            else:
+                return far
+            step = x - before
+            far = max(far, F[0, 2])
+    return far
+
+
+FLAT_EDGE = [DATA / "flat-edge-c40-40mm.zmx", STARTS / "Kowa__prominar-40mm-t2.3.zmx"]
+
+
+@pytest.mark.parametrize("path", FLAT_EDGE, ids=lambda p: p.stem)
+def test_coverage_finds_an_edge_where_the_image_position_flattens_out(path):
+    """The ray to the last 5% of the image is far from the one before it, but it exists."""
+    lens, reach = _coverage(path)
+    assert reach["shortfall"] == 0
+    assert _furthest_landing(lens) >= C.COVERAGE_MARGIN * C.stated_coverage(lens)[1] / 2
+
+
+@pytest.mark.parametrize("path", [DATA / "short-coverage-c40-40mm.zmx", STARTS / "Technovision__technovision-32mm-2x.zmx", STARTS / "LOMO__35bas10-1-35mm-t3.zmx"], ids=lambda p: p.stem)
+def test_coverage_finds_no_edge_that_no_ray_reaches(path):
+    lens, reach = _coverage(path)
+    assert reach["shortfall"] > 0.5
+    assert _furthest_landing(lens) < C.stated_coverage(lens)[1] / 2 - 0.5
+
+
+def test_coverage_shortfall_starts_from_nothing_where_the_image_ends():
+    """The optimiser would see a cliff there if the walk only told covered from not covered."""
+    lens = T.load(FLAT_EDGE[0])
+    frame, circle = C.stated_coverage(lens)
+    end = _furthest_landing(lens) / (C.COVERAGE_MARGIN * circle / 2)
+    gaps = [C.measure_coverage(lens, [k * v for v in frame], k * circle)["shortfall"] for k in (end - 5e-4, end + 5e-4, end + 5e-3)]
+    assert gaps[0] == 0 < gaps[1] < gaps[2] < 0.1
+
+
+@pytest.mark.parametrize("path, covers", [(FLAT_EDGE[0], True), (DATA / "short-coverage-c40-40mm.zmx", False)], ids=["covers", "short"])
+def test_coverage_counts_only_rays_that_land_on_the_target(path, covers):
+    lens = T.load(path)
+    frame, circle = C.stated_coverage(lens)
+    probe = C.Probe(lens, frame)
+    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
+    targets = C.coverage_targets(frame, circle, False)
+    with np.errstate(all="ignore"):
+        gap, rays = C.coverage(probe.tracer, targets, image_z, probe.py, probe.px)
+        miss, valid, _ = C.chief_miss(probe.tracer, rays, targets, image_z)
+    landed = valid & (np.abs(miss).max(axis=1) < 1e-4)
+    assert (landed == (gap == 0)).all()
+    assert landed.all() == covers
 
 
 @pytest.mark.parametrize("stated, want", [(31.1, 28.8), (28.8, 28.8), (28.0, 28.0), (None, 28.8)])

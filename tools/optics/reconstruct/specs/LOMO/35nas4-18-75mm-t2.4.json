@@ -15,6 +15,7 @@
     ]
   },
   "seed": "tools/optics/reconstruct/seeds/composed/35nas4-18-75mm-t2.4.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/LOMO__35nas4-18-75mm-t2.4.zmx",
   "seedCharacter": "Sonnar: a compact f/2 base whose back focus scaled to 75 mm (36 mm) sits above the catalogue's s' 32.1; the catalogue drawing shows a positive-group base behind the attachment, no named type. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
   "variables": {
     "curv": [
@@ -57,7 +58,7 @@
   "bounds": {
     "minRadius": 16.0
   },
-  "maxEvaluations": 2300,
+  "maxEvaluations": 390,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/75-mm-35-nas-4-18",
     "https://patents.google.com/patent/US2821110A/en"

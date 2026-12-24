@@ -48,6 +48,16 @@ LANDING_CONVERGED = 1e-9
 LANDING_TOLERANCE = 1e-5
 # A Newton step cut to this fraction without getting closer is at the edge of what images.
 SMALLEST_STEP = 0.05
+# The walk past the last fraction solved lengthens its step in field tangent by this much after each
+# one that images and halves it after one that does not, giving up under this fraction of the first
+# step or after this many steps.
+WALK_GROWTH = 1.5
+WALK_SMALLEST_STEP = 1 / 8
+WALK_STEPS = 24
+WALK_ITERATIONS = 8
+# It also gives up when a straight line through its last step only meets the goal past this field
+# tangent (76 degrees): the image position flattens out with the field, so the goal is further still.
+WALK_FIELD = 4.0
 
 
 def square_grid(n):
@@ -155,10 +165,13 @@ def coverage_targets(frame, circle, spherical):
     return out
 
 
-def solve_chief(tracer, targets, image_z, start, iterations=12):
+def solve_chief(tracer, targets, image_z, start, iterations=12, steer=None):
     """Newton on each chief ray's position and field tangents (see chief_miss) until it crosses
     the stop centre and lands on its target. A step that loses the ray or misses by more is halved. Returns
-    the best rays found and which of them converged."""
+    the best rays found and which of them converged.
+
+    With steer, rows of (dx, dy, s), a ray has to land only somewhere on the line from the axis
+    through its target, and its field tangents have to come to s along the unit vector (dx, dy)."""
     step = np.array([1e-3, 1e-3, 1e-5, 1e-5])
     n = len(targets)
     q = np.array(start, dtype=float)
@@ -169,6 +182,10 @@ def solve_chief(tracer, targets, image_z, start, iterations=12):
         probe[:, 1:] += np.diag(step)
         F, valid, _ = chief_miss(tracer, probe.reshape(-1, 4), np.repeat(targets, 5, axis=0), image_z)
         F = F.reshape(n, 5, 4)
+        if steer is not None:
+            size = np.hypot(targets[:, 0], targets[:, 1])[:, None]
+            F[..., 2] = (F[..., 2] * targets[:, 1:] - F[..., 3] * targets[:, :1]) / size
+            F[..., 3] = size * ((probe[..., 2:] * steer[:, None, :2]).sum(axis=2) - steer[:, 2:])
         miss = np.where(valid.reshape(n, 5).all(axis=1), np.abs(F[:, 0]).max(axis=1), np.inf)
         better = miss < error
         best[better], error[better] = q[better], miss[better]
@@ -208,6 +225,49 @@ def paraxial_chief(targets, py, px):
     return np.column_stack([-tx * px["entrancePupilZ"], -ty * py["entrancePupilZ"], tx, ty])
 
 
+def walk_out(tracer, goal, image_z, f1, q1, f0, q0, ahead):
+    """The furthest fraction of each goal, up to 1, the image reaches past f1, and the chief ray
+    there. q1 and q0 are the rays at the fractions f1 and f0 < f1, and ahead is a ray towards the
+    goal for when f1 is 0.
+
+    Under strong barrel distortion the image position hardly moves with the field angle near the
+    edge of the image, so the ray for a position a little further out can be far from the last one
+    and Newton on positions fails there. This steps the field tangent instead, and reads off the
+    position, which changes slowly."""
+    size = np.hypot(goal[:, 0], goal[:, 1])
+    far, ray = f1.copy(), q1.copy()
+    slope = np.where((f1 > 0)[:, None], q1 - q0, COVERAGE_STEPS[0] * ahead)
+    first = np.hypot(slope[:, 2], slope[:, 3])
+    slope = slope / np.maximum(first, 1e-9)[:, None]
+    step, growth = first.copy(), np.full(len(goal), WALK_GROWTH)
+    going = np.isfinite(first) & (first > 0)
+    for _ in range(WALK_STEPS):
+        k = np.flatnonzero(going)
+        if not len(k):
+            break
+        q = ray[k] + slope[k] * step[k, None]
+        along = slope[k, 2:]
+        q, ok = solve_chief(tracer, goal[k], image_z, q, WALK_ITERATIONS, np.column_stack([along, (q[:, 2:] * along).sum(axis=1)]))
+        F, _, _ = chief_miss(tracer, q, np.zeros((len(k), 2)), image_z)
+        f = (F[:, 2:] * goal[k]).sum(axis=1) / size[k] ** 2
+        ok &= f > far[k]
+        landed = ok & (np.abs(f - 1) * size[k] < LANDING_TOLERANCE)
+        past = ok & (f > 1) & ~landed
+        short = ok & ~past & ~landed
+        # A step past the goal is cut to where a straight line from the ray short of it meets it.
+        step[k] *= np.select([past, short], [(1 - far[k]) / np.where(past, f - far[k], 1.0), growth[k]], 0.5)
+        growth[k] = np.where(short, WALK_GROWTH, 1.0)
+        change = q[short] - ray[k[short]]
+        length = np.hypot(change[:, 2], change[:, 3])
+        slope[k[short]] = change / length[:, None]
+        hopeless = np.zeros(len(k), bool)
+        hopeless[short] = np.hypot(q[short, 2], q[short, 3]) + length * (1 - f[short]) / (f[short] - far[k[short]]) > WALK_FIELD
+        far[k[short]], ray[k[short]] = f[short], q[short]
+        far[k[landed]], ray[k[landed]] = 1.0, q[landed]
+        going[k] = ~landed & ~hopeless & (past | (step[k] >= WALK_SMALLEST_STEP * first[k]))
+    return far, ray
+
+
 def coverage(tracer, targets, image_z, py, px, guess=None):
     """How far short (mm of image) of each target the lens's image ends, and the chief ray to each,
     extrapolated from the last field position that images when the target does not.
@@ -216,8 +276,9 @@ def coverage(tracer, targets, image_z, py, px, guess=None):
     the stop centre that lands there. So a position bakes exactly when that ray exists, which a gate
     field tangent does not show, as barrel distortion lands it short of the gate's edge.
 
-    When a target has no such ray, the ray is solved for at fractions of the target, and each
-    fraction past the last solved counts by how far its extrapolated ray is from getting through.
+    When a target has no such ray, the ray is solved for at fractions of the target, then followed
+    from the last of those out to where the image ends (see walk_out()). Each fraction past that end
+    counts by how far its extrapolated ray is from getting through.
     The shortfall then falls smoothly as the lens opens up, rather than in steps of the fractions,
     and is zero only when the target images."""
     n = len(targets)
@@ -233,7 +294,7 @@ def coverage(tracer, targets, image_z, py, px, guess=None):
     m = len(lost)
     f1, q1 = np.zeros(m), np.zeros((m, 4))
     f0, q0 = np.zeros(m), np.zeros((m, 4))
-    alive, credit, short, before = np.ones(m, bool), np.ones(m), np.zeros(m), 0.0
+    alive, credit, credits = np.ones(m, bool), np.ones(m), []
     for f in COVERAGE_STEPS:
         ahead = np.where((f1 > 0)[:, None], q1 + (q1 - q0) * ((f - f1) / np.maximum(f1 - f0, 1e-9))[:, None], paraxial_chief(f * goal, py, px))
         solved, ok = ahead.copy(), alive.copy()
@@ -245,9 +306,21 @@ def coverage(tracer, targets, image_z, py, px, guess=None):
         F, valid, over = chief_miss(tracer, ahead, f * goal, image_z)
         over = np.where(valid, np.hypot(F[:, 2], F[:, 3]), over)
         credit = np.where(ok, 1.0, credit / (1 + np.nan_to_num(over, nan=1e3) / COVERAGE_SOFTNESS))
-        short += (f - before) * (1 - credit)
-        before = f
+        credits.append(credit)
         rays[lost] = np.where(ok[:, None], solved, ahead)
+    end, near = f1.copy(), np.flatnonzero(f1 < 1)
+    if len(near):
+        end[near], q = walk_out(tracer, goal[near], image_z, f1[near], q1[near], f0[near], q0[near], paraxial_chief(goal[near], py, px))
+        there = end[near] >= 1
+        near = near[there]
+        # Only a ray solved for at the target itself counts as reaching it.
+        if len(near):
+            solved, ok = solve_chief(tracer, goal[near], image_z, q[there])
+            end[near[~ok]] = f1[near[~ok]]
+            rays[lost[near[ok]]] = solved[ok]
+    steps = np.array(COVERAGE_STEPS)[:, None]
+    before = np.vstack([np.zeros((1, 1)), steps[:-1]])
+    short = (np.maximum(steps - np.maximum(before, end), 0) * (1 - np.array(credits))).sum(axis=0)
     gap[lost] = short * np.hypot(goal[:, 0], goal[:, 1])
     return gap, rays
 

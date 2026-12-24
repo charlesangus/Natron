@@ -3,6 +3,7 @@
   "name": "remus-style-100mm-t2.8",
   "mode": "optimise",
   "seed": "tools/optics/reconstruct/seeds/reconstructed/mercury-style-138mm-t2.6.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/Blazar__remus-style-100mm-t2.8.zmx",
   "targets": {
     "efl": 100,
     "squeeze": 1.5,
@@ -55,7 +56,7 @@
     "minRadius": 25.0
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 1250,
+  "maxEvaluations": 450,
   "sources": [
     "https://www.newsshooter.com/2023/12/05/blazar-remus-1-5x-full-frame-anamorphic-lens-review/",
     "https://patents.google.com/patent/US12379576B2/en"

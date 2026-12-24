@@ -16,6 +16,7 @@
     ]
   },
   "seed": "tools/optics/reconstruct/seeds/composed/35bas10-1-35mm-t3.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/LOMO__35bas10-1-35mm-t3.zmx",
   "seedCharacter": "Early all-spherical Summilux 35: a compact Gauss-derived wide base with a short back focus (0.54 f) like the 'Uran' base's s' 21.4 at f 35. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
   "variables": {
     "curv": [
@@ -65,7 +66,7 @@
   "bounds": {
     "minRadius": 8.01
   },
-  "maxEvaluations": 700,
+  "maxEvaluations": 75,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/35-mm-f2-5-35-bas-10-2-x",
     "https://patents.google.com/patent/US1962892A/en"

@@ -3,6 +3,7 @@
   "name": "master-anamorphic-style-60mm-t1.9",
   "mode": "optimise",
   "seed": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/Zeiss__master-anamorphic-style-60mm-t1.9.zmx",
   "targets": {
     "efl": 60,
     "squeeze": 2.0,
@@ -59,7 +60,7 @@
     "minRadius": 15.0
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 650,
+  "maxEvaluations": 240,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
     "https://patents.google.com/patent/US8858099B2/en"

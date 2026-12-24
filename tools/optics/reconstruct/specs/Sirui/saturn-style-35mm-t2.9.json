@@ -3,6 +3,7 @@
   "name": "saturn-style-35mm-t2.9",
   "mode": "optimise",
   "seed": "tools/optics/reconstruct/seeds/sirui-us10831002-ex1.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/Sirui__saturn-style-35mm-t2.9.zmx",
   "targets": {
     "efl": 35,
     "squeeze": 1.6,
@@ -57,7 +58,7 @@
     "minRadius": 8.75
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 1700,
+  "maxEvaluations": 90,
   "sources": [
     "https://store.sirui.com/pages/lens-spec-table",
     "https://patents.google.com/patent/US10831002B1/en"

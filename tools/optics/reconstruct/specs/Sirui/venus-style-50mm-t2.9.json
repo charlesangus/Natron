@@ -3,6 +3,7 @@
   "name": "venus-style-50mm-t2.9",
   "mode": "optimise",
   "seed": "tools/optics/reconstruct/seeds/sirui-us10838171-ex1.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/Sirui__venus-style-50mm-t2.9.zmx",
   "targets": {
     "efl": 50,
     "squeeze": 1.6,
@@ -51,7 +52,7 @@
     "minRadius": 12.5
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 2650,
+  "maxEvaluations": 660,
   "sources": [
     "https://store.sirui.com/pages/lens-spec-table",
     "https://patents.google.com/patent/US10838171B1/en"

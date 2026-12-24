@@ -13,6 +13,7 @@
     ]
   },
   "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+  "start": "tools/optics/reconstruct/seeds/starts/spherical__Cooke__panchro-i-classic-32mm-t2.2.zmx",
   "seedCharacter": "Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.",
   "variables": {
     "curv": [
@@ -48,7 +49,7 @@
       10
     ]
   },
-  "maxEvaluations": 2300,
+  "maxEvaluations": 1300,
   "sources": [
     "https://www.cinelenswiki.com/",
     "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"

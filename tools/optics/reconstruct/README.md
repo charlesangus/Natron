@@ -13,7 +13,7 @@ and dispersion are the same as `Engine/Optics`, so what the optimiser sees is wh
 ## Running
 
 ```
-python3 tools/optics/reconstruct/reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet]
+python3 tools/optics/reconstruct/reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet] [--verbose]
 ```
 
 Without `--out`, the result goes to `tools/optics/patent-lenses/<vendor>/<name>.zmx`. The tool
@@ -25,8 +25,8 @@ or if the lens fails a plausibility criterion (see [Plausibility checks](#plausi
 With `--out`, the best lens so far is written to that path about every two minutes, and again when
 the tool gets SIGTERM (as `timeout` sends), which then exits with 143. A partial file is a valid
 lens, with glass snapped and rims sized, but its `NAME` starts with `PARTIAL` and its notes with
-`PARTIAL:`, followed by the evaluations done, the phase, the constraint stage and the cost. To go on from
-one, use it as the `seed` of an `optimise` spec. Every write replaces the file in one step, so a kill
+`PARTIAL:`, followed by the evaluations done, the phase, the stage and the cost. To go on from
+one, use it as the `start` of an `optimise` spec (see [Restarting](#restarting)). Every write replaces the file in one step, so a kill
 never leaves half a file. Without `--out` nothing partial is written, as the default path is a
 shipped lens. Saving does not change the final result.
 
@@ -90,7 +90,7 @@ For compose mode, that is the attachment followed by the prime.
 
 Every key is checked when the spec loads: a key the format does not have, at any level, stops
 the tool with a message naming it (for example `unknown spec key 'targets.bfdMax'`). The other
-top-level keys are `seed` and `topology` (optimise mode), `check` (see
+top-level keys are `seed`, `start` and `topology` (optimise mode), `check` (see
 [Plausibility checks](#plausibility-checks)), `calibration` (`reference` and `seed`, read by the
 calibration test) and `wavelengths` (nm, default F, d and C).
 
@@ -150,16 +150,29 @@ gate field tangent does not show whether it can be: under barrel distortion the 
 paraxial tangent lands short of the gate's edge. An image position bakes when a ray through the centre
 of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
 these positions, 1% further out for safety. Where there is none, it solves for it at fractions of the
-way out and charges the shortfall in mm of image (`coverage` weight × shortfall / 0.1 mm). Past the
-last fraction that images, each further one counts by how far its extrapolated ray is from getting
-through, so the shortfall falls smoothly as the lens opens up and is zero only when it covers. Like
+way out and charges the shortfall in mm of image (`coverage` weight × shortfall / 0.1 mm).
+
+Under strong barrel distortion the last step between fractions can fail although the lens covers. The
+image position hardly moves with the field angle there: on one 40 mm 2x lens the last 5% of the image
+takes the ray from 53 to 67 degrees. So from the last fraction that images, the search goes on in steps
+of the field tangent, halving a step that fails, and reads off the image position each reaches. A target
+still counts as covered only when a ray solved for at the target itself gets through and lands on it.
+The search gives up early when the rate of its last step puts the target past 76 degrees.
+
+Past the end of the image, each further fraction counts by how far its extrapolated ray is from
+getting through, so the shortfall falls as the lens opens up and is zero only when it covers. Like
 `bfdMin` and the bands, its weight grows when a solve ends with a shortfall.
 
 The rims are sized for a bundle around the ray that lands in the frame corner as well as for the
-gate's own bundles, so that they do not leave the corner dark.
+gate's own bundles, so that they do not leave the corner dark. That bundle is only as wide as
+`--check` needs. Light goes with a bundle's area, so its pupil fraction is the square root of the
+`cornerLight` criterion with a 12.5% margin: 0.15 for the default 0.02. A bundle as wide as the
+gate's (`offAxisPupil`) grew the rims until the elements' edges turned negative. On a full-frame
+Cooke-style 40mm that alone put 2e7 of edge cost on a lens whose other terms came to about 20, and
+the optimiser gave up its spots to remove it.
 
-The term adds about 20% to an evaluation of a lens that covers, and makes one that does not take two
-to five times as long.
+The term adds about 20% to an evaluation of a lens that covers, and makes one that does not take five
+to ten times as long.
 
 The image circle a lens ships with is the spec's `meta.imageCircle` if that is no larger than its
 frame's diagonal (`meta.frame`, else `gate`; 0.5% is allowed for rounding). A larger one is replaced
@@ -208,7 +221,21 @@ pushed only as hard as it has to be. A heavy weight from the start traded image 
 band: in the calibration, a length weight of 10 brought length in and made every spot five times
 larger.
 
-`--verbose` prints each solve's evaluations, cost and the constraints it ended outside.
+No weight grows past 100 times its spec value. The `efl`, `squeeze`, `fnum` and `focus` weights grow
+with the most grown constraint: when they stayed behind, a solve could meet its coverage by
+drifting from 35 mm to 53 mm. A stage is undone, and the solve ends with the lens the stage began
+with, when it ends with
+
+- a first-order target outside `--check`'s tolerance and further off than it began, or
+- its worst spot over 1.5 times what it began with and over `spotMax`.
+
+#### The solve log
+
+Each solve prints one line to stderr: its evaluations and their cap, the lenses it traced (the
+derivatives take one per variable), the time, why it stopped, its cost, what each term contributes
+to that under the stage's weights, and the constraints it ended outside. A solve stops when neither
+the cost nor the variables change by more than 1e-7 of themselves. `--verbose` adds a line per
+iteration, on stdout.
 
 ### Compose mode
 
@@ -255,6 +282,16 @@ with power in that meridian. Only the surfaces and kinds listed in `variables` c
 A surface with a `conic` or `asphere` variable becomes `EVENASPH`, as a `STANDARD` surface traces as
 a sphere whatever its conic; it must be `STANDARD` or `EVENASPH` to begin with. These variables work
 in compose mode too, numbered in the working system.
+
+### Restarting
+
+`"start": "<lens.zmx>"` makes an `optimise` spec go on from an earlier output of the same spec, or
+from a partial file. The lens is taken as it is: it is not scaled, and neither `topology` nor `glass`
+is applied to it. There is no glass phase, even if `variables.glass` is given. It must have the
+seed's surfaces, as the spec's surface numbers apply to it. `seed` stays required: `--check` compares
+spots with it, and `holdSag` holds the start to its sag.
+
+With `"maxEvaluations": 0` a restart only sizes the rims and the stop again.
 
 ### Per-surface glass
 
@@ -322,7 +359,7 @@ prints both lenses' measures and their differences. Each calibration spec takes 
 on the dev host, so they are run by hand:
 
 ```
-python3 tools/optics/reconstruct/reconstruct.py tools/optics/reconstruct/specs/calibration/<spec>.json --out /tmp/<spec>.zmx --check --verbose
+python3 tools/optics/reconstruct/reconstruct.py tools/optics/reconstruct/specs/calibration/<spec>.json --out /tmp/<spec>.zmx --check
 ```
 
 `tests/test_calibration.py` assembles the Cooke compose from its seeds without optimising (about

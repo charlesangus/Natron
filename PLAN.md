@@ -1087,7 +1087,7 @@ future core work has solid ground to build on.
 | M1025 | Bake Node Look As OCIO View | todo | M1024 |  | E33 | F64 |  | [M1025-bake-node-look-as-ocio-view.md](PLAN/MILESTONES/M1025-bake-node-look-as-ocio-view.md) |
 | M1026 | Print Preview And Soft Proof | todo | M951, M1017, M1027, M1029, M1032 |  | E33 | F64 |  | [M1026-print-preview-and-soft-proof.md](PLAN/MILESTONES/M1026-print-preview-and-soft-proof.md) |
 | M1027 | Exports Apply Viewer Process | todo | M1017, M950 |  | E33 |  |  | [M1027-exports-apply-viewer-process.md](PLAN/MILESTONES/M1027-exports-apply-viewer-process.md) |
-| M1028 | ICC Engine | doing | M951 | natron-executor-networked-1 | E33 | F64 |  | [M1028-icc-engine.md](PLAN/MILESTONES/M1028-icc-engine.md) |
+| M1028 | ICC Engine | done | M951 | natron-executor-networked-1 | E33 | F64 |  | [M1028-icc-engine.md](PLAN/MILESTONES/M1028-icc-engine.md) |
 | M1029 | Monitor Profiles | todo | M1028 |  | E33 | F64 |  | [M1029-monitor-profiles.md](PLAN/MILESTONES/M1029-monitor-profiles.md) |
 | M1030 | Embed Profiles In Photo Exports | todo | M1028, M689 |  | E29 | F64 |  | [M1030-embed-profiles-in-photo-exports.md](PLAN/MILESTONES/M1030-embed-profiles-in-photo-exports.md) |
 | M1031 | Output Recipes | todo | M1028 |  | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |

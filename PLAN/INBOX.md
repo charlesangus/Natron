@@ -112,3 +112,7 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: M906
 - USDRenderMoonRayTest (abort) failed in the main pass (115 s), passed on rerun.
 - USDTexturePaintPrepareTest (300 s) and USDTexturePaintTest (600 s) timed out in the main pass, passed on rerun (330 s). Main's CI 51478804851 passes them at 193/300 s and 490/600 s, so both run close to their limits under debug; consider raising the timeouts or slimming the tests (F11 - Texture Painting).
+
+### 2026-12-24T07:17:17-05:00 — info
+- refs: none
+- Flaky tests, all passed on the serial retry in PR CI for M1028 - ICC Engine (run 51540251591, debug, 7f3e5aa3ff), which touches no USD code: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again (second run in one day, also in run 51516316964); USDTexturePaintPrepareTest timed out (BaseReadFromResidentTilesMatchesTheFile had failed at 19 s); USDTexturePaintTest timed out. For the current flakes milestone.

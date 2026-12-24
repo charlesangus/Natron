@@ -131,6 +131,24 @@ bool computeGeoHandleValues(const GeoNodeHandle& handle,
                             std::vector<GeoHandleKnobValue>* values);
 
 /**
+ * @brief Whether geoHandleWorldValues() can write a turn: the rings turn about their axes as
+ * given and each writes one angle.
+ **/
+bool geoHandleTurnsFreely(const GeoNodeHandle& handle);
+
+/**
+ * @brief The knob values that move what @p handle places by @p delta, a rigid change in world
+ * space, from the values the handle was read with: the translate parts carry the frame's origin
+ * where @p delta takes it, and the rotate parts take @p delta's turn when geoHandleTurnsFreely(),
+ * the turn being left out otherwise. With @p pivotMode, the pivot moves by @p delta's translation
+ * and nothing turns. False when nothing is written.
+ **/
+bool geoHandleWorldValues(const GeoNodeHandle& handle,
+                          bool pivotMode,
+                          const GeoMatrix4& delta,
+                          std::vector<GeoHandleKnobValue>* values);
+
+/**
  * @brief @p handle with its frame moved to @p origin, as a pivot move there would put it: the
  * pivot moves and the translate takes up the move, so the geometry stays put. @p values gets the
  * knob values of that move, which @p recentred reads as its starting values. False, writing

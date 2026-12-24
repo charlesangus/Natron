@@ -298,6 +298,8 @@ SceneToolBar::makeSnapButton()
             menu->addSeparator();
             menu->addActions(actions.mid(1));
             menu->addSeparator();
+            _viewport->addSnapTargetActions(menu);
+            menu->addSeparator();
         }
         if (SettingsPtr settings = appPTR->getCurrentSettings()) {
             const double values[] = { settings->getViewer3DSnapTranslateStep(), settings->getViewer3DSnapRotateStep(), settings->getViewer3DSnapScaleStep() };

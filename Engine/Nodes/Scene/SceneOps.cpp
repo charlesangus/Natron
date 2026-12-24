@@ -56,6 +56,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
@@ -691,6 +692,39 @@ getLayers(const ScenePayload& payload)
     std::reverse(layers.begin(), layers.end());
 
     return layers;
+}
+
+ScenePayload
+withGeometryLayer(const ScenePayload& payload,
+                  bool openLayer,
+                  bool* layerStaged,
+                  std::string* error)
+{
+    const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
+    const std::shared_ptr<const GeoMaterialAssignment>& binding = payload.getGeometryBinding();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>()).withGeometryBinding(std::shared_ptr<const GeoMaterialAssignment>());
+    ScenePayload geometryLayer;
+    if (geometry) {
+        if (!openLayer) {
+            geometry->closeLayer();
+        } else if (!geometry->openLayer(&geometryLayer, error)) {
+            geometryLayer = ScenePayload();
+            if (error && error->empty()) {
+                *error = "The viewer could not open its geometry layer.";
+            }
+        }
+    }
+    for (const SceneLayerEntry& entry : getLayers(geometryLayer)) {
+        base = appendEntry(base, entry);
+    }
+    if (openLayer && binding && binding->overs) {
+        base = appendEntry(base, *binding->overs);
+    }
+    if (layerStaged) {
+        *layerStaged = !geometryLayer.isEmpty();
+    }
+
+    return base;
 }
 
 ScenePayload

@@ -416,6 +416,16 @@ struct GpuPrepareArgs {
     }
 };
 
+// A member's own check of what its device work did: any non-zero one of the first `words` 32-bit words of status, once
+// the member's work is done, rejects the region's result.
+struct GpuResultCheck {
+    const gpu::GpuBuffer* status;
+    unsigned int words;
+    std::string reason;
+    // Null when the member wants no word of the rejection; see GpuRenderArgs::rejectResultIfSet().
+    std::function<void()> onReject;
+};
+
 struct GpuRenderArgs {
     GpuQuery query;
     RectI outputRect;
@@ -455,6 +465,10 @@ struct GpuRenderArgs {
     // What the member's prepareGpu() returned for this run, the same for every strip; null when it returned nothing.
     std::shared_ptr<const void> prepared;
 
+    // Where rejectResultIfSet() adds to; the caller's, so that copies of the args share it. Null when the caller reads
+    // no check back.
+    std::vector<GpuResultCheck>* resultChecks;
+
     explicit GpuRenderArgs(gpu::GpuRecordContext& ctx)
         : query()
         , outputRect()
@@ -469,7 +483,38 @@ struct GpuRenderArgs {
         , recordScope(&ctx)
         , refinement()
         , prepared()
+        , resultChecks(nullptr)
     {
+    }
+
+    /**
+     * @brief Has the engine read the first `words` 32-bit words of status back once the work recorded by this
+     * renderGpu() is done. When any is not zero, nothing the region rendered is used: the whole region renders on the
+     * CPU, counted in RenderStats under reason. The words must be written on every path, so clear them first, and
+     * status must last as long as the context, as its scratch() buffers do. An aborted frame and a lost device take
+     * precedence. False when nobody would read them back: the caller must then fail rather than show an unchecked
+     * result.
+     *
+     * onReject, when given, is called once when this member's own check rejects the result, and not when another
+     * member's check does, nor when the frame is aborted or the device is lost. It is called on the thread that runs
+     * the region, after every submission of the run has been waited for and before the region's CPU fallback starts,
+     * so it must return at once: it must not block, take a lock another render holds while it waits, or render. It is
+     * copied into the run and may be called after renderGpu() has returned, so what it captures must be owned by the
+     * callback itself (a shared_ptr, a value), never a reference to the args, the effect or the stack. If a member's
+     * several strips or segments all reject, it is called for the first of them only; it is never called twice for
+     * one member of one run. A member that passes none pays nothing for it.
+     **/
+    bool rejectResultIfSet(const gpu::GpuBuffer& status,
+                           unsigned int words,
+                           const std::string& reason,
+                           std::function<void()> onReject = std::function<void()>()) const WARN_UNUSED_RETURN
+    {
+        if (!resultChecks) {
+            return false;
+        }
+        resultChecks->push_back(GpuResultCheck { &status, words, reason, std::move(onReject) });
+
+        return true;
     }
 
     /**

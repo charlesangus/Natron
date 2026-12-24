@@ -1487,6 +1487,51 @@ Settings::initializeKnobsViewers()
     _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
     _viewer3DSnapScaleStep->setDisplayMaximum(1.);
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
+    _viewer3DSnapTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Snap Target"));
+    _viewer3DSnapTarget->setName("viewer3DSnapTarget");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("none", "None", tr("Moves snap only as the Viewer 3D Snap Mode says.").toStdString()));
+        entries.push_back(ChoiceOption("surface", "Surface", tr("A move lands on the drawn surface under the pointer.").toStdString()));
+        entries.push_back(ChoiceOption("vertex", "Vertex", tr("A move lands on the drawn mesh point nearest the pointer, within 10 pixels. Instances are not landed on.").toStdString()));
+        entries.push_back(ChoiceOption("edge", "Edge", tr("A move lands on the nearest point of the drawn mesh edge nearest the pointer, within 10 pixels. Instances are not landed on.").toStdString()));
+        _viewer3DSnapTarget->populateChoices(entries);
+    }
+    _viewer3DSnapTarget->setHintToolTip(tr("What of the scene's drawn geometry moves of the 3D view's transform handles land on while snapping is on. "
+                                           "The moved objects' Viewer 3D Snap Contact point goes there; an arrow keeps the move along its axis. "
+                                           "The moved objects themselves are never landed on, and Vertex and Edge pass over point instances. Where there is nothing to land on, a move snaps to the grid "
+                                           "if the Viewer 3D Snap Mode is Grid, and is free otherwise. Turns and scales are not affected."));
+    _viewersTab->addKnob(_viewer3DSnapTarget);
+    _viewer3DSnapAlignToNormal = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Snap Align To Normal"));
+    _viewer3DSnapAlignToNormal->setName("viewer3DSnapAlignToNormal");
+    _viewer3DSnapAlignToNormal->setHintToolTip(tr("Whether a move landing on a surface also turns the moved objects, about the landed point, so their "
+                                                  "Viewer 3D Snap Up Axis follows the surface's normal there. The shortest turn that does so is taken, "
+                                                  "which keeps their heading about the normal."));
+    _viewersTab->addKnob(_viewer3DSnapAlignToNormal);
+    _viewer3DSnapUpAxis = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Snap Up Axis"));
+    _viewer3DSnapUpAxis->setName("viewer3DSnapUpAxis");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("x", "X", ""));
+        entries.push_back(ChoiceOption("y", "Y", ""));
+        entries.push_back(ChoiceOption("z", "Z", ""));
+        _viewer3DSnapUpAxis->populateChoices(entries);
+    }
+    _viewer3DSnapUpAxis->setHintToolTip(tr("The axis of the moved objects, in their own space, that is their up: the bounds bottom is "
+                                           "taken along it, and Viewer 3D Snap Align To Normal turns it onto the normal."));
+    _viewersTab->addKnob(_viewer3DSnapUpAxis);
+    _viewer3DSnapContact = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Snap Contact"));
+    _viewer3DSnapContact->setName("viewer3DSnapContact");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("boundsBottom", "Bounds Bottom", tr("The middle of the bottom of the moved objects' combined bounds, "
+                                                                           "along their up axis.")
+                                                                            .toStdString()));
+        entries.push_back(ChoiceOption("pivot", "Pivot", tr("The handles' pivot.").toStdString()));
+        _viewer3DSnapContact->populateChoices(entries);
+    }
+    _viewer3DSnapContact->setHintToolTip(tr("The point of the moved objects that lands on what a move snaps to."));
+    _viewersTab->addKnob(_viewer3DSnapContact);
     _viewer3DSelectionLevel = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Selection Level"));
     _viewer3DSelectionLevel->setName("viewer3DSelectionLevel");
     {
@@ -2250,6 +2295,10 @@ Settings::setDefaultValues()
     _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewer3DSnapTarget->setDefaultValue((int)eViewer3DSnapTargetNone);
+    _viewer3DSnapAlignToNormal->setDefaultValue(false);
+    _viewer3DSnapUpAxis->setDefaultValue(1);
+    _viewer3DSnapContact->setDefaultValue((int)eViewer3DSnapContactBoundsBottom);
     _viewer3DSelectionLevel->setDefaultValue((int)eViewer3DSelectionLevelPrims);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
@@ -3274,6 +3323,58 @@ Settings::setViewer3DSnapScaleStep(double step)
 {
     _viewer3DSnapScaleStep->setValue(step);
     saveSetting(_viewer3DSnapScaleStep.get());
+}
+
+Settings::Viewer3DSnapTargetEnum
+Settings::getViewer3DSnapTarget() const
+{
+    return (Viewer3DSnapTargetEnum)_viewer3DSnapTarget->getValue();
+}
+
+void
+Settings::setViewer3DSnapTarget(Viewer3DSnapTargetEnum target)
+{
+    _viewer3DSnapTarget->setValue((int)target);
+    saveSetting(_viewer3DSnapTarget.get());
+}
+
+bool
+Settings::getViewer3DSnapAlignToNormal() const
+{
+    return _viewer3DSnapAlignToNormal->getValue();
+}
+
+void
+Settings::setViewer3DSnapAlignToNormal(bool align)
+{
+    _viewer3DSnapAlignToNormal->setValue(align);
+    saveSetting(_viewer3DSnapAlignToNormal.get());
+}
+
+int
+Settings::getViewer3DSnapUpAxis() const
+{
+    return std::clamp(_viewer3DSnapUpAxis->getValue(), 0, 2);
+}
+
+void
+Settings::setViewer3DSnapUpAxis(int axis)
+{
+    _viewer3DSnapUpAxis->setValue(std::clamp(axis, 0, 2));
+    saveSetting(_viewer3DSnapUpAxis.get());
+}
+
+Settings::Viewer3DSnapContactEnum
+Settings::getViewer3DSnapContact() const
+{
+    return (Viewer3DSnapContactEnum)_viewer3DSnapContact->getValue();
+}
+
+void
+Settings::setViewer3DSnapContact(Viewer3DSnapContactEnum contact)
+{
+    _viewer3DSnapContact->setValue((int)contact);
+    saveSetting(_viewer3DSnapContact.get());
 }
 
 Settings::Viewer3DSelectionLevelEnum

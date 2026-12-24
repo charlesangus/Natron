@@ -32,12 +32,15 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string_view>
 #include <utility>
 
 #include "Global/Macros.h"
+
+#include "Engine/Kernel/KernelRunner.h"
 
 // The gradient tables of Engine/Noise.cpp, which the GPU noise must use too.
 namespace {
@@ -631,6 +634,8 @@ private:
     bool addBindings();
     bool emitInstruction(std::uint32_t index, std::string& out);
     bool emitCall(std::uint32_t index, const KernelInstruction& in, std::string& out);
+    bool emitTargetCall(const KernelInstruction& in, const KernelProgramFunction& fn, std::span<const KernelOperand> res,
+                        std::span<const KernelOperand> args, std::string& out);
     bool emitCoreCall(const KernelProgramFunction& fn, std::span<const KernelOperand> res,
                       std::span<const KernelOperand> args, std::string& out);
     bool emitFullNoise(bool toVector, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
@@ -691,6 +696,8 @@ Generator::addBindings()
                 KernelGpuColumn c;
                 c.bank = bank;
                 c.reg = o.reg;
+                c.binding = std::int32_t(bi);
+                c.component = std::uint32_t(k);
                 _plan.columns.push_back(c);
             }
             KernelGpuColumn& c = _plan.columns[found->second];
@@ -971,6 +978,49 @@ Generator::emitCurlNoise(std::span<const KernelOperand> res, std::span<const Ker
 }
 
 bool
+Generator::emitTargetCall(const KernelInstruction& in, const KernelProgramFunction& fn, std::span<const KernelOperand> res,
+                          std::span<const KernelOperand> args, std::string& out)
+{
+    const std::string& name = fn.signature.name;
+    KernelGpuCall call { _program, in, fn, {}, {} };
+    for (const KernelOperand& o : res) {
+        if (!validOperand(o)) {
+            return fail(name + "() returns a value with no GPU form", name);
+        }
+        call.results.push_back(operandName(o));
+    }
+    for (const KernelOperand& o : args) {
+        KernelGpuArgument a;
+        if (o.bank == KernelBank::eArray) {
+            return fail(name + "() takes an array, which has no GPU form", name);
+        }
+        if (o.bank == KernelBank::eString) {
+            if (const std::string* text = kernelConstantString(_program, o)) {
+                a.literal.type = KernelBaseType::eString;
+                a.literal.text = *text;
+            }
+        } else if (!validOperand(o)) {
+            return malformed();
+        } else {
+            a.name = operandName(o);
+            if (const std::optional<std::int32_t> i = kernelConstantInt(_program, o)) {
+                a.literal.type = KernelBaseType::eInt;
+                a.literal.intValue = *i;
+            } else if (const std::optional<float> f = kernelConstantFloat(_program, o)) {
+                a.literal.type = KernelBaseType::eFloat;
+                a.literal.floatValue = *f;
+            }
+        }
+        call.arguments.push_back(std::move(a));
+    }
+    std::string why;
+    if (!_target.callText(call, out, &why)) {
+        return fail(name + "()" + (why.empty() ? std::string(" has no GPU form") : ": " + why), name);
+    }
+    return true;
+}
+
+bool
 Generator::emitCall(std::uint32_t index, const KernelInstruction& in, std::string& out)
 {
     if (in.imm < 0 || std::size_t(in.imm) >= _program.functions.size() || !validI(in.a)) {
@@ -991,8 +1041,16 @@ Generator::emitCall(std::uint32_t index, const KernelInstruction& in, std::strin
             return false;
         }
     } else {
-        if (_target.functionForm(fn) != KernelGpuForm::eUniform) {
+        const KernelGpuForm form = _target.functionForm(fn);
+        if (form == KernelGpuForm::eUnsupported) {
             return fail(fn.signature.name + "() has no GPU form", fn.signature.name);
+        }
+        if (form == KernelGpuForm::ePerElement) {
+            if (!emitTargetCall(in, fn, res, args, call)) {
+                return false;
+            }
+            out += "if (" + ir(in.a) + " != 0) {\n" + call + "}\n";
+            return true;
         }
         for (std::size_t k = 0; k < res.size(); ++k) {
             if (!validOperand(res[k])) {
@@ -1310,11 +1368,11 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
     std::string s = "#version 460\n"
                     "layout(local_size_x = "
         + std::to_string(kKernelGpuGroupSize)
-        + ") in;\n"
-          "layout(std430, set = 0, binding = 0) buffer Data { uint w[]; } data;\n"
-          "layout(std430, set = 0, binding = 1) readonly buffer Uniforms { uint w[]; } uni;\n"
+        + ") in;\n" + _target.bufferDeclarations()
+        + "layout(std430, set = 0, binding = 1) readonly buffer Uniforms { uint w[]; } uni;\n"
           "layout(std430, set = 0, binding = 2) buffer Status { uint runaway; } status;\n"
-          "layout(push_constant) uniform Push { uint first; uint count; uint stride; uint jumpBudget; } push;\n";
+          "layout(push_constant) uniform Push { uint first; uint count; uint stride; uint jumpBudget; "
+        + _target.pushMembers() + "} push;\n";
     s += kBasePrelude;
     if (_rand) {
         s += kRandPrelude;
@@ -1343,7 +1401,8 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
     if (_quaternion) {
         s += kQuaternionPrelude;
     }
-    s += "\nvoid main()\n{\nuint e = push.first + gl_GlobalInvocationID.x;\nif (e >= push.count) {\nreturn;\n}\n";
+    s += _target.helperFunctions();
+    s += "\nvoid main()\n{\n" + _target.mainHead();
     for (std::int32_t r = 0; r < _program.floatRegisters; ++r) {
         s += "precise float " + fr(r) + " = 0.0;\n";
     }
@@ -1356,8 +1415,7 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
         if (!col.load) {
             continue;
         }
-        const std::string word = "data.w[" + std::to_string(c) + "u * push.stride + e]";
-        s += col.bank == KernelBank::eInt ? ir(col.reg) + " = int(" + word + ");\n" : fr(col.reg) + " = uintBitsToFloat(" + word + ");\n";
+        s += operandName({ col.bank, col.reg }) + " = " + _target.loadValue(c, col, _program.bindings[std::size_t(col.binding)]) + ";\n";
     }
     for (std::size_t k = 0; k < _plan.uniforms.size(); ++k) {
         const KernelGpuUniform& u = _plan.uniforms[k];
@@ -1373,8 +1431,7 @@ Generator::assemble(const std::string& prologue, const std::string& body) const
         if (!col.store) {
             continue;
         }
-        const std::string word = "data.w[" + std::to_string(c) + "u * push.stride + e]";
-        s += word + " = " + (col.bank == KernelBank::eInt ? "uint(" + ir(col.reg) + ")" : "floatBitsToUint(" + fr(col.reg) + ")") + ";\n";
+        s += _target.storeStatement(c, col, _program.bindings[std::size_t(col.binding)], operandName({ col.bank, col.reg }));
     }
     s += "}\n";
     return s;
@@ -1403,7 +1460,56 @@ Generator::run()
     _plan.source = assemble(prologue, body);
 }
 
+std::string
+dataWord(std::size_t column)
+{
+    return "data.w[" + std::to_string(column) + "u * push.stride + e]";
+}
+
 } // namespace
+
+std::string
+KernelGpuTarget::bufferDeclarations() const
+{
+    return "layout(std430, set = 0, binding = 0) buffer Data { uint w[]; } data;\n";
+}
+
+std::string
+KernelGpuTarget::pushMembers() const
+{
+    return std::string();
+}
+
+std::string
+KernelGpuTarget::helperFunctions() const
+{
+    return std::string();
+}
+
+std::string
+KernelGpuTarget::mainHead() const
+{
+    return "uint e = push.first + gl_GlobalInvocationID.x;\nif (e >= push.count) {\nreturn;\n}\n";
+}
+
+std::string
+KernelGpuTarget::loadValue(std::size_t index, const KernelGpuColumn& column, const KernelProgramBinding& /*binding*/) const
+{
+    return (column.bank == KernelBank::eInt ? "int(" : "uintBitsToFloat(") + dataWord(index) + ")";
+}
+
+std::string
+KernelGpuTarget::storeStatement(std::size_t index, const KernelGpuColumn& column, const KernelProgramBinding& /*binding*/,
+                                const std::string& value) const
+{
+    return dataWord(index) + " = " + (column.bank == KernelBank::eInt ? "uint(" : "floatBitsToUint(") + value + ");\n";
+}
+
+bool
+KernelGpuTarget::callText(const KernelGpuCall& /*call*/, std::string& /*out*/, std::string* /*why*/) const
+{
+    return false;
+}
 
 KernelGpuPlan
 kernelGpuPlan(const KernelProgram& program, const KernelGpuTarget& target)

@@ -781,6 +781,71 @@ namespace {
 
         return false;
     } // computeRawDragChange
+
+    // The move of a translate or plane handle that lands snap.contact on snap.target, and the
+    // turn to its normal; false for other handles or no target.
+    bool
+    snapToTarget(const Frame& frame,
+                 int handle,
+                 const SnapSettings& snap,
+                 double* change,
+                 double* second,
+                 SnapResult* result)
+    {
+        if ((snap.target.kind == eSnapTargetNone) || !isHandle(handle)) {
+            return false;
+        }
+        const int axis = getHandleAxis(handle);
+        const GfVec3d wanted = snap.target.point - snap.contact;
+        GfVec3d move;
+        switch (getHandleKind(handle)) {
+        case eHandleKindTranslate: {
+            const GfVec3d& direction = frame.axes[axis];
+            const double length2 = GfDot(direction, direction);
+            if (!(length2 > 0.)) {
+                return false;
+            }
+            const double along = GfDot(wanted, direction) / length2;
+            move = direction * along;
+            *change = along;
+            break;
+        }
+        case eHandleKindPlane: {
+            if (!second) {
+                return false;
+            }
+            double u = 0., v = 0.;
+            if (!solveInPlane(frame.axes[getPlaneFirstAxis(axis)], frame.axes[getPlaneSecondAxis(axis)], wanted, &u, &v)) {
+                return false;
+            }
+            move = wanted;
+            *change = u;
+            *second = v;
+            break;
+        }
+        default:
+            return false;
+        }
+        GfMatrix4d delta(1.);
+        delta.SetTranslate(move);
+        const GfVec3d up = snap.up.GetNormalized();
+        const GfVec3d normal = snap.target.normal.GetNormalized();
+        if (snap.alignToNormal && (snap.target.kind == eSnapTargetSurface) && (up.GetLength() > 0.5) && (normal.GetLength() > 0.5)) {
+            // The shortest turn taking up to the normal keeps the objects' heading about it.
+            const GfVec3d landed = snap.contact + move;
+            GfMatrix4d toOrigin(1.), turn(1.), back(1.);
+            toOrigin.SetTranslate(-landed);
+            turn.SetRotate(GfRotation(up, normal));
+            back.SetTranslate(landed);
+            delta = delta * toOrigin * turn * back;
+        }
+        if (result) {
+            result->snapped = true;
+            result->delta = delta;
+        }
+
+        return true;
+    }
 } // anonymous namespace
 
 bool
@@ -792,8 +857,15 @@ computeDragChange(const View& view,
                   double* change,
                   double* second,
                   const SnapSettings& snap,
-                  RotateTrack* track)
+                  RotateTrack* track,
+                  SnapResult* result)
 {
+    if (result) {
+        *result = SnapResult();
+    }
+    if (snapToTarget(frame, handle, snap, change, second, result)) {
+        return true;
+    }
     if (!computeRawDragChange(view, frame, handle, pressPixel, pixel, change, second)) {
         return false;
     }

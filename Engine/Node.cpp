@@ -78,6 +78,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
+#include "Engine/GPUContextPool.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
 #include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
@@ -115,6 +116,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Timer.h"
 #include "Engine/TrackMarker.h"
@@ -534,19 +536,12 @@ Node::getCurrentOpenGLRenderSupport() const
         }
     }
 
-    if (!getApp()->getProject()->isGPURenderingEnabledInProject()) {
+    if (!appPTR->getGPUContextPool()->isRenderingEnabled()) {
         return ePluginOpenGLRenderSupportNone;
     }
 
-    // Ok still turned on, check the value of the opengl support knob in the Node page
-    KnobChoicePtr openglSupportKnob = _imp->openglRenderingEnabledKnob.lock();
-    if (openglSupportKnob) {
-        int index = openglSupportKnob->getValue();
-        if (index == 1) {
-            return ePluginOpenGLRenderSupportNone;
-        } else if (index == 2 && getApp()->isBackground()) {
-            return ePluginOpenGLRenderSupportNone;
-        }
+    if (getEffectiveExecution() == eExecutionCpu) {
+        return ePluginOpenGLRenderSupportNone;
     }
 
     // Descriptor returned that it supported OpenGL, let's see if it turned off/on in the instance the OpenGL rendering
@@ -1022,6 +1017,20 @@ Node::getStoredBaseContentHash() const
     QReadLocker l(&_imp->contentHashMutex);
 
     return _imp->baseContentHash;
+}
+
+U64
+Node::computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const
+{
+    if (!_imp->effect) {
+        return 0;
+    }
+    (void)getContentHash();
+    HashInputs inputs;
+    getHashInputs(&inputs);
+    HashComputeScope computing;
+
+    return computeContentHash(0, inputs, &inputHash);
 }
 
 bool
@@ -1891,6 +1900,7 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         }
     }
     effect->appendExtraHashDependents(dependents);
+    appendOffGraphViewers(dependents);
     getHashLeafDependents(dependents, leaves);
 }
 
@@ -4378,6 +4388,30 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->forceCaching = fCaching;
     settingsPage->addKnob(fCaching);
 
+    if (!isEffectViewer() && !dynamic_cast<Backdrop*>(_imp->effect.get())) {
+        const DataKindEnum outputKind = _imp->effect->getOutputDataKind();
+        if (isEffectGroup() || (outputKind == eDataKindImage) || (outputKind == eDataKindRaw)) {
+            KnobChoicePtr execution = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("Execution"), 1, false);
+            execution->setName("execution");
+            std::vector<ChoiceOption> executionOptions;
+            executionOptions.push_back(ChoiceOption("auto", "Auto", ""));
+            executionOptions.push_back(ChoiceOption("cpu", "CPU", ""));
+            executionOptions.push_back(ChoiceOption("gpu", "GPU", ""));
+            execution->populateChoices(executionOptions);
+            execution->setDefaultValue(eExecutionAuto);
+            execution->setHashExempt(true);
+            execution->setAnimationEnabled(false);
+            execution->setIsPersistent(true);
+            execution->setEvaluateOnChange(false);
+            execution->setHintToolTip(tr("Where this node renders. Auto lets placement decide from the node's cost and its neighbours. "
+                                         "CPU keeps it on the CPU. GPU sends it to the GPU even when its region is small; when it "
+                                         "cannot run there it renders on the CPU and the node graph shows why. Inside a Group, "
+                                         "Auto takes the Group's setting."));
+            _imp->executionKnob = execution;
+            settingsPage->addKnob(execution);
+        }
+    }
+
     KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Preview"), 1, false);
     assert(previewEnabled);
     previewEnabled->setDefaultValue( makePreviewByDefault() );
@@ -4453,29 +4487,6 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
                                               "Outside of this frame range, it behaves as if the Disable parameter is checked"));
     settingsPage->addKnob(enableLifetimeNodeKnob);
     _imp->enableLifeTimeKnob = enableLifetimeNodeKnob;
-
-    PluginOpenGLRenderSupport glSupport = ePluginOpenGLRenderSupportNone;
-    if (_imp->plugin && _imp->plugin->isOpenGLEnabled()) {
-        glSupport = _imp->plugin->getPluginOpenGLRenderSupport();
-    }
-    if (glSupport != ePluginOpenGLRenderSupportNone) {
-        KnobChoicePtr openglRenderingKnob = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("GPU Rendering"), 1, false);
-        assert(openglRenderingKnob);
-        openglRenderingKnob->setAnimationEnabled(false);
-        {
-            std::vector<ChoiceOption> entries;
-            entries.push_back(ChoiceOption("Enabled", "", tr("If a plug-in support GPU rendering, prefer rendering using the GPU if possible.").toStdString() ));
-            entries.push_back(ChoiceOption("Disabled", "", tr("Disable GPU rendering for all plug-ins.").toStdString()));
-            entries.push_back(ChoiceOption("Disabled if background", "", tr("Disable GPU rendering when rendering with NatronRenderer but not in GUI mode.").toStdString()));
-            openglRenderingKnob->populateChoices(entries);
-
-        }
-
-        openglRenderingKnob->setName("enableGPURendering");
-        openglRenderingKnob->setHintToolTip( tr("Select when to activate GPU rendering for this node. Note that if the GPU Rendering parameter in the Project settings is set to disabled then GPU rendering will not be activated regardless of that value.") );
-        settingsPage->addKnob(openglRenderingKnob);
-        _imp->openglRenderingEnabledKnob = openglRenderingKnob;
-    }
 
     KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Param Changed"), 1, false);
     knobChangedCallback->setHintToolTip( tr("Name of a Python function to be called at each  "
@@ -5486,6 +5497,149 @@ Node::isForceCachingEnabled() const
     return b ? b->getValue() : false;
 }
 
+Node::ExecutionEnum
+Node::getExecution() const
+{
+    KnobChoicePtr k = _imp->executionKnob.lock();
+
+    if (!k) {
+        return eExecutionAuto;
+    }
+    const int v = k->getValue();
+
+    return (v == eExecutionCpu) ? eExecutionCpu : ((v == eExecutionGpu) ? eExecutionGpu : eExecutionAuto);
+}
+
+Node::ExecutionEnum
+Node::getEffectiveExecution() const
+{
+    ExecutionEnum own = getExecution();
+
+    if (own != eExecutionAuto) {
+        return own;
+    }
+    NodeCollectionPtr collection = getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        own = groupNode->getExecution();
+        if (own != eExecutionAuto) {
+            return own;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return eExecutionAuto;
+}
+
+namespace {
+
+// Logs each (node, text) the first time it is recorded in the session, so a farm render that falls back says so once.
+void
+noteForcedGpuFallback(const std::string& nodeName,
+                      const std::string& text)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, std::string>> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(std::make_pair(nodeName, text)).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromUtf8("Node %1: %2").arg(QString::fromStdString(nodeName), QString::fromStdString(text));
+}
+
+// Emitted on every enclosing Group so a Group's badge, which summarises its descendants, learns about a change
+// without walking them on each refresh.
+void
+notifyEnclosingGroupsOfForcedGpuFallback(const Node& node)
+{
+    NodeCollectionPtr collection = node.getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        Q_EMIT groupNode->descendantForcedGpuFallbackChanged();
+        collection = groupNode->getGroup();
+    }
+}
+
+} // namespace
+
+void
+Node::setForcedGpuPlacementFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuPlacementFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuPlacementFallback = reason;
+        after = reason.empty() ? _imp->forcedGpuRuntimeFallback : reason;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+void
+Node::setForcedGpuRuntimeFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuRuntimeFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuRuntimeFallback = reason;
+        after = _imp->forcedGpuPlacementFallback.empty() ? reason : _imp->forcedGpuPlacementFallback;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+std::string
+Node::getForcedGpuFallbackText() const
+{
+    std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+    const std::string& reason = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+
+    return reason.empty() ? std::string() : ("forced GPU, ran CPU: " + reason);
+}
+
+void
+Node::clearForcedGpuFallbacksUnlessGpu()
+{
+    if (getEffectiveExecution() != eExecutionGpu) {
+        setForcedGpuPlacementFallback(std::string());
+        setForcedGpuRuntimeFallback(std::string());
+    }
+}
+
 void
 Node::onSetSupportRenderScaleMaybeSet(int support)
 {
@@ -5586,6 +5740,7 @@ walkDownstreamUntil(const Node* start,
         return;
     }
     start->appendOutputsWithGroupRedirection(&outputs);
+    start->appendOffGraphViewers(&outputs);
     stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     while (!stack.empty()) {
         NodePtr node = std::move(stack.back());
@@ -5600,6 +5755,7 @@ walkDownstreamUntil(const Node* start,
         }
         outputs.clear();
         node->appendOutputsWithGroupRedirection(&outputs);
+        node->appendOffGraphViewers(&outputs);
         stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     }
 }
@@ -5970,8 +6126,62 @@ Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* o
 bool
 Node::couldReachConnectedViewer() const
 {
-    // A walk downstream of any other node reaches a viewer only through that viewer's inputs.
-    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected();
+    // A walk downstream of any other node reaches a viewer only through that viewer's inputs, or
+    // through a node one shows off the graph.
+    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected() || _imp->hasOffGraphViewers.load();
+}
+
+void
+Node::addOffGraphViewer(const NodePtr& viewer)
+{
+    if (!viewer) {
+        return;
+    }
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    for (const NodeWPtr& registered : _imp->offGraphViewers) {
+        if (registered.lock() == viewer) {
+            return;
+        }
+    }
+    _imp->offGraphViewers.push_back(viewer);
+    _imp->hasOffGraphViewers.store(true);
+}
+
+void
+Node::removeOffGraphViewer(const Node* viewer)
+{
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    std::vector<NodeWPtr>& viewers = _imp->offGraphViewers;
+    const auto drops = [viewer](const NodeWPtr& registered) {
+        const NodePtr node = registered.lock();
+
+        return !node || (node.get() == viewer);
+    };
+    viewers.erase(std::remove_if(viewers.begin(), viewers.end(), drops), viewers.end());
+    _imp->hasOffGraphViewers.store(!viewers.empty());
+}
+
+void
+Node::appendOffGraphViewers(std::vector<NodePtr>* viewers) const
+{
+    if (!_imp->hasOffGraphViewers.load()) {
+        return;
+    }
+    std::vector<NodePtr> live;
+    {
+        std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+        for (const NodeWPtr& registered : _imp->offGraphViewers) {
+            if (NodePtr node = registered.lock()) {
+                live.push_back(std::move(node));
+            }
+        }
+    }
+    // A deleted viewer stays alive for its undo, out of the graph.
+    for (NodePtr& node : live) {
+        if (node->isActivated()) {
+            viewers->push_back(std::move(node));
+        }
+    }
 }
 
 void
@@ -6152,6 +6362,36 @@ Node::notifyOutputsOfDeletion()
     }
 }
 
+int
+Node::getInputReconnectedOnDelete() const
+{
+    int firstNonOptionalInput = -1;
+    int firstOptionalInput = -1;
+    bool hasOnlyOneInputConnected = false;
+    // guiInputs is only written on the main thread.
+    for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
+        if (!_imp->guiInputs[i].lock()) {
+            continue;
+        }
+        if (!_imp->effect->isInputOptional(i)) {
+            if (firstNonOptionalInput == -1) {
+                firstNonOptionalInput = (int)i;
+                hasOnlyOneInputConnected = true;
+            } else {
+                hasOnlyOneInputConnected = false;
+            }
+        } else if (firstOptionalInput == -1) {
+            firstOptionalInput = (int)i;
+            hasOnlyOneInputConnected = !hasOnlyOneInputConnected;
+        }
+    }
+    if (!hasOnlyOneInputConnected) {
+        return -1;
+    }
+
+    return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
+}
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6293,42 +6533,11 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         }
     }
 
-    ///if the node has 1 non-optional input, attempt to connect the outputs to the input of the current node
-    ///this node is the node the outputs should attempt to connect to
     NodePtr inputToConnectTo;
-    NodePtr firstOptionalInput;
-    int firstNonOptionalInput = -1;
     if (reconnect) {
-        bool hasOnlyOneInputConnected = false;
-
-        ///No need to lock guiInputs is only written to by the mainthread
-        for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
-            NodePtr input = _imp->guiInputs[i].lock();
-            if (input) {
-                if ( !_imp->effect->isInputOptional(i) ) {
-                    if (firstNonOptionalInput == -1) {
-                        firstNonOptionalInput = i;
-                        hasOnlyOneInputConnected = true;
-                    } else {
-                        hasOnlyOneInputConnected = false;
-                    }
-                } else if (!firstOptionalInput) {
-                    firstOptionalInput = input;
-                    if (hasOnlyOneInputConnected) {
-                        hasOnlyOneInputConnected = false;
-                    } else {
-                        hasOnlyOneInputConnected = true;
-                    }
-                }
-            }
-        }
-
-        if (hasOnlyOneInputConnected) {
-            if (firstNonOptionalInput != -1) {
-                inputToConnectTo = getRealGuiInput(firstNonOptionalInput);
-            } else if (firstOptionalInput) {
-                inputToConnectTo = firstOptionalInput;
-            }
+        const int bridged = getInputReconnectedOnDelete();
+        if (bridged != -1) {
+            inputToConnectTo = _imp->effect->isInputOptional(bridged) ? _imp->guiInputs[bridged].lock() : getRealGuiInput(bridged);
         }
     }
     /*Removing this node from the output of all inputs*/
@@ -6459,6 +6668,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         QMutexLocker l(&_imp->activatedMutex);
         _imp->activated = false;
     }
+    if (!beingDestroyed && !getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     if (AppInstancePtr app = getApp()) {
         app->invalidateNodeKeyframeIndicators();
     }
@@ -6470,6 +6682,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     }
     LoopEnd::onGraphChanged();
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeDeactivated();
+    }
 
     ///If the node is a group, deactivate all nodes within the group
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
@@ -6751,7 +6966,13 @@ Node::activate(const std::list<NodePtr> & outputsToRestore,
         group->notifyNodeActivated( shared_from_this() );
     }
     Q_EMIT activated(triggerRender);
+    if (!getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeActivated();
+    }
 
     const bool batchingPython = pythonDeclarationBatchDepth > 0;
     if (batchingPython) {
@@ -9480,6 +9701,19 @@ Node::onEffectKnobValueChanged(KnobI* what,
         if (strKnob) {
             showSublabel(QString::fromUtf8(strKnob->getValue().c_str()));
         }
+    } else if (what == _imp->executionKnob.lock().get()) {
+        // A Group's value is the children's effective one when they are Auto.
+        clearForcedGpuFallbacksUnlessGpu();
+        NodeGroup* groupEffect = dynamic_cast<NodeGroup*>(_imp->effect.get());
+        if (groupEffect) {
+            NodesList descendants;
+            groupEffect->getNodes_recursive(descendants, false);
+            for (const NodePtr& descendant : descendants) {
+                descendant->clearForcedGpuFallbacksUnlessGpu();
+            }
+        }
+        Q_EMIT executionChanged();
+        ViewerInstance::requestGpuPlacementDryRunForEveryViewer();
     } else if (what == _imp->hideInputs.lock().get()) {
         Q_EMIT hideInputsKnobChanged( _imp->hideInputs.lock()->getValue() );
     } else if (_imp->effect->isReader() && (what->getName() == kReadOIIOAvailableViewsKnobName)) {
@@ -9557,9 +9791,7 @@ Node::onEffectKnobValueChanged(KnobI* what,
                 break;
         }
         ssinfo << "</font>";
-        _imp->nodeInfos.lock()->setValue( ssinfo.str() );
-    } else if (what == _imp->openglRenderingEnabledKnob.lock().get()) {
-        // Do nothing. Knob value will be checked in getCurrentOpenGLRenderSupport() calls.
+        _imp->nodeInfos.lock()->setValue(ssinfo.str());
     } else {
         ret = false;
     }
@@ -9611,19 +9843,6 @@ Node::onEffectKnobValueChanged(KnobI* what,
 
     return ret;
 } // Node::onEffectKnobValueChanged
-
-void
-Node::onOpenGLEnabledKnobChangedOnProject(bool activated)
-{
-    KnobChoicePtr k = _imp->openglRenderingEnabledKnob.lock();
-    if (k) {
-        // Make the enable state for the node knob match the
-        // state of the project level GPU rendering state.
-        // This makes it so you can't change node level GPU
-        // rendering state if the project has GPU rendering disabled.
-        k->setAllDimensionsEnabled(activated);
-    }
-}
 
 void
 Node::getReferencedLayerIDs(std::set<std::string>* ids) const
@@ -10393,11 +10612,11 @@ Node::updateEffectLabelKnob(const QString & name)
 bool
 Node::canOthersConnectToThisNode() const
 {
-    if ( dynamic_cast<Backdrop*>( _imp->effect.get() ) ) {
+    if (dynamic_cast<Backdrop*>(_imp->effect.get()) || dynamic_cast<TemplateNode*>(_imp->effect.get())) {
         return false;
-    } else if ( dynamic_cast<GroupOutput*>( _imp->effect.get() ) ) {
+    } else if (dynamic_cast<GroupOutput*>(_imp->effect.get())) {
         return false;
-    } else if ( _imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential) ) {
+    } else if (_imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential)) {
         return false;
     }
     ///In debug mode only allow connections to Writer nodes

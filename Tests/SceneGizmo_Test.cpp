@@ -47,11 +47,13 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
@@ -286,6 +288,125 @@ TEST(SceneGizmo, DragsMapToKnobChanges)
     EXPECT_NEAR(2., change, 1e-6);
 
     EXPECT_FALSE(computeDragChange(view, frame, kNoHandle, PXR_NS::GfVec2d(0.), PXR_NS::GfVec2d(1.), &change));
+}
+
+TEST(SceneGizmo, PlaneDragOntoSurfaceLandsBoundsBottom)
+{
+    const View view = obliqueView();
+    const Frame frame = identityFrame();
+    // A unit box centred at the origin: its bounds bottom is (0, -0.5, 0).
+    SnapSettings snap;
+    snap.mode = eSnapModeGrid;
+    snap.gridSpacing = 1.;
+    snap.target.kind = eSnapTargetSurface;
+    snap.target.point = PXR_NS::GfVec3d(0., 2., 0.);
+    snap.target.normal = PXR_NS::GfVec3d(0., 1., 0.);
+    snap.contact = PXR_NS::GfVec3d(0., -0.5, 0.);
+    double change = 0., second = 0.;
+    SnapResult result;
+
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindPlane, 2), pixelOf(view, PXR_NS::GfVec3d(0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(0.3, 0.2, 0.)), &change, &second, snap, nullptr, &result));
+    ASSERT_TRUE(result.snapped);
+    const PXR_NS::GfVec3d bottom = result.delta.Transform(snap.contact);
+    EXPECT_NEAR(0., bottom[0], 1e-9);
+    EXPECT_NEAR(2., bottom[1], 1e-9);
+    EXPECT_NEAR(0., bottom[2], 1e-9);
+    // Its top stays above it: the move turns nothing without Align To Normal.
+    EXPECT_NEAR(3., result.delta.Transform(PXR_NS::GfVec3d(0., 0.5, 0.))[1], 1e-9);
+    // The plane's own amounts are the in-plane part of the move, along X then Y.
+    EXPECT_NEAR(0., change, 1e-9);
+    EXPECT_NEAR(2.5, second, 1e-9);
+}
+
+TEST(SceneGizmo, AlignToNormalTurnsUpOntoIt)
+{
+    const View view = obliqueView();
+    const Frame frame = identityFrame();
+    const PXR_NS::GfVec3d normal = PXR_NS::GfVec3d(0., 1., 1.).GetNormalized();
+    SnapSettings snap;
+    snap.target.kind = eSnapTargetSurface;
+    snap.target.point = PXR_NS::GfVec3d(1., 2., 3.);
+    snap.target.normal = normal;
+    snap.contact = PXR_NS::GfVec3d(0., -0.5, 0.);
+    snap.alignToNormal = true;
+    double change = 0., second = 0.;
+    SnapResult result;
+
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindPlane, 2), pixelOf(view, PXR_NS::GfVec3d(0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(0.5, 0., 0.)), &change, &second, snap, nullptr, &result));
+    ASSERT_TRUE(result.snapped);
+    const PXR_NS::GfVec3d up = result.delta.TransformDir(PXR_NS::GfVec3d(0., 1., 0.));
+    EXPECT_NEAR(1., up.GetLength(), 1e-9);
+    EXPECT_NEAR(1., PXR_NS::GfDot(up, normal), 1e-9);
+    // The turn is about the landed contact, which stays on the target.
+    const PXR_NS::GfVec3d landed = result.delta.Transform(snap.contact);
+    EXPECT_NEAR(0., (landed - snap.target.point).GetLength(), 1e-9);
+    // The shortest turn is about X here, so X stays as it was.
+    EXPECT_NEAR(0., (result.delta.TransformDir(PXR_NS::GfVec3d(1., 0., 0.)) - PXR_NS::GfVec3d(1., 0., 0.)).GetLength(), 1e-9);
+}
+
+TEST(SceneGizmo, ArrowDragOntoTargetStaysOnItsLine)
+{
+    const View view = obliqueView();
+    const Frame frame = identityFrame();
+    SnapSettings snap;
+    snap.target.kind = eSnapTargetVertex;
+    snap.target.point = PXR_NS::GfVec3d(3., 1., 2.);
+    snap.contact = PXR_NS::GfVec3d(0., -0.5, 0.);
+    snap.alignToNormal = true;
+    double change = 0.;
+    SnapResult result;
+
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindTranslate, 0), pixelOf(view, PXR_NS::GfVec3d(0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)), &change, nullptr, snap, nullptr, &result));
+    ASSERT_TRUE(result.snapped);
+    EXPECT_NEAR(3., change, 1e-9);
+    const PXR_NS::GfVec3d landed = result.delta.Transform(snap.contact);
+    EXPECT_NEAR(0., (landed - PXR_NS::GfVec3d(3., -0.5, 0.)).GetLength(), 1e-9);
+    // A vertex has no normal to turn to.
+    EXPECT_NEAR(0., (result.delta.TransformDir(PXR_NS::GfVec3d(0., 1., 0.)) - PXR_NS::GfVec3d(0., 1., 0.)).GetLength(), 1e-9);
+
+    // An arrow of a doubling space counts the move in its own translate units.
+    PXR_NS::GfMatrix4d doubling;
+    doubling.SetScale(2.);
+    const Frame doubled = computeFrame(doubling, PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_TRUE(computeDragChange(view, doubled, makeHandle(eHandleKindTranslate, 0), pixelOf(view, PXR_NS::GfVec3d(0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)), &change, nullptr, snap, nullptr, &result));
+    EXPECT_NEAR(1.5, change, 1e-9);
+}
+
+TEST(SceneGizmo, SnapTargetLeavesOtherDragsAlone)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    SnapSettings snap;
+    snap.target.kind = eSnapTargetSurface;
+    snap.target.point = PXR_NS::GfVec3d(3., 1., 2.);
+    snap.target.normal = PXR_NS::GfVec3d(1., 0., 0.);
+    snap.alignToNormal = true;
+    double change = 0.;
+    SnapResult result;
+    result.snapped = true;
+
+    // A ring turns as the pointer says, the target unused.
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindRotate, 2), pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(0., 1., 0.)), &change, nullptr, snap, nullptr, &result));
+    EXPECT_FALSE(result.snapped);
+    EXPECT_NEAR(90., change, 1e-6);
+    // So does a box.
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindScale, 0), pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(3., 0., 0.)), &change, nullptr, snap, nullptr, &result));
+    EXPECT_FALSE(result.snapped);
+    EXPECT_NEAR(3., change, 1e-6);
+    // With no target, an arrow falls back to the grid.
+    snap.target = SnapTarget();
+    snap.mode = eSnapModeGrid;
+    snap.gridSpacing = 1.;
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindTranslate, 0), pixelOf(view, PXR_NS::GfVec3d(0., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(1.4, 0., 0.)), &change, nullptr, snap, nullptr, &result));
+    EXPECT_FALSE(result.snapped);
+    EXPECT_NEAR(1., change, 1e-6);
 }
 
 TEST(SceneGizmo, EveryCombinedPartIsPickedAloneWhereItIsAimedAt)
@@ -720,6 +841,9 @@ protected:
 
     void TearDown() override
     {
+        if (_viewport) {
+            _viewport->getRenderer().holdStageForTests(false);
+        }
         _viewport.reset();
         _history.clear();
         _translate.reset();
@@ -747,14 +871,60 @@ protected:
                   _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
         _viewport->setScene(payload, 1., 24.);
-        // The viewport's worker syncs its stage, which the handles are placed from.
+        // The viewport's worker syncs its stage, which the handles are placed from. The load thread
+        // then commits the loads the draw policy asks for under the viewer lock, held exclusively,
+        // and a hit test meanwhile answers busy with no handle, as a press defers.
+        const auto settled = [this]() {
+            return _viewport->isSceneSynced() && !_viewport->isDrawPolicyPending() && !_viewport->getRenderer().hasOutstandingStageLoads();
+        };
         QElapsedTimer timer;
         timer.start();
-        while (!_viewport->isSceneSynced() && (timer.elapsed() < 30000)) {
+        while (!settled() && (timer.elapsed() < 30000)) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         }
         ASSERT_TRUE(_viewport->isSceneSynced());
+        ASSERT_FALSE(_viewport->isDrawPolicyPending());
+        ASSERT_FALSE(_viewport->getRenderer().hasOutstandingStageLoads());
         ASSERT_TRUE(_viewport->getError().isEmpty()) << _viewport->getError().toStdString();
+    }
+
+    // The hit test only try-locks the stage and answers busy while any reader or writer holds it,
+    // which a background reader can do again after the scene has synced.
+    int hitTestUntilNotBusy(const QPointF& press, bool* busy)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        int handle = kNoHandle;
+        do {
+            *busy = false;
+            handle = _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, busy);
+            if (*busy) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+        } while (*busy && (timer.elapsed() < 30000));
+        return handle;
+    }
+
+    // A drag whose press, move or release found the stage held is written once the holder lets go
+    // and the viewport hears of it, an event-loop turn or more after the release.
+    void waitForDeferredInput()
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (_viewport->hasDeferredInput() && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        EXPECT_FALSE(_viewport->hasDeferredInput()) << deferredInputState();
+    }
+
+    // What the viewport made of the last press it deferred, for failure messages.
+    std::string deferredInputState() const
+    {
+        return QString::fromUtf8("deferred %1, last outcome \"%2\", dragged handle %3")
+            .arg(_viewport->property("natronSceneDeferredClicks").toInt())
+            .arg(_viewport->property("natronSceneDeferredClickOutcome").toString())
+            .arg(_viewport->property("natronSceneDraggedHandle").toInt())
+            .toStdString();
     }
 
     QPointF handlePixel(int handle)
@@ -783,19 +953,22 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     EXPECT_EQ(std::string("/Thing"), primPath);
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
-    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+    EXPECT_FALSE(busy);
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    waitForDeferredInput();
 
     // Twenty pixels at the depth of the origin, along X only.
     const double moved = 20. * kPixel;
-    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
     EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
     EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
     // Both moves are one edit.
-    ASSERT_EQ(1, _history.count());
+    ASSERT_EQ(1, _history.count()) << deferredInputState();
 
     // The drag reaches the scene: the prim moves by the dragged amount.
     ScenePayload payload;
@@ -823,10 +996,44 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, again, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, again + QPointF(-10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, again + QPointF(-10., 0.), Qt::LeftButton, Qt::NoButton);
-    EXPECT_EQ(2, _history.count());
+    waitForDeferredInput();
+    EXPECT_EQ(2, _history.count()) << deferredInputState();
     EXPECT_NEAR(10. * kPixel, _translate->getValue(0), 0.1 * moved);
     _history.undo();
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+}
+
+TEST_F(SceneGizmoDragTest, ADragPressedWhileTheStageIsHeldIsStillOneEdit)
+{
+    ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+
+    // Pressed, dragged and released before the holder lets go, as a quick drag under load is.
+    _viewport->getRenderer().holdStageForTests(true);
+    bool busy = false;
+    EXPECT_EQ(kNoHandle, _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, &busy));
+    EXPECT_TRUE(busy);
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    EXPECT_EQ(0, _history.count());
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
+
+    EXPECT_TRUE(_viewport->hasDeferredInput());
+
+    // The hold lets go without a word, so the stage-free wake is what replays the drag.
+    const U64 wakesBefore = _viewport->getRenderer().getStageFreeWakeCount();
+    _viewport->getRenderer().holdStageForTests(false);
+    waitForDeferredInput();
+    EXPECT_GT(_viewport->getRenderer().getStageFreeWakeCount(), wakesBefore);
+    const double moved = 20. * kPixel;
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
+    ASSERT_EQ(1, _history.count()) << deferredInputState();
+    _history.undo();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
 }
 
 TEST_F(SceneGizmoDragTest, AnAnimatedEditKeysTheFrameAndItsUndoRemovesTheKey)
@@ -873,6 +1080,27 @@ TEST_F(SceneGizmoDragTest, OnlyTheNodeHandleToolDrawsTheNodesHandles)
     });
     _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
     EXPECT_EQ(int(SceneTransform::eToolSelect), _viewport->getTransformTool());
+
+    // A paint node's painting is its node handle, which has no transform handles.
+    NodePtr usdPaint = create(PLUGINID_NATRON_USDTEXTUREPAINT);
+    NodePtr geoPaint = create(PLUGINID_NATRON_GEOTEXTUREPAINT);
+    ASSERT_TRUE(usdPaint && geoPaint);
+    EXPECT_TRUE(_viewport->drawsHandleOf(usdPaint));
+    EXPECT_TRUE(_viewport->drawsHandleOf(geoPaint));
+    _viewport->setTransformNodeProvider([usdPaint]() {
+        return usdPaint;
+    });
+    EXPECT_TRUE(_viewport->offersTransformTool(SceneTransform::eToolNodeHandle));
+    _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
+    EXPECT_EQ(int(SceneTransform::eToolNodeHandle), _viewport->getTransformTool());
+    _viewport->refreshTransformHandles();
+    EXPECT_FALSE(_viewport->getRenderer().hasTransformHandles());
+
+    // A USDTexturePaint paints a stage, which geometry is not shown as.
+    _viewport->setGeometryContext(true);
+    EXPECT_FALSE(_viewport->drawsHandleOf(usdPaint));
+    EXPECT_TRUE(_viewport->drawsHandleOf(geoPaint));
+    _viewport->setGeometryContext(false);
 }
 
 TEST_F(SceneGizmoDragTest, NoHandlesWithoutAMatchOrANode)

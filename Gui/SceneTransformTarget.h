@@ -75,10 +75,16 @@ enum PivotEnum {
     ePivotEdited
 };
 
-// A handle drag's change: one value, or for a plane handle the amounts along its two axes.
+/**
+ * @brief A handle drag's change: one value, or for a plane handle the amounts along its two axes.
+ * A drag snapped to the scene's geometry is instead the world change delta (a row-vector matrix,
+ * W -> W * delta), which may turn as well as move.
+ **/
 struct Change {
     double value = 0.;
     double second = 0.;
+    bool snapped = false;
+    double delta[16] = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
 };
 } // namespace SceneTransform
 

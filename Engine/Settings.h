@@ -111,6 +111,20 @@ public:
         eViewer3DSnapModeIncrements
     };
 
+    // What of the scene's drawn geometry a move of the 3D viewer's handles lands on while snapping is on.
+    enum Viewer3DSnapTargetEnum {
+        eViewer3DSnapTargetNone = 0,
+        eViewer3DSnapTargetSurface,
+        eViewer3DSnapTargetVertex,
+        eViewer3DSnapTargetEdge
+    };
+
+    // The point of the moved objects that lands on a snap target.
+    enum Viewer3DSnapContactEnum {
+        eViewer3DSnapContactBoundsBottom = 0,
+        eViewer3DSnapContactPivot
+    };
+
     // What a click or marquee in the 3D viewer selects when it hits an instance of a point instancer.
     enum Viewer3DSelectionLevelEnum {
         // The outermost point instancer drawing the instance hit; any other prim hit itself.
@@ -497,6 +511,16 @@ public:
     void setViewer3DSnapRotateStep(double step);
     double getViewer3DSnapScaleStep() const;
     void setViewer3DSnapScaleStep(double step);
+    // What moves land on, whether they turn to the normal there, the moved objects' up axis (0 for
+    // X, 1 for Y, 2 for Z) and the point of them that lands.
+    Viewer3DSnapTargetEnum getViewer3DSnapTarget() const;
+    void setViewer3DSnapTarget(Viewer3DSnapTargetEnum target);
+    bool getViewer3DSnapAlignToNormal() const;
+    void setViewer3DSnapAlignToNormal(bool align);
+    int getViewer3DSnapUpAxis() const;
+    void setViewer3DSnapUpAxis(int axis);
+    Viewer3DSnapContactEnum getViewer3DSnapContact() const;
+    void setViewer3DSnapContact(Viewer3DSnapContactEnum contact);
     // The setter saves.
     Viewer3DSelectionLevelEnum getViewer3DSelectionLevel() const;
     void setViewer3DSelectionLevel(Viewer3DSelectionLevelEnum level);
@@ -854,6 +878,10 @@ private:
     KnobDoublePtr _viewer3DSnapTranslateStep;
     KnobDoublePtr _viewer3DSnapRotateStep;
     KnobDoublePtr _viewer3DSnapScaleStep;
+    KnobChoicePtr _viewer3DSnapTarget;
+    KnobBoolPtr _viewer3DSnapAlignToNormal;
+    KnobChoicePtr _viewer3DSnapUpAxis;
+    KnobChoicePtr _viewer3DSnapContact;
     KnobChoicePtr _viewer3DSelectionLevel;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;

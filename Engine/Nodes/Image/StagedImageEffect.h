@@ -141,7 +141,7 @@ public:
      * the device runs for pixels of the query's component count. A runtime shader that does not build is reported once and never built
      * again for this node. For a Composite op with gpu() (GpuCompositeOp), the same with its
      * inputs (canRunStageSourcesGpu()) and a registry kernel. For a Passes op, canRecordPassesGpu() with the op's passes at the
-     * query's time, view and scale. For a Resample op that opts into the GPU, canRecordResampleGpu()
+     * query's time, view and scale and the source layer opPassesSourceLayer() gives. For a Resample op that opts into the GPU, canRecordResampleGpu()
      * with the op's request at the query's time, view and scale. For a Custom op,
      * canRenderOpOnGpu(). For a Point op with no stages whose node opts into opRendersCustomGpu()
      * (a custom Point op), the same as a Custom op once gpu() is Custom and accepts the query's
@@ -184,9 +184,10 @@ public:
      * @brief For a Point, Composite or Passes op, or a Resample op that opts into the GPU, the layer
      * its plane is read in, except for the mask input, which is read in the layer its mask channel
      * resolves in, a Composite input read in a selected colour layer of another colour layout, which
-     * is read in that layer (stageGpuSourceInputLayer()), and an Aux input of a Passes op, which
-     * opPassesInputLayer() chooses. For a Custom op or a custom Point op, getOpGpuInputLayer().
-     * False for every other op.
+     * is read in that layer (stageGpuSourceInputLayer()), a Passes op's source, which
+     * opPassesSourceLayer() chooses, and an Aux input of a Passes op, which opPassesInputLayer()
+     * chooses. For a Custom op or a custom Point op, getOpGpuInputLayer(). False for every other
+     * op.
      **/
     virtual bool getGpuInputLayer(int inputNb,
                                   const ImageLayerDesc& plane,
@@ -525,6 +526,23 @@ protected:
                                     double /*time*/,
                                     ViewIdx /*view*/,
                                     ImageLayerDesc* layer) const WARN_UNUSED_RETURN
+    {
+        *layer = plane;
+
+        return true;
+    }
+
+    /**
+     * @brief For a Passes op, the layer its GPU recorder reads the source input in to render
+     * plane, which PassGpuIO::source then holds with PassGpuIO::sourceNComps components; plane by
+     * default. For a layer other than plane the recorder must write the whole plane itself: the
+     * Premult, MaskMix and PassThroughUnprocessed stages would read the source in another layer, so
+     * none applies, and an empty pass list stays on the CPU. False keeps the plane on the CPU.
+     **/
+    virtual bool opPassesSourceLayer(const ImageLayerDesc& plane,
+                                     double /*time*/,
+                                     ViewIdx /*view*/,
+                                     ImageLayerDesc* layer) const WARN_UNUSED_RETURN
     {
         *layer = plane;
 

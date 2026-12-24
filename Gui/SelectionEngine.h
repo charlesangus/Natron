@@ -95,7 +95,10 @@ public:
     // Cleared to 1 where nothing selected was drawn.
     PXR_NS::HgiTextureHandle depthTexture() const;
 
-    // TestIntersection() with a pick target; the hits' object ids are render index paths.
+    /**
+     * @brief TestIntersection() with a pick target; the hits' object ids are render index paths.
+     * What is drawn at or under the stage paths excluded is left out, as if it were not drawn.
+     **/
     bool testComponentIntersection(const PXR_NS::TfToken& pickTarget,
                                    const PXR_NS::TfToken& resolveMode,
                                    const PXR_NS::GfVec2i& resolution,
@@ -103,7 +106,25 @@ public:
                                    const PXR_NS::GfMatrix4d& projectionMatrix,
                                    const PXR_NS::UsdPrim& root,
                                    const PXR_NS::UsdImagingGLRenderParams& params,
-                                   PXR_NS::HdxPickHitVector* hits);
+                                   PXR_NS::HdxPickHitVector* hits,
+                                   const PXR_NS::SdfPathVector& excluded = PXR_NS::SdfPathVector());
+
+    /**
+     * @brief For each of hits, the instancers drawing it, outermost first, each with the instance
+     * hit; empty for a prim drawn once, and for every hit without the selection pass.
+     **/
+    std::vector<PXR_NS::HdInstancerContext> instancerContexts(const PXR_NS::HdxPickHitVector& hits) const;
+
+    /**
+     * @brief The mesh drawn at the render index path of a pick hit, as the renderer was given it:
+     * its points placed in the world by its prim's transform and those above it, and its faces'
+     * point counts and indices. False for any other prim, and without the selection pass.
+     **/
+    bool getDrawnMesh(const PXR_NS::SdfPath& path,
+                      PXR_NS::VtVec3fArray* points,
+                      PXR_NS::GfMatrix4d* toWorld,
+                      PXR_NS::VtIntArray* faceCounts,
+                      PXR_NS::VtIntArray* faceIndices) const;
 
     // Highlighted by the engine's own highlight, which the render params' highlight turns on.
     void setComponentSelection(const PXR_NS::HdSelectionSharedPtr& selection);
@@ -128,6 +149,14 @@ public:
      **/
     bool addInstanceHighlight(const std::vector<InstanceSelector::Entry>& entries,
                               PXR_NS::HdSelection* selection) const;
+
+    /**
+     * @brief Sends Hydra the stage edits made since the last Render(), as Render() would first, so
+     * that the scene can be read before it. Until then the prims an edit recomposed or removed stay
+     * cached downstream of the stage, and reading one dereferences an expired UsdPrim, which
+     * throws. Nothing before the first Render(), which takes the stage in whole.
+     **/
+    void applyStageEdits(const PXR_NS::UsdImagingGLRenderParams& params);
 
 private:
     SelectionEngine(SceneSelectionTasks::Arming&& arming,

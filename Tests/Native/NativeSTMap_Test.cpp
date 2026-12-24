@@ -81,7 +81,7 @@ const double kTime = 1.;
 #define kTestPluginIDSTMapUV "net.natron.test.STMapUV"
 #define kSTMapUVParamBad "bad"
 
-// The 2-channel and 1-channel non-colour layers the UV test source produces.
+// The non-colour layers the UV test source produces.
 ImageLayerDesc
 uvMapLayer()
 {
@@ -94,9 +94,19 @@ uOnlyLayer()
     return ImageLayerDesc("uonly", std::vector<std::string> { "U" });
 }
 
+ImageLayerDesc
+uvMaskLayer()
+{
+    return ImageLayerDesc("uvmask", std::vector<std::string> { "U", "V", "B", "A" });
+}
+
+// The canonical column where uvmask's fourth channel turns from 0 to 1.
+const int kUVMaskOpaqueFrom = 32;
+
 /**
  * @brief A 64x48 UV map. Layer uvmap holds the identity map, U = (x + 0.5) / 64 and
- * V = (y + 0.5) / 48 at every pixel centre whatever the render scale; uonly holds that U; RGBA
+ * V = (y + 0.5) / 48 at every pixel centre whatever the render scale; uonly holds that U; uvmask
+ * holds (U, V, 0, A) with A 0 left of canonical column kUVMaskOpaqueFrom and 1 from it on; RGBA
  * holds the map flipped left to right, (1 - U, V, 0, 1). With "bad" on, U is NaN for canonical
  * x < 16 and +inf for 16 <= x < 32 in every layer.
  **/
@@ -189,6 +199,7 @@ private:
         produced.clear();
         produced.push_back(uvMapLayer());
         produced.push_back(uOnlyLayer());
+        produced.push_back(uvMaskLayer());
         *passThroughTime = time;
         *passThroughView = view;
         *passThroughInputNb = -1;
@@ -209,6 +220,7 @@ private:
                 return eStatusFailed;
             }
             const bool isColor = it->first.isColorLayer();
+            const bool isMask = (it->first == uvMaskLayer());
             const int nComps = (int)image->getComponentsCount();
             Image::WriteAccess access(image.get());
             for (int y = args.roi.y1; y < args.roi.y2; ++y) {
@@ -223,7 +235,8 @@ private:
                     } else if (bad && (x * step < 32)) {
                         u = std::numeric_limits<float>::infinity();
                     }
-                    const float values[4] = { u, v, 0.f, 1.f };
+                    const float alpha = (isMask && (x * step < kUVMaskOpaqueFrom)) ? 0.f : 1.f;
+                    const float values[4] = { u, v, 0.f, alpha };
                     float* pixel = reinterpret_cast<float*>(access.pixelAt(x, y));
                     if (!pixel) {
                         return eStatusFailed;
@@ -615,6 +628,32 @@ TEST_F(NativeSTMapTest, UVAlphaLeavesOpaqueAndAlphalessMapsUnchanged)
         }
         EXPECT_EQ(0u, differing) << layer[0];
     }
+}
+
+// On a 4-channel layer that is not the colour layer, UV Alpha reads the fourth channel.
+TEST_F(NativeSTMapTest, UVAlphaReadsTheFourthChannelOfANonColourLayer)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr uv = makeUV();
+    ASSERT_TRUE(source && uv);
+    NodePtr node = makeSTMap(source, uv, "impulse");
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setChannelSelect(node, kSTMapParamChannelU, "uvmask.U"));
+    ASSERT_TRUE(setChannelSelect(node, kSTMapParamChannelV, "uvmask.V"));
+    ASSERT_TRUE(setKnobValues(node, kSTMapParamUVAlpha, { 1. }));
+    expectMapped(source, node, [](int x, int y, int* sx, int* sy) {
+        *sx = x;
+        *sy = y;
+
+        return x >= kUVMaskOpaqueFrom; }, ParityTolerance::exact(), "uvmask, UV Alpha on");
+
+    ASSERT_TRUE(setKnobValues(node, kSTMapParamUVAlpha, { 0. }));
+    expectMapped(source, node, [](int x, int y, int* sx, int* sy) {
+        *sx = x;
+        *sy = y;
+
+        return true; }, ParityTolerance::exact(), "uvmask, UV Alpha off");
 }
 
 TEST_F(NativeSTMapTest, WrapModes)

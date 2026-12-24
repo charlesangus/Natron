@@ -305,21 +305,57 @@ try:
             return None
         return (moment / weight - left) * FORMAT_WIDTH / float(width)
 
-    def settled_image(ready):
-        """Steps that wait until two grabs half a second apart agree (the viewer has stopped changing)
-        and ready(grid) holds; returns the image, or None on a timeout."""
+    def fluid_status():
+        """The Status cell of the Fluid2D's row in the Progress panel, or None without a row."""
+        label = fluid.getLabel()
+        for panel in gt.widgets_of("ProgressPanel"):
+            for view in panel.findChildren(QWidget):
+                try:
+                    if gt.class_name(view) != "TableView":
+                        continue
+                    model = view.model()
+                    for row in range(model.rowCount()):
+                        if model.index(row, 0).data() == label:
+                            return model.index(row, 2).data()
+                except RuntimeError:
+                    continue
+        return None
+
+    def fluid_busy():
+        return fluid_status() in ("Running", "Queued")
+
+    def settled_image(ready, before=None):
+        """Steps that wait until two grabs half a second apart agree (the viewer has stopped changing),
+        no simulation is running at either grab, ready(grid) holds and, given a before grid, the picture
+        differs from it; returns the image, or None on a timeout.
+        The viewer keeps drawing its last picture while the simulation runs, so a picture that is
+        merely stable can be the previous node's or frame's."""
         deadline = time.time() + SETTLE_TIMEOUT_S
         previous = None
+        previous_idle = False
+        grid = None
         while time.time() < deadline:
             yield ("sleep", SETTLE_POLL_MS)
+            idle = not fluid_busy()
             img = grab()
             if img is None:
+                previous = None
                 continue
             grid = luma_grid(img)
-            if previous is not None and mean_difference(previous, grid) == 0.0 and ready(grid):
+            changed = before is None or (mean_difference(before, grid) or 0.0) > 0.0
+            if (previous is not None and previous_idle and idle and changed
+                    and mean_difference(previous, grid) == 0.0 and ready(grid)):
                 return img
             previous = grid
+            previous_idle = idle
+        report("NOTE the viewer did not settle: Fluid2D task %r, changed from before %r, ready %r"
+               % (fluid_status(), grid is not None and (before is None or (mean_difference(before, grid) or 0.0) > 0.0),
+                  grid is not None and bool(ready(grid))))
         return None
+
+    def current_grid():
+        img = grab()
+        return luma_grid(img) if img is not None else None
 
     def lit_inside(grid):
         left, top, width, height = screen_rect[0]
@@ -330,11 +366,13 @@ try:
                     n += 1
         return n
 
-    def show_frame(py_viewer, frame, ready):
+    def show_frame(py_viewer, frame, ready, before):
+        """Steps that seek to frame and wait for a settled picture other than before (the grid on
+        screen before the change that should alter it)."""
         py_viewer.seek(frame)
         ok = yield ("until", lambda: app.timelineGetTime() == frame, POLL_TIMEOUT_S)
         check(ok, "the timeline is at frame %d" % frame)
-        img = yield from settled_image(ready)
+        img = yield from settled_image(ready, before)
         return img
 
     def readable(script_name):
@@ -424,9 +462,10 @@ try:
                 "the found rectangle has the format's aspect ratio (%.3f against %.3f)" % (aspect, wanted))
 
         section("flame")
+        before = luma_grid(calibration_image)
         show(fluid)
         viewer.getParam("layer").setLayer("flame")
-        flame_image = yield from show_frame(py_viewer, FLAME_FRAME, lit_inside)
+        flame_image = yield from show_frame(py_viewer, FLAME_FRAME, lit_inside, before)
         check(flame_image is not None, "the viewer settles on the flame layer at frame %d" % FLAME_FRAME)
         if flame_image is not None:
             near, _, _ = box_stats(flame_image, *torch_box(FLAME_FRAME, 200, TORCH_BOTTOM, TORCH_BOTTOM + 300))
@@ -438,15 +477,22 @@ try:
         viewer.getParam("layer").setLayer("rgba")
 
         section("shaded")
+        before = luma_grid(flame_image) if flame_image is not None else current_grid()
         show(shade)
         ok = yield ("until", lambda: viewer_widget() is not None, STARTUP_TIMEOUT_S)
+        img = yield from settled_image(lit_inside, before)
+        check(img is not None, "the viewer settles on the shaded fluid at frame %d after the switch" % FLAME_FRAME)
+        if img is not None:
+            before = luma_grid(img)
         images = {}
         for frame in (EARLY_FRAME, FLAME_FRAME, LATE_FRAME, LAST_FRAME):
-            img = yield from show_frame(py_viewer, frame, lit_inside)
+            img = yield from show_frame(py_viewer, frame, lit_inside, before)
             check(img is not None, "the viewer settles on the shaded fluid at frame %d" % frame)
             if img is None:
+                before = current_grid()
                 continue
             images[frame] = img
+            before = luma_grid(img)
             if frame in (FLAME_FRAME, LAST_FRAME):
                 shot("m411-fluid2d-fire-f%d.png" % frame)
         require(FLAME_FRAME in images and EARLY_FRAME in images and LATE_FRAME in images and LAST_FRAME in images,
@@ -491,8 +537,9 @@ try:
         check(leading > trailing,
               "more smoke lies on the moving collider's leading side than its trailing side (%.1f against %.1f)" % (leading, trailing))
 
+        before = current_grid()
         param(fluid, "colliderVelocityLayer").setLayer("")
-        still = yield from show_frame(py_viewer, LATE_FRAME, lit_inside)
+        still = yield from show_frame(py_viewer, LATE_FRAME, lit_inside, before)
         check(still is not None, "the viewer settles at frame %d with the collider held still" % LATE_FRAME)
         if still is not None:
             held_leading, _, _ = box_stats(still, cx + half, band[0], cx + half + window, band[1])
@@ -521,7 +568,11 @@ try:
         panel = node_panel(shade)
         if panel is not None:
             texts = widget_texts(panel)
-            missing = [readable(n) for n in SHADE_KNOBS if readable(n) not in texts]
+            missing = [readable(n) for n in SHADE_KNOBS if n != "ramp" and readable(n) not in texts]
+            # A parametric control has no label in the panel, only its curve editor.
+            curves = [w for w in panel.findChildren(QWidget) if gt.class_name(w) == "CurveWidget" and w.isVisible()]
+            if not curves:
+                missing.append(readable("ramp"))
             check(not missing, "the Fluid2DShade panel shows its controls (missing: %s)" % (", ".join(missing) or "none"))
         shot("m411-fluid2dshade-panel.png")
         gt.close_all_panels()

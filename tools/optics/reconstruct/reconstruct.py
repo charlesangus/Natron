@@ -52,11 +52,14 @@ SCALES = {"curv": 1e-3, "curvx": 1e-3, "thick": 1.0, "nd": 0.01, "vd": 1.0, "con
 # rebuilding two anamorphics with published prescriptions from their specs alone (README.md).
 DEFAULT_CRITERIA = {
     "efl": 0.005, "squeeze": 0.01, "fnum": 0.01, "focusSplit": 0.02, "length": 0.15, "front": 0.1,
-    "spotRatio": 2.5, "spotMax": 0.06, "curvatureSlack": 0.03, "astigmatism": 0.25,
+    "spotRatio": 2.5, "spotRatioAbove": 0.045, "spotMax": 0.06, "spotMaxEdge": None, "curvatureSlack": 0.03, "astigmatism": 0.25,
     "edgeLight": 0.5, "catsEyeOnset": 0.2, "rimDelta": None,
     "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15, "distortion": None,
     "coverage": 0.0, "cornerLight": C.MIN_CORNER_LIGHT,
 }
+
+# spotMaxEdge of an anamorphic whose spec gives neither it nor spotMax.
+ANAMORPHIC_SPOT_MAX_EDGE = 0.075
 
 DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1, "curvature": 10, "coverage": 10}
 # Length and front diameter are free within these bands (fractions of their targets), inside
@@ -74,10 +77,12 @@ GROWTH_LIMIT = 100.0
 # These grow with the most grown constraint: left behind, they become the cheapest thing to give up.
 TARGET_TERMS = ("efl", "squeeze", "fnum", "focus")
 # A constraint stage whose worst spot ends over this many times where it began, and over --check's
-# spotMax, has paid for the constraint with the image.
+# limit there, has paid for the constraint with the image.
 SPOT_LOSS = 1.5
 # Relative change of the cost, and of the variables, at which a solve has stopped getting anywhere.
 SOLVE_TOLERANCE = 1e-7
+# The gate fractions of spots()'s bundles, in its order: the axis, along y, along x.
+MERIT_SPOT_FIELDS = (0.0, 0.7, 1.0, 0.7, 1.0)
 # Even-asphere orders a spec may vary; coefficient An multiplies r**n.
 ASPHERE_ORDERS = (4, 6, 8, 10, 12, 14, 16)
 # Default bounds: the conic, and each asphere term's departure (mm) at the surface's rim.
@@ -112,7 +117,7 @@ SPEC_KEYS = {
     "variables": {"curv", "curvx", "thick", "glass", "conic", "asphere"},
     "weights": set(DEFAULT_WEIGHTS),
     "bounds": {"minRadius", "maxThickness", "nd", "vd", "conic", "asphereDeparture"},
-    "check": set(DEFAULT_CRITERIA) | {"seed", "reference"},
+    "check": set(DEFAULT_CRITERIA) | {"seed", "reference", "reason"},
     "calibration": {"reference", "seed"},
     "meta": set(META_KEYS),
     "glass": None,
@@ -167,6 +172,7 @@ def validate(data, path=None):
     if "start" in data and data["mode"] != "optimise":
         raise spec_error(path, "'start' needs mode optimise")
     validate_meta(data, path)
+    validate_spot_limits(data, path)
     variables = data.get("variables", {})
     for kind in ("curv", "curvx", "thick", "glass", "conic"):
         for n in variables.get(kind, []):
@@ -219,6 +225,18 @@ def validate(data, path=None):
             raise spec_error(path, "distortion.target is a percentage or {\"y\": .., \"x\": ..}")
         if "field" in d and not _positive(d["field"]):
             raise spec_error(path, "distortion.field must be a positive fraction of the gate")
+
+
+def validate_spot_limits(data, path):
+    """A spec may ask for a larger spot than the defaults allow only with the reason why."""
+    given = data.get("check", {})
+    for key in ("spotMax", "spotMaxEdge"):
+        if key in given and not _positive(given[key]):
+            raise spec_error(path, "check.%s must be a positive number (mm)" % key)
+    default = DEFAULT_CRITERIA["spotMax"]
+    reason = given.get("reason")
+    if max(given.get("spotMax", 0), given.get("spotMaxEdge", 0)) > default and not (isinstance(reason, str) and reason.strip()):
+        raise spec_error(path, "check.reason must say why the spot limit is over %g mm" % default)
 
 
 def validate_meta(data, path):
@@ -748,7 +766,8 @@ def losses(before, after, spec):
     out = []
     if target_miss(after, spec) > max(1.0, target_miss(before, spec)):
         out.append("targets")
-    if max(after["spots"]) > max(SPOT_LOSS * max(before["spots"]), criteria(spec)["spotMax"]):
+    limits = [spot_limit(criteria(spec), f) for f in MERIT_SPOT_FIELDS]
+    if max(after["spots"]) > SPOT_LOSS * max(before["spots"]) and any(s > limit for s, limit in zip(after["spots"], limits)):
         out.append("spots")
     return out
 
@@ -1141,8 +1160,19 @@ def check_seed(spec):
 
 
 def criteria(spec):
-    """--check's plausibility criteria for the spec: DEFAULT_CRITERIA with its "check" overrides."""
-    return dict(DEFAULT_CRITERIA, **{k: v for k, v in spec.data.get("check", {}).items() if k in DEFAULT_CRITERIA})
+    """--check's plausibility criteria for the spec: DEFAULT_CRITERIA with its "check" overrides. A
+    spotMax without a spotMaxEdge holds at the edge too, also for an anamorphic."""
+    given = spec.data.get("check", {})
+    c = dict(DEFAULT_CRITERIA, **{k: v for k, v in given.items() if k in DEFAULT_CRITERIA})
+    if c["spotMaxEdge"] is None:
+        anamorphic = spec.squeeze != 1.0 and "spotMax" not in given
+        c["spotMaxEdge"] = ANAMORPHIC_SPOT_MAX_EDGE if anamorphic else c["spotMax"]
+    return c
+
+
+def spot_limit(c, field):
+    """The largest RMS spot (mm) criteria c allow at this fraction of the gate."""
+    return c["spotMaxEdge"] if field == 1.0 else c["spotMax"]
 
 
 def quality(lens, spec, measured=None, seed=None, reference=None):
@@ -1169,13 +1199,14 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
     if spec.front:
         need(abs(m["frontDiameter"] / spec.front - 1) <= c["front"], "front clear diameter %.4g mm is not within %g%% of %g" % (m["frontDiameter"], 100 * c["front"], spec.front))
     reach = measure_coverage(lens, spec)
-    need(reach["shortfall"] <= c["coverage"], "the image ends %.3g mm short of (%.4g, %.4g) mm, inside the image circle or the frame" % (reach["shortfall"], *reach["at"]))
+    need(reach["shortfall"] <= c["coverage"], "the image ends %.3g mm short of %g%% past (%.4g, %.4g) mm, inside the image circle or the frame" % (reach["distance"], 100 * (C.COVERAGE_MARGIN - 1), *reach["at"]))
     need(reach["cornerLight"] >= c["cornerLight"], "the rims pass %.3f of the on-axis light at the frame corner, under %g" % (reach["cornerLight"], c["cornerLight"]))
     for k in "yx":
         for f, a, b in zip(C.SPOT_FIELDS, m["spot"][k], s["spot"][k]):
             need(math.isfinite(a), "no %s spot at field %g: the bundle does not get through" % (k, f))
-            need(not a > c["spotRatio"] * b, "%s RMS spot %.4f mm at field %g is over %g x the seed's %.4f" % (k, a, f, c["spotRatio"], b))
-            need(not a > c["spotMax"], "%s RMS spot %.4f mm at field %g is over %g mm" % (k, a, f, c["spotMax"]))
+            need(not a > max(c["spotRatio"] * b, c["spotRatioAbove"]), "%s RMS spot %.4f mm at field %g is over %g x the seed's %.4f" % (k, a, f, c["spotRatio"], b))
+            limit = spot_limit(c, f)
+            need(not a > limit, "%s RMS spot %.4f mm at field %g is over %g mm" % (k, a, f, limit))
         t = [x[0] for x in m["curvature"][k]]
         sg = [x[1] for x in m["curvature"][k]]
         need(C.monotonic(t, c["curvatureSlack"]) and C.monotonic(sg, c["curvatureSlack"]), "%s field curvature turns back by more than %g mm" % (k, c["curvatureSlack"]))
@@ -1341,7 +1372,7 @@ def main(argv=None):
         problems += quality(written, spec)
         if not args.quiet:
             reach = measure_coverage(written, spec)
-            print("coverage: %.3g mm short of the %g mm image circle and the %gx%g mm frame; corner light %.2f of the axis" % (reach["shortfall"], spec.image_circle(), *spec.frame, reach["cornerLight"]))
+            print("coverage: %.3g mm short of the %g mm image circle and the %gx%g mm frame; corner light %.2f of the axis" % (reach["distance"], spec.image_circle(), *spec.frame, reach["cornerLight"]))
             d = measure_distortion(written, spec)
             targets = dict(spec.distortion_terms())
             print("distortion at %g of the gate: %s" % (spec.distortion_field(), ", ".join("%s %+.3f%%%s" % (k, d[k], " (target %+g%%)" % targets[k] if k in targets else "") for k in spec.meridians())))

@@ -268,8 +268,8 @@ def walk_out(tracer, goal, image_z, f1, q1, f0, q0, ahead):
     return far, ray
 
 
-def coverage(tracer, targets, image_z, py, px, guess=None):
-    """How far short (mm of image) of each target the lens's image ends, and the chief ray to each,
+def coverage(tracer, targets, image_z, py, px, guess=None, reached=None):
+    """A score (mm) of how far short of each target the lens's image ends, and the chief ray to each,
     extrapolated from the last field position that images when the target does not.
 
     The table's rays from any object distance share one chief ray per image position: the ray through
@@ -280,8 +280,12 @@ def coverage(tracer, targets, image_z, py, px, guess=None):
     from the last of those out to where the image ends (see walk_out()). Each fraction past that end
     counts by how far its extrapolated ray is from getting through.
     The shortfall then falls smoothly as the lens opens up, rather than in steps of the fractions,
-    and is zero only when the target images."""
+    and is zero only when the target images. It is far less than the distance itself when the image
+    ends close to the target: reached, an array of one entry per target, is filled with the fraction
+    of the way to it that the search saw image."""
     n = len(targets)
+    if reached is not None:
+        reached[:] = 1.0
     gap = np.zeros(n)
     start = paraxial_chief(targets, py, px)
     if guess is not None and len(guess) == n:
@@ -322,18 +326,22 @@ def coverage(tracer, targets, image_z, py, px, guess=None):
     before = np.vstack([np.zeros((1, 1)), steps[:-1]])
     short = (np.maximum(steps - np.maximum(before, end), 0) * (1 - np.array(credits))).sum(axis=0)
     gap[lost] = short * np.hypot(goal[:, 0], goal[:, 1])
+    if reached is not None:
+        reached[lost] = end
     return gap, rays
 
 
 def measure_coverage(lens, frame, circle, vendor="Schott"):
-    """The largest coverage shortfall (mm) of a finished lens, the image position it is at, and the
-    share of the on-axis light its rims pass at the frame corner."""
+    """The largest coverage shortfall of a finished lens as coverage() scores it, the image position
+    it is at, the distance (mm) the image ends short of COVERAGE_MARGIN times that position, and the
+    share of the on-axis light the rims pass at the frame corner."""
     with np.errstate(all="ignore"):
         probe = Probe(lens, frame, vendor=vendor)
         image_z = T.focus_to(lens, BAKE_FOCUS, "y")
         spherical = abs(probe.py["efl"] / probe.px["efl"] - 1) < 1e-6
         targets = coverage_targets(frame, circle, spherical)
-        gap, _ = coverage(probe.tracer, targets * COVERAGE_MARGIN, image_z, probe.py, probe.px)
+        reached = np.ones(len(targets))
+        gap, _ = coverage(probe.tracer, targets * COVERAGE_MARGIN, image_z, probe.py, probe.px, reached=reached)
         corner = np.array(frame, dtype=float)[None] / 2
         corner_gap, rays = coverage(probe.tracer, corner, image_z, probe.py, probe.px)
         # A wide-angle lens's pupil grows off axis, and the part its rims leave open at the corner can
@@ -344,7 +352,7 @@ def measure_coverage(lens, frame, circle, vendor="Schott"):
             P, D = chief_bundle(ray, grid, lens, probe.py, probe.px)
             passed.append(int(clipped(probe.tracer, P, D, np.full(len(P), len(probe.tracer.wavelengths) // 2), image_z)[2].sum()))
     worst = int(np.argmax(gap))
-    return {"shortfall": float(gap[worst]), "at": tuple(float(v) for v in targets[worst]), "cornerLight": passed[1] / max(passed[0], 1) if corner_gap[0] == 0 else 0.0}
+    return {"shortfall": float(gap[worst]), "distance": float((1 - reached[worst]) * COVERAGE_MARGIN * np.hypot(*targets[worst])), "at": tuple(float(v) for v in targets[worst]), "cornerLight": passed[1] / max(passed[0], 1) if corner_gap[0] == 0 else 0.0}
 
 
 def stated_coverage(lens):
@@ -471,7 +479,7 @@ def report_coverage(paths):
         c = measure_coverage(lens, frame, circle)
         ok = c["shortfall"] == 0 and c["cornerLight"] >= MIN_CORNER_LIGHT
         failed += not ok
-        print("%s: %s shortfall %.3f mm at (%.2f, %.2f), corner light %.3f" % (path, "ok" if ok else "FAILS", c["shortfall"], *c["at"], c["cornerLight"]))
+        print("%s: %s shortfall %.3f mm at (%.2f, %.2f), corner light %.3f" % (path, "ok" if ok else "FAILS", c["distance"], *c["at"], c["cornerLight"]))
     return 1 if failed else 0
 
 

@@ -176,6 +176,19 @@ def test_losses(before, after, want):
     assert R.losses(before, after, R.Spec(fixture())) == want
 
 
+@pytest.mark.parametrize("squeeze, spots, want", [
+    (2.0, [0.01, 0.01, 0.07, 0.01, 0.07], []),
+    (2.0, [0.01, 0.07, 0.01, 0.01, 0.01], ["spots"]),
+    (2.0, [0.01, 0.01, 0.01, 0.01, 0.08], ["spots"]),
+    (1.0, [0.01, 0.01, 0.07, 0.01, 0.01], ["spots"]),
+])
+def test_losses_hold_each_spot_to_the_limit_at_its_field(squeeze, spots, want):
+    spec = R.Spec(fixture())
+    spec.squeeze = squeeze
+    before = dict(report(), squeeze=squeeze, spots=[0.01] * 5)
+    assert R.losses(before, dict(before, spots=spots), spec) == want
+
+
 def test_every_solve_logs_its_evaluations_stop_reason_and_terms(capsys):
     lens, variables = panchro()
     spec = R.Spec(fixture(maxEvaluations=2))

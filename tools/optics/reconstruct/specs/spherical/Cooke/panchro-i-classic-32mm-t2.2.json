@@ -50,6 +50,10 @@
     ]
   },
   "maxEvaluations": 1300,
+  "check": {
+    "spotMaxEdge": 0.075,
+    "reason": "Follows the Series II Speed Panchro, whose image softens towards the edge of the field; the centre and the 0.7 field keep the default limit."
+  },
   "sources": [
     "https://www.cinelenswiki.com/",
     "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"

@@ -194,6 +194,47 @@ def test_curvature_residual_hinges_at_the_check_slack(slack):
         assert "curvature" in R.violations(report, spec)
 
 
+def _measured(spots):
+    """calibrate.measure()'s report of a lens that meets every criterion but, perhaps, the spots'."""
+    flat = [(0.0, 0.0)] * len(C.CURVE_FIELDS)
+    return {
+        "efl": {"y": 40.0}, "squeeze": 1.0, "fnum": {"y": 2.0}, "bfd": 1e3, "length": 1.0, "frontDiameter": 1.0,
+        "spot": {"y": list(spots), "x": list(spots)}, "curvature": {"y": flat, "x": flat},
+        "bokeh": {m: [{"passed": 1.0, "rim": 1.0}] for m in "yx"}, "catsEyeOnset": {"y": 1.0, "x": 1.0},
+    }
+
+
+def _spot_problems(spots, squeeze=1.0, check=None, seed=(0.01, 0.01, 0.01)):
+    data = json.loads((DATA / "optimise-speed-panchro-40mm.json").read_text())
+    data["targets"]["squeeze"] = squeeze
+    data["check"] = check or {}
+    spec = R.Spec(data)
+    return [p for p in R.quality(_seed_lens(spec), spec, _measured(spots), _measured(seed)) if p.startswith("y RMS spot")]
+
+
+@pytest.mark.parametrize("spot, seed, fails", [(0.045, 0.01, False), (0.046, 0.01, True), (0.046, 0.02, False)])
+def test_spot_ratio_applies_only_above_its_floor(spot, seed, fails):
+    problems = _spot_problems((0.01, spot, 0.01), seed=(0.01, seed, 0.01))
+    assert ["x the seed's" in p for p in problems] == [True] * fails
+
+
+REASON = "a fast vintage design"
+
+
+@pytest.mark.parametrize("squeeze, check, centre, edge", [
+    (1.0, {}, 0.06, 0.06),
+    (2.0, {}, 0.06, 0.075),
+    (1.0, {"spotMaxEdge": 0.075, "reason": REASON}, 0.06, 0.075),
+    (1.0, {"spotMax": 0.08, "reason": REASON}, 0.08, 0.08),
+    (2.0, {"spotMax": 0.05}, 0.05, 0.05),
+])
+def test_spot_limits_by_field(squeeze, check, centre, edge):
+    seed = (1.0, 1.0, 1.0)
+    assert not _spot_problems((centre, centre, edge), squeeze, check, seed)
+    over = _spot_problems((centre + 1e-3, centre + 1e-3, edge + 1e-3), squeeze, check, seed)
+    assert [float(p.split(" is over ")[1].split()[0]) for p in over] == [centre, centre, edge]
+
+
 def _coverage(path):
     lens = T.load(path)
     return lens, C.measure_coverage(lens, *C.stated_coverage(lens))
@@ -277,6 +318,15 @@ def test_coverage_shortfall_starts_from_nothing_where_the_image_ends():
     end = _furthest_landing(lens) / (C.COVERAGE_MARGIN * circle / 2)
     gaps = [C.measure_coverage(lens, [k * v for v in frame], k * circle)["shortfall"] for k in (end - 5e-4, end + 5e-4, end + 5e-3)]
     assert gaps[0] == 0 < gaps[1] < gaps[2] < 0.1
+
+
+def test_coverage_distance_is_how_far_the_image_really_ends_short():
+    lens, reach = _coverage(DATA / "short-coverage-c40-40mm.zmx")
+    end = _furthest_landing(lens)
+    want = C.COVERAGE_MARGIN * math.hypot(*reach["at"]) - end
+    assert reach["distance"] == pytest.approx(want, abs=0.05)
+    assert reach["shortfall"] < reach["distance"]
+    assert _coverage(FLAT_EDGE[0])[1]["distance"] == 0
 
 
 @pytest.mark.parametrize("path, covers", [(FLAT_EDGE[0], True), (DATA / "short-coverage-c40-40mm.zmx", False)], ids=["covers", "short"])

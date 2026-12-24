@@ -57,6 +57,10 @@
     ]
   },
   "maxEvaluations": 2200,
+  "check": {
+    "spotMax": 0.08,
+    "reason": "A fast vintage spherical design used wide open at F1.27: the residual spherical aberration and coma of its period are part of its look, so its spots may be larger than a modern lens's."
+  },
   "sources": [
     "https://www.pacificrimcamera.com/rl/01386/01386.pdf"
   ],

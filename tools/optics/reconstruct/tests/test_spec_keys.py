@@ -77,6 +77,13 @@ def test_meta_values_the_converter_rejects_fail_to_load(meta, text):
         R.Spec(fixture(meta=dict(FIXTURE["meta"], **meta)))
 
 
+@pytest.mark.parametrize("check", [{"spotMax": 0.08}, {"spotMaxEdge": 0.075}, {"spotMax": 0.08, "reason": " "}])
+def test_a_larger_spot_limit_needs_a_reason(check):
+    with pytest.raises(SystemExit, match="check.reason"):
+        R.Spec(fixture(check=check))
+    R.Spec(fixture(check=dict(check, reason="a fast vintage design")))
+
+
 @pytest.mark.parametrize("path", manifest_specs())
 def test_manifest_specs_load(path):
     R.Spec(json.loads((T.REPO / path).read_text(encoding="utf-8")), path)

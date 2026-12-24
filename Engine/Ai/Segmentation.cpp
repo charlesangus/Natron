@@ -62,6 +62,8 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 
+#include "Engine/Ai/TiledInference.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -157,6 +159,20 @@ openSession(const std::string& path,
             const std::shared_ptr<const InferenceBackend>& backend)
 {
     return backend ? InferenceSession::open(path, options, backend) : InferenceSession::open(path, options);
+}
+
+// The encoder of graphs, or the CPU session an earlier out-of-memory handed its runs to.
+std::shared_ptr<InferenceSession>
+openEncoder(const Segmenter::Graphs& graphs,
+            const std::shared_ptr<const InferenceBackend>& backend)
+{
+    std::shared_ptr<InferenceSession> encoder = openSession(graphs.encoderPath, graphs.encoderOptions, backend);
+
+    if (std::shared_ptr<InferenceSession> cpu = encoder->cpuFallback()) {
+        return cpu;
+    }
+
+    return encoder;
 }
 
 // The decoder is light enough that a GPU costs more than it saves.
@@ -848,14 +864,34 @@ Segmenter::route(const AiModelEntry& entry,
     return graphs;
 }
 
+bool
+Segmenter::Graphs::operator==(const Graphs& other) const
+{
+    const auto sameOptions = [](const AiSessionOptions& a, const AiSessionOptions& b) {
+        return !(a < b) && !(b < a);
+    };
+
+    return (encoderPath == other.encoderPath) && (decoderPath == other.decoderPath) && sameOptions(encoderOptions, other.encoderOptions)
+        && sameOptions(decoderOptions, other.decoderOptions) && (decoderOnnxPath == other.decoderOnnxPath);
+}
+
 Segmenter::Segmenter(const Graphs& graphs,
                      const ModelConfig& config,
                      const std::shared_ptr<const InferenceBackend>& backend)
+    : Segmenter(openEncoder(graphs, backend), graphs, config)
+{
+}
+
+Segmenter::Segmenter(const std::shared_ptr<InferenceSession>& encoder,
+                     const Graphs& graphs,
+                     const ModelConfig& config)
     : _arch(archFromConfig(config))
+    , _graphs(graphs)
+    , _config(config)
+    , _encoder(encoder)
 {
     _inputSize = attributeInt(config, "input_size", kDefaultInputSize);
-    const std::string& encoderPath = graphs.encoderPath;
-    _encoder = openSession(encoderPath, graphs.encoderOptions, backend);
+    const std::string& encoderPath = _encoder->modelPath();
 
     std::string decoderPath = graphs.decoderPath;
     if (isNcnnParamFile(decoderPath) && !isNcnnParamFile(_encoder->modelPath())) {
@@ -865,7 +901,7 @@ Segmenter::Segmenter(const Graphs& graphs,
         }
         decoderPath = graphs.decoderOnnxPath;
     }
-    _decoder = openSession(decoderPath, graphs.decoderOptions, backend ? backend : _encoder->backend());
+    _decoder = openSession(decoderPath, graphs.decoderOptions, _encoder->backend());
 
     const std::vector<AiTensorInfo>& encOutputs = _encoder->outputs();
     const std::vector<AiTensorInfo>& decInputs = _decoder->inputs();
@@ -972,6 +1008,60 @@ Segmenter::~Segmenter()
 {
 }
 
+std::shared_ptr<InferenceSession>
+Segmenter::encoderSession() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _encoder;
+}
+
+std::shared_ptr<InferenceSession>
+Segmenter::decoderSession() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _decoder;
+}
+
+void
+Segmenter::fallBackToCpu(const std::shared_ptr<InferenceSession>& failed,
+                         const std::string& failure,
+                         const AiAbortPredicate& abort)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_encoder != failed) {
+            return;
+        }
+    }
+    // Built aside, so that a failure leaves this segmenter as it was.
+    Segmenter rebound(aiOpenCpuFallback(*failed, failure, abort), _graphs, _config);
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_encoder != failed) {
+        return;
+    }
+    _encoder = rebound._encoder;
+    _decoder = rebound._decoder;
+    _routing = std::move(rebound._routing);
+    _embeddingsInput = std::move(rebound._embeddingsInput);
+    _biasInput = std::move(rebound._biasInput);
+    _clickMapsInput = std::move(rebound._clickMapsInput);
+    _maskInput = std::move(rebound._maskInput);
+    _hasMaskInput = std::move(rebound._hasMaskInput);
+    _prevMaskDim = rebound._prevMaskDim;
+    _promptSlots = rebound._promptSlots;
+    _userPromptLimit = rebound._userPromptLimit;
+    _promptWeights = std::move(rebound._promptWeights);
+    _clickRadius = rebound._clickRadius;
+    _prevMask = std::move(rebound._prevMask);
+    _hasPrevMask = false;
+    // Their tensors come from the other format's encoder, which the new decoder may name otherwise.
+    _cache.clear();
+    _current.reset();
+}
+
 Tensor
 Segmenter::preprocess(const uint8_t* rgb8,
                       int width,
@@ -1033,33 +1123,52 @@ Segmenter::encode(const uint8_t* rgb8,
     encoding->key = key;
     encoding->width = width;
     encoding->height = height;
-    {
-        std::map<std::string, Tensor> inputs;
-        inputs[_encoder->inputs()[0].name] = preprocess(rgb8, width, height, &encoding->scale);
-        encoding->outputs = _encoder->run(inputs, abort);
-    }
-    for (const std::pair<std::string, std::string>& route : _routing) {
-        if (encoding->outputs.find(route.first) == encoding->outputs.end()) {
-            throw AiError("The segmentation encoder did not return " + route.first + ".");
-        }
-    }
     encoding->rgb.assign(rgb8, rgb8 + (size_t)width * height * 3);
-
-    std::lock_guard<std::mutex> lock(_mutex);
-    ++_encoderRuns;
-    for (std::list<std::shared_ptr<Encoding>>::iterator it = _cache.begin(); it != _cache.end(); ++it) {
-        if ((*it)->key == key) {
-            _cache.erase(it);
-            break;
+    for (;;) {
+        std::shared_ptr<InferenceSession> encoder;
+        std::vector<std::pair<std::string, std::string>> routing;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            encoder = _encoder;
+            routing = _routing;
         }
-    }
-    _cache.push_front(encoding);
-    while (_cache.size() > kCacheCapacity) {
-        _cache.pop_back();
-    }
-    makeCurrent(_cache.begin());
+        std::map<std::string, Tensor> inputs;
+        inputs[encoder->inputs()[0].name] = preprocess(rgb8, width, height, &encoding->scale);
+        try {
+            encoding->outputs = encoder->run(inputs, abort);
+        } catch (const AiOutOfMemory& e) {
+            if (!encoder->isGpu()) {
+                throw;
+            }
+            fallBackToCpu(encoder, e.what(), abort);
+            continue;
+        }
+        for (const std::pair<std::string, std::string>& route : routing) {
+            if (encoding->outputs.find(route.first) == encoding->outputs.end()) {
+                throw AiError("The segmentation encoder did not return " + route.first + ".");
+            }
+        }
 
-    return false;
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_encoder != encoder) {
+            // Another encode fell back meanwhile, and the decoder no longer takes these outputs.
+            continue;
+        }
+        ++_encoderRuns;
+        for (std::list<std::shared_ptr<Encoding>>::iterator it = _cache.begin(); it != _cache.end(); ++it) {
+            if ((*it)->key == key) {
+                _cache.erase(it);
+                break;
+            }
+        }
+        _cache.push_front(encoding);
+        while (_cache.size() > kCacheCapacity) {
+            _cache.pop_back();
+        }
+        makeCurrent(_cache.begin());
+
+        return false;
+    }
 } // Segmenter::encode
 
 void

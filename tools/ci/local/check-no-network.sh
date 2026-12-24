@@ -37,15 +37,15 @@
 #
 # AIEnabled=true alone loads nothing: ncnn and OpenVINO are loaded when the Preferences window
 # opens or an AI node renders. Pass check-no-network-load-ai.py, beside this script, as the script
-# to run; it makes Natron load them the way Preferences does, and in NatronRenderer -t it then
-# waits 30 s before exiting, since the telemetry client's first lookup comes about 8 s later, so
-# give it 60 s. The GUI keeps running until it is stopped.
+# to run; it makes Natron load them the way Preferences does. NatronRenderer -t exits once they
+# have loaded, since neither engine starts anything in the background that could call out later.
+# The GUI keeps running until it is stopped.
 #
 # --xvfb needs /tmp/.X11-unix to be writable, so in the natron-dev container run it as root
 # (docker exec -u root) after `chmod 1777 /tmp/.X11-unix`.
 #
 # Examples, from the natron-dev container as root with LD_LIBRARY_PATH unset:
-#   tools/ci/local/check-no-network.sh --seconds 60 --setting AIEnabled=true --expect-ai \
+#   tools/ci/local/check-no-network.sh --setting AIEnabled=true --expect-ai \
 #       --expect-exe NatronRenderer -- \
 #       squashfs-root/bin/NatronRenderer -t tools/ci/local/check-no-network-load-ai.py
 #   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting AIEnabled=true --expect-ai \

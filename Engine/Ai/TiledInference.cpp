@@ -212,6 +212,29 @@ warnCpuFallbackOnce(const InferenceSession& session,
 
 } // namespace
 
+std::shared_ptr<InferenceSession>
+aiOpenCpuFallback(const InferenceSession& gpuSession,
+                  const std::string& failure,
+                  const AiAbortPredicate& abort)
+{
+    warnCpuFallbackOnce(gpuSession, failure);
+    const AiSessionOptions& requested = gpuSession.requestedOptions();
+    const std::string cpuPath = requested.cpuModelPath.empty() ? gpuSession.modelPath() : requested.cpuModelPath;
+    // The model itself on the CPU keeps the precision it was asked for; only its ONNX
+    // counterpart drops the ncnn-only options.
+    AiSessionOptions cpu = requested.cpuModelOptions();
+    if (requested.cpuModelPath.empty()) {
+        cpu = requested;
+        cpu.device = eAiDeviceCpu;
+    }
+    std::shared_ptr<InferenceSession> session = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath), abort);
+    // Retrying the GPU on every later frame would repeat the failing allocations, which some ncnn
+    // layers do not survive.
+    gpuSession.setCpuFallback(session);
+
+    return session;
+}
+
 std::vector<int>
 tileStarts(int length,
            int tile,
@@ -340,21 +363,7 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 continue;
             }
             if (current->isGpu()) {
-                warnCpuFallbackOnce(*current, e.what());
-                const AiSessionOptions& requested = current->requestedOptions();
-                const std::string cpuPath = requested.cpuModelPath.empty() ? current->modelPath() : requested.cpuModelPath;
-                // The model itself on the CPU keeps the precision it was asked for; only its ONNX
-                // counterpart drops the ncnn-only options.
-                AiSessionOptions cpu = requested.cpuModelOptions();
-                if (requested.cpuModelPath.empty()) {
-                    cpu = requested;
-                    cpu.device = eAiDeviceCpu;
-                }
-                const std::shared_ptr<InferenceSession> gpuSession = current;
-                current = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath));
-                // Retrying the GPU on every later frame would repeat the failing allocations, which
-                // some ncnn layers do not survive.
-                gpuSession->setCpuFallback(current);
+                current = aiOpenCpuFallback(*current, e.what(), abort);
                 info.cpuFallback = true;
                 info.tile = spec.tile;
                 info.halved = false;

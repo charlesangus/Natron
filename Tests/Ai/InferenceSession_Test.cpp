@@ -33,6 +33,7 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -157,6 +158,64 @@ public:
 
     GpuOpenFailure(const GpuOpenFailure&) = delete;
     GpuOpenFailure& operator=(const GpuOpenFailure&) = delete;
+};
+
+// OpenVINO, holding every open until release() so that an open can be caught while pending.
+class HeldOpenBackend
+    : public InferenceBackend {
+public:
+    HeldOpenBackend()
+        : _released(_release.get_future().share())
+    {
+    }
+
+    void release()
+    {
+        _release.set_value();
+    }
+
+    bool available() const override
+    {
+        return AiTest::openVinoBackend()->available();
+    }
+
+    std::string unavailableReason() const override
+    {
+        return AiTest::openVinoBackend()->unavailableReason();
+    }
+
+    std::string name() const override
+    {
+        return AiTest::openVinoBackend()->name();
+    }
+
+    std::vector<AiDeviceEnum> devices() const override
+    {
+        return AiTest::openVinoBackend()->devices();
+    }
+
+    std::vector<std::string> detectedProviders() const override
+    {
+        return AiTest::openVinoBackend()->detectedProviders();
+    }
+
+    std::string deviceGateKey(AiDeviceEnum device,
+                              int gpuIndex) const override
+    {
+        return AiTest::openVinoBackend()->deviceGateKey(device, gpuIndex);
+    }
+
+    std::unique_ptr<InferenceBackendSession> openSession(const std::string& modelPath,
+                                                         const AiSessionOptions& options) const override
+    {
+        (void)_released.wait_for(std::chrono::seconds(30));
+
+        return AiTest::openVinoBackend()->openSession(modelPath, options);
+    }
+
+private:
+    std::promise<void> _release;
+    std::shared_future<void> _released;
 };
 
 } // namespace
@@ -492,6 +551,37 @@ TEST_F(AiAbortTiming, AnAbortDuringAFastRunDiscardsItsOutputs)
     EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), [&abort]() { return abort.load(); }), AiAborted);
 }
 
+TEST_F(AiAbortTiming, AnAbortStopsWaitingForAModelToOpenWithinOneSecond)
+{
+    InferenceSession::clearCache();
+    const std::shared_ptr<HeldOpenBackend> backend = std::make_shared<HeldOpenBackend>();
+    const std::string path = AiTest::modelPath("identity.onnx");
+    const auto abortAfter = [](std::chrono::milliseconds delay) {
+        const std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now() + delay;
+
+        return [at]() { return std::chrono::steady_clock::now() >= at; };
+    };
+    const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+        return (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    };
+
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_THROW(InferenceSession::open(path, AiTest::cpuOptions(), backend, abortAfter(std::chrono::milliseconds(50))), AiAborted);
+    EXPECT_LT(elapsedMs(start), 1000) << "the first opener";
+
+    start = std::chrono::steady_clock::now();
+    EXPECT_THROW(InferenceSession::open(path, AiTest::cpuOptions(), backend, abortAfter(std::chrono::milliseconds(50))), AiAborted);
+    EXPECT_LT(elapsedMs(start), 1000) << "a render waiting on the open another started";
+
+    // The abandoned open finishes, and its session is the cached one.
+    backend->release();
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiTest::cpuOptions(), backend, []() { return false; });
+    ASSERT_TRUE(bool(session));
+    EXPECT_EQ(session.get(), InferenceSession::open(path, AiTest::cpuOptions(), backend).get());
+    EXPECT_EQ(1u, InferenceSession::cacheSize());
+    InferenceSession::clearCache();
+}
+
 TEST_F(AiInferenceSession, EachPhysicalDeviceHasItsOwnGateKey)
 {
     const InferenceBackend& ncnn = *AiTest::ncnnBackend();
@@ -543,6 +633,26 @@ TEST_F(AiRouting, AVulkanDeviceRunsNcnnAndAMissingOneRunsOnnx)
     EXPECT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 0)));
     EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 1000)));
     EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(false), deviceOptions(eAiDeviceVulkan, 0)));
+}
+
+TEST_F(AiRouting, OnceTheDevicesAreListedTheAnswerWithoutWaitingIsTheSame)
+{
+    for (AiDeviceEnum device : kEveryDevice) {
+        for (int gpuIndex : { 0, 1000 }) {
+            AiSessionOptions options = deviceOptions(device, gpuIndex);
+            options.gpuUuid = (device == eAiDeviceAuto) ? std::string("no-such-gpu") : std::string();
+            const bool waited = NcnnBackend::runsOnGpu(options);
+            const std::optional<bool> listed = NcnnBackend::runsOnGpuIfListed(options);
+            ASSERT_TRUE(listed.has_value()) << "device " << (int)device << ", index " << gpuIndex;
+            EXPECT_EQ(waited, *listed) << "device " << (int)device << ", index " << gpuIndex;
+        }
+    }
+    const AiModelEntry entry = routedEntry(true);
+    (void)InferenceSession::formatFor(entry);
+    const std::optional<AiModelFormat> format = InferenceSession::formatForWithoutWaiting(entry);
+    ASSERT_TRUE(format.has_value());
+    EXPECT_EQ(InferenceSession::formatFor(entry), *format);
+    EXPECT_TRUE(InferenceSession::formatForWithoutWaiting(routedEntry(false)) == AiModelFormat::eOnnx);
 }
 
 TEST(AiRoutingDisabled, DisabledAiRunsNoNcnn)

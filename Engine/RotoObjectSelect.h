@@ -224,6 +224,8 @@ private:
     bool currentKey(double time, SegmentationKey* key, std::optional<ModelKnob::Resolved>* model);
     void addPrompt(double time, const Prompt& prompt);
     void requestEncoding(double time, const SegmentationKey& key, const ModelKnob::Resolved& model);
+    // Whether the kept segmenter runs model's graphs with the options Preferences give them now.
+    bool segmenterServes(const SegmentationKey& key, const ModelKnob::Resolved& model) const;
     void onJobFinished(const std::shared_ptr<Job>& job);
     // Segments the prompts again, encoding the Source first when it has to.
     void refreshMask();

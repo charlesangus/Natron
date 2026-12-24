@@ -43,8 +43,11 @@
 #include <utility>
 
 #include <ncnn/allocator.h>
+#include <ncnn/blob.h>
+#include <ncnn/command.h>
 #include <ncnn/cpu.h>
 #include <ncnn/gpu.h>
+#include <ncnn/layer.h>
 #include <ncnn/mat.h>
 #include <ncnn/net.h>
 #include <ncnn/option.h>
@@ -202,7 +205,19 @@ public:
                     _gpus.push_back(gpu);
                 }
             }
+            _listed = true;
         }
+
+        return _released ? std::vector<VulkanGpu>() : _gpus;
+    }
+
+    // devices(), or nothing while the instance has not been created yet or is being created.
+    std::optional<std::vector<VulkanGpu>> listedDevices()
+    {
+        if (!_listed.load()) {
+            return std::nullopt;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
 
         return _released ? std::vector<VulkanGpu>() : _gpus;
     }
@@ -233,6 +248,7 @@ public:
             return;
         }
         _released = true;
+        _listed = true;
         if (!_created) {
             return;
         }
@@ -251,6 +267,7 @@ private:
 
     std::mutex _mutex;
     bool _created = false;
+    std::atomic<bool> _listed { false };
     bool _released = false;
     int _leases = 0;
     std::vector<VulkanGpu> _gpus;
@@ -309,11 +326,15 @@ private:
     bool _held = false;
 };
 
+std::atomic<bool> natronGpusListed(false);
+
 // Natron's Vulkan devices, numbered as the GPU device menu and the AI Gpu Index count them.
 const std::vector<GpuDeviceSummary>&
 natronGpus()
 {
     static const std::vector<GpuDeviceSummary> devices = enumerateGpuDevices();
+
+    natronGpusListed = true;
 
     return devices;
 }
@@ -586,6 +607,102 @@ appendValues(const ::ncnn::Mat& mat,
     return shape;
 }
 
+// The most stops a forward pass is split into, so that an abort waits for at most about this
+// fraction of a run. Each stop on a GPU costs a submit and a wait.
+constexpr std::size_t kAbortStops = 32;
+
+// Blobs, in the order a forward pass makes them, at which a run that extracts each in turn can stop
+// for an abort: up to kAbortStops layers spread evenly over those the outputs depend on, by a top
+// that a later layer consumes. Extracting them computes nothing twice, as ncnn keeps every blob
+// until its one consumer has run.
+std::vector<int>
+abortStops(const ::ncnn::Net& net,
+           const std::vector<int>& outputIndexes)
+{
+    const std::vector<::ncnn::Blob>& blobs = net.blobs();
+    const std::vector<::ncnn::Layer*>& layers = net.layers();
+    std::vector<bool> needed(layers.size(), false);
+    std::vector<int> pending;
+    for (int output : outputIndexes) {
+        if ((output >= 0) && (output < (int)blobs.size())) {
+            pending.push_back(blobs[output].producer);
+        }
+    }
+    while (!pending.empty()) {
+        const int layer = pending.back();
+        pending.pop_back();
+        if ((layer < 0) || (layer >= (int)layers.size()) || needed[layer] || !layers[layer]) {
+            continue;
+        }
+        needed[layer] = true;
+        for (int bottom : layers[layer]->bottoms) {
+            if ((bottom >= 0) && (bottom < (int)blobs.size())) {
+                pending.push_back(blobs[bottom].producer);
+            }
+        }
+    }
+
+    const std::set<int> outputs(outputIndexes.begin(), outputIndexes.end());
+    std::vector<int> candidates;
+    for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+        if (!needed[layer] || layers[layer]->bottoms.empty()) {
+            continue;
+        }
+        for (int top : layers[layer]->tops) {
+            if ((top >= 0) && (top < (int)blobs.size()) && (blobs[top].consumer >= 0) && !outputs.count(top)) {
+                candidates.push_back(top);
+                break;
+            }
+        }
+    }
+    if (candidates.size() <= kAbortStops) {
+        return candidates;
+    }
+    std::vector<int> stops;
+    stops.reserve(kAbortStops);
+    for (std::size_t i = 1; i <= kAbortStops; ++i) {
+        stops.push_back(candidates[i * candidates.size() / (kAbortStops + 1)]);
+    }
+
+    return stops;
+}
+
+// A run's own blob and staging allocators of a Vulkan device, handed back when the run ends.
+class RunGpuAllocators {
+public:
+    explicit RunGpuAllocators(const ::ncnn::VulkanDevice* device)
+        : _device(device)
+        , _blob(device ? device->acquire_blob_allocator() : nullptr)
+        , _staging(device ? device->acquire_staging_allocator() : nullptr)
+    {
+    }
+
+    ~RunGpuAllocators()
+    {
+        if (_blob) {
+            _device->reclaim_blob_allocator(_blob);
+        }
+        if (_staging) {
+            _device->reclaim_staging_allocator(_staging);
+        }
+    }
+
+    RunGpuAllocators(const RunGpuAllocators&) = delete;
+    RunGpuAllocators& operator=(const RunGpuAllocators&) = delete;
+
+    void use(::ncnn::Extractor* extractor) const
+    {
+        extractor->set_blob_vkallocator(_blob);
+        extractor->set_workspace_vkallocator(_blob);
+        extractor->set_staging_vkallocator(_staging);
+    }
+
+private:
+    const ::ncnn::VulkanDevice* const _device;
+    ::ncnn::VkAllocator* const _blob;
+    ::ncnn::VkAllocator* const _staging;
+};
+
 class NcnnInferenceSession
     : public InferenceBackendSession {
 public:
@@ -626,6 +743,7 @@ public:
             _outputs.push_back(info);
             _outputIndexes.push_back(outputIndexes[i]);
         }
+        _abortStops = abortStops(*_net, _outputIndexes);
     }
 
     AiDeviceEnum device() const override
@@ -658,6 +776,7 @@ private:
     std::vector<int> _inputIndexes;
     std::vector<AiTensorInfo> _outputs;
     std::vector<int> _outputIndexes;
+    std::vector<int> _abortStops;
 };
 
 std::vector<Tensor>
@@ -681,9 +800,15 @@ NcnnInferenceSession::run(const std::vector<const Tensor*>& inputs,
         const boost_adaptbx::floating_point::FpTrapGuard noTraps;
         ::ncnn::Allocator* const allocator = inputAllocator(_device);
 
+        const ::ncnn::VulkanDevice* const vulkan = _net->opt.use_vulkan_compute ? _net->vulkan_device() : nullptr;
         for (int64_t n = 0; n < batch; ++n) {
+            // Outlives the extractor, whose blobs it allocated.
+            const RunGpuAllocators gpuAllocators(vulkan);
             // An Extractor holds one run's blobs, so one per call keeps concurrent runs apart.
             ::ncnn::Extractor extractor = _net->create_extractor();
+            if (vulkan) {
+                gpuAllocators.use(&extractor);
+            }
             for (std::size_t i = 0; i < inputs.size(); ++i) {
                 const ::ncnn::Mat mat = toMat(*inputs[i], n, allocator);
                 if (mat.empty()) {
@@ -694,8 +819,34 @@ NcnnInferenceSession::run(const std::vector<const Tensor*>& inputs,
                     InferenceBackend::throwFailure(_modelPath + ": input '" + _inputs[i].name + "'", failureMessage(ret));
                 }
             }
-            // ncnn has no hook inside a forward pass, so abort is only seen between the
-            // extractions of whole outputs: a run stops at most one output's computation late.
+            // ncnn has no hook inside a forward pass, so the pass is run in stages, up to each abort
+            // stop in turn, and abort is seen between them. A stage runs on the GPU as one
+            // submission, which cannot be recalled once made.
+            if (vulkan) {
+                ::ncnn::VkCompute cmd(vulkan);
+                for (int stop : _abortStops) {
+                    throwIfAborted(abort);
+                    ::ncnn::VkMat staged;
+                    int ret = extractor.extract(stop, staged, cmd);
+                    if (ret == 0) {
+                        ret = cmd.submit_and_wait();
+                    }
+                    if (ret != 0) {
+                        InferenceBackend::throwFailure(_modelPath, failureMessage(ret));
+                    }
+                    cmd.reset();
+                }
+            } else {
+                for (int stop : _abortStops) {
+                    throwIfAborted(abort);
+                    ::ncnn::Mat staged;
+                    // Type 1 hands the blob back as stored, sparing an unused conversion.
+                    const int ret = extractor.extract(stop, staged, 1);
+                    if (ret != 0) {
+                        InferenceBackend::throwFailure(_modelPath, failureMessage(ret));
+                    }
+                }
+            }
             for (std::size_t o = 0; o < _outputs.size(); ++o) {
                 throwIfAborted(abort);
                 ::ncnn::Mat mat;
@@ -856,6 +1007,26 @@ bool
 NcnnBackend::runsOnGpu(const AiSessionOptions& options)
 {
     return runGpu(options).has_value();
+}
+
+std::optional<bool>
+NcnnBackend::runsOnGpuIfListed(const AiSessionOptions& options)
+{
+    if (!wantsGpu(options.device) || ((options.device == eAiDeviceAuto) && options.gpuUuid.empty())) {
+        return false;
+    }
+    const std::optional<std::vector<VulkanGpu>> gpus = VulkanState::get().listedDevices();
+    if (!gpus) {
+        return std::nullopt;
+    }
+    if (options.device == eAiDeviceAuto) {
+        return autoGpu(*gpus, options.gpuUuid).has_value();
+    }
+    if (!natronGpusListed.load()) {
+        return std::nullopt;
+    }
+
+    return explicitGpu(*gpus, options.gpuIndex).has_value();
 }
 
 void

@@ -66,7 +66,8 @@ device. With AI disabled, or without an ncnn package, a model runs in ONNX. When
 fails or no GPU is free, `NcnnBackend` throws `AiGpuUnavailable` for options with a `cpuModelPath`,
 and `InferenceSession::open` opens that ONNX file with OpenVINO instead, under the CPU options
 (`cpuModelOptions()`), caching the result under both keys. A model whose smallest tile still runs
-out of memory on a GPU reopens the same way. A model that ships only as ONNX, such as the SEA-RAFT
+out of memory on a GPU reopens the same way (`aiOpenCpuFallback()`), in `runTiled()` and in
+`Segmenter::encode()`, whose decoder then follows the encoder into ONNX. A model that ships only as ONNX, such as the SEA-RAFT
 flow model, runs with OpenVINO on the CPU whatever the device.
 
 `session->device()` reports the device the session actually runs on.
@@ -140,8 +141,15 @@ must be padded to, the output scale and the channel counts.
   runs are started asynchronously and polled every 5 ms; on abort the request is cancelled, which
   OpenVINO honours between graph nodes only. A node always runs to its end, so the delay is the
   longest node on one tile, and a `Loop` node, whose whole body counts as one node, is not stopped
-  until it ends. ncnn has no hook inside a forward pass, so it sees an abort only between the
-  extractions of whole outputs. An aborted run throws `AiAborted`.
+  until it ends. ncnn has no hook inside a forward pass, so `NcnnBackend` runs each pass in up to
+  32 stages, extracting blobs spread evenly over the layers the outputs depend on, and checks
+  `abort` between stages. A layer always runs to its end, and on Vulkan a stage is one submission
+  that runs to its end, so the delay is about one stage. An aborted run throws `AiAborted`.
+- **Opening.** `InferenceSession::open()` takes an abort predicate too. With one, the model opens
+  on a thread of its own, and both the opener and any render waiting on the same key's open throw
+  `AiAborted` within 20 ms of `abort` firing. The open goes on, and its session is cached for the
+  next render. The nodes pass their render's abort, so loading a model or building its Vulkan
+  pipelines never holds up a cancel.
   `runTiled()` never calls `unpack` after an abort or failure, so a partial result can never reach
   a node's output or the cache.
 - **Out of memory.** Failure messages that describe the device or host running out of memory
@@ -305,7 +313,8 @@ Until the tool is picked, Roto pays nothing for it: no model file is looked at, 
 the models by name only and does not follow downloads, the segmenter and its encoding cache do not
 exist, and its viewer knobs are left out of the render hash. Picking the tool marks the models that
 are not installed and follows downloads from then on; a saved project keeps its model either way.
-The segmenter is made on the first prompt. Putting the tool down stops any encoding and frees the
+The segmenter is made on the first prompt, and made again when the model, its format or the
+options Preferences' AI Device, AI GPU Index and Natron's compute GPU give its graphs change. Putting the tool down stops any encoding and frees the
 prompts, the segmenter, its encodings and the masks, so picking it again encodes the Source again.
 The inference sessions themselves may stay in the process-wide session cache
 (`InferenceSession`). Closing the project or deleting the node aborts an encoding in progress,
@@ -342,8 +351,10 @@ asserts the tree's Qt has a working OpenSSL backend.
 
 `InferenceSession::setFailureInjectorForTesting()` makes chosen runs fail with a given engine message.
 With it, the tests drive the out-of-memory and error paths without a device that actually fails.
-The timing-sensitive abort tests run serially: `AiAbortTiming`, and `OpenVinoBackendTest`, whose
-`AnAbortStopsARunningModelWithinOneSecond` cancels a running `slow-chain.onnx` and bounds how long it takes to stop.
+The timing-sensitive abort tests run serially: `AiAbortTiming`, whose
+`AnAbortStopsWaitingForAModelToOpenWithinOneSecond` aborts a held open, and `OpenVinoBackendTest` and
+`NcnnBackendTest`, whose `AnAbortStopsARunningModelWithinOneSecond` cancels a running `slow-chain.onnx` or
+`slow-chain.ncnn.param` and bounds how long it takes to stop.
 
 ## ncnn conversion and bench
 

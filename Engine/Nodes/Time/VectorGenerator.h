@@ -344,9 +344,10 @@ private:
                                     const std::vector<std::string>& files);
 
     // The session of the model at path, kept while the path and the Preferences' session options stay the same. Null with message set
-    // when it cannot be opened.
+    // when it cannot be opened, null with message untouched when abort fired first.
     std::shared_ptr<InferenceSession> neuralSession(const std::string& path,
                                                     const AiModelEntry& entry,
+                                                    const AiAbortPredicate& abort,
                                                     std::string* message);
 
     KnobChoiceWPtr _method;

@@ -404,6 +404,77 @@ TEST_F(NcnnBackendTest, AnAbortDuringAFastRunDiscardsItsOutputs)
     EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), [&abort]() { return abort.load(); }), AiAborted);
 }
 
+namespace {
+
+// What a run of slow-chain.ncnn.param on in ends with, "aborted" once abort fires.
+std::string
+slowChainOutcome(const std::shared_ptr<InferenceSession>& session,
+                 const Tensor& in,
+                 const AiAbortPredicate& abort)
+{
+    try {
+        session->run(in, abort);
+    } catch (const AiAborted&) {
+        return "aborted";
+    } catch (const std::exception& e) {
+        return std::string("failed: ") + e.what();
+    }
+
+    return "finished";
+}
+
+// A ramp whose largest value 1000 3x3 max pools spread to every pixel of an 8x8 image.
+void
+expectTheChainSpreadsTheMaximum(const std::shared_ptr<InferenceSession>& session)
+{
+    Tensor in = Tensor::image(1, 4, 8, 8);
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        in.data()[i] = 0.25f * (float)(i % 64);
+    }
+    const Tensor out = session->run(in);
+    ASSERT_EQ(in.size(), out.size());
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        ASSERT_EQ(0.25f * 63.f, out.data()[i]) << "at " << i;
+    }
+}
+
+void
+expectAnAbortStopsTheChainWithinOneSecond(const std::shared_ptr<InferenceSession>& session,
+                                          int64_t size)
+{
+    typedef std::chrono::steady_clock Clock;
+
+    const Tensor in = Tensor::image(1, 4, size, size);
+    const Clock::time_point start = Clock::now();
+    const Clock::time_point abortAt = start + std::chrono::milliseconds(50);
+
+    EXPECT_EQ("aborted", slowChainOutcome(session, in, [abortAt]() { return Clock::now() >= abortAt; }));
+    EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count(), 1000);
+}
+
+} // namespace
+
+TEST_F(NcnnBackendTest, AnAbortStopsARunningModelWithinOneSecond)
+{
+    // ncnn cannot stop inside a layer, so the run is split into stages; on a 1024x1024 input the
+    // whole chain of 1000 pools runs for seconds.
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("slow-chain.ncnn.param"), AiTest::cpuOptions());
+    expectTheChainSpreadsTheMaximum(session);
+    expectAnAbortStopsTheChainWithinOneSecond(session, 1024);
+}
+
+TEST_F(NcnnBackendTest, AnAbortStopsARunningModelOnVulkanWithinOneSecond)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("slow-chain.ncnn.param"), vulkanOptions());
+    ASSERT_EQ(eAiDeviceVulkan, session->device());
+    // The first run compiles the shaders, which no abort can cut short.
+    expectTheChainSpreadsTheMaximum(session);
+    expectAnAbortStopsTheChainWithinOneSecond(session, 512);
+}
+
 TEST_F(NcnnBackendTest, AnInjectedOutOfMemoryIsAiOutOfMemory)
 {
     std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());

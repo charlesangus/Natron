@@ -760,6 +760,8 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
                         (int)args.outputLayers.front().second->getComponentsCount());
     }
 
+    const auto isAborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
+
     // Opened for the first plane that needs the model.
     std::shared_ptr<InferenceSession> session;
     ModelColourspaceKnobs::Conversion conversion;
@@ -792,10 +794,12 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
             return false;
         }
         const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
         try {
-            session = InferenceSession::open(resolved->files.front(), options);
+            session = InferenceSession::open(resolved->files.front(), options, backend, isAborted);
+        } catch (const AiAborted&) {
+            return false;
         } catch (const AiError& e) {
-            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
             postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
             return false;
@@ -812,7 +816,6 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
         return true;
     };
-    const auto isAborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& dstImage = it->second;

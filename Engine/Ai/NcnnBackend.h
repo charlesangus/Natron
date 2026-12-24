@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,9 @@ public:
      * Creates ncnn's Vulkan instance unless the answer is plain from options alone.
      **/
     static bool runsOnGpu(const AiSessionOptions& options);
+
+    // runsOnGpu() without waiting: nothing while the devices it needs are not listed yet.
+    static std::optional<bool> runsOnGpuIfListed(const AiSessionOptions& options);
 
     bool available() const override;
 

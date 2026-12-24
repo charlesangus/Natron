@@ -45,5 +45,6 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `identity-64.ncnn.*` | the same with an Input layer declaring `[3, 64, 64]` |
 | `scale2.ncnn.*` | the same convolution with weights 2 |
 | `seg-segnext-encoder.ncnn.*`, `seg-segnext-decoder.ncnn.*` | `seg-segnext-encoder.onnx` and `seg-segnext-decoder.onnx` as ncnn networks, with the same input and output names and Input layers declaring their sizes: the channel mean as a 1x1 convolution, then the same mask from `BinaryOp`s, a 1x1 convolution over the click maps and a `Sigmoid` |
+| `slow-chain.ncnn.*` | 1000 chained 3x3 max `Pooling`s at stride 1 with a 1-pixel pad, any channel count, height and width, and no weights. On a 1024x1024 input it runs for seconds, so a test can time how soon ncnn sees an abort |
 | `upscale2-nearest.ncnn.*`, `upscale4-nearest.ncnn.*` | the identity convolution then an `Interp` in nearest mode: output pixel (x, y) is input pixel (x/2, y/2) or (x/4, y/4) |
 | `identity-ncnn.dtmodel` | `identity.ncnn.*` packed as `test-identity-ncnn` with `backend: ncnn`, by `tools/ai/make-test-dtmodel.py` |

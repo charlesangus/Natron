@@ -89,6 +89,18 @@ def upscale_nearest(factor):
     return net.result()
 
 
+def slow_chain(length=1000):
+    # Max pooling needs no weights, so the chain's length costs no file size.
+    net = Net()
+    input_layer(net)
+    previous = "image"
+    for i in range(length):
+        top = "output" if i == length - 1 else "pool%d" % i
+        net.layer("Pooling", "pool%d" % i, [previous], [top], "0=0 1=3 2=1 3=1")
+        previous = top
+    return net.result()
+
+
 def packed_blocks(weights, kernel):
     # A [12, 4, kernel, kernel] convolution, then a depth-to-space by 2 in column-row-depth order:
     # output channel c * 4 + k of the convolution lands on site k of colour c's 2x2 block.

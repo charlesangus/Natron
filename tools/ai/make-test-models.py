@@ -523,6 +523,7 @@ NCNN_MODELS = {
     "scale2": ncnn_fixtures.scale2,
     "upscale2-nearest": lambda: ncnn_fixtures.upscale_nearest(2),
     "upscale4-nearest": lambda: ncnn_fixtures.upscale_nearest(4),
+    "slow-chain": ncnn_fixtures.slow_chain,
     "seg-segnext-encoder": segnext_encoder_ncnn,
     "seg-segnext-decoder": segnext_decoder_ncnn,
 }

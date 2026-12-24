@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "Engine/Ai/InferenceSession.h"
@@ -101,6 +102,16 @@ AiTiledRunInfo runTiled(const std::shared_ptr<InferenceSession>& session,
                         const AiTileUnpack& unpack,
                         const AiAbortPredicate& abort = AiAbortPredicate(),
                         const AiTileFinish& finish = AiTileFinish());
+
+/**
+ * @brief The CPU session that takes over from gpuSession once it ran out of memory: its ONNX
+ * counterpart with OpenVINO when it has one, the model itself on the CPU otherwise. Recorded as
+ * gpuSession's cpuFallback(), so later runs skip the GPU, and failure is logged once per model and
+ * device. Throws what InferenceSession::open() throws, AiAborted included.
+ **/
+std::shared_ptr<InferenceSession> aiOpenCpuFallback(const InferenceSession& gpuSession,
+                                                    const std::string& failure,
+                                                    const AiAbortPredicate& abort = AiAbortPredicate());
 
 /**
  * @brief The starts of tiles of at most `tile` pixels covering [0, length), each sharing at least

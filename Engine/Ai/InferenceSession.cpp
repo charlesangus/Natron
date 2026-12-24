@@ -26,6 +26,7 @@
 #include "InferenceSession.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <future>
 #include <mutex>
 #include <system_error>
+#include <thread>
 #include <tuple>
 
 #include <QThreadPool>
@@ -45,11 +47,14 @@
 #include "Engine/Ai/NcnnBackend.h"
 #include "Engine/AppManager.h"
 #include "Engine/GpuContext.h"
+#include "Engine/Node.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+const std::chrono::milliseconds kOpenAbortPollInterval(20);
 
 std::mutex&
 injectorMutex()
@@ -213,6 +218,11 @@ InferenceSession::formatFor(const AiModelEntry& entry,
 }
 
 namespace {
+std::atomic<int> formatProbes(0);
+// Set by a formatForWithoutWaiting() that found no answer, before it looked, so that a probe
+// finishing meanwhile still invalidates the hashes it left without a format.
+std::atomic<bool> formatAwaited(false);
+
 AiSessionOptions
 preferenceOptions()
 {
@@ -233,6 +243,31 @@ InferenceSession::formatFor(const AiModelEntry& entry)
     return formatFor(entry, preferenceOptions());
 }
 
+AiSessionOptions
+InferenceSession::formatChoiceOptions()
+{
+    return preferenceOptions();
+}
+
+std::optional<AiModelFormat>
+InferenceSession::formatForWithoutWaiting(const AiModelEntry& entry)
+{
+    if (!entry.package(AiModelFormat::eNcnn) || !InferenceBackend::ncnn()->available()) {
+        return AiModelFormat::eOnnx;
+    }
+    const AiSessionOptions options = preferenceOptions();
+    formatAwaited = true;
+    const std::optional<bool> gpu = NcnnBackend::runsOnGpuIfListed(options);
+    if (gpu) {
+        return *gpu ? AiModelFormat::eNcnn : AiModelFormat::eOnnx;
+    }
+    if (formatProbes.load() == 0) {
+        prepareFormatChoice();
+    }
+
+    return std::nullopt;
+}
+
 void
 InferenceSession::prepareFormatChoice()
 {
@@ -240,7 +275,14 @@ InferenceSession::prepareFormatChoice()
         return;
     }
     const AiSessionOptions options = preferenceOptions();
-    QThreadPool::globalInstance()->start([options]() { (void)NcnnBackend::runsOnGpu(options); });
+    ++formatProbes;
+    QThreadPool::globalInstance()->start([options]() {
+        (void)NcnnBackend::runsOnGpu(options);
+        --formatProbes;
+        if (formatAwaited.exchange(false)) {
+            Node::invalidateAllHashes("the AI model format became known");
+        }
+    });
 }
 
 void
@@ -294,7 +336,8 @@ InferenceSession::open(const std::string& modelPath,
 std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options,
-                       const std::shared_ptr<const InferenceBackend>& backend)
+                       const std::shared_ptr<const InferenceBackend>& backend,
+                       const AiAbortPredicate& abort)
 {
     if (!backend || !backend->available()) {
         throw AiError(backend ? backend->unavailableReason() : std::string("No inference backend is loaded"));
@@ -319,64 +362,95 @@ InferenceSession::open(const std::string& modelPath,
     }
     const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, cpuModelMtime, options, backend.get() };
     Cache& c = cache();
-    std::promise<std::shared_ptr<InferenceSession>> promise;
+    std::shared_future<std::shared_ptr<InferenceSession>> pending;
+    std::shared_ptr<std::promise<std::shared_ptr<InferenceSession>>> promise;
     {
         std::unique_lock<std::mutex> lock(c.mutex);
         auto found = c.entries.find(key);
         if (found != c.entries.end()) {
             found->second.lastUse = ++c.clock;
-            std::shared_future<std::shared_ptr<InferenceSession>> pending = found->second.session;
-            lock.unlock();
-
-            // Another thread may still be creating it: wait for that rather than create a second.
-            return pending.get();
+            pending = found->second.session;
+        } else {
+            promise = std::make_shared<std::promise<std::shared_ptr<InferenceSession>>>();
+            CacheEntry& entry = c.entries[key];
+            entry.session = promise->get_future().share();
+            entry.lastUse = ++c.clock;
+            pending = entry.session;
         }
-        CacheEntry& entry = c.entries[key];
-        entry.session = promise.get_future().share();
-        entry.lastUse = ++c.clock;
     }
 
-    std::shared_ptr<InferenceSession> session;
+    if (promise) {
+        auto fulfil = [key, modelPath, options, backend, promise]() {
+            Cache& c = cache();
+            std::shared_ptr<InferenceSession> session;
+            try {
+                session = create(modelPath, options, backend);
+            } catch (...) {
+                promise->set_exception(std::current_exception());
+                std::lock_guard<std::mutex> lock(c.mutex);
+                c.entries.erase(key);
+
+                return;
+            }
+            promise->set_value(session);
+
+            std::lock_guard<std::mutex> lock(c.mutex);
+            while (c.entries.size() > kCacheCapacity) {
+                auto oldest = c.entries.end();
+                for (auto it = c.entries.begin(); it != c.entries.end(); ++it) {
+                    const bool ready = it->second.session.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                    if (ready && ((oldest == c.entries.end()) || (it->second.lastUse < oldest->second.lastUse))) {
+                        oldest = it;
+                    }
+                }
+                if (oldest == c.entries.end()) {
+                    break;
+                }
+                c.entries.erase(oldest);
+            }
+        };
+        if (abort) {
+            // Detached: an abandoned open must still finish and fulfil the promise its waiters share.
+            std::thread(fulfil).detach();
+        } else {
+            fulfil();
+        }
+    }
+
+    if (abort) {
+        while (pending.wait_for(kOpenAbortPollInterval) != std::future_status::ready) {
+            if (abort()) {
+                throw AiAborted();
+            }
+        }
+    }
+
+    return pending.get();
+} // InferenceSession::open
+
+std::shared_ptr<InferenceSession>
+InferenceSession::create(const std::string& modelPath,
+                         const AiSessionOptions& options,
+                         const std::shared_ptr<const InferenceBackend>& backend)
+{
     try {
-        try {
-            session.reset(new InferenceSession);
-            session->_impl = backend->openSession(modelPath, options);
-            session->_backend = backend;
-            session->_modelPath = modelPath;
-            session->_options = options;
-            session->_device = session->_impl->device();
-            session->_inputs = session->_impl->inputs();
-            session->_outputs = session->_impl->outputs();
-        } catch (const AiGpuUnavailable&) {
-            if (options.cpuModelPath.empty()) {
-                throw;
-            }
-            session = open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino());
-        }
-    } catch (...) {
-        promise.set_exception(std::current_exception());
-        std::lock_guard<std::mutex> lock(c.mutex);
-        c.entries.erase(key);
-        throw;
-    }
-    promise.set_value(session);
+        std::shared_ptr<InferenceSession> session(new InferenceSession);
+        session->_impl = backend->openSession(modelPath, options);
+        session->_backend = backend;
+        session->_modelPath = modelPath;
+        session->_options = options;
+        session->_device = session->_impl->device();
+        session->_inputs = session->_impl->inputs();
+        session->_outputs = session->_impl->outputs();
 
-    std::lock_guard<std::mutex> lock(c.mutex);
-    while (c.entries.size() > kCacheCapacity) {
-        auto oldest = c.entries.end();
-        for (auto it = c.entries.begin(); it != c.entries.end(); ++it) {
-            const bool ready = it->second.session.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-            if (ready && ((oldest == c.entries.end()) || (it->second.lastUse < oldest->second.lastUse))) {
-                oldest = it;
-            }
+        return session;
+    } catch (const AiGpuUnavailable&) {
+        if (options.cpuModelPath.empty()) {
+            throw;
         }
-        if (oldest == c.entries.end()) {
-            break;
-        }
-        c.entries.erase(oldest);
-    }
 
-    return session;
+        return open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino());
+    }
 }
 
 void

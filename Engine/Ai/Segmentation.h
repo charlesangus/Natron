@@ -209,6 +209,12 @@ public:
          * instead of it when the encoder finds no GPU and runs its own counterpart. Empty otherwise.
          **/
         std::string decoderOnnxPath;
+
+        bool operator==(const Graphs& other) const;
+        bool operator!=(const Graphs& other) const
+        {
+            return !(*this == other);
+        }
     };
 
     /**
@@ -287,21 +293,23 @@ public:
         return _prevMaskDim;
     }
 
-    // The sessions the graphs opened as, after any fallback to an ONNX counterpart.
-    const std::shared_ptr<InferenceSession>& encoderSession() const
-    {
-        return _encoder;
-    }
+    // The sessions the graphs opened as, after any fallback to an ONNX counterpart or the CPU.
+    std::shared_ptr<InferenceSession> encoderSession() const;
+    std::shared_ptr<InferenceSession> decoderSession() const;
 
-    const std::shared_ptr<InferenceSession>& decoderSession() const
+    // The graphs the segmenter was made from, before any fallback.
+    const Graphs& graphs() const
     {
-        return _decoder;
+        return _graphs;
     }
 
     /**
      * @brief Makes key's encoding the current one, running the encoder on rgb8 (packed RGB, width x
      * height, top row first, display-referred sRGB) only when the cache does not hold it. Returns
-     * whether the cache held it. Throws what InferenceSession::run() throws.
+     * whether the cache held it. A GPU encoder that runs out of memory hands over to the CPU, as
+     * aiOpenCpuFallback() picks it, for this and every later encoding: the decoder follows it into
+     * its format, and the encodings cached so far are dropped. Throws what InferenceSession::run()
+     * throws.
      **/
     bool encode(const uint8_t* rgb8,
                 int width,
@@ -361,6 +369,15 @@ public:
                               const std::vector<SegmentationPoint>& points);
 
 private:
+    // Binds encoder, already open, to the decoder graphs and config call for.
+    Segmenter(const std::shared_ptr<InferenceSession>& encoder,
+              const Graphs& graphs,
+              const ModelConfig& config);
+
+    void fallBackToCpu(const std::shared_ptr<InferenceSession>& failed,
+                       const std::string& failure,
+                       const AiAbortPredicate& abort);
+
     struct Encoding {
         SegmentationKey key;
         // Encoder outputs by name.
@@ -379,6 +396,8 @@ private:
     void checkPromptCount(std::size_t count) const;
 
     const Arch _arch;
+    const Graphs _graphs;
+    const ModelConfig _config;
     std::shared_ptr<InferenceSession> _encoder;
     std::shared_ptr<InferenceSession> _decoder;
     int _inputSize = 1024;

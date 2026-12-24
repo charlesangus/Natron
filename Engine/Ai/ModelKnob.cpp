@@ -364,6 +364,21 @@ ModelKnob::resolve(std::string* error)
 void
 ModelKnob::appendHash(ContentHasher& h)
 {
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    const AiModelEntry* entry = (settings && settings->isAiEnabled()) ? _downloader->registry()->find(modelId()) : nullptr;
+    // Hashes are read on the main thread, which must not wait for ncnn's Vulkan instance to pick
+    // the format. Until it is listed the hash stands for the model under these options, and every
+    // hash is invalidated once the format is known.
+    if (entry && !InferenceSession::formatForWithoutWaiting(*entry)) {
+        const AiSessionOptions options = InferenceSession::formatChoiceOptions();
+        h.appendString("pending");
+        h.appendString(entry->id);
+        h.appendI64((std::int64_t)options.device);
+        h.appendI64((std::int64_t)options.gpuIndex);
+        h.appendString(options.gpuUuid);
+
+        return;
+    }
     std::string ignored;
     const std::optional<Resolved> resolved = resolve(&ignored);
     if (!resolved || resolved->files.empty()) {

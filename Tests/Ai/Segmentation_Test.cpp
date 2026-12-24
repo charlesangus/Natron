@@ -538,6 +538,66 @@ TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
     expectSegNextMask(seg);
 }
 
+TEST_F(AiSegmentation, TheGraphsOfAModelFollowTheGpuIndexInPreferences)
+{
+    const AiTest::EnabledAi enabled;
+    const TwoFormatSegNext model;
+    const KnobIntPtr gpuIndex = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("AIGpuIndex");
+    ASSERT_TRUE(bool(gpuIndex));
+    const int was = gpuIndex->getValue();
+
+    gpuIndex->setValue(0);
+    const Segmenter::Graphs first = Segmenter::route(model.entry, model.ncnnFiles());
+    EXPECT_TRUE(first == Segmenter::route(model.entry, model.ncnnFiles()));
+    gpuIndex->setValue(1);
+    const Segmenter::Graphs second = Segmenter::route(model.entry, model.ncnnFiles());
+    EXPECT_TRUE(first != second) << "a segmenter made from the first graphs must not be reused";
+    EXPECT_TRUE(first != Segmenter::route(model.entry, model.onnxFiles()));
+    gpuIndex->setValue(was);
+}
+
+TEST_F(AiSegmentation, AGpuEncoderOutOfMemoryHandsOverToItsOnnxCounterpartOnTheCpu)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    const AiTest::EnabledAi enabled;
+    InferenceSession::clearCache();
+    const TwoFormatSegNext model;
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+    Segmenter::Graphs vulkan = Segmenter::route(model.entry, model.ncnnFiles());
+    vulkan.encoderOptions.device = eAiDeviceVulkan;
+    vulkan.encoderOptions.gpuIndex = 0;
+
+    int gpuRuns = 0;
+    AiTest::InjectorGuard guard([&gpuRuns](const InferenceSession& session, const std::vector<std::vector<int64_t>>&) {
+        if (!session.isGpu()) {
+            return std::string();
+        }
+        ++gpuRuns;
+
+        return std::string("ncnn ran out of memory");
+    });
+    {
+        Segmenter seg(vulkan, config);
+        const std::shared_ptr<InferenceSession> gpu = seg.encoderSession();
+        ASSERT_TRUE(gpu->isGpu());
+        expectSegNextMask(seg);
+        EXPECT_EQ(1, gpuRuns);
+        EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), seg.encoderSession()->modelPath());
+        EXPECT_EQ(model.file("seg-onnx", "decoder.onnx"), seg.decoderSession()->modelPath());
+        EXPECT_EQ(InferenceBackend::openvino().get(), seg.encoderSession()->backend().get());
+        EXPECT_EQ(eAiDeviceCpu, seg.encoderSession()->device());
+        EXPECT_EQ(seg.encoderSession().get(), gpu->cpuFallback().get());
+    }
+
+    Segmenter reopened(vulkan, config);
+    EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), reopened.encoderSession()->modelPath()) << "the GPU is not tried again";
+    expectSegNextMask(reopened);
+    EXPECT_EQ(1, gpuRuns);
+    InferenceSession::clearCache();
+}
+
 TEST_F(AiSegmentation, AnNcnnDecoderWithoutDeclaredInputSizesOpens)
 {
     const AiTest::EnabledAi enabled;

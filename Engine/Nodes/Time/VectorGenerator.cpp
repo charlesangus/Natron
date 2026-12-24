@@ -640,6 +640,7 @@ VectorGenerator::fileIterations(const std::string& directory,
 std::shared_ptr<InferenceSession>
 VectorGenerator::neuralSession(const std::string& path,
                                const AiModelEntry& entry,
+                               const AiAbortPredicate& abort,
                                std::string* message)
 {
     const AiSessionOptions options = AiSessionOptions::forModel(entry, path);
@@ -648,9 +649,11 @@ VectorGenerator::neuralSession(const std::string& path,
         return _session;
     }
     try {
-        _session = InferenceSession::open(path, options);
+        _session = InferenceSession::open(path, options, InferenceBackend::forModel(path), abort);
         _sessionPath = path;
         _sessionOptions = options;
+    } catch (const AiAborted&) {
+        return std::shared_ptr<InferenceSession>();
     } catch (const AiError& e) {
         _session.reset();
         _sessionPath.clear();
@@ -1104,9 +1107,11 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
                 return eStatusFailed;
             }
             std::string openError;
-            const std::shared_ptr<InferenceSession> session = neuralSession(modelFile, *resolved->entry, &openError);
+            const std::shared_ptr<InferenceSession> session = neuralSession(modelFile, *resolved->entry, [&cancel, &running]() { return running.editedSinceStart() || cancel.check(); }, &openError);
             if (!session) {
-                updateFormatMessage(openError);
+                if (!openError.empty()) {
+                    updateFormatMessage(openError);
+                }
 
                 return eStatusFailed;
             }

@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -170,10 +171,15 @@ public:
      * @brief As above, with an explicit backend instead of InferenceBackend::forModel(). When the
      * backend throws AiGpuUnavailable, returns the session of options.cpuModelPath opened with
      * InferenceBackend::openvino(), cached under this key too so the GPU is not tried again.
+     *
+     * With an abort predicate the model opens on a thread of its own, and the call, like a call
+     * waiting for another's open of the same key, throws AiAborted once abort fires. The open
+     * itself goes on, and its session stays cached for the next call.
      **/
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options,
-                                                  const std::shared_ptr<const InferenceBackend>& backend);
+                                                  const std::shared_ptr<const InferenceBackend>& backend,
+                                                  const AiAbortPredicate& abort = AiAbortPredicate());
 
     /**
      * @brief The format entry runs in under options: ncnn when entry has an ncnn package and
@@ -185,6 +191,16 @@ public:
 
     // formatFor() under Preferences, with gpuUuid as forModel() sets it for an ncnn file.
     static AiModelFormat formatFor(const AiModelEntry& entry);
+
+    // The options formatFor(entry) picks the format under.
+    static AiSessionOptions formatChoiceOptions();
+
+    /**
+     * @brief formatFor(entry) without waiting for ncnn's Vulkan instance or Natron's device list,
+     * for the main thread. Nothing while they are not listed yet: the listing is then started as
+     * prepareFormatChoice() starts it, and every node hash is invalidated once it is done.
+     **/
+    static std::optional<AiModelFormat> formatForWithoutWaiting(const AiModelEntry& entry);
 
     /**
      * @brief Lists, on a pool thread, the Vulkan devices formatFor() would ask ncnn for under
@@ -279,6 +295,11 @@ public:
 
 private:
     InferenceSession();
+
+    // Opens modelPath uncached, rerouting AiGpuUnavailable as open() describes.
+    static std::shared_ptr<InferenceSession> create(const std::string& modelPath,
+                                                    const AiSessionOptions& options,
+                                                    const std::shared_ptr<const InferenceBackend>& backend);
 
     std::map<std::string, Tensor> runNamed(const std::map<std::string, const Tensor*>& inputs,
                                            const AiAbortPredicate& abort) const;

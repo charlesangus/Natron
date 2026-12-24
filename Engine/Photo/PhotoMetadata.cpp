@@ -17,14 +17,22 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
 #include "PhotoMetadata.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <locale>
 #include <mutex>
 #include <shared_mutex>
@@ -40,6 +48,8 @@
 #include <QString>
 
 #include <exiv2/exiv2.hpp>
+
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -751,6 +761,313 @@ writeFileAtomically(const std::string& path, const std::string& bytes, std::stri
     return true;
 }
 
+// Longer arrays are lookup tables (DNG profile maps, maker-note colour data), not values a reader
+// of the metadata can use.
+constexpr std::size_t kMaxExifValues = 64;
+
+const char* const kExifGroupImage = "Image";
+const char* const kExifGroupPhoto = "Photo";
+const char* const kExifGroupGps = "GPSInfo";
+
+// IFD0 of a raw file describes its embedded preview or the sensor strips, not the photo; the
+// pointer tags only locate other IFDs, and the packets they point at are not EXIF.
+bool
+isLayoutTag(const std::string& group, std::uint16_t tag)
+{
+    if (group == kExifGroupPhoto) {
+        return tag == 0x927c || tag == 0xa005;
+    }
+    if (group != kExifGroupImage) {
+        return false;
+    }
+    switch (tag) {
+    case 0x00fe:
+    case 0x00ff:
+    case 0x0100:
+    case 0x0101:
+    case 0x0102:
+    case 0x0103:
+    case 0x0106:
+    case 0x0111:
+    case 0x0115:
+    case 0x0116:
+    case 0x0117:
+    case 0x011c:
+    case 0x0142:
+    case 0x0143:
+    case 0x0144:
+    case 0x0145:
+    case 0x014a:
+    case 0x0153:
+    case 0x0201:
+    case 0x0202:
+    case 0x0211:
+    case 0x0212:
+    case 0x0213:
+    case 0x02bc:
+    case 0x83bb:
+    case 0x8649:
+    case 0x8769:
+    case 0x8773:
+    case 0x8825:
+    case 0xc634:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// OIIO's names for the tags exiv2 spells differently, so a raw and a JPEG share their keys.
+std::string
+oiioTagName(const Exiv2::Exifdatum& d, const std::string& group)
+{
+    if (group == kExifGroupPhoto) {
+        switch (d.tag()) {
+        case 0x8827:
+            return "PhotographicSensitivity";
+        case 0x9290:
+            return "SubsecTime";
+        case 0x9291:
+            return "SubsecTimeOriginal";
+        case 0x9292:
+            return "SubsecTimeDigitized";
+        case 0xa000:
+            return "FlashPixVersion";
+        default:
+            break;
+        }
+    }
+    return d.tagName();
+}
+
+// Empty for a tag exiv2 cannot name, whose meaning nobody reading the key could know.
+std::string
+exifMetadataKey(const Exiv2::Exifdatum& d, const std::string& group, bool makerNote)
+{
+    const std::string name = oiioTagName(d, group);
+    if (name.empty() || name.compare(0, 2, "0x") == 0) {
+        return std::string();
+    }
+    const std::string prefix = kNatronMetadataKeyPrefixExif;
+    if (group == kExifGroupImage || group == kExifGroupPhoto) {
+        return prefix + name;
+    }
+    if (group == kExifGroupGps) {
+        return prefix + "GPS:" + (name.compare(0, 3, "GPS") == 0 ? name.substr(3) : name);
+    }
+    if (makerNote) {
+        return prefix + group + ":" + name;
+    }
+    return std::string();
+}
+
+std::string
+trimmedText(const std::string& s)
+{
+    std::string out = s;
+    const std::size_t end = out.find_last_not_of(std::string(" \t\r\n\0", 5));
+    out.erase(end == std::string::npos ? 0 : end + 1);
+    return trimmed(out);
+}
+
+std::optional<ImageMetadata::Value>
+textValue(const std::string& s)
+{
+    const std::string text = trimmedText(s);
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    return ImageMetadata::Value(text);
+}
+
+std::optional<ImageMetadata::Value>
+integerValue(const std::vector<std::int64_t>& numbers)
+{
+    bool fits = true;
+    for (std::int64_t n : numbers) {
+        if (n < (std::int64_t)std::numeric_limits<int>::min() || n > (std::int64_t)std::numeric_limits<int>::max()) {
+            fits = false;
+            break;
+        }
+    }
+    if (fits) {
+        if (numbers.size() == 1) {
+            return ImageMetadata::Value((int)numbers[0]);
+        }
+        return ImageMetadata::Value(std::vector<int>(numbers.begin(), numbers.end()));
+    }
+    std::vector<double> wide(numbers.begin(), numbers.end());
+    if (wide.size() == 1) {
+        return ImageMetadata::Value(wide[0]);
+    }
+    return ImageMetadata::Value(wide);
+}
+
+// A rational with a zero denominator is EXIF's "unknown": dropped when alone, 0 inside an array
+// (LensSpecification's unknown apertures) so the other entries keep their positions.
+std::optional<ImageMetadata::Value>
+rationalValue(const Exiv2::Exifdatum& d)
+{
+    const Exiv2::Value& value = d.value();
+    const std::size_t count = d.count();
+    std::vector<double> numbers;
+    numbers.reserve(count);
+    bool unknown = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        double num = 0.;
+        double den = 0.;
+        if (const Exiv2::URationalValue* u = dynamic_cast<const Exiv2::URationalValue*>(&value)) {
+            num = (double)u->value_.at(i).first;
+            den = (double)u->value_.at(i).second;
+        } else if (const Exiv2::RationalValue* r = dynamic_cast<const Exiv2::RationalValue*>(&value)) {
+            num = (double)r->value_.at(i).first;
+            den = (double)r->value_.at(i).second;
+        } else {
+            return std::nullopt;
+        }
+        unknown = den == 0.;
+        numbers.push_back(unknown ? 0. : num / den);
+    }
+    if (numbers.size() == 1) {
+        if (unknown) {
+            return std::nullopt;
+        }
+        return ImageMetadata::Value(numbers[0]);
+    }
+    return ImageMetadata::Value(numbers);
+}
+
+// Undefined bytes that are all printable are a short text such as ExifVersion's "0230".
+std::optional<ImageMetadata::Value>
+undefinedValue(const Exiv2::Exifdatum& d)
+{
+    if (const Exiv2::CommentValue* comment = dynamic_cast<const Exiv2::CommentValue*>(&d.value())) {
+        return textValue(comment->comment());
+    }
+    const std::size_t count = d.count();
+    if (count > kMaxExifValues) {
+        return std::nullopt;
+    }
+    std::vector<std::int64_t> bytes;
+    bytes.reserve(count);
+    std::string text;
+    bool printable = count >= 2;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::int64_t b = d.toInt64(i) & 0xff;
+        bytes.push_back(b);
+        if (b == 0) {
+            continue;
+        }
+        printable = printable && b >= 0x20 && b <= 0x7e;
+        text.push_back((char)b);
+    }
+    if (printable && !trimmedText(text).empty()) {
+        return textValue(text);
+    }
+    return integerValue(bytes);
+}
+
+std::optional<ImageMetadata::Value>
+standardExifValue(const Exiv2::Exifdatum& d)
+{
+    const std::size_t count = d.count();
+    if (count == 0) {
+        return std::nullopt;
+    }
+    const Exiv2::TypeId type = d.typeId();
+    if (type == Exiv2::asciiString) {
+        return textValue(d.toString());
+    }
+    if (type == Exiv2::undefined) {
+        return undefinedValue(d);
+    }
+    if (count > kMaxExifValues) {
+        return std::nullopt;
+    }
+    switch (type) {
+    case Exiv2::unsignedRational:
+    case Exiv2::signedRational:
+        return rationalValue(d);
+    case Exiv2::tiffFloat:
+    case Exiv2::tiffDouble: {
+        std::vector<double> numbers;
+        for (std::size_t i = 0; i < count; ++i) {
+            const double v = (double)d.toFloat(i);
+            if (!std::isfinite(v)) {
+                return std::nullopt;
+            }
+            numbers.push_back(v);
+        }
+        if (numbers.size() == 1) {
+            return ImageMetadata::Value(numbers[0]);
+        }
+        return ImageMetadata::Value(numbers);
+    }
+    case Exiv2::unsignedByte:
+    case Exiv2::signedByte:
+    case Exiv2::unsignedShort:
+    case Exiv2::signedShort:
+    case Exiv2::unsignedLong:
+    case Exiv2::signedLong:
+    case Exiv2::unsignedLongLong:
+    case Exiv2::signedLongLong: {
+        std::vector<std::int64_t> numbers;
+        numbers.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            numbers.push_back(d.toInt64(i));
+        }
+        return integerValue(numbers);
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
+std::optional<ImageMetadata::Value>
+makerNoteValue(const Exiv2::Exifdatum& d, const Exiv2::ExifData& exif)
+{
+    if (d.count() == 0) {
+        return std::nullopt;
+    }
+    if (d.typeId() == Exiv2::asciiString) {
+        return textValue(d.toString());
+    }
+    if (d.count() > kMaxExifValues) {
+        return std::nullopt;
+    }
+    return textValue(d.print(&exif));
+}
+
+ImageMetadata
+exifMetadataOf(Exiv2::Image& image)
+{
+    image.readMetadata();
+    const Exiv2::ExifData& exif = image.exifData();
+    ImageMetadata out;
+    for (const Exiv2::Exifdatum& d : exif) {
+        try {
+            const std::string group = d.groupName();
+            if (isLayoutTag(group, d.tag())) {
+                continue;
+            }
+            const bool standard = group == kExifGroupImage || group == kExifGroupPhoto || group == kExifGroupGps;
+            const bool makerNote = !standard && Exiv2::ExifTags::isMakerGroup(group);
+            const std::string key = exifMetadataKey(d, group, makerNote);
+            // TIFF/EP lets IFD0 repeat Exif IFD tags (DateTimeOriginal); the Exif IFD's is the
+            // one EXIF readers use.
+            if (key.empty() || (group != kExifGroupPhoto && out.contains(key))) {
+                continue;
+            }
+            std::optional<ImageMetadata::Value> value = makerNote ? makerNoteValue(d, exif) : standardExifValue(d);
+            if (value) {
+                out.set(key, std::move(*value));
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    return out;
+}
+
 const char* const kLabelNames[] = { "Red", "Yellow", "Green", "Blue", "Purple" };
 
 } // namespace
@@ -765,6 +1082,48 @@ PhotoMetadata::initializeXmp()
         Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
         Exiv2::XmpProperties::registerNs(kDarktableNamespaceUri, "darktable");
     });
+}
+
+ImageMetadata
+PhotoMetadata::exifMetadata(const std::string& imagePath, std::string* error)
+{
+    try {
+        initializeXmp();
+        std::shared_lock<std::shared_mutex> gate(xmpGate());
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
+        if (image) {
+            return exifMetadataOf(*image);
+        }
+        if (error) {
+            *error = "Cannot open image: " + imagePath;
+        }
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = std::string("Cannot read metadata of ") + imagePath + ": " + e.what();
+        }
+    }
+    return ImageMetadata();
+}
+
+ImageMetadata
+PhotoMetadata::exifMetadata(const std::uint8_t* data, std::size_t size, std::string* error)
+{
+    try {
+        initializeXmp();
+        std::shared_lock<std::shared_mutex> gate(xmpGate());
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(static_cast<const Exiv2::byte*>(data), size);
+        if (image) {
+            return exifMetadataOf(*image);
+        }
+        if (error) {
+            *error = "Cannot read the metadata of an image of unknown type";
+        }
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = std::string("Cannot read metadata: ") + e.what();
+        }
+    }
+    return ImageMetadata();
 }
 
 std::string

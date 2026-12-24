@@ -56,8 +56,11 @@ class PhotoCatalog;
  * Scripts read natronPhotoMetadataItems (tiles selected), natronPhotoMetadataLoading (isReading()),
  * natronPhotoMetadataTitle, natronPhotoMetadataCaption, natronPhotoMetadataRating,
  * natronPhotoMetadataPick, natronPhotoMetadataLabel (each its text, or "<mixed>"),
- * natronPhotoMetadataExif ("<field>: <value>" per summary line) and natronPhotoKeywordTree
- * (PhotoKeywordTree::describe()).
+ * natronPhotoMetadataExif ("<field>: <value>" per summary line), natronPhotoMetadataExifTags
+ * ("<key>: <value>" per EXIF tag) and natronPhotoKeywordTree (PhotoKeywordTree::describe()).
+ *
+ * For a selection of one image, or of takes of one image, the EXIF list shows every EXIF tag of
+ * the image file under the metadata keys a Read node gives them (PhotoMetadata::exifMetadata()).
  **/
 class PhotoMetadataPane : public QWidget {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF

@@ -17,6 +17,12 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
 #include "PhotoMetadataPane.h"
 
 #include <algorithm>
@@ -26,6 +32,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QEvent>
@@ -45,9 +53,13 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QSplitter>
+#include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
 
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataText.h"
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoMetadata.h"
 #include "Gui/PhotoCatalogSubscription.h"
 #include "Gui/PhotoKeywordTree.h"
 
@@ -71,11 +83,23 @@ struct PaneData {
     std::vector<PhotoCatalog::KeywordRow> keywords;
     std::map<std::int64_t, int> totals;
     std::map<std::int64_t, int> usage;
+    std::string exifPath; ///< the file of the selection's only image, empty for any other selection
+    bool exifRead = false; ///< exifTags was read from exifPath; false when it was already shown
+    std::vector<std::pair<std::string, std::string>> exifTags;
 };
 using PaneDataPtr = std::shared_ptr<PaneData>;
 
+std::string
+imagePathOf(const PhotoCatalog::ImageDetails& d)
+{
+    if (d.folder.empty() || d.folder.back() == '/') {
+        return d.folder + d.filename;
+    }
+    return d.folder + "/" + d.filename;
+}
+
 PaneDataPtr
-readPane(PhotoCatalog* catalog, std::vector<std::int64_t> imageIds, std::vector<std::int64_t> takeIds, std::shared_ptr<std::atomic<bool>> cancel)
+readPane(PhotoCatalog* catalog, std::vector<std::int64_t> imageIds, std::vector<std::int64_t> takeIds, std::string shownExifPath, std::shared_ptr<std::atomic<bool>> cancel)
 {
     PaneDataPtr data = std::make_shared<PaneData>();
     PhotoCatalog::PreemptibleReads reads(*catalog, cancel.get());
@@ -109,6 +133,17 @@ readPane(PhotoCatalog* catalog, std::vector<std::int64_t> imageIds, std::vector<
             known.push_back(d.id);
         }
         error = catalog->keywordUsage(known, &data->usage);
+    }
+    // The file itself, not the catalog, holds the full EXIF; it is read once per selected image.
+    if (error.empty() && data->details.size() == 1 && !cancel->load()) {
+        data->exifPath = imagePathOf(data->details.front());
+        if (data->exifPath != shownExifPath) {
+            const ImageMetadata exif = PhotoMetadata::exifMetadata(data->exifPath);
+            for (ImageMetadata::const_iterator it = exif.begin(); it != exif.end(); ++it) {
+                data->exifTags.emplace_back(it->first, MetadataText::formatValuePlain(it->second));
+            }
+            data->exifRead = true;
+        }
     }
     data->error = error;
     data->interrupted = reads.interrupted() || cancel->load();
@@ -268,6 +303,8 @@ struct PhotoMetadataPane::Implementation {
     QLineEdit* entry = nullptr;
     QStringListModel* completions = nullptr;
     PhotoKeywordTree* tree = nullptr;
+    QTreeWidget* exifTags = nullptr;
+    std::string exifPath; ///< whose tags exifTags shows
 
     void buildUi();
     QLabel* addInfoRow(QFormLayout* form, const QString& name, const QString& objectName);
@@ -284,6 +321,7 @@ struct PhotoMetadataPane::Implementation {
     void showInfo(QLabel* field, const Common<std::string>& value);
     void showChoice(QComboBox* combo, const Common<int>& value);
     void publishChoices();
+    void showExifTags(const PaneData& data);
 
     bool succeeded(const std::string& error);
     void publishLoading();
@@ -429,8 +467,28 @@ PhotoMetadataPane::Implementation::buildUi()
     tree = new PhotoKeywordTree(keywords);
     keywordsLayout->addWidget(tree, 1);
     split->addWidget(keywords);
+
+    QWidget* exif = new QWidget(split);
+    QVBoxLayout* exifLayout = new QVBoxLayout(exif);
+    exifLayout->setContentsMargins(4, 4, 4, 4);
+    QLabel* exifHeading = new QLabel(tr("EXIF"), exif);
+    exifHeading->setFont(bold);
+    exifLayout->addWidget(exifHeading);
+    exifTags = new QTreeWidget(exif);
+    exifTags->setObjectName(QStringLiteral("photoMetadataExifTags"));
+    exifTags->setColumnCount(2);
+    exifTags->setHeaderLabels({ tr("Key"), tr("Value") });
+    exifTags->setRootIsDecorated(false);
+    exifTags->setUniformRowHeights(true);
+    exifTags->setAlternatingRowColors(true);
+    exifTags->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    exifTags->setToolTip(tr("Every EXIF tag of the selected image, under the metadata keys a Read node "
+                            "gives it. Shown when a single image or take is selected."));
+    exifLayout->addWidget(exifTags, 1);
+    split->addWidget(exif);
     split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 1);
+    split->setStretchFactor(2, 1);
 
     QObject::connect(title, &QLineEdit::editingFinished, pane, [this]() { commitTitle(); });
     QObject::connect(caption, &QPlainTextEdit::textChanged, pane, [this]() {
@@ -570,7 +628,7 @@ PhotoMetadataPane::Implementation::reload()
     watcherGeneration = generation;
     QFutureWatcher<PaneDataPtr>* started = watcher;
     QObject::connect(started, &QFutureWatcher<PaneDataPtr>::finished, pane, [this, started]() { finish(started); });
-    started->setFuture(QtConcurrent::run(pool.get(), &readPane, catalog, imageIds, takeIds, cancel));
+    started->setFuture(QtConcurrent::run(pool.get(), &readPane, catalog, imageIds, takeIds, exifPath, cancel));
     pane->setProperty("natronPhotoMetadataLoading", true);
 }
 
@@ -667,8 +725,11 @@ PhotoMetadataPane::Implementation::clearShown()
     showChoice(label, Common<int>());
     completions->setStringList({});
     tree->setKeywords({}, {}, {}, 0);
+    exifTags->clear();
+    exifPath.clear();
     updating = false;
     pane->setProperty("natronPhotoMetadataExif", QStringList());
+    pane->setProperty("natronPhotoMetadataExifTags", QStringList());
     pane->setProperty("natronPhotoMetadataTitle", QString());
     pane->setProperty("natronPhotoMetadataCaption", QString());
     pane->setProperty("natronPhotoKeywordTree", QStringList());
@@ -765,10 +826,33 @@ PhotoMetadataPane::Implementation::apply(const PaneData& data)
          << QStringLiteral("exposure: %1").arg(exposure->text()) << QStringLiteral("date: %1").arg(date->text())
          << QStringLiteral("size: %1").arg(size->text());
     pane->setProperty("natronPhotoMetadataExif", exif);
+    if (data.exifRead || data.exifPath.empty()) {
+        showExifTags(data);
+    }
     pane->setProperty("natronPhotoMetadataTitle", titleValue.mixed ? QString::fromUtf8(mixedText()) : QString::fromStdString(titleValue.value));
     pane->setProperty("natronPhotoMetadataCaption", captionValue.mixed ? QString::fromUtf8(mixedText()) : QString::fromStdString(captionValue.value));
     pane->setProperty("natronPhotoKeywordTree", tree->describe());
     publishChoices();
+}
+
+void
+PhotoMetadataPane::Implementation::showExifTags(const PaneData& data)
+{
+    exifPath = data.exifPath;
+    exifTags->clear();
+    QStringList described;
+    QList<QTreeWidgetItem*> items;
+    for (const std::pair<std::string, std::string>& tag : data.exifTags) {
+        const QString key = QString::fromStdString(tag.first);
+        const QString value = QString::fromStdString(tag.second);
+        QTreeWidgetItem* item = new QTreeWidgetItem(QStringList { key, value });
+        item->setToolTip(1, value);
+        items << item;
+        described << QStringLiteral("%1: %2").arg(key, value);
+    }
+    exifTags->addTopLevelItems(items);
+    exifTags->resizeColumnToContents(0);
+    pane->setProperty("natronPhotoMetadataExifTags", described);
 }
 
 void

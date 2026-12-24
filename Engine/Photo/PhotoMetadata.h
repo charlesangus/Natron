@@ -22,6 +22,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -30,6 +31,8 @@
 #include <QImage>
 
 NATRON_NAMESPACE_ENTER
+
+class ImageMetadata;
 
 /// Namespace URI of the XMP properties this application owns (nucleon:Pick).
 extern const char* const kPhotoXmpNamespaceUri;
@@ -124,6 +127,20 @@ struct PhotoMetadata {
     /// their preview). *fromEmbedded tells which one was returned. Never throws; null when
     /// neither exists.
     static QImage previewImage(const std::string& imagePath, int longEdge, bool* fromEmbedded = nullptr);
+
+    /// Every EXIF tag of the image as image metadata, under the keys OiioReadSupport gives the
+    /// same tags of a JPEG or TIFF: exif/<Tag> for IFD0 and the Exif IFD (exif/ExposureTime,
+    /// exif/PhotographicSensitivity, exif/DateTimeOriginal), exif/GPS:<Tag> for the GPS IFD and
+    /// exif/<Group>:<Tag> for each maker-note tag exiv2 decodes (exif/CanonCs:LensType).
+    /// Numbers stay numbers, rationals become doubles; a maker-note tag is exiv2's printed text,
+    /// since its raw value is in camera-specific units. Tags that only lay out the file (strip
+    /// offsets, IFD pointers, the embedded preview's geometry) and binary tables are left out.
+    /// Never throws: empty, with the reason in error when given, when the file cannot be read.
+    static ImageMetadata exifMetadata(const std::string& imagePath, std::string* error = nullptr);
+
+    /// exifMetadata() of a whole image file already in memory; data is not copied and only needs
+    /// to outlive the call.
+    static ImageMetadata exifMetadata(const std::uint8_t* data, std::size_t size, std::string* error = nullptr);
 };
 
 NATRON_NAMESPACE_EXIT

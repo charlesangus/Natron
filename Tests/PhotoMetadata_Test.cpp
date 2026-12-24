@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +47,7 @@
 
 #include <exiv2/exiv2.hpp>
 
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Photo/PhotoMetadata.h"
 
 #include "Native/RawFixtures.h"
@@ -744,4 +747,37 @@ TEST_F(PhotoMetadataTest, ConcurrentReadWriteAndPreview)
         const std::string key = "Xmp.mt" + std::to_string(t) + "x" + std::to_string(iterations - 1) + ".Note";
         EXPECT_EQ("kept", xmpValue(decodeSidecar(PhotoMetadata::sidecarPath(images[(size_t)t])), key.c_str()));
     }
+}
+
+TEST_F(PhotoMetadataTest, ExifMetadataOfAMissingFileIsEmptyWithAnError)
+{
+    std::string error;
+    const ImageMetadata exif = PhotoMetadata::exifMetadata((std::filesystem::path(_dir) / "nope.cr2").string(), &error);
+    EXPECT_TRUE(exif.empty());
+    EXPECT_FALSE(error.empty());
+}
+
+// The Library's EXIF list and its catalog summary read the same tags a Read node shows.
+TEST_F(PhotoMetadataTest, ExifMetadataOfARawFromPathAndMemoryAgreeWithTheSummary)
+{
+    const std::string path = bayerFixture().path();
+    std::string error;
+    const ImageMetadata fromPath = PhotoMetadata::exifMetadata(path, &error);
+    ASSERT_FALSE(fromPath.empty()) << error;
+    const std::string bytes = slurp(path);
+    ASSERT_FALSE(bytes.empty());
+    const ImageMetadata fromMemory = PhotoMetadata::exifMetadata(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &error);
+    EXPECT_TRUE(fromPath == fromMemory);
+
+    const PhotoMetadata summary = PhotoMetadata::read(path);
+    ASSERT_TRUE(summary.ok()) << summary.error;
+    ASSERT_TRUE(summary.shutterSeconds.has_value());
+    ASSERT_TRUE(fromPath.getDouble("exif/ExposureTime").has_value());
+    EXPECT_NEAR(*summary.shutterSeconds, *fromPath.getDouble("exif/ExposureTime"), 1e-9);
+    ASSERT_TRUE(summary.aperture.has_value());
+    ASSERT_TRUE(fromPath.getDouble("exif/FNumber").has_value());
+    EXPECT_NEAR(*summary.aperture, *fromPath.getDouble("exif/FNumber"), 1e-9);
+    ASSERT_TRUE(summary.iso.has_value());
+    EXPECT_EQ(summary.iso, fromPath.getInt("exif/PhotographicSensitivity"));
+    EXPECT_EQ(std::optional<std::string>(summary.model), fromPath.getString("exif/Model"));
 }

@@ -62,6 +62,7 @@
 #include "Engine/Nodes/IO/RawMetadata.h"
 #include "Engine/Nodes/IO/RawspeedRuntime.h"
 #include "Engine/Nodes/Raw/RawColorMath.h"
+#include "Engine/Photo/PhotoMetadata.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
@@ -646,9 +647,11 @@ namespace {
         return std::nullopt;
     }
 
-    // Fills decoded->header from the decoded image, or returns false with the reason.
+    // Fills decoded->header from the decoded image and the file's bytes, or returns false with
+    // the reason.
     bool
     describe(const std::string& path,
+             const rawspeed::Buffer& file,
              rawspeed::RawDecoder& decoder,
              Decoded* decoded,
              std::string* error)
@@ -792,6 +795,15 @@ namespace {
         }
         RawMetadata::setMake(&metadata, header->make);
         RawMetadata::setModel(&metadata, header->model);
+        metadata.merge(PhotoMetadata::exifMetadata(file.begin(), file.getSize()), ImageMetadata::eMergePreferThis);
+        // Zero is EXIF's "unknown" for these, and the lens keys are absent rather than zero
+        // when the lens data is unknown.
+        for (const char* key : { kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataSubjectDistance }) {
+            const std::optional<double> value = metadata.getDouble(key);
+            if (metadata.contains(key) && !(value && std::isfinite(*value) && *value > 0.)) {
+                metadata.remove(key);
+            }
+        }
         setLensExif(decoder, &metadata);
         if (const std::optional<double> limit = linearResponseLimit(decoder)) {
             RawMetadata::setLinearResponseLimit(&metadata, *limit);
@@ -866,7 +878,7 @@ namespace {
 
             std::shared_ptr<Decoded> decoded = std::make_shared<Decoded>(decoder->mRaw);
             decoded->key = key;
-            if (!describe(key.path, *decoder, decoded.get(), &outcome.error)) {
+            if (!describe(key.path, file.second, *decoder, decoded.get(), &outcome.error)) {
                 return outcome;
             }
             outcome.decoded = decoded;

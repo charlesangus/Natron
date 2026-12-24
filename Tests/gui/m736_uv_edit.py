@@ -10,10 +10,11 @@ text lists a (du, dv) offset per edited vertex number. Checks:
     exactly 4 faces, and the handle shows its translate, rotate and scale parts;
   - a real mouse drag of the translate handle by a known pixel offset moves exactly the 16 vertices of
     those 4 faces by the matching uv offset, and no other vertex;
-  - Islands mode (pick mode Objects): a click picks the one island, a pivot set in the middle of the
-    tile is reported, and a real drag of the rotate handle round that pivot turns every vertex of the
-    island by 90 degrees about it: the positions recovered from the added offsets, less the offsets
-    made before, are the original lattice, corner by corner;
+  - Islands mode (pick mode Objects): the translation cut the 4 moved faces off as an island of their
+    own, so a click picks the island of the other 12 faces and an added click the translated one; a
+    pivot set in the middle of the tile is reported, and a real drag of the rotate handle round that
+    pivot turns every vertex of both islands by 90 degrees about it: the positions recovered from the
+    added offsets, less the offsets made before, are the original lattice, corner by corner;
   - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
     back the translation, leaving no edits.
 
@@ -313,8 +314,16 @@ try:
         yield settle()
         check(prop("natronSceneUVSelectionType") == "islands", "the selection is of islands (%r)" % (prop("natronSceneUVSelectionType"),))
         check(int(prop("natronSceneUVSelectionCount", 0)) == 1, "the click selects the one island (%r)" % (prop("natronSceneUVSelection"),))
+        # The translation left the moved faces' vertex uvs apart from their neighbours', so they are
+        # an island of their own and the click took only the rest of the card.
+        rest = 4 * (FACES - SELECTED_FACES)
+        check(int(prop("natronSceneUVMovedCount", 0)) == rest,
+              "the island of the faces not translated moves their %d vertices (%r)" % (rest, prop("natronSceneUVMovedCount")))
+        check(call("uvSelectAt", 0.3, 0.3, "add"), "the added click select is taken by the edited node")
+        yield settle()
+        check(int(prop("natronSceneUVSelectionCount", 0)) == 2, "the added click adds the translated faces' island (%r)" % (prop("natronSceneUVSelection"),))
         check(int(prop("natronSceneUVMovedCount", 0)) == VERTICES,
-              "the island moves all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
+              "the two islands move all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
         check(call("setUVPivot", 0.5, 0.5), "the pivot is placed")
         yield settle()
         placed = prop("natronSceneUVHandlePivot")

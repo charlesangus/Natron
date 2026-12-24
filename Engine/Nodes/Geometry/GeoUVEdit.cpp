@@ -111,8 +111,7 @@ parseNumber(std::string_view s,
 bool
 isUVAttribute(const GeoAttribute* attribute)
 {
-    return attribute && !attribute->isArray() && (attribute->tupleSize() >= 2) && (attribute->tupleSize() <= 4)
-        && ((attribute->storage() == eGeoStorageFloat32) || (attribute->storage() == eGeoStorageFloat64));
+    return attribute && geoIsUVAttribute(*attribute);
 }
 
 const char*

@@ -43,7 +43,7 @@
 
 #define PLUGINID_NATRON_GEOUVEDIT "GeoUVEdit"
 
-#define kGeoUVEditParamUVAttribute "uvAttribute"
+#define kGeoUVEditParamUVAttribute "UVAttribute"
 #define kGeoUVEditParamReset "reset"
 #define kGeoUVEditParamEdits "edits"
 #define kGeoUVEditParamEditedClass "editedClass"
@@ -144,8 +144,8 @@ public:
     static std::uint64_t topologyFingerprint(const GeoDetail& detail);
 
     /**
-     * @brief Where @p name is on @p detail: on vertices when a float vertex attribute of 2 to 4
-     * components has the name, else on points when a point one does, else not found.
+     * @brief Where @p name is on @p detail: on vertices when a vertex attribute of that name passes
+     * geoIsUVAttribute(), else on points when a point one does, else not found.
      **/
     static GeoUVEditTarget resolveTarget(const GeoDetail& detail,
                                          const std::string& name);

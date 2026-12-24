@@ -1093,6 +1093,10 @@ future core work has solid ground to build on.
 | M1031 | Output Recipes | todo | M1028 |  | E33 | F64 |  | [M1031-output-recipes.md](PLAN/MILESTONES/M1031-output-recipes.md) |
 | M1032 | Recipe Driven Exports | todo | M684, M689, M1030, M1031 |  | E29 | F64 |  | [M1032-recipe-driven-exports.md](PLAN/MILESTONES/M1032-recipe-driven-exports.md) |
 | M1033 | Output Sharpening And Final Size Preview | todo | M1026 |  | E33 | F64 |  | [M1033-output-sharpening-and-final-size-preview.md](PLAN/MILESTONES/M1033-output-sharpening-and-final-size-preview.md) |
+| M1034 | Edit Mode Rename | todo | - |  | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |
+| M1035 | Edit Mode Readout And Ruler | todo | M1034 |  | E10 | F65 |  | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
+| M1036 | Knob Label Gestures | todo | M1034 |  | E10 | F65 |  | [M1036-knob-label-gestures.md](PLAN/MILESTONES/M1036-knob-label-gestures.md) |
+| M1037 | Edit Mode Pie Menu | todo | M1034 |  | E10 | F65 |  | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |
 | M1038 | Storm Light Filters | todo | M779 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
 | M1039 | Cycles Light Filters | todo | M779 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
 | M1040 | Nucleon Utility Light Filters | todo | M779 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
@@ -1203,6 +1207,7 @@ future core work has solid ground to build on.
 | F62 | Layered File Import | open |  |  | feature/f62-layered-file-import | Read layered files properly: break out layered Reads and flatten Krita and Photoshop files, accepted in one UAT. |
 | F63 | Keyer Follow-ups | open |  |  | feature/f63-keyer-follow-ups | Add the Polyhedral Keyer and make keyers handle infinite and NaN pixels, accepted in one UAT. |
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
+| F65 | Edit Mode | open |  |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 
 # Open questions
 

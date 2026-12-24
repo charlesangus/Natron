@@ -722,6 +722,9 @@ protected:
 
     void TearDown() override
     {
+        if (_viewport) {
+            _viewport->getRenderer().holdStageForTests(false);
+        }
         _viewport.reset();
         _history.clear();
         _translate.reset();
@@ -749,14 +752,60 @@ protected:
                   _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
         _viewport->setScene(payload, 1., 24.);
-        // The viewport's worker syncs its stage, which the handles are placed from.
+        // The viewport's worker syncs its stage, which the handles are placed from. The load thread
+        // then commits the loads the draw policy asks for under the viewer lock, held exclusively,
+        // and a hit test meanwhile answers busy with no handle, as a press defers.
+        const auto settled = [this]() {
+            return _viewport->isSceneSynced() && !_viewport->isDrawPolicyPending() && !_viewport->getRenderer().hasOutstandingStageLoads();
+        };
         QElapsedTimer timer;
         timer.start();
-        while (!_viewport->isSceneSynced() && (timer.elapsed() < 30000)) {
+        while (!settled() && (timer.elapsed() < 30000)) {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         }
         ASSERT_TRUE(_viewport->isSceneSynced());
+        ASSERT_FALSE(_viewport->isDrawPolicyPending());
+        ASSERT_FALSE(_viewport->getRenderer().hasOutstandingStageLoads());
         ASSERT_TRUE(_viewport->getError().isEmpty()) << _viewport->getError().toStdString();
+    }
+
+    // The hit test only try-locks the stage and answers busy while any reader or writer holds it,
+    // which a background reader can do again after the scene has synced.
+    int hitTestUntilNotBusy(const QPointF& press, bool* busy)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        int handle = kNoHandle;
+        do {
+            *busy = false;
+            handle = _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, busy);
+            if (*busy) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            }
+        } while (*busy && (timer.elapsed() < 30000));
+        return handle;
+    }
+
+    // A drag whose press, move or release found the stage held is written once the holder lets go
+    // and the viewport hears of it, an event-loop turn or more after the release.
+    void waitForDeferredInput()
+    {
+        QElapsedTimer timer;
+        timer.start();
+        while (_viewport->hasDeferredInput() && (timer.elapsed() < 30000)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        EXPECT_FALSE(_viewport->hasDeferredInput()) << deferredInputState();
+    }
+
+    // What the viewport made of the last press it deferred, for failure messages.
+    std::string deferredInputState() const
+    {
+        return QString::fromUtf8("deferred %1, last outcome \"%2\", dragged handle %3")
+            .arg(_viewport->property("natronSceneDeferredClicks").toInt())
+            .arg(_viewport->property("natronSceneDeferredClickOutcome").toString())
+            .arg(_viewport->property("natronSceneDraggedHandle").toInt())
+            .toStdString();
     }
 
     QPointF handlePixel(int handle)
@@ -785,19 +834,22 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     EXPECT_EQ(std::string("/Thing"), primPath);
 
     const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
-    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+    EXPECT_FALSE(busy);
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    waitForDeferredInput();
 
     // Twenty pixels at the depth of the origin, along X only.
     const double moved = 20. * kPixel;
-    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
     EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
     EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
     // Both moves are one edit.
-    ASSERT_EQ(1, _history.count());
+    ASSERT_EQ(1, _history.count()) << deferredInputState();
 
     // The drag reaches the scene: the prim moves by the dragged amount.
     ScenePayload payload;
@@ -825,10 +877,44 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     sendMouse(_viewport.get(), QEvent::MouseButtonPress, again, Qt::LeftButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseMove, again + QPointF(-10., 0.), Qt::NoButton, Qt::LeftButton);
     sendMouse(_viewport.get(), QEvent::MouseButtonRelease, again + QPointF(-10., 0.), Qt::LeftButton, Qt::NoButton);
-    EXPECT_EQ(2, _history.count());
+    waitForDeferredInput();
+    EXPECT_EQ(2, _history.count()) << deferredInputState();
     EXPECT_NEAR(10. * kPixel, _translate->getValue(0), 0.1 * moved);
     _history.undo();
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+}
+
+TEST_F(SceneGizmoDragTest, ADragPressedWhileTheStageIsHeldIsStillOneEdit)
+{
+    ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+
+    // Pressed, dragged and released before the holder lets go, as a quick drag under load is.
+    _viewport->getRenderer().holdStageForTests(true);
+    bool busy = false;
+    EXPECT_EQ(kNoHandle, _viewport->getRenderer().hitTestTransformHandles(press.x() + 0.5, press.y() + 0.5, kSize, kSize, &busy));
+    EXPECT_TRUE(busy);
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 3.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 3.), Qt::LeftButton, Qt::NoButton);
+    EXPECT_EQ(0, _history.count());
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
+
+    EXPECT_TRUE(_viewport->hasDeferredInput());
+
+    // The hold lets go without a word, so the stage-free wake is what replays the drag.
+    const U64 wakesBefore = _viewport->getRenderer().getStageFreeWakeCount();
+    _viewport->getRenderer().holdStageForTests(false);
+    waitForDeferredInput();
+    EXPECT_GT(_viewport->getRenderer().getStageFreeWakeCount(), wakesBefore);
+    const double moved = 20. * kPixel;
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
+    ASSERT_EQ(1, _history.count()) << deferredInputState();
+    _history.undo();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(0));
 }
 
 TEST_F(SceneGizmoDragTest, AnAnimatedEditKeysTheFrameAndItsUndoRemovesTheKey)

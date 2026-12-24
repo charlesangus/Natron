@@ -18,6 +18,8 @@ set(_natron_serial_suites
     RotoPaintDirectCompositeTest
     # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
     TrimapPublishBenchTest
+    # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
+    NatronUtilityGpuPhase
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of
@@ -53,6 +55,9 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # Debug: 164.5 s alone, and past 300 s under the 8-way repeat load, where each case took 28 to
+    # 31 s.
+    Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
     # About 147 s alone; see the serial list above.
@@ -86,9 +91,24 @@ set(_natron_long_suite_timeouts
     ProgressiveRenderTest 1500
     # Thirty cases, twenty on llvmpipe: about 255 s on a quiet runner, past 300 s under load.
     Backends/NatronUtilityReflect 900
-    # Twenty-five cases, twenty on llvmpipe at about 12 s each: about 250 s on a quiet runner, past
-    # 300 s under load. The stop bound each case checks is its own and stays as tight.
-    Backends/NatronUtilityCancelLatency 900
+    # Debug in the loaded four-way run: about 165 s, from the llvmpipe pipelines each case compiles.
+    NatronUtilityRasterPart2 900
+    # Debug in the loaded four-way run: about 175 s over the matrix rows, release about 145 s.
+    Rows/EdgePolicyMatrixTest 900
+    # About 145 to 160 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityDeep 900
+    # About 115 to 125 s in the loaded four-way run in every configuration.
+    Backends/NatronUtilityProjection 900
+    # About 87 s alone; in the loaded four-way run 66 s release, 72 s fast and 147 s debug, and past
+    # 300 s twice.
+    ParticleSolverGpuGraphTest 900
+    # In the loaded four-way run: 123 s debug, 173 s release and 260 s fast, with one golden alone
+    # taking 228 s; past 300 s once in debug.
+    USDRenderMoonRayLooksTest 900
+    # In the loaded eight-way release run: about 75 s for the Free GPU Memory case alone, and each progressive
+    # Natron Utility case compiles every kernel on a fresh device at the viewer worker's low priority, the lost-GPU
+    # case twice.
+    USDRenderNodeTest 900
 )
 
 # Suites whose every case sits inside #ifdef NATRON_HAVE_GPU, so they are registered only in a

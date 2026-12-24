@@ -212,11 +212,14 @@ refineRequest(const void* owner,
 }
 
 // Asks with a new sequence each time until a result is final: every partial one must count more
-// samples than the one before and fewer than the target, the final one the target.
+// samples than the one before, or as many when repeats, and fewer than the target, the final one
+// the target. MoonRay repeats: it returns a partial at each new image, while the samples it counts,
+// read off its progress, can hold still.
 void
 expectRisingToTheTarget(HydraRender::Request request,
                         int target,
-                        std::uint64_t* sequence)
+                        std::uint64_t* sequence,
+                        bool repeats = false)
 {
     int previous = 0;
     int partials = 0;
@@ -234,7 +237,12 @@ expectRisingToTheTarget(HydraRender::Request request,
             return;
         }
         ++partials;
-        EXPECT_GT(result.samples, previous) << "request " << i;
+        if (repeats) {
+            EXPECT_GT(result.samples, 0) << "request " << i;
+            EXPECT_GE(result.samples, previous) << "request " << i;
+        } else {
+            EXPECT_GT(result.samples, previous) << "request " << i;
+        }
         EXPECT_LT(result.samples, target) << "request " << i;
         previous = result.samples;
     }
@@ -462,7 +470,7 @@ TEST_F(USDRenderRefineTest, MoonRayRefinesUpToTheSettingsSamples)
     HydraRender::Request request;
     ASSERT_TRUE(refineRequest(this, kMoonRayRendererId, moonRaySamples(samplesPerSide), 1, kSize, &request));
     std::uint64_t sequence = 0;
-    expectRisingToTheTarget(request, samplesPerSide * samplesPerSide, &sequence);
+    expectRisingToTheTarget(request, samplesPerSide * samplesPerSide, &sequence, true);
 }
 
 TEST_F(USDRenderRefineTest, MoonRayChangedSettingsBeginAtTheFirstPass)

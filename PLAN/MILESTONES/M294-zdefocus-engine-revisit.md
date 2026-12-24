@@ -121,7 +121,7 @@ Acceptance sketch:
 
 ## Phase 294.6: Debug outputs and docs
 
-- [ ] M294.P6.T1 — Edge Split output and `defocusError` plane (fa80ac496a; GUI 50/50 in gate22; screenshots re-sent 2026-12-24, awaiting user OK)
+- [x] M294.P6.T1 — Edge Split output and `defocusError` plane (fa80ac496a; GUI 50/50 in gate22 and gate24; screenshots approved 2026-12-24)
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (output choice), `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/gui/m293_zdefocus_debug_outputs.py`, `Tests/Native/NativeZDefocus{,Gpu}_Test.cpp`
   - approach: Edge Split shows front coverage; `defocusError` holds R = filled fraction, G = clamped by Max Size; both ignore Mask and Mix like M293's outputs. Surface Edges is dropped (it only shows P/N decisions, which are not ported).
   - verify: CPU/GPU parity tests; a remote `--gui` run of the script; screenshots approved by the user.
@@ -172,3 +172,4 @@ Acceptance sketch:
 - 2026-12-24 — **4K traced-lens cost: coarser lens cells for big blur (user).** A cloud RTX 3060 run found a 4K wide22 frame at Max Size 256 never finishes: both paths build one traced kernel per 32 px lens cell x slice x colour group (hundreds of thousands, up to ~257 px), single-threaded and not cancellable on the GPU path. Fixed now: the build is cancellable and leases CPU threads (20cdc2d73b). User chose (over rotating kernels for symmetric lenses, building kernels on the GPU, or per-slice pipelining) to grow the lens-cell size with kernel radius; shape still comes from the true defocus at each cell. Goldens move.
 - 2026-12-24 — **Lens cell rule (PM, within the user's choice):** cell side = base cell x the power of two nearest radius / base cell, never below the base cell (`kLensCellRadiusFraction` = 1), shared by CPU and GPU (f263ddb811). Half the radius cut the Draft build cost only ~1.7x; a full radius gives ~4x at Draft and ~13x at High. Coarse centres sit on base centres; the existing four-cell blend handles seams. Defocus still uses base cells.
 - 2026-12-24 (PM): gate24 (run 51589341208, f263ddb811..05eabce799) green: ctest 1736/1736, GUI 50/50. Coarser traced cells moved no ZDefocus golden (golden scenes stay under the base cell radius); all recorded goldens were unrelated and discarded. VM rerun requires >=12 CPU cores and adds branch traced GPU/CPU runs.
+- 2026-12-24 (user): Edge Split and Defocus Error screenshots approved. The GUI script's Defocus Error caption wrongly puts the Max Size (green) area on the near ground; in the frame it is the red sphere. Caption corrected with the next commit.

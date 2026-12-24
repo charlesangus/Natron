@@ -22,7 +22,7 @@ Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
 - Status and button knobs stay out of the solve hash.
 
 ## Phase 894.1: Feedback
-- [ ] M894.P1.T1 — Status line and list
+- [x] M894.P1.T1 — Status line and list
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}` (Checkpoints group `:574-646`, the write path `:4787-4801`), `Engine/Geo/Pyro/PyroCheckpoint.{h,cpp}`, `Tests/Native/PyroCheckpoint_Test.cpp`
   - approach:
     - Update the status from the write path on the main thread through the existing message plumbing. Scan the folder with `pyroFindCheckpoint`'s parser.
@@ -32,7 +32,7 @@ Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
     - After a microsolver edit, everything is listed stale.
     - The solve hash is unchanged by the status knob.
   - size: M
-- [ ] M894.P1.T2 — Resume note and cache-line marker
+- [x] M894.P1.T2 — Resume note and cache-line marker
   - files: `PyroSolver.cpp` (`:4462-4486`), `Gui/TimeLineGui.cpp`, `Tests/gui/m894_pyro_checkpoints.py` (new)
   - approach: Post the note and expose the resume frame through `GeoSolverCache` for the cache line.
   - verify: under Xvfb, the script clears the cache, requests a later frame, reads the note text and screenshots the marker. Screenshots go to the user.
@@ -46,3 +46,5 @@ Makes checkpoint writes and resumes visible on PyroSolver (diagnosis §6).
 - User pointed at M590 - Non-Modal Notifications (on main, not yet in feature/f35-pyro). Plan: after M893 lands, merge main into feature/f35-pyro, then into this branch; Show Checkpoints posts its listing through Notifications::info (a toast kept in the Messages panel); the resume note stays the node's quiet persistent message (setQuietInfoMessage), because a toast per solve would spam.
 - Gate 3 (GUI-only, at 1f3c600fae): m894_pyro_checkpoints 50/50. The script's own scenario caused the gate 2 failures (bypass at frame 20 overwrote the checkpoints). The resume tick on the cache line is barely visible in the screenshot; next pass (with the M590 notification switch) makes it a clearly visible marker and adds a screenshot of PyroSolver's Checkpoints group with the status line, before screenshots go to the user.
 - Main (M590) merged into feature via sync/f35-main-2026-12-23 (merge 367d793467 + openmoonray pin 7c38466cae: hdMoonray merge 0c331e5a of main's 5b0d3e19 and feature's be5fefb7, openmoonray ab7c4c7e9b96). Sync gate 1 running; merged into this branch as e579660deb. Implementer moving the listing to Notifications::info, making the resume marker visible, adding a status screenshot.
+- e252198c11: Show Checkpoints posts Notifications::info (toast titled with the node label); resume marker is a filled diamond in the text colour with a background outline, drawn at the frame tick, not the cell centre (one-line revert); status and listing screenshots added.
+- Sync to feature 017091e085 merged (72aa8d286e). Gate 4: m894 56/58: two frame-1 view-refresh waits around the bypass time out because main's scene view skips a refresh for an identical scene; dropped in fc69b81c78. Gate 5 (run 51593300919): ctest 1764/1764, m894 56/56, m884 97/97. Screenshots sent to the user.

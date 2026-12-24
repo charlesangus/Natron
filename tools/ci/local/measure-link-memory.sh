@@ -107,7 +107,7 @@ if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
     exit 1
 fi
 if [[ -z "${BUILD_TYPE}" ]]; then
-    case "$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" 2>/dev/null | head -1 | tr 'A-Z' 'a-z')" in
+    case "$(sed -n 's/^CMAKE_BUILD_TYPE:[A-Z]*=//p' "${BUILD_DIR}/CMakeCache.txt" 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in
         debug) BUILD_TYPE=debug ;;
         *)     BUILD_TYPE=release ;;
     esac

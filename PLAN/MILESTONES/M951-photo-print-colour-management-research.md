@@ -16,9 +16,11 @@ The deliverable is a report with a recommended design for the display config, th
   - Photo-oriented configs that exist publicly, and how they differ from ACES for a still-photo workflow (display-referred output, a camera-to-working-space step, no tone-mapping to a reference rendering).
   - Whether a soft proof (image to printer space, then back to the display, optionally with paper white and ink black simulation) and a gamut warning can be built as a view transform plus looks, or need a processor outside OCIO.
   - Whether a per-screen or per-printer profile can be added at run time as a display or view, or needs a config reload.
+  - How a scene-to-display picture formation (OpenDRT and the other F64 - Display Rendering And Print DRTs) composes with the soft proof: DRT, then printer or lab profile, then the display, whether through the M1017 - Viewer Process Node path or OCIO views.
 - **A report** with a recommended design for display config, print preview and soft proof in the viewer and export, an explicit list of what OCIO cannot express and how to cover it, a rough cost per part, and the open decisions for the user.
 
 **Out:**
+- Implementing the print preview: that is M1026 - Print Preview And Soft Proof, elaborated from this report.
 - Any implementation, Preferences UI or viewer change: none. A later milestone is planned only after the user has read the report.
 - Printer drivers, spooling and print dialogs: out. Only colour management and its preview.
 - Profiling hardware (colorimeter and spectrophotometer support): out.
@@ -76,3 +78,4 @@ The deliverable is a report with a recommended design for the display config, th
 
 - 2026-12-18 — Research later, not blocking F45: investigate photo-style display configs, print previews and soft proofing for photo printing workflows; ACES is screen-focused and not ideal; stay OCIO-based if possible (user; `DECISIONS/2026-12-18-f45-uat-round-2.md`).
 - 2026-12-18 — Not an F45 member; runs after F45 - Photo Library lands, and its report goes to the user before any implementation milestone is planned (user).
+- 2026-12-23 — Member of F64 - Display Rendering And Print (user chose membership over a plain dependency). It has no code and no member PR: it is `done` when the user's reply to the report is recorded, and nothing merges into the Feature branch for it. Its survey also covers OpenDRT's place in the print chain (user; `DECISIONS/2026-12-23-open-display-transform-integration.md`).

@@ -1011,7 +1011,7 @@ future core work has solid ground to build on.
 | M948 | Renderer Material Settings Node | done | - | natron-executor-7 | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
 | M949 | Keyer Node Icons | todo | M317 |  | E3 | F51 |  | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
 | M950 | Background Take Thumbnails | done | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
-| M951 | Photo Print Colour Management Research | todo | M950 |  | E29 |  |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
+| M951 | Photo Print Colour Management Research | todo | M950 |  | E29 | F64 |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 | M959 | RenderScheduler Concurrent Test Latch | todo | - |  | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
 | M960 | Volume Filter Memory And GPU Path | todo | - |  | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | todo | - |  | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
@@ -1076,6 +1076,17 @@ future core work has solid ground to build on.
 | M1014 | Blackbody Colour In The Working Space | todo |  |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | todo |  |  | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
 | M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
+| M1017 | Viewer Process Node | todo | - |  | E33 |  |  | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |
+| M1018 | Camera Colour Library And Converters | todo | M1017 |  | E33 | F64 |  | [M1018-camera-colour-library-and-converters.md](PLAN/MILESTONES/M1018-camera-colour-library-and-converters.md) |
+| M1019 | Native OpenDRT Node | todo | M1018 |  | E33 | F64 |  | [M1019-native-opendrt-node.md](PLAN/MILESTONES/M1019-native-opendrt-node.md) |
+| M1020 | Tesseract And Chromagnon Nodes | todo | M1018 |  | E33 | F64 |  | [M1020-tesseract-and-chromagnon-nodes.md](PLAN/MILESTONES/M1020-tesseract-and-chromagnon-nodes.md) |
+| M1021 | Look Transform Tone Nodes | todo | M1018 |  | E33 | F64 |  | [M1021-look-transform-tone-nodes.md](PLAN/MILESTONES/M1021-look-transform-tone-nodes.md) |
+| M1022 | Look Transform Chroma Nodes | todo | M1018 |  | E33 | F64 |  | [M1022-look-transform-chroma-nodes.md](PLAN/MILESTONES/M1022-look-transform-chroma-nodes.md) |
+| M1023 | Look Transform N6 Nodes | todo | M1018 |  | E33 | F64 |  | [M1023-look-transform-n6-nodes.md](PLAN/MILESTONES/M1023-look-transform-n6-nodes.md) |
+| M1024 | Picture Formation OCIO Config | todo | M1019, M1020 |  | E33 | F64 |  | [M1024-picture-formation-ocio-config.md](PLAN/MILESTONES/M1024-picture-formation-ocio-config.md) |
+| M1025 | Bake Node Look As OCIO View | todo | M1024 |  | E33 | F64 |  | [M1025-bake-node-look-as-ocio-view.md](PLAN/MILESTONES/M1025-bake-node-look-as-ocio-view.md) |
+| M1026 | Print Preview And Soft Proof | todo | M951, M1017 |  | E33 | F64 |  | [M1026-print-preview-and-soft-proof.md](PLAN/MILESTONES/M1026-print-preview-and-soft-proof.md) |
+| M1027 | Exports Apply Viewer Process | todo | M1017, M950 |  | E33 |  |  | [M1027-exports-apply-viewer-process.md](PLAN/MILESTONES/M1027-exports-apply-viewer-process.md) |
 
 # Epics
 
@@ -1113,6 +1124,7 @@ future core work has solid ground to build on.
 | E30 | Environment Set Dressing | Close the Clarisse set-dressing gaps: hands-on instance painting, picking and surface placement, one-node scattering, instance editing and retiming, overlap removal and image-driven attributes. |
 | E31 | Anchors And Links | Organise and navigate big graphs with native named anchors, hidden-edge links and local links, a picker and back/forward history. |
 | E32 | Kernel Authoring Tools | Make writing kernel code pleasant: a full language reference, a code editor with highlighting, completion and signature help, and sub-graphs that open framed. |
+| E33 | Picture Formation And Print | Form display pictures and print previews from scene-linear data: viewer processes, display rendering transforms and looks, camera colour converters and soft proofing. |
 
 # Features
 
@@ -1181,6 +1193,7 @@ future core work has solid ground to build on.
 | F61 | Roto Performance | open |  |  | feature/f61-roto-performance | Make Roto fast at still frames, edits, shape inserts, lone benches and dense overlays under zoom, in one pass over the Roto paths. |
 | F62 | Layered File Import | open |  |  | feature/f62-layered-file-import | Read layered files properly: break out layered Reads and flatten Krita and Photoshop files, accepted in one UAT. |
 | F63 | Keyer Follow-ups | open |  |  | feature/f63-keyer-follow-ups | Add the Polyhedral Keyer and make keyers handle infinite and NaN pixels, accepted in one UAT. |
+| F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 
 # Open questions
 

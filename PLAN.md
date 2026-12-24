@@ -727,7 +727,7 @@ future core work has solid ground to build on.
 | M629 | ~~Stable USDRead Placeholder Digest~~ | cancelled | - | bosley-executor-2 | E9 |  | | [M629-stable-usdread-placeholder-digest.md](PLAN/MILESTONES/M629-stable-usdread-placeholder-digest.md) |
 | M630 | Headlight Toggle Relighting | done | - | natron-executor-2 | E9 |  | | [M630-headlight-toggle-relighting.md](PLAN/MILESTONES/M630-headlight-toggle-relighting.md) |
 | M631 | Main GUI Check Failures | done | - | natron-executor-3 | E2 |  | | [M631-main-gui-check-failures.md](PLAN/MILESTONES/M631-main-gui-check-failures.md) |
-| M632 | Linear Input Data Refresh | doing | M299 | natron-executor-3 | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
+| M632 | Linear Input Data Refresh | done | M299 | natron-executor-3 | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
 | M633 | Shared Geometry Group Selection | done | - | natron-executor-2 | E9 |  | | [M633-shared-geometry-group-selection.md](PLAN/MILESTONES/M633-shared-geometry-group-selection.md) |
 | M634 | VDB Grids In Geometry Cache | done | M417 |  | E22 | F22 | | [M634-vdb-grids-in-geometry-cache.md](PLAN/MILESTONES/M634-vdb-grids-in-geometry-cache.md) |
 | M635 | Layered Flatten Clipping And Groups | done | M79 | natron-executor-5 | E3 |  | | [M635-layered-flatten-clipping-and-groups.md](PLAN/MILESTONES/M635-layered-flatten-clipping-and-groups.md) |

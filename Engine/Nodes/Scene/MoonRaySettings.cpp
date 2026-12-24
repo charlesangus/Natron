@@ -144,7 +144,7 @@ make()
     c.groups.push_back(groupSpec("sampling", "", true, "How many samples the render takes. More samples mean less noise and more time. Each value is a square root, so doubling it takes four times the samples."));
     c.groups.push_back(groupSpec("depth", "", true, "How many times light may bounce. Lower is faster, but less light reaches the image."));
     c.groups.push_back(groupSpec("filtering", "", true, "How samples blend into pixels, trading sharpness against softness."));
-    c.groups.push_back(groupSpec("denoise", "", true, "Asks MoonRay to remove noise from the image. In this build the denoiser it asks for is missing, so expect the image to stay noisy."));
+    c.groups.push_back(groupSpec("denoise", "", true, "Removes noise from the finished image with OpenImageDenoise, on the CPU. The first image MoonRay shows while it refines is not denoised."));
     c.groups.push_back(groupSpec("deep", "", false, "How the deep image keeps surfaces apart. It changes deep output only, never the flat image."));
     c.groups.push_back(groupSpec("sceneToggles", "", false, "Switches that change how the scene is read, mostly to speed up a render or track down a problem."));
     c.groups.push_back(groupSpec("prune", "sceneToggles", false, "Removes kinds of geometry from the render. Mostly useful for scenes that use MoonRay's studio geometry types."));
@@ -167,7 +167,7 @@ make()
     add("depth", sceneVariable("max_depth", "maxDepth", "The most diffuse, glossy and mirror bounces in total, and a ceiling for those three limits; volumes have their own. Lower is faster but darker; 5 is a good start.", VtValue(5), 0, 32));
     add("depth", sceneVariable("max_diffuse_depth", "maxDiffuseDepth", "The most bounces off matte surfaces. Higher brightens interiors and corners and takes longer; 2 is a good start, 3 or 4 for interiors.", VtValue(2), 0, 32));
     add("depth", sceneVariable("max_glossy_depth", "maxGlossyDepth", "The most bounces off shiny surfaces. Higher shows reflections within reflections and takes longer; 2 is a good start.", VtValue(2), 0, 32));
-    add("depth", sceneVariable("max_mirror_depth", "maxMirrorDepth", "The most bounces off mirror-like surfaces. Higher shows more mirrors within mirrors and takes longer; 3 is a good start.", VtValue(3), 0, 32));
+    add("depth", sceneVariable("max_mirror_depth", "maxMirrorDepth", "The most bounces off mirror-like surfaces. Higher shows more mirrors within mirrors and takes longer; 8 is a good start.", VtValue(8), 0, 32));
     add("depth", sceneVariable("max_volume_depth", "maxVolumeDepth", "How many bounces a ray may have taken and still see volumes; after that they are ignored. Higher shows volumes in reflections and bounced light and takes longer; 1 is a good start.", VtValue(1), 0, 32));
 
     {
@@ -182,20 +182,20 @@ make()
     }
     add("filtering", sceneVariable("pixel_filter_width", "pixelFilterWidth", "The width of the pixel filter, in pixels. Wider is softer with fewer jagged edges, and narrower is sharper; 3 is a good start.", VtValue(3.f), 0, 8));
 
-    add("denoise", declared("enableDenoise", "Asks MoonRay to remove noise from the image, for cleaner previews and low sample counts at some risk to fine detail. In this build MoonRay still asks for its OptiX denoiser, which it lacks, so expect the image to stay noisy and a message in the log.", VtValue(false)));
+    add("denoise", declared("enableDenoise", "Removes noise from the finished image with OpenImageDenoise, for cleaner results at low sample counts at some risk to fine detail. The first image MoonRay shows while it refines is not denoised. If the denoiser cannot start, the render returns the noisy image and an error is logged.", VtValue(false)));
     {
-        RenderSettingsKnobs::CuratedSetting s = declared("enableOIDN", "Meant to choose OpenImageDenoise rather than OptiX. MoonRay reads it only as another way to turn denoising on, so it does not change the denoiser.", VtValue(false));
+        RenderSettingsKnobs::CuratedSetting s = declared("enableOIDN", "Turns denoising on with OpenImageDenoise, the only denoiser in this build. It has the same effect as Enable Denoise.", VtValue(false));
         s.follows = "enableDenoise";
-        s.disabledReason = "OpenImageDenoise is the only denoiser: OptiX needs CUDA, which this build of MoonRay lacks. "
+        s.disabledReason = "OpenImageDenoise is the only denoiser, and it runs whenever denoising is on. "
                            "It follows Enable Denoise.";
         add("denoise", s);
     }
     {
-        RenderSettingsKnobs::CuratedSetting s = declared("denoiseAlbedoGuiding", "Guides the denoiser with the surface colours, which keeps texture detail at some cost in time. It needs a render output marked as the albedo input, which nothing sets up today, so expect no effect.", VtValue(false));
+        RenderSettingsKnobs::CuratedSetting s = declared("denoiseAlbedoGuiding", "Guides the denoiser with the surface colours, which keeps texture detail at some cost in time. MoonRay renders the colours itself, so no output is needed and none is added to the image. It acts only while denoising is on.", VtValue(false));
         s.sameRowAsNext = true;
         add("denoise", s);
     }
-    add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. It needs a render output marked as the normal input, which nothing sets up today, so expect no effect.", VtValue(false)));
+    add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. MoonRay renders the normals itself, so no output is needed and none is added to the image. It acts only while denoising is on.", VtValue(false)));
 
     {
         // MoonRay's own default, 2, merges presence layers less than 1 apart, such as cards stacked
@@ -211,6 +211,11 @@ make()
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));
+    {
+        RenderSettingsKnobs::CuratedSetting s = declared("natron:matchLightLevels", "Lights normalized lights at the levels their USD intensity, exposure and normalization describe. Turn it off to pass light values to the renderer unchanged, at the levels it gives on its own: normalized distant lights about 3.14 times brighter and normalized area lights far brighter still.", VtValue(true));
+        s.name = "lightUnitParity";
+        add("sceneToggles", s);
+    }
     add("sceneToggles", declared("cullBackfaces", "When on, meshes not authored double-sided are seen from the front only, for every ray, so closed glass loses its exit surface. Leave it off unless you need single-sided cards to disappear from behind.", VtValue(false)));
     add("sceneToggles", declared("decodeNormals", "Treats normal map textures as raw data and remaps them from 0 to 1 into -1 to 1. Turn it on if normal maps look wrong because the material does not do this itself; otherwise leave it off.", VtValue(false)));
 

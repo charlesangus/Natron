@@ -1200,8 +1200,8 @@ TEST(ColorWheelMath, InferColorRoleMatchesGradesSevenNativeKnobs)
     // minimum and script name, as inferColorRole would see them if Grade relied on inference.
     EXPECT_EQ(eColorKnobRoleOffset, inferColorRole({ 0.0, 0.0, 0.0, 0.0 }, -1.0, "blackPoint"));
     EXPECT_EQ(eColorKnobRoleGain, inferColorRole({ 1.0, 1.0, 1.0, 1.0 }, 0.0, "whitePoint"));
-    EXPECT_EQ(eColorKnobRoleOffset, inferColorRole({ 0.0, 0.0, 0.0, 0.0 }, -1.0, "black"));
-    EXPECT_EQ(eColorKnobRoleGain, inferColorRole({ 1.0, 1.0, 1.0, 1.0 }, 0.0, "white"));
+    EXPECT_EQ(eColorKnobRoleOffset, inferColorRole({ 0.0, 0.0, 0.0, 0.0 }, -1.0, "lift"));
+    EXPECT_EQ(eColorKnobRoleGain, inferColorRole({ 1.0, 1.0, 1.0, 1.0 }, 0.0, "gain"));
     EXPECT_EQ(eColorKnobRoleGain, inferColorRole({ 1.0, 1.0, 1.0, 1.0 }, 0.0, "multiply"));
     EXPECT_EQ(eColorKnobRoleOffset, inferColorRole({ 0.0, 0.0, 0.0, 0.0 }, -1.0, "offset"));
     EXPECT_EQ(eColorKnobRolePower, inferColorRole({ 1.0, 1.0, 1.0, 1.0 }, 0.2, "gamma"));

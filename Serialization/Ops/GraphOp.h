@@ -77,12 +77,11 @@ struct SetInputOp {
 };
 
 /**
- * @brief Gives a node a new script name and, when set, a new label.
+ * @brief Gives a node a new script name.
  **/
 struct RenameOp {
     std::string nodeId;
     std::string scriptName;
-    std::optional<std::string> label;
 };
 
 struct NodeUiColor {
@@ -108,10 +107,12 @@ struct SetNodeUiOp {
 
 /**
  * @brief Replaces every user page of a node, with the user knobs it holds, and the order of all
- * its pages.
+ * its pages. Unset nodeId
+ * means the project: its user pages and page order, except the Variables group, which belongs to
+ * SetProjectDataOp.
  **/
 struct SetUserKnobsOp {
-    std::string nodeId;
+    std::optional<std::string> nodeId;
     std::list<GroupKnobSerialization> userPages;
     std::list<std::string> pagesOrder;
 };
@@ -130,6 +131,17 @@ struct SetRotoDataOp {
 struct SetTrackerDataOp {
     std::string nodeId;
     std::optional<TrackerContextSerialization> tracker;
+};
+
+/**
+ * @brief Sets the template import a node came from, by its key in the project's template list, and
+ * the ID of the node in that template. An empty templateKey clears both: the node is then the
+ * artist's own.
+ **/
+struct SetOriginOp {
+    std::string nodeId;
+    std::string templateKey;
+    std::string templateNodeId;
 };
 
 /**
@@ -156,6 +168,7 @@ typedef std::variant<CreateNodeOp,
                      SetUserKnobsOp,
                      SetRotoDataOp,
                      SetTrackerDataOp,
+                     SetOriginOp,
                      SetProjectDataOp>
     GraphOp;
 

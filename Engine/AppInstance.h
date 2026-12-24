@@ -54,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
+struct TemplateEdit;
 class SessionClient;
 class SessionHost;
 class SessionPresence;
@@ -504,6 +505,36 @@ public:
      **/
     virtual void setNodeGraphSelection(const NodesList& /*nodes*/) { }
 
+    enum TemplateNodeActionEnum {
+        eTemplateNodeActionPublish,
+        eTemplateNodeActionUpdateToLatest,
+        eTemplateNodeActionUpdateFromFile,
+        eTemplateNodeActionCompareWithBase,
+        eTemplateNodeActionDetach,
+        // With the version the template node's Target Version picks.
+        eTemplateNodeActionUpdateToTarget,
+        // On the node graph's selection.
+        eTemplateNodeActionAddSelected,
+        eTemplateNodeActionRemoveSelected,
+    };
+
+    /**
+     * @brief Runs the action of a button of the template node, for the template import templateKey,
+     * as one undo step with the GUI's messages. An update is previewed as a comparison first and
+     * applied from there. Nothing to do without a GUI.
+     **/
+    virtual void runTemplateNodeAction(const NodePtr& /*templateNode*/,
+                                       const std::string& /*templateKey*/,
+                                       TemplateNodeActionEnum /*action*/) { }
+
+    /**
+     * @brief Calls edit with a TemplateEdit whose applier makes its graph edits one undo step
+     * titled text, the template imports and merge conflicts included, and returns what edit
+     * returned. Without a GUI the applier is the default one and nothing is recorded.
+     **/
+    virtual bool runTemplateEdit(const QString& text,
+                                 const std::function<bool(TemplateEdit*)>& edit);
+
     bool isCreatingPythonGroup() const;
 
     bool isCreatingNodeTree() const;
@@ -532,6 +563,15 @@ public:
     void setReplayingUndo(bool replaying);
 
     bool isReplayingUndo() const;
+
+    /**
+     * @brief Set while graph operations are applied to the project (an import, an update or a
+     * revert). They set every saved value themselves, so a node must not re-derive a value
+     * from a new input then, as it does when the user connects one. Main thread only.
+     **/
+    void setApplyingGraphOps(bool applying);
+
+    bool isApplyingGraphOps() const;
 
     virtual void appendToScriptEditor(const std::string& str);
     virtual void printAutoDeclaredVariable(const std::string& str);
@@ -598,6 +638,10 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
+    // Script that runs a single-line callback statement with the module-level `app` and `root`
+    // naming this app. In a background session they name the first app again afterwards, even
+    // if the statement raises.
+    std::string moduleCallbackScript(const std::string& statement) const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }
 
@@ -874,6 +918,28 @@ public:
 
         if (a) {
             a->setIsCreatingNodeTree(false);
+        }
+    }
+};
+
+class ApplyingGraphOpsFlag_RAII {
+    AppInstanceWPtr _app;
+
+public:
+    explicit ApplyingGraphOpsFlag_RAII(const AppInstancePtr& app)
+        : _app(app)
+    {
+        if (app) {
+            app->setApplyingGraphOps(true);
+        }
+    }
+
+    ~ApplyingGraphOpsFlag_RAII()
+    {
+        AppInstancePtr a = _app.lock();
+
+        if (a) {
+            a->setApplyingGraphOps(false);
         }
     }
 };

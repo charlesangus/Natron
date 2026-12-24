@@ -119,7 +119,7 @@ geoRenderImage(const NodePtr& node,
     }
     RectI rect;
     ImagePtr image;
-    if (!renderNodeImageOverWindow(node, time, view, layer, format, &image, &rect, abortInfo)
+    if (!renderNodeImageOverWindow(node, time, view, layer, format, &image, &rect, RenderContextPtr(), abortInfo)
         || (image && rect.isNull())) {
         *failure = node->getFullyQualifiedName() + " could not be rendered";
 

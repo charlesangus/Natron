@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 
 #include <QWaitCondition>
 #include <QReadWriteLock>
@@ -192,7 +193,6 @@ public:
         , inputsLabelsMutex()
         , inputLabels()
         , scriptName()
-        , label()
         , cacheID()
         , cacheIDClaimed(false)
         , nodeId()
@@ -219,12 +219,14 @@ public:
         , nodeSettingsPage()
         , nodeLabelKnob()
         , previewEnabledKnob()
+        , templateDisplayKnob()
         , disableNodeKnob()
         , infoPage()
         , nodeInfos()
         , refreshInfoButton()
         , useFullScaleImagesWhenRenderScaleUnsupported()
         , forceCaching()
+        , executionKnob()
         , hideInputs()
         , beforeFrameRender()
         , beforeRender()
@@ -293,6 +295,7 @@ public:
         , currentSupportOpenGLRender(ePluginOpenGLRenderSupportNone)
         , currentSupportSequentialRender(eSequentialPreferenceNotSequential)
         , currentCanTransform(false)
+        , currentCanInverseWarp(false)
         , draftModeUsed(false)
         , mustComputeInputRelatedData(true)
         , inputEditStamp(0)
@@ -336,10 +339,6 @@ public:
 
         computingPreview = v;
     }
-
-    void restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                   const KnobGroupPtr& group,
-                                   const KnobPagePtr& page);
 
     void storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
                                  const std::map<std::string, std::string>& oldNewScriptNamesMapping);
@@ -412,6 +411,13 @@ public:
         return effect;
     }
 
+    void publishEffect(const EffectInstancePtr& newEffect)
+    {
+        QMutexLocker l(&effectPointerMutex);
+
+        effect = newEffect;
+    }
+
     ///The accepted components in input and in output of the plug-in
     ///These two are also protected by inputsMutex
     std::vector<std::list<ImageLayerDesc>> inputsComponents;
@@ -421,13 +427,14 @@ public:
     std::vector<std::string> inputLabels; // inputs name, protected by inputsLabelsMutex
     std::vector<std::string> inputHints; // protected by inputsLabelsMutex
     std::vector<bool> inputsVisibility; // protected by inputsMutex
-    std::string scriptName; //node name internally and as visible to python
-    std::string label; // node label as visible in the GUI
+    std::string scriptName; // node name internally and as visible to python
 
     // A UUID, not the script name: the caches are shared by every project in the process.
     std::string cacheID;
     bool cacheIDClaimed; // protected by nameMutex
     std::string nodeId; // protected by nameMutex
+    std::string originTemplate; // protected by nameMutex, see Node::getOriginTemplate()
+    std::string originNode; // protected by nameMutex
     DeactivatedState deactivatedState;
     // The node's Python object while it is deactivated, put back as is when it is activated again:
     // declaring it anew would make an object for every one of its parameters.
@@ -470,9 +477,18 @@ public:
     U64 hashFlushDeferredVisit = 0; //< the flush pass whose leaf mark of the node left a walk from it owed to a later reach; same locking
     QMutex hashRecomputeMutex; //< serializes recomputes of this node; no other node's is taken under it
 
-    mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
+    // Read by every downstream walk, so the flag spares the lock when there are none.
+    std::atomic<bool> hasOffGraphViewers { false };
+    mutable std::mutex offGraphViewersMutex; //< protects offGraphViewers; no other lock is taken under it
+    std::vector<NodeWPtr> offGraphViewers;
+
+    mutable std::shared_mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;
+
+    mutable std::mutex pathVariableFilesMutex; //< protects the two below; no other lock is taken under it
+    mutable U64 pathVariableFilesGeneration = 0;
+    mutable std::shared_ptr<const std::vector<KnobFileWPtr>> pathVariableFiles;
 
     // The knob part of the content hash, memoized against the effect's knobs content generation.
     // Knobs that read another knob or a file are kept as live entries and hashed on every use.
@@ -513,8 +529,11 @@ public:
     KnobPageWPtr nodeSettingsPage;
     KnobStringWPtr nodeLabelKnob;
     KnobBoolWPtr previewEnabledKnob;
+    KnobBoolWPtr templateDisplayKnob;
+    // Set while the group writes the knob itself, so the knob-changed handler neither clears the group again nor
+    // renders the viewers the writer renders once.
+    std::atomic<bool> templateDisplayApplying { false };
     KnobBoolWPtr disableNodeKnob;
-    KnobChoiceWPtr openglRenderingEnabledKnob;
     KnobIntWPtr lifeTimeKnob;
     KnobBoolWPtr enableLifeTimeKnob;
     KnobStringWPtr knobChangedCallback;
@@ -526,6 +545,10 @@ public:
     KnobButtonWPtr refreshInfoButton;
     KnobBoolWPtr useFullScaleImagesWhenRenderScaleUnsupported;
     KnobBoolWPtr forceCaching;
+    KnobChoiceWPtr executionKnob;
+    mutable std::mutex forcedGpuFallbackMutex;
+    std::string forcedGpuPlacementFallback;
+    std::string forcedGpuRuntimeFallback;
     KnobBoolWPtr hideInputs;
     KnobStringWPtr beforeFrameRender;
     KnobStringWPtr beforeRender;
@@ -648,6 +671,7 @@ public:
     PluginOpenGLRenderSupport currentSupportOpenGLRender;
     SequentialPreferenceEnum currentSupportSequentialRender;
     bool currentCanTransform;
+    bool currentCanInverseWarp;
     bool draftModeUsed, mustComputeInputRelatedData;
     // Main thread only. An edit of this node (its inputs, or the metadata it derives from them)
     // leaves every node below it dirty: a node is dirty while an edit stamp upstream of it is
@@ -662,6 +686,8 @@ public:
 
     mutable QMutex isBeingDestroyedMutex;
     bool isBeingDestroyed;
+    // The app whose fetches are held off since destroyNode began, until the node has left the graph.
+    const AppInstance* teardownApp = nullptr;
     NodeRenderWatcherPtr renderWatcher;
     // Held by the blocking quit/abort while they use the effect, which may run on any watcher thread
     // listing this node, and while the effect is detached: the effect cannot be freed under them.

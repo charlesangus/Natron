@@ -122,6 +122,18 @@ public:
      **/
     bool checkIsEditable() const;
 
+    /**
+     * @brief checkIsEditable(), and for the project raises a ValueError and returns false when
+     * name cannot be a project parameter's script name (see RFV::getProjectParamNameError()).
+     **/
+    bool checkNewParamName(const QString& name) const;
+
+    /**
+     * @brief Brings the app attributes of the project's parameters in step after one was created
+     * or removed. Does nothing for another holder.
+     **/
+    void refreshProjectAttributes() const;
+
     /////////////Functions to create custom parameters//////////////////////////
     ///////////////////////////////////////////////////////////////////////////
     //////////// A parameter may have some properties set after creation, though most of them are not dynamic:
@@ -355,14 +367,9 @@ public:
     bool setScriptName(const QString& scriptName);
 
     /**
-     * @brief Returns the name of the Effect as displayed on the GUI
+     * @brief The script name, as displayed on the GUI.
      **/
     QString getLabel() const;
-
-    /**
-     * @brief Set the name of the Effect as used on the GUI
-     **/
-    void setLabel(const QString& name);
 
     /**
      * @brief Returns the ID of the plug-in embedded into the Effect
@@ -484,10 +491,16 @@ public:
     bool isNodeSelected() const;
 
     /**
-     * @brief The error or warning the node currently shows (without the label prefix the
-     * viewer adds), or an empty string if it shows none.
+     * @brief The error, warning or info message the node currently shows (without the label
+     * prefix the viewer adds), or an empty string if it shows none.
      **/
     QString getPersistentMessage() const;
+
+    /**
+     * @brief The type of the message getPersistentMessage() returns; eMessageTypeInfo when the
+     * node shows none.
+     **/
+    Natron::MessageTypeEnum getPersistentMessageType() const;
 
     /**
      * @brief Get the user page param. Note that user created params (with the function above) may only be added to user created pages,

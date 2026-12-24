@@ -41,6 +41,7 @@
 
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontPhase.h"
 
 namespace gpu {
 class GpuBufferPool;
@@ -94,12 +95,16 @@ class WavefrontGpu : public WavefrontExecutor {
 public:
     // runtimeHold, when given, is kept by the device films the executor leaves in the render buffers. Creates every
     // pipeline, which the driver compiles in the call, so it can take seconds and has no stop of its own.
-    // pipelines, when given, keeps Raster mode's graphics pipelines from frame to frame; without it each pass
-    // builds its own. It must outlive the executor.
+    // pipelines, when given, keeps Raster mode's graphics pipelines from frame to frame, and the compute kernels for
+    // every executor, tracer and film made with it, so that only the first of them on a device compiles them;
+    // without it each pass builds its own graphics pipelines and each executor its own kernels. It must be for the
+    // registry's device and outlive the executor. phase, when given, is told what the executor's making and frames
+    // are doing, and must outlive it.
     WavefrontGpu(gpu::GpuKernelRegistry& registry,
                  gpu::GpuBufferPool& pool,
                  const std::shared_ptr<void>& runtimeHold = std::shared_ptr<void>(),
-                 gpu::GpuPipelineCache* pipelines = nullptr);
+                 gpu::GpuPipelineCache* pipelines = nullptr,
+                 WavefrontPhase* phase = nullptr);
     virtual ~WavefrontGpu();
 
     // Waits up to timeout for the warm-ups of executors gone before them to end on device; false if some still run.

@@ -308,13 +308,13 @@ CheckerBoardOp::createKnobs(KnobHolder* holder,
     page->addKnob(boxSizeKnob);
     boxSize = boxSizeKnob;
 
-    color0 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor0, EffectInstance::tr("Color 0").toStdString(),
+    color0 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor0, EffectInstance::tr("Color0").toStdString(),
                                       EffectInstance::tr("Color to fill the box on top-left of image center and every other row and column.").toStdString(), 0.1, 0.1, 0.1, 1.);
-    color1 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor1, EffectInstance::tr("Color 1").toStdString(),
+    color1 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor1, EffectInstance::tr("Color1").toStdString(),
                                       EffectInstance::tr("Color to fill the box on top-right of image center and every other row and column.").toStdString(), 0.5, 0.5, 0.5, 1.);
-    color2 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor2, EffectInstance::tr("Color 2").toStdString(),
+    color2 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor2, EffectInstance::tr("Color2").toStdString(),
                                       EffectInstance::tr("Color to fill the box on bottom-right of image center and every other row and column.").toStdString(), 0.1, 0.1, 0.1, 1.);
-    color3 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor3, EffectInstance::tr("Color 3").toStdString(),
+    color3 = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamColor3, EffectInstance::tr("Color3").toStdString(),
                                       EffectInstance::tr("Color to fill the box on bottom-left of image center and every other row and column.").toStdString(), 0.5, 0.5, 0.5, 1.);
     lineColor = addCheckerBoardColorKnob(holder, page, kCheckerBoardParamLineColor, EffectInstance::tr("Line Color").toStdString(),
                                          EffectInstance::tr("Color of the line drawn between boxes.").toStdString(), 1., 1., 1., 1.);

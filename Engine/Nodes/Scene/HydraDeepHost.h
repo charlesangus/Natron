@@ -74,9 +74,10 @@ void eraseHostSettings(std::map<std::string, PXR_NS::VtValue>* settings);
 
 /**
  * @brief Tidies every pixel of *deep, splitting each volume sample at the depths of the samples inside it, and
- * compacts it by settings, into samples of its own. With settings a no-op, a frame with no volume sample is left as it
- * is, and one with any is tidied all the same. False, with *deep unchanged, when cancel is set first; cancel may be
- * null.
+ * compacts it by settings, into samples of its own. Point samples at one depth become one first, each over the next
+ * in the order they are stored, so the pixel flattens as the renderer wrote it. With settings a no-op, a frame with
+ * neither a volume sample nor such points is left as it is, and one with any is tidied all the same. False, with *deep
+ * unchanged, when cancel is set first; cancel may be null.
  **/
 bool tidyAndCompact(const DeepCompaction::Settings& settings,
                     const std::atomic<bool>* cancel,

@@ -54,7 +54,7 @@ path (embedded and file profiles, the rendering intent) is not ported, nor the l
   embedded matrix (darktable tries the embedded ICC profile first, which Natron does not read),
   the embedded matrix to the standard matrix, the standard matrix to linear Rec709. The node
   warns "input profile: X not available for this camera. falling back to Y." while it does.
-- **Override Input Profile** (`inputProfileOverride`), off by default. While it is off the choice
+- **Input Profile Override** (`inputProfileOverride`), off by default. While it is off the choice
   is disabled and shows the file-derived default, which a render uses, as RawHighlights' clipping
   threshold does: darktable's `reload_defaults()`, the embedded matrix when the source has
   `raw/dng_d65_matrix`, the standard matrix when it has `raw/cam_to_xyz`, linear Rec709 for an

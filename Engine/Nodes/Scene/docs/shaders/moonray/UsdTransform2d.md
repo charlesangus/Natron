@@ -1,4 +1,4 @@
-# Usd Transform 2 D
+# Usd Transform 2D
 
 MoonRay map `UsdTransform2d`, for the moonray target.
 

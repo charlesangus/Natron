@@ -1005,7 +1005,7 @@ TrackerPanel::onAverageButtonClicked()
     std::list<TrackMarkerPtr> markers;
     context->getSelectedMarkers(&markers);
     if ( markers.empty() ) {
-        Dialogs::warningDialog( tr("Average").toStdString(), tr("No tracks selected").toStdString() );
+        Notifications::warning(tr("Average").toStdString(), tr("No tracks selected").toStdString());
 
         return;
     }

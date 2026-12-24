@@ -71,7 +71,7 @@ GeoConvert::convert(GeoDetailBuilder& builder,
                     std::string* error)
 {
     GeoElementMask selected;
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.group, &selected, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPrimitives, &selected, error)) {
         return false;
     }
     try {
@@ -111,15 +111,8 @@ GeoConvert::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoConvertParamGroup);
-    group->setHintToolTip(tr("The curves to convert, as a primitive group pattern: numbers and ranges "
-                             "(0-10, 0-20:2), group names, @attribute comparisons, ^ to remove from the "
-                             "selection and ! to invert a term. Empty for every curve.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoConvertParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The curves to convert."));
     GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
 
     KnobChoicePtr convert = createKnob<KnobChoice>(tr("Convert").toStdString());
@@ -215,7 +208,7 @@ GeoConvert::renderGeometry(const GeoRenderActionArgs& args,
                            std::string* errorMessage)
 {
     GeoConvertParams params;
-    params.group = valueAt<std::string>(_group, params.group, args.time, args.view);
+    params.group = _group.pattern(args.time, args.view);
     const int direction = valueAt<int>(_convert, (int)params.direction, args.time, args.view);
     if (direction != eGeoConvertBezierToPolyline) {
         if (errorMessage) {

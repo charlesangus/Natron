@@ -48,6 +48,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/LineSampler.h"
 #include "Engine/Nodes/Image/EdgeSample.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
@@ -245,35 +246,24 @@ struct Gather {
              float sy,
              float* out) const
     {
-        const float gx = sx - 0.5f;
-        const float gy = sy - 0.5f;
-        const float x0f = std::floor(gx);
-        const float y0f = std::floor(gy);
-        const float ax = gx - x0f;
-        const float ay = gy - y0f;
-        const int x0 = (int)x0f;
-        const int y0 = (int)y0f;
-        const float w00 = (1.f - ax) * (1.f - ay);
-        const float w10 = ax * (1.f - ay);
-        const float w01 = (1.f - ax) * ay;
-        const float w11 = ax * ay;
-        const float* p00 = corner(x0, y0);
-        const float* p10 = corner(x0 + 1, y0);
-        const float* p01 = corner(x0, y0 + 1);
-        const float* p11 = corner(x0 + 1, y0 + 1);
+        const LineSampler::Bilinear b = LineSampler::bilinear(sx, sy);
+        const float* p00 = corner(b.x0, b.y0);
+        const float* p10 = corner(b.x0 + 1, b.y0);
+        const float* p01 = corner(b.x0, b.y0 + 1);
+        const float* p11 = corner(b.x0 + 1, b.y0 + 1);
         for (int c = 0; c < nComps; ++c) {
             float v = 0.f;
             if (p00) {
-                v += w00 * p00[c];
+                v += b.w00 * p00[c];
             }
             if (p10) {
-                v += w10 * p10[c];
+                v += b.w10 * p10[c];
             }
             if (p01) {
-                v += w01 * p01[c];
+                v += b.w01 * p01[c];
             }
             if (p11) {
-                v += w11 * p11[c];
+                v += b.w11 * p11[c];
             }
             out[c] = v;
         }
@@ -291,7 +281,7 @@ struct Gather {
         if (!vector(x, y, &dx, &dy, &len, clamped)) {
             return false;
         }
-        const int n = std::min(maxSamples, std::max(minSamples, (int)std::ceil(len)));
+        const int n = LineSampler::steps(len, minSamples, maxSamples);
         const float cx = (float)x + 0.5f;
         const float cy = (float)y + 0.5f;
         bool centreFar = false;
@@ -300,7 +290,7 @@ struct Gather {
         float sample[4] = { 0.f, 0.f, 0.f, 0.f };
         float weights = 0.f;
         for (int i = 0; i < n; ++i) {
-            const float u = ((float)i + 0.5f) / (float)n;
+            const float u = LineSampler::stepPosition(i, n);
             const float t = u - offset;
             const float sx = cx + t * dx;
             const float sy = cy + t * dy;

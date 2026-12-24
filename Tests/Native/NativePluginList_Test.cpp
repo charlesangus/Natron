@@ -64,9 +64,9 @@
 #include "Engine/Nodes/RFV/RFVRead.h"
 #include "Engine/Nodes/RFV/RFVSet.h"
 #include "Engine/Nodes/RFV/RFVSwitch.h"
+#include "Engine/Nodes/Scene/USDBakeTextures.h"
 #include "Engine/Nodes/Scene/USDComponentOutput.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
-#include "Engine/OfxRetired.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 
@@ -231,25 +231,122 @@ TEST_F(NativePluginListTest, NativeIdsArePlainAtMajorOne)
     }
 }
 
-// A marker naming a native ID would retire the native node itself.
-TEST_F(NativePluginListTest, NoRetiredOfxIdIsANativePluginId)
+// Log2Lin and PLogLin have no native replacement (empty nativeId).
+TEST_F(NativePluginListTest, ShippedOfxIdsAreAbsentAndNativeIdsRegisteredOnce)
 {
+    struct Replaced {
+        const char* ofxId;
+        const char* nativeId;
+    };
+    const Replaced retired[] = {
+        { "eu.cimg.EdgeExtend", "EdgePush" },
+        { "fr.inria.openfx.OCIOCDLTransform", "OCIOCDLTransform" },
+        { "fr.inria.openfx.OCIOColorSpace", "OCIOColorSpace" },
+        { "fr.inria.openfx.OCIODisplay", "OCIODisplay" },
+        { "fr.inria.openfx.OCIOFileTransform", "OCIOFileTransform" },
+        { "fr.inria.openfx.OCIOLogConvert", "OCIOColorSpace" },
+        { "fr.inria.openfx.OCIOLookTransform", "OCIOLookTransform" },
+        { "net.sf.cimg.CImgBilateral", "Bilateral" },
+        { "net.sf.cimg.CImgBilateralGuided", "Bilateral" },
+        { "net.sf.cimg.CImgBloom", "Bloom" },
+        { "net.sf.cimg.CImgGuided", "Bilateral" },
+        { "net.sf.cimg.CImgLaplacian", "Sharpen" },
+        { "net.sf.cimg.CImgMedian", "Median" },
+        { "net.sf.cimg.CImgNoise", "Noise" },
+        { "net.sf.cimg.CImgPlasma", "Noise" },
+        { "net.sf.cimg.CImgRollingGuidance", "Bilateral" },
+        { "net.sf.cimg.CImgSharpen", "Sharpen" },
+        { "net.sf.cimg.CImgSoften", "Sharpen" },
+        { "net.sf.openfx.AdjustRoDPlugin", "AdjustBBox" },
+        { "net.sf.openfx.AppendClip", "AppendClip" },
+        { "net.sf.openfx.ColorMatrixPlugin", "ColorMatrix" },
+        { "net.sf.openfx.ColorSuppress", "Despill" },
+        { "net.sf.openfx.ColorWheel", "ColorWheel" },
+        { "net.sf.openfx.CornerPinMaskedPlugin", "CornerPin" },
+        { "net.sf.openfx.CornerPinPlugin", "CornerPin" },
+        { "net.sf.openfx.Despill", "Despill" },
+        { "net.sf.openfx.DifferencePlugin", "Difference" },
+        { "net.sf.openfx.DirBlur", "DirBlur" },
+        { "net.sf.openfx.FrameBlend", "FrameBlend" },
+        { "net.sf.openfx.FrameHold", "FrameHold" },
+        { "net.sf.openfx.FrameRange", "FrameRange" },
+        { "net.sf.openfx.GodRays", "GodRays" },
+        { "net.sf.openfx.HSIToRGB", "Colorspace" },
+        { "net.sf.openfx.HSLToRGB", "Colorspace" },
+        { "net.sf.openfx.HSVToRGB", "Colorspace" },
+        { "net.sf.openfx.HSVToolPlugin", "HSVTool" },
+        { "net.sf.openfx.HueCorrect", "HueCorrect" },
+        { "net.sf.openfx.HueCorrect1", "HueCorrect" },
+        { "net.sf.openfx.HueKeyer", "HSVKeyer" },
+        { "net.sf.openfx.IDistort", "IDistort" },
+        { "net.sf.openfx.KeyMix", "KeyMix" },
+        { "net.sf.openfx.LabToRGB709", "Colorspace" },
+        { "net.sf.openfx.LabToXYZ", "Colorspace" },
+        { "net.sf.openfx.LensDistortion", "LensDistortion" },
+        { "net.sf.openfx.Log2Lin", "" },
+        { "net.sf.openfx.Mirror", "Mirror" },
+        { "net.sf.openfx.NoTimeBlurPlugin", "NoTimeBlur" },
+        { "net.sf.openfx.Noise", "Noise" },
+        { "net.sf.openfx.PLogLin", "" },
+        { "net.sf.openfx.Premult", "Premult" },
+        { "net.sf.openfx.Quantize", "Posterize" },
+        { "net.sf.openfx.RGB709ToLab", "Colorspace" },
+        { "net.sf.openfx.RGB709ToXYZ", "Colorspace" },
+        { "net.sf.openfx.RGBToHSI", "Colorspace" },
+        { "net.sf.openfx.RGBToHSL", "Colorspace" },
+        { "net.sf.openfx.RGBToHSV", "Colorspace" },
+        { "net.sf.openfx.RGBToYCbCr601", "Colorspace" },
+        { "net.sf.openfx.RGBToYCbCr709", "Colorspace" },
+        { "net.sf.openfx.RGBToYPbPr601", "Colorspace" },
+        { "net.sf.openfx.RGBToYPbPr709", "Colorspace" },
+        { "net.sf.openfx.RGBToYUV601", "Colorspace" },
+        { "net.sf.openfx.RGBToYUV709", "Colorspace" },
+        { "net.sf.openfx.Radial", "Radial" },
+        { "net.sf.openfx.Ramp", "Ramp" },
+        { "net.sf.openfx.Rectangle", "Rectangle" },
+        { "net.sf.openfx.Retime", "Retime" },
+        { "net.sf.openfx.STMap", "STMap" },
+        { "net.sf.openfx.SlitScan", "SlitScan" },
+        { "net.sf.openfx.Threshold", "Threshold" },
+        { "net.sf.openfx.TimeBlur", "TimeBlur" },
+        { "net.sf.openfx.TimeDissolvePlugin", "Dissolve" },
+        { "net.sf.openfx.Unpremult", "Unpremult" },
+        { "net.sf.openfx.XYZToLab", "Colorspace" },
+        { "net.sf.openfx.XYZToRGB709", "Colorspace" },
+        { "net.sf.openfx.XYZToxyY", "Colorspace" },
+        { "net.sf.openfx.YCbCrToRGB601", "Colorspace" },
+        { "net.sf.openfx.YCbCrToRGB709", "Colorspace" },
+        { "net.sf.openfx.YPbPrToRGB601", "Colorspace" },
+        { "net.sf.openfx.YPbPrToRGB709", "Colorspace" },
+        { "net.sf.openfx.YUVToRGB601", "Colorspace" },
+        { "net.sf.openfx.YUVToRGB709", "Colorspace" },
+        { "net.sf.openfx.switchPlugin", "Switch" },
+        { "net.sf.openfx.timeOffset", "TimeOffset" },
+        { "net.sf.openfx.xyYToXYZ", "Colorspace" },
+    };
+    const PluginsMap& plugins = appPTR->getPluginsList();
     const std::set<std::string> nativeIds = fragmentIds();
 
-    for (const auto& retired : retiredOfxPlugins()) {
-        EXPECT_EQ(0u, nativeIds.count(retired.first)) << "Engine/OfxRetired/" << retired.first << " retires an ID a native node registers";
+    // A bundle that failed to load would make every absence check below pass.
+    const char* const survivors[] = {
+        "net.sf.openfx.CopyRectanglePlugin", // Misc.ofx
+        "net.sf.cimg.CImgSmooth", // CImg.ofx
+        "fr.inria.openfx.OIIOResize", // IO.ofx
+    };
+    for (const char* survivor : survivors) {
+        EXPECT_TRUE(plugins.find(survivor) != plugins.end()) << survivor << " is not registered: its OFX bundle did not load";
     }
-}
 
-TEST_F(NativePluginListTest, EveryRetiredOfxReplacementIsANativePlugin)
-{
-    const std::set<std::string> nativeIds = fragmentIds();
-
-    for (const auto& retired : retiredOfxPlugins()) {
-        if (retired.second.empty()) {
+    for (const Replaced& r : retired) {
+        EXPECT_TRUE(plugins.find(r.ofxId) == plugins.end()) << r.ofxId << " is still registered";
+        const std::string nativeId(r.nativeId);
+        if (nativeId.empty()) {
             continue;
         }
-        EXPECT_EQ(1u, nativeIds.count(retired.second)) << "Engine/OfxRetired/" << retired.first << " names " << retired.second << ", which is not a registered native plug-in";
+        EXPECT_EQ(1u, nativeIds.count(nativeId)) << r.ofxId << ": " << nativeId << " is not a native plug-in";
+        const PluginsMap::const_iterator it = plugins.find(nativeId);
+        ASSERT_TRUE(it != plugins.end()) << r.ofxId << ": " << nativeId << " is not registered";
+        EXPECT_EQ(1u, it->second.size()) << nativeId << " is registered more than once";
     }
 }
 
@@ -358,9 +455,9 @@ TEST_F(NativePluginListTest, NativeWriteIsTheOnlyImageWriter)
         for (const Plugin* plugin : versions.second) {
             if (plugin->isWriter()) {
                 // isWriter is the render-target role NatronRenderer -w needs. USDWrite and USDComponentOutput
-                // write scenes and GeoFileCache and VDBWrite write geometry and volume files, none of them an
-                // image format.
-                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_USDCOMPONENTOUTPUT || versions.first == PLUGINID_NATRON_GEOFILECACHE || versions.first == PLUGINID_NATRON_VDBWRITE) << versions.first;
+                // write scenes, GeoFileCache and VDBWrite write geometry and volume files and USDBakeTextures
+                // bakes material textures over a frame range, none of them an image format.
+                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_USDCOMPONENTOUTPUT || versions.first == PLUGINID_NATRON_GEOFILECACHE || versions.first == PLUGINID_NATRON_VDBWRITE || versions.first == PLUGINID_NATRON_USDBAKETEXTURES) << versions.first;
             }
         }
     }

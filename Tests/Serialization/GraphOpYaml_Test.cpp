@@ -74,7 +74,6 @@ makeNode(const std::string& id,
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = id;
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -121,12 +120,9 @@ TEST(GraphOpYaml, DeleteRenameAndSetInput)
 {
     EXPECT_EQ(std::get<DeleteNodeOp>(roundTrip(DeleteNodeOp { "id000001" })).nodeId, "id000001");
 
-    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::nullopt }));
+    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2" }));
+    EXPECT_EQ(rename.nodeId, "id000001");
     EXPECT_EQ(rename.scriptName, "Sharpen2");
-    EXPECT_FALSE(rename.label.has_value());
-    const RenameOp relabel = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::string("Edge sharpen") }));
-    ASSERT_TRUE(relabel.label.has_value());
-    EXPECT_EQ(*relabel.label, "Edge sharpen");
 
     const SetInputOp connect = std::get<SetInputOp>(roundTrip(SetInputOp { "id000001", "Source", "id000002" }));
     EXPECT_EQ(connect.inputLabel, "Source");
@@ -207,6 +203,32 @@ TEST(GraphOpYaml, SetUserKnobs)
     EXPECT_TRUE(std::get<SetUserKnobsOp>(roundTrip(none)).userPages.empty());
 }
 
+TEST(GraphOpYaml, SetUserKnobsOnProject)
+{
+    SetUserKnobsOp op;
+    op.pagesOrder = { "Settings", "Extra" };
+    for (const char* pageName : { "Settings", "Extra" }) {
+        GroupKnobSerialization page;
+        page.name = pageName;
+        page.label = pageName;
+        op.userPages.push_back(page);
+    }
+    GroupKnobChildSerialization child;
+    child.knob = knobFromYaml("amount: {value: {expr: \"frame * 2\", hasRet: false}, user: {type: \"Double\", dimension: 1, label: \"Amount\", newLine: true, evaluates: true, animates: true, persistent: true, default: 0.5, range: [0, 1, 0, 1]}}");
+    op.userPages.back().children.push_back(child);
+
+    const SetUserKnobsOp decoded = std::get<SetUserKnobsOp>(roundTrip(op));
+    EXPECT_FALSE(decoded.nodeId.has_value());
+    EXPECT_EQ(decoded.pagesOrder, op.pagesOrder);
+    ASSERT_EQ(decoded.userPages.size(), 2u);
+    EXPECT_EQ(decoded.userPages.front().name, "Settings");
+    EXPECT_EQ(decoded.userPages.back().name, "Extra");
+    ASSERT_EQ(decoded.userPages.back().children.size(), 1u);
+    ASSERT_EQ(decoded.userPages.back().children.front().knob.dimensions.size(), 1u);
+    EXPECT_EQ(decoded.userPages.back().children.front().knob.dimensions[0].expression, "frame * 2");
+    EXPECT_EQ(decoded.userPages.back(), op.userPages.back());
+}
+
 TEST(GraphOpYaml, SetRotoAndTrackerData)
 {
     RotoContextSerialization roto;
@@ -230,6 +252,18 @@ TEST(GraphOpYaml, SetRotoAndTrackerData)
     ASSERT_EQ(withTracker.tracker->tracks.size(), 1u);
     EXPECT_EQ(withTracker.tracker->tracks.front().userKeys, track.userKeys);
     EXPECT_FALSE(std::get<SetTrackerDataOp>(roundTrip(SetTrackerDataOp { "id000001", std::nullopt })).tracker.has_value());
+}
+
+TEST(GraphOpYaml, SetOriginTellsSetFromCleared)
+{
+    const SetOriginOp set = std::get<SetOriginOp>(roundTrip(SetOriginOp { "id000001", "grade_tpl", "id000002" }));
+    EXPECT_EQ(set.nodeId, "id000001");
+    EXPECT_EQ(set.templateKey, "grade_tpl");
+    EXPECT_EQ(set.templateNodeId, "id000002");
+    const SetOriginOp cleared = std::get<SetOriginOp>(roundTrip(SetOriginOp { "id000001", std::string(), std::string() }));
+    EXPECT_EQ(cleared.nodeId, "id000001");
+    EXPECT_TRUE(cleared.templateKey.empty());
+    EXPECT_TRUE(cleared.templateNodeId.empty());
 }
 
 TEST(GraphOpYaml, SetProjectData)
@@ -290,7 +324,7 @@ TEST(GraphOpYaml, BatchKeepsOrder)
     const std::vector<GraphOp> ops {
         DeleteNodeOp { "id000003" },
         SetInputOp { "id000001", "Source", "id000002" },
-        RenameOp { "id000002", "Grade2", std::nullopt },
+        RenameOp { "id000002", "Grade2" },
     };
     const std::string text = encodeGraphOpsYaml(ops);
     const std::vector<DecodedGraphOp> decoded = decodeGraphOpsYaml(text);

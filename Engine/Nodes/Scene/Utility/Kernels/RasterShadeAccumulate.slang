@@ -1,5 +1,7 @@
 import UtilityTypes;
 import RasterDraw;
+import RasterPoint;
+import Surface;
 import ShadeHit;
 import FilmIdsTable;
 import Lights;
@@ -60,7 +62,7 @@ static const uint kMaxLayers = 8;
 
 // One per layer, each pass's camera, time and weight.
 [[vk::binding(0, 0)]] StructuredBuffer<RasterShadeFrame> frames;
-// Layer after layer, the tile's texels in rows, two words each: the placement and the triangle, or kNoHit where
+// Layer after layer, the tile's texels in rows, two words each: the placement and the triangle or point, or kNoHit where
 // nothing was drawn.
 [[vk::binding(1, 0)]] StructuredBuffer<uint> visibility;
 [[vk::binding(2, 0)]] StructuredBuffer<uint2> tableAddresses;
@@ -159,13 +161,26 @@ void utilityRasterShadeAccumulate(uint3 id : SV_DispatchThreadID)
             if (drawnPlacement != kNoHit) {
                 const Uint4Table hitTables = Uint4Table(frame.scene.xy);
                 const uint4 placement = hitTables[1 + drawnPlacement];
-                float3 corners[3];
+                const ShadingTables tables = shadingTables(tableAddresses);
                 float t;
                 float2 barycentrics;
+                bool crossed;
 
-                worldCorners(hitTables, time, placement, drawnPrimitive, corners);
-                if (planeHit(origin, direction, tMax, corners[0], corners[1], corners[2], t, barycentrics)) {
-                    const ShadingTables tables = shadingTables(tableAddresses);
+                if (placement.z == kNoHit) {
+                    const InstanceFrame placed = instanceFrame(tables.instanceTransforms, tables.instanceMotion, tables.motionRows, drawnPlacement, time);
+                    const float4 centre = pointAt(tables.points, tables.geometries[placement.x], drawnPrimitive, time);
+                    const RasterPointHit point = rasterPointHit(hitTables[0].z, centre, placed, origin, direction, tMax);
+
+                    t = point.t;
+                    barycentrics = point.normal;
+                    crossed = true;
+                } else {
+                    float3 corners[3];
+
+                    worldCorners(hitTables, time, placement, drawnPrimitive, corners);
+                    crossed = planeHit(origin, direction, tMax, corners[0], corners[1], corners[2], t, barycentrics);
+                }
+                if (crossed) {
                     const GeometryRecord geometry = tables.geometries[placement.x];
                     const ShadedHit shaded = shadeHit<false>(tables, textureBindings, images, projections, geometry, materials[geometry.materialIndex], drawnPlacement,
                                                       drawnPrimitive, t, barycentrics.x, barycentrics.y, origin, direction, tMax, time,

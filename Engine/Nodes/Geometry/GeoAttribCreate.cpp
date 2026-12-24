@@ -188,8 +188,6 @@ public:
         : _detail(detail)
         , _params(params)
         , _resolved(false)
-        , _everything(isBlank(params.group))
-        , _fromClass(eGeoAttribClassPoint)
     {
         for (bool& d : _done) {
             d = false;
@@ -203,15 +201,23 @@ public:
                  std::string* error)
     {
         out->clear();
-        *all = _everything || cls == eGeoAttribClassDetail;
+        *all = cls == eGeoAttribClassDetail;
         if (*all) {
             return true;
         }
-        if (!_done[cls]) {
-            if (!resolve(error)) {
+        if (!_resolved) {
+            if (!geoResolveGroupSelection(_detail, _params.group, _params.groupType, GeoAttribCreate::groupRules(), &_selection, error)) {
                 return false;
             }
-            _masks[cls] = convert(cls);
+            _resolved = true;
+        }
+        if (_selection.everything()) {
+            *all = true;
+
+            return true;
+        }
+        if (!_done[cls]) {
+            _masks[cls] = _selection.elements(_detail, cls);
             _done[cls] = true;
         }
         const GeoElementMask& mask = _masks[cls];
@@ -225,105 +231,10 @@ public:
     }
 
 private:
-    bool resolve(std::string* error)
-    {
-        if (_resolved) {
-            return true;
-        }
-        switch (_params.groupType) {
-        case eGeoAttribCreateGroupPoints:
-            _fromClass = eGeoAttribClassPoint;
-            break;
-        case eGeoAttribCreateGroupVertices:
-            _fromClass = eGeoAttribClassVertex;
-            break;
-        case eGeoAttribCreateGroupPrimitives:
-            _fromClass = eGeoAttribClassPrimitive;
-            break;
-        case eGeoAttribCreateGroupGuess: {
-            const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives };
-            GeoGroupTypeEnum type = eGeoGroupTypePoints;
-            if (!geoGuessGroupType(_detail, _params.group, allowed, eGeoGroupTypePoints, &type, error)) {
-                return false;
-            }
-            _fromClass = type == eGeoGroupTypePrimitives ? eGeoAttribClassPrimitive : eGeoAttribClassPoint;
-            break;
-        }
-        }
-        GeoElementMask mask(_detail.elementOffsetSize(_fromClass), 0);
-        if (!geoSelectElements(_detail, _fromClass, _params.group, &mask, error)) {
-            return false;
-        }
-        _masks[_fromClass] = std::move(mask);
-        _done[_fromClass] = true;
-        _resolved = true;
-
-        return true;
-    }
-
-    GeoElementMask convert(GeoAttribClassEnum to) const
-    {
-        const GeoDetail& d = _detail;
-        const GeoElementMask& from = _masks[_fromClass];
-        if (to == _fromClass) {
-            return from;
-        }
-        GeoElementMask out(d.elementOffsetSize(to), 0);
-        auto vertexSelected = [&](GeoOffset v) {
-            return _fromClass == eGeoAttribClassPoint ? from[std::size_t(d.vertexPoint(v))] != 0 : from[std::size_t(v)] != 0;
-        };
-        if (to == eGeoAttribClassVertex) {
-            d.vertexMap().forEachLive([&](GeoIndex /*index*/, GeoOffset v) {
-                if (_fromClass == eGeoAttribClassPoint) {
-                    out[std::size_t(v)] = from[std::size_t(d.vertexPoint(v))];
-                }
-            });
-            if (_fromClass == eGeoAttribClassPrimitive) {
-                d.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-                    if (from[std::size_t(prim)]) {
-                        const GeoVertexRange r = d.primitiveVertices(prim);
-                        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
-                            out[std::size_t(v)] = 1;
-                        }
-                    }
-                });
-            }
-        } else if (to == eGeoAttribClassPoint) {
-            if (_fromClass == eGeoAttribClassVertex) {
-                d.vertexMap().forEachLive([&](GeoIndex /*index*/, GeoOffset v) {
-                    if (from[std::size_t(v)]) {
-                        out[std::size_t(d.vertexPoint(v))] = 1;
-                    }
-                });
-            } else {
-                d.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-                    if (from[std::size_t(prim)]) {
-                        const GeoVertexRange r = d.primitiveVertices(prim);
-                        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
-                            out[std::size_t(d.vertexPoint(v))] = 1;
-                        }
-                    }
-                });
-            }
-        } else {
-            d.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-                const GeoVertexRange r = d.primitiveVertices(prim);
-                bool every = r.count > 0;
-                for (GeoOffset v = r.start; every && v < r.start + r.count; ++v) {
-                    every = vertexSelected(v);
-                }
-                out[std::size_t(prim)] = every ? 1 : 0;
-            });
-        }
-
-        return out;
-    }
-
     const GeoDetail& _detail;
     const GeoAttribCreateParams& _params;
     bool _resolved;
-    bool _everything;
-    GeoAttribClassEnum _fromClass;
+    GeoGroupSelection _selection;
     GeoElementMask _masks[kGeoAttribClassCount];
     bool _done[kGeoAttribClassCount];
 };
@@ -615,12 +526,23 @@ choiceSpec(const char* stem,
 }
 } // anonymous namespace
 
+const GeoGroupSelectionRules&
+GeoAttribCreate::groupRules()
+{
+    static const GeoGroupSelectionRules rules {
+        { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives, eGeoSelectionClassEdges },
+        eGeoSelectionClassPoints
+    };
+
+    return rules;
+}
+
 RepeatedBlockSpec
 GeoAttribCreate::entrySpec()
 {
     RepeatedBlockSpec spec;
     spec.countName = kGeoAttribCreateParamCount;
-    spec.countLabel = tr("Number of Attributes").toStdString();
+    spec.countLabel = tr("Number Of Attributes").toStdString();
     spec.countHint = tr("How many attributes this node creates, each with its own controls.").toStdString();
     spec.countDefault = 1;
     spec.countMinimum = 0;
@@ -628,6 +550,7 @@ GeoAttribCreate::entrySpec()
     spec.groupStem = "attribute";
     spec.groupLabel = tr("Attribute").toStdString();
     spec.groupLabelShowsIndex = true;
+    spec.knobNamesCarryGroup = true;
 
     RepeatedKnobSpec enable;
     enable.type = RepeatedKnobSpec::Type::Bool;
@@ -768,31 +691,8 @@ GeoAttribCreate::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoAttribCreateParamGroup);
-    group->setHintToolTip(tr("The elements that receive the value: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons (@P.x<0), and the prefixes ! (everything the "
-                             "term does not select) and ^ (remove the term's elements). Blank means every element. "
-                             "A group of another class than an attribute is converted to it.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    KnobChoicePtr groupType = AppManager::createKnob<KnobChoice>(this, tr("Group Type").toStdString());
-    groupType->setName(kGeoAttribCreateParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points, vertices or primitives.").toStdString());
-    std::vector<ChoiceOption> types;
-    types.push_back(option("guess", tr("Guess from Group"),
-                           tr("The class the group pattern names: a group name means the class that has it, and plain numbers mean points.")));
-    types.push_back(option("points", tr("Points")));
-    types.push_back(option("vertices", tr("Vertices")));
-    types.push_back(option("primitives", tr("Primitives")));
-    groupType->populateChoices(types);
-    groupType->setDefaultValue((int)eGeoAttribCreateGroupGuess);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
+    _group.declare(this, page, kGeoAttribCreateParamGroup, kGeoAttribCreateParamGroupType, groupRules(),
+                   tr("The elements that receive the value; a group of another class than an attribute is converted to it."));
 
     KnobBoolPtr encode = AppManager::createKnob<KnobBool>(this, tr("Encode Invalid Attribute Names").toStdString());
     encode->setName(kGeoAttribCreateParamEncodeInvalidNames);
@@ -887,11 +787,8 @@ GeoAttribCreate::renderGeometry(const GeoRenderActionArgs& args,
                                 std::string* errorMessage)
 {
     GeoAttribCreateParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
-    const int groupType = valueAt<int>(_groupType, (int)p.groupType, args.time, args.view);
-    if (groupType >= eGeoAttribCreateGroupGuess && groupType <= eGeoAttribCreateGroupPrimitives) {
-        p.groupType = (GeoAttribCreateGroupTypeEnum)groupType;
-    }
+    p.group = _group.pattern(args.time, args.view);
+    p.groupType = _group.type(args.time, args.view);
     p.encodeInvalidNames = valueAt<bool>(_encodeNames, p.encodeInvalidNames, args.time, args.view);
 
     const int count = _entries.getBlockCount();

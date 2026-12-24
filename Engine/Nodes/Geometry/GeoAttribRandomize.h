@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBRANDOMIZE "GeoAttribRandomize"
@@ -47,7 +48,7 @@
 #define kGeoAttribRandomizeParamMean "mean"
 #define kGeoAttribRandomizeParamDeviation "deviation"
 #define kGeoAttribRandomizeParamSeed "seed"
-#define kGeoAttribRandomizeParamIdAttribute "idAttribute"
+#define kGeoAttribRandomizeParamIdAttribute "IDAttribute"
 
 NATRON_NAMESPACE_ENTER
 
@@ -59,7 +60,7 @@ enum GeoAttribRandomizeDistributionEnum {
 };
 
 struct GeoAttribRandomizeParams {
-    // Read over the elements of attributeClass (see geoSelectElements()); empty selects all.
+    // Read over the elements of attributeClass (see geoSelectGroupAs()); empty selects all.
     std::string group;
     GeoAttribClassEnum attributeClass = eGeoAttribClassPoint;
     // A missing attribute is created as float32: `dimensions` components for Uniform and
@@ -155,7 +156,7 @@ private:
                                         ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _attributeClass;
     KnobStringWPtr _attribute;
     KnobIntWPtr _dimensions;

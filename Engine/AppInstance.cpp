@@ -97,6 +97,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectTemplate.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
@@ -270,6 +271,7 @@ public:
 
     std::shared_ptr<UndoRecorderI> undoRecorder;
     int replayingUndo;
+    int applyingGraphOps;
 
     // The project knobs declared as attributes of the app object, by name.
     std::map<std::string, KnobIWPtr> pythonProjectParams;
@@ -301,6 +303,7 @@ public:
         , creationContext()
         , undoRecorder()
         , replayingUndo(0)
+        , applyingGraphOps(0)
         , pythonProjectParams()
     {
     }
@@ -598,6 +601,23 @@ AppInstance::isReplayingUndo() const
 }
 
 void
+AppInstance::setApplyingGraphOps(bool applying)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (applying) {
+        ++_imp->applyingGraphOps;
+    } else if (_imp->applyingGraphOps > 0) {
+        --_imp->applyingGraphOps;
+    }
+}
+
+bool
+AppInstance::isApplyingGraphOps() const
+{
+    return _imp->applyingGraphOps > 0;
+}
+
+void
 AppInstance::setIsCreatingNodeTree(bool b)
 {
     QMutexLocker k(&_imp->creatingGroupMutex);
@@ -787,7 +807,7 @@ AppInstance::newVersionCheckDownloaded()
                .arg( QString::fromUtf8("<a href=\"https://natrongithub.github.io/#download\">"
                                        "natrongithub.github.io</a>") )
                + pclose;
-        Dialogs::informationDialog( tr("New version").toStdString(), text.toStdString(), true );
+        Notifications::info(tr("New version").toStdString(), text.toStdString(), true);
     }
 } // AppInstance::newVersionCheckDownloaded
 
@@ -1074,7 +1094,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         throw std::runtime_error("AppInstance::loadPythonScript(" + file.path().toStdString() + "): interpretPythonScript(" + addToPythonPath + " failed!");
     }
 
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
     assert(ok);
     if (!ok) {
@@ -1123,7 +1143,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         CreatingNodeTreeFlag_RAII createNodeTree( shared_from_this() );
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
             if ( !err.empty() ) {
-                Dialogs::errorDialog(tr("Python").toStdString(), err);
+                Notifications::error(tr("Python").toStdString(), err);
             }
 
             return false;
@@ -1240,7 +1260,6 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
                         group->initNodeName(plugin->getLabelWithoutSuffix().toStdString(), &containerName);
                     }
                     containerNode->setScriptName(containerName);
-                    containerNode->setLabel(containerName);
                 } catch (...) {
                 }
             }
@@ -1276,7 +1295,7 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         // The nodes the script builds undo with the container's creation, not one by one.
         UndoSuppressGuard noUndo(shared_from_this());
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {
-            Dialogs::errorDialog(tr("Group plugin creation error").toStdString(), err);
+            Notifications::error(tr("Group plugin creation error").toStdString(), err);
             if (containerNode) {
                 containerNode->destroyNode(false, false);
             }
@@ -1559,6 +1578,23 @@ AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
     creationContext.positionPending = false;
 }
 
+// A Group without its Output or Input is not a usable group, so its creation fails as a whole.
+static void
+abortGroupInitialNodes(const NodePtr& group,
+                       const char* childPluginID,
+                       bool isSilentCreation)
+{
+    const QString text = AppInstance::tr("ERROR: The group %1 could not create its %2 node and was not created.")
+                             .arg(QString::fromUtf8(group->getScriptName_mt_safe().c_str()))
+                             .arg(QString::fromUtf8(childPluginID));
+    std::cerr << text.toStdString() << std::endl;
+    appPTR->writeToErrorLog_mt_safe(AppInstance::tr("Node creation"), QDateTime::currentDateTime(), text);
+    group->destroyNode(true, false);
+    if (!isSilentCreation) {
+        Notifications::error(AppInstance::tr("Error while creating node").toStdString(), text.toStdString(), false, false);
+    }
+}
+
 NodePtr
 AppInstance::createNodeInternal(CreateNodeArgs& args,
                                 CreateNodeStatusEnum* status)
@@ -1639,7 +1675,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             const std::string message = tr("A network builder holds network nodes only: %1 cannot be created inside it.").arg(argsPluginID).toStdString();
             std::cerr << message << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
 
             return node;
@@ -1649,7 +1685,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             *status = eCreateNodeStatusRefused;
             std::cerr << refusal << std::endl;
             if (!isSilentCreation) {
-                errorDialog("Cannot create node", refusal, false);
+                Notifications::error("Cannot create node", refusal);
             }
 
             return node;
@@ -1677,8 +1713,8 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 return node;
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    Dialogs::errorDialog(tr("Plugin error").toStdString(),
-                                     tr("Cannot create PyPlug:").toStdString() + e.what(), false );
+                    Notifications::error(tr("Plugin error").toStdString(),
+                                         tr("Cannot create PyPlug:").toStdString() + e.what());
                 } else {
                     std::cerr << tr("Cannot create PyPlug").toStdString() + ": " + e.what() << std::endl;
                 }
@@ -1703,8 +1739,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 ofxDesc = appPTR->getPluginContextAndDescribe(ofxPlugin, &ctx);
             } catch (const std::exception& e) {
                 if (!isSilentCreation) {
-                    errorDialog(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString()
-                            + '\n' + e.what(), false);
+                    Notifications::error(tr("Error while creating node").toStdString(), tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what());
                 } else {
                     std::cerr << tr("Failed to create an instance of %1:").arg(argsPluginID).toStdString() + '\n' + e.what() << std::endl;
                 }
@@ -1791,7 +1826,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             std::string message = title + " " + foundPluginID + ": " + e.what();
             std::cerr << message.c_str() << std::endl;
             if (!isSilentCreation) {
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
         }
 
@@ -1819,7 +1854,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 std::string title("Error while creating node");
                 std::string message = title + " " + foundPluginID + ": " + e.what();
                 qDebug() << message.c_str();
-                errorDialog(title, message, false);
+                Notifications::error(title, message);
             }
             return NodePtr();
         }
@@ -1854,12 +1889,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
-                try {
-                    output->setLabel("Output");
-                } catch (...) {
-                }
+                if (!output) {
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_OUTPUT, isSilentCreation);
 
-                assert(output);
+                    return NodePtr();
+                }
             }
             {
                 CreateNodeArgs args(PLUGINID_NATRON_INPUT, isGrp);
@@ -1867,7 +1901,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 input = createNode(args);
-                assert(input);
+                if (!input) {
+                    abortGroupInitialNodes(node, PLUGINID_NATRON_INPUT, isSilentCreation);
+
+                    return NodePtr();
+                }
             }
             if ( input && output && !output->getInput(0) ) {
                 output->connectInput(input, 0);
@@ -2574,8 +2612,8 @@ AppInstancePrivate::validateRenderOptions(const AppInstance::RenderWork& w,
         }
 
         if (firstFrameD > lastFrameD) {
-            Dialogs::errorDialog(w.writer->getNode()->getLabel_mt_safe(),
-                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString(), false );
+            Notifications::error(w.writer->getNode()->getLabel_mt_safe(),
+                                 tr("First frame index in the sequence is greater than the last frame index.").toStdString());
 
             return false;
         }
@@ -2832,6 +2870,7 @@ AppInstance::declareCurrentAppVariable_Python()
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
     if (appPTR->isBackground()) {
         ss << "app = app1\n";
+        ss << "root = app\n";
     }
     std::string script = ss.str();
     std::string err;
@@ -2856,8 +2895,6 @@ AppInstance::declareProjectParamsToPython()
     std::map<std::string, KnobIPtr> current;
     const KnobsVec& knobs = _imp->_currentProject->getKnobs();
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        // A parameter a script made on the project is app.<name> only once it is a variable, whose
-        // name has been checked against the app's attributes.
         if (!RFV::isDeclaredOnApp(**it)) {
             continue;
         }
@@ -2977,12 +3014,7 @@ AppInstance::execOnProjectCreatedCallback()
 
         return;
     }
-    std::string appID = getAppIDString();
-    std::string script;
-    if (appID != "app") {
-        script = script + "app = " + appID;
-    }
-    script = script + "\n" + cb + "(" + appID + ")\n";
+    std::string script = moduleCallbackScript(cb + "(" + getAppIDString() + ")");
     std::string err;
     std::string output;
     if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &err, &output) ) {
@@ -2998,12 +3030,34 @@ std::string
 AppInstance::getAppIDString() const
 {
     if ( appPTR->isBackground() ) {
-        return "app";
+        // `app` is the first background app's alias; a later one has only its own variable.
+        if (getAppID() == 0) {
+            return "app";
+        }
+
+        return "app" + std::to_string(getAppID() + 1);
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);
 
         return appID.toStdString();
     }
+}
+
+std::string
+AppInstance::moduleCallbackScript(const std::string& statement) const
+{
+    const std::string appID = getAppIDString();
+    if (appID == "app") {
+        return "\n" + statement + "\n";
+    }
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n";
+    if (!appPTR->isBackground()) {
+        return script + statement + "\n";
+    }
+
+    // The first app's own node declarations run `app.<name>`, so the alias must come back even
+    // when the callback raises; the exception still propagates to the caller unchanged.
+    return script + "try:\n    " + statement + "\nfinally:\n    app = app1\n    root = app\n";
 }
 
 void
@@ -3270,7 +3324,7 @@ AppInstance::loadProject(const std::string& filename)
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(filename.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Project loader").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Project loader").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }
@@ -3546,6 +3600,15 @@ AppInstance::getInvalidExpressionRechecksCount() const
     QMutexLocker k(&_imp->invalidExprKnobsMutex);
 
     return _imp->invalidExprRechecks;
+}
+
+bool
+AppInstance::runTemplateEdit(const QString& /*text*/,
+                             const std::function<bool(TemplateEdit*)>& edit)
+{
+    TemplateEdit templateEdit;
+
+    return edit(&templateEdit);
 }
 
 NATRON_NAMESPACE_EXIT

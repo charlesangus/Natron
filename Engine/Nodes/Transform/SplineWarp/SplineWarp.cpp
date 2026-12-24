@@ -26,14 +26,19 @@
 #include "SplineWarp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bitset>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Engine/AppInstance.h"
@@ -42,7 +47,10 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobChannelSet.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -51,8 +59,10 @@
 #include "Engine/Nodes/Image/ResampleExecutor.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/Image/TransformMath.h"
+#include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpGpu.h"
+#include "Engine/Nodes/Transform/WarpGpu.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -83,47 +93,6 @@ const std::size_t kTimeCacheSize = kSplineWarpMaxSubFrames + 4;
 // Where a coordinate lands outside every image, so it reads black.
 const float kOutsideCoord = -1e9f;
 
-// Maps pixel coordinates of this node's input through inv, the inverse of the concatenated
-// upstream transform, into the upstream image's pixels, and chains jacobian (when not null) with
-// the projective map's derivative.
-void
-mapRowThrough(const Mat3& inv,
-              int n,
-              float* sx,
-              float* sy,
-              float* jacobian)
-{
-    const double* m = inv.m;
-
-    for (int i = 0; i < n; ++i) {
-        const double x = sx[i];
-        const double y = sy[i];
-        const double w = m[6] * x + m[7] * y + m[8];
-        if (!(w > 0.)) {
-            sx[i] = kOutsideCoord;
-            sy[i] = kOutsideCoord;
-            continue;
-        }
-        const double qx = (m[0] * x + m[1] * y + m[2]) / w;
-        const double qy = (m[3] * x + m[4] * y + m[5]) / w;
-        sx[i] = (float)qx;
-        sy[i] = (float)qy;
-        if (!jacobian) {
-            continue;
-        }
-        const double d00 = (m[0] - qx * m[6]) / w;
-        const double d01 = (m[1] - qx * m[7]) / w;
-        const double d10 = (m[3] - qy * m[6]) / w;
-        const double d11 = (m[4] - qy * m[7]) / w;
-        float* J = &jacobian[(std::size_t)i * 4];
-        const double j0 = J[0], j1 = J[1], j2 = J[2], j3 = J[3];
-        J[0] = (float)(d00 * j0 + d01 * j2);
-        J[1] = (float)(d00 * j1 + d01 * j3);
-        J[2] = (float)(d10 * j0 + d11 * j2);
-        J[3] = (float)(d10 * j1 + d11 * j3);
-    }
-}
-
 void
 mergePoint(RectD* r,
            bool* any,
@@ -136,6 +105,65 @@ mergePoint(RectD* r,
     } else {
         r->merge(x, y, x, y);
     }
+}
+
+// Scales the displacement of the pixels x1 to x1 + n - 1 of row y by the Map value m:
+// s' = c + m (s - c), with c the pixel centre, and, by the product rule, J' = I + m (J - I) +
+// (s - c) (grad m)^T, the gradient from central differences, which reads one pixel past the row.
+// A pixel at m = 1 with no gradient keeps its floats untouched, so a white Map is bit-exact with no
+// Map; one at m = 0 lands exactly on its centre, which the left-in-place copy recognises. A chained
+// row's doubles are scaled without rounding to float, as the chain maps them.
+template <typename T>
+void
+scaleRowByMap(const MapPlane& map,
+              int x1,
+              int y,
+              int n,
+              T* sx,
+              T* sy,
+              T* jacobian)
+{
+    const double cy = (double)y + 0.5;
+
+    for (int i = 0; i < n; ++i) {
+        const int x = x1 + i;
+        const float m = map.at(x, y);
+        const double gx = 0.5 * ((double)map.at(x + 1, y) - (double)map.at(x - 1, y));
+        const double gy = 0.5 * ((double)map.at(x, y + 1) - (double)map.at(x, y - 1));
+        if ((m == 1.f) && (gx == 0.) && (gy == 0.)) {
+            continue;
+        }
+        const double cx = (double)x + 0.5;
+        const double dx = (double)sx[i] - cx;
+        const double dy = (double)sy[i] - cy;
+        if (m == 0.f) {
+            sx[i] = (T)cx;
+            sy[i] = (T)cy;
+        } else {
+            sx[i] = (T)(cx + (double)m * dx);
+            sy[i] = (T)(cy + (double)m * dy);
+        }
+        if (jacobian) {
+            T* J = &jacobian[(std::size_t)i * 4];
+            J[0] = (T)(1. + (double)m * ((double)J[0] - 1.) + dx * gx);
+            J[1] = (T)((double)m * (double)J[1] + dx * gy);
+            J[2] = (T)((double)m * (double)J[2] + dy * gx);
+            J[3] = (T)(1. + (double)m * ((double)J[3] - 1.) + dy * gy);
+        }
+    }
+}
+
+// An overlay point's source through the field, its displacement scaled by the Map value at the
+// point as scaleRowByMap() scales a pixel's.
+void
+scaleOverlaySourceByMap(const MapOverlaySampler& map,
+                        const Point& p,
+                        Point* source)
+{
+    const double m = map.value(p);
+
+    source->x = p.x + m * (source->x - p.x);
+    source->y = p.y + m * (source->y - p.y);
 }
 
 // Sends Source positions outside the format outside every image under EdgeMode::Black, or onto the
@@ -247,6 +275,11 @@ SplineWarp::getInputHint(int inputNb) const
     if (inputNb == kSplineWarpInputVectors) {
         return tr(kVectorFollowInputHint).toStdString();
     }
+    if (inputNb == kSplineWarpInputMap) {
+        return tr("How much of the warp each output pixel gets: none where the Map is black, all of it where it "
+                  "is white. Read at the output pixel. With no Map connected, the whole warp applies.")
+            .toStdString();
+    }
 
     return EffectInstance::getInputHint(inputNb);
 }
@@ -356,7 +389,7 @@ SplineWarp::initializeKnobs()
     page->addKnob(linkAmount);
     _linkAmount = linkAmount;
 
-    KnobBoolPtr boundaryBBox = createKnob<KnobBool>(tr("Boundary BBox"));
+    KnobBoolPtr boundaryBBox = createKnob<KnobBool>(tr("Boundary Bbox"));
     boundaryBBox->setName(kSplineWarpParamBoundaryBBox);
     boundaryBBox->setHintToolTip(tr("Hold the edges of the Source's format still, without masking anything, so the warp "
                                     "eases out toward them instead of moving the whole image."));
@@ -390,6 +423,72 @@ SplineWarp::initializeKnobs()
     _outputMask = outputMask;
     // The mask is written to a layer of the output, not read from an input.
     getNode()->declareLayerKnob(outputMask, -1, LayerKnobSpec::eRoleTarget);
+
+    KnobBoolPtr outputUV = createKnob<KnobBool>(tr("Output UV"));
+    outputUV->setName(kSplineWarpParamOutputUV);
+    outputUV->setHintToolTip(tr("Also write where each output pixel samples the Source from, as coordinates "
+                                "normalised to the Source's format, to the Output UV Layer: U and V from 0 to 1 "
+                                "across the format, origin at the bottom left, then B = 0 and A. A is 0 where Crop To "
+                                "Format sends the pixel outside the format under the Black edge mode, and 1 elsewhere. "
+                                "Feeding that layer to an STMap's UV input over the same Source rebuilds this warp. "
+                                "Amount, Invert, the boundaries, the Map and Crop To Format shape it; the mask and mix "
+                                "do not, and motion blur averages it over the shutter."));
+    outputUV->setDefaultValue(false);
+    outputUV->setAnimationEnabled(false);
+    outputUV->setIsMetadataSlave(true);
+    page->addKnob(outputUV);
+    _outputUV = outputUV;
+
+    KnobLayerSelectPtr outputUVLayer = createKnob<KnobLayerSelect>(tr("Output UV Layer"));
+    outputUVLayer->setName(kSplineWarpParamOutputUVLayer);
+    outputUVLayer->setWithChannelButtons(false);
+    outputUVLayer->setAnimationEnabled(false);
+    outputUVLayer->setIsMetadataSlave(true);
+    outputUVLayer->setDefaultValue(outputUVLayer->encode(kSplineWarpOutputUVLayer, std::vector<std::string>()));
+    outputUVLayer->setHintToolTip(tr("The layer Output UV writes to, SplineWarpUV by default: U, V, B and A go to its "
+                                     "first four channels. A layer other than the colour layer; it is added to the "
+                                     "output whether or not the Source has it. Choosing \"New layer...\" creates a "
+                                     "project layer. Enabled while Output UV is on."));
+    page->addKnob(outputUVLayer);
+    _outputUVLayer = outputUVLayer;
+    getNode()->declareLayerKnob(outputUVLayer, -1, LayerKnobSpec::eRoleTarget);
+
+    KnobBoolPtr outputVector = createKnob<KnobBool>(tr("Output Vector"));
+    outputVector->setName(kSplineWarpParamOutputVector);
+    outputVector->setHintToolTip(tr("Also write, to the Output Vector Layer, how far each output pixel samples the "
+                                    "Source from its own centre, in full-resolution pixels: X then Y. Feeding that "
+                                    "layer to an IDistort's UV input over the same Source rebuilds this warp; IDistort "
+                                    "has no alpha to black out what Crop To Format leaves outside the format. Amount, "
+                                    "Invert, the boundaries, the Map and Crop To Format shape it; the mask and mix do "
+                                    "not, and motion blur averages it over the shutter."));
+    outputVector->setDefaultValue(false);
+    outputVector->setAnimationEnabled(false);
+    outputVector->setIsMetadataSlave(true);
+    page->addKnob(outputVector);
+    _outputVector = outputVector;
+
+    KnobLayerSelectPtr outputVectorLayer = createKnob<KnobLayerSelect>(tr("Output Vector Layer"));
+    outputVectorLayer->setName(kSplineWarpParamOutputVectorLayer);
+    outputVectorLayer->setWithChannelButtons(false);
+    outputVectorLayer->setAnimationEnabled(false);
+    outputVectorLayer->setIsMetadataSlave(true);
+    outputVectorLayer->setDefaultValue(outputVectorLayer->encode(kSplineWarpOutputVectorLayer, std::vector<std::string>()));
+    outputVectorLayer->setHintToolTip(tr("The layer Output Vector writes to, SplineWarpVector by default: X and Y go to "
+                                         "its first two channels and any further channel gets 0. A layer other than the "
+                                         "colour layer, and other than Output UV's; it is added to the output whether or "
+                                         "not the Source has it. Choosing \"New layer...\" creates a project layer. "
+                                         "Enabled while Output Vector is on."));
+    page->addKnob(outputVectorLayer);
+    _outputVectorLayer = outputVectorLayer;
+    getNode()->declareLayerKnob(outputVectorLayer, -1, LayerKnobSpec::eRoleTarget);
+
+    KnobGroupPtr mapGroup = createKnob<KnobGroup>(tr("Map"));
+    mapGroup->setName("map");
+    mapGroup->setHintToolTip(tr("How the Map input scales the warp per pixel.").toStdString());
+    mapGroup->setDefaultValue(false);
+    page->addKnob(mapGroup);
+    _map.createKnobs(this, page, kMapWarpKnobHints, mapGroup);
+    _map.declareLayerKnob(getNode(), kSplineWarpInputMap);
 
     const KnobPagePtr transformPage = createKnob<KnobPage>(tr("Transform"));
 
@@ -516,7 +615,7 @@ SplineWarp::initializeKnobs()
 
     _filterKnobs.create(this, renderPage, filter, clamp);
 
-    KnobChoicePtr bbox = createKnob<KnobChoice>(tr("BBox"));
+    KnobChoicePtr bbox = createKnob<KnobChoice>(tr("Bbox"));
     bbox->setName(kSplineWarpParamBBox);
     bbox->setHintToolTip(tr("The region of definition of the output."));
     {
@@ -637,6 +736,8 @@ SplineWarp::initializeKnobs()
     updateSmoothnessVisibility();
     updateCookieKnobsEnabled();
     registerOutputMaskLayer();
+    updateDataKnobsEnabled();
+    registerOutputDataLayers();
 } // SplineWarp::initializeKnobs
 
 void
@@ -713,6 +814,43 @@ SplineWarp::registerOutputMaskLayer()
     }
     std::string error;
     project->addLayer(layer, LayerRegistryEntry::eOriginPlugin, &error);
+}
+
+void
+SplineWarp::registerOutputDataLayers()
+{
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    if (!project) {
+        return;
+    }
+    const std::pair<KnobLayerSelectPtr, DataPlaneEnum> selectors[] = {
+        std::make_pair(_outputUVLayer.lock(), eDataPlaneUV),
+        std::make_pair(_outputVectorLayer.lock(), eDataPlaneVector),
+    };
+    for (const std::pair<KnobLayerSelectPtr, DataPlaneEnum>& selector : selectors) {
+        const ImageLayerDesc layer = defaultOutputDataLayer(selector.second);
+        if (!selector.first || (selector.first->getLayer() != layer.getLayerID())) {
+            continue;
+        }
+        std::string error;
+        project->addLayer(layer, LayerRegistryEntry::eOriginPlugin, &error);
+    }
+}
+
+void
+SplineWarp::updateDataKnobsEnabled()
+{
+    const std::pair<KnobBoolPtr, KnobLayerSelectPtr> pairs[] = {
+        std::make_pair(_outputUV.lock(), _outputUVLayer.lock()),
+        std::make_pair(_outputVector.lock(), _outputVectorLayer.lock()),
+    };
+    for (const std::pair<KnobBoolPtr, KnobLayerSelectPtr>& pair : pairs) {
+        if (pair.first && pair.second) {
+            pair.second->setAllDimensionsEnabled(pair.first->getValue());
+        }
+    }
 }
 
 namespace {
@@ -1000,6 +1138,8 @@ SplineWarp::onKnobsLoaded()
     syncTransformKnobs();
     updateCookieKnobsEnabled();
     registerOutputMaskLayer();
+    updateDataKnobsEnabled();
+    registerOutputDataLayers();
     selectDefaultTool();
     if (_vectorFollow) {
         _vectorFollow->onKnobsLoaded();
@@ -1016,6 +1156,16 @@ SplineWarp::knobChanged(KnobI* k,
     KnobChannelSelectPtr outputMask = _outputMask.lock();
     if (outputMask && (k == outputMask.get())) {
         registerOutputMaskLayer();
+    }
+    KnobBoolPtr outputUV = _outputUV.lock();
+    KnobBoolPtr outputVector = _outputVector.lock();
+    if ((outputUV && (k == outputUV.get())) || (outputVector && (k == outputVector.get()))) {
+        updateDataKnobsEnabled();
+    }
+    KnobLayerSelectPtr outputUVLayer = _outputUVLayer.lock();
+    KnobLayerSelectPtr outputVectorLayer = _outputVectorLayer.lock();
+    if ((outputUVLayer && (k == outputUVLayer.get())) || (outputVectorLayer && (k == outputVectorLayer.get()))) {
+        registerOutputDataLayers();
     }
 
     KnobChoicePtr filter = _filter.lock();
@@ -1087,7 +1237,15 @@ SplineWarp::drawOverlay(double time,
                         const RenderScale& /*renderScale*/,
                         ViewIdx /*view*/)
 {
+    _ui->drawCurvesOverlay(time);
     _ui->drawOverlay(time);
+}
+
+bool
+SplineWarp::onOverlayPressPicksDrawnItem(double time,
+                                         const QPointF& pos)
+{
+    return _ui->pressPicksDrawnItem(time, pos);
 }
 
 bool
@@ -1194,10 +1352,10 @@ SplineWarp::onInteractViewportSelectionCleared()
 }
 
 void
-SplineWarp::onInteractViewportSelectionUpdated(const RectD& rectangle,
+SplineWarp::onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                bool onRelease)
 {
-    _ui->onViewportSelectionUpdated(rectangle, onRelease);
+    _ui->onViewportSelectionUpdated(selection, onRelease);
 }
 
 std::vector<double>
@@ -1405,6 +1563,98 @@ SplineWarp::isOutputMaskPlane(const ImageLayerDesc& plane,
     return getOutputMaskLayer(time, view, &layer) && (plane.getLayerID() == layer.getLayerID());
 }
 
+ImageLayerDesc
+SplineWarp::defaultOutputDataLayer(DataPlaneEnum kind)
+{
+    if (kind == eDataPlaneVector) {
+        const char* channels[] = { "X", "Y" };
+
+        return ImageLayerDesc(kSplineWarpOutputVectorLayer, channels, 2);
+    }
+    const char* channels[] = { "U", "V", "B", "A" };
+
+    return ImageLayerDesc(kSplineWarpOutputUVLayer, channels, 4);
+}
+
+bool
+SplineWarp::getOutputDataLayer(DataPlaneEnum kind,
+                               double time,
+                               ViewIdx view,
+                               ImageLayerDesc* layer) const
+{
+    if (kind == eDataPlaneNone) {
+        return false;
+    }
+    KnobBoolPtr enabled = (kind == eDataPlaneUV) ? _outputUV.lock() : _outputVector.lock();
+    KnobLayerSelectPtr selector = (kind == eDataPlaneUV) ? _outputUVLayer.lock() : _outputVectorLayer.lock();
+    NodePtr node = getNode();
+    if (!enabled || !selector || !node || !enabled->getValueAtTime(time, 0, view)) {
+        return false;
+    }
+    std::list<ImageLayerDesc> registered;
+    node->listLayersForKnob(selector, time, view, &registered);
+    ResolvedLayer resolved;
+    ImageLayerDesc desc;
+    if (selector->resolve(registered, &resolved)) {
+        desc = resolved.desc;
+    } else if (selector->getLayer() == defaultOutputDataLayer(kind).getLayerID()) {
+        // Not registered yet, as in a project being loaded.
+        desc = defaultOutputDataLayer(kind);
+    } else {
+        return false;
+    }
+    if ((desc.getNumComponents() == 0) || desc.isColorLayer()) {
+        return false;
+    }
+    // One plane can hold one output: outputMask's comes first, then the UVs.
+    ImageLayerDesc taken;
+    if (getOutputMaskLayer(time, view, &taken) && (taken.getLayerID() == desc.getLayerID())) {
+        return false;
+    }
+    if ((kind == eDataPlaneVector) && getOutputDataLayer(eDataPlaneUV, time, view, &taken) && (taken.getLayerID() == desc.getLayerID())) {
+        return false;
+    }
+    *layer = desc;
+
+    return true;
+}
+
+SplineWarp::DataPlaneEnum
+SplineWarp::getDataPlaneKind(const ImageLayerDesc& plane,
+                             double time,
+                             ViewIdx view) const
+{
+    ImageLayerDesc layer;
+
+    if (getOutputDataLayer(eDataPlaneUV, time, view, &layer) && (layer.getLayerID() == plane.getLayerID())) {
+        return eDataPlaneUV;
+    }
+    if (getOutputDataLayer(eDataPlaneVector, time, view, &layer) && (layer.getLayerID() == plane.getLayerID())) {
+        return eDataPlaneVector;
+    }
+
+    return eDataPlaneNone;
+}
+
+bool
+SplineWarp::hasDataPlane(double time,
+                         ViewIdx view) const
+{
+    ImageLayerDesc layer;
+
+    return getOutputDataLayer(eDataPlaneUV, time, view, &layer) || getOutputDataLayer(eDataPlaneVector, time, view, &layer);
+}
+
+bool
+SplineWarp::isDataOutputOn(double time,
+                           ViewIdx view) const
+{
+    KnobBoolPtr outputUV = _outputUV.lock();
+    KnobBoolPtr outputVector = _outputVector.lock();
+
+    return (outputUV && outputUV->getValueAtTime(time, 0, view)) || (outputVector && outputVector->getValueAtTime(time, 0, view));
+}
+
 void
 SplineWarp::addProducedPlanes(double time,
                               ViewIdx view,
@@ -1414,6 +1664,25 @@ SplineWarp::addProducedPlanes(double time,
 
     if (getOutputMaskLayer(time, view, &layer)) {
         planes->push_back(layer);
+    }
+    if (getOutputDataLayer(eDataPlaneUV, time, view, &layer)) {
+        planes->push_back(layer);
+    }
+    if (getOutputDataLayer(eDataPlaneVector, time, view, &layer)) {
+        planes->push_back(layer);
+    }
+}
+
+void
+SplineWarp::addProducedPlanesChannels(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& outputPlanes,
+                                      ProcessChannelsPerPlaneMap* processChannelsPerPlane)
+{
+    for (const ImageLayerDesc& plane : outputPlanes) {
+        if (isDataPlane(plane, time, view)) {
+            (*processChannelsPerPlane)[plane].set();
+        }
     }
 }
 
@@ -1433,6 +1702,32 @@ SplineWarp::getSourceBounds(double time,
     }
 
     return rod;
+}
+
+RectI
+SplineWarp::getUVDomain(double time,
+                        ViewIdx view,
+                        const RenderScale& scale)
+{
+    RectI domain;
+    EffectInstancePtr source = getInput(kSplineWarpInputSource);
+    const NodeMetadataConstPtr sourceMetadata = source ? source->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+    const RectI format = sourceMetadata ? sourceMetadata->getOutputFormat() : RectI();
+    const OfxPointD s = scale.toOfxPointD();
+
+    if (!format.isNull()) {
+        domain.x1 = (int)std::floor(format.x1 * s.x);
+        domain.y1 = (int)std::floor(format.y1 * s.y);
+        domain.x2 = (int)std::ceil(format.x2 * s.x);
+        domain.y2 = (int)std::ceil(format.y2 * s.y);
+    } else if (sourceMetadata) {
+        const RectD rod = getSourceBounds(time, view);
+        if (!rod.isNull()) {
+            domain = rod.toPixelEnclosing(scale, sourceMetadata->getPixelAspectRatio(-1));
+        }
+    }
+
+    return domain;
 }
 
 std::shared_ptr<const SplineWarpSampleSet>
@@ -1579,9 +1874,182 @@ SplineWarp::getRenderTimes(double time,
     return times;
 }
 
+OverlayPointMap::PreparedLegConstPtr
+SplineWarp::prepareOverlayMap(double time,
+                              ViewIdx view,
+                              int inputNb)
+{
+    if ((inputNb != kSplineWarpInputSource) || !getInput(kSplineWarpInputSource) || (getMixValue(time, view) == 0.)) {
+        return OverlayPointMap::identityLeg();
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Warp warp;
+    if (!computeWarp(time, view, settings, &warp) || warp.identity || !warp.samples || (!warp.mesh && !warp.map)) {
+        return OverlayPointMap::identityLeg();
+    }
+    const double scaleX = 1. / getOutputPixelAspectRatio(time, view);
+    const double fieldResolution = settings.fieldResolution;
+    const RectD bounds = warp.mesh ? warp.meshBox : getSourceBounds(time, view);
+    OverlayPointMap::InvertOptions options;
+    if (!bounds.isNull()) {
+        options.seedRegion = bounds;
+        options.seedStep = std::max(bounds.width(), bounds.height()) / 16.;
+    }
+    // One field over the region the points mostly fall in, solved once; a point takes its source
+    // from it when it holds the few pixels around the point, else from a tile solved there. The
+    // grid sits on the same lattice whatever the window, so both give the same source.
+    SplineWarpFieldConstPtr field;
+    const double margin = std::ceil(std::max(fieldResolution, 1.)) + 2.;
+    const double wx1 = std::floor(bounds.x1 * scaleX) - margin;
+    const double wy1 = std::floor(bounds.y1) - margin;
+    const double wx2 = std::ceil(bounds.x2 * scaleX) + margin;
+    const double wy2 = std::ceil(bounds.y2) + margin;
+    const double step = std::max(fieldResolution, 1.);
+    const double gridPoints = ((wx2 - wx1) / step + 2.) * ((wy2 - wy1) / step + 2.);
+    // Past this many grid points the solve costs more than the points it would serve, and an
+    // unbounded region has no grid at all, so those points solve their few pixels each.
+    const double kMaxGridPoints = 4e6;
+    if (!bounds.isNull() && std::isfinite(gridPoints) && (gridPoints <= kMaxGridPoints) && (std::fabs(wx1) < 1e9) && (std::fabs(wx2) < 1e9) && (std::fabs(wy1) < 1e9) && (std::fabs(wy2) < 1e9)) {
+        // Built apart from the render's field cache, so an overlay never evicts a render's fields.
+        const RectI window((int)wx1, (int)wy1, (int)wx2, (int)wy2);
+        ContentHasher h;
+        h.appendU64(warp.hash);
+        h.appendI64(window.x1);
+        h.appendI64(window.y1);
+        h.appendI64(window.x2);
+        h.appendI64(window.y2);
+        h.appendDouble(scaleX);
+        h.appendDouble(fieldResolution);
+        const U64 fieldHash = h.finalize();
+        {
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            if (_overlayField && (_overlayFieldHash == fieldHash)) {
+                field = _overlayField;
+            }
+        }
+        if (!field) {
+            field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution)
+                              : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            _overlayFieldHash = fieldHash;
+            _overlayField = field;
+        }
+    }
+
+    const bool mapConnected = (bool)getInput(kSplineWarpInputMap);
+    MapOverlaySampler mapSampler;
+    if (mapConnected) {
+        mapSampler = _map.overlaySampler(shared_from_this(), kSplineWarpInputMap, time, view);
+        if (mapSampler.status() == OverlayPointMap::eUnmappable) {
+            return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
+        }
+    }
+    const bool mapPending = (mapSampler.status() == OverlayPointMap::ePending);
+
+    static std::atomic<unsigned long long> s_legIds(0);
+    const unsigned long long legId = ++s_legIds;
+    // A point outside the field solves a tile around it, shared by every thread mapping through
+    // this leg: a numeric inverse's difference stencil straddles tile edges and the curves of
+    // many shapes cross the same tiles, so a tile per thread is rebuilt over and over.
+    struct TileCache {
+        std::mutex mutex;
+        std::unordered_map<std::uint64_t, SplineWarpFieldConstPtr> tiles;
+    };
+    const std::shared_ptr<TileCache> tiles = std::make_shared<TileCache>();
+
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles, mapConnected, mapSampler, mapPending](OverlayPointMap::Direction direction,
+                                                                                                                                                const Point& in,
+                                                                                                                                                Point* out) {
+        // Weak, so a thread that last mapped through a leg keeps none of its fields alive.
+        struct Tile {
+            unsigned long long leg = 0;
+            int x = 0;
+            int y = 0;
+            std::weak_ptr<const SplineWarpField> field;
+        };
+        static thread_local Tile tile;
+        const int kTileSize = 16;
+        // Bounds the memory of curves drawn far outside the field.
+        const std::size_t kMaxTiles = 1024;
+        const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
+            const double px = p.x * scaleX;
+            if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
+                return OverlayPointMap::eUnmappable;
+            }
+            const int x = (int)std::floor(px);
+            const int y = (int)std::floor(p.y);
+            const RectI window(x - 1, y - 1, x + 2, y + 2);
+            if (field && field->getWindow().contains(window)) {
+                *source = field->getSource(p.x, p.y);
+            } else {
+                const int tx = (int)std::floor((double)x / kTileSize);
+                const int ty = (int)std::floor((double)y / kTileSize);
+                SplineWarpFieldConstPtr current;
+                if ((tile.leg == legId) && (tile.x == tx) && (tile.y == ty)) {
+                    current = tile.field.lock();
+                }
+                if (!current) {
+                    const std::uint64_t key = ((std::uint64_t)(std::uint32_t)tx << 32) | (std::uint64_t)(std::uint32_t)ty;
+                    SplineWarpFieldConstPtr found;
+                    {
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        const auto it = tiles->tiles.find(key);
+                        if (it != tiles->tiles.end()) {
+                            found = it->second;
+                        }
+                    }
+                    if (!found) {
+                        const RectI tileWindow(tx * kTileSize - 1, ty * kTileSize - 1, (tx + 1) * kTileSize + 2, (ty + 1) * kTileSize + 2);
+                        found = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution)
+                                          : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution);
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        if (tiles->tiles.size() >= kMaxTiles) {
+                            tiles->tiles.clear();
+                        }
+                        tiles->tiles.emplace(key, found);
+                    }
+                    tile.field = found;
+                    tile.leg = legId;
+                    tile.x = tx;
+                    tile.y = ty;
+                    current = found;
+                }
+                *source = current->getSource(p.x, p.y);
+            }
+            if (mapConnected) {
+                scaleOverlaySourceByMap(mapSampler, p, source);
+            }
+
+            return OverlayPointMap::eMapped;
+        };
+        const OverlayPointMap::Result result = (direction == OverlayPointMap::eDirectionInverse) ? toSource(in, out)
+                                                                                                 : OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
+
+        return mapPending ? OverlayPointMap::ePending : result;
+    },
+                                            !mapPending, field ? "field" : "per_point");
+} // SplineWarp::prepareOverlayMap
+
+OverlayPointMap::Kind
+SplineWarp::overlayMapKind(double time,
+                           ViewIdx view)
+{
+    if (!getInput(kSplineWarpInputSource) || (getMixValue(time, view) == 0.)) {
+        return OverlayPointMap::eKindNone;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Warp warp;
+    if (!computeWarp(time, view, settings, &warp) || warp.identity) {
+        return OverlayPointMap::eKindNone;
+    }
+
+    return OverlayPointMap::eKindNonLinear;
+}
+
 SplineWarpFieldConstPtr
 SplineWarp::computeField(const Warp& warp,
-                         double time,
                          const Settings& settings,
                          const RectI& window,
                          double scaleX,
@@ -1597,10 +2065,10 @@ SplineWarp::computeField(const Warp& warp,
     for (;;) {
         try {
             if (warp.mesh) {
-                return cache.get(warp.hash, time, *warp.mesh, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
+                return cache.get(warp.hash, *warp.mesh, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
             }
 
-            return cache.get(warp.hash, time, *warp.map, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
+            return cache.get(warp.hash, *warp.map, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
         } catch (const SplineWarpBuildAborted&) {
             // The build this call waited on may belong to another render, whose abort is no
             // reason to give up here; the failed build has left the cache, so the next try
@@ -1631,6 +2099,248 @@ SplineWarp::getInputsHoldingTransform(std::list<int>* inputs) const
     inputs->push_back(kSplineWarpInputSource);
 
     return true;
+}
+
+namespace {
+
+// cropRowToFormat() for a chain, where no source is NaN.
+void
+cropPointsToFormat(const RectI& format,
+                   EdgeMode edgeMode,
+                   std::size_t n,
+                   double* sx,
+                   double* sy)
+{
+    for (std::size_t i = 0; i < n; ++i) {
+        if (std::isnan(sx[i]) || std::isnan(sy[i])) {
+            continue;
+        }
+        if ((sx[i] >= format.x1) && (sx[i] <= format.x2) && (sy[i] >= format.y1) && (sy[i] <= format.y2)) {
+            continue;
+        }
+        if ((edgeMode == EdgeMode::Black) || format.isNull()) {
+            sx[i] = std::numeric_limits<double>::quiet_NaN();
+            sy[i] = std::numeric_limits<double>::quiet_NaN();
+        } else {
+            sx[i] = std::min(std::max(sx[i], format.x1 + 0.5), format.x2 - 0.5);
+            sy[i] = std::min(std::max(sy[i], format.y1 + 0.5), format.y2 - 0.5);
+        }
+    }
+}
+
+class SplineWarpInverseMap
+    : public InverseWarpMap {
+public:
+    // A null field leaves every point in place; a null format does not crop. With windowed, a
+    // point outside window, the output's region of definition in pixels at scale, has no source
+    // under a black edge and is clamped half a pixel inside it otherwise, as an unchained consumer
+    // reads the output's edge pixel there.
+    SplineWarpInverseMap(const RenderScale& scale,
+                         double par,
+                         const SplineWarpFieldConstPtr& field,
+                         const RectI& format,
+                         bool crop,
+                         EdgeMode edgeMode,
+                         const RectI& window,
+                         bool windowed)
+        : InverseWarpMap(scale, par)
+        , _field(field)
+        , _format(format)
+        , _crop(crop)
+        , _edgeMode(edgeMode)
+        , _window(window)
+        , _windowed(windowed)
+    {
+    }
+
+    virtual void mapRow(std::size_t n,
+                        double* sx,
+                        double* sy,
+                        double* J) const OVERRIDE FINAL
+    {
+        if (_windowed) {
+            cropPointsToFormat(_window, _edgeMode, n, sx, sy);
+        }
+        if (_field) {
+            _field->mapPoints(n, sx, sy, J);
+        }
+        if (_crop) {
+            cropPointsToFormat(_format, _edgeMode, n, sx, sy);
+        }
+    }
+
+    // The block warpchain.slang's warpChainSplineWarp() reads; its table offsets count from the
+    // block's first word.
+    virtual uint32_t packGpu(std::vector<uint32_t>* words) const OVERRIDE FINAL
+    {
+        const bool mapped = _field && !_field->isIdentity();
+        std::vector<uint32_t> tables;
+        SplineWarpFieldGpuLayout layout;
+        if (mapped) {
+            _field->getGpuTables(&tables, &layout);
+            if (tables.empty()) {
+                return 0;
+            }
+        }
+        static constexpr uint32_t kFieldOn = 1;
+        static constexpr std::size_t kHeaderWords = 27;
+        uint32_t flags = 0;
+        if (mapped) {
+            flags |= kFieldOn;
+        }
+        if (_crop) {
+            flags |= InverseWarpChain::kGpuCropFlag;
+        }
+        if (_edgeMode == EdgeMode::Black) {
+            flags |= InverseWarpChain::kGpuEdgeBlackFlag;
+        }
+        const std::size_t start = words->size();
+        words->push_back(flags);
+        words->push_back((uint32_t)_format.x1);
+        words->push_back((uint32_t)_format.y1);
+        words->push_back((uint32_t)_format.x2);
+        words->push_back((uint32_t)_format.y2);
+        words->push_back((uint32_t)(kHeaderWords + layout.nodes));
+        words->push_back(layout.nx);
+        words->push_back(layout.ny);
+        words->push_back((uint32_t)layout.i0);
+        words->push_back((uint32_t)layout.j0);
+        InverseWarp::pushGpuDouble(words, layout.step);
+        InverseWarp::pushGpuDouble(words, layout.scaleX);
+        InverseWarp::pushGpuDouble(words, layout.scaleY);
+        words->push_back((layout.featherStride > 0) ? (uint32_t)(kHeaderWords + layout.feathers) : 0u);
+        words->push_back(layout.featherStride);
+        words->push_back((uint32_t)layout.window.x1);
+        words->push_back((uint32_t)layout.window.y1);
+        words->push_back((uint32_t)layout.window.width());
+        words->push_back((uint32_t)layout.window.height());
+        words->push_back(_windowed ? (InverseWarpChain::kGpuCropFlag | ((_edgeMode == EdgeMode::Black) ? InverseWarpChain::kGpuEdgeBlackFlag : 0u)) : 0u);
+        words->push_back((uint32_t)_window.x1);
+        words->push_back((uint32_t)_window.y1);
+        words->push_back((uint32_t)_window.x2);
+        words->push_back((uint32_t)_window.y2);
+        assert(words->size() - start == kHeaderWords);
+        Q_UNUSED(start);
+        words->insert(words->end(), tables.begin(), tables.end());
+
+        return InverseWarpChain::kGpuTagSplineWarp;
+    }
+
+private:
+    SplineWarpFieldConstPtr _field;
+    RectI _format;
+    bool _crop;
+    EdgeMode _edgeMode;
+    RectI _window;
+    bool _windowed;
+};
+
+} // anonymous namespace
+
+bool
+SplineWarp::hasMotionBlur(double time,
+                          ViewIdx view) const
+{
+    KnobDoublePtr motionBlur = _motionBlur.lock();
+    KnobDoublePtr shutter = _shutter.lock();
+
+    return motionBlur && shutter && (motionBlur->getValueAtTime(time, 0, view) > 0.) && (shutter->getValueAtTime(time, 0, view) > 0.);
+}
+
+bool
+SplineWarp::canOfferInverseWarp(double time,
+                                ViewIdx view,
+                                bool /*draftRender*/,
+                                int* inputNb) const
+{
+    if (!getInput(kSplineWarpInputSource) || getInput(kSplineWarpInputMap) || isMaskApplied() || (getMixValue(time, view) != 1.) || hasMotionBlur(time, view)) {
+        return false;
+    }
+    KnobChannelSetPtr channels = std::dynamic_pointer_cast<KnobChannelSet>(getKnobByName(kNodeParamChannelSet));
+    if (channels) {
+        bool all = false;
+        for (const ResolvedLayer& layer : channels->resolve(std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()))) {
+            if (layer.desc.isColorLayer()) {
+                all = layer.channels.all();
+                break;
+            }
+        }
+        if (!all) {
+            return false;
+        }
+    }
+    ImageLayerDesc maskLayer;
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
+        return false;
+    }
+    if (inputNb) {
+        *inputNb = kSplineWarpInputSource;
+    }
+
+    return true;
+}
+
+InverseWarpMapConstPtr
+SplineWarp::getInverseWarpMap(double time,
+                              ViewIdx view,
+                              const RenderScale& scale,
+                              bool draftRender,
+                              const RectD& window)
+{
+    Settings settings;
+    readSettings(time, view, &settings, draftRender);
+    Warp warp;
+    computeWarp(time, view, settings, &warp);
+    const double par = getOutputPixelAspectRatio(time, view);
+    const OfxPointD s = scale.toOfxPointD();
+    SplineWarpFieldConstPtr field;
+    if (!window.isNull()) {
+        // The consumer taking the chain renders in place of this node, so the field is built
+        // here, inside its render, and stops on its abort as a field built by renderOp() does.
+        const SplineWarpAbortProbe abortProbe = [this]() {
+            return aborted();
+        };
+        field = computeField(warp, settings, PassExec::toPixelEnclosing(window, scale, par), s.x / par, s.y, false, abortProbe);
+        // An aborted render gives no map, so nothing upstream of it is built or fetched for a
+        // result that is thrown away.
+        if (aborted()) {
+            return InverseWarpMapConstPtr();
+        }
+    }
+    if (field && field->isIdentity()) {
+        field.reset();
+    }
+    const bool crop = !settings.cropFormat.isNull();
+    const RectI format = crop ? settings.cropFormat.toPixelEnclosing(scale, par) : RectI();
+    RectD rod;
+    bool isProjectFormat = false;
+    const bool windowed = (getRegionOfDefinition_public(getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusFailed) && !rod.isInfinite();
+    const RectI outputWindow = (windowed && !rod.isNull()) ? rod.toPixelEnclosing(scale, par) : RectI();
+
+    return std::make_shared<const SplineWarpInverseMap>(scale, par, field, format, crop, settings.edgeMode, outputWindow, windowed);
+}
+
+bool
+SplineWarp::acceptsInverseWarpChain(int inputNb,
+                                    double time,
+                                    ViewIdx view) const
+{
+    return (inputNb == kSplineWarpInputSource) && !hasMotionBlur(time, view);
+}
+
+double
+SplineWarp::getInverseWarpChainFilterSupport(int /*inputNb*/,
+                                             double time,
+                                             ViewIdx view) const
+{
+    return Resampler::filterRoIExpansion(_filterKnobs.read(time, view)) + 0.5;
+}
+
+std::optional<EdgeMode>
+SplineWarp::getConcatenationEdgeMode(double time,
+                                     ViewIdx view) const
+{
+    return resolvedEdgeMode(time, view);
 }
 
 StatusEnum
@@ -1779,31 +2489,59 @@ SplineWarp::getRegionsOfInterest(double time,
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
     EffectInstancePtr source = getInput(kSplineWarpInputSource);
+    const EffectInstancePtr map = getInput(kSplineWarpInputMap);
     const EffectInstancePtr vectors = getInput(kSplineWarpInputVectors);
-    if (vectors && (vectors != source) && (vectors != getInput(kSplineWarpInputMask))) {
+    if (vectors && (vectors != source) && (vectors != getInput(kSplineWarpInputMask)) && (vectors != map)) {
         ret->erase(vectors);
     }
+    const double par = getOutputPixelAspectRatio(time, view);
+    // Set after the Source's region, which replaces whatever the Map shares it with.
+    const auto addMapRegion = [&]() {
+        if (!map) {
+            return;
+        }
+        RectI pixels = PassExec::toPixelEnclosing(renderWindow, scale, par);
+        pixels.x1 -= 1;
+        pixels.y1 -= 1;
+        pixels.x2 += 1;
+        pixels.y2 += 1;
+        const RectD grown = PassExec::toCanonical(pixels, scale, par);
+        RoIMap::iterator found = ret->find(map);
+        if (found == ret->end()) {
+            ret->insert(std::make_pair(map, grown));
+        } else {
+            found->second.merge(grown);
+        }
+    };
     if (!source) {
+        addMapRegion();
+
         return;
     }
     Settings settings;
     readSettings(time, view, &settings, isDraftRender());
-    const double par = getOutputPixelAspectRatio(time, view);
     const OfxPointD s = scale.toOfxPointD();
+
+    const RenderScale inputScale = source->supportsRenderScale() ? scale : RenderScale::identity;
+    RectD sourceRoD;
+    bool isProjectFormat = false;
+    const bool hasSourceRoD = (source->getRegionOfDefinition_public(source->getRenderHash(), time, inputScale, view, &sourceRoD, &isProjectFormat) != eStatusFailed) && !sourceRoD.isNull();
 
     RectD region = renderWindow;
     std::vector<TimedWarp> warps;
     const SplineWarpAbortProbe abortProbe = [this]() {
         return aborted();
     };
-    if (computeShutterWarps(time, view, settings, &warps)) {
+    if (map && hasSourceRoD) {
+        region = sourceRoD;
+    } else if (computeShutterWarps(time, view, settings, &warps)) {
         const RectI window = PassExec::toPixelEnclosing(renderWindow, scale, par);
         const bool subFrames = warps.size() > 1;
         for (std::size_t i = 0; i < warps.size(); ++i) {
             if (warps[i].warp.identity) {
                 continue;
             }
-            SplineWarpFieldConstPtr field = computeField(warps[i].warp, warps[i].time, settings, window, s.x / par, s.y, subFrames, abortProbe);
+            SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, window, s.x / par, s.y, subFrames, abortProbe);
             if (aborted()) {
                 return;
             }
@@ -1819,17 +2557,28 @@ SplineWarp::getRegionsOfInterest(double time,
         }
     }
 
-    const RenderScale inputScale = source->supportsRenderScale() ? scale : RenderScale::identity;
-    RectD sourceRoD;
-    bool isProjectFormat = false;
-    if ((source->getRegionOfDefinition_public(source->getRenderHash(), time, inputScale, view, &sourceRoD, &isProjectFormat) != eStatusFailed) && !sourceRoD.isNull()) {
+    if (hasSourceRoD) {
         region.clipIfOverlaps(sourceRoD);
     }
     if (!settings.cropFormat.isNull()) {
         region.clipIfOverlaps(settings.cropFormat);
     }
     (*ret)[source] = region;
+    addMapRegion();
 } // SplineWarp::getRegionsOfInterest
+
+bool
+SplineWarp::getInputLayersRead(int inputNb,
+                               double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* layers)
+{
+    if (inputNb == kSplineWarpInputMap) {
+        return _map.getInputLayersRead(this, kSplineWarpInputMap, time, view, layers);
+    }
+
+    return false;
+}
 
 FramesNeededMap
 SplineWarp::getFramesNeeded(double time,
@@ -1854,7 +2603,7 @@ SplineWarp::isOpIdentity(double time,
     Settings settings;
     readSettings(time, view, &settings, isDraftRender());
     ImageLayerDesc maskLayer;
-    if (getOutputMaskLayer(time, view, &maskLayer)) {
+    if (getOutputMaskLayer(time, view, &maskLayer) || isDataOutputOn(time, view)) {
         return false;
     }
     if (!settings.cropFormat.isNull() && !settings.cropFormat.contains(getSourceBounds(time, view))) {
@@ -1907,11 +2656,15 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     };
     std::vector<SplineWarpFieldConstPtr> fields;
     for (std::size_t i = 0; i < warps.size(); ++i) {
-        SplineWarpFieldConstPtr field = computeField(warps[i].warp, warps[i].time, settings, roi, s.x / par, s.y, subFrames, abortProbe);
+        SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, roi, s.x / par, s.y, subFrames, abortProbe);
         if (aborted()) {
             return eStatusOK;
         }
         fields.push_back(field ? field : std::make_shared<const SplineWarpField>());
+    }
+    const InverseWarpChainConstPtr chain = (sourceInput >= 0) ? getPreparedWarpChain(sourceInput, args.time, args.view, args.mappedScale, PassExec::toCanonical(roi, args.mappedScale, par)) : InverseWarpChainConstPtr();
+    if (chain && chain->hasError()) {
+        return eStatusFailed;
     }
 
     // Every image is fetched before any is locked: fetching renders upstream, which may write
@@ -1931,6 +2684,17 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     if (!PassExec::isFloatImage(mask)) {
         return eStatusFailed;
     }
+    // Copied out over the window grown by one pixel, for the gradient.
+    const bool mapped = (bool)getInput(kSplineWarpInputMap);
+    MapPlane mapPlane;
+    if (mapped) {
+        const MapInputParams mapParams = _map.bake(KnobReader(args.time, args.view));
+        const RectI mapWindow(roi.x1 - 1, roi.y1 - 1, roi.x2 + 1, roi.y2 + 1);
+        const StatusEnum status = _map.read(this, kSplineWarpInputMap, mapParams, args.time, args.view, args.mappedScale, mapWindow, &mapPlane);
+        if (status != eStatusOK) {
+            return status;
+        }
+    }
 
     struct Plane {
         ImagePtr dst;
@@ -1941,8 +2705,12 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         RectI srcBounds;
         Transform::Matrix3x3Ptr inputTransform;
         bool concatenated = false;
+        // The fetched image is the chain's source, which every warped coordinate maps into.
+        bool chained = false;
         // The outputMask plane, which warps the cookie mask instead of the Source.
         bool maskPlane = false;
+        // A data plane writes the warp's source coordinates instead of sampling the Source.
+        DataPlaneEnum dataKind = eDataPlaneNone;
         Mat3 inverse;
         std::shared_ptr<Image::ReadAccess> srcAccess;
         std::shared_ptr<Image::WriteAccess> dstAccess;
@@ -1953,8 +2721,15 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         std::unique_ptr<Plane> plane(new Plane());
         plane->dst = it->second;
+        plane->dataKind = plane->dst ? getDataPlaneKind(it->first, args.time, args.view) : eDataPlaneNone;
         if (plane->dst && isOutputMaskPlane(it->first, args.time, args.view)) {
             plane->maskPlane = true;
+            plane->nComps = (int)plane->dst->getComponentsCount();
+            plane->channels.set();
+            if (!PassExec::isFloatImage(plane->dst)) {
+                return eStatusFailed;
+            }
+        } else if (plane->dataKind != eDataPlaneNone) {
             plane->nComps = (int)plane->dst->getComponentsCount();
             plane->channels.set();
             if (!PassExec::isFloatImage(plane->dst)) {
@@ -1979,15 +2754,20 @@ SplineWarp::renderOp(const RenderActionArgs& args,
                 if (!plane->concatenated) {
                     plane->src.reset();
                 }
+            } else if (plane->src && chain) {
+                plane->chained = true;
             }
         }
         planes.push_back(std::move(plane));
     }
 
     bool anyMaskPlane = false;
+    bool anyUVPlane = false;
     for (std::size_t p = 0; p < planes.size(); ++p) {
         anyMaskPlane = anyMaskPlane || planes[p]->maskPlane;
+        anyUVPlane = anyUVPlane || (planes[p]->dataKind == eDataPlaneUV);
     }
+    const RectI uvDomain = anyUVPlane ? getUVDomain(args.time, args.view, args.mappedScale) : RectI();
     SplineWarpCookieMaskConstPtr cookie;
     if (anyMaskPlane) {
         cookie = computeCookieMask(args.time, settings, args.mappedScale, par);
@@ -2027,7 +2807,10 @@ SplineWarp::renderOp(const RenderActionArgs& args,
             plane.srcNComps = srcNComps;
             plane.srcAccess = std::make_shared<Image::ReadAccess>(plane.src.get());
             // A concatenated image is in upstream pixels, which the sampling crops by coordinate.
-            const RectI readBounds = (crop && !plane.concatenated) ? plane.srcBounds.intersect(formatPixels) : plane.srcBounds;
+            RectI readBounds = (crop && !plane.concatenated && !plane.chained) ? plane.srcBounds.intersect(formatPixels) : plane.srcBounds;
+            if (plane.chained) {
+                readBounds = readBounds.intersect(chain->getSourcePixels(plane.src->getPixelAspectRatio()));
+            }
             if (readBounds.isNull()) {
                 plane.source = Resampler::SourceImage((const float*)0, RectI(), nComps);
             } else if (srcNComps == nComps) {
@@ -2065,9 +2848,74 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     }
 
     RenderCancellation cancel(this);
+    // A data plane's band: each pixel's source through the field, the Map and the crop, averaged
+    // over the sub-frames, unmasked and unmixed. Under the Black crop A is 1 only where the
+    // averaged coordinate lies in the format's half-open pixel rect, where an impulse resample of
+    // the cropped Source reads a pixel: a consumer gating on A > 0 then never reads a coordinate
+    // the crop blacks out, which a fractional average over the sub-frames would let through.
+    const auto renderDataBand = [&](const Plane& plane, const RectI& band) {
+        const int nComps = plane.nComps;
+        const bool uv = plane.dataKind == eDataPlaneUV;
+        const bool blackCrop = crop && ((settings.edgeMode == EdgeMode::Black) || formatPixels.isNull());
+        const double domainWidth = uvDomain.width();
+        const double domainHeight = uvDomain.height();
+        const double count = (double)fields.size();
+        std::vector<float> sx(width);
+        std::vector<float> sy(width);
+        // Per pixel, the sums of the source coordinates.
+        std::vector<double> sums((std::size_t)width * 2);
+        for (int y = band.y1; y < band.y2; ++y) {
+            if ((((y - band.y1) % PassExec::kAbortCheckLines) == 0) && cancel.check()) {
+                return;
+            }
+            float* dstPix = (float*)plane.dstAccess->pixelAt(roi.x1, y);
+            if (!dstPix) {
+                continue;
+            }
+            std::fill(sums.begin(), sums.end(), 0.);
+            for (std::size_t f = 0; f < fields.size(); ++f) {
+                fields[f]->getRow(y, roi.x1, roi.x2, sx.data(), sy.data(), (float*)NULL);
+                if (mapped) {
+                    scaleRowByMap(mapPlane, roi.x1, y, width, sx.data(), sy.data(), (float*)NULL);
+                }
+                for (int i = 0; i < width; ++i) {
+                    double px = sx[i];
+                    double py = sy[i];
+                    if (crop && !blackCrop && !((px >= formatPixels.x1) && (px <= formatPixels.x2) && (py >= formatPixels.y1) && (py <= formatPixels.y2))) {
+                        px = std::min(std::max(px, formatPixels.x1 + 0.5), formatPixels.x2 - 0.5);
+                        py = std::min(std::max(py, formatPixels.y1 + 0.5), formatPixels.y2 - 0.5);
+                    }
+                    sums[(std::size_t)i * 2] += px;
+                    sums[(std::size_t)i * 2 + 1] += py;
+                }
+            }
+            for (int i = 0; i < width; ++i, dstPix += nComps) {
+                const double px = sums[(std::size_t)i * 2] / count;
+                const double py = sums[(std::size_t)i * 2 + 1] / count;
+                double values[4] = { 0., 0., 0., 0. };
+                if (uv) {
+                    values[0] = (domainWidth > 0.) ? (px - uvDomain.x1) / domainWidth : 0.;
+                    values[1] = (domainHeight > 0.) ? (py - uvDomain.y1) / domainHeight : 0.;
+                    const bool inside = (px >= formatPixels.x1) && (px < formatPixels.x2) && (py >= formatPixels.y1) && (py < formatPixels.y2);
+                    values[3] = (blackCrop && !inside) ? 0. : 1.;
+                } else {
+                    values[0] = (px - (roi.x1 + i + 0.5)) / s.x;
+                    values[1] = (py - (y + 0.5)) / s.y;
+                }
+                for (int c = 0; c < nComps; ++c) {
+                    dstPix[c] = (float)((c < 4) ? values[c] : 0.);
+                }
+            }
+        }
+    };
     const std::function<void(int)> renderBand = [&](int bandIndex) {
         const Plane& plane = *planes[bands[bandIndex].first];
         const RectI& band = bands[bandIndex].second;
+        if (plane.dataKind != eDataPlaneNone) {
+            renderDataBand(plane, band);
+
+            return;
+        }
         const int nComps = plane.nComps;
         const bool hasSource = plane.source.isValid();
         const std::size_t rowSize = (std::size_t)width * nComps;
@@ -2080,13 +2928,38 @@ SplineWarp::renderOp(const RenderActionArgs& args,
         std::vector<float> sy(width);
         std::vector<float> jacobian(impulse ? 0 : (std::size_t)width * 4);
         float* const jac = impulse ? NULL : jacobian.data();
+        Resampler::ChainRowScratch chainRow;
+        chainRow.resize(plane.chained ? (std::size_t)width : 0, !impulse);
+        // Row y's pixel centres through the field and the Map when given, the crop, then the chain,
+        // sampled into row.
+        const auto sampleRowThroughChain = [&](const SplineWarpField* field, int y, float* row) {
+            chainRow.loadPixelCentres((std::size_t)width, roi.x1, y);
+            if (field) {
+                field->mapPoints((std::size_t)width, chainRow.x.data(), chainRow.y.data(), chainRow.jacobianData());
+                if (mapped) {
+                    scaleRowByMap(mapPlane, roi.x1, y, width, chainRow.x.data(), chainRow.y.data(), chainRow.jacobianData());
+                }
+                if (crop) {
+                    cropPointsToFormat(formatPixels, settings.edgeMode, (std::size_t)width, chainRow.x.data(), chainRow.y.data());
+                }
+            }
+            Resampler::sampleRowThroughChain(*chain, (std::size_t)width, &chainRow, plane.source, settings.filter, settings.clamp, settings.edgeMode, row, nComps);
+        };
         const auto sampleField = [&](const SplineWarpField& field, int y, float* row) {
+            if (plane.chained) {
+                sampleRowThroughChain(&field, y, row);
+
+                return;
+            }
             field.getRow(y, roi.x1, roi.x2, sx.data(), sy.data(), jac);
+            if (mapped) {
+                scaleRowByMap(mapPlane, roi.x1, y, width, sx.data(), sy.data(), jac);
+            }
             if (plane.concatenated) {
                 if (crop) {
                     cropRowToFormat(formatPixels, settings.edgeMode, width, sx.data(), sy.data());
                 }
-                mapRowThrough(plane.inverse, width, sx.data(), sy.data(), jac);
+                InverseWarp::mapRowThroughMatrix(plane.inverse.m, (std::size_t)width, sx.data(), sy.data(), jac);
             }
             Resampler::resampleRowFromCoords(plane.source, sx.data(), sy.data(), jac, width, settings.filter, settings.clamp, settings.edgeMode,
                                              Resampler::eWrapNone, Resampler::eWrapNone, row, nComps);
@@ -2139,7 +3012,11 @@ SplineWarp::renderOp(const RenderActionArgs& args,
             if (direct) {
                 continue;
             }
-            if (plane.concatenated) {
+            if (plane.chained) {
+                // The reference is this node's immediate input: the chain's source through the
+                // chain alone.
+                sampleRowThroughChain(NULL, y, &referenceRow[0]);
+            } else if (plane.concatenated) {
                 // The reference is this node's immediate input: the fetched image through the
                 // concatenated transform alone, read past its region under this node's edge mode,
                 // which concatenation guarantees the transform resolves to as well.
@@ -2154,7 +3031,7 @@ SplineWarp::renderOp(const RenderActionArgs& args,
                         J[3] = 1.f;
                     }
                 }
-                mapRowThrough(plane.inverse, width, sx.data(), sy.data(), jac);
+                InverseWarp::mapRowThroughMatrix(plane.inverse.m, (std::size_t)width, sx.data(), sy.data(), jac);
                 Resampler::resampleRowFromCoords(plane.source, sx.data(), sy.data(), jac, width, settings.filter, settings.clamp, settings.edgeMode,
                                                  Resampler::eWrapNone, Resampler::eWrapNone, &referenceRow[0], nComps);
             } else {
@@ -2221,7 +3098,41 @@ bool
 SplineWarp::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
-    return (query.bitDepth == eImageBitDepthFloat) && !query.hasConcatenatedInput && canRunStagesGpu(resolveGpuPlan(query), query);
+    const bool dataPlane = isDataPlane(query.plane, query.time, query.view);
+    // A data plane reads no Source and is neither divided, masked nor mixed, so only the plane's
+    // own shape and the Map limit it.
+    StagePlan plan;
+    if (dataPlane) {
+        if ((query.bitDepth != eImageBitDepthFloat) || (query.nComps < 1) || (query.nComps > 4)) {
+            return false;
+        }
+    } else {
+        plan = resolveGpuPlan(query);
+        if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query)) {
+            return false;
+        }
+    }
+    ImageLayerDesc mapLayer;
+    int mapChannel = -1;
+    if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)) {
+        return false;
+    }
+    if (dataPlane || !query.hasConcatenatedInput) {
+        return true;
+    }
+    // The finishing stages would blend against the Source upstream of the concatenated nodes,
+    // where renderOp() blends against this node's immediate input.
+    if (plan.applyMask || (plan.mix != 1.) || (query.mix != 1.) || !plan.processChannels.all()) {
+        return false;
+    }
+    if (!query.concatenatedStepsWithin(InverseWarpChain::eGpuStepMatrix | InverseWarpChain::eGpuStepSplineWarp | InverseWarpChain::eGpuStepLens)) {
+        return false;
+    }
+    if (!(query.concatenatedStepsOf(kSplineWarpInputSource) & ~(unsigned)InverseWarpChain::eGpuStepMatrix)) {
+        return true;
+    }
+    // Motion blur's fields each map through the chain; only a matrix chain is taken with them.
+    return !hasMotionBlur(query.time, query.view);
 #else
     Q_UNUSED(query);
 
@@ -2236,6 +3147,12 @@ SplineWarp::getOpGpuInputLayer(int inputNb,
                                ViewIdx view,
                                ImageLayerDesc* layer) const
 {
+    if (inputNb == kSplineWarpInputMap) {
+        int channel = -1;
+        if (resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, layer, &channel) && (layer->getNumComponents() > 0)) {
+            return true;
+        }
+    }
     stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
 
     return true;
@@ -2248,6 +3165,16 @@ SplineWarp::readsGpuInput(int inputNb,
                           ViewIdx view) const
 {
     if (inputNb == kSplineWarpInputVectors) {
+        return false;
+    }
+    if (inputNb == kSplineWarpInputMap) {
+        ImageLayerDesc layer;
+        int channel = -1;
+
+        return resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, time, view, &layer, &channel) && (channel >= 0);
+    }
+    // A data plane is neither sampled from the Source nor masked.
+    if (isDataPlane(plane, time, view)) {
         return false;
     }
 
@@ -2263,6 +3190,9 @@ SplineWarp::getOpGpuInputRoI(int inputNb,
 {
     if (inputNb == kSplineWarpInputSource) {
         return resampleGpuSourceRoI(*this, inputNb, time, view, outputRect, scale);
+    }
+    if (inputNb == kSplineWarpInputMap) {
+        return RectI(outputRect.x1 - 1, outputRect.y1 - 1, outputRect.x2 + 1, outputRect.y2 + 1);
     }
 
     return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
@@ -2293,8 +3223,18 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
 
     gpu::GpuRecordContext& ctx = args.context;
     const bool maskPlane = isOutputMaskPlane(query.plane, query.time, query.view);
+    const DataPlaneEnum dataKind = getDataPlaneKind(query.plane, query.time, query.view);
+    const bool dataPlane = dataKind != eDataPlaneNone;
     const bool crop = !settings.cropFormat.isNull();
     const RectI formatPixels = crop ? settings.cropFormat.toPixelEnclosing(query.mappedScale, par) : RectI();
+    if (dataPlane) {
+        const bool uv = dataKind == eDataPlaneUV;
+        const RectI uvDomain = uv ? getUVDomain(query.time, query.view, query.mappedScale) : RectI();
+        const bool blackCrop = crop && ((settings.edgeMode == EdgeMode::Black) || formatPixels.isNull());
+        // The coordinates are written whatever the filter, which only a sample would apply.
+        params.flags &= ~kSplineWarpGpuJacobian;
+        setSplineWarpGpuData(uv, uvDomain, crop, formatPixels, blackCrop, s.x, s.y, &params);
+    }
     SplineWarpCookieMaskConstPtr cookie;
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
@@ -2320,8 +3260,20 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     StagePlan plan = resolveGpuPlan(query);
     // The output reaches past the Source, where the blend reads it as the CPU does.
     plan.blendSourceFollowsEdgeMode = true;
+    if (dataPlane) {
+        // Every channel is written as computed: no Source to divide by or blend with, no mask, no mix.
+        plan.sourceInput = -1;
+        plan.applyMask = false;
+        plan.mix = 1.;
+        plan.processChannels.set();
+    }
     GpuRenderArgs cropped = args;
     const int sourceInput = plan.sourceInput;
+    // The cookie mask plane and the data planes never read the Source.
+    const GpuInputChain* chain = (maskPlane || dataPlane) ? nullptr : args.chainOf(sourceInput);
+    if (!maskPlane && !dataPlane && !chain && query.concatenatedStepsOf(sourceInput)) {
+        return eStatusFailed;
+    }
     GpuImageView sampleView;
     if (maskPlane) {
         if (query.nComps != 1) {
@@ -2334,7 +3286,8 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
         }
         const GpuImageView& source = cropped.inputs[sourceInput];
         if (source.buffer) {
-            sampleView = crop ? PassExec::cropGpuView(source, source.bounds.intersect(formatPixels)) : source;
+            // A chained Source is in upstream pixels, which the kernel crops by coordinate.
+            sampleView = (crop && !chain) ? PassExec::cropGpuView(source, source.bounds.intersect(formatPixels)) : source;
         }
     }
     if (sampleView.buffer && !sampleView.bounds.isNull()) {
@@ -2345,15 +3298,30 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     }
 
     GpuImageView fieldView;
-    if (params.flags & kSplineWarpGpuSample) {
+    GpuImageView chainView;
+    if ((params.flags & kSplineWarpGpuSample) || dataPlane) {
         std::vector<TimedWarp> warps;
         computeShutterWarps(query.time, query.view, settings, &warps);
         const bool subFrames = warps.size() > 1;
+        if (chain) {
+            std::vector<uint32_t> chainWords(kSplineWarpGpuChainCropWords, 0u);
+            if (crop) {
+                chainWords[0] = InverseWarpChain::kGpuCropFlag | ((settings.edgeMode == EdgeMode::Black) ? InverseWarpChain::kGpuEdgeBlackFlag : 0u);
+                chainWords[1] = (uint32_t)formatPixels.x1;
+                chainWords[2] = (uint32_t)formatPixels.y1;
+                chainWords[3] = (uint32_t)formatPixels.x2;
+                chainWords[4] = (uint32_t)formatPixels.y2;
+            }
+            if (!stageGpuChainView(args, sourceInput, std::move(chainWords), &chainView) || !chainView.buffer) {
+                return eStatusFailed;
+            }
+            params.flags |= kSplineWarpGpuChain;
+        }
         std::vector<uint32_t> words;
         SplineWarpFieldGpuLayout layout;
         SplineWarpFieldConstPtr field;
         if (!subFrames) {
-            field = computeField(warps[0].warp, warps[0].time, settings, rect, s.x / par, s.y, false);
+            field = computeField(warps[0].warp, settings, rect, s.x / par, s.y, false);
             if (field) {
                 field->getGpuTables(&words, &layout);
             }
@@ -2363,7 +3331,7 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
             words.assign(count * kSplineWarpGpuSubFrameWords, 0u);
             std::vector<uint32_t> tables;
             for (std::size_t i = 0; i < count; ++i) {
-                SplineWarpFieldConstPtr subField = computeField(warps[i].warp, warps[i].time, settings, rect, s.x / par, s.y, true);
+                SplineWarpFieldConstPtr subField = computeField(warps[i].warp, settings, rect, s.x / par, s.y, true);
                 SplineWarpFieldGpuLayout subLayout;
                 tables.clear();
                 if (subField) {
@@ -2396,13 +3364,34 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
         }
     }
 
+    // The Map's view, read one pixel past the output for its gradient, as MapInput::read() reads it.
+    GpuImageView mapView;
+    if (getInput(kSplineWarpInputMap)) {
+        ImageLayerDesc mapLayer;
+        int mapChannel = -1;
+        if (!resolveWarpGpuMapChannel(*this, _map, kSplineWarpInputMap, query.time, query.view, &mapLayer, &mapChannel)
+            || !stageGpuInputView(*this, args, kSplineWarpInputMap, &mapView)) {
+            return eStatusFailed;
+        }
+        const MapInputParams mapParams = _map.bake(KnobReader(query.time, query.view));
+        params.flags |= kSplineWarpGpuMapConnected | (mapParams.invert ? kSplineWarpGpuMapInvert : 0u) | (mapParams.smooth ? kSplineWarpGpuMapSmooth : 0u)
+            | ((stageInputEdgeMode(*this, kSplineWarpInputMap, query.time, query.view) == EdgeMode::Black) ? kSplineWarpGpuMapEdgeBlack : 0u);
+        params.mapExponent = mapParams.exponent;
+        const int component = (mapView.buffer && (mapChannel >= 0) && (mapChannel < mapLayer.getNumComponents())) ? stageGpuMaskViewComponent(mapLayer, mapChannel, mapView.nComps) : -1;
+        if ((component >= 0) && (component < mapView.nComps)) {
+            setSplineWarpGpuMap(mapView.byteOffset / sizeof(float), mapView.rowStrideFloats, mapView.bounds, mapView.nComps, component, &params);
+        } else {
+            mapView = GpuImageView();
+        }
+    }
+
     PixelKernelGpu op;
-    op.kernel = (int)gpu::GpuKernelId::splinewarp;
+    op.kernel = (int)(chainView.buffer ? gpu::GpuKernelId::splinewarp_chain : gpu::GpuKernelId::splinewarp);
     op.setParams(params);
 
-    const GpuImageView inputs[2] = { fieldView, sampleView };
+    const GpuImageView inputs[4] = { fieldView, sampleView, mapView, chainView };
 
-    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 2));
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(inputs, 4));
 #else
     Q_UNUSED(args);
 

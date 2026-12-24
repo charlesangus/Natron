@@ -6,7 +6,7 @@ Sections:
   - registry: every particle plug-in the menu should list is registered;
   - particles: the Particles submenu's plug-in-owned entries are, in order, the ParticleSolver pair
     action, ParticleEmit, ParticleEmitImage, the Forces submenu, ParticleInteract, ParticleCollide,
-    ParticleKill, ParticleWrangle, ParticleRender; neither ParticleSolverBegin nor ParticleSolverEnd
+    ParticleKill, ParticleWrangle, ParticleKernelGraph, ParticleRender; neither ParticleSolverBegin nor ParticleSolverEnd
     is listed, and no force node sits directly under it;
   - loop: the Loop submenu lists ParticleSolverBegin and ParticleSolverEnd, each with an icon;
   - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
@@ -42,7 +42,7 @@ FORCE_IDS = [
 # Plug-in entries are keyed by ID, the pair action by "pair:<kind>" and a submenu by "menu:<grouping>".
 PARTICLES_ORDER = [
     "pair:" + LOOP_PAIR, "ParticleEmit", "ParticleEmitImage", "menu:" + FORCES_GROUPING, "ParticleInteract",
-    "ParticleCollide", "ParticleKill", "ParticleWrangle", "ParticleRender",
+    "ParticleCollide", "ParticleKill", "ParticleWrangle", "ParticleKernelGraph", "ParticleRender",
 ]
 LOOP_PATH = ["Loop"]
 LOOP_PLUGIN_IDS = ["ParticleSolverBegin", "ParticleSolverEnd"]

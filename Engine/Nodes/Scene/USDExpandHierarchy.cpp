@@ -105,7 +105,7 @@ USDExpandHierarchy::createRow(int index)
         return;
     }
     const std::string number = std::to_string(index);
-    const QString suffix = QLatin1Char(' ') + QString::number(index);
+    const QString suffix = QString::number(index);
 
     PrimSelector selector;
     selector.create(this,

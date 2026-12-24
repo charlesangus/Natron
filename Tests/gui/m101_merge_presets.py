@@ -133,7 +133,7 @@ try:
 
     # The node's label knob carries the sub-label as "<Natron>(text)</Natron>".
     def sublabel_of(node):
-        param = node.getParam("userTextArea")
+        param = node.getParam("label")
         if param is None:
             return None
         match = re.search(r"<Natron>\((.*)\)</Natron>", param.getValue(), re.S)

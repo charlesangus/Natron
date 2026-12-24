@@ -966,7 +966,7 @@ future core work has solid ground to build on.
 | M902 | Anchor Navigation And History | todo | M900 |  | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
 | M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |
 | M904 | Inputs From Anchors | todo | M900 |  | E31 |  |  | [M904-inputs-from-anchors.md](PLAN/MILESTONES/M904-inputs-from-anchors.md) |
-| M906 | Gate Flakes Round 2 | doing | - | natron-executor-4 | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |
+| M906 | Gate Flakes Round 2 | done | - | natron-executor-4 | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |
 | M907 | Main GUI Script Failures | todo | - |  | E14 |  |  | [M907-main-gui-script-failures.md](PLAN/MILESTONES/M907-main-gui-script-failures.md) |
 | M908 | MoonRay First Pass Blocks Cancel | todo | M678 |  | E8 |  |  | [M908-moonray-first-pass-blocks-cancel.md](PLAN/MILESTONES/M908-moonray-first-pass-blocks-cancel.md) |
 | M909 | Lavapipe Progressive Utility GPU Free | todo | - |  | E14 |  |  | [M909-lavapipe-progressive-utility-gpu-free.md](PLAN/MILESTONES/M909-lavapipe-progressive-utility-gpu-free.md) |

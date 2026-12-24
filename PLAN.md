@@ -837,7 +837,7 @@ future core work has solid ground to build on.
 | M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
 | M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
 | M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
-| M740 | GeoPin Object Solve | doing | M739, M605, M726 | natron-executor-1 | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
+| M740 | GeoPin Object Solve | doing | M739, M605, M726 | natron-executor-1 | E28 | F47 | response | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
 | M741 | GeoPin Camera Solve And Export | doing | M740 | natron-executor-1 | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
 | M742 | GeoScatter Houdini Parity | todo | M727, M430 |  | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
 | M743 | GeoScatter Volumes | todo | M742, M634 |  | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
@@ -1237,6 +1237,7 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
+- **M740 - GeoPin Object Solve:** screenshots of the pinned and solved cube were shared (2026-12-24; gate run 51652569391). Approve them? The gate's GUI script draws no plate behind the cube; say whether a plate-backed screenshot is needed before the merge into F47 - Geometry Pin Alignment.
 
 
 

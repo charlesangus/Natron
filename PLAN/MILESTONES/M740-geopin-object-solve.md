@@ -103,7 +103,7 @@ Code (2026-12-03):
   - verify: build passes; GUI script below.
   - size: L
 
-- [ ] M740.P3.T2 — GeoPin GUI script
+- [x] M740.P3.T2 — GeoPin GUI script (4a63244719, milestone/m740-geopin-object-solve)
   - files: `Tests/gui/m740_geopin.py`
   - approach: plate = a render of a cube at a known offset pose; pin four cube corners on the untransformed
     cube and drag each to its plate pixel; check the solved translate/rotate are within tolerance of the

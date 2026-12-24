@@ -1680,6 +1680,7 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
+    _imp->sceneViewport->setPlateViewerNode(node->getNode());
     // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
     const std::function<NodePtr()> paintNode = [this]() -> NodePtr {
         Gui* gui = getGui();

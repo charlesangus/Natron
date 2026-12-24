@@ -110,10 +110,13 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GpuContext.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
@@ -13998,6 +14001,46 @@ struct SceneViewport::Implementation {
     // The node whose baker paintGL() is connected to.
     NodeWPtr paintHostNode;
     std::vector<QMetaObject::Connection> paintConnections;
+
+    struct PlateFetch {
+        unsigned long long generation = 0;
+        // False when the fetch was aborted, or found nothing to fetch.
+        bool done = false;
+        // The URI is the one shown, so nothing was rendered.
+        bool unchanged = false;
+        std::string sourceName;
+        std::string uri;
+        LiveTextureBufferConstPtr buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        double frame = 0.;
+    };
+    static PlateFetch fetchPlate(const NodeWPtr& weakSource,
+                                 const NodeWPtr& weakViewer,
+                                 double frame,
+                                 const std::string& shownUri,
+                                 unsigned long long generation,
+                                 const std::shared_ptr<std::atomic<unsigned long long>>& latest);
+    NodeWPtr plateViewerNode;
+    QMetaObject::Connection plateViewerConnection;
+    SceneViewport::Plate plate;
+    QFutureWatcher<PlateFetch>* plateWatcher = nullptr;
+    bool plateFetchRunning = false;
+    bool plateFetchAgain = false;
+    // What the running or last fetch was for, which a fetch for anything else aborts.
+    NodeWPtr plateFetchNode;
+    double plateFetchFrame = 0.;
+    unsigned long long plateFetchCount = 0;
+    // Shared with the fetch on its pool thread, which is aborted once it no longer holds the fetch's generation.
+    std::shared_ptr<std::atomic<unsigned long long>> plateGeneration = std::make_shared<std::atomic<unsigned long long>>(0);
+    GLuint plateTextureId = 0;
+    QOpenGLContext* plateTextureContext = nullptr;
+    unsigned long long plateTextureRevision = 0;
+    void abortPlateFetch()
+    {
+        plateGeneration->fetch_add(1);
+    }
     QTimer* paintRefreshTimer = nullptr;
     // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
     NodeWPtr prepareNode;
@@ -15668,6 +15711,11 @@ struct SceneViewport::Implementation {
                             bool current)
     {
         FloatPaneTrace::Scope trace("SceneViewport-releaseGLResources");
+        if (plateTextureId && current && (plateTextureContext == context)) {
+            glDeleteTextures(1, &plateTextureId);
+        }
+        plateTextureId = 0;
+        plateTextureContext = nullptr;
         {
             std::lock_guard<std::mutex> lock(rebuildShareMutex);
             rebuildShare = nullptr;
@@ -15964,6 +16012,31 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->prepareShownTimer = new QTimer(this);
     _imp->prepareShownTimer->setInterval(16);
     QObject::connect(_imp->prepareShownTimer, &QTimer::timeout, this, [this]() { checkPaintPrepareShown(); });
+    _imp->plateWatcher = new QFutureWatcher<Implementation::PlateFetch>(this);
+    QObject::connect(_imp->plateWatcher, &QFutureWatcher<Implementation::PlateFetch>::finished, this, [this]() {
+        const Implementation::PlateFetch fetch = _imp->plateWatcher->result();
+        _imp->plateFetchRunning = false;
+        if (fetch.done && (fetch.generation == _imp->plateGeneration->load())) {
+            Plate& plate = _imp->plate;
+            plate.frame = fetch.frame;
+            if (!fetch.unchanged) {
+                plate.buffer = fetch.buffer;
+                plate.format = fetch.format;
+                plate.window = fetch.window;
+                plate.pixelAspect = fetch.pixelAspect;
+                plate.sourceName = fetch.sourceName;
+                plate.uri = fetch.uri;
+                ++plate.revision;
+                ++_imp->plateFetchCount;
+                update();
+            }
+            publishPlate();
+        }
+        if (_imp->plateFetchAgain) {
+            _imp->plateFetchAgain = false;
+            refreshPlate();
+        }
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -16417,6 +16490,7 @@ SceneViewport::~SceneViewport()
     // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
     // drops its result.
     _imp->abortPaintJob();
+    _imp->abortPlateFetch();
     releaseView();
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
@@ -18968,6 +19042,7 @@ SceneViewport::setFrame(double frame,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    refreshPlate();
     if (_imp->requestedLiveTextures) {
         // The same scene, through the worker, which renders the frame's textures first.
         requestSync(_imp->requestedPayload, _imp->requestedError);
@@ -19446,6 +19521,7 @@ SceneViewport::setLookThroughCamera(const QString& path)
     }
     endLockOutsideLookThrough();
     _imp->lockMessage.clear();
+    refreshPlate();
     publishState();
     update();
 }
@@ -26713,6 +26789,222 @@ SceneViewport::addPolygonBudgetMenu(QMenu* menu)
         });
     }
 } // addPolygonBudgetMenu
+
+void
+SceneViewport::setPlateViewerNode(const NodePtr& viewerNode)
+{
+    QObject::disconnect(_imp->plateViewerConnection);
+    _imp->plateViewerNode = viewerNode;
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    if (viewer) {
+        _imp->plateViewerConnection = QObject::connect(viewer, &ViewerInstance::plateChanged, this, &SceneViewport::refreshPlate);
+    }
+    refreshPlate();
+}
+
+const SceneViewport::Plate&
+SceneViewport::getPlate() const
+{
+    return _imp->plate;
+}
+
+void
+SceneViewport::refreshPlate()
+{
+    const NodePtr viewerNode = _imp->plateViewerNode.lock();
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const double opacity = viewer ? viewer->getPlateOpacity() : 1.;
+    if (opacity != _imp->plate.opacity) {
+        _imp->plate.opacity = opacity;
+        publishPlate();
+        update();
+    }
+    const NodePtr source = (viewer && !_imp->closing && !_imp->renderer.getLookThroughCamera().empty()) ? viewer->getPlateSourceNode() : NodePtr();
+    if (!source) {
+        _imp->abortPlateFetch();
+        _imp->plateFetchAgain = false;
+        _imp->plateFetchNode.reset();
+        if (_imp->plate.buffer || !_imp->plate.sourceName.empty()) {
+            Plate cleared;
+            cleared.opacity = _imp->plate.opacity;
+            cleared.revision = _imp->plate.revision + 1;
+            _imp->plate = cleared;
+            publishPlate();
+            update();
+        }
+
+        return;
+    }
+    const double frame = _imp->frame;
+    const bool other = (source != _imp->plateFetchNode.lock()) || (frame != _imp->plateFetchFrame);
+    if (_imp->plateFetchRunning) {
+        if (other) {
+            _imp->abortPlateFetch();
+        }
+        _imp->plateFetchAgain = true;
+
+        return;
+    }
+    if (other) {
+        // What is shown belongs to another source or frame, which a fetch of this one cannot leave unchanged.
+        _imp->plate.uri.clear();
+    }
+    _imp->plateFetchNode = source;
+    _imp->plateFetchFrame = frame;
+    _imp->plateFetchRunning = true;
+    const unsigned long long generation = _imp->plateGeneration->load();
+    const NodeWPtr weakSource = source;
+    const NodeWPtr weakViewer = viewerNode;
+    const std::string shownUri = _imp->plate.buffer ? _imp->plate.uri : std::string();
+    const std::shared_ptr<std::atomic<unsigned long long>> latest = _imp->plateGeneration;
+    _imp->plateWatcher->setFuture(QtConcurrent::run([weakSource, weakViewer, frame, shownUri, generation, latest]() {
+        return Implementation::fetchPlate(weakSource, weakViewer, frame, shownUri, generation, latest);
+    }));
+}
+
+SceneViewport::Implementation::PlateFetch
+SceneViewport::Implementation::fetchPlate(const NodeWPtr& weakSource,
+                                          const NodeWPtr& weakViewer,
+                                          double frame,
+                                          const std::string& shownUri,
+                                          unsigned long long generation,
+                                          const std::shared_ptr<std::atomic<unsigned long long>>& latest)
+{
+    PlateFetch fetch;
+    fetch.generation = generation;
+    fetch.frame = frame;
+    const std::function<bool()> aborted = [latest, generation]() { return latest->load() != generation; };
+    const NodePtr sourceNode = weakSource.lock();
+    const NodePtr viewerNode = weakViewer.lock();
+    const EffectInstancePtr sourceEffect = sourceNode ? sourceNode->getEffectInstance() : EffectInstancePtr();
+    const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+    if (!sourceEffect || !viewerEffect || aborted()) {
+        return fetch;
+    }
+    LiveTextureSource source;
+    if (!SceneNodeAuthoring::getOwnLiveTextureSource(*sourceEffect, *viewerEffect, ImageLayerDesc::getRGBAComponents().getLayerID(), &source)) {
+        fetch.done = true;
+
+        return fetch;
+    }
+    // A frame without an image shows no plate, which is no failure to warn the viewer of.
+    source.consumer.reset();
+    source.consumerName.clear();
+    const double wholeFrame = std::floor(frame);
+    if ((wholeFrame < std::ceil(source.firstFrame)) || (wholeFrame > std::floor(source.lastFrame))) {
+        // The plate follows the frame past the project's range, where frame versions are not indexed.
+        source.firstFrame = std::min(source.firstFrame, wholeFrame);
+        source.lastFrame = std::max(source.lastFrame, wholeFrame);
+        source.frameVersions.reset();
+    }
+    fetch.sourceName = source.nodeName;
+    fetch.uri = source.getUri(frame);
+    if (!shownUri.empty() && (fetch.uri == shownUri)) {
+        fetch.done = true;
+        fetch.unchanged = true;
+
+        return fetch;
+    }
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.prepare(LiveTextureSourceList(1, source), frame, aborted);
+    if (aborted()) {
+        return fetch;
+    }
+    fetch.done = true;
+    fetch.buffer = store.find(fetch.uri);
+    const NodePtr rendered = source.node.lock();
+    if (!fetch.buffer || !rendered) {
+        fetch.buffer.reset();
+
+        return fetch;
+    }
+    const double sourceFrame = source.getSourceFrame(frame);
+    if (!getNodeImageWindow(rendered, sourceFrame, ViewIdx(0), &fetch.format, &fetch.window)) {
+        fetch.format = RectI(0, 0, fetch.buffer->getWidth(), fetch.buffer->getHeight());
+        fetch.window = fetch.format;
+    }
+    if ((fetch.window.width() != fetch.buffer->getWidth()) || (fetch.window.height() != fetch.buffer->getHeight())) {
+        // Stored from another window than the image has now: its corner is taken to be the format's.
+        fetch.window = RectI(fetch.format.x1, fetch.format.y1, fetch.format.x1 + fetch.buffer->getWidth(), fetch.format.y1 + fetch.buffer->getHeight());
+    }
+    if (const EffectInstancePtr renderedEffect = rendered->getEffectInstance()) {
+        const NodeMetadataConstPtr metadata = renderedEffect->getRenderMetadata(sourceFrame, ViewIdx(0));
+        if (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) {
+            fetch.pixelAspect = metadata->getPixelAspectRatio(-1);
+        }
+    }
+
+    return fetch;
+} // SceneViewport::Implementation::fetchPlate
+
+GLuint
+SceneViewport::plateTexture()
+{
+    QOpenGLContext* current = QOpenGLContext::currentContext();
+    Implementation* imp = _imp.get();
+    if (!current || (current != context())) {
+        return 0;
+    }
+    if (imp->plateTextureContext != current) {
+        // A texture of a context gone with releaseView().
+        imp->plateTextureId = 0;
+        imp->plateTextureContext = current;
+        imp->plateTextureRevision = 0;
+    }
+    const LiveTextureBufferConstPtr& buffer = imp->plate.buffer;
+    if (!buffer) {
+        if (imp->plateTextureId) {
+            glDeleteTextures(1, &imp->plateTextureId);
+            imp->plateTextureId = 0;
+        }
+
+        return 0;
+    }
+    if (imp->plateTextureId && (imp->plateTextureRevision == imp->plate.revision)) {
+        return imp->plateTextureId;
+    }
+    GLint boundTexture = 0;
+    GLint unpackBuffer = 0;
+    GLint alignment = 4;
+    GLint rowLength = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+    if (!imp->plateTextureId) {
+        glGenTextures(1, &imp->plateTextureId);
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glBindTexture(GL_TEXTURE_2D, imp->plateTextureId);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, buffer->getWidth(), buffer->getHeight(), 0, GL_RGBA, GL_FLOAT, buffer->getRow(0));
+    glBindTexture(GL_TEXTURE_2D, (GLuint)boundTexture);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpackBuffer);
+    imp->plateTextureRevision = imp->plate.revision;
+
+    return imp->plateTextureId;
+} // SceneViewport::plateTexture
+
+void
+SceneViewport::publishPlate()
+{
+    const Plate& plate = _imp->plate;
+    setProperty("natronPlateSource", QString::fromStdString(plate.buffer ? plate.sourceName : std::string()));
+    setProperty("natronPlateWidth", plate.buffer ? plate.buffer->getWidth() : 0);
+    setProperty("natronPlateHeight", plate.buffer ? plate.buffer->getHeight() : 0);
+    setProperty("natronPlateFormat", QVariantList { plate.format.x1, plate.format.y1, plate.format.x2, plate.format.y2 });
+    setProperty("natronPlatePixelAspect", plate.pixelAspect);
+    setProperty("natronPlateOpacity", plate.opacity);
+    setProperty("natronPlateFrame", plate.frame);
+    setProperty("natronPlateFetches", QVariant::fromValue<qulonglong>(_imp->plateFetchCount));
+}
 
 NATRON_NAMESPACE_EXIT
 

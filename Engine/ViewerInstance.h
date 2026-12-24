@@ -105,6 +105,9 @@
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamView3D "view3D"
+#define kViewerParamPlateEnabled "plateEnabled"
+#define kViewerParamPlateInput "plateInput"
+#define kViewerParamPlateOpacity "plateOpacity"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
 #define kViewerParamVisualisers "visualisers"
 #define kViewerParamShowVisualisers "showVisualisers"
@@ -904,6 +907,31 @@ public:
     void refreshLockDecoration();
 
     /**
+     * @brief The node whose image the 3D view shows behind the scene while it looks through a
+     * camera: the override's source while one is set, else, with Plate Enabled on, the node
+     * connected to the Plate Input. Null when there is none. Main thread only.
+     **/
+    NodePtr getPlateSourceNode() const WARN_UNUSED_RETURN;
+
+    // Plate Opacity, 0 to 1.
+    double getPlateOpacity() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Shows source as the plate in place of the Plate Input, whatever Plate Enabled says,
+     * for owner, a node whose interact needs it while its settings panel is open. Both are held
+     * weakly: the override goes once either is deleted or owner's panel closes. A later call
+     * replaces it. Main thread only.
+     **/
+    void setPlateSourceOverride(const NodePtr& owner,
+                                const NodePtr& source);
+
+    // Ends owner's override; a null owner ends any. Main thread only.
+    void clearPlateSourceOverride(const NodePtr& owner = NodePtr());
+
+    // The node whose override is in force, null when none is. Main thread only.
+    NodePtr getPlateOverrideOwner() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief While the lock colour is on the node, the colour the node has apart from it: returns
      * true with *hasColour false when it has none. Returns false, leaving the outputs alone, when
      * the node's colour is not the lock colour. Saving writes this so the lock grey is never
@@ -1173,6 +1201,13 @@ Q_SIGNALS:
     // A scene was evaluated for the input of textureIndex; getLastEvaluatedScene() has the
     // result. Emitted from the render thread.
     void sceneEvaluated(int textureIndex);
+
+    /**
+     * @brief Emitted on the main thread when the plate's source or settings changed, or a render
+     * of the current frame was asked for, as an edit upstream of any input asks: the source's
+     * image may then be another.
+     **/
+    void plateChanged();
 
     // getGpuPlacementSnapshot() changed. Emitted from the thread that published it, a render thread or the viewer's
     // planner, and not during playback.

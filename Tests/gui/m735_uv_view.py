@@ -69,8 +69,8 @@ BRIGHT = 170
 VIEW_TOLERANCE = 1e-6
 
 try:
-    from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtGui import QGuiApplication, QWheelEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QWidget
 
@@ -528,8 +528,8 @@ try:
         yield ("sleep", QUIET_MS)
 
         first = str(prop("natronSceneUVAttribute", ""))
-        others = [a for a in attributes if a != first]
-        require(bool(others), "a second uv attribute is listed (current %r, listed %r)" % (first, attributes))
+        require("uv2" in attributes, "uv2 is listed (current %r, listed %r)" % (first, attributes))
+        others = ["uv2"]
         texts = attribute_menu_texts()
         check(texts is not None and others[0] in texts and "Show Points" in texts,
               "the UV Attribute menu lists the attributes and Show Points (%r)" % (texts,))

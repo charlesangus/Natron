@@ -31,6 +31,7 @@
 #include <set>
 
 #include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoParticles.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -455,12 +456,17 @@ geoExtractUVView(const GeoDetail& detail,
 std::vector<std::string>
 geoUVAttributeNames(const GeoDetail& detail)
 {
+    // Standard attributes that are float vectors but never texture coordinates.
+    static const std::array<std::string, 4> notUV = { GeoDetail::kPositionName, "N", kGeoParticleAttrColour, kGeoParticleAttrVelocity };
     std::vector<std::string> names;
     for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint }) {
         const std::size_t n = detail.attributeCount(cls);
         for (std::size_t i = 0; i < n; ++i) {
             const GeoAttribute& a = detail.attribute(cls, i);
-            if (isFloatTuple(a, 2, 3) && (std::find(names.begin(), names.end(), a.name()) == names.end())) {
+            if (!isFloatTuple(a, 2, 3) || std::find(notUV.begin(), notUV.end(), a.name()) != notUV.end()) {
+                continue;
+            }
+            if (std::find(names.begin(), names.end(), a.name()) == names.end()) {
                 names.push_back(a.name());
             }
         }

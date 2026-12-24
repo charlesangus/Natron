@@ -1101,6 +1101,30 @@ public:
     // Whether the camera looked through is drawn from setLookThroughTransform().
     bool hasLookThroughTransform() const;
 
+    // A pinhole camera the stage need not hold, in the units UsdGeomCamera uses.
+    struct ExternalCamera {
+        // A Gf row-major matrix.
+        double cameraToWorld[16] = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+        double focalLength = 50.;
+        double horizontalAperture = 20.955;
+        double verticalAperture = 15.2908;
+        double horizontalApertureOffset = 0.;
+        double verticalApertureOffset = 0.;
+        double nearClip = 1.;
+        double farClip = 1e6;
+    };
+
+    /**
+     * @brief Looks through camera, named label, as through a camera prim of the stage. Looking
+     * through anything else, or moving the free camera, ends it; calling it again with the same
+     * label while it lasts only moves the camera.
+     **/
+    void setExternalLookThrough(const std::string& label,
+                                const ExternalCamera& camera);
+
+    // Whether the view looks through setExternalLookThrough()'s camera named label.
+    bool looksThroughExternal(const std::string& label) const;
+
     // The exposure of the camera looked through at the shown time, as the last render read it.
     using CameraExposure = NATRON_NAMESPACE::CameraExposure;
 
@@ -1902,6 +1926,14 @@ public:
 
     void setLookThroughCamera(const QString& path);
 
+    /**
+     * @brief Looks through a camera that is no prim of the stage shown, under label, as
+     * setLookThroughCamera() does a prim's. Called again with the same label, only the camera
+     * moves. Looking through anything else, or nothing, ends it.
+     **/
+    void lookThroughExternal(const QString& label,
+                             const SceneViewportRenderer::ExternalCamera& camera);
+
     void frameSelection();
 
     enum PickwalkEnum {
@@ -2142,6 +2174,54 @@ public:
      * stroke and stops showing its Attribute. Called when a settings panel opens or closes.
      **/
     void refreshAttribPaintTarget();
+
+    /**
+     * @brief Sets the function that names the GeoPin node the view pins: one with its settings
+     * panel open, or null for none. While it names one whose inputs read, the view looks through
+     * its camera, over its Plate input, in wireframe; a left press with no modifier on the surface
+     * adds a pin, on a pin drags it and solves the frame, and Delete removes the selected pin.
+     **/
+    void setGeoPinNodeProvider(const std::function<NodePtr()>& provider);
+
+    // Reads the GeoPin node to pin again. Called when a settings panel opens or closes.
+    void refreshGeoPinTarget();
+
+    /**
+     * @brief For scripts, in widget pixels: a left press, motion and release as the mouse would
+     * give the GeoPin tool. geoPinPress() returns whether the tool took the press.
+     **/
+    Q_INVOKABLE bool geoPinPress(double x,
+                                 double y);
+    Q_INVOKABLE bool geoPinMove(double x,
+                                double y);
+    Q_INVOKABLE bool geoPinRelease();
+
+    // For scripts: a press, motion and release at (x, y) in widget pixels. True when a pin was added.
+    Q_INVOKABLE bool geoPinAddAt(double x,
+                                 double y);
+
+    /**
+     * @brief For scripts: drags pin id from where it shows to (x, y) in widget pixels, in steps
+     * motions, then releases. False when the pin does not show or the tool did not take the press.
+     **/
+    Q_INVOKABLE bool geoPinDragTo(int id,
+                                  double x,
+                                  double y,
+                                  int steps = 4);
+
+    // For scripts: selects pin id, or nothing with -1. False when no pin has that id.
+    Q_INVOKABLE bool geoPinSelect(int id);
+
+    Q_INVOKABLE bool geoPinDeleteSelected();
+
+    // For scripts: reads the GeoPin node's inputs again and publishes the natronGeoPin* properties.
+    Q_INVOKABLE void geoPinRefresh();
+
+    // For scripts: [x, y] in widget pixels for a plate pixel, and back; empty while no camera is read.
+    Q_INVOKABLE QVariantList geoPinPixelToWidget(double px,
+                                                 double py) const;
+    Q_INVOKABLE QVariantList geoPinWidgetToPixel(double x,
+                                                 double y) const;
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or

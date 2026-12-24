@@ -230,6 +230,7 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
@@ -1798,6 +1799,11 @@ struct SceneViewportRenderer::Implementation {
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
+    // The camera setExternalLookThrough() gave, looked through while lookThrough is externalLabel.
+    std::string externalLabel;
+    GfCamera externalCamera;
+    // The overlay pass reads externalCamera off the main thread.
+    mutable std::mutex externalMutex;
     // The selected prims, the current one last.
     std::vector<std::string> selected;
     // engineSelection's valid paths, which the selection pass draws, and whether the engine has yet
@@ -2794,10 +2800,15 @@ struct SceneViewportRenderer::Implementation {
         return std::max(freeCamera.distance, 1e-9) * 500.;
     }
 
+    bool looksThroughExternal() const
+    {
+        return !lookThrough.empty() && (lookThrough == externalLabel);
+    }
+
     // Needs stageMutex when looking through a camera.
     UsdGeomCamera lookThroughCamera() const
     {
-        if (lookThrough.empty() || !SdfPath::IsValidPathString(lookThrough)) {
+        if (lookThrough.empty() || looksThroughExternal() || !SdfPath::IsValidPathString(lookThrough)) {
             return UsdGeomCamera();
         }
         const UsdStageRefPtr stage = currentStage();
@@ -2885,14 +2896,38 @@ struct SceneViewportRenderer::Implementation {
         return gfCamera;
     }
 
+    // The camera looked through at the shown time, prim or external. Needs stageMutex for a prim.
+    bool lookThroughView(GfCamera* camera) const
+    {
+        if (looksThroughExternal()) {
+            std::lock_guard<std::mutex> lock(externalMutex);
+            *camera = externalCamera;
+
+            return true;
+        }
+        const UsdGeomCamera prim = lookThroughCamera();
+        if (!prim) {
+            return false;
+        }
+        *camera = lookThroughGfCamera(prim);
+
+        return true;
+    }
+
+    // Needs stageMutex.
+    bool hasLookThroughView() const
+    {
+        return looksThroughExternal() || bool(lookThroughCamera());
+    }
+
     // Needs stageMutex.
     GfFrustum computeFrustum(int width,
                              int height) const
     {
         const double aspect = double(std::max(width, 1)) / double(std::max(height, 1));
 
-        if (UsdGeomCamera camera = lookThroughCamera()) {
-            GfCamera gfCamera = lookThroughGfCamera(camera);
+        GfCamera gfCamera;
+        if (lookThroughView(&gfCamera)) {
             // Keeps the camera's vertical aperture, as usdview does without a camera mask; the
             // fit engineCamera() gives is the same.
             CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
@@ -2944,15 +2979,15 @@ struct SceneViewportRenderer::Implementation {
         if (!image.buffer || !(image.opacity > 0.) || !(image.pixelAspect > 0.) || image.format.isNull() || image.window.isNull()) {
             return draw;
         }
-        const UsdGeomCamera camera = lookThroughCamera();
-        if (!camera) {
+        GfCamera camera;
+        if (!lookThroughView(&camera)) {
             return draw;
         }
         const RectI shown = image.window.intersect(image.format);
         if (shown.isNull()) {
             return draw;
         }
-        const GfRange2d gate = lookThroughGfCamera(camera).GetFrustum().GetWindow();
+        const GfRange2d gate = camera.GetFrustum().GetWindow();
         const GfRange2d screen = view.GetWindow();
         const double gateWidth = gate.GetSize()[0];
         const double plateAspect = (double(image.format.width()) * image.pixelAspect) / double(image.format.height());
@@ -9291,22 +9326,29 @@ SceneViewportRenderer::getViewPose(int width,
     pose->aspect = aspect;
     storeMatrix(GfMatrix4d(1.), pose->parentToWorld);
     if (!_imp->lookThrough.empty()) {
-        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
-            setBusy(busy);
+        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::defer_lock);
+        GfCamera gfCamera;
+        if (_imp->looksThroughExternal()) {
+            _imp->lookThroughView(&gfCamera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            storeMatrix(gfCamera.GetTransform(), pose->cameraToWorld);
+        } else {
+            if (!lock.try_lock()) {
+                setBusy(busy);
 
-            return false;
+                return false;
+            }
+            const UsdGeomCamera camera = _imp->lookThroughCamera();
+            if (!camera) {
+                return false;
+            }
+            const UsdTimeCode time(_imp->timeCode());
+            gfCamera = _imp->lookThroughGfCamera(camera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            UsdGeomXformCache xforms(time);
+            storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
+            storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         }
-        const UsdGeomCamera camera = _imp->lookThroughCamera();
-        if (!camera) {
-            return false;
-        }
-        const UsdTimeCode time(_imp->timeCode());
-        GfCamera gfCamera = _imp->lookThroughGfCamera(camera);
-        CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
-        UsdGeomXformCache xforms(time);
-        storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
-        storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         pose->orthographic = (gfCamera.GetProjection() == GfCamera::Orthographic);
         // Apertures are in tenths of a scene unit, as GfCamera::APERTURE_UNIT says.
         pose->viewHeight = pose->orthographic ? gfCamera.GetVerticalAperture() * GfCamera::APERTURE_UNIT
@@ -9649,7 +9691,7 @@ SceneViewportRenderer::getLookThroughCamera() const
 bool
 SceneViewportRenderer::dropMissingLookThroughCamera()
 {
-    if (_imp->lookThrough.empty()) {
+    if (_imp->lookThrough.empty() || _imp->looksThroughExternal()) {
         return false;
     }
     const std::vector<std::string> paths = getStageCameraPaths();
@@ -9679,6 +9721,41 @@ bool
 SceneViewportRenderer::hasLookThroughTransform() const
 {
     return _imp->hasLookThroughOverride();
+}
+
+void
+SceneViewportRenderer::setExternalLookThrough(const std::string& label,
+                                              const ExternalCamera& camera)
+{
+    GfCamera gfCamera;
+    GfMatrix4d cameraToWorld;
+    std::copy(camera.cameraToWorld, camera.cameraToWorld + 16, cameraToWorld.data());
+    gfCamera.SetTransform(cameraToWorld);
+    gfCamera.SetProjection(GfCamera::Perspective);
+    gfCamera.SetFocalLength(float(camera.focalLength));
+    gfCamera.SetHorizontalAperture(float(camera.horizontalAperture));
+    gfCamera.SetVerticalAperture(float(camera.verticalAperture));
+    gfCamera.SetHorizontalApertureOffset(float(camera.horizontalApertureOffset));
+    gfCamera.SetVerticalApertureOffset(float(camera.verticalApertureOffset));
+    gfCamera.SetClippingRange(GfRange1f(float(camera.nearClip), float(camera.farClip)));
+    {
+        std::lock_guard<std::mutex> lock(_imp->externalMutex);
+        _imp->externalCamera = gfCamera;
+    }
+    if (_imp->looksThroughExternal() && (_imp->externalLabel == label)) {
+        return;
+    }
+    _imp->externalLabel = label;
+    _imp->lookThrough = label;
+    _imp->lookThroughSeen = true;
+    _imp->guideBatchesValid = false;
+    _imp->lookThroughOverridePath.clear();
+}
+
+bool
+SceneViewportRenderer::looksThroughExternal(const std::string& label) const
+{
+    return !label.empty() && _imp->looksThroughExternal() && (_imp->externalLabel == label);
 }
 
 SceneViewportRenderer::CameraExposure
@@ -10173,7 +10250,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragPressPixel = GfVec2d(x, y);
     _imp->dragRotateTrack = SceneGizmo::RotateTrack();
     // As drawGrid() measures it.
-    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->lookThroughCamera() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
+    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->hasLookThroughView() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
@@ -10648,7 +10725,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
 
     return converged ? eRenderStatusDone : eRenderStatusRefining;
 } // renderLocked
@@ -10682,7 +10759,7 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             readable = true;
             imp.feedBoxes();
             imp.feedStandInBoxes();
-            imp.overlayThroughCamera = bool(imp.lookThroughCamera());
+            imp.overlayThroughCamera = imp.hasLookThroughView();
             imp.overlayFrustum = imp.computeFrustum(width, height);
             imp.overlayFrustumSet = true;
             imp.overlayHandlesShown = imp.computeHandleFrame(&imp.overlayHandleFrame, &imp.overlayHandleSelection);
@@ -10946,7 +11023,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
     if (held) {
         return eRenderStatusDone;
     }
@@ -13974,6 +14051,9 @@ struct SceneViewport::Implementation {
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
+    // Pinning the GeoPin node named by its provider.
+    std::unique_ptr<GeoPinTool> geoPin;
+
     // What widget looks through, for the attribute paint tool.
     GeoAttribPaintTool::ViewState attribPaintView(const QWidget* widget)
     {
@@ -16752,6 +16832,7 @@ SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
     _imp->attribPaint.reset();
+    _imp->geoPin.reset();
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
@@ -19330,6 +19411,9 @@ SceneViewport::setFrame(double frame,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
     refreshPlate();
     if (_imp->requestedLiveTextures) {
         // The same scene, through the worker, which renders the frame's textures first.
@@ -19808,6 +19892,30 @@ SceneViewport::setLookThroughCamera(const QString& path)
         _imp->queueChanged.notify_one();
     }
     endLockOutsideLookThrough();
+    _imp->lockMessage.clear();
+    refreshPlate();
+    publishState();
+    update();
+}
+
+void
+SceneViewport::lookThroughExternal(const QString& label,
+                                   const SceneViewportRenderer::ExternalCamera& camera)
+{
+    const std::string name = label.toStdString();
+    if (_imp->renderer.looksThroughExternal(name)) {
+        _imp->renderer.setExternalLookThrough(name, camera);
+        update();
+
+        return;
+    }
+    if (_imp->cameraLock.active) {
+        endCameraLock();
+    }
+    _imp->lockedMoveAwaitsSync = false;
+    _imp->renderer.setExternalLookThrough(name, camera);
+    // No node writes this camera back, so navigating must leave it rather than move it.
+    _imp->lockView = false;
     _imp->lockMessage.clear();
     refreshPlate();
     publishState();
@@ -20899,6 +21007,143 @@ SceneViewport::refreshAttribPaintTarget()
     if (_imp->attribPaint) {
         _imp->attribPaint->followTarget();
     }
+}
+
+void
+SceneViewport::setGeoPinNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->geoPin) {
+        _imp->geoPin = std::make_unique<GeoPinTool>(this);
+        _imp->geoPin->setUndoHistory([this]() { return _imp->undoHistory.data(); });
+        _imp->geoPin->setViewerNodeGetter([this]() { return _imp->plateViewerNode.lock(); });
+        _imp->geoPin->setFrame(_imp->frame);
+    }
+    _imp->geoPin->setProvider(provider);
+}
+
+void
+SceneViewport::refreshGeoPinTarget()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->followTarget();
+    }
+}
+
+bool
+SceneViewport::geoPinPress(double x,
+                           double y)
+{
+    return _imp->geoPin && _imp->geoPin->press(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinMove(double x,
+                          double y)
+{
+    return _imp->geoPin && _imp->geoPin->move(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinRelease()
+{
+    return _imp->geoPin && _imp->geoPin->release();
+}
+
+bool
+SceneViewport::geoPinAddAt(double x,
+                           double y)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    const int before = property("natronGeoPinPins").toList().size();
+    if (!_imp->geoPin->press(QPointF(x, y))) {
+        return false;
+    }
+    const bool added = property("natronGeoPinPins").toList().size() > before;
+    _imp->geoPin->release();
+
+    return added;
+}
+
+bool
+SceneViewport::geoPinDragTo(int id,
+                            double x,
+                            double y,
+                            int steps)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    _imp->geoPin->publish();
+    std::optional<QPointF> from;
+    for (const QVariant& value : property("natronGeoPinPins").toList()) {
+        const QVariantMap pin = value.toMap();
+        if (pin.value(QString::fromUtf8("id")).toInt() != id) {
+            continue;
+        }
+        QVariantList at = pin.value(QString::fromUtf8("keyWidget")).toList();
+        if (at.size() != 2) {
+            at = pin.value(QString::fromUtf8("projectedWidget")).toList();
+        }
+        if (at.size() == 2) {
+            from = QPointF(at[0].toDouble(), at[1].toDouble());
+        }
+    }
+    if (!from || !_imp->geoPin->press(*from) || (property("natronGeoPinSelected").toInt() != id)) {
+        if (from) {
+            _imp->geoPin->release();
+        }
+
+        return false;
+    }
+    const int count = std::max(1, steps);
+    for (int i = 1; i <= count; ++i) {
+        const double t = double(i) / double(count);
+        _imp->geoPin->move(*from + (QPointF(x, y) - *from) * t);
+    }
+    _imp->geoPin->release();
+
+    return true;
+}
+
+bool
+SceneViewport::geoPinSelect(int id)
+{
+    return _imp->geoPin && _imp->geoPin->selectPin(id);
+}
+
+bool
+SceneViewport::geoPinDeleteSelected()
+{
+    return _imp->geoPin && _imp->geoPin->deleteSelected();
+}
+
+void
+SceneViewport::geoPinRefresh()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->refresh();
+        _imp->geoPin->publish();
+    }
+}
+
+QVariantList
+SceneViewport::geoPinPixelToWidget(double px,
+                                   double py) const
+{
+    const std::optional<QPointF> at = _imp->geoPin ? _imp->geoPin->pixelToWidget({ px, py }) : std::nullopt;
+
+    return at ? QVariantList { at->x(), at->y() } : QVariantList();
+}
+
+QVariantList
+SceneViewport::geoPinWidgetToPixel(double x,
+                                   double y) const
+{
+    const std::optional<std::array<double, 2>> at = _imp->geoPin ? _imp->geoPin->widgetToPixel(QPointF(x, y)) : std::nullopt;
+
+    return at ? QVariantList { (*at)[0], (*at)[1] } : QVariantList();
 }
 
 void
@@ -23568,6 +23813,9 @@ SceneViewport::paintOverlay(QPainter& painter)
     } else if (_imp->attribPaint) {
         _imp->attribPaint->publishInactive();
     }
+    if (_imp->geoPin && _imp->geoPin->target()) {
+        _imp->geoPin->draw(painter);
+    }
     if (!_imp->transformMessage.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -48), Qt::AlignHCenter | Qt::AlignBottom, _imp->transformMessage);
@@ -24334,6 +24582,24 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
             }
         }
     }
+    if (_imp->geoPin) {
+        if (_imp->geoPin->isBusy()) {
+            e->accept();
+
+            return;
+        }
+        if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding && _imp->geoPin->press(e->position())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
+    }
     if (pressSetsCloneSource(e->position(), e->button(), e->modifiers())) {
         e->accept();
 
@@ -24471,6 +24737,17 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
             updateOverlay();
         }
     }
+    if (_imp->geoPin && _imp->geoPin->isBusy()) {
+        // A release that went elsewhere still ends the drag.
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
+        } else {
+            _imp->geoPin->move(e->position());
+        }
+        e->accept();
+
+        return;
+    }
     const QPoint pos = e->position().toPoint();
     if (_imp->overlayPenHeld) {
         offerOverlayPen(SceneOverlayPenEvent::eKindMove, pos, e->timestamp());
@@ -24585,6 +24862,14 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->geoPin && _imp->geoPin->isBusy()) {
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
         }
         e->accept();
 
@@ -25759,6 +26044,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
         dragHandle(_imp->handleLastPos);
     }
+    if (((e->key() == Qt::Key_Delete) || (e->key() == Qt::Key_Backspace)) && (e->modifiers() == Qt::NoModifier) && _imp->geoPin && _imp->geoPin->isActive()
+        && _imp->geoPin->deleteSelected()) {
+        e->accept();
+
+        return;
+    }
     NodePtr paintNode;
     if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
         closePaintSession();
@@ -26073,6 +26364,9 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
     bool attribPainting = false;
     if (_imp->attribPaint) {
         attribPainting = _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+    }
+    if (_imp->geoPin && _imp->geoPin->release()) {
+        attribPainting = true;
     }
     if (painting || attribPainting) {
         clearGesture();

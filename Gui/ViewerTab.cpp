@@ -53,6 +53,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
+#include "Engine/Nodes/Geometry/GeoPin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -1743,9 +1744,28 @@ ViewerTab::createSceneViewport()
 
         return NodePtr();
     });
+    // The GeoPin whose settings panel was opened last.
+    _imp->sceneViewport->setGeoPinNodeProvider([this]() -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOPIN)) {
+                return panelNode;
+            }
+        }
+
+        return NodePtr();
+    });
     if (Gui* gui = getGui()) {
         if (GuiAppInstancePtr guiApp = gui->getApp()) {
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);
+            QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshGeoPinTarget, Qt::UniqueConnection);
             // The viewer shows a GeoTexturePaint's binding on the geometry feeding it while its
             // panel is open. While that applies, edits of that node re-render the viewer through
             // the downstream walks, as the viewer registers itself with the node.

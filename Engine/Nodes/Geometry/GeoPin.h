@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -95,6 +96,41 @@ struct GeoPinEntry {
  * prim's space before the appended op for a scene. Scale and pivot are left as they are, with
  * scale applied to the surface before the solved pose.
  **/
+/**
+ * @brief What placing, drawing and solving pins at one frame reads from the inputs, read once so
+ * that an interactive session evaluates them again only when they change. The transform knobs are
+ * left out: every solve moves them.
+ **/
+struct GeoPinSetup {
+    double frame = 0.;
+    // Projects the solve space onto the plate.
+    GeoPinCamera camera;
+    // From the solve space to world space.
+    GeoMatrix4 toWorld = geoMatrixIdentity();
+    // The camera's near and far clipping distances.
+    std::array<double, 2> clippingRange { 1., 1e6 };
+    // The Source surface pins are anchored on, before the transform.
+    GeoDetailConstPtr surface;
+    bool solvable = false;
+};
+
+/**
+ * @brief The pin table and the solved knobs at one frame, enough to put both back as they were:
+ * a dimension that was not animated gets its value back and loses its animation, one that was
+ * gets its key at the frame back, or loses the key it had not.
+ **/
+struct GeoPinEditState {
+    struct Dimension {
+        bool animated = false;
+        bool keyed = false;
+        double value = 0.;
+    };
+
+    std::string pins;
+    // Translate, rotate, then uniform scale.
+    std::array<Dimension, 7> dimensions;
+};
+
 class GeoPinNode
     : public NativeEffectBase {
 public:
@@ -182,6 +218,59 @@ public:
 
     /** @brief What the last solve reported, shown as the node's warning until the next one. */
     std::string getSolveReport() const;
+    void setSolveReport(const std::string& report);
+
+    /**
+     * @brief Reads what a session placing pins at frame needs. Fails with *errorMessage set when
+     * there is no camera or no surface to pin. Evaluates the inputs: off the main thread.
+     **/
+    bool getSetup(double frame,
+                  ViewIdx view,
+                  GeoPinSetup* setup,
+                  std::string* errorMessage);
+
+    bool getSolveScale() const;
+
+    /** @brief The pose the transform knobs hold in params, where a solve starts from. */
+    static GeoPinPose poseOf(const GeoTransformParams& params);
+
+    /** @brief Where pin is anchored in the pose's local space; nullopt when its primitive is gone. */
+    static std::optional<std::array<double, 3>> anchorOf(const GeoDetail& surface,
+                                                         const GeoTransformParams& params,
+                                                         const GeoPinEntry& pin);
+
+    /**
+     * @brief The point of the surface, posed by params, that the ray through pixel of the plate
+     * meets first, as a primitive and its uv. False when the ray misses every polygon.
+     **/
+    static bool pickSurface(const GeoPinSetup& setup,
+                            const GeoTransformParams& params,
+                            const std::array<double, 2>& pixel,
+                            GeoIndex* primitive,
+                            std::array<double, 2>* uv);
+
+    /**
+     * @brief Solves setup's frame from the pins keyed there, starting from params. *solvedIds gets
+     * the id of each pin of the result's pins, *goneIds those of pins whose primitive is gone.
+     * Reads no knob: safe off the main thread.
+     **/
+    static GeoPinSolveResult solvePins(const GeoPinSetup& setup,
+                                       const GeoTransformParams& params,
+                                       bool solveScale,
+                                       const std::vector<GeoPinEntry>& pins,
+                                       const std::atomic<bool>* abort,
+                                       std::vector<int>* solvedIds,
+                                       std::vector<int>* goneIds);
+
+    /** @brief Keys pose at frame on the transform knobs, as params decompose it. */
+    bool applyPose(double frame,
+                   const GeoTransformParams& params,
+                   const GeoPinPose& pose,
+                   bool solveScale);
+
+    GeoPinEditState getEditState(double frame) const;
+    void setEditState(double frame,
+                      const GeoPinEditState& state);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -217,12 +306,12 @@ private:
                     ViewIdx view,
                     const Surface& surface,
                     GeoPinCamera* camera,
-                    std::string* errorMessage);
+                    std::string* errorMessage,
+                    std::array<double, 2>* clippingRange = nullptr);
     bool solveFrameNoReport(double frame,
                             std::vector<GeoPinEntry>* pins,
                             std::vector<std::string>* notes,
                             std::string* errorMessage);
-    void setSolveReport(const std::string& report);
     void showMessages();
     std::string getOpName() const;
 

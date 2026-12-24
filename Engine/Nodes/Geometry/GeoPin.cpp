@@ -582,7 +582,8 @@ GeoPinNode::readCamera(double frame,
                        ViewIdx view,
                        const Surface& surface,
                        GeoPinCamera* camera,
-                       std::string* errorMessage)
+                       std::string* errorMessage,
+                       std::array<double, 2>* clippingRange)
 {
     const EffectInstancePtr cameraInput = getInput(kGeoPinInputCamera);
     if (!cameraInput) {
@@ -600,7 +601,8 @@ GeoPinNode::readCamera(double frame,
     const KnobStringPtr cameraPath = _cameraPath.lock();
     std::string usedPath;
     if (!GeoCameraProjection::pinholeCamera(scene, cameraPath ? cameraPath->getValue() : std::string(), frame,
-                                            getApp()->getProjectFrameRate(), camera, &usedPath, errorMessage)) {
+                                            getApp()->getProjectFrameRate(), camera, &usedPath, errorMessage,
+                                            SceneEvaluationContext::current().loadSet, clippingRange)) {
         return false;
     }
 
@@ -674,6 +676,245 @@ GeoPinNode::getAnchors(double frame,
 }
 
 bool
+GeoPinNode::getSetup(double frame,
+                     ViewIdx view,
+                     GeoPinSetup* setup,
+                     std::string* errorMessage)
+{
+    Surface surface;
+    GeoPinSetup out;
+    out.frame = frame;
+    if (!readSurface(frame, view, &surface, errorMessage) || !readCamera(frame, view, surface, &out.camera, errorMessage, &out.clippingRange)) {
+        return false;
+    }
+    out.toWorld = surface.toWorld;
+    out.surface = surface.detail;
+    const KnobChoicePtr mode = _mode.lock();
+    out.solvable = !mode || (mode->getValue() == (int)eGeoPinModeGeometry);
+    *setup = out;
+
+    return true;
+}
+
+bool
+GeoPinNode::getSolveScale() const
+{
+    const KnobBoolPtr solveScale = _solveScale.lock();
+
+    return solveScale && solveScale->getValue();
+}
+
+GeoPinPose
+GeoPinNode::poseOf(const GeoTransformParams& params)
+{
+    const GeoMatrix4 rotation = geoComposeTransform({ 0., 0., 0. }, params.rotate, { 1., 1., 1. }, { 0., 0., 0. }, params.rotateOrder);
+    GeoPinPose pose;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            pose.rotation[(std::size_t)(r * 3 + c)] = rotation[(std::size_t)(r * 4 + c)];
+        }
+        pose.translation[r] = params.translate[r] + params.pivot[r];
+    }
+    pose.scale = params.uniformScale;
+
+    return pose;
+}
+
+std::optional<std::array<double, 3>>
+GeoPinNode::anchorOf(const GeoDetail& surface,
+                     const GeoTransformParams& params,
+                     const GeoPinEntry& pin)
+{
+    const std::shared_ptr<const GeoBVH> bvh = surface.bvh();
+    std::array<double, 3> p;
+    if (!bvh || !isPinnablePrimitive(surface, pin.primitive) || !bvh->position(pin.primitive, pin.uv, p)) {
+        return std::nullopt;
+    }
+    std::array<double, 3> anchor;
+    for (int d = 0; d < 3; ++d) {
+        anchor[d] = params.scale[d] * (p[d] - params.pivot[d]);
+    }
+
+    return anchor;
+}
+
+bool
+GeoPinNode::pickSurface(const GeoPinSetup& setup,
+                        const GeoTransformParams& params,
+                        const std::array<double, 2>& pixel,
+                        GeoIndex* primitive,
+                        std::array<double, 2>* uv)
+{
+    const GeoPinCamera& camera = setup.camera;
+    if (!setup.surface || !(camera.imageWidth > 0) || !(camera.horizontalAperture > 0.) || !(camera.focalLength > 0.) || !(camera.pixelAspect > 0.)) {
+        return false;
+    }
+    const std::shared_ptr<const GeoBVH> bvh = setup.surface->bvh();
+    if (!bvh) {
+        return false;
+    }
+    GeoMatrix4 surfaceToAnchor = geoMatrixIdentity();
+    for (int d = 0; d < 3; ++d) {
+        surfaceToAnchor[(std::size_t)(d * 4 + d)] = params.scale[d];
+        surfaceToAnchor[(std::size_t)(d * 4 + 3)] = -params.scale[d] * params.pivot[d];
+    }
+    const GeoMatrix4 surfaceToCamera = geoMatrixMultiply(camera.worldToCamera, geoMatrixMultiply(geoPinPoseMatrix(poseOf(params)), surfaceToAnchor));
+    const std::optional<GeoMatrix4> cameraToSurface = geoMatrixInverse(surfaceToCamera);
+    if (!cameraToSurface) {
+        return false;
+    }
+    // The inverse of the projection GeoPinSolve.h documents, at a depth of one.
+    const double filmPerPixel = camera.horizontalAperture / camera.imageWidth;
+    const double filmX = (pixel[0] - 0.5 * camera.imageWidth) * filmPerPixel + camera.horizontalApertureOffset;
+    const double filmY = (pixel[1] - 0.5 * camera.imageHeight) * filmPerPixel / camera.pixelAspect + camera.verticalApertureOffset;
+    const std::array<double, 3> origin = geoTransformPoint(*cameraToSurface, { 0., 0., 0. });
+    const std::array<double, 3> ahead = geoTransformPoint(*cameraToSurface, { filmX / camera.focalLength, filmY / camera.focalLength, -1. });
+    const std::array<double, 3> direction { ahead[0] - origin[0], ahead[1] - origin[1], ahead[2] - origin[2] };
+    const GeoBVH::Hit hit = bvh->intersect(origin, direction);
+    if ((hit.primitive < 0) || !isPinnablePrimitive(*setup.surface, hit.primitive)) {
+        return false;
+    }
+    *primitive = hit.primitive;
+    *uv = hit.uv;
+
+    return true;
+}
+
+GeoPinSolveResult
+GeoPinNode::solvePins(const GeoPinSetup& setup,
+                      const GeoTransformParams& params,
+                      bool solveScale,
+                      const std::vector<GeoPinEntry>& pins,
+                      const std::atomic<bool>* abort,
+                      std::vector<int>* solvedIds,
+                      std::vector<int>* goneIds)
+{
+    solvedIds->clear();
+    goneIds->clear();
+    std::vector<GeoPin> solverPins;
+    for (const GeoPinEntry& pin : pins) {
+        const std::optional<std::array<double, 3>> anchor = setup.surface ? anchorOf(*setup.surface, params, pin) : std::nullopt;
+        if (!anchor) {
+            goneIds->push_back(pin.id);
+            continue;
+        }
+        const std::array<double, 2>* pixel = pin.keyAt(setup.frame);
+        if (!pixel) {
+            continue;
+        }
+        GeoPin solverPin;
+        solverPin.anchor = *anchor;
+        solverPin.pixel = *pixel;
+        solverPins.push_back(solverPin);
+        solvedIds->push_back(pin.id);
+    }
+    GeoPinSolveOptions options;
+    options.solveScale = solveScale;
+    options.abort = abort;
+    if (solverPins.empty()) {
+        GeoPinSolveResult result;
+        result.pose = poseOf(params);
+        result.status = GeoPinSolveStatus::eNoUsablePins;
+
+        return result;
+    }
+
+    return geoPinSolve(setup.camera, solverPins, poseOf(params), options);
+}
+
+bool
+GeoPinNode::applyPose(double frame,
+                      const GeoTransformParams& params,
+                      const GeoPinPose& pose,
+                      bool solveScale)
+{
+    GeoMatrix4 rotation = geoMatrixIdentity();
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            rotation[(std::size_t)(r * 4 + c)] = pose.rotation[(std::size_t)(r * 3 + c)];
+        }
+    }
+    const std::array<double, 3> angles = geoDecomposeRotation(rotation, params.rotateOrder, params.rotate);
+    const KnobDoublePtr translate = _translate.lock();
+    const KnobDoublePtr rotate = _rotate.lock();
+    const KnobDoublePtr uniformScale = _uniformScale.lock();
+    if (!translate || !rotate || !uniformScale) {
+        return false;
+    }
+    for (int d = 0; d < 3; ++d) {
+        translate->setValueAtTimeFromPlugin(frame, pose.translation[d] - params.pivot[d], ViewSpec::all(), d);
+        rotate->setValueAtTimeFromPlugin(frame, angles[d], ViewSpec::all(), d);
+    }
+    if (solveScale) {
+        uniformScale->setValueAtTimeFromPlugin(frame, pose.scale, ViewSpec::all(), 0);
+    }
+
+    return true;
+}
+
+GeoPinEditState
+GeoPinNode::getEditState(double frame) const
+{
+    GeoPinEditState state;
+    if (const KnobStringPtr pins = _pins.lock()) {
+        state.pins = pins->getValue();
+    }
+    const KnobDoublePtr knobs[] = { _translate.lock(), _rotate.lock(), _uniformScale.lock() };
+    std::size_t index = 0;
+    for (int k = 0; k < 3; ++k) {
+        const KnobDoublePtr& knob = knobs[k];
+        const int dimensions = (k == 2) ? 1 : 3;
+        for (int d = 0; d < dimensions; ++d, ++index) {
+            if (!knob) {
+                continue;
+            }
+            GeoPinEditState::Dimension& out = state.dimensions[index];
+            out.animated = knob->isAnimated(d, ViewSpec(0));
+            out.keyed = out.animated && hasKeyAt(knob, d, frame);
+            out.value = knob->getValueAtTime(frame, d, ViewSpec(0));
+        }
+    }
+
+    return state;
+}
+
+void
+GeoPinNode::setEditState(double frame,
+                         const GeoPinEditState& state)
+{
+    beginChanges();
+    if (const KnobStringPtr pins = _pins.lock()) {
+        if (pins->getValue() != state.pins) {
+            pins->setValue(state.pins);
+        }
+    }
+    const KnobDoublePtr knobs[] = { _translate.lock(), _rotate.lock(), _uniformScale.lock() };
+    std::size_t index = 0;
+    for (int k = 0; k < 3; ++k) {
+        const KnobDoublePtr& knob = knobs[k];
+        const int dimensions = (k == 2) ? 1 : 3;
+        for (int d = 0; d < dimensions; ++d, ++index) {
+            if (!knob) {
+                continue;
+            }
+            const GeoPinEditState::Dimension& in = state.dimensions[index];
+            const KnobIPtr base = knob;
+            if (!in.animated) {
+                if (knob->isAnimated(d, ViewSpec(0))) {
+                    base->removeAnimation(ViewSpec::all(), d);
+                }
+                knob->setValueFromPlugin(in.value, ViewSpec::all(), d);
+            } else if (in.keyed) {
+                knob->setValueAtTimeFromPlugin(frame, in.value, ViewSpec::all(), d);
+            } else if (hasKeyAt(knob, d, frame)) {
+                base->deleteValueAtTime(eCurveChangeReasonInternal, frame, ViewSpec::all(), d, false);
+            }
+        }
+    }
+    endChanges();
+}
+
+bool
 GeoPinNode::solveFrameNoReport(double frame,
                                std::vector<GeoPinEntry>* pins,
                                std::vector<std::string>* notes,
@@ -685,62 +926,25 @@ GeoPinNode::solveFrameNoReport(double frame,
 
         return false;
     }
-    const ViewIdx view(0);
-    Surface surface;
-    GeoPinCamera camera;
-    if (!readSurface(frame, view, &surface, errorMessage) || !readCamera(frame, view, surface, &camera, errorMessage)) {
+    GeoPinSetup setup;
+    if (!getSetup(frame, ViewIdx(0), &setup, errorMessage)) {
         return false;
     }
-    const std::shared_ptr<const GeoBVH> bvh = surface.detail->bvh();
     const GeoTransformParams params = getTransformParams(frame, ViewSpec(0));
-
-    std::vector<int> gone;
-    std::vector<GeoPinEntry> kept;
-    std::vector<GeoPin> solverPins;
+    const bool solveScale = getSolveScale();
     std::vector<int> solverIds;
-    for (const GeoPinEntry& pin : *pins) {
-        std::array<double, 3> p;
-        if (!bvh || !bvh->position(pin.primitive, pin.uv, p)) {
-            gone.push_back(pin.id);
-            continue;
-        }
-        kept.push_back(pin);
-        const std::array<double, 2>* pixel = pin.keyAt(frame);
-        if (!pixel) {
-            continue;
-        }
-        GeoPin solverPin;
-        for (int d = 0; d < 3; ++d) {
-            solverPin.anchor[d] = params.scale[d] * (p[d] - params.pivot[d]);
-        }
-        solverPin.pixel = *pixel;
-        solverPins.push_back(solverPin);
-        solverIds.push_back(pin.id);
-    }
+    std::vector<int> gone;
+    const GeoPinSolveResult result = solvePins(setup, params, solveScale, *pins, nullptr, &solverIds, &gone);
     if (!gone.empty()) {
         notes->push_back(tr("Pins %1 were removed: their primitives are gone from the Source.").arg(QString::fromStdString(joinIds(gone))).toStdString());
-        *pins = kept;
+        const std::set<int> goneSet(gone.begin(), gone.end());
+        pins->erase(std::remove_if(pins->begin(), pins->end(), [&goneSet](const GeoPinEntry& pin) { return goneSet.count(pin.id) != 0; }), pins->end());
     }
-    if (solverPins.empty()) {
+    if (solverIds.empty()) {
         *errorMessage = tr("No pin is keyed at frame %1.").arg(frame).toStdString();
 
         return false;
     }
-
-    const GeoMatrix4 startRotation = geoComposeTransform({ 0., 0., 0. }, params.rotate, { 1., 1., 1. }, { 0., 0., 0. }, params.rotateOrder);
-    GeoPinPose initial;
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) {
-            initial.rotation[(std::size_t)(r * 3 + c)] = startRotation[(std::size_t)(r * 4 + c)];
-        }
-        initial.translation[r] = params.translate[r] + params.pivot[r];
-    }
-    initial.scale = params.uniformScale;
-
-    GeoPinSolveOptions options;
-    const KnobBoolPtr solveScale = _solveScale.lock();
-    options.solveScale = solveScale && solveScale->getValue();
-    const GeoPinSolveResult result = geoPinSolve(camera, solverPins, initial, options);
 
     std::vector<int> behind;
     for (std::size_t i = 0; i < result.pins.size(); ++i) {
@@ -769,28 +973,10 @@ GeoPinNode::solveFrameNoReport(double frame,
 
         return false;
     }
-
-    GeoMatrix4 rotation = geoMatrixIdentity();
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) {
-            rotation[(std::size_t)(r * 4 + c)] = result.pose.rotation[(std::size_t)(r * 3 + c)];
-        }
-    }
-    const std::array<double, 3> angles = geoDecomposeRotation(rotation, params.rotateOrder, params.rotate);
-    const KnobDoublePtr translate = _translate.lock();
-    const KnobDoublePtr rotate = _rotate.lock();
-    const KnobDoublePtr uniformScale = _uniformScale.lock();
-    if (!translate || !rotate || !uniformScale) {
+    if (!applyPose(frame, params, result.pose, solveScale)) {
         *errorMessage = tr("The node is being destroyed.").toStdString();
 
         return false;
-    }
-    for (int d = 0; d < 3; ++d) {
-        translate->setValueAtTimeFromPlugin(frame, result.pose.translation[d] - params.pivot[d], ViewSpec::all(), d);
-        rotate->setValueAtTimeFromPlugin(frame, angles[d], ViewSpec::all(), d);
-    }
-    if (options.solveScale) {
-        uniformScale->setValueAtTimeFromPlugin(frame, result.pose.scale, ViewSpec::all(), 0);
     }
 
     return true;

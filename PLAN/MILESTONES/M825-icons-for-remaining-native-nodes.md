@@ -36,7 +36,7 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
   - verify: the seven PNGs exist, are 128x128 and pass `python3 tools/icons/recentre_icons.py --check Gui/Resources/Images/NativeNodes`; a montage of the seven at 24 px and at 64 px is opened and looked at (kept out of the repo) and the marks are distinguishable. The nodes compile (syntax check, since the edit is one field per spec).
   - size: M
 
-- [ ] M825.P1.T2 — OCIO family icons
+- [x] M825.P1.T2 — OCIO family icons (d81acef849)
   - files: new `tools/icons/src/OCIO{CDLTransform,ColorSpace,Display,FileTransform,LookTransform}.svg`; `Gui/Resources/Images/NativeNodes/OCIO*.png`; `Engine/Nodes/OCIO/OCIO{CDLTransform,ColorSpace,Display,FileTransform,LookTransform}.h` (`kNodeSpec`); `tools/icons/src/SOURCES.txt`
   - approach: a colour-wheel or swatch base (after Lucide `palette`/`swatch-book`) with one mark each: CDL (three slope/offset/power sliders), ColorSpace (two arrows swapping between two swatches), Display (a monitor with a swatch, after Lucide `monitor`), FileTransform (a page with a swatch, after `file`), LookTransform (an eye over a swatch, after `eye`). Same spec edit and render steps as M825.P1.T1.
   - verify: the five PNGs exist, are 128x128 and pass the `recentre_icons.py --check` run; the 24 px montage is looked at; the specs compile.

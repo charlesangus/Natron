@@ -679,11 +679,14 @@ KernelCodeEdit::applyEditorFont()
 {
     Settings* s = appPTR->getCurrentSettings().get();
     const int shared = sharedFontSize();
-    QFont font(QString::fromUtf8(s->getSEFontFamily().c_str()), shared > 0 ? shared : s->getSEFontSize());
+    const int pointSize = shared > 0 ? shared : s->getSEFontSize();
+    QFont font(QString::fromUtf8(s->getSEFontFamily().c_str()), pointSize);
 
     font.setStyleHint(QFont::Monospace);
     if (!font.exactMatch()) {
+        // The system fixed font carries its own size, which would discard the zoom level.
         font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setPointSize(pointSize);
     }
     setFont(font);
     setTabStopDistance(kIndentWidth * fontMetrics().horizontalAdvance(QLatin1Char(' ')));

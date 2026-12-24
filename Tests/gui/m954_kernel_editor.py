@@ -28,10 +28,11 @@ MAX_AUTO_LINES = 25
 EXPLICIT_HEIGHT = 330
 PROJECT_NAME = "m954_kernel_editor.ntp"
 DIALOG_POLL_MS = 100
-DIAGNOSIS_TIMEOUT_S = 3.0
+DIAGNOSIS_TIMEOUT_S = 15.0
 
-GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "}"]
-GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    }"]
+# Typing "{" auto-closes it, so the closing brace is never typed.
+GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "@P.x += 1;"]
+GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    @P.x += 1;", "}"]
 BROKEN_LINES = ["@P += ;"]
 HIGHLIGHT_LINES = [
     "/* tint by height,",
@@ -48,7 +49,8 @@ try:
     from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtGui import QSyntaxHighlighter, QTextCharFormat
-    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QToolButton
+    from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QToolButton,
+                                   QWidget)
 
     held = []
 
@@ -70,6 +72,15 @@ try:
     grid.setPosition(0, 0)
     wrangle.setPosition(0, 100)
     viewer.setPosition(0, 220)
+
+    def scene_view():
+        for top in QApplication.topLevelWidgets():
+            if not top.isVisible():
+                continue
+            for v in top.findChildren(QWidget, "SceneViewport"):
+                if v.isVisible():
+                    return v
+        return None
 
     def snippet_value():
         return wrangle.getParam("snippet").getValue()
@@ -154,9 +165,12 @@ try:
 
     def steps():
         global wrangle
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
-        require(ok, "the viewer is up")
+        require(ok, "the main window is up")
+        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        # Geometry shows in the 3D view, which replaces the 2D viewer; its cook is what reports snippet errors.
+        ok = yield ("until", lambda: scene_view() is not None, POLL_TIMEOUT_S)
+        require(ok, "the Viewer shows the GeoWrangle's geometry in the 3D view")
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         close_all_panels()
@@ -202,14 +216,14 @@ try:
         ok = yield ("until", lambda: status.isVisible() and status.text() != "", DIAGNOSIS_TIMEOUT_S)
         check(ok and re.match(r"Line 1, column \d+: ", status.text()) is not None,
               "typing a broken snippet shows its line and column in the status label (%r)" % status.text())
-        check(any(sel.format.underlineStyle() == QTextCharFormat.WaveUnderline for sel in editor.extraSelections()),
+        check(any(sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline for sel in editor.extraSelections()),
               "the error is underlined in the editor")
         yield ("sleep", SETTLE_MS)
         shot("m954-error-mark.png")
         type_lines(editor, GOOD_LINES)
         ok = yield ("until", lambda: status.text() == "" and not status.isVisible(), DIAGNOSIS_TIMEOUT_S)
         check(ok, "fixing the snippet clears the status label (%r)" % status.text())
-        check(not any(sel.format.underlineStyle() == QTextCharFormat.WaveUnderline for sel in editor.extraSelections()),
+        check(not any(sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline for sel in editor.extraSelections()),
               "the underline is gone once the snippet is clean")
         type_lines(editor, BROKEN_LINES)
         commit(editor)

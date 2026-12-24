@@ -147,7 +147,7 @@ try:
         return to_widget(cx + dx, cy + dy)
 
     def mouse(kind, x, y, button, buttons):
-        QApplication.sendEvent(held["viewer"], QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["viewer"], QMouseEvent(kind, QPointF(x, y), held["viewer"].mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     # ---- steps -----------------------------------------------------------------------------

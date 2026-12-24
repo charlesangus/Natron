@@ -136,7 +136,7 @@ try:
         return ((wx - ox) / sx, (wy - oy) / sy)
 
     def mouse(kind, wx, wy, button, buttons):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), held["gl"].mapToGlobal(QPointF(wx, wy)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key(k, mods=Qt.NoModifier):
@@ -620,7 +620,7 @@ try:
             viewer.seek(frame)
             # The press is sent without processing events after it, so that the hold cannot end before
             # it is read.
-            QApplication.sendEvent(held["gl"], QMouseEvent(QEvent.MouseButtonPress, QPointF(press_at[0], press_at[1]),
+            QApplication.sendEvent(held["gl"], QMouseEvent(QEvent.MouseButtonPress, QPointF(press_at[0], press_at[1]), held["gl"].mapToGlobal(QPointF(press_at[0], press_at[1])),
                                                            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
             held_after_press = viewer.hasHeldOverlayPress()
             path = viewer.getLastOverlayPressPath()

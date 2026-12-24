@@ -131,7 +131,7 @@ try:
         return ax + dx, ay + dy
 
     def mouse(kind, x, y, button, buttons):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(x, y), held["gl"].mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def click_canonical(x, y):

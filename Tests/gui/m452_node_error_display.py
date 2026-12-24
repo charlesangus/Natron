@@ -160,7 +160,7 @@ try:
     def send_mouse(etype, scene_pos, button, buttons):
         view = graph_view()
         pos = view.mapFromScene(scene_pos)
-        QApplication.sendEvent(view.viewport(), QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(view.viewport(), QMouseEvent(etype, QPointF(pos), view.viewport().mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def rubber_band(scene_rect):

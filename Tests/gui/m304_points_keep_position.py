@@ -196,7 +196,7 @@ try:
         return shape_row_probe(names)[0]
 
     def mouse(view, kind, x, y, button, buttons):
-        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(x, y), view.mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key_xs(y):

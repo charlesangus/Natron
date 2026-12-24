@@ -2493,6 +2493,25 @@ public Q_SLOTS:
     // From 0, hidden, to 1.
     Q_INVOKABLE void setUVTextureOpacity(double opacity);
 
+    /**
+     * @brief Selection of the GeoUVEdit whose settings panel is open, while in UV mode, in the
+     * component type the pick mode maps to. @p mode is "replace", "add", "toggle" or "remove".
+     * False, changing nothing, when no GeoUVEdit is edited. natronSceneUVSelection* and
+     * natronSceneUVHandle* hold the result.
+     **/
+    Q_INVOKABLE bool uvSelectBox(double u0, double v0, double u1, double v1, const QString& mode);
+    // A click at (u, v), with the click tolerance at the current zoom.
+    Q_INVOKABLE bool uvSelectAt(double u, double v, const QString& mode);
+    Q_INVOKABLE bool uvSelectAll();
+    Q_INVOKABLE bool uvInvertSelection();
+    Q_INVOKABLE bool uvClearSelection();
+    // Places the handle's pivot until the selection changes.
+    Q_INVOKABLE bool setUVPivot(double u, double v);
+    // The widget pixel [x, y] of a handle, named as natronSceneUVHandles lists them; empty when not shown.
+    Q_INVOKABLE QVariantList uvHandlePixel(const QString& handle);
+    // The widget pixel [x, y] where the UV view draws (u, v).
+    Q_INVOKABLE QVariantList uvToPixel(double u, double v) const;
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2683,6 +2702,20 @@ private:
     bool uvMouseRelease(QMouseEvent* e);
     bool uvWheel(QWheelEvent* e);
     bool uvKeyPress(QKeyEvent* e);
+    // Finds the GeoUVEdit edited in UV mode and the geometry it is edited on, refreshing what is
+    // drawn as selected; false when none is edited.
+    bool refreshUVEdit();
+    GeoUVComponentEnum uvEditComponentType() const;
+    void applyUVEditPick(const GeoUVSelection& picked, int mode);
+    // After the selection changed: the pivot returns to its centre and the highlight is redrawn.
+    void uvEditSelectionChanged();
+    bool beginUVHandleDrag(const QPointF& pos);
+    void dragUVHandle(const QPointF& pos);
+    void endUVHandleDrag(bool cancel);
+    bool writeUVDrag(bool commit);
+    void writeUVLiveDrag();
+    void paintUVEditOverlay(QPainter& painter);
+    void publishUVEditState();
     // What natronSceneViewMode reads.
     QString viewModeProperty() const;
     // The last compose with the overlays over it, as the window shows them, at the view's device

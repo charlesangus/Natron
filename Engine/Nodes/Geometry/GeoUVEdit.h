@@ -213,6 +213,13 @@ public:
     // The knob holding GeoUVEditData::encode()'s text, for a view that writes live drags itself.
     KnobStringPtr getEditsKnob() const;
 
+    /**
+     * @brief The detail the last cook output, or null before one. A cook the cache answers does
+     * not run, so this can be an older output; compare topologyFingerprint() and the edits
+     * before relying on its uvs.
+     **/
+    GeoDetailConstPtr getCookedOutput() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -241,6 +248,7 @@ private:
     mutable std::mutex _cookMutex;
     std::vector<std::string> _cookNames;
     GeoUVEditTarget _cookTarget;
+    GeoDetailConstPtr _cookOutput;
     bool _cookSeen = false;
     std::atomic<bool> _refreshPending { false };
 };

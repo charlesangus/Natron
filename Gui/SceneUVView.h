@@ -179,6 +179,21 @@ std::string sceneUVSourceAttribute(const std::string& chosen,
                                    const std::vector<std::string>& names,
                                    const std::vector<std::string>& otherNames);
 
+/**
+ * @brief Components drawn over the meshes as selected, in uv: points and vertices as (u, v) pairs,
+ * edges as (u0, v0, u1, v1) and faces as triangles of three (u, v) corners.
+ **/
+struct SceneUVComponentHighlight {
+    std::vector<float> points;
+    std::vector<float> segments;
+    std::vector<float> triangles;
+
+    bool empty() const
+    {
+        return points.empty() && segments.empty() && triangles.empty();
+    }
+};
+
 enum SceneUVStretchEnum {
     eSceneUVStretchOff = 0,
     eSceneUVStretchArea,
@@ -212,6 +227,10 @@ public:
      **/
     bool setSelection(const std::vector<std::string>& stagePaths,
                       const std::vector<std::string>& nativePaths);
+
+    // Drawn above the points; only these few vertices are uploaded when it changes.
+    void setComponentHighlight(SceneUVComponentHighlight highlight);
+    const SceneUVComponentHighlight& getComponentHighlight() const;
 
     // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
     void setTexture(SceneUVTexture texture);
@@ -266,6 +285,7 @@ private:
     void drawFaces();
     void drawWireframe();
     void drawPoints();
+    void drawComponentHighlight();
     void setTransform(int width, int height);
     // The uv bounds of the view: umin, vmin, umax, vmax.
     void visibleRange(int width, int height, double range[4]) const;
@@ -301,6 +321,13 @@ private:
     GLuint _highlightTexture = 0;
     GLuint _gridVao = 0;
     GLuint _gridBuffer = 0;
+    SceneUVComponentHighlight _component;
+    bool _componentDirty = true;
+    GLuint _componentVao = 0;
+    GLuint _componentBuffer = 0;
+    GLsizei _componentTriangleVertices = 0;
+    GLsizei _componentSegmentVertices = 0;
+    GLsizei _componentPointVertices = 0;
 
     SceneUVTexture _texture;
     double _textureOpacity = 1.;

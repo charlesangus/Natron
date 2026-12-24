@@ -514,6 +514,14 @@ GeoUVEdit::getEditedClass(GeoAttribClassEnum* cls) const
     return true;
 }
 
+GeoDetailConstPtr
+GeoUVEdit::getCookedOutput() const
+{
+    std::lock_guard<std::mutex> lock(_cookMutex);
+
+    return _cookOutput;
+}
+
 void
 GeoUVEdit::initializeKnobs()
 {
@@ -664,6 +672,7 @@ GeoUVEdit::renderGeometry(const GeoRenderActionArgs& args,
         _cookSeen = true;
         _cookNames = std::move(names);
         _cookTarget = target;
+        _cookOutput = outputDetail ? *outputDetail : GeoDetailConstPtr();
     }
     // Knobs are only changed on the main thread, and a cook runs on a render thread.
     if (changed && !_refreshPending.exchange(true)) {

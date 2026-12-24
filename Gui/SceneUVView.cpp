@@ -661,6 +661,8 @@ SceneUVView::ensureProgram()
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     makeVertexArray(&_gridVao, &_gridBuffer);
+    makeVertexArray(&_componentVao, &_componentBuffer);
+    _componentDirty = true;
     glGenBuffers(1, &_highlightBuffer);
     glGenTextures(1, &_highlightTexture);
     _meshesDirty = true;
@@ -843,6 +845,7 @@ SceneUVView::draw(int width,
     drawFaces();
     drawWireframe();
     drawPoints();
+    drawComponentHighlight();
     glDisable(GL_BLEND);
     glBindVertexArray(0);
     glUseProgram(0);
@@ -1059,6 +1062,67 @@ SceneUVView::drawPoints()
 }
 
 void
+SceneUVView::setComponentHighlight(SceneUVComponentHighlight highlight)
+{
+    _component = std::move(highlight);
+    _componentDirty = true;
+}
+
+const SceneUVComponentHighlight&
+SceneUVView::getComponentHighlight() const
+{
+    return _component;
+}
+
+void
+SceneUVView::drawComponentHighlight()
+{
+    if (_componentDirty) {
+        std::vector<GLfloat> vertices;
+        vertices.reserve((_component.triangles.size() + _component.segments.size() + _component.points.size()) / 2 * kVertexFloats);
+        const auto pushPairs = [&vertices](const std::vector<float>& pairs) {
+            for (std::size_t i = 0; (i + 1) < pairs.size(); i += 2) {
+                vertices.insert(vertices.end(), { pairs[i], pairs[i + 1], 1.f });
+            }
+        };
+        pushPairs(_component.triangles);
+        _componentTriangleVertices = GLsizei(vertices.size() / kVertexFloats);
+        pushPairs(_component.segments);
+        _componentSegmentVertices = GLsizei(vertices.size() / kVertexFloats) - _componentTriangleVertices;
+        pushPairs(_component.points);
+        _componentPointVertices = GLsizei(vertices.size() / kVertexFloats) - _componentTriangleVertices - _componentSegmentVertices;
+        glBindBuffer(GL_ARRAY_BUFFER, _componentBuffer);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(GLfloat)), vertices.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        _componentDirty = false;
+    }
+    if ((_componentTriangleVertices + _componentSegmentVertices + _componentPointVertices) <= 0) {
+        return;
+    }
+    const GLint colour = glGetUniformLocation(_program, "colour");
+    const GLint tagColour = glGetUniformLocation(_program, "tagColour");
+    glUniform1i(glGetUniformLocation(_program, "partTags"), 0);
+    glBindVertexArray(_componentVao);
+    if (_componentTriangleVertices > 0) {
+        glUniform4f(colour, 1.f, 0.75f, 0.1f, 0.35f);
+        glUniform4f(tagColour, 1.f, 0.75f, 0.1f, 0.35f);
+        glDrawArrays(GL_TRIANGLES, 0, _componentTriangleVertices);
+    }
+    if (_componentSegmentVertices > 0) {
+        glUniform4f(colour, 1.f, 0.85f, 0.2f, 1.f);
+        glUniform4f(tagColour, 1.f, 0.85f, 0.2f, 1.f);
+        glDrawArrays(GL_LINES, _componentTriangleVertices, _componentSegmentVertices);
+    }
+    if (_componentPointVertices > 0) {
+        glPointSize(kPointPixels * 1.75f);
+        glUniform4f(colour, 1.f, 0.9f, 0.3f, 1.f);
+        glUniform4f(tagColour, 1.f, 0.9f, 0.3f, 1.f);
+        glDrawArrays(GL_POINTS, _componentTriangleVertices + _componentSegmentVertices, _componentPointVertices);
+        glPointSize(1.f);
+    }
+}
+
+void
 SceneUVView::paintOverlay(QPainter& painter,
                           int width,
                           int height) const
@@ -1125,8 +1189,8 @@ SceneUVView::releaseGL(bool current)
         if (_highlightTexture) {
             glDeleteTextures(1, &_highlightTexture);
         }
-        const GLuint arrays[] = { _wireVao, _faceVao, _gridVao };
-        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer, _highlightBuffer };
+        const GLuint arrays[] = { _wireVao, _faceVao, _gridVao, _componentVao };
+        const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer, _highlightBuffer, _componentBuffer };
         for (GLuint vao : arrays) {
             if (vao) {
                 glDeleteVertexArrays(1, &vao);
@@ -1145,8 +1209,10 @@ SceneUVView::releaseGL(bool current)
     _textureId = 0;
     _textureVao = 0;
     _textureUploaded = 0;
-    _wireVao = _faceVao = _gridVao = 0;
-    _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = _highlightBuffer = 0;
+    _wireVao = _faceVao = _gridVao = _componentVao = 0;
+    _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = _highlightBuffer = _componentBuffer = 0;
+    _componentDirty = true;
+    _componentTriangleVertices = _componentSegmentVertices = _componentPointVertices = 0;
     _highlightTexture = 0;
     _wireVertices = _faceVertices = 0;
     _meshesDirty = true;

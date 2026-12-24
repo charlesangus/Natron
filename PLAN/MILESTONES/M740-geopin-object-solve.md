@@ -93,7 +93,7 @@ Code (2026-12-03):
 
 ## Phase 740.3: Interaction
 
-- [ ] M740.P3.T1 — Pin interact in look-through
+- [x] M740.P3.T1 — Pin interact in look-through (5ace8646eb, milestone/m740-geopin-object-solve)
   - files: `Gui/SceneViewport.{h,cpp}`, `Engine/Nodes/Geometry/GeoPin.cpp`
   - approach: with GeoPin's panel open, look through its camera and request its Plate via M739's hook,
     wireframe the source; click → pick the surface hit (F40 picking + `GeoBVH` closest point) → add pin;

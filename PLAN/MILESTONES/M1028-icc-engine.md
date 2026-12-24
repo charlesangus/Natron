@@ -77,7 +77,7 @@ Design source: `DECISIONS/2026-12-23-photo-print-colour-management-report.md`.
 
 ## Phase 1028.2: Cubes and OpenColorIO
 
-- [ ] M1028.P2.T1 — Bake cubes from a transform
+- [x] M1028.P2.T1 — Bake cubes from a transform
   - files: new Engine/Icc/IccCube.{h,cpp}, Tests/IccCube_Test.cpp
   - approach:
     - Sample an `IccTransform` on a 33 or 65-point grid into an `OCIO::Lut3DTransform` with `INTERP_TETRAHEDRAL`.

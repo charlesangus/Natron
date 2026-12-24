@@ -1,0 +1,388 @@
+"""UV view in the scene viewport (M735 - UV View Display).
+
+Graph: GeoPrimitive (a card with a 4x4 grid of faces) into GeoUVProject (uv) into a second
+GeoUVProject (uv2) into Viewer1. Then it:
+  - views the geometry in 3D, picks UV View from the view control and checks the view mode, that the
+    uv layout is read (tile 1001 occupied, segments and triangles present, no pending read);
+  - grabs the screen and checks the wireframe colour inside tile 1001's on-screen rectangle and not in
+    the strips beside it, with the rectangle computed from the view's centre and scale;
+  - changes an upstream knob and waits, and checks the 3D render counter did not advance in UV mode;
+  - switches the UV Attribute to the other attribute, toggles Show Points from the toolbar menu and
+    checks the toolbar button is enabled only in UV mode;
+  - presses F and checks the view was reframed on the tiles;
+  - leaves UV mode and checks 3D renders again;
+  - views a USD mesh with a st primvar (a fixture) and checks the uv mesh and tiles;
+  - views a GeoScatter point cloud without uv and checks the tiles are empty and the view still lives.
+
+Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m735-*.png) and results.txt go to
+$NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+POLL_TIMEOUT_S = 30.0
+SETTLE_MS = 500
+QUIET_MS = 1500
+STARTUP_TIMEOUT_S = 60.0
+VIEW = "sceneViewControl"
+UV_BUTTON = "sceneUVAttribute"
+UV_MENU = "sceneUVAttributeMenu"
+GRID_FACES = 4
+MIN_WIRE_PIXELS = 40
+MAX_STRAY_PIXELS = 0
+INSET_PX = 6
+LABEL_W = 70
+LABEL_H = 26
+BRIGHT = 170
+VIEW_TOLERANCE = 1e-6
+
+try:
+    from PySide6.QtCore import QMetaObject, QPoint, Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    import guitest as gt
+    from guitest import FIXTURES, check, finish, plugin_problem, report, require, run, shot, widgets_of
+
+    quad_path = os.path.join(FIXTURES, "m312-layer-material-quad.usda")
+    require(os.path.isfile(quad_path), "fixture exists: " + quad_path)
+
+    _held = []
+
+    def make(plugin, x, y):
+        node = app.createNode(plugin)
+        require(node is not None, "create " + plugin, plugin_problem(plugin))
+        node.setPosition(x, y)
+        return node
+
+    def param(node, name):
+        p = node.getParam(name)
+        require(p is not None, "%s has a %s parameter" % (node.getPluginID(), name))
+        return p
+
+    card = make("GeoPrimitive", 0, 0)
+    param(card, "type").setValue(0)
+    param(card, "cardRows").setValue(GRID_FACES)
+    param(card, "cardColumns").setValue(GRID_FACES)
+    project = make("GeoUVProject", 0, 120)
+    require(project.connectInput(0, card), "connect the first GeoUVProject to the card")
+    param(project, "UVAttribute").setValue("uv")
+    project2 = make("GeoUVProject", 0, 240)
+    require(project2.connectInput(0, project), "connect the second GeoUVProject to the first")
+    param(project2, "UVAttribute").setValue("uv2")
+    scatter = make("GeoScatter", 300, 120)
+    require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
+    param(scatter, "transferUV").setValue(False)
+    usd = make("USDRead", 600, 0)
+    param(usd, "filename").setValue(quad_path)
+    viewer = app.getNode("Viewer1")
+    if viewer is None:
+        viewer = app.createNode("Viewer")
+    require(viewer is not None, "a Viewer exists")
+    viewer.setPosition(0, 380)
+
+    def hold(w):
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
+
+    def view():
+        views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
+        return hold(views[0]) if views else None
+
+    def prop(name, default=None):
+        v = view()
+        value = v.property(name) if v is not None else None
+        return default if value is None else value
+
+    def scene_drawn():
+        v = view()
+        return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
+                and not v.property("natronSceneError"))
+
+    def control():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        top = tabs[0].findChild(QWidget, "sceneTopBar")
+        if top is None:
+            return None
+        found = [w for w in top.findChildren(QWidget) if w.objectName() == VIEW]
+        return hold(found[0]) if found else None
+
+    def uv_button():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == UV_BUTTON]
+        return hold(found[0]) if found else None
+
+    def pick(text):
+        c = control()
+        menu = c.menu() if c is not None else None
+        require(menu is not None, "the view control has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return
+        require(False, "the view control's menu has %s" % text)
+
+    def main_gui():
+        guis = [w for w in widgets_of("Gui") if w.isVisible()]
+        return hold(guis[0]) if guis else None
+
+    def key(k):
+        gui = main_gui()
+        if gui is not None:
+            gui.activateWindow()
+        v = view()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, k)
+        QApplication.processEvents()
+
+    def settle():
+        v = view()
+        if v is not None:
+            v.update()
+        return ("sleep", SETTLE_MS)
+
+    def uv_ready():
+        return (prop("natronSceneUVMode") is True and prop("natronSceneViewMode") == "uv"
+                and prop("natronSceneUVPending") is False)
+
+    def tiles():
+        return [int(t) for t in prop("natronSceneUVTiles", [])]
+
+    def uv_view():
+        value = prop("natronSceneUVView")
+        return [float(n) for n in value] if value else None
+
+    def same_view(a, b):
+        return (a is not None and b is not None and len(a) == len(b)
+                and all(abs(x - y) <= VIEW_TOLERANCE * max(1., abs(x)) for x, y in zip(a, b)))
+
+    def zoom(v, delta):
+        centre = QPointF(v.width() * 0.5, v.height() * 0.5)
+        event = QWheelEvent(centre, v.mapToGlobal(centre), QPoint(0, 0), QPoint(0, delta), Qt.NoButton,
+                            Qt.NoModifier, Qt.NoScrollPhase, False)
+        QApplication.sendEvent(v, event)
+        QApplication.processEvents()
+
+    def render_count():
+        return int(prop("natronSceneRenderCount", 0))
+
+    def bright_pixels(image, origin, left, top, right, bottom, skip=None):
+        """Counts bright pixels of the screen grab in a rectangle of view-local coordinates, clipped to the view."""
+        v = view()
+        left, top = max(int(left), 0), max(int(top), 0)
+        right, bottom = min(int(right), v.width()), min(int(bottom), v.height())
+        count = 0
+        for y in range(top, bottom):
+            for x in range(left, right):
+                if skip is not None and skip[0] <= x < skip[2] and skip[1] <= y < skip[3]:
+                    continue
+                c = image.pixelColor(origin.x() + x, origin.y() + y)
+                if c.red() > BRIGHT and c.green() > BRIGHT and c.blue() > BRIGHT:
+                    count += 1
+        return count
+
+    def tile_rect():
+        """Tile 1001 (u and v in 0..1) in view-local logical pixels as left, top, right, bottom."""
+        v = view()
+        cu, cv, scale = uv_view()
+        left = v.width() * 0.5 + (0. - cu) * scale
+        right = v.width() * 0.5 + (1. - cu) * scale
+        top = v.height() * 0.5 - (1. - cv) * scale
+        bottom = v.height() * 0.5 - (0. - cv) * scale
+        return left, top, right, bottom
+
+    def probe_wireframe(what):
+        v = view()
+        origin = v.mapToGlobal(QPoint(0, 0))
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        left, top, right, bottom = tile_rect()
+        check(right - left > 4 * INSET_PX and bottom - top > 4 * INSET_PX,
+              "%s: tile 1001 is a usable size on screen (%.0f x %.0f)" % (what, right - left, bottom - top))
+        inside = bright_pixels(image, origin, left + INSET_PX, top + INSET_PX, right - INSET_PX, bottom - INSET_PX,
+                               skip=(left, top, left + LABEL_W, top + LABEL_H))
+        check(inside >= MIN_WIRE_PIXELS, "%s: the wireframe colour shows inside tile 1001 (%d pixels)" % (what, inside))
+        width = right - left
+        strips = ((left - width * 0.85, top + INSET_PX, left - INSET_PX, bottom - INSET_PX),
+                  (right + INSET_PX, top + INSET_PX, right + width * 0.85, bottom - INSET_PX))
+        for i, (l, t, r, b) in enumerate(strips):
+            area = max(0, min(int(r), v.width()) - max(int(l), 0)) * max(0, min(int(b), v.height()) - max(int(t), 0))
+            if area < 400:
+                report("NOTE %s: strip %d beside tile 1001 is off screen" % (what, i))
+                continue
+            stray = bright_pixels(image, origin, l, t, r, b)
+            check(stray <= MAX_STRAY_PIXELS, "%s: no wireframe colour beside tile 1001, strip %d (%d pixels)" % (what, i, stray))
+
+    def attribute_menu_texts():
+        button = uv_button()
+        menu = button.menu() if button is not None else None
+        if menu is None:
+            return None
+        hold(menu)
+        menu.aboutToShow.emit()
+        return [a.text().replace("&", "") for a in menu.actions() if a.text()]
+
+    def pick_uv_attribute(name):
+        button = uv_button()
+        menu = button.menu() if button is not None else None
+        require(menu is not None, "the UV Attribute button has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == name:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return
+        require(False, "the UV Attribute menu lists %s" % name)
+
+    def viewer_ready():
+        return gt.viewer_up() or view() is not None
+
+    def steps():
+        require(viewer.connectInput(0, project2), "connect the Viewer to the second GeoUVProject")
+        ok = yield ("until", viewer_ready, STARTUP_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        v = view()
+        require(ok, "the scene view shows the geometry (%r)" % (v.property("natronSceneError") if v else None,))
+        yield settle()
+        check(prop("natronSceneUVMode") is not True, "the view starts in 3D (%r)" % (prop("natronSceneViewMode"),))
+        button = uv_button()
+        check(button is not None and not button.isEnabled(), "the UV Attribute button is disabled in 3D")
+        renders_3d = render_count()
+        check(renders_3d > 0, "the 3D view rendered frames before UV mode (%d)" % renders_3d)
+
+        pick("UV View")
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        check(ok, "UV View shows the uv mode, not pending (%r, %r, %r)"
+              % (prop("natronSceneViewMode"), prop("natronSceneUVMode"), prop("natronSceneUVPending")))
+        require(ok, "the uv read finished")
+        yield settle()
+        check(1001 in tiles(), "tile 1001 is occupied (%r)" % (tiles(),))
+        check(int(prop("natronSceneUVSegments", 0)) > 0, "the wireframe has segments (%r)" % (prop("natronSceneUVSegments"),))
+        check(int(prop("natronSceneUVTriangles", 0)) >= 2 * GRID_FACES * GRID_FACES,
+              "the card's faces are triangles in the uv layout (%r)" % (prop("natronSceneUVTriangles"),))
+        check(len(prop("natronSceneUVMeshes", [])) >= 1,
+              "a uv mesh is read (%r)" % (prop("natronSceneUVMeshes"),))
+        attributes = [str(a) for a in prop("natronSceneUVAttributes", [])]
+        check(len(attributes) >= 2, "the uv attributes list both attributes (%r)" % (attributes,))
+        button = uv_button()
+        check(button is not None and button.isEnabled(), "the UV Attribute button is enabled in UV mode")
+
+        key(Qt.Key_F)
+        yield settle()
+        framed = uv_view()
+        check(framed is not None and framed[2] > 0., "the view reports a centre and scale (%r)" % (framed,))
+        yield settle()
+        probe_wireframe("framed")
+        shot("m735-uv-framed.png")
+
+        base_renders = render_count()
+        param(card, "cardSize").set(2., 2.)
+        yield ("sleep", QUIET_MS)
+        ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        check(ok, "the uv read finishes after an upstream change")
+        yield ("sleep", QUIET_MS)
+        check(render_count() == base_renders,
+              "the 3D render counter does not advance in UV mode (%d, %d)" % (base_renders, render_count()))
+        check(uv_ready(), "the view stays in UV mode after an upstream change (%r)" % (prop("natronSceneViewMode"),))
+        param(card, "cardSize").set(1., 1.)
+        ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        yield ("sleep", QUIET_MS)
+
+        first = str(prop("natronSceneUVAttribute", ""))
+        others = [a for a in attributes if a != first]
+        require(bool(others), "a second uv attribute is listed (current %r, listed %r)" % (first, attributes))
+        texts = attribute_menu_texts()
+        check(texts is not None and others[0] in texts and "Show Points" in texts,
+              "the UV Attribute menu lists the attributes and Show Points (%r)" % (texts,))
+        pick_uv_attribute(others[0])
+        ok = yield ("until", lambda: prop("natronSceneUVAttribute") == others[0] and prop("natronSceneUVPending") is False,
+                    POLL_TIMEOUT_S)
+        check(ok, "the UV Attribute switches to %s (%r)" % (others[0], prop("natronSceneUVAttribute")))
+        check(1001 in tiles(), "tile 1001 is occupied for %s (%r)" % (others[0], tiles()))
+        check(int(prop("natronSceneUVSegments", 0)) > 0, "the wireframe has segments for %s" % others[0])
+        pick_uv_attribute("Show Points")
+        yield settle()
+        check(prop("natronSceneUVPoints") is True, "Show Points turns the points on (%r)" % (prop("natronSceneUVPoints"),))
+        pick_uv_attribute("Show Points")
+        yield settle()
+        check(prop("natronSceneUVPoints") is False, "Show Points turns the points off (%r)" % (prop("natronSceneUVPoints"),))
+
+        zoom(view(), -120)
+        yield settle()
+        zoomed = uv_view()
+        check(zoomed is not None and framed is not None and not same_view(framed, zoomed),
+              "zooming changes the view (%r, %r)" % (framed, zoomed))
+        key(Qt.Key_F)
+        yield settle()
+        check(same_view(framed, uv_view()), "F frames the tiles again (%r, %r)" % (framed, uv_view()))
+        zoom(view(), 120)
+        yield settle()
+        QMetaObject.invokeMethod(view(), "frameUVTiles")
+        QApplication.processEvents()
+        yield settle()
+        check(same_view(framed, uv_view()), "frameUVTiles frames the tiles (%r, %r)" % (framed, uv_view()))
+
+        before_leave = render_count()
+        pick("Free Camera")
+        ok = yield ("until", lambda: prop("natronSceneUVMode") is False and prop("natronSceneViewMode") != "uv", POLL_TIMEOUT_S)
+        check(ok, "Free Camera leaves UV mode (%r)" % (prop("natronSceneViewMode"),))
+        ok = yield ("until", lambda: render_count() > before_leave, POLL_TIMEOUT_S)
+        check(ok, "3D renders again after leaving UV mode (%d, %d)" % (before_leave, render_count()))
+        button = uv_button()
+        check(button is not None and not button.isEnabled(), "the UV Attribute button is disabled again in 3D")
+
+        require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        check(ok, "the USD scene is drawn (%r)" % (prop("natronSceneError"),))
+        if not prop("natronSceneUVMode"):
+            pick("UV View")
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        check(ok, "the USD scene shows in UV mode, not pending (%r)" % (prop("natronSceneViewMode"),))
+        yield settle()
+        meshes = prop("natronSceneUVMeshes", [])
+        check(len(meshes) >= 1, "the USD mesh with st is a uv mesh (%r)" % (meshes,))
+        check(len(tiles()) > 0 and 1001 in tiles(), "the USD mesh occupies tile 1001 (%r)" % (tiles(),))
+        check(int(prop("natronSceneUVSegments", 0)) > 0, "the USD mesh has wireframe segments")
+        yield settle()
+        key(Qt.Key_F)
+        yield settle()
+        probe_wireframe("usd")
+        shot("m735-uv-usd.png")
+
+        require(viewer.connectInput(0, scatter), "connect the Viewer to the GeoScatter")
+        ok = yield ("until", lambda: scene_drawn() and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        check(ok, "the point cloud is drawn without a uv read pending (%r)" % (prop("natronSceneError"),))
+        yield ("sleep", QUIET_MS)
+        check(view() is not None, "the scene view is alive on geometry without uv")
+        check(len(tiles()) == 0, "geometry without uv has no occupied tiles (%r)" % (tiles(),))
+        check(int(prop("natronSceneUVSegments", 0)) == 0, "geometry without uv has no segments (%r)" % (prop("natronSceneUVSegments"),))
+        check(len(prop("natronSceneUVMeshes", [])) == 0, "geometry without uv has no uv meshes (%r)" % (prop("natronSceneUVMeshes"),))
+        check(prop("natronSceneUVMode") is True, "the view stays in UV mode on geometry without uv (%r)" % (prop("natronSceneViewMode"),))
+        shot("m735-uv-none.png")
+
+    run(steps())
+except Exception:
+    try:
+        check(False, "setup error: " + traceback.format_exc())
+        finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

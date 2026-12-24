@@ -2,7 +2,7 @@
 informational dialog or notification opens while USDToGeo and USDRender cook.
 
 Graph: USDRead1 (a scene written to the work dir: the mesh /World/A, a camera /World/Cam, a typeless prim /World/Plain
-that USDToGeo skips and reports) -> USDToGeo1 -> GeoToUSD1 (Scene input from USDRead1) ->
+that USDToGeo with No Traversal skips and reports) -> USDToGeo1 -> GeoToUSD1 (Scene input from USDRead1) ->
 USDRender1; Viewer1 on USDToGeo1, then on USDRender1.
 
 Checks:
@@ -111,6 +111,9 @@ try:
     read.getParam("filename").setValue(scene_path)
     to_geo = make("USDToGeo", 0, 100)
     to_geo.getParam("primPattern").setValue(BAD_PATTERN)
+    # The default Gprims traversal walks past the typeless /World/Plain without reading it, so
+    # only No Traversal takes each matched prim itself and reports the one it cannot read.
+    to_geo.getParam("traversal").setValue(0)
     to_usd = make("GeoToUSD", 0, 200)
     render = make("USDRender", 0, 300)
     viewer = app.getNode("Viewer1")

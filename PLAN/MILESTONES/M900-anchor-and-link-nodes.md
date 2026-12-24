@@ -118,7 +118,7 @@ Existing pieces:
 
 ## Phase 900.2: Node graph
 
-- [ ] M900.P2.T1 — Hidden link edges
+- [x] M900.P2.T1 — Hidden link edges
   - files: `Gui/Edge.cpp`, `Gui/Edge.h`
   - approach:
     - In `Edge::isVisible`, hide the input edge of a Link or LocalLink unless it or its source is selected. When shown for that reason, draw it with a dashed pen: the anchor's colour for a Link, burnt orange for a LocalLink.

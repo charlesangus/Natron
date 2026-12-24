@@ -1,5 +1,8 @@
 ## Pending
 
+- **2026-12-23 · test failure · refs M907 · from natron-executor-4**
+  `Tests/gui/scene_viewer_select.py` fails on main 3c9414dcc5 (fast run in ne4/m906-main-repeats, 3/3) and on M906 - Gate Flakes Round 2 (run 51447638630): "a click in the corner clears the selection (got ['/World/Box'])" and the follow-on "F with nothing selected frames everything". Diagnosis (consultant): after F frames the ball, the Box fills the view's top-left, so the hard-coded `corner = QPoint(2, 2)` (script :193, reused :246) is no longer empty; fix is test-only — pick an empty corner after F (e.g. `QPoint(v.width() - 3, 2)`, or try the four corners and use the first that clicks to `[]`).
+
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle PR CI (run 51439052865, 5885013e61): passed only on retry: NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayLooksTest, USDRenderMoonRayTest (refs M908).
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 7 (run 51442672926, 529f2fa55e): passed only on retry: NatronUtilityRasterPart4, USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41.5 s, refs M908), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (96 s).
 - [ ] 2026-12-23 change-request (natron-executor-4) refs: M1015

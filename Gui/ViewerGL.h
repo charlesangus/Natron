@@ -255,6 +255,8 @@ public:
     void updatePersistentMessage();
     void updatePersistentMessageToWidth(int w);
 
+    void setPersistentMessagesCollapsed(bool collapsed);
+    bool arePersistentMessagesCollapsed() const;
 
     virtual void getViewerFrameRange(int* first, int* last) const OVERRIDE FINAL;
 
@@ -796,6 +798,11 @@ private:
 
     // The height in widget pixels of the banner drawPersistentMessage() draws for the messages held.
     double persistentMessageBannerHeight() const;
+
+    bool isOverPersistentMessageToggle(const QPointF& widgetPos) const;
+    void updatePersistentMessageToggleCursor(const QPointF& widgetPos);
+    // Toggles the banner on a left press over its toggle, accepting the event; false when the press is not for it.
+    bool handlePersistentMessageTogglePress(QMouseEvent* e);
 
     bool isNearByUserRoITopEdge(const RectD & roi,
                                 const QPointF & zoomPos,

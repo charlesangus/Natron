@@ -172,6 +172,7 @@ ViewerGL::Implementation::Implementation(ViewerGL* this_,
     , persistentMessages()
     , persistentMessageType(0)
     , displayPersistentMessage(false)
+    , persistentMessagesCollapsed(appPTR && appPTR->getCurrentSettings() && appPTR->getCurrentSettings()->isViewerMessagesCollapsed())
     , textRenderer()
     , overlayRenderers()
     , overlayRenderersDrawn()

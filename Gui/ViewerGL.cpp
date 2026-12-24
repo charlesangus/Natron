@@ -2394,6 +2394,10 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
         _imp->ms = eMouseStateUndefined;
     }
 
+    if (handlePersistentMessageTogglePress(e)) {
+        return;
+    }
+
     if (isOverColorSpaceInset(e->position())) {
         _imp->colorSpaceViewCapture = true;
         _imp->colorSpaceView->mousePress(e);
@@ -2701,6 +2705,16 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
         return;
     }
 
+    if (_imp->persistentMessageToggleCapture) {
+        if (e->buttons() == Qt::NoButton) {
+            _imp->persistentMessageToggleCapture = false;
+        }
+        updatePersistentMessageToggleCursor(e->position());
+        e->accept();
+
+        return;
+    }
+
     if (_imp->colorSpaceViewCapture) {
         if (e->buttons() == Qt::NoButton) {
             _imp->colorSpaceViewCapture = false;
@@ -2822,11 +2836,24 @@ ViewerGL::mouseMoveEvent(QMouseEvent* e)
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
         probe->noteInputEvent();
     }
+    if (_imp->persistentMessageToggleCapture) {
+        e->accept();
+
+        return;
+    }
     if (_imp->colorSpaceViewCapture && _imp->colorSpaceView) {
         _imp->colorSpaceView->mouseMove(e);
         e->accept();
 
         return;
+    }
+    if (e->buttons() == Qt::NoButton) {
+        updatePersistentMessageToggleCursor(e->position());
+        if (_imp->persistentMessageToggleCursorShown) {
+            e->accept();
+
+            return;
+        }
     }
     if ( !penMotionInternal(e->position().x(), e->position().y(), /*pressure=*/ 1., currentTimeForEvent(e), e) ) {
         QOpenGLWidget::mouseMoveEvent(e);
@@ -2841,6 +2868,12 @@ ViewerGL::tabletEvent(QTabletEvent* e)
     }
     if (_imp->colorSpaceViewCapture || isOverColorSpaceInset(e->position())) {
         // Ignored, the event comes back as a mouse event, which the colour space view handles.
+        e->ignore();
+
+        return;
+    }
+    if (_imp->persistentMessageToggleCapture || (((e->type() == QEvent::TabletPress) || (e->buttons() == Qt::NoButton)) && isOverPersistentMessageToggle(e->position()))) {
+        // Ignored, the event comes back as a mouse event, which toggles the banner.
         e->ignore();
 
         return;
@@ -3287,6 +3320,9 @@ ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
     _imp->viewerTab->cancelHeldPenForPress();
     if (_imp->ms == eMouseStateHeldForOverlayMap) {
         _imp->ms = eMouseStateUndefined;
+    }
+    if (handlePersistentMessageTogglePress(e)) {
+        return;
     }
     if (isOverColorSpaceInset(e->position())) {
         e->accept();
@@ -4051,6 +4087,9 @@ ViewerGL::leaveEvent(QEvent* e)
     }
     _imp->infoViewer[0]->hideMouseInfo();
     _imp->infoViewer[1]->hideMouseInfo();
+    if (!_imp->persistentMessageToggleCapture) {
+        updatePersistentMessageToggleCursor(QPointF(-1., -1.));
+    }
     QOpenGLWidget::leaveEvent(e);
 }
 
@@ -4288,7 +4327,8 @@ ViewerGL::updatePersistentMessageToWidth(int w)
 
     _imp->persistentMessages.clear();
     QStringList allMessages;
-    bool allWarnings = true;
+    int warningCount = 0;
+    int errorCount = 0;
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         QString mess;
         int nType = 0;
@@ -4297,27 +4337,118 @@ ViewerGL::updatePersistentMessageToWidth(int w)
             continue;
         }
         allMessages.append(mess);
-        if (nType != 2) {
-            allWarnings = false;
+        if (nType == 2) {
+            ++warningCount;
+        } else {
+            ++errorCount;
         }
     }
-    _imp->persistentMessageType = allMessages.isEmpty() ? 0 : (allWarnings ? 2 : 1);
+    _imp->persistentMessageType = allMessages.isEmpty() ? 0 : (errorCount == 0 ? 2 : 1);
     setProperty("natronPersistentMessages", QVariant(allMessages));
 
     assert(_imp->_textFont);
     QFontMetrics fm(*_imp->_textFont);
+    const double ratio = _imp->_screenPixelRatio;
+    const int textWidth = (int)(ratio * (w - PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS));
+    const double rowHeight = fm.height() / ratio + 10;
+    _imp->persistentMessageToggleRect = QRect();
 
-    for (int i = 0; i < allMessages.size(); ++i) {
-        QStringList wordWrapped = wordWrap( fm, allMessages[i],
-                                           _imp->_screenPixelRatio * (w - PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS) );
-        for (int j = 0; j < wordWrapped.size(); ++j) {
-            _imp->persistentMessages.push_back(wordWrapped[j]);
+    if (_imp->persistentMessagesCollapsed && !allMessages.isEmpty()) {
+        QStringList counts;
+        if (warningCount > 0) {
+            counts.push_back(warningCount == 1 ? tr("1 warning") : tr("%1 warnings").arg(warningCount));
+        }
+        if (errorCount > 0) {
+            counts.push_back(errorCount == 1 ? tr("1 error") : tr("%1 errors").arg(errorCount));
+        }
+        const QString countsText = counts.join(QString::fromUtf8(", "));
+        const QString separator = QString::fromUtf8(" ") + QChar(0x2014) + QString::fromUtf8(" ");
+        const QString chevron = QString::fromUtf8(" ") + QChar(0x25B8);
+        const QString firstLine = allMessages.front().section(QLatin1Char('\n'), 0, 0).trimmed();
+        // The counts and the chevron are never elided; only the message gives way on a narrow viewer.
+        const int messageWidth = textWidth - fm.horizontalAdvance(countsText + separator + chevron);
+        const QString elided = messageWidth > 0 ? fm.elidedText(firstLine, Qt::ElideRight, messageWidth) : QString();
+        _imp->persistentMessages.push_back(elided.isEmpty() ? countsText + chevron : countsText + separator + elided + chevron);
+        _imp->persistentMessageToggleRect = QRect(0, 0, width(), (int)std::ceil(rowHeight));
+    } else {
+        const QString chevron = QString::fromUtf8(" ") + QChar(0x25BE);
+        const int chevronWidth = fm.horizontalAdvance(chevron);
+        for (int i = 0; i < allMessages.size(); ++i) {
+            // The first message wraps short enough for the chevron to fit at the end of its first row.
+            QStringList wordWrapped = wordWrap(fm, allMessages[i], i == 0 ? std::max(1, textWidth - chevronWidth) : textWidth);
+            for (int j = 0; j < wordWrapped.size(); ++j) {
+                if (_imp->persistentMessages.isEmpty()) {
+                    const double chevronLeft = PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + fm.horizontalAdvance(wordWrapped[j]) / ratio;
+                    const double chevronRight = PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS + fm.horizontalAdvance(wordWrapped[j] + chevron) / ratio;
+                    // Padded: the glyph alone is too small a target.
+                    const double padding = 6.;
+                    _imp->persistentMessageToggleRect = QRectF(chevronLeft - padding, 0., chevronRight - chevronLeft + 2 * padding, rowHeight).toAlignedRect();
+                    _imp->persistentMessages.push_back(wordWrapped[j] + chevron);
+                } else {
+                    _imp->persistentMessages.push_back(wordWrapped[j]);
+                }
+            }
         }
     }
 
     _imp->displayPersistentMessage = !_imp->persistentMessages.isEmpty();
     update();
 } // ViewerGL::updatePersistentMessageToWidth
+
+void
+ViewerGL::setPersistentMessagesCollapsed(bool collapsed)
+{
+    if (_imp->persistentMessagesCollapsed == collapsed) {
+        return;
+    }
+    _imp->persistentMessagesCollapsed = collapsed;
+    updatePersistentMessage();
+}
+
+bool
+ViewerGL::arePersistentMessagesCollapsed() const
+{
+    return _imp->persistentMessagesCollapsed;
+}
+
+bool
+ViewerGL::isOverPersistentMessageToggle(const QPointF& widgetPos) const
+{
+    return _imp->displayPersistentMessage && QRectF(_imp->persistentMessageToggleRect).contains(widgetPos);
+}
+
+bool
+ViewerGL::handlePersistentMessageTogglePress(QMouseEvent* e)
+{
+    if ((e->button() != Qt::LeftButton) || (e->buttons() != Qt::LeftButton) || (e->modifiers() & Qt::MetaModifier) || !isOverPersistentMessageToggle(e->position())) {
+        return false;
+    }
+    _imp->persistentMessageToggleCapture = true;
+    setPersistentMessagesCollapsed(!_imp->persistentMessagesCollapsed);
+    updatePersistentMessageToggleCursor(e->position());
+    e->accept();
+
+    return true;
+}
+
+void
+ViewerGL::updatePersistentMessageToggleCursor(const QPointF& widgetPos)
+{
+    const bool over = isOverPersistentMessageToggle(widgetPos);
+    if (over == _imp->persistentMessageToggleCursorShown) {
+        return;
+    }
+    if (over) {
+        _imp->hadCursorBeforeToggleHover = testAttribute(Qt::WA_SetCursor);
+        _imp->cursorBeforeToggleHover = cursor();
+        setCursor(QCursor(Qt::PointingHandCursor));
+    } else if (_imp->hadCursorBeforeToggleHover) {
+        setCursor(_imp->cursorBeforeToggleHover);
+    } else {
+        unsetCursor();
+    }
+    _imp->persistentMessageToggleCursorShown = over;
+}
 
 void
 ViewerGL::updatePersistentMessage()

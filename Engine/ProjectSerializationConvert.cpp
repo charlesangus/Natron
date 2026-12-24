@@ -69,6 +69,9 @@ nodeToSerialization(const NodePtr& node)
     Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
 
     node->toSerialization(serialization.get());
+    if (serialization->pluginID.empty()) {
+        return Serialization::NodeSerializationPtr();
+    }
 
     return serialization;
 }
@@ -139,7 +142,12 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     assert(serialization);
     *serialization = Serialization::NodeSerialization();
 
-    EffectInstancePtr effect = getEffectInstance();
+    // Saving runs off the main thread, so it can meet a node still being created or already torn
+    // down. Such a node is left with an empty serialization, which callers drop.
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
 
     // A placeholder writes back the node it stands in for. Only what the user can change on the
     // placeholder itself comes from the live node: its names and its connections.
@@ -147,11 +155,12 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     const Serialization::NodeSerializationPtr stored = placeholder ? placeholder->getStoredSerialization() : Serialization::NodeSerializationPtr();
     if (stored) {
         *serialization = *deepCopyNodeSerialization(*stored);
-        serialization->label = getLabel_mt_safe();
         serialization->scriptName = getScriptName_mt_safe();
         serialization->knobsAge = 0;
         serialization->cacheID = getCacheID();
         serialization->id = getNodeId();
+        serialization->origin.templateKey = getOriginTemplate();
+        serialization->origin.nodeId = getOriginNode();
         serialization->inputs.clear();
         if (serializeInputs) {
             getInputNames(serialization->inputs);
@@ -163,7 +172,7 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         return;
     }
 
-    if (isOpenFXNode()) {
+    if (effect->isOpenFX()) {
         OfxEffectInstance* ofxEffect = dynamic_cast<OfxEffectInstance*>(effect.get());
         assert(ofxEffect);
         if (ofxEffect) {
@@ -199,10 +208,11 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
 
     // Kept in the file format but no longer meaningful, so it is always written as 0.
     serialization->knobsAge = 0;
-    serialization->label = getLabel_mt_safe();
     serialization->scriptName = getScriptName_mt_safe();
     serialization->cacheID = getCacheID();
     serialization->id = getNodeId();
+    serialization->origin.templateKey = getOriginTemplate();
+    serialization->origin.nodeId = getOriginNode();
     serialization->pluginID = getPluginID();
 
     if (!hasPyPlugBeenEdited()) {
@@ -234,13 +244,15 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         serialization->viewerBars = viewer->getViewerBars();
     }
 
-    NodeGroup* isGroupNode = isEffectGroup();
+    NodeGroup* isGroupNode = dynamic_cast<NodeGroup*>(effect.get());
     if (isGroupNode) {
         NodesList groupNodes;
         isGroupNode->getActiveNodes(&groupNodes);
         for (NodesList::const_iterator it = groupNodes.begin(); it != groupNodes.end(); ++it) {
             if ((*it)->isPartOfProject()) {
-                serialization->children.push_back(nodeToSerialization(*it));
+                if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                    serialization->children.push_back(child);
+                }
             }
         }
     }
@@ -257,7 +269,9 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         for (NodesList::const_iterator it = multiInstanceChildren.begin(); it != multiInstanceChildren.end(); ++it) {
             assert((*it)->getParentMultiInstance());
             if ((*it)->isActivated()) {
-                serialization->children.push_back(nodeToSerialization(*it));
+                if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                    serialization->children.push_back(child);
+                }
             }
         }
     }
@@ -273,7 +287,9 @@ NodeCollection::nodesToSerialization(Serialization::NodeCollectionSerialization*
     getActiveNodes(&nodes);
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if (!(*it)->getParentMultiInstance() && (*it)->isPartOfProject()) {
-            serialization->nodes.push_back(nodeToSerialization(*it));
+            if (Serialization::NodeSerializationPtr child = nodeToSerialization(*it)) {
+                serialization->nodes.push_back(child);
+            }
         }
     }
 }
@@ -308,6 +324,11 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
     serialization->projectId = getProjectId();
 
     nodesToSerialization(&serialization->nodes);
+    {
+        QMutexLocker k(&_imp->mergeStateMutex);
+        serialization->templates = _imp->templateImports;
+        serialization->mergeConflicts = _imp->mergeConflicts;
+    }
 
     std::list<Format> additionalFormats;
     getAdditionalFormats(&additionalFormats);
@@ -425,6 +446,13 @@ ProjectPrivate::restoreFromSerialization(const Serialization::ProjectSerializati
     if (!serialization.projectId.empty()) {
         projectId = serialization.projectId;
     }
+    {
+        QMutexLocker k(&mergeStateMutex);
+        templateImports = serialization.templates;
+        mergeConflicts = serialization.mergeConflicts;
+    }
+    Q_EMIT _publicInterface->templateImportsChanged();
+    Q_EMIT _publicInterface->mergeConflictsChanged();
 
     std::list<Format> serializedAdditionalFormats;
     int serializedAutomaticFormat = -1;

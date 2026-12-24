@@ -1337,7 +1337,11 @@ MultiInstancePanel::onItemDataChanged(TableItem* item)
     const std::vector<KnobIPtr> & knobs = node->getKnobs();
 
     if (modelIndex.column() == COL_SCRIPT_NAME) {
-        node->setLabel( data.toString().toStdString() );
+        try {
+            node->setScriptName(data.toString().toStdString());
+        } catch (const std::exception& e) {
+            Notifications::error(node->getScriptName_mt_safe(), e.what());
+        }
     }
 
     int instanceSpecificIndex = COL_FIRST_KNOB;
@@ -1902,7 +1906,7 @@ TrackerPanelV1::onAverageTracksButtonClicked()
 
     getSelectedInstances(&selectedInstances);
     if ( selectedInstances.empty() ) {
-        Dialogs::warningDialog( tr("Average").toStdString(), tr("No tracks selected").toStdString() );
+        Notifications::warning(tr("Average").toStdString(), tr("No tracks selected").toStdString());
 
         return;
     }
@@ -2036,7 +2040,7 @@ TrackerPanelPrivateV1::getTrackInstancesForButton(std::vector<KnobButton*>* trac
 
     publicInterface->getSelectedInstances(&selectedInstances);
     if ( selectedInstances.empty() ) {
-        Dialogs::warningDialog( tr("Tracker").toStdString(), tr("You must select something to track first").toStdString() );
+        Notifications::warning(tr("Tracker").toStdString(), tr("You must select something to track first").toStdString());
 
         return false;
     }
@@ -2064,7 +2068,7 @@ TrackerPanelPrivateV1::getTrackInstancesForButton(std::vector<KnobButton*>* trac
 bool
 TrackerPanelV1::trackBackward(ViewerInstance* /*viewer*/)
 {
-    Dialogs::errorDialog( tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString() );
+    Notifications::error(tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString());
 
     return false;
 #if 0
@@ -2090,7 +2094,7 @@ TrackerPanelV1::trackBackward(ViewerInstance* /*viewer*/)
 bool
 TrackerPanelV1::trackForward(ViewerInstance* /*viewer*/)
 {
-    Dialogs::errorDialog( tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString() );
+    Notifications::error(tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString());
 
     return false;
 #if 0
@@ -2129,7 +2133,7 @@ TrackerPanelV1::isTracking() const
 bool
 TrackerPanelV1::trackPrevious(ViewerInstance* /*viewer*/)
 {
-    Dialogs::errorDialog( tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString() );
+    Notifications::error(tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString());
 
     return false;
 #if 0
@@ -2137,7 +2141,7 @@ TrackerPanelV1::trackPrevious(ViewerInstance* /*viewer*/)
 
     getSelectedInstances(&selectedInstances);
     if ( selectedInstances.empty() ) {
-        Dialogs::warningDialog( tr("Tracker").toStdString(), tr("You must select something to track first").toStdString() );
+        Notifications::warning( tr("Tracker").toStdString(), tr("You must select something to track first").toStdString() );
 
         return false;
     }
@@ -2159,7 +2163,7 @@ TrackerPanelV1::trackPrevious(ViewerInstance* /*viewer*/)
 bool
 TrackerPanelV1::trackNext(ViewerInstance* /*viewer*/)
 {
-    Dialogs::errorDialog( tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString() );
+    Notifications::error(tr("Tracker").toStdString(), tr("TrackerPM is now depecrated and can only be used to retrieve animation tracked from older projects, please use the Tracker node from now on.").toStdString());
 
     return false;
 #if 0
@@ -2167,7 +2171,7 @@ TrackerPanelV1::trackNext(ViewerInstance* /*viewer*/)
 
     getSelectedInstances(&selectedInstances);
     if ( selectedInstances.empty() ) {
-        Dialogs::warningDialog( tr("Tracker").toStdString(), tr("You must select something to track first").toStdString() );
+        Notifications::warning( tr("Tracker").toStdString(), tr("You must select something to track first").toStdString() );
 
         return false;
     }
@@ -2322,8 +2326,8 @@ TrackerPanelPrivateV1::createCornerPinFromSelection(const std::list<Node*> & sel
                                                     bool invert)
 {
     if ( (selection.size() > 4) || selection.empty() ) {
-        Dialogs::errorDialog( tr("Export").toStdString(),
-                              tr("Export to corner pin needs between 1 and 4 selected tracks.").toStdString() );
+        Notifications::error(tr("Export").toStdString(),
+                             tr("Export to corner pin needs between 1 and 4 selected tracks.").toStdString());
 
         return;
     }

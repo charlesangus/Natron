@@ -77,6 +77,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiGLRequirements.h"
 #include "Gui/HydraGLContextQt.h"
 #include "Gui/KnobGuiFactory.h"
+#include "Gui/MainThreadEventProbe.h"
 #include "Gui/NodeCreationTrace.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
@@ -250,6 +251,7 @@ public:
     bool notify(QObject* receiver, QEvent* e) OVERRIDE
     {
         NodeCreationTrace::EventScope trace(receiver, e);
+        MainThreadEventProbe::Scope probe(receiver, e);
 
         return QApplication::notify(receiver, e);
     }
@@ -1035,6 +1037,7 @@ GuiApplicationManager::populateShortcuts()
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DAddToSelection, kShortcutDescMouseViewer3DAddToSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DToggleSelection, kShortcutDescMouseViewer3DToggleSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DMarquee, kShortcutDescMouseViewer3DMarquee, eMouseGestureDrag, preset);
+        _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DSetCloneSource, kShortcutDescMouseViewer3DSetCloneSource, eMouseGestureClick, preset);
         for (const Viewer3DKeyBinding& b : getViewer3DDefaultKeyBindings()) {
             if (b.altKey) {
                 registerKeybind2(kShortcutGroupViewer3D, b.actionID, b.description, b.modifiers, b.key, b.altModifiers, b.altKey);
@@ -1100,6 +1103,10 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD, Qt::NoModifier, (Qt::Key)0);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry, Qt::NoModifier, (Qt::Key)0);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFrameNodes, kShortcutDescActionGraphFrameNodes, Qt::NoModifier, Qt::Key_F);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict, kShortcutDescActionGraphNextMergeConflict, Qt::AltModifier, Qt::Key_Down);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousMergeConflict, kShortcutDescActionGraphPreviousMergeConflict, Qt::AltModifier, Qt::Key_Up);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNextComparisonChange, kShortcutDescActionGraphNextComparisonChange, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Down);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousComparisonChange, kShortcutDescActionGraphPreviousComparisonChange, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Up);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphShowCacheSize, kShortcutDescActionGraphShowCacheSize, Qt::NoModifier, (Qt::Key)0);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindNode, kShortcutDescActionGraphFindNode, Qt::ControlModifier, Qt::Key_F);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateNode, kShortcutDescActionGraphCreateNode, Qt::NoModifier, Qt::Key_Tab);

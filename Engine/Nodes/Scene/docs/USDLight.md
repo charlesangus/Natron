@@ -20,6 +20,13 @@ resolves. When it does not resolve, the node sets a persistent warning naming th
 path and the light renders untextured; the warning clears once the path resolves
 or the type changes.
 
+Caustics, off by default, authors `inputs:cycles:light:use_caustics` true when on,
+and nothing when off. Only Cycles reads it: the light then produces caustics
+(manifold next-event estimation) through objects set as Caustics Caster onto
+objects set as Caustics Receiver, which USDRenderGeometrySettings authors. Cycles
+renders no caustics unless the scene has a caustics light, a caster and a
+receiver. The knob does not animate.
+
 The transform knobs, animation and prim path rules are those of USDCamera.
 
 Tolerance: none recorded.

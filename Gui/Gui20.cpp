@@ -242,7 +242,7 @@ Gui::loadStyleSheet()
             qApp->setStyleSheet(content);
         }
     } else {
-        Dialogs::errorDialog( tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString() );
+        Notifications::error(tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString());
     }
 } // Gui::loadStyleSheet
 
@@ -1043,7 +1043,7 @@ Gui::openProjectInternal(const std::string & absoluteFileName,
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(absoluteFileName.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Open Project").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Open Project").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }
@@ -1330,7 +1330,7 @@ Gui::hostLiveSession()
     dialog.rememberChoices();
     QString error;
     if (!app->hostLiveSession(dialog.getBindAddress(), dialog.getPort(), dialog.getDisplayName(), &error)) {
-        Dialogs::errorDialog(tr("Host Live Session").toStdString(), error.toStdString());
+        Notifications::error(tr("Host Live Session").toStdString(), error.toStdString());
     }
 }
 

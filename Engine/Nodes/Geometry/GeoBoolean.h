@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOBOOLEAN "GeoBoolean"
@@ -252,10 +253,10 @@ private:
     void updateVisibility();
     GeoBooleanParams readParams(double time, ViewSpec view) const;
 
-    KnobStringWPtr _aGroup;
+    GeoGroupKnobs _aGroup;
     KnobChoiceWPtr _aTreatAs;
     KnobBoolWPtr _aResolveSelfIntersections;
-    KnobStringWPtr _bGroup;
+    GeoGroupKnobs _bGroup;
     KnobChoiceWPtr _bTreatAs;
     KnobBoolWPtr _bResolveSelfIntersections;
 

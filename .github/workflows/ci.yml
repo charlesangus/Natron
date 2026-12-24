@@ -16,8 +16,8 @@ on:
 concurrency:
   # Only PR runs share a group, so a newer push supersedes an older one.
   # Every other run gets a group of its own: a shared group holds just one
-  # pending run and silently replaces it, which would drop a merge to main
-  # from beta-release.yml's workflow_run trigger and skip its beta.
+  # pending run and silently replaces it, which would drop the run for a
+  # merge to main.
   group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -300,8 +300,8 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Saved release entries are ~2.0 GB (nightly.yml uses the same cap and
-      # the same key family), so 3G matches the debug job. Only main pushes
+      # Saved release entries are ~2.0 GB (release.yml uses the same cap and
+      # restores this family), so 3G matches the debug job. Only main pushes
       # save one (see Save ccache), so this family holds one entry beside
       # the debug ones and stays inside the 10 GB per-repository quota.
       CCACHE_MAXSIZE: 3G
@@ -317,7 +317,7 @@ jobs:
           submodules: recursive
 
       # Same key scheme as the debug job's ccache, in the release family that
-      # nightly.yml also writes: the branch's last entry, then main's.
+      # release.yml restores: the branch's last entry, then main's.
       - name: Order ccache restore keys
         id: ccache_keys
         env:

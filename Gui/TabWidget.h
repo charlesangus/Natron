@@ -310,6 +310,8 @@ public Q_SLOTS:
 
     void moveProgressPanelHere();
 
+    void moveMessagesPanelHere();
+
     void moveSceneGraphHere();
 
     void newSceneGraphHere();
@@ -384,9 +386,9 @@ private:
      * @brief Deletes container and move the other split (the one that is not this) to the parent of container.
      * If the parent container is a splitter then we will insert it instead of the container.
      * Otherwise if the parent is a floating window we will insert it as embedded widget of the window.
+     * otherSplit is the container's child that survives; this need no longer be in the container.
      **/
-    void closeSplitterAndMoveOtherSplitToParent(Splitter* container);
-
+    void closeSplitterAndMoveOtherSplitToParent(Splitter* container, QWidget* otherSplit);
 
     std::unique_ptr<TabWidgetPrivate> _imp;
 };

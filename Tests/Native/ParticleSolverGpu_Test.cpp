@@ -57,6 +57,7 @@
 #include "Tests/BaseTest.h"
 #include "Tests/CacheMemoryPressureGuard.h"
 #include "Tests/Native/NativeGpuParity.h"
+#include "Tests/Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -76,12 +77,17 @@
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelNodeLibrary.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Particles/ParticleAttract.h"
 #include "Engine/Nodes/Particles/ParticleAxisForce.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
@@ -92,6 +98,7 @@
 #include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleNoise.h"
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
@@ -2155,6 +2162,115 @@ protected:
         return node;
     }
 
+    NodePtr kernelGraph()
+    {
+        NodePtr node = createShaderNode(getApp(), PLUGINID_NATRON_PARTICLEKERNELGRAPH, getApp()->getProject());
+
+        EXPECT_TRUE(node != NULL);
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    static NodeGroupPtr groupOf(const NodePtr& node)
+    {
+        return node ? std::dynamic_pointer_cast<NodeGroup>(node->getEffectInstance()) : NodeGroupPtr();
+    }
+
+    static NetworkNode* networkOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    NodePtr createInner(const NodePtr& graph,
+                        const std::string& pluginId)
+    {
+        const NodeGroupPtr group = groupOf(graph);
+
+        return group ? createShaderNode(getApp(), pluginId, group) : NodePtr();
+    }
+
+    static NodePtr graphOutput(const NodePtr& graph)
+    {
+        const std::string pluginId = kernelContextPluginId(ParticleKernelContext::instance(), KernelContextPlugin::Output);
+        const NodeGroupPtr group = groupOf(graph);
+        if (group) {
+            for (const NodePtr& node : group->getNodes()) {
+                if (node->getPluginID() == pluginId) {
+                    return node;
+                }
+            }
+        }
+
+        return NodePtr();
+    }
+
+    // Connects port of downstream to output of upstream.
+    static bool connectPortTo(const NodePtr& downstream,
+                              const std::string& port,
+                              const NodePtr& upstream,
+                              const std::string& output)
+    {
+        NetworkNode* effect = networkOf(downstream);
+        if (!effect) {
+            return false;
+        }
+        const std::vector<std::string> ports = effect->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+        return (it != ports.end()) && effect->connectPort((int)(it - ports.begin()), upstream, output);
+    }
+
+    static void chooseAttribute(const NodePtr& node,
+                                const char* attribute,
+                                const std::string& id)
+    {
+        NetworkNode* effect = networkOf(node);
+        ASSERT_TRUE(effect != nullptr);
+        const KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(effect->getAttributeKnob(attribute));
+        ASSERT_TRUE(knob != NULL) << attribute;
+        const std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();
+        const std::vector<ChoiceOption>::const_iterator it = std::find_if(entries.begin(), entries.end(), [&id](const ChoiceOption& entry) { return entry.id == id; });
+        ASSERT_TRUE(it != entries.end()) << id;
+        knob->setValue((int)(it - entries.begin()));
+    }
+
+    /**
+     * @brief A Particle Kernel Graph whose force is Input 0's force plus the value output of a node
+     * of pluginId, with its position port fed by Input 0's P; null on any failure.
+     **/
+    NodePtr graphAddingToForce(const std::string& pluginId,
+                               const std::string& signature = std::string())
+    {
+        const NodePtr graph = kernelGraph();
+        if (!graph) {
+            return NodePtr();
+        }
+        const NodePtr input = groupOf(graph)->getGroupInputNode(0);
+        const NodePtr output = graphOutput(graph);
+        const NodePtr field = createInner(graph, pluginId);
+        const NodePtr sum = createInner(graph, "kernel_Add");
+        if (!input || !output || !field || !sum) {
+            return NodePtr();
+        }
+        if (!signature.empty()) {
+            chooseAttribute(field, kKernelNodeParamSignature, signature);
+        }
+        chooseAttribute(sum, kKernelNodeParamSignature, "vector");
+        if (::testing::Test::HasFatalFailure()) {
+            return NodePtr();
+        }
+        if (!connectPortTo(field, "position", input, "P") || !connectPortTo(sum, "input1", input, kGeoParticleAttrForce)
+            || !networkOf(sum)->showPort("input2") || !connectPortTo(sum, "input2", field, "value")
+            || !connectPortTo(output, kGeoParticleAttrForce, sum, "sum")) {
+            return NodePtr();
+        }
+
+        return graph;
+    }
+
     /**
      * @brief No particles -> ParticleSolverBegin -> ParticleEmit on a grid -> middle, if given ->
      * ParticleForce with its default gravity -> last, if given -> ParticleSolverEnd.
@@ -2525,6 +2641,215 @@ TEST_F(ParticleSolverGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
     EXPECT_TRUE(message.contains(QString::fromUtf8(wrangle->getFullyQualifiedName().c_str()))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("loops run on the CPU"))) << message.toStdString();
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AGraphAddingNoiseToForceMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    const NodePtr graph = graphAddingToForce("kernel_Noise", "vector_to_vector");
+    ASSERT_TRUE(graph != NULL);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, graph);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AGraphReadingInputOneMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    const NodePtr graph = kernelGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodeGroupPtr group = groupOf(graph);
+    ASSERT_TRUE(group != NULL);
+    const NodePtr input = group->getGroupInputNode(0);
+    const NodePtr second = group->getGroupInputNode(1);
+    const NodePtr output = graphOutput(graph);
+    const NodePtr sum = createInner(graph, "kernel_Add");
+    ASSERT_TRUE(input != NULL);
+    ASSERT_TRUE(second != NULL);
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(sum != NULL);
+    chooseAttribute(sum, kKernelNodeParamSignature, "vector");
+    ASSERT_TRUE(connectPortTo(sum, "input1", input, kGeoParticleAttrForce));
+    ASSERT_TRUE(networkOf(sum)->showPort("input2"));
+    ASSERT_TRUE(connectPortTo(sum, "input2", second, "P"));
+    ASSERT_TRUE(connectPortTo(output, kGeoParticleAttrForce, sum, "sum"));
+    const NodePtr targets = primitive(eGeoShapeSphere);
+    ASSERT_TRUE(targets != NULL);
+    connectNodes(targets, graph, 1, true);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, graph);
+#endif
+}
+
+/*
+ * Read Attribute heat, which the particles lack, -> Write Attribute warmth. Before any cook of the
+ * graph its GPU compile is of code reading heat, while the particles call for the default: the first
+ * frame must run on the CPU rather than compile while recording, and the next ones on the GPU.
+ */
+TEST_F(ParticleSolverGpuGraphTest, AGraphReadingAMissingAttributeWaitsForItsCompile)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    const NodePtr graph = kernelGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr read = createInner(graph, PLUGINID_KERNEL_READATTRIBUTE);
+    const NodePtr write = createInner(graph, PLUGINID_KERNEL_WRITEATTRIBUTE);
+    ASSERT_TRUE(read != NULL);
+    ASSERT_TRUE(write != NULL);
+    const KnobStringPtr readName = std::dynamic_pointer_cast<KnobString>(networkOf(read)->getAttributeKnob(kKernelContextNodeParamName));
+    const KnobStringPtr writeName = std::dynamic_pointer_cast<KnobString>(networkOf(write)->getAttributeKnob(kKernelContextNodeParamName));
+    const KnobDoublePtr fallback = std::dynamic_pointer_cast<KnobDouble>(networkOf(read)->getAttributeKnob(kKernelReadAttributeParamDefaultValue));
+    ASSERT_TRUE(readName != NULL);
+    ASSERT_TRUE(writeName != NULL);
+    ASSERT_TRUE(fallback != NULL);
+    readName->setValue(std::string("heat"));
+    writeName->setValue(std::string("warmth"));
+    chooseAttribute(read, kKernelContextNodeParamType, "float");
+    chooseAttribute(write, kKernelContextNodeParamType, "float");
+    fallback->setValue(2.5);
+    ASSERT_TRUE(connectPortTo(write, kKernelWriteAttributeValuePort, read, kKernelValueOutput));
+
+    NodePtr sim = sourceAndGravity(graph);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    const int first = 2;
+    const int last = 8;
+
+    std::vector<GeoDetail> gpuFrames;
+    std::uint64_t gpuSolved = 0;
+    {
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        for (int frame = first; frame <= last; ++frame) {
+            const std::string what = "frame " + std::to_string(frame);
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << what << ": " << error;
+            ASSERT_TRUE(result != NULL) << what;
+            gpuFrames.push_back(defragmented(*result));
+            if (frame == first) {
+                EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+                QString message;
+                int type = -1;
+                sim->getPersistentMessage(&message, &type, false);
+                EXPECT_EQ((int)eMessageTypeInfo, type);
+                EXPECT_TRUE(message.contains(QString::fromUtf8(graph->getFullyQualifiedName().c_str()))) << message.toStdString();
+                EXPECT_TRUE(message.contains(QString::fromUtf8("not compiled for the GPU yet"))) << message.toStdString();
+            }
+        }
+        gpuSolved = end->getGpuSolvedFrameCount();
+        EXPECT_EQ((std::uint64_t)(last - first), gpuSolved);
+    }
+
+    const GeoDetail& lastFrame = gpuFrames.back();
+    const GeoAttribute* warmth = lastFrame.findAttribute(eGeoAttribClassPoint, "warmth");
+    ASSERT_TRUE(warmth != nullptr);
+    ASSERT_GT(lastFrame.pointCount(), (GeoIndex)0);
+    for (std::size_t i = 0; i < (std::size_t)lastFrame.pointCount(); ++i) {
+        EXPECT_EQ(2.5f, warmth->get<float>(i)) << i;
+    }
+
+    end->resetSimulation();
+    for (int frame = first; frame <= last; ++frame) {
+        const std::string what = "frame " + std::to_string(frame);
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << what << ": " << error;
+        ASSERT_TRUE(result != NULL) << what;
+        const GeoDetail cpu = defragmented(*result);
+        const GeoDetail& got = gpuFrames[(std::size_t)(frame - first)];
+        EXPECT_TRUE(pointAttributeNames(cpu) == pointAttributeNames(got)) << what;
+        expectSameParticles(cpu, got, what);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+    EXPECT_EQ(gpuSolved, end->getGpuSolvedFrameCount());
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AGraphWithALoopRunsTheBlockOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    const NodePtr graph = kernelGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr input = groupOf(graph)->getGroupInputNode(0);
+    const NodePtr output = graphOutput(graph);
+    const NodePtr begin = createInner(graph, PLUGINID_KERNEL_FORLOOPBEGIN);
+    const NodePtr end = createInner(graph, PLUGINID_KERNEL_FORLOOPEND);
+    ASSERT_TRUE(input != NULL);
+    ASSERT_TRUE(output != NULL);
+    ASSERT_TRUE(begin != NULL);
+    ASSERT_TRUE(end != NULL);
+    for (const NodePtr& block : { begin, end }) {
+        const KnobStringPtr values = std::dynamic_pointer_cast<KnobString>(networkOf(block)->getAttributeKnob(kKernelBlockParamValues));
+        ASSERT_TRUE(values != NULL);
+        values->setValue(std::string("vector p"));
+    }
+    ASSERT_TRUE(connectPortTo(begin, "p", input, kGeoParticleAttrForce));
+    ASSERT_TRUE(connectPortTo(end, kKernelBlockBeginPort, begin, kKernelBlockOutput));
+    ASSERT_TRUE(connectPortTo(end, "p", begin, "p"));
+    ASSERT_TRUE(connectPortTo(output, kGeoParticleAttrForce, end, "p"));
+    NodePtr sim = sourceAndGravity(graph);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> solverEnd = solver(sim);
+    ASSERT_TRUE(solverEnd != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_EQ(0u, solverEnd->getGpuSolvedFrameCount());
+
+    QString message;
+    int type = -1;
+    sim->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(graph->getFullyQualifiedName().c_str()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("loops run on the CPU"))) << message.toStdString();
+#endif
+}
+
+// Each body is checked against its own CPU solve: the emitter seeds births from its node name, so
+// the graph and the snippet see different particles.
+TEST_F(ParticleSolverGpuGraphTest, CurlNoiseGraphAndWrangleRunOnTheGpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    const NodePtr graph = graphAddingToForce("kernel_CurlNoise");
+    ASSERT_TRUE(graph != NULL);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, graph);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+
+    NodePtr wrangle = add(PLUGINID_NATRON_PARTICLEWRANGLE);
+    ASSERT_TRUE(wrangle != NULL);
+    setString(wrangle, kGeoWrangleParamSnippet,
+              "v@force += curlnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), 4, 2, 0.5) * 1;");
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, wrangle);
 #endif
 }
 

@@ -174,7 +174,7 @@ Gui::reloadProject()
     ProjectPtr proj = getApp()->getProject();
 
     if ( !proj->hasProjectBeenSavedByUser() ) {
-        Dialogs::errorDialog( tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString() );
+        Notifications::error(tr("Reload project").toStdString(), tr("This project has not been saved yet").toStdString());
 
         return;
     }
@@ -361,7 +361,7 @@ Gui::createNodeGUI(NodePtr node,
         throw std::logic_error("");
     }
     NodeGuiPtr nodeGui = graph->createNodeGUI(node, args);
-    QObject::connect( node.get(), SIGNAL(labelChanged(QString)), this, SLOT(onNodeNameChanged(QString)) );
+    QObject::connect(node.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNodeNameChanged(QString)));
     assert(nodeGui);
 
     return nodeGui;
@@ -781,6 +781,28 @@ Gui::createMenuActions()
     _imp->menuFile->addAction(_imp->actionSaveAsTake);
     _imp->menuFile->addAction(_imp->actionExportAsGroup);
     _imp->menuFile->addSeparator();
+    {
+        QAction* importTemplateAction = new QAction(tr("Import Template..."), this);
+        importTemplateAction->setObjectName(QString::fromUtf8("actionImportTemplate"));
+        QObject::connect(importTemplateAction, SIGNAL(triggered()), this, SLOT(importTemplate()));
+
+        QAction* defineTemplateAction = new QAction(tr("Define Template"), this);
+        defineTemplateAction->setObjectName(QString::fromUtf8("actionDefineTemplate"));
+        QObject::connect(defineTemplateAction, SIGNAL(triggered()), this, SLOT(defineTemplate()));
+        _imp->menuFile->addAction(defineTemplateAction);
+        _imp->menuFile->addAction(importTemplateAction);
+
+        _imp->menuUpdateFromTemplate = new Menu(tr("Update Template to Latest"), _imp->menuFile);
+        _imp->menuUpdateFromTemplate->setObjectName(QString::fromUtf8("menuUpdateFromTemplate"));
+        QObject::connect(_imp->menuUpdateFromTemplate, SIGNAL(aboutToShow()), this, SLOT(onUpdateFromTemplateMenuAboutToShow()));
+        _imp->menuFile->addAction(_imp->menuUpdateFromTemplate->menuAction());
+        onUpdateFromTemplateMenuAboutToShow();
+
+        QAction* compareAction = new QAction(tr("Compare with File..."), this);
+        compareAction->setObjectName(QString::fromUtf8("actionCompareWithFile"));
+        QObject::connect(compareAction, SIGNAL(triggered()), this, SLOT(compareWithFile()));
+        _imp->menuFile->addAction(compareAction);
+    }
     _imp->menuFile->addAction(_imp->actionHostLiveSession);
     _imp->menuFile->addAction(_imp->actionJoinLiveSession);
     _imp->menuFile->addAction(_imp->actionLeaveLiveSession);
@@ -845,6 +867,12 @@ Gui::createMenuActions()
 
     _imp->menuDisplay->addAction(_imp->actionProject_settings);
     _imp->menuDisplay->addAction(_imp->actionShowErrorLog);
+    QAction* actionShowMessages = new QAction(tr("Messages"), _imp->menuDisplay);
+    actionShowMessages->setObjectName(QString::fromUtf8("actionShowMessages"));
+    QObject::connect(actionShowMessages, &QAction::triggered, this, [this]() {
+        showMessagesPanel();
+    });
+    _imp->menuDisplay->addAction(actionShowMessages);
 #ifdef __NATRON_WIN32__
     _imp->menuDisplay->addAction(_imp->actionShowWindowsConsole);
 #endif
@@ -937,7 +965,7 @@ Gui::openHelpDocumentation()
         QDesktopServices::openUrl( QUrl(remoteUrl) );
         break;
     case 2:
-        Dialogs::informationDialog(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
+        Notifications::info(tr("Missing documentation").toStdString(), tr("Missing documentation, please go to settings and select local or online documentation source.").toStdString(), true);
         break;
     }
 #else

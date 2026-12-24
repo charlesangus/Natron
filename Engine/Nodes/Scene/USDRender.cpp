@@ -68,6 +68,7 @@
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
+#include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraHandoff.h"
@@ -78,7 +79,9 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneOverlayMaps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormSampling.h"
@@ -197,6 +200,56 @@ withOverscan(const RectD& canonical,
              double par)
 {
     return RectD(canonical.x1 - overscan * par, canonical.y1 - overscan, canonical.x2 + overscan * par, canonical.y2 + overscan);
+}
+
+// The renderer a render uses: chosen, the Renderer menu's id, else the one prim names, else the scene-default fallback.
+bool
+rendererOf(const std::string& chosen,
+           const PXR_NS::UsdRenderSettings& prim,
+           std::string* renderer,
+           std::string* error)
+{
+    *renderer = chosen;
+    if (chosen != kRenderDelegateSceneDefaultId) {
+        return true;
+    }
+    renderer->clear();
+    if (prim && !RenderSettingsPrim::rendererFor(prim.GetPrim(), renderer, error)) {
+        return false;
+    }
+    if (renderer->empty()) {
+        *renderer = RenderDelegates::sceneDefaultFallback();
+    }
+
+    return true;
+}
+
+// The camera a render looks through: primCamera, else the first camera. A bake looks through
+// none rather than a primCamera that is no camera. Empty when an unloaded payload comes before the
+// first loaded camera, as that payload may hold the camera a stage loading it finds first.
+PXR_NS::SdfPath
+renderCameraOn(const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& primCamera,
+               bool bake)
+{
+    PXR_NS::SdfPath camera = primCamera;
+    if (camera.IsEmpty()) {
+        // As UsdPrimDefaultPredicate, unloaded prims included, so the first one ends the search.
+        for (const PXR_NS::UsdPrim& prim : stage->Traverse(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract)) {
+            if (!prim.IsLoaded()) {
+                return PXR_NS::SdfPath();
+            }
+            if (prim.IsA<PXR_NS::UsdGeomCamera>()) {
+                camera = prim.GetPath();
+                break;
+            }
+        }
+    }
+    if (bake && !camera.IsEmpty() && !PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(camera))) {
+        camera = PXR_NS::SdfPath();
+    }
+
+    return camera;
 }
 
 // How many frames' settings summaries are kept under one hash.
@@ -1136,19 +1189,7 @@ USDRender::readActiveSettings(double time,
         active->standard = RenderSettingsPrim::standardAttributes(active->prim);
     }
 
-    // The node's renderer, else the prim's, else the fallback.
-    active->renderer = rendererOverride();
-    if (active->renderer == kRenderDelegateSceneDefaultId) {
-        active->renderer.clear();
-        if (active->prim && !RenderSettingsPrim::rendererFor(active->prim.GetPrim(), &active->renderer, error)) {
-            return false;
-        }
-        if (active->renderer.empty()) {
-            active->renderer = RenderDelegates::sceneDefaultFallback();
-        }
-    }
-
-    return true;
+    return rendererOf(rendererOverride(), active->prim, &active->renderer, error);
 } // USDRender::readActiveSettings
 
 bool
@@ -1337,6 +1378,62 @@ USDRender::getSettingsSummary(double time,
 
     return provisional;
 } // USDRender::getSettingsSummary
+
+bool
+USDRender::getSceneDisplaySource(double time,
+                                 ViewIdx /*view*/,
+                                 SceneDisplaySource* source) const
+{
+    source->sceneInput = 0;
+    source->bindOutput.reset();
+    AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    const std::string settingsPrim = settingsPrimOverride();
+    const std::string renderer = rendererOverride();
+    source->camera = [time, fps, settingsPrim, renderer](const ScenePayload& scene, const SceneLoadSetPtr& loadSet) {
+        return renderCameraOf(scene, loadSet, time, fps, settingsPrim, renderer);
+    };
+
+    return true;
+}
+
+std::string
+USDRender::renderCameraOf(const ScenePayload& scene,
+                          const SceneLoadSetPtr& loadSet,
+                          double time,
+                          double fps,
+                          const std::string& settingsPrim,
+                          const std::string& renderer)
+{
+    if (scene.isEmpty()) {
+        return std::string();
+    }
+    std::string error;
+    const SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, loadSet, &error);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        return std::string();
+    }
+    std::string primError;
+    const PXR_NS::UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage, settingsPrim, &primError);
+    std::string rendererId;
+    if ((!prim && !primError.empty()) || !rendererOf(renderer, prim, &rendererId, &error)) {
+        return std::string();
+    }
+    PXR_NS::SdfPath primCamera;
+    bool bake = false;
+    if (prim) {
+        primCamera = RenderSettingsPrim::standardAttributes(prim).camera;
+        const PXR_NS::UsdTimeCode timeCode(SceneOps::frameToTimeCode(scene, time, fps));
+        bake = utilityUvUnwrap(rendererId, RenderSettingsPrim::settings(prim.GetPrim(), rendererId, timeCode));
+        // The render fails rather than fall back to the first camera.
+        if (primCamera.IsEmpty() && !bake) {
+            return std::string();
+        }
+    }
+
+    return renderCameraOn(stage, primCamera, bake).GetString();
+}
 
 void
 USDRender::postSettingsRead(U64 hash) const
@@ -2839,6 +2936,7 @@ USDRender::readSetupCamera(ActiveSettings* active,
     const PXR_NS::SdfPath& cameraPath = setup->cameraPath;
     setup->request.time = active->time;
     setup->request.frustum = PXR_NS::GfFrustum();
+    setup->request.exposureScale = 1.;
     setup->request.shutterOpen = 0.;
     setup->request.shutterClose = 0.;
     setup->request.cameraMotion.clear();
@@ -2853,6 +2951,9 @@ USDRender::readSetupCamera(ActiveSettings* active,
         return false;
     }
     const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+    if (setup->request.renderer != kRenderDelegateUtilityId) {
+        setup->request.exposureScale = CameraExposureOps::read(camera, active->time).scale;
+    }
     double shutterOpen = 0.;
     double shutterClose = 0.;
     (void)camera.GetShutterOpenAttr().Get(&shutterOpen, active->time);
@@ -3018,20 +3119,12 @@ USDRender::readRenderSetup(double time,
     // A bake's texels look at the surface along its normals, so it needs no camera: one the scene
     // lacks is left out rather than failing an asset that has none.
     const bool bake = utilityUvUnwrap(active.renderer, setup->request.settings);
-    PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
-    if (cameraPath.IsEmpty() && active.prim && !bake) {
+    if (active.prim && active.standard.camera.IsEmpty() && !bake) {
         return failWith(tr("The render settings prim at %1 names no camera to render through.").arg(primPath).toStdString());
     }
-    if (cameraPath.IsEmpty()) {
-        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
-        if (!cameras.empty()) {
-            cameraPath = cameras.front();
-        } else if (!bake) {
-            return failWith(tr("The input scene has no camera to render through.").toStdString());
-        }
-    }
-    if (bake && !cameraPath.IsEmpty() && !PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(cameraPath))) {
-        cameraPath = PXR_NS::SdfPath();
+    const PXR_NS::SdfPath cameraPath = renderCameraOn(stage, active.prim ? active.standard.camera : PXR_NS::SdfPath(), bake);
+    if (cameraPath.IsEmpty() && !bake) {
+        return failWith(tr("The input scene has no camera to render through.").toStdString());
     }
     HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
     if (active.prim && !fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit)) {
@@ -3082,12 +3175,98 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    if (RenderDelegates::isStorm(active.renderer)) {
+        // Storm would expose its surfaces but neither its volumes nor a visible dome. Off whatever the
+        // camera's exposure is, as a changed setting makes the engine again.
+        setup->request.settings[PXR_NS::HdRenderSettingsTokens->enableExposureCompensation.GetString()] = PXR_NS::VtValue(false);
+    }
     setup->request.camera = cameraPath;
     setup->request.fit = fit;
     setup->request.pixelAspect = par;
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup
+
+bool
+USDRender::getOverlayCamera(double time,
+                            ViewIdx view,
+                            SceneRenderCamera* camera,
+                            std::string* error) const
+{
+    ActiveSettings active;
+    if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error)) {
+        return false;
+    }
+    // The format, camera and fit as readRenderSetup() reads them.
+    RectI format;
+    double par = 1.;
+    if (active.prim) {
+        const PXR_NS::GfVec2i& resolution = active.standard.resolution;
+        if ((resolution[0] <= 0) || (resolution[1] <= 0) || (active.standard.pixelAspectRatio <= 0.f)) {
+            *error = tr("The render settings prim asks for an empty image.").toStdString();
+
+            return false;
+        }
+        format = RectI(0, 0, resolution[0], resolution[1]);
+        par = active.standard.pixelAspectRatio;
+    } else {
+        Format projectFormat;
+        getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+        format = projectFormat;
+        par = projectFormat.getPixelAspectRatio();
+    }
+    if (format.isNull()) {
+        *error = tr("The format is empty.").toStdString();
+
+        return false;
+    }
+    PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty()) {
+        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(active.stage);
+        if (cameras.empty()) {
+            *error = tr("The input scene has no camera to render through.").toStdString();
+
+            return false;
+        }
+        cameraPath = cameras.front();
+    }
+    HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
+    if (active.prim) {
+        (void)fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit);
+    }
+    const double aspect = (format.width() * par) / format.height();
+    if (!SceneProjectionCameras::computeProjector(active.stage, cameraPath, active.time, aspect, fit, &camera->worldToFrame, &camera->origin, error)) {
+        return false;
+    }
+    camera->scene = active.scene;
+    camera->loadSet = SceneLoadSet::everything();
+    camera->time = active.time;
+    camera->camera = cameraPath;
+    camera->format = Format(format, par).toCanonicalFormat();
+    // The meshes the render draws: instanced ones too, hidden ones and purposes turned off not.
+    camera->meshes.clear();
+    const unsigned purposes = primIdPurposesOf(_renderPurpose, _proxyPurpose, _guidePurpose);
+    const PXR_NS::UsdPrimRange range(active.stage->GetPseudoRoot(), PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const PXR_NS::UsdGeomImageable imageable(*it);
+        PXR_NS::TfToken visibility;
+        if (imageable && imageable.GetVisibilityAttr().Get(&visibility, active.time) && (visibility == PXR_NS::UsdGeomTokens->invisible)) {
+            it.PruneChildren();
+            continue;
+        }
+        if (!it->IsA<PXR_NS::UsdGeomMesh>()) {
+            continue;
+        }
+        const PXR_NS::TfToken purpose = imageable.ComputePurpose();
+        if (((purpose == PXR_NS::UsdGeomTokens->render) && !(purposes & ePrimIdPurposeRender)) || ((purpose == PXR_NS::UsdGeomTokens->proxy) && !(purposes & ePrimIdPurposeProxy))
+            || ((purpose == PXR_NS::UsdGeomTokens->guide) && !(purposes & ePrimIdPurposeGuide))) {
+            continue;
+        }
+        camera->meshes.push_back(it->GetPath());
+    }
+
+    return true;
+} // USDRender::getOverlayCamera
 
 StatusEnum
 USDRender::render(const RenderActionArgs& args)
@@ -3113,6 +3292,7 @@ USDRender::render(const RenderActionArgs& args)
         return fail(error);
     }
     HydraRender::Request& request = setup.request;
+    request.mtlxColour = mtlxColour();
     request.aovPixels = std::set<PXR_NS::TfToken>();
     for (std::size_t i = 0; setup.spec && (i < setup.spec->aovs.size()); ++i) {
         for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
@@ -3309,7 +3489,7 @@ USDRender::render(const RenderActionArgs& args)
     if (!lossWarning.empty()) {
         warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
     }
-    showRenderMessages(warning, result.warning, result.errors, result.device);
+    showRenderMessages(warning, result.warning, result.info, result.errors, result.device);
 
     return eStatusOK;
 } // USDRender::render
@@ -3317,35 +3497,36 @@ USDRender::render(const RenderActionArgs& args)
 void
 USDRender::deepChannelPlan(const SpecAovs* spec,
                            bool opacityOnly,
-                           std::vector<std::pair<std::string, std::string>>* plan)
+                           std::vector<DeepChannel>* plan)
 {
     plan->clear();
     if (opacityOnly) {
-        plan->push_back(std::make_pair(std::string("A"), std::string("A")));
+        plan->push_back({ "A", "A", false });
 
         return;
     }
     for (const char* name : { "R", "G", "B", "A" }) {
-        plan->push_back(std::make_pair(std::string(name), std::string(name)));
+        plan->push_back({ name, name, name[0] != 'A' });
     }
     const auto addLayer = [plan](const PXR_NS::TfToken& aovName, const ImageLayerDesc& layer) {
         // The delegate names the deep channels of an AOV after the layer it gives the AOV itself.
         const std::string ownPrefix = layer.getLayerID() + ".";
         const std::string deepPrefix = AovLayers::layerName(aovName.GetString(), "") + ".";
+        const bool light = AovLayers::isLight(aovName.GetString());
         for (int c = 0; c < layer.getNumComponents(); ++c) {
             const std::string destination = DeepLayers::channelName(layer, c);
             if (destination.empty()) {
                 continue;
             }
             bool present = false;
-            for (const std::pair<std::string, std::string>& have : *plan) {
-                present = present || (have.first == destination);
+            for (const DeepChannel& have : *plan) {
+                present = present || (have.name == destination);
             }
             if (present) {
                 continue;
             }
             const std::string source = (destination.compare(0, ownPrefix.size(), ownPrefix) == 0) ? deepPrefix + destination.substr(ownPrefix.size()) : destination;
-            plan->push_back(std::make_pair(destination, source));
+            plan->push_back({ destination, source, light && (c < 3) });
         }
     };
     for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
@@ -3376,11 +3557,11 @@ USDRender::getDeepLayers(double time,
 {
     layers->clear();
     const std::shared_ptr<const SpecAovs> spec = specAovs(time, view, nullptr);
-    std::vector<std::pair<std::string, std::string>> plan;
+    std::vector<DeepChannel> plan;
     deepChannelPlan(spec.get(), isOpacityOnlyOutput(), &plan);
     std::vector<std::string> names;
-    for (const std::pair<std::string, std::string>& channel : plan) {
-        names.push_back(channel.first);
+    for (const DeepChannel& channel : plan) {
+        names.push_back(channel.name);
     }
     DeepLayers::groupDeepChannels(names, layers);
 }
@@ -3471,15 +3652,17 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
         return fail(message.toStdString());
     }
 
-    std::vector<std::pair<std::string, std::string>> plan;
+    std::vector<DeepChannel> plan;
     deepChannelPlan(setup.spec.get(), opacityOnly, &plan);
     std::vector<std::string> channelNames;
     std::vector<int> sources;
+    std::vector<float> scales;
     int alphaChannelIndex = 0;
     for (std::size_t c = 0; c < plan.size(); ++c) {
-        channelNames.push_back(plan[c].first);
-        sources.push_back(deep.channelIndex(plan[c].second));
-        if (plan[c].first == "A") {
+        channelNames.push_back(plan[c].name);
+        sources.push_back(deep.channelIndex(plan[c].source));
+        scales.push_back(plan[c].light ? (float)request.exposureScale : 1.f);
+        if (plan[c].name == "A") {
             alphaChannelIndex = (int)c;
         }
     }
@@ -3515,8 +3698,10 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
                 continue;
             }
             const float* values = deep.channel(sources[(std::size_t)c], px, py);
+            const float scale = scales[(std::size_t)c];
             for (int s = 0; s < out.numSamples; ++s) {
-                out.channels[c][s] = values[s];
+                // An id's bits may read as a denormal or a NaN, which even a multiply by 1 can change.
+                out.channels[c][s] = (scale != 1.f) ? values[s] * scale : values[s];
             }
         } });
 } // USDRender::renderDeep
@@ -3737,6 +3922,7 @@ USDRender::followRenderedAovs(U64 hash,
 void
 USDRender::showRenderMessages(const std::string& setupWarning,
                               const std::string& resultWarning,
+                              const std::string& info,
                               const std::string& errors,
                               const std::string& device)
 {
@@ -3746,7 +3932,10 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     if (!resultWarning.empty()) {
         warning = warning.empty() ? resultWarning : warning + "\n" + resultWarning;
     }
-    const std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    if (!info.empty()) {
+        rendered = rendered.empty() ? info : info + "\n" + rendered;
+    }
     if (!errors.empty()) {
         setPersistentMessage(eMessageTypeError, warning.empty() ? errors : errors + "\n" + warning);
     } else if (!warning.empty()) {
@@ -3760,6 +3949,15 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     } else {
         showWarning(warning);
     }
+}
+
+std::shared_ptr<const MtlxColour>
+USDRender::mtlxColour() const
+{
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    return HydraRender::mtlxColourOf(project.get());
 }
 
 std::string
@@ -3908,6 +4106,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     window.y1 = args.outputRect.y1 - setup.pixels.y1;
     window.x2 = args.outputRect.x2 - setup.pixels.x1;
     window.y2 = args.outputRect.y2 - setup.pixels.y1;
+    setup.request.mtlxColour = mtlxColour();
     if (setup.request.renderer == kRenderDelegateUtilityId) {
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
@@ -3924,7 +4123,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
-        showRenderMessages(setup.warnings(), info.warning, info.errors, info.device);
+        showRenderMessages(setup.warnings(), info.warning, info.info, info.errors, info.device);
 
         return eStatusOK;
     }

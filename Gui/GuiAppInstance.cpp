@@ -28,9 +28,11 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream> // stringstream
 #include <stdexcept>
 #include <string>
@@ -41,6 +43,7 @@
 #include <QEvent>
 #include <QInputDialog>
 #include <QMutex>
+#include <QPointer>
 #include <QSettings>
 #include <QStatusBar>
 #include <QStringList>
@@ -66,6 +69,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
 #include "Engine/StartupGLDiag.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -81,6 +85,8 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGuiFile.h"
+#include "Gui/LoopBlockOverlay.h"
+#include "Gui/MergeConflictResolve.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -594,7 +600,7 @@ GuiAppInstance::loadInternal(const CLArgs& cl,
                 /// remove any file open event that might have occurred
                 appPTR->setFileToOpen(QString());
             } else {
-                Dialogs::errorDialog(tr("Invalid file").toStdString(), refusal.toStdString());
+                Notifications::error(tr("Invalid file").toStdString(), refusal.toStdString());
                 getProject()->createViewer();
                 execOnProjectCreatedCallback();
             }
@@ -663,6 +669,73 @@ GuiAppInstance::findAndTryLoadUntitledAutoSave()
 
     return true;
 } // findAndTryLoadAutoSave
+
+bool
+GuiAppInstance::joinSelectedTemplate(const NodePtr& node,
+                                     const NodesList& graphNodes,
+                                     const NodesGuiList& selectedNodes)
+{
+    if (selectedNodes.empty()) {
+        return false;
+    }
+    const ProjectPtr project = getProject();
+    const LoopBlockOverlay::TemplateHulls hulls = LoopBlockOverlay::templateHulls(graphNodes, project);
+    // Every selected node must belong to the template: a node made from a mixed selection is
+    // as likely meant for the graph around the template as for the template itself.
+    std::optional<std::set<std::string>> common;
+    for (const NodeGuiPtr& gui : selectedNodes) {
+        const NodePtr selected = gui->getNode();
+        if (!selected || selected->isBackdropNode()) {
+            continue;
+        }
+        const std::set<std::string> keys = LoopBlockOverlay::templatesOf(selected, hulls);
+        if (!common) {
+            common = keys;
+        } else {
+            std::set<std::string> both;
+            std::set_intersection(common->begin(), common->end(), keys.begin(), keys.end(), std::inserter(both, both.end()));
+            common->swap(both);
+        }
+        if (common->empty()) {
+            return false;
+        }
+    }
+    if (!common || (common->size() != 1) || !project->hasTemplateImport(*common->begin())) {
+        return false;
+    }
+
+    return project->addToTemplate(*common->begin(), node, 0);
+}
+
+void
+GuiAppInstance::joinTemplate(const NodePtr& node,
+                             const NodeGuiPtr& nodeGui,
+                             NodeGraph* graph,
+                             const NodesGuiList& selectedNodes)
+{
+    if (node->isBackdropNode() || dynamic_cast<TemplateNode*>(node->getEffectInstance().get())) {
+        return;
+    }
+    const ProjectPtr project = getProject();
+    if (!project || project->isLoadingProject() || isCreatingNodeTree() || isApplyingGraphOps() || project->getTemplateImports().empty()) {
+        return;
+    }
+    NodesList graphNodes;
+    for (const NodeGuiPtr& gui : graph->getAllActiveNodes()) {
+        const NodePtr graphNode = gui->getNode();
+        if (graphNode && (graphNode != node)) {
+            graphNodes.push_back(graphNode);
+        }
+    }
+    if (joinSelectedTemplate(node, graphNodes, selectedNodes)) {
+        return;
+    }
+    const QPointF centre = nodeGui->mapToScene(nodeGui->boundingRect().center());
+    const std::string key = LoopBlockOverlay::templateHullAt(graphNodes, project, centre);
+    if (!key.empty() && project->hasTemplateImport(key)) {
+        project->addToTemplate(key, node, 0);
+    }
+}
 
 void
 GuiAppInstance::createNodeGui(const NodePtr &node,
@@ -792,6 +865,11 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
                 nodegui->getDagGui()->moveNodesForIdealPosition(nodegui, selectedNode, autoConnect);
             }
         }
+    }
+
+    if (!serialization && !parentMultiInstance && args.getProperty<bool>(kCreateNodeArgsPropAutoConnect)) {
+        NodeCreationStageLog::Scope stage("templateJoin");
+        joinTemplate(node, nodegui, graph, selectedNodes);
     }
 } // createNodeGui
 
@@ -1527,6 +1605,62 @@ GuiAppInstance::showStatusMessage(const QString& message)
 }
 
 void
+GuiAppInstance::runTemplateNodeAction(const NodePtr& templateNode,
+                                      const std::string& templateKey,
+                                      TemplateNodeActionEnum action)
+{
+    // The buttons call this from the template node's knobChanged(), and Detach deletes that node.
+    const NodeWPtr weakNode = templateNode;
+    QPointer<Gui> gui(getGui());
+    if (!gui) {
+        return;
+    }
+    QTimer::singleShot(0, gui.data(), [gui, weakNode, templateKey, action]() {
+        if (!gui || !weakNode.lock()) {
+            return;
+        }
+        switch (action) {
+        case eTemplateNodeActionPublish:
+            gui->publishTemplate(templateKey);
+            break;
+        case eTemplateNodeActionUpdateToLatest:
+            gui->updateTemplateToLatest(templateKey);
+            break;
+        case eTemplateNodeActionUpdateFromFile:
+            gui->updateTemplateFromFile(templateKey);
+            break;
+        case eTemplateNodeActionCompareWithBase:
+            gui->compareWithTemplateBase(templateKey);
+            break;
+        case eTemplateNodeActionDetach:
+            gui->detachTemplate(templateKey);
+            break;
+        case eTemplateNodeActionUpdateToTarget:
+            gui->updateTemplateToTarget(templateKey);
+            break;
+        case eTemplateNodeActionAddSelected:
+            gui->addSelectionToTemplate(templateKey);
+            break;
+        case eTemplateNodeActionRemoveSelected:
+            gui->removeSelectionFromTemplate(templateKey);
+            break;
+        }
+    });
+}
+
+bool
+GuiAppInstance::runTemplateEdit(const QString& text,
+                                const std::function<bool(TemplateEdit*)>& edit)
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return AppInstance::runTemplateEdit(text, edit);
+    }
+
+    return MergeConflictResolve::runTemplateEdit(gui, 0, text, edit);
+}
+
+void
 GuiAppInstance::closeLoadProjectSplashScreen()
 {
     if (_imp->loadProjectSplash) {
@@ -1802,10 +1936,12 @@ GuiAppInstance::updateLastPaintStrokeData(int newAge,
 {
     {
         QMutexLocker k(&_imp->rotoDataMutex);
+        // A new item or a new sub-stroke of it starts its dab spacing at its own first point.
+        const bool starting = (_imp->rotoData.lastStrokeIndex == -1) || (strokeIndex != _imp->rotoData.multiStrokeIndex);
         _imp->rotoData.lastStrokePoints = points;
         _imp->rotoData.lastStrokeMovementBbox = lastPointsBbox;
         _imp->rotoData.lastStrokeIndex = newAge;
-        _imp->rotoData.distToNextIn = _imp->rotoData.distToNextOut;
+        _imp->rotoData.distToNextIn = starting ? 0. : _imp->rotoData.distToNextOut;
         _imp->rotoData.multiStrokeIndex = strokeIndex;
     }
 }

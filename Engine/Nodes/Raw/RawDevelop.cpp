@@ -89,9 +89,13 @@ namespace {
                     const char* pluginID,
                     const CreationMode& mode,
                     double x,
-                    double y)
+                    double y,
+                    const std::string& name = std::string())
     {
         CreateNodeArgs args(pluginID, group);
+        if (!name.empty()) {
+            args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+        }
 
         args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
@@ -273,9 +277,8 @@ buildChain(const NodePtr& read)
             previous = node;
         }
         if (ok) {
-            chain.backdrop = createChainNode(app, group, PLUGINID_NATRON_BACKDROP, mode, layout.backdrop.x, layout.backdrop.y);
+            chain.backdrop = createChainNode(app, group, PLUGINID_NATRON_BACKDROP, mode, layout.backdrop.x, layout.backdrop.y, kRawDevelopBackdropName);
             if (chain.backdrop) {
-                chain.backdrop->setLabel(kRawDevelopBackdropTitle);
                 chain.backdrop->setPosition(layout.backdrop.x, layout.backdrop.y);
                 chain.backdrop->setSize(layout.backdrop.width, layout.backdrop.height);
             }

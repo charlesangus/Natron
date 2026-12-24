@@ -344,7 +344,7 @@ scatterSamples(const GeoDetail& input,
                std::string* errorMessage)
 {
     GeoElementMask selected;
-    if (!geoSelectElements(input, eGeoAttribClassPrimitive, params.group, &selected, errorMessage)) {
+    if (!geoSelectGroupAs(input, params.group, eGeoSelectionClassPrimitives, &selected, errorMessage)) {
         return false;
     }
 
@@ -584,12 +584,8 @@ GeoScatter::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoScatterParamGroup);
-    group->setHintToolTip(tr("The primitives to scatter over: a group pattern (group names, globs, element numbers, @attr comparisons, ! and ^). Empty scatters over every polygon.").toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoScatterParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The primitives to scatter over."));
 
     KnobChoicePtr generateBy = createKnob<KnobChoice>(tr("Generate By").toStdString());
     generateBy->setName(kGeoScatterParamGenerateBy);
@@ -752,7 +748,7 @@ GeoScatter::readParams(double time,
                        ViewSpec view) const
 {
     GeoScatterParams p;
-    if (const KnobStringPtr group = _group.lock()) {
+    if (const KnobStringPtr group = _group.groupKnob()) {
         p.group = group->getValueAtTime(time, 0, view);
     }
     if (const KnobChoicePtr generateBy = _generateBy.lock()) {

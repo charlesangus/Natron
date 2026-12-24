@@ -51,6 +51,7 @@
         <file alias="LICENSE-libpng.txt">../tools/license/components/LICENSE-libpng.txt</file>
         <file alias="LICENSE-libspeex.txt">../tools/license/components/LICENSE-libspeex.txt</file>
         <file alias="LICENSE-libtess.txt">../tools/license/components/LICENSE-libtess.txt</file>
+        <file alias="LICENSE-mikktspace.txt">../tools/license/components/LICENSE-mikktspace.txt</file>
         <file alias="LICENSE-Lucide.txt">../tools/license/components/LICENSE-Lucide.txt</file>
         <file alias="LICENSE-libtheora.txt">../tools/license/components/LICENSE-libtheora.txt</file>
         <file alias="LICENSE-libtiff.txt">../tools/license/components/LICENSE-libtiff.txt</file>
@@ -79,6 +80,7 @@
         <file>Resources/Icons/lucide/arrow-right-to-line.svg</file>
         <file>Resources/Icons/lucide/arrow-right.svg</file>
         <file>Resources/Icons/lucide/arrow-up.svg</file>
+        <file>Resources/Icons/lucide/bell.svg</file>
         <file>Resources/Icons/lucide/blend.svg</file>
         <file>Resources/Icons/lucide/bold.svg</file>
         <file>Resources/Icons/lucide/box.svg</file>
@@ -277,6 +279,13 @@
         <file>Resources/Icons/natron/link-cursor.svg</file>
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
         <file>Resources/Icons/natron/look-through.svg</file>
+        <file>Resources/Icons/natron/kernel-arithmetic.svg</file>
+        <file>Resources/Icons/natron/kernel-constant.svg</file>
+        <file>Resources/Icons/natron/kernel-context.svg</file>
+        <file>Resources/Icons/natron/kernel-logic.svg</file>
+        <file>Resources/Icons/natron/kernel-noise.svg</file>
+        <file>Resources/Icons/natron/kernel-trigonometry.svg</file>
+        <file>Resources/Icons/natron/kernel-vector.svg</file>
         <file>Resources/Icons/natron/loop.svg</file>
         <file>Resources/Icons/natron/marker-break.svg</file>
         <file>Resources/Icons/natron/marker-c.svg</file>

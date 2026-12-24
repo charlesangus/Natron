@@ -328,19 +328,10 @@ std::string
 portAttributeOf(const NetworkNode& network,
                 const KnobIPtr& knob)
 {
-    std::string found;
+    const std::string found = network.findKnobAttribute(knob.get());
+    const NetworkAttribute* attribute = found.empty() ? nullptr : network.findAttribute(found);
 
-    for (const NetworkAttribute& attribute : network.layout().attributes) {
-        if ((network.getAttributeKnob(attribute.name) != knob)) {
-            continue;
-        }
-        if (!found.empty() || !NetworkNode::canHidePort(attribute)) {
-            return std::string();
-        }
-        found = attribute.name;
-    }
-
-    return found;
+    return (attribute && NetworkNode::canHidePort(*attribute)) ? found : std::string();
 }
 
 int
@@ -1154,7 +1145,7 @@ promoteToProjectNow(const KnobIPtr& knob,
 {
     std::string error;
     if (!RFV::canPromoteToProject(knob, &error)) {
-        Dialogs::errorDialog(KnobGui::tr("Add to project variables").toStdString(), error);
+        Notifications::error(KnobGui::tr("Add to project variables").toStdString(), error);
 
         return;
     }
@@ -1167,7 +1158,7 @@ promoteToProjectNow(const KnobIPtr& knob,
         command->redo();
     }
     if (!command->getProjectVariable()) {
-        Dialogs::errorDialog(KnobGui::tr("Add to project variables").toStdString(), command->getError());
+        Notifications::error(KnobGui::tr("Add to project variables").toStdString(), command->getError());
     }
 }
 

@@ -98,7 +98,7 @@ containsName(const std::vector<std::string>& names,
 // The widest names run to 35 characters, which would make the toolbar row wider than a typical
 // screen. Cap each combo's width and elide the middle of the text; the tooltip and the popup
 // list keep the full names. A fixed width also stops the combo resizing as the selection changes.
-const int kMenuMaxWidth = 180;
+const int kMenuMaxWidth = 160;
 
 void
 fitMenuToItems(ComboBox* menu)

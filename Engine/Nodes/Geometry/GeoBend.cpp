@@ -237,7 +237,7 @@ geoBend(GeoDetailBuilder& builder,
             return fail(error);
         }
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &mask, &error)) {
             return fail(error);
         }
         const std::vector<Vec3> positions = geoPointPositions(builder.detail());
@@ -309,10 +309,8 @@ GeoBend::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoBendParamGroup,
-                                 tr("The points to deform: a group pattern read over the points (group names, globs, point numbers, "
-                                    "@attr comparisons, ! and ^). Empty is every point."),
-                                 std::string());
+    _group.declare(this, page, kGeoBendParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to deform."));
 
     geoOpsAddSeparator(this, page, "deformationSeparator");
     _bend = geoOpsAddDoubleKnob(this, page, tr("Bend"), kGeoBendParamBend,
@@ -403,7 +401,7 @@ GeoBend::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoBendParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     for (int d = 0; d < 3; ++d) {
         const std::size_t i = (std::size_t)d;
         p.captureOrigin[i] = valueAt<KnobDouble, double>(_captureOrigin, p.captureOrigin[i], time, view, d);

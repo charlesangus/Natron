@@ -65,6 +65,7 @@
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
 #include "Gui/LiveSessionPresenceTracker.h"
+#include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
@@ -685,6 +686,12 @@ Gui::getAssetGalleryPanel() const
     return _imp->_assetGalleryPanel;
 }
 
+MessagesPanel*
+Gui::getMessagesPanel() const
+{
+    return _imp->_messagesPanel;
+}
+
 PropertiesBinWrapper*
 Gui::getPropertiesBin() const
 {
@@ -721,6 +728,26 @@ Gui::getPropertiesPaneState() const
     return tab->currentWidget() == bin ? eShown : eHiddenTab;
 }
 
+static FloatingWidget*
+showFloatingWindowOf(TabWidget* pane)
+{
+    for (QWidget* p = pane->parentWidget(); p; p = p->parentWidget()) {
+        FloatingWidget* floating = dynamic_cast<FloatingWidget*>(p);
+        if (floating) {
+            if (floating->isMinimized()) {
+                floating->showNormal();
+            } else {
+                floating->show();
+            }
+            floating->raise();
+
+            return floating;
+        }
+    }
+
+    return 0;
+}
+
 void
 Gui::revealPropertiesPane()
 {
@@ -733,14 +760,8 @@ Gui::revealPropertiesPane()
         return;
     }
     tab->setCurrentWidget(bin);
-    for (QWidget* p = tab->parentWidget(); p; p = p->parentWidget()) {
-        FloatingWidget* floating = dynamic_cast<FloatingWidget*>(p);
-        if (floating) {
-            floating->show();
-            floating->raise();
-            floating->activateWindow();
-            break;
-        }
+    if (FloatingWidget* floating = showFloatingWindowOf(tab)) {
+        floating->activateWindow();
     }
 }
 
@@ -980,6 +1001,35 @@ Gui::ensureProgressPanelVisible()
 }
 
 void
+Gui::showMessagesPanel()
+{
+    MessagesPanel* panel = _imp->_messagesPanel;
+    if (!panel) {
+        return;
+    }
+    TabWidget* pane = panel->getParentPane();
+    if (pane) {
+        pane->setCurrentWidget(panel);
+        showFloatingWindowOf(pane);
+
+        return;
+    }
+    pane = _imp->_nodeGraphArea->getParentPane();
+    if (!pane) {
+        std::list<TabWidget*> tabs;
+        {
+            QMutexLocker k(&_imp->_panesMutex);
+            tabs = _imp->_panes;
+        }
+        if (tabs.empty()) {
+            return;
+        }
+        pane = tabs.front();
+    }
+    pane->moveMessagesPanelHere();
+}
+
+void
 Gui::onNodeNameChanged(const QString & /*name*/)
 {
     Node* node = qobject_cast<Node*>( sender() );
@@ -1012,7 +1062,7 @@ Gui::renderAllWriters()
     }
 
     if (writers.empty()) {
-        Dialogs::warningDialog(tr("Render").toStdString(), tr("Project file is missing a writer node. This project cannot render anything.").toStdString());
+        Notifications::warning(tr("Render").toStdString(), tr("Project file is missing a writer node. This project cannot render anything.").toStdString());
 
         return;
     }
@@ -1032,7 +1082,7 @@ Gui::renderSelectedNode()
     NodesGuiList selectedNodes = graph->getSelectedNodes();
 
     if ( selectedNodes.empty() ) {
-        Dialogs::warningDialog( tr("Render").toStdString(), tr("You must select a node to render first!").toStdString() );
+        Notifications::warning(tr("Render").toStdString(), tr("You must select a node to render first!").toStdString());
 
         return;
     }

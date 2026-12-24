@@ -279,8 +279,8 @@ ProcessHandler::onProcessError(QProcess::ProcessError err)
     if (err == QProcess::FailedToStart) {
         _failedToStart = true;
         _processLog.append(tr("The render process failed to start: %1\n").arg(_process->errorString()));
-        // The listeners report the failure: a dialog here would spin an event loop inside
-        // QProcess's signal, in which a retire can delete this handler and its QProcess.
+        // The listeners report the failure, after retiring this handler, which can delete it and
+        // its QProcess: that must not happen inside QProcess's signal.
         Q_EMIT processFailedToStart();
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace

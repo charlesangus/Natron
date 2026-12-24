@@ -58,7 +58,7 @@ def createInstance(app,group):
 
     for i, v in enumerate(views):
         oneViewNode = app.createNode("OneView")
-        oneViewNode.setLabel(v)
+        oneViewNode.setScriptName(v)
         oneViewNode.getParam("view").set(i)
         oneViewNode.setPosition(xposition,yposition)
         oneViewNode.connectInput(0,selNode)

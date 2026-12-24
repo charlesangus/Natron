@@ -177,6 +177,11 @@ public:
     virtual void updateProjectLoadStatus(const QString& str) OVERRIDE FINAL;
     virtual void closeLoadProjectSplashScreen() OVERRIDE FINAL;
     virtual void showStatusMessage(const QString& message) OVERRIDE FINAL;
+    virtual void runTemplateNodeAction(const NodePtr& templateNode,
+                                       const std::string& templateKey,
+                                       TemplateNodeActionEnum action) OVERRIDE FINAL;
+    virtual bool runTemplateEdit(const QString& text,
+                                 const std::function<bool(TemplateEdit*)>& edit) OVERRIDE FINAL;
     virtual void setNodeGraphSelection(const NodesList& nodes) OVERRIDE FINAL;
     virtual void renderAllViewers(bool canAbort) OVERRIDE FINAL;
     virtual void refreshAllPreviews() OVERRIDE FINAL;
@@ -295,6 +300,12 @@ private:
 
     // Shows the application-modal progress dialog whenever `node`'s tracker tracks, if it has one.
     void followTrackingInModal(const NodePtr& node);
+
+    // Makes a node the user made a member of the template its selection lies wholly inside, or
+    // else of the template whose hull its centre landed in.
+    void joinTemplate(const NodePtr& node, const NodeGuiPtr& nodeGui, NodeGraph* graph, const NodesGuiList& selectedNodes);
+
+    bool joinSelectedTemplate(const NodePtr& node, const NodesList& graphNodes, const NodesGuiList& selectedNodes);
 
     std::unique_ptr<GuiAppInstancePrivate> _imp;
 };

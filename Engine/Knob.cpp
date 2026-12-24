@@ -11451,26 +11451,6 @@ KnobHolder::getCurrentTime() const
     return getApp() ? getApp()->getTimeLine()->currentFrame() : 0;
 }
 
-int
-KnobHolder::getPageIndex(const KnobPage* page) const
-{
-    QMutexLocker k(&_imp->knobsMutex);
-    int pageIndex = 0;
-
-    for (std::size_t i = 0; i < _imp->knobs.size(); ++i) {
-        KnobPage* ispage = dynamic_cast<KnobPage*>( _imp->knobs[i].get() );
-        if (ispage) {
-            if (page == ispage) {
-                return pageIndex;
-            } else {
-                ++pageIndex;
-            }
-        }
-    }
-
-    return -1;
-}
-
 namespace {
 typedef std::set<std::pair<const KnobI*, int>> VisitedDimensions;
 

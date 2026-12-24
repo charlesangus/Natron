@@ -3940,9 +3940,6 @@ public:
         return ViewIdx(0);
     }
 
-    int getPageIndex(const KnobPage* page) const;
-
-
     //Calls onSignificantEvaluateAboutToBeCalled + evaluate
     void incrHashAndEvaluate(bool isSignificant, bool refreshMetadata);
 

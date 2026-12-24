@@ -145,6 +145,28 @@ std::vector<ConnectPlanConnection> planFeedFirstSelectedIntoLaterForSelection(co
 // Shift+U: the last-selected node feeds the first free input of each other selected node.
 std::vector<ConnectPlanConnection> planFeedLastSelectedIntoOthersForSelection(const NodesGuiList& selection);
 
+// A selected node the viewer input keys may pipe from, with the scene position of its graph item.
+struct ViewerKeyCandidate {
+    ConnectNodeId id;
+    double x;
+    double y;
+
+    ViewerKeyCandidate(ConnectNodeId id_,
+                       double x_,
+                       double y_)
+        : id(id_)
+        , x(x_)
+        , y(y_)
+    {
+    }
+};
+
+// The index in candidates of the node the viewer input keys pipe: among those with no other
+// candidate reachable through outputsOf (which appends the ids a node feeds), the one with the
+// greatest y, then the smallest x. -1 when candidates is empty.
+int pickViewerKeyNode(const std::vector<ViewerKeyCandidate>& candidates,
+                      const std::function<void(ConnectNodeId, std::vector<ConnectNodeId>*)>& outputsOf);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Gui_NodeGraphConnect_h

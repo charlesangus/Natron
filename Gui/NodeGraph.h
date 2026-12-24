@@ -322,7 +322,8 @@ public:
     NodeGuiPtr getOrCreateViewerForInputKeys();
 
     /**
-     * @brief The selection when it is a single node a viewer input can pipe from, otherwise NULL.
+     * @brief The selected node a viewer input can pipe from that no other such selected node lies below, the lowest
+     * on the graph and then the leftmost when several do; NULL when none can be piped from.
      **/
     NodeGuiPtr getSelectionForViewerInput() const;
 

@@ -13,7 +13,9 @@ Research (cat-plan, 2026-11-27):
 
 **In:**
 - A separate eval image that rebuilds USD 26.08 with Autodesk's HGI ray-tracing commits (HgiVulkan on) over the ASWF copy, then builds Aurora/HdAurora and Natron. It leaves out Cycles and MoonRay.
-- Natron glue: start-up registration of the Aurora prefix, a guarded probe, and a small Aurora settings page.
+- Natron glue: start-up registration of the Aurora prefix and a guarded probe, as an Aurora adapter on the interface from M1042 - Renderer Integration Registry.
+- An Aurora data file (M1046 - Renderer Data Files) for its conventions and small settings page.
+- A list of everything the adapter needed that the data file couldn't say: this is the first real trial of F66 - Renderer Integrations (user, 2026-12-24).
 - An eval AppImage with a UAT steps file. Aurora is selectable in USDRender and the viewer.
 - A capability and cost report sent to the user, and the user's adopt-or-drop decision recorded.
 
@@ -61,8 +63,8 @@ Research (cat-plan, 2026-11-27):
 ## Phase 645.2: Natron integration
 
 - [ ] M645.P2.T1 — Register Aurora at start-up with a guarded probe
-  - files: `Engine/Nodes/Scene/AuroraRuntime.cpp`, `Engine/Nodes/Scene/AuroraRuntime.h`, `Engine/AppManager.cpp`, `Engine/Nodes/Scene/RenderDelegates.cpp`, the Engine CMake source list
-  - approach: mirror `MoonRayRuntime`. Find `<bin>/../aurora`, or `NATRON_AURORA_PREFIX`, and `PlugRegistry::RegisterPlugins` it next to the MoonRay call in AppManager. Set `PXR_MTLX_STDLIB_SEARCH_PATHS` to its MaterialX libraries. Before `probe()` instantiates HdAurora, check with a Vulkan instance query for a physical device that has `VK_KHR_ray_tracing_pipeline` and `VK_KHR_acceleration_structure`. If there is none, report it unavailable with a message naming the missing capability.
+  - files: `Engine/Nodes/Scene/Renderers/AuroraIntegration.{h,cpp}` (new), `Engine/Nodes/Scene/Renderers/RendererIntegration.cpp` (registration only), `Engine/CMakeLists.txt`
+  - approach: an adapter whose set-up hook finds `<bin>/../aurora`, or `NATRON_AURORA_PREFIX`, registers it with `PlugRegistry` and sets `PXR_MTLX_STDLIB_SEARCH_PATHS` to its MaterialX libraries. Before the plug-in is instantiated, check with a Vulkan instance query for a physical device that has `VK_KHR_ray_tracing_pipeline` and `VK_KHR_acceleration_structure`; if there is none, report it unavailable with a message naming the missing capability. If the interface has no hook that runs before the availability probe, add one on this branch and list it as a finding.
   - verify: in the eval image, Natron lists Aurora (available on lavapipe if T1's assumption holds); with `VK_ICD_FILENAMES` pointing at a non-RT ICD it is listed as unavailable and Natron does not abort.
   - size: M
 
@@ -72,10 +74,10 @@ Research (cat-plan, 2026-11-27):
   - verify: passes in the eval image with `NATRON_TEST_REQUIRE_AURORA=1` under lavapipe; existing Storm and Utility Scene tests still pass there.
   - size: M
 
-- [ ] M645.P2.T3 — Aurora settings page
-  - files: `Engine/Nodes/Scene/AuroraSettings.h`, `Engine/Nodes/Scene/AuroraSettings.cpp`, the call sites that wire `Engine/Nodes/Scene/CyclesSettings.cpp` into the settings flow, `Tests/Scene/RenderSettingsKnobs_Test.cpp`
-  - approach: hand-written page keyed by HdAurora's tokens: `maxSamples` "Max Samples", `traceDepth` "Trace Depth", `isAlphaEnabled` "Alpha", `useEnvironmentImageAsBackground` "Use Environment As Background", and the ground-plane settings "Ground Plane". Defaults match HdAurora's constructor. Labels are the readable script names. Tooltips do not mention other products.
-  - verify: the RenderSettingsKnobs test covers the Aurora page; changing Max Samples in the viewer restarts sampling (checked by Xvfb GUI script on lavapipe, screenshot sent to the user).
+- [ ] M645.P2.T3 — Aurora data file with its settings page
+  - files: `tools/ci/eval/natronRenderer.json` (new), `tools/ci/eval/build-aurora.sh`, `Tests/Scene/AuroraDelegate_Test.cpp`
+  - approach: write the data file by `Engine/Nodes/Scene/docs/adding-a-renderer.md` and install it in HdAurora's resource folder. Settings: `maxSamples` "Max Samples", `traceDepth` "Trace Depth", `isAlphaEnabled` "Alpha", `useEnvironmentImageAsBackground` "Use Environment As Background", and the ground-plane settings "Ground Plane", with HdAurora's own defaults. Labels are the readable script names, and tooltips don't mention other products. Also set its depth convention, AOVs and any progress stats, checked in Aurora's source. No C++ settings table.
+  - verify: a test finds the settings page's knobs; changing Max Samples in the viewer restarts sampling (Xvfb GUI script on lavapipe, screenshot sent to the user).
   - size: M
 
 - [ ] M645.P2.T4 — Eval AppImage and UAT steps
@@ -88,7 +90,7 @@ Research (cat-plan, 2026-11-27):
 
 - [ ] M645.P3.T1 — Capability and cost report
   - files: report sent to the user (`build/aurora-eval/report.md`, not committed)
-  - approach: after the user names the scenes at UAT, render them on the GPU host's NVIDIA GPU through Aurora, Storm and Utility in the eval AppImage, and through Cycles and MoonRay in main's AppImage, with the same camera and resolution. Measure time to first pixel and samples per second at the viewer size and at the USDRender size, interactivity while orbiting, and VRAM. List what Aurora drops on each scene (prims, lights, AOVs, materials). Cost section: eval image build time and size against natron-dev, the USD patch's size and upstream status, version pins (Slang, MaterialX), and what adoption would take (a patched USD in main's image, CI ray-tracing coverage, upkeep). Send the images one file per screenshot with the report.
+  - approach: after the user names the scenes at UAT, render them on the GPU host's NVIDIA GPU through Aurora, Storm and Utility in the eval AppImage, and through Cycles and MoonRay in main's AppImage, with the same camera and resolution. Measure time to first pixel and samples per second at the viewer size and at the USDRender size, interactivity while orbiting, and VRAM. List what Aurora drops on each scene (prims, lights, AOVs, materials). Cost section: eval image build time and size against natron-dev, the USD patch's size and upstream status, version pins (Slang, MaterialX), and which of Aurora's needs the data file met and which needed adapter code (gaps in F66 - Renderer Integrations become follow-up milestones), what adoption would take (a patched USD in main's image, CI ray-tracing coverage, upkeep). Send the images one file per screenshot with the report.
   - verify: the user has the report and the per-scene images; every number names the host, GPU and build it came from.
   - size: M
 
@@ -103,3 +105,4 @@ Research (cat-plan, 2026-11-27):
 - 2026-11-27 — No Cycles or MoonRay in the eval image (user): this keeps the image build short; their comparison stills come from main's AppImage.
 - 2026-11-27 — Small settings page with the core keys (user): Max Samples, Trace Depth, Alpha, Use Environment As Background and Ground Plane are enough to trade quality for speed fairly. Denoise is DirectX-only and inert on Linux.
 - 2026-11-27 — Comparison scenes chosen at UAT (user): the user picks the scenes with the eval AppImage in hand, so P3.T1 waits on that answer (`Needs: response` at that point).
+- 2026-12-24 — Waits for F66 - Renderer Integrations and becomes its first real third-party trial (user). The hand-written Aurora runtime and settings code is replaced by an adapter and a data file.

@@ -756,7 +756,7 @@ future core work has solid ground to build on.
 | M642 | Pause At Loop Wrap | done | - | natron-executor-3 | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |
 | M643 | AdjustBBox Zero Pixels Fix | done | - | natron-executor-4 | E3 |  | | [M643-adjustbbox-zero-pixels-fix.md](PLAN/MILESTONES/M643-adjustbbox-zero-pixels-fix.md) |
 | M644 | MoonRay Subdivision Holes | todo | M554 |  | E9 | F55 | | [M644-moonray-subdivision-holes.md](PLAN/MILESTONES/M644-moonray-subdivision-holes.md) |
-| M645 | Aurora Delegate Evaluation | todo | - |  | E9 |  | | [M645-aurora-delegate-evaluation.md](PLAN/MILESTONES/M645-aurora-delegate-evaluation.md) |
+| M645 | Aurora Delegate Evaluation | todo | M1045, M1046, M1048 |  | E34 |  | | [M645-aurora-delegate-evaluation.md](PLAN/MILESTONES/M645-aurora-delegate-evaluation.md) |
 | M646 | Template Node And Versioning | done | M103, M104 | | E12 | F33 | | [M646-template-node-and-versioning.md](PLAN/MILESTONES/M646-template-node-and-versioning.md) |
 | M647 | Template Compare Layout | done | M104 | | E12 | F33 | | [M647-template-compare-layout.md](PLAN/MILESTONES/M647-template-compare-layout.md) |
 | M648 | Cycles Live Volume Refresh | done | M554 | | E9 | F1 | | [M648-cycles-live-volume-refresh.md](PLAN/MILESTONES/M648-cycles-live-volume-refresh.md) |
@@ -1101,6 +1101,13 @@ future core work has solid ground to build on.
 | M1039 | Cycles Light Filters | todo | M779 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
 | M1040 | Nucleon Utility Light Filters | todo | M779 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |
 | M1041 | USD Light Filter Follow-Ups | todo | M779 |  | E27 |  |  | [M1041-usd-light-filter-follow-ups.md](PLAN/MILESTONES/M1041-usd-light-filter-follow-ups.md) |
+| M1042 | Renderer Integration Registry | todo | - |  | E34 | F66 |  | [M1042-renderer-integration-registry.md](PLAN/MILESTONES/M1042-renderer-integration-registry.md) |
+| M1043 | Test Renderer | todo | M1042 |  | E34 | F66 |  | [M1043-test-renderer.md](PLAN/MILESTONES/M1043-test-renderer.md) |
+| M1044 | Render Loop Integrations | todo | M908, M1042, M1043 |  | E34 | F66 |  | [M1044-render-loop-integrations.md](PLAN/MILESTONES/M1044-render-loop-integrations.md) |
+| M1045 | Viewer Renderer Traits | todo | M1044 |  | E34 | F66 |  | [M1045-viewer-renderer-traits.md](PLAN/MILESTONES/M1045-viewer-renderer-traits.md) |
+| M1046 | Renderer Data Files | todo | M1044 |  | E34 | F66 |  | [M1046-renderer-data-files.md](PLAN/MILESTONES/M1046-renderer-data-files.md) |
+| M1047 | Shader Nodes From Data | todo | M1046 |  | E34 | F66 |  | [M1047-shader-nodes-from-data.md](PLAN/MILESTONES/M1047-shader-nodes-from-data.md) |
+| M1048 | MaterialX Projection And Volumes | todo | M1046 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
 
 # Epics
 
@@ -1139,6 +1146,7 @@ future core work has solid ground to build on.
 | E31 | Anchors And Links | Organise and navigate big graphs with native named anchors, hidden-edge links and local links, a picker and back/forward history. |
 | E32 | Kernel Authoring Tools | Make writing kernel code pleasant: a full language reference, a code editor with highlighting, completion and signature help, and sub-graphs that open framed. |
 | E33 | Picture Formation And Print | Form display pictures and print previews from scene-linear data: viewer processes, display rendering transforms and looks, camera colour converters and soft proofing. |
+| E34 | Renderer Integrations | Give every renderer one integration object, so a new Hydra renderer works by default, improves with a data file and never needs its name checked in shared code. |
 
 # Features
 
@@ -1209,6 +1217,7 @@ future core work has solid ground to build on.
 | F63 | Keyer Follow-ups | open |  |  | feature/f63-keyer-follow-ups | Add the Polyhedral Keyer and make keyers handle infinite and NaN pixels, accepted in one UAT. |
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | open |  |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
+| F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
 

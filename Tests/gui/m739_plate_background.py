@@ -12,8 +12,8 @@ $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every 
 """
 import os
 import sys
+import time
 import traceback
-
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 30.0
@@ -330,14 +330,23 @@ try:
         yield settle()
         fetches_before = int(prop("natronPlateFetches") or 0)
         seen = []
-        for frame in PLAYBACK_FRAMES:
-            pyviewer.seek(frame)
-            QApplication.processEvents()
-            yield ("sleep", PLAYBACK_STEP_MS)
-            seen.append(prop("natronPlateFrame"))
+        updated_midway = False
+        deadline = time.time() + POLL_TIMEOUT_S
+        while time.time() < deadline and not updated_midway:
+            for frame in PLAYBACK_FRAMES:
+                pyviewer.seek(frame)
+                QApplication.processEvents()
+                yield ("sleep", PLAYBACK_STEP_MS)
+                shown = prop("natronPlateFrame")
+                seen.append(shown)
+                if shown is not None and abs(float(shown) - float(frame)) > 0.5 \
+                        and any(abs(float(shown) - float(f)) < 0.5 for f in PLAYBACK_FRAMES):
+                    updated_midway = True
+        report("NOTE plate frames seen while stepping: %r" % (seen[-20:],))
+        check(updated_midway, "the plate updates to an earlier stepped frame while the frame keeps changing")
+        pyviewer.seek(PLAYBACK_FRAMES[-1])
         last = float(PLAYBACK_FRAMES[-1])
         ok = yield ("until", lambda: abs(float(prop("natronPlateFrame") or 0.0) - last) < 0.5, POLL_TIMEOUT_S)
-        report("NOTE plate frames seen while stepping: %r" % (seen,))
         check(ok, "the plate follows the frame of an animated source to %d (%r)" % (PLAYBACK_FRAMES[-1], prop("natronPlateFrame")))
         fetches_after = int(prop("natronPlateFetches") or 0)
         check(fetches_after > fetches_before, "stepping an animated source fetches new plate images (%d to %d)"

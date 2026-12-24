@@ -406,6 +406,21 @@ LineNumberedPlainTextEdit::highlightCurrentLine()
 }
 
 void
+LineNumberedPlainTextEdit::paintLineNumberDecoration(QPainter& /*painter*/,
+                                                     const QTextBlock& /*block*/,
+                                                     int /*top*/,
+                                                     int /*height*/,
+                                                     int /*areaWidth*/)
+{
+}
+
+void
+LineNumberedPlainTextEdit::updateLineNumberGutter()
+{
+    _lineNumber->update();
+}
+
+void
 LineNumberedPlainTextEdit::lineNumberAreaPaintEvent(QPaintEvent* event)
 {
     QPainter painter(_lineNumber);
@@ -431,6 +446,7 @@ LineNumberedPlainTextEdit::lineNumberAreaPaintEvent(QPaintEvent* event)
 
     while ( block.isValid() && top <= event->rect().bottom() ) {
         if ( block.isVisible() && ( bottom >= event->rect().top() ) ) {
+            paintLineNumberDecoration(painter, block, top, (int)blockBoundingRect(block).height(), _lineNumber->width());
             QString number = QString::number(blockNumber + 1);
             if ( blockNumber == textCursor().block().blockNumber() ) {
                 painter.setPen(selColor);

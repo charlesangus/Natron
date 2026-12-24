@@ -27,9 +27,14 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <algorithm>
+
 #include <QApplication>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFuture>
+#include <QFutureWatcher>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QList>
 #include <QMouseEvent>
@@ -40,10 +45,15 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextEdit>
+#include <QTimer>
+#include <QToolTip>
 #include <QWheelEvent>
+#include <QtConcurrent/QtConcurrentRun>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EffectInstance.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
 
@@ -206,6 +216,8 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _matchedBracket(-1)
     , _matchedPartner(-1)
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
+    , _diagnosisTimer(new QTimer(this))
+    , _diagnosisGeneration(0)
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -216,7 +228,22 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
         if (!_settingText) {
             _hasChanged = true;
         }
+        if (!_effect.expired() && !isReadOnly()) {
+            _diagnosisTimer->start();
+        }
     });
+    _diagnosisTimer->setSingleShot(true);
+    _diagnosisTimer->setInterval(300);
+    QObject::connect(_diagnosisTimer, &QTimer::timeout, this, [this]() {
+        runDiagnosis();
+    });
+    if (knob) {
+        if (KnobIPtr k = knob->getKnob()) {
+            if (EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder())) {
+                _effect = effect->shared_from_this();
+            }
+        }
+    }
     QObject::connect(this, &QPlainTextEdit::blockCountChanged, this, [this]() {
         updateHeight();
     });
@@ -302,6 +329,13 @@ KernelCodeEdit::updateBracketMatch()
                 break;
             }
         }
+    }
+    if (_errorRange.hasSelection()) {
+        QTextEdit::ExtraSelection selection;
+        selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+        selection.format.setUnderlineColor(QColor(235, 60, 60));
+        selection.cursor = _errorRange;
+        selections.append(selection);
     }
     if (_matchedBracket >= 0) {
         const int positions[2] = { _matchedBracket, _matchedPartner };
@@ -572,10 +606,141 @@ KernelCodeEdit::setReadOnlyNatron(bool ro)
             style()->unpolish(this);
             style()->polish(this);
         }
+        if (ro) {
+            _diagnosisTimer->stop();
+            ++_diagnosisGeneration;
+            clearDiagnosis();
+        }
         highlightCurrentLine();
         updateBracketMatch();
         update();
     }
+}
+
+void
+KernelCodeEdit::runDiagnosis()
+{
+    if (isReadOnly()) {
+        return;
+    }
+    std::shared_ptr<EffectInstance> effect = _effect.lock();
+    if (!effect) {
+        return;
+    }
+    const quint64 generation = ++_diagnosisGeneration;
+    const std::string source = toPlainText().toStdString();
+    struct Result {
+        bool clean;
+        KernelCompileError error;
+    };
+    QFutureWatcher<Result>* watcher = new QFutureWatcher<Result>(this);
+    QObject::connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, generation]() {
+        const Result result = watcher->result();
+        watcher->deleteLater();
+        if (generation == _diagnosisGeneration) {
+            applyDiagnosis(!result.clean, result.error.line, result.error.column, QString::fromStdString(result.error.message));
+        }
+    });
+    const std::weak_ptr<EffectInstance> weak = _effect;
+    watcher->setFuture(QtConcurrent::run([weak, source]() {
+        Result result;
+        result.clean = true;
+        if (std::shared_ptr<EffectInstance> locked = weak.lock()) {
+            if (const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(locked.get())) {
+                result.clean = diagnoser->diagnoseKernelSource(source, result.error);
+            }
+        }
+        return result;
+    }));
+}
+
+void
+KernelCodeEdit::clearDiagnosis()
+{
+    const bool changed = _errorRange.hasSelection() || !_diagnosticStatus.isEmpty();
+    _errorRange = QTextCursor();
+    _diagnosticMessage.clear();
+    _diagnosticStatus.clear();
+    if (changed) {
+        highlightCurrentLine();
+        updateBracketMatch();
+        updateLineNumberGutter();
+        Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+    }
+}
+
+void
+KernelCodeEdit::applyDiagnosis(bool hasError,
+                               int line,
+                               int column,
+                               const QString& message)
+{
+    if (!hasError) {
+        clearDiagnosis();
+
+        return;
+    }
+    QTextDocument* doc = document();
+    const QTextBlock block = doc->findBlockByNumber(std::max(line, 1) - 1);
+    const QTextBlock target = block.isValid() ? block : doc->lastBlock();
+    const int lineLength = target.length() - 1;
+    int start = std::min(std::max(column, 1) - 1, lineLength);
+    if (start >= lineLength && lineLength > 0) {
+        start = lineLength - 1;
+    }
+    int end = start;
+    const QString lineText = target.text();
+    auto isWord = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('@'); };
+    if (start < lineLength) {
+        end = start + 1;
+        if (isWord(lineText.at(start))) {
+            while (end < lineLength && isWord(lineText.at(end))) {
+                ++end;
+            }
+        }
+    }
+    _errorRange = QTextCursor(doc);
+    _errorRange.setPosition(target.position() + start);
+    if (end > start) {
+        _errorRange.setPosition(target.position() + end, QTextCursor::KeepAnchor);
+    }
+    _diagnosticMessage = message;
+    _diagnosticStatus = tr("Line %1, column %2: %3").arg(target.blockNumber() + 1).arg(start + 1).arg(message);
+    highlightCurrentLine();
+    updateBracketMatch();
+    updateLineNumberGutter();
+    Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+}
+
+void
+KernelCodeEdit::paintLineNumberDecoration(QPainter& painter,
+                                          const QTextBlock& block,
+                                          int top,
+                                          int height,
+                                          int /*areaWidth*/)
+{
+    if (_errorRange.hasSelection() && _errorRange.block() == block) {
+        painter.fillRect(QRect(0, top, 3, height), QColor(235, 60, 60));
+    }
+}
+
+bool
+KernelCodeEdit::viewportEvent(QEvent* e)
+{
+    if (e->type() == QEvent::ToolTip && _errorRange.hasSelection()) {
+        QHelpEvent* help = static_cast<QHelpEvent*>(e);
+        const int hit = cursorForPosition(help->pos()).position();
+        if (hit >= _errorRange.selectionStart() && hit <= _errorRange.selectionEnd()) {
+            QToolTip::showText(help->globalPos(), _diagnosticMessage, this);
+        } else {
+            QToolTip::hideText();
+            e->ignore();
+        }
+
+        return true;
+    }
+
+    return LineNumberedPlainTextEdit::viewportEvent(e);
 }
 
 void

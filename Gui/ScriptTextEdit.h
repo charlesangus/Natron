@@ -30,11 +30,13 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QSize>
-#include <QTextEdit>
+#include <QPainter>
 #include <QPlainTextEdit>
-#include <QSyntaxHighlighter>
 #include <QRegularExpression>
+#include <QSize>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
+#include <QTextEdit>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -87,6 +89,18 @@ public:
 
 protected:
     virtual void resizeEvent(QResizeEvent* event) OVERRIDE;
+
+    /**
+     * @brief Called for every visible line while the gutter paints, after the fill and before the
+     * number. Draws nothing by default.
+     **/
+    virtual void paintLineNumberDecoration(QPainter& painter,
+                                           const QTextBlock& block,
+                                           int top,
+                                           int height,
+                                           int areaWidth);
+
+    void updateLineNumberGutter();
 
 protected Q_SLOTS:
 

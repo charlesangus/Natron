@@ -37,6 +37,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenu>
 #include <QScrollArea>
 #include <QStyle>
@@ -462,6 +463,16 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
             _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             _kernelHandle = new KernelCodeResizeHandle(_kernelEdit, _container);
             _mainLayout->addWidget(_kernelHandle);
+            QLabel* status = new QLabel(_container);
+            status->setObjectName(QString::fromUtf8("kernelCodeStatus"));
+            status->setStyleSheet(QString::fromUtf8("color: rgb(235, 60, 60);"));
+            status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            status->hide();
+            _mainLayout->addWidget(status);
+            QObject::connect(_kernelEdit, &KernelCodeEdit::diagnosticStatusChanged, status, [status](const QString& text) {
+                status->setText(text);
+                status->setVisible(!text.isEmpty());
+            });
             if (NodePtr node = getNode()) {
                 _kernelEdit->setExplicitHeight(node->getKnobGuiHeight(knob->getName()));
             }

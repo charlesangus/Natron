@@ -28,11 +28,18 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+
 #include <QFrame>
 #include <QPair>
+#include <QString>
+#include <QTextCursor>
 
+#include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/ScriptTextEdit.h"
+
+class QTimer;
 
 NATRON_NAMESPACE_ENTER
 
@@ -124,15 +131,35 @@ public:
         return QPair<int, int>(_matchedBracket, _matchedPartner);
     }
 
+    /**
+     * @brief The text of the current error mark, or empty while the code is clean.
+     **/
+    const QString& diagnosticMessage() const
+    {
+        return _diagnosticMessage;
+    }
+
 Q_SIGNALS:
 
     void editingFinished();
+
+    /**
+     * @brief Raised when a diagnosis changes what the editor marks. The status is
+     * "Line L, column C: message", or empty when the code is clean.
+     **/
+    void diagnosticStatusChanged(const QString& status);
 
     void explicitHeightChanged(int height);
 
 protected:
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
     virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;
+    virtual bool viewportEvent(QEvent* e) OVERRIDE FINAL;
+    virtual void paintLineNumberDecoration(QPainter& painter,
+                                           const QTextBlock& block,
+                                           int top,
+                                           int height,
+                                           int areaWidth) OVERRIDE FINAL;
 
 private:
     void updateHeight();
@@ -144,6 +171,9 @@ private:
     void toggleLineComment();
     void zoomFont(int step);
     void updateBracketMatch();
+    void runDiagnosis();
+    void applyDiagnosis(bool hasError, int line, int column, const QString& message);
+    void clearDiagnosis();
 
     virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
@@ -168,6 +198,12 @@ private:
     int _matchedBracket;
     int _matchedPartner;
     KnobWidgetDnDPtr _dnd;
+    std::weak_ptr<EffectInstance> _effect;
+    QTimer* _diagnosisTimer;
+    quint64 _diagnosisGeneration;
+    QTextCursor _errorRange;
+    QString _diagnosticMessage;
+    QString _diagnosticStatus;
 };
 
 /**

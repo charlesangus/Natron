@@ -28,6 +28,7 @@ MAX_AUTO_LINES = 25
 EXPLICIT_HEIGHT = 330
 PROJECT_NAME = "m954_kernel_editor.ntp"
 DIALOG_POLL_MS = 100
+DIAGNOSIS_TIMEOUT_S = 3.0
 
 GOOD_LINES = ["if (@ptnum > 0) {", "@P.y += 1;", "}"]
 GOOD_LINES_INDENTED = ["if (@ptnum > 0) {", "    @P.y += 1;", "    }"]
@@ -46,7 +47,7 @@ try:
                          widgets_of)
     from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtGui import QSyntaxHighlighter
+    from PySide6.QtGui import QSyntaxHighlighter, QTextCharFormat
     from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit
 
     held = []
@@ -194,6 +195,22 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m954-kernel-editor.png")
 
+        status = [hold(l) for l in panel.findChildren(QLabel) if l.objectName() == "kernelCodeStatus"]
+        require(len(status) == 1, "the panel has one kernel code status label")
+        status = status[0]
+        type_lines(editor, BROKEN_LINES)
+        ok = yield ("until", lambda: status.isVisible() and status.text() != "", DIAGNOSIS_TIMEOUT_S)
+        check(ok and re.match(r"Line 1, column \d+: ", status.text()) is not None,
+              "typing a broken snippet shows its line and column in the status label (%r)" % status.text())
+        check(any(sel.format.underlineStyle() == QTextCharFormat.WaveUnderline for sel in editor.extraSelections()),
+              "the error is underlined in the editor")
+        yield ("sleep", SETTLE_MS)
+        shot("m954-error-mark.png")
+        type_lines(editor, GOOD_LINES)
+        ok = yield ("until", lambda: status.text() == "" and not status.isVisible(), DIAGNOSIS_TIMEOUT_S)
+        check(ok, "fixing the snippet clears the status label (%r)" % status.text())
+        check(not any(sel.format.underlineStyle() == QTextCharFormat.WaveUnderline for sel in editor.extraSelections()),
+              "the underline is gone once the snippet is clean")
         type_lines(editor, BROKEN_LINES)
         commit(editor)
         broken = "\n".join(BROKEN_LINES)

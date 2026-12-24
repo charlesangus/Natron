@@ -43,6 +43,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 
 #include "Gui/AnchorPickerMatch.h"
@@ -138,7 +139,9 @@ AnchorPicker::AnchorPicker(NodeGraph* graph,
             Entry entry = { gui, QString::fromUtf8(node->getLabel_mt_safe().c_str()), true };
             _imp->entries.push_back(entry);
         } else if ((mode == eModeFind) && node->isBackdropNode()) {
-            const QString first = QString::fromUtf8(node->getLabel_mt_safe().c_str()).section(QLatin1Char('\n'), 0, 0).trimmed();
+            // The text a Backdrop shows is its "Label" knob, not the node's own label (its name).
+            KnobString* labelKnob = dynamic_cast<KnobString*>(node->getKnobByName("Label").get());
+            const QString first = labelKnob ? QString::fromUtf8(labelKnob->getValue().c_str()).section(QLatin1Char('\n'), 0, 0).trimmed() : QString();
             if (!first.isEmpty()) {
                 Entry entry = { gui, first, false };
                 _imp->entries.push_back(entry);

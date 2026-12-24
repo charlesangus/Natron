@@ -52,10 +52,12 @@ Code (2026-12-03):
 - 2026-12-03 — Geometry or camera solve, optional focal (user).
 - 2026-12-03 — Polymorphic: native geometry or USD prim (user).
 - 2026-12-03 — The plate is a generic viewer feature (M739) that GeoPin turns on (user).
+- 2026-12-24 — Solve Scale replaces depth: through a fixed camera, scaling about the camera centre and moving nearer give the same image, so with Solve Scale on and 3+ pins the pins' depth stays at the initial pose and uniform scale is solved instead.
+- 2026-12-24 — Pin pixels match the viewer plate: origin bottom-left, y up, one unit per format pixel; the format width spans the horizontal aperture, centred on the aperture offsets.
 
 ## Phase 740.1: Solver
 
-- [ ] M740.P1.T1 — Pin pose solver
+- [x] M740.P1.T1 — Pin pose solver (7496b6fca1, milestone/m740-geopin-object-solve)
   - files: `Engine/Geo/GeoPinSolve.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoPinSolve_Test.cpp`
     (new)
   - approach: a Ceres problem over a rigid pose (angle-axis + translation, optional log uniform scale)

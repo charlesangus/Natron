@@ -35,8 +35,9 @@ POLL_TIMEOUT_S = 20.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 NUKE_PRESET = 0
-# Half the side of the square searched around a reported guide point.
+# How far below the empty view's green a background pixel's green may be.
 BACKGROUND_SLACK = 4
+# Half the side of the square searched around a reported guide point.
 SEARCH_RADIUS = 4
 # Half the side of the square around a clicked guide pixel that holds nothing but the guide and the
 # empty background: SceneGuides' 4-pixel pick tolerance plus a margin. A pixel where a guide line

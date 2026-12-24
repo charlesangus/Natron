@@ -287,6 +287,9 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , keyPressEventHasVisitedFocusWidget(false)
     , keyUpEventHasVisitedFocusWidget(false)
     , modifierKeyEventViewer(0)
+    , modifierKeyEvent(0)
+    , modifierKeyEventType(0)
+    , modifierKeyEventKey(0)
     , applicationConsoleVisible(true)
 {
 }

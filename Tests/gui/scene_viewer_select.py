@@ -256,8 +256,8 @@ try:
                 break
             click(v, centre)
         report("NOTE corner clicks after F: %r" % (tried,))
-        check(cleared_at is not None, "after F at least one view corner is empty space to click (corners picked %r)" % (tried,))
-        check(selection() == [] and cleared_at is not None, "a click in an empty corner clears the selection (got %r)" % (selection(),))
+        if check(cleared_at is not None, "after F at least one view corner is empty space to click (corners picked %r)" % (tried,)):
+            check(selection() == [], "a click in an empty corner clears the selection (got %r)" % (selection(),))
         key(v, Qt.Key_F)
         yield settle()
         check(same_camera(framed_all, camera()), "F with nothing selected frames everything, as A does (%r)" % (camera(),))

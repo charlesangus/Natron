@@ -205,7 +205,7 @@ try:
         QMetaObject.invokeMethod(node_graph_view(), "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(tracker) is not None, POLL_TIMEOUT_S)
         require(ok, "open the Tracker's settings panel")
-        ok = yield from gt.wait_viewer_interface(tracker)
+        ok = yield from gt.wait_viewer_interface(tracker, POLL_TIMEOUT_S)
         require(ok, "the Tracker's viewer interface is up")
         panel = panel_of(tracker)
         state["tracker_panel"] = panel

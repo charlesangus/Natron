@@ -328,7 +328,7 @@ try:
         require(ok, "opened the SplineWarp's settings panel")
         ok = yield ("until", lambda: visible_viewer() is not None, POLL_TIMEOUT_S)
         require(ok, "a viewer is on screen")
-        ok = yield from gt.wait_viewer_interface(warp)
+        ok = yield from gt.wait_viewer_interface(warp, POLL_TIMEOUT_S)
         require(ok, "the SplineWarp's viewer interface is up")
         yield ("sleep", RENDER_MS)
         panel = hold(panel_of(warp))

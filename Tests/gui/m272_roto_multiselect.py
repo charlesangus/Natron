@@ -318,7 +318,7 @@ try:
         hold(pctx)
         ok = yield ("until", lambda: panel_of(paint) is not None, POLL_TIMEOUT_S)
         require(ok, "opened the RotoPaint's settings panel")
-        ok = yield from gt.wait_viewer_interface(paint)
+        ok = yield from gt.wait_viewer_interface(paint, POLL_TIMEOUT_S)
         require(ok, "the RotoPaint viewer interface is up")
         yield ("sleep", RENDER_MS)
         gl = hold(rg.viewer_gl())
@@ -360,7 +360,7 @@ try:
         roto.setPosition(200, 0)
         ok = yield ("until", lambda: panel_of(roto) is not None, POLL_TIMEOUT_S)
         require(ok, "opened the Roto's settings panel")
-        ok = yield from gt.wait_viewer_interface(roto)
+        ok = yield from gt.wait_viewer_interface(roto, POLL_TIMEOUT_S)
         require(ok, "the Roto viewer interface is up")
         shapes = [make_bezier(rctx, 200.0 + 400.0 * i, keys) for i, keys in enumerate(BEZIER_KEYS)]
         yield ("sleep", SETTLE_MS)

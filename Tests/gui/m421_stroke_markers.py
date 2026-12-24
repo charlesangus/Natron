@@ -239,7 +239,7 @@ try:
             QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of_node(st.node) is not None, POLL_TIMEOUT_S)
         require(ok, "reopened the settings panel of " + st.node.getLabel())
-        ok = yield from gt.wait_viewer_interface(st.node)
+        ok = yield from gt.wait_viewer_interface(st.node, POLL_TIMEOUT_S)
         require(ok, "the viewer interface of %s is up" % st.node.getLabel())
         if not st.grouped:
             app.clearSelection()

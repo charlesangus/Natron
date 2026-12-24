@@ -179,7 +179,7 @@ try:
 
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
         gt.require(ok, "a viewer is up")
-        ok = yield from gt.wait_viewer_interface(node)
+        ok = yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S)
         gt.require(ok, "the Overlay node's viewer interface is up")
         held["viewer"] = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()][0]
 

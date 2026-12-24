@@ -52,7 +52,8 @@ natronSceneEngineHeld, natronSceneLastPaintMs, natronSceneStormFrames, natronSce
 natronSceneMainWaitMaxMs.
 
 m364_cancel_responsiveness.environment has the stall monitor write every GUI-thread stall over 60 ms
-to natron.log with native stacks (NATRON_STALL_STACKS=all), on the clock of the phase NOTEs.
+to natron.log, on the clock of the phase NOTEs. Native stacks (NATRON_STALL_STACKS=main or all) are
+off there, since sampling signals the threads being measured; set it to see what a stall waits on.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.

@@ -355,9 +355,27 @@ Gui::setLastKeyUpVisitedClickFocus(bool visited)
 }
 
 void
-Gui::setModifierKeyEventViewer(ViewerTab* viewer)
+Gui::setModifierKeyEventViewer(ViewerTab* viewer,
+                               const QKeyEvent* event)
 {
     _imp->modifierKeyEventViewer = viewer;
+    _imp->modifierKeyEvent = event;
+    _imp->modifierKeyEventType = event ? (int)event->type() : 0;
+    _imp->modifierKeyEventKey = event ? event->key() : 0;
+}
+
+// The viewer the event went through before it reached the Gui, if it is the event that viewer marked.
+static ViewerTab*
+takeModifierKeyEventViewer(GuiPrivate* imp,
+                           const QKeyEvent* e)
+{
+    const bool same = (imp->modifierKeyEvent == e) && (imp->modifierKeyEventType == (int)e->type()) && (imp->modifierKeyEventKey == e->key());
+    ViewerTab* viewer = same ? imp->modifierKeyEventViewer : 0;
+
+    imp->modifierKeyEventViewer = 0;
+    imp->modifierKeyEvent = 0;
+
+    return viewer;
 }
 
 /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
@@ -542,8 +560,7 @@ Gui::keyPressEvent(QKeyEvent* e)
         return;
     }
 
-    ViewerTab* reachedViewer = _imp->modifierKeyEventViewer;
-    _imp->modifierKeyEventViewer = 0;
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     QWidget* w = qApp->widgetAt( QCursor::pos() );
     PanelWidget* routingPanel = getKeyRoutingPanel();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
@@ -715,6 +732,7 @@ Gui::keyPressEvent(QKeyEvent* e)
         }
     }
     _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 } // Gui::keyPressEvent
 
 void
@@ -724,8 +742,7 @@ Gui::keyReleaseEvent(QKeyEvent* e)
         return;
     }
 
-    ViewerTab* reachedViewer = _imp->modifierKeyEventViewer;
-    _imp->modifierKeyEventViewer = 0;
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     Qt::Key key = (Qt::Key)e->key();
     Qt::KeyboardModifiers modifiers = e->modifiers();
     PanelWidget* releasePanel = getKeyReleaseRoutingPanel(e->key());
@@ -764,6 +781,7 @@ Gui::keyReleaseEvent(QKeyEvent* e)
     // Only after the dispatch: the panel's uncaught-release handler looks the target up again.
     _imp->keyPressTargets.erase(e->key());
     _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 }
 
 TabWidget*

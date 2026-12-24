@@ -517,7 +517,7 @@ def open_scene_roto(scene):
     keep(scene.roto)
     keep(scene.ctx)
     require(scene.roto.connectInput(0, scene.read), "connect Roto to the plate")
-    ok = yield from gt.wait_viewer_interface(scene.roto)
+    ok = yield from gt.wait_viewer_interface(scene.roto, POLL_TIMEOUT_S)
     require(ok, "the Roto viewer interface is up")
     rg.activate()
     yield from settle()

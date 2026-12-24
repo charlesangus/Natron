@@ -391,12 +391,9 @@ try:
         vmap = rg.ViewerMap(gl)
         require(vmap.ok, "calibrated the viewer")
 
-        for cmd in insert_step(node, bez, gl, vmap):
-            yield cmd
-        for cmd in add_key_step(node, bez):
-            yield cmd
-        for cmd in dope_sheet_step(node, bez):
-            yield cmd
+        yield from insert_step(node, bez, gl, vmap)
+        yield from add_key_step(node, bez)
+        yield from dope_sheet_step(node, bez)
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

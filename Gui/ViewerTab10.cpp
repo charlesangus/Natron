@@ -1273,7 +1273,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     } else {
         const bool isModifier = (key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta);
         if (isModifier && !(_imp->viewer->isColorSpaceInsetUnderPointer() && !colorSpaceKeepsKey())) {
-            gui->setModifierKeyEventViewer(this);
+            gui->setModifierKeyEventViewer(this, e);
         }
         handleUnCaughtKeyPressEvent(e);
         QWidget::keyPressEvent(e);
@@ -1294,7 +1294,7 @@ ViewerTab::keyReleaseEvent(QKeyEvent* e)
     } else {
         const int key = e->key();
         if ((key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta)) {
-            getGui()->setModifierKeyEventViewer(this);
+            getGui()->setModifierKeyEventViewer(this, e);
         }
         handleUnCaughtKeyUpEvent(e);
         QWidget::keyReleaseEvent(e);

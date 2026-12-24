@@ -65,6 +65,7 @@ enum SlotStateEnum {
 // One thread's sample. Only the watcher hands slots out; the signal handler of the thread a slot
 // names fills it. A slot whose thread never answered (its signals blocked) stays requested, and its
 // thread is not asked again until it has answered, so a late answer never lands in a reused slot.
+// The watcher frees a late answer, and a request whose thread has exited, before its next sample.
 struct SampleSlot {
     std::atomic<long> tid;
     std::atomic<int> state;
@@ -203,12 +204,36 @@ isOutstanding(long tid)
     return false;
 }
 
+// The handler only writes requested slots, so a done slot here (an answer after kSampleWaitMs) is no
+// longer read by anyone, and a requested slot whose thread is gone can never be answered.
+void
+reclaimSlots()
+{
+    const long pid = (long)getpid();
+
+    for (int i = 0; i < kMaxSlots; ++i) {
+        SampleSlot& slot = s_slots[i];
+        const int state = slot.state.load(std::memory_order_acquire);
+        if (state == eSlotFree) {
+            continue;
+        }
+        const long tid = slot.tid.load(std::memory_order_acquire);
+        if ((state == eSlotRequested) && !((syscall(SYS_tgkill, pid, tid, 0) != 0) && (errno == ESRCH))) {
+            continue;
+        }
+        slot.state.store(eSlotFree, std::memory_order_release);
+        slot.tid.store(0, std::memory_order_release);
+    }
+}
+
 // The stacks of the threads of tids that answered within kSampleWaitMs. Watcher thread only.
 std::vector<std::pair<long, std::vector<void*>>>
 sampleThreads(const std::vector<long>& tids)
 {
     std::vector<std::pair<long, int>> asked;
     int next = 0;
+
+    reclaimSlots();
 
     for (const long tid : tids) {
         if (isOutstanding(tid)) {

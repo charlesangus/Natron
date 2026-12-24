@@ -540,6 +540,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
 
 NodeGui::~NodeGui()
 {
+    setPanelViewerStepPending(false, 0);
     delete _stateIndicator;
 }
 
@@ -984,14 +985,36 @@ NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
     }
 } // NodeGui::ensurePanelCreated
 
-// Lets GUI test scripts wait for the viewer interface the panel adds one event-loop step after it opens.
-static void
-setViewerTabsPanelReady(Gui* gui, bool ready)
+// GUI test scripts wait until a node's name leaves this list: the viewer interface its panel adds one
+// event-loop step after opening re-fits the viewer. A name appears once per pending step.
+static const char* const kPanelViewerPendingProperty = "natronPanelViewerPending";
+
+void
+NodeGui::setPanelViewerStepPending(bool pending,
+                                   QObject* gui)
 {
-    std::list<ViewerTab*> tabs = gui->getViewersList_mt_safe();
-    for (std::list<ViewerTab*>::iterator it = tabs.begin(); it != tabs.end(); ++it) {
-        (*it)->setProperty("natronPanelViewerReady", ready);
+    if (pending == _panelViewerStepPending) {
+        return;
     }
+    _panelViewerStepPending = pending;
+    QObject* owner = pending ? gui : _panelViewerPendingGui.data();
+    if (pending) {
+        NodePtr node = getNode();
+        _panelViewerPendingName = node ? QString::fromUtf8(node->getScriptName_mt_safe().c_str()) : QString();
+        _panelViewerPendingGui = gui;
+    } else {
+        _panelViewerPendingGui.clear();
+    }
+    if (!owner) {
+        return;
+    }
+    QStringList names = owner->property(kPanelViewerPendingProperty).toStringList();
+    if (pending) {
+        names.append(_panelViewerPendingName);
+    } else {
+        names.removeOne(_panelViewerPendingName);
+    }
+    owner->setProperty(kPanelViewerPendingProperty, names);
 }
 
 void
@@ -1053,10 +1076,7 @@ NodeGui::buildPanel(bool reselect)
     }
     // The viewer interface reflows the viewer, which costs a heavy node's toolbar tens of milliseconds:
     // an open panel is shown before it. The selection below must not install it either.
-    _panelViewerStepPending = (_settingsPanel != 0);
-    if (_panelViewerStepPending) {
-        setViewerTabsPanelReady(gui, false);
-    }
+    setPanelViewerStepPending(_settingsPanel != 0, gui);
     {
         NodeCreationStageLog::Scope finishStage("panelTailFinish");
         // Ensure panel for all children if multi-instance
@@ -1113,10 +1133,7 @@ NodeGui::buildPanel(bool reselect)
         }
         // Closed or minimized while it waited: reopening installs it.
         if (!self->isSettingsPanelVisible()) {
-            self->_panelViewerStepPending = false;
-            if (self->_graph && self->_graph->getGui()) {
-                setViewerTabsPanelReady(self->_graph->getGui(), true);
-            }
+            self->setPanelViewerStepPending(false, 0);
 
             return;
         }
@@ -1146,13 +1163,13 @@ NodeGui::runPanelViewerStep()
     if (!_panelViewerStepPending) {
         return;
     }
-    _panelViewerStepPending = false;
+    // Scripts run on this thread, so they cannot see the name gone before the interface is installed.
+    setPanelViewerStepPending(false, 0);
     if (!_settingsPanel || !_graph || !_graph->getGui()) {
         return;
     }
     NodeCreationStageLog::Scope stage("panelTailViewerInterface");
     _graph->getGui()->setNodeViewerInterface(shared_from_this());
-    setViewerTabsPanelReady(_graph->getGui(), true);
 }
 
 void
@@ -1645,7 +1662,7 @@ NodeGui::removeSettingsPanel(NodeSettingsPanel* panel)
         return;
     }
     _settingsPanel = NULL;
-    _panelViewerStepPending = false;
+    setPanelViewerStepPending(false, 0);
 }
 
 void
@@ -4613,7 +4630,7 @@ NodeGui::destroyGuiItems(bool nodeDeleted)
     }
     delete _settingsPanel;
     _settingsPanel = 0;
-    _panelViewerStepPending = false;
+    setPanelViewerStepPending(false, 0);
 } // NodeGui::destroyGuiItems
 
 QSize

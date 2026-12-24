@@ -212,7 +212,7 @@ try:
 
     def show_with_panel(node):
         show(node)
-        ok = yield from gt.wait_viewer_interface(node)
+        ok = yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S)
         gt.require(ok, "the viewer interface of %s is up" % node.getLabel())
 
     def clear_scene():

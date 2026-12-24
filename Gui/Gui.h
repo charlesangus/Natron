@@ -631,8 +631,9 @@ public:
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);
     // A viewer passing a modifier key event on to the Gui calls this first, so that the Gui does not
-    // hand the same press or release to a viewer's overlays a second time.
-    void setModifierKeyEventViewer(ViewerTab* viewer);
+    // hand the same press or release to a viewer's overlays a second time. Only that event matches:
+    // a mark left by an event that never reached the Gui is ignored.
+    void setModifierKeyEventViewer(ViewerTab* viewer, const QKeyEvent* event);
 
     /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
     /// on any keyboard, including French AZERTY (where numbers are shifted)

@@ -280,7 +280,7 @@ try:
         gt.require(ok, "the Roto's settings panel is open")
         ok = yield ("until", lambda: visible_viewer() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "a viewer is up")
-        ok = yield from gt.wait_viewer_interface(roto)
+        ok = yield from gt.wait_viewer_interface(roto, POLL_TIMEOUT_S)
         gt.require(ok, "the Roto's viewer interface is up")
         state["gl"] = visible_viewer()
         ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)

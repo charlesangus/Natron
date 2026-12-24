@@ -446,10 +446,17 @@ try:
         check(ok, "the scene view shows the scene with the Filter inputs connected")
         ok = yield from open_panel(light)
         require(ok, "open the USDLight's panel")
+        panel = panel_of(light)
+        require(show_tab(panel, "Shaping And Shadow"), "switch to the tab holding the Filters knob")
+        light_filter.setPosition(700, 150)
+        framed = inputs + [light]
         graph = graph_view()
         if graph is not None:
-            x, y = light.getPosition()[0:2]
-            graph.centerOn(x, y)
+            xs = [n.getPosition()[0] for n in framed] + [n.getPosition()[0] + n.getSize()[0] for n in framed]
+            ys = [n.getPosition()[1] for n in framed] + [n.getPosition()[1] + n.getSize()[1] for n in framed]
+            graph.resetTransform()
+            graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
+            QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         panel_shot(light, "m779_light_filter_inputs")
         gt.close_all_panels()

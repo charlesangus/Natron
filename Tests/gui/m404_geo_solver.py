@@ -66,10 +66,11 @@ BODY = "@P += @v * @TimeInc;"
 BODY_EDITED = "@P += 2 * @v * @TimeInc;"
 
 try:
-    from PySide6.QtCore import QMetaObject, QTimer
+    from PySide6.QtCore import Q_ARG, QMetaObject, QTimer
+    from PySide6.QtWidgets import QApplication, QTabBar
     from pxr import Usd, UsdGeom
 
-    from guitest import OUT, check, finish, node_error, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import OUT, check, class_name, finish, node_error, plugin_problem, report, require, run, section, shot, widgets_of
 
     work_dir = os.path.join(OUT, "work")
     if not os.path.isdir(work_dir):
@@ -190,14 +191,37 @@ try:
 
     heartbeat.timeout.connect(tick)
 
-    def show(frame):
-        """Moves the timeline to frame and waits for the scene view to show it."""
-        asked_ms = now_ms()
+    def show(frame, since_ms=None):
+        """Moves the timeline to frame and waits for the scene view to show it, synced no earlier than since_ms."""
+        asked_ms = now_ms() if since_ms is None else since_ms
         py_viewer.seek(frame)
         ok = yield ("until", lambda: app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn(),
                     POLL_TIMEOUT_S)
         v = view()
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
+
+    def show_node_graph():
+        """Brings the node graph to the front of its pane. Returns (graph, pane, previous tab index) or None."""
+        graphs = list(widgets_of("NodeGraph"))
+        for graph in graphs:
+            pane = graph.parentWidget()
+            while pane is not None and class_name(pane) != "TabWidget":
+                pane = pane.parentWidget()
+            bars = pane.findChildren(QTabBar) if pane is not None else []
+            if not bars:
+                if graph.isVisible():
+                    return graph, None, -1
+                continue
+            previous = bars[0].currentIndex()
+            if graph.isVisible():
+                return graph, pane, previous
+            for i in range(bars[0].count()):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                if graph.isVisible():
+                    return graph, pane, previous
+            QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, previous))
+        return None
 
     def steps():
         section("playback")
@@ -220,8 +244,9 @@ try:
         risen(SCRUB_FRAME)
 
         section("edit")
+        edit_ms = now_ms()
         param(body, "snippet").setValue(BODY_EDITED)
-        yield from show(SCRUB_FRAME)
+        yield from show(SCRUB_FRAME, edit_ms)
         risen(SCRUB_FRAME, 2.0)
         risen(LAST_FRAME, 2.0)
 
@@ -299,14 +324,18 @@ try:
         yield ("sleep", CUT_AFTER_MS)
         check(synced_at_ms() < solve_ms,
               "frame %d is still solving after %d ms (no scene synced since)" % (CUT_FRAME, CUT_AFTER_MS))
-        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
-        require(bool(graphs), "the node graph is up")
+        front = show_node_graph()
+        require(front is not None, "the node graph is up")
+        graph, pane, previous_tab = front
         app.clearSelection()
         app.selectNode(extra, True)
         cut_ms = now_ms()
         started = time.monotonic()
         # The slot Edit > Cut in the node graph's menu triggers: a shortcut would need the window active.
-        QMetaObject.invokeMethod(graphs[0], "cutSelectedNodes")
+        QMetaObject.invokeMethod(graph, "cutSelectedNodes")
+        # The scene view only counts while visible, so the tab that was in front goes back before the wait.
+        if pane is not None:
+            QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, previous_tab))
         yield ("sleep", 0)
         source = end.getInput(0)
         require(source is not None and source.getScriptName() == body.getScriptName(),

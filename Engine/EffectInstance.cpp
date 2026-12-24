@@ -8403,6 +8403,21 @@ EffectInstance::abortAllRendersReadingThis()
     }
 }
 
+void
+EffectInstance::abortWriterRendersReadingThis(std::list<ViewerInstance*>* viewers)
+{
+    std::list<OutputEffectInstance*> outputNodes;
+    getDownstreamOutputs(&outputNodes);
+    for (std::list<OutputEffectInstance*>::const_iterator it = outputNodes.begin(); it != outputNodes.end(); ++it) {
+        ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(*it);
+        if (viewer) {
+            viewers->push_back(viewer);
+        } else {
+            (*it)->getRenderEngine()->abortRenderingNoRestart(false);
+        }
+    }
+}
+
 double
 EffectInstance::getCurrentTime() const
 {

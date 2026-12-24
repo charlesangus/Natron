@@ -292,6 +292,9 @@ private:
                      const std::string& message);
     // Posts the note setSolveNote() last set.
     void postSolveNote();
+    // Takes back an error this node posted, which an edit made while a solve ran can leave behind
+    // with no solve of the edited graph yet to finish and replace it.
+    void clearPostedError();
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
@@ -344,6 +347,7 @@ private:
 
     QMutex _messageMutex;
     std::string _posted;
+    MessageTypeEnum _postedType = eMessageTypeInfo;
     MessageTypeEnum _noteType = eMessageTypeInfo;
     std::string _note;
 

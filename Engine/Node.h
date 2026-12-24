@@ -1260,6 +1260,14 @@ private:
      **/
     bool abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstream);
 
+    /**
+     * @brief For a removal of this node, called before its edges go: aborts the cooks stale after
+     * it as an edit of it does, the renders of the writers below it, and the renders of the viewers
+     * below it or showing the body of a loop block below it, keeping a playback to restart. Appends
+     * to viewersToRestart the viewers whose render it stopped.
+     **/
+    void abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart);
+
 public:
     /**
      * @brief For an edit of this node made while it renders, calls

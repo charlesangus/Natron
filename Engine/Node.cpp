@@ -5763,6 +5763,7 @@ walkDownstreamUntil(const Node* start,
 thread_local int removalBatchDepth = 0;
 thread_local std::unordered_set<const Node*> removalBatchOutputWalkVisited;
 thread_local std::unordered_set<const Node*> removalBatchStaleCookWalkVisited;
+thread_local std::unordered_set<const Node*> removalBatchViewerWalkVisited;
 
 int pythonDeclarationBatchDepth = 0;
 // Each deactivated node with the name its variable was deleted under, and the script deleting all.
@@ -5836,6 +5837,7 @@ Node::RemovalBatch::~RemovalBatch()
     if (--removalBatchDepth == 0) {
         removalBatchOutputWalkVisited.clear();
         removalBatchStaleCookWalkVisited.clear();
+        removalBatchViewerWalkVisited.clear();
     }
 }
 
@@ -6280,6 +6282,36 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 }
 
 void
+Node::abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart)
+{
+    abortCooksStaleAfterEditDownstream();
+    // Found from the nodes a group or a paint tree's node is read through.
+    std::list<ViewerInstance*> viewers;
+    _imp->effect->abortWriterRendersReadingThis(&viewers);
+    if (couldReachConnectedViewer()) {
+        // Removing nodes only takes edges away, so a viewer an earlier walk of the batch reached
+        // had its render stopped then.
+        std::unordered_set<const Node*> visited;
+        std::vector<const Node*> ends;
+        walkDownstreamUntil(this, (removalBatchDepth > 0) ? &removalBatchViewerWalkVisited : &visited, [&viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
+            return collectViewer(&viewers, node);
+        });
+        // A viewer of a body node shows the solve, so it reads this node though not below it.
+        appendViewersOfBodies(ends, &viewers);
+    }
+    viewers.sort();
+    viewers.unique();
+    for (ViewerInstance* viewer : viewers) {
+        // Not a stop: a playback goes on with the graph left, as after any other edit.
+        if (viewer->getRenderEngine()->abortRenderingAutoRestart()) {
+            viewersToRestart->push_back(viewer->getNode());
+        }
+    }
+}
+
+void
 Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
@@ -6392,6 +6424,38 @@ Node::getInputReconnectedOnDelete() const
     return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
 }
 
+namespace {
+
+// Whether destroying node leaves the rest of its graph running, as against a teardown of its app,
+// its project or a group around it, whose renders are quit rather than restarted. A node destroyed
+// from its own destructor has no owner left for a render to restart around.
+bool
+destroyLeavesGraphRunning(const Node& node)
+{
+    if (AppManager::isTearingDown() || node.weak_from_this().expired()) {
+        return false;
+    }
+    const AppInstancePtr app = node.getApp();
+    if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
+        return false;
+    }
+    for (NodeCollectionPtr collection = node.getGroup(); collection;) {
+        const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
+        if (!group) {
+            break;
+        }
+        const NodePtr groupNode = group->getNode();
+        if (!groupNode || groupNode->isBeingDestroyed()) {
+            return false;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return true;
+}
+
+} // namespace
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6420,14 +6484,23 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         beingDestroyed = _imp->isBeingDestroyed;
     }
 
-
-    ///kill any thread it could have started
-    ///Commented-out: If we were to undo the deactivate we don't want all threads to be
-    ///exited, just exit them when the effect is really deleted instead
-    //quitAnyProcessing();
+    /// kill any thread it could have started
+    /// Commented-out: If we were to undo the deactivate we don't want all threads to be
+    /// exited, just exit them when the effect is really deleted instead
+    // quitAnyProcessing();
+    //  A current-frame render can only be asked for on the main thread, and a viewer's own render
+    //  has nothing to restart into.
+    std::vector<NodeWPtr> viewersToRestart;
+    const bool restartViewers = qApp && (QThread::currentThread() == qApp->thread()) && !isEffectViewer();
     if (!beingDestroyed) {
-        _imp->effect->abortAllRendersReadingThis();
+        if (restartViewers) {
+            abortRendersForRemoval(&viewersToRestart);
+        } else {
+            _imp->effect->abortAllRendersReadingThis();
+        }
         _imp->abortPreview_non_blocking();
+    } else if (restartViewers && destroyLeavesGraphRunning(*this)) {
+        abortRendersForRemoval(&viewersToRestart);
     }
 
     NodeCollectionPtr parentCol = getGroup();
@@ -6724,6 +6797,14 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         deleteNodeVariableToPython(getFullyQualifiedName());
     }
     _imp->notifyLayerReferencesChanged();
+    // Queued, so it renders the graph this removal and the rest of its batch leave.
+    for (const NodeWPtr& weak : viewersToRestart) {
+        const NodePtr viewerNode = weak.lock();
+        ViewerInstance* viewer = viewerNode ? viewerNode->isEffectViewer() : NULL;
+        if (viewer && viewerNode->isActivated()) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
 } // deactivate
 
 void

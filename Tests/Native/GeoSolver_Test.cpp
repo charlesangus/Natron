@@ -1185,6 +1185,26 @@ TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveReachesAViewerOfTheBody)
     EXPECT_NEAR(rise(body.sim, 40.), viewed(body.first, 40.), 1e-1);
 }
 
+// Effect.destroy() from a script with no undo to record destroys the node outright.
+TEST_F(GeoSolverTest, DestroyingABodyNodeDuringASolveStopsItAndSolvesTheEditedBody)
+{
+    const TwoNodeBody body = twoNodeBody(200);
+    NodePtr viewer = add(PLUGINID_NATRON_VIEWER);
+    ASSERT_TRUE(viewer != NULL);
+    connectNodes(body.sim, viewer, 0, true);
+
+    const InterruptedSolve solve = interruptSolve(body.sim, 40., [&]() {
+        body.first->destroyNode(false, true);
+    });
+    expectStoppedByTheEdit(solve);
+    EXPECT_FALSE(body.first->isActivated());
+    ASSERT_TRUE(body.second->getInput(0) == body.previous);
+
+    // Only second is left in the body.
+    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1);
+    EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
+}
+
 TEST_F(GeoSolverTest, UndoingTheDeletionOfABodyNodeDuringASolveStopsItAndSolvesTheWholeBody)
 {
     const TwoNodeBody body = twoNodeBody(200);

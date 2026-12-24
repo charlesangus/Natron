@@ -1865,6 +1865,9 @@ public:
     static void setQueuesWritesDuringBackgroundRendersForTesting(bool queues);
     virtual void abortViewerRendersForEdit() OVERRIDE FINAL;
     virtual void abortAllRendersReadingThis() OVERRIDE FINAL;
+    // abortAllRendersReadingThis() but for the viewers, which are appended to viewers and left to
+    // the caller.
+    void abortWriterRendersReadingThis(std::list<ViewerInstance*>* viewers);
     virtual void notifyValueQueued() OVERRIDE FINAL;
     virtual double getCurrentTime() const OVERRIDE WARN_UNUSED_RETURN;
     virtual ViewIdx getCurrentView() const OVERRIDE WARN_UNUSED_RETURN;

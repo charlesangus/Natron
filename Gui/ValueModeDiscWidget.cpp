@@ -366,6 +366,8 @@ ValueModeDiscWidget::ValueModeDiscWidget(QWidget* parent)
     , _compact(false)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // Only the round disc is painted; the square's corners must stay see-through.
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
 }
 

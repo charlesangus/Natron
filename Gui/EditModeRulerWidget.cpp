@@ -38,6 +38,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainterPath>
 #include <QPen>
 #include <QPolygonF>
+#include <QStringList>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -73,38 +74,9 @@ const double kCompactCuePx = 10.;
 const double kBarGap = 5.;
 
 const QColor kTextColour(232, 232, 232);
-const QColor kDimColour(170, 170, 170);
 const QColor kGlyphColour(222, 222, 222);
 const QColor kRaisedColour(71, 71, 71);
 const QColor kSunkenColour(31, 31, 31);
-
-double
-dpi(double v)
-{
-    return appPTR ? TO_DPIY(v) : v;
-}
-
-QFont
-pixelFont(const QFont& base,
-          double px)
-{
-    QFont f(base);
-
-    f.setPixelSize(std::max(1, (int)std::lround(dpi(px))));
-
-    return f;
-}
-
-QColor
-withAlpha(const QColor& c,
-          int alpha)
-{
-    QColor out(c);
-
-    out.setAlpha(alpha);
-
-    return out;
-}
 
 } // namespace
 
@@ -114,6 +86,7 @@ EditModeRulerWidget::EditModeRulerWidget(QWidget* parent)
     , _rates()
     , _dimension(0)
     , _start(0.)
+    , _startMark(0.)
     , _travel(0.)
     , _gear(1.)
     , _strokeActive(false)
@@ -122,6 +95,9 @@ EditModeRulerWidget::EditModeRulerWidget(QWidget* parent)
     , _input()
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // The mask covers antialiased edges and caption halos this widget never fills; without
+    // this the application style sheet's QWidget background shows there.
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
     setObjectName(QString::fromUtf8("EditModeRulerWidget"));
     rebuild();
@@ -138,12 +114,14 @@ EditModeRulerWidget::setSource(const EditModeValueStrokeSpec& spec,
                                int dimension,
                                double start,
                                double travel,
-                               bool strokeActive)
+                               bool strokeActive,
+                               double startMark)
 {
     _spec = spec;
     _rates = rates;
     _dimension = dimension;
     _start = start;
+    _startMark = startMark;
     _travel = travel;
     _strokeActive = strokeActive;
     rebuild();
@@ -189,7 +167,8 @@ void
 EditModeRulerWidget::rebuild()
 {
     _input = makeEditModeRulerInput(_spec, _rates, _dimension, _start, _travel, _gear);
-    _input.width = dpi(_compact ? kCompactWidth : kWidth);
+    _input.start = _startMark;
+    _input.width = editModeDpi(_compact ? kCompactWidth : kWidth);
     _input.compact = _compact;
     setProperty("editModeRulerKind", (int)_spec.kind);
     setProperty("editModeRulerValue", _input.current);
@@ -199,6 +178,14 @@ EditModeRulerWidget::rebuild()
     setProperty("editModeRulerTape", getTapeRect());
     setProperty("editModeRulerCompact", _compact);
     setProperty("editModeGearCaptions", _captions);
+
+    QStringList labels;
+    for (const EditModeRulerTick& t : getLayout().ticks) {
+        if (!t.label.empty()) {
+            labels.push_back(QString::fromUtf8(t.label.c_str()));
+        }
+    }
+    setProperty("editModeRulerLabels", labels);
     update();
 }
 
@@ -211,7 +198,7 @@ EditModeRulerWidget::getLayout() const
 QRect
 EditModeRulerWidget::getTapeRect() const
 {
-    return QRect(0, 0, (int)std::lround(dpi(_compact ? kCompactWidth : kWidth)), (int)std::lround(dpi(_compact ? kCompactHeight : kHeight)));
+    return QRect(0, 0, (int)std::lround(editModeDpi(_compact ? kCompactWidth : kWidth)), (int)std::lround(editModeDpi(_compact ? kCompactHeight : kHeight)));
 }
 
 QRect
@@ -219,7 +206,7 @@ EditModeRulerWidget::getGearBarRect() const
 {
     const QRect tape = getTapeRect();
 
-    return QRect(0, tape.bottom() + 1 + (int)std::lround(dpi(kBarGap)), tape.width(), (int)std::ceil(editModeGearBarHeight(_compact, _captions)));
+    return QRect(0, tape.bottom() + 1 + (int)std::lround(editModeDpi(kBarGap)), tape.width(), (int)std::ceil(editModeGearBarHeight(_compact, _captions)));
 }
 
 QSize
@@ -234,7 +221,7 @@ QRegion
 EditModeRulerWidget::paintedRegion() const
 {
     const QRect tape = getTapeRect();
-    const double radius = dpi(_compact ? kCompactRadius : kRadius);
+    const double radius = editModeDpi(_compact ? kCompactRadius : kRadius);
 
     return colorTrackballRoundedRegion(tape, radius).united(editModeGearBarRegion(font(), QRectF(getGearBarRect()), _compact, _captions));
 }
@@ -247,8 +234,8 @@ EditModeRulerWidget::paintEvent(QPaintEvent* /*e*/)
     const double W = tape.width();
     const double H = tape.height();
     const double cx = 0.5 * W;
-    const double radius = dpi(_compact ? kCompactRadius : kRadius);
-    const double top = dpi(_compact ? kCompactTop : kTop);
+    const double radius = editModeDpi(_compact ? kCompactRadius : kRadius);
+    const double top = editModeDpi(_compact ? kCompactTop : kTop);
     const double* lengths = _compact ? kCompactTickLengths : kTickLengths;
     const QColor accent = colorTrackballHudAccent();
     const EditModeRulerLayout layout = getLayout();
@@ -266,11 +253,11 @@ EditModeRulerWidget::paintEvent(QPaintEvent* /*e*/)
         const double sx = layout.startX;
 
         p.setPen(Qt::NoPen);
-        p.setBrush(withAlpha(accent, 140));
-        p.drawRect(QRectF(cx + std::min(0., sx), top - dpi(_compact ? 3. : 5.), std::abs(sx), dpi(_compact ? 3. : 4.)));
+        p.setBrush(editModeWithAlpha(accent, 140));
+        p.drawRect(QRectF(cx + std::min(0., sx), top - editModeDpi(_compact ? 3. : 5.), std::abs(sx), editModeDpi(_compact ? 3. : 4.)));
     }
 
-    const QFont labelFont = pixelFont(font(), _compact ? kCompactLabelPx : kLabelPx);
+    const QFont labelFont = editModePixelFont(font(), _compact ? kCompactLabelPx : kLabelPx);
     const QFontMetricsF labelMetrics(labelFont);
     double lastRight = -1e9;
 
@@ -286,13 +273,13 @@ EditModeRulerWidget::paintEvent(QPaintEvent* /*e*/)
             p.setPen(QPen(kGlyphColour, 1.4));
             break;
         case eEditModeRulerTickMid:
-            p.setPen(QPen(kDimColour, 1.));
+            p.setPen(QPen(editModeDimColour(), 1.));
             break;
         case eEditModeRulerTickMinor:
-            p.setPen(QPen(withAlpha(kDimColour, 150), 1.));
+            p.setPen(QPen(editModeWithAlpha(editModeDimColour(), 150), 1.));
             break;
         }
-        p.drawLine(QPointF(x, top), QPointF(x, top + dpi(lengths[t.level])));
+        p.drawLine(QPointF(x, top), QPointF(x, top + editModeDpi(lengths[t.level])));
         if (t.label.empty()) {
             continue;
         }
@@ -300,27 +287,27 @@ EditModeRulerWidget::paintEvent(QPaintEvent* /*e*/)
         const QString label = QString::fromUtf8(t.label.c_str());
         const double tw = labelMetrics.horizontalAdvance(label);
         // Labels never overlap, crowd the ends or hide under the needle; the ticks still show.
-        if ((x - 0.5 * tw > lastRight + dpi(kLabelGap)) && (x - 0.5 * tw > dpi(kLabelEdge)) && (x + 0.5 * tw < W - dpi(kLabelEdge)) && (std::abs(x - cx) > 0.5 * tw + dpi(kLabelNeedleClearance))) {
+        if ((x - 0.5 * tw > lastRight + editModeDpi(kLabelGap)) && (x - 0.5 * tw > editModeDpi(kLabelEdge)) && (x + 0.5 * tw < W - editModeDpi(kLabelEdge)) && (std::abs(x - cx) > 0.5 * tw + editModeDpi(kLabelNeedleClearance))) {
             p.setPen(kTextColour);
-            p.drawText(QRectF(x - 0.5 * tw - 2., top + dpi(lengths[0] + 3.), tw + 4., dpi(14.)), Qt::AlignCenter, label);
+            p.drawText(QRectF(x - 0.5 * tw - editModeDpi(2.), top + editModeDpi(lengths[0] + 3.), tw + editModeDpi(4.), editModeDpi(14.)), Qt::AlignCenter, label);
             lastRight = x + 0.5 * tw;
         }
     }
 
-    const double fade = dpi(_compact ? kCompactFade : kFade);
+    const double fade = editModeDpi(_compact ? kCompactFade : kFade);
     for (int side = 0; side < 2; ++side) {
         const double x0 = (side == 0) ? 0. : W - fade;
         QLinearGradient g(x0, 0., x0 + fade, 0.);
 
-        g.setColorAt(0., (side == 0) ? kSunkenColour : withAlpha(kSunkenColour, 0));
-        g.setColorAt(1., (side == 0) ? withAlpha(kSunkenColour, 0) : kSunkenColour);
+        g.setColorAt(0., (side == 0) ? kSunkenColour : editModeWithAlpha(kSunkenColour, 0));
+        g.setColorAt(1., (side == 0) ? editModeWithAlpha(kSunkenColour, 0) : kSunkenColour);
         p.fillRect(QRectF(x0, 0., fade, H), QBrush(g));
     }
 
     if (_strokeActive) {
         const double mx = cx + layout.startX;
-        const double s = dpi(_compact ? 4. : 5.);
-        const double by = H - dpi(_compact ? 7. : 9.);
+        const double s = editModeDpi(_compact ? 4. : 5.);
+        const double by = H - editModeDpi(_compact ? 7. : 9.);
         const QPolygonF diamond(QVector<QPointF>() << QPointF(mx, by - s) << QPointF(mx + s, by) << QPointF(mx, by + s) << QPointF(mx - s, by));
 
         p.setBrush(Qt::NoBrush);
@@ -336,23 +323,26 @@ EditModeRulerWidget::paintEvent(QPaintEvent* /*e*/)
         const QString counterClockwise = QString::fromUtf8("\xE2\x86\xBA");
         const QString clockwise = QString::fromUtf8("\xE2\x86\xBB");
         const bool rightIsClockwise = _spec.turnClockwise;
-        const double gs = dpi(_compact ? kCompactCuePx : kCuePx);
-        const double gy = _compact ? 0. : 1.;
+        const double gs = editModeDpi(_compact ? kCompactCuePx : kCuePx);
+        const double gy = editModeDpi(_compact ? 0. : 1.);
 
-        p.setFont(pixelFont(font(), _compact ? kCompactCuePx : kCuePx));
-        p.setPen(kDimColour);
-        p.drawText(QRectF(9., gy, gs + 4., gs + 2.), Qt::AlignCenter, rightIsClockwise ? counterClockwise : clockwise);
+        p.setFont(editModePixelFont(font(), _compact ? kCompactCuePx : kCuePx));
+        p.setPen(editModeDimColour());
+        p.drawText(QRectF(editModeDpi(9.), gy, gs + editModeDpi(4.), gs + editModeDpi(2.)), Qt::AlignCenter, rightIsClockwise ? counterClockwise : clockwise);
         p.setPen(accent);
-        p.drawText(QRectF(W - 13. - gs, gy, gs + 4., gs + 2.), Qt::AlignCenter, rightIsClockwise ? clockwise : counterClockwise);
+        p.drawText(QRectF(W - editModeDpi(13.) - gs, gy, gs + editModeDpi(4.), gs + editModeDpi(2.)), Qt::AlignCenter, rightIsClockwise ? clockwise : counterClockwise);
     }
 
-    p.setPen(QPen(QColor(0, 0, 0, 200), 4., Qt::SolidLine, Qt::RoundCap));
-    p.drawLine(QPointF(cx, 3.), QPointF(cx, H - 3.));
-    p.setPen(QPen(accent, 2., Qt::SolidLine, Qt::RoundCap));
-    p.drawLine(QPointF(cx, 3.), QPointF(cx, H - 3.));
+    const double inset = editModeDpi(3.);
+    const double head = editModeDpi(5.);
+
+    p.setPen(QPen(QColor(0, 0, 0, 200), editModeDpi(4.), Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(QPointF(cx, inset), QPointF(cx, H - inset));
+    p.setPen(QPen(accent, editModeDpi(2.), Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(QPointF(cx, inset), QPointF(cx, H - inset));
     p.setPen(Qt::NoPen);
     p.setBrush(accent);
-    p.drawPolygon(QPolygonF(QVector<QPointF>() << QPointF(cx - 5., 0.) << QPointF(cx + 5., 0.) << QPointF(cx, 7.)));
+    p.drawPolygon(QPolygonF(QVector<QPointF>() << QPointF(cx - head, 0.) << QPointF(cx + head, 0.) << QPointF(cx, editModeDpi(7.))));
 
     paintEditModeGearBar(p, font(), QRectF(getGearBarRect()), _gear, _compact, _captions);
 }

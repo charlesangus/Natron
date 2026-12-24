@@ -346,9 +346,10 @@ ColorTrackballReveal::setRulerSource(const EditModeValueStrokeSpec& spec,
                                      int dimension,
                                      double start,
                                      double travel,
-                                     bool strokeActive)
+                                     bool strokeActive,
+                                     double startMark)
 {
-    _ruler->setSource(spec, rates, dimension, start, travel, strokeActive);
+    _ruler->setSource(spec, rates, dimension, start, travel, strokeActive, startMark);
 }
 
 void
@@ -419,7 +420,7 @@ ColorTrackballReveal::setHudState(const ColorTrackballHudState& state)
     _readout->setVisible(!state.values.empty());
     if (_pillsShown != colorTrackballHudShowsPills(state.level)) {
         _pillsShown = !_pillsShown;
-        changed = applyPillTexts();
+        applyPillTexts();
         _ruler->setCaptionsShown(_pillsShown);
         _gearArc->setCaptionsShown(_pillsShown);
         changed = true;

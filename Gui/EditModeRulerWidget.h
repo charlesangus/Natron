@@ -60,10 +60,12 @@ public:
 
     /**
      * @brief What the ruler follows: the stroke's spec and rates, the dimension shown, the value
-     * the stroke started from (the knob's value when idle) and the gear-weighted right-or-up
-     * travel so far (zero when idle).
+     * the travel is measured from (the knob's value when idle), the gear-weighted right-or-up
+     * travel so far (zero when idle) and where the start mark goes. The two starts differ once a
+     * stroke restarts its travel mid-way, as a lock or knob switch does, while the mark stays on
+     * the value the stroke began from.
      **/
-    void setSource(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates, int dimension, double start, double travel, bool strokeActive);
+    void setSource(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates, int dimension, double start, double travel, bool strokeActive, double startMark);
     void setGear(double gear);
     void setCompact(bool compact);
     void setCaptionsShown(bool shown);
@@ -126,6 +128,7 @@ private:
     EditModeValueRates _rates;
     int _dimension;
     double _start;
+    double _startMark;
     double _travel;
     double _gear;
     bool _strokeActive;

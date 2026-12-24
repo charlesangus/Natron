@@ -294,27 +294,6 @@ TEST(EditModeRuler, GearChangeMidStrokeRescalesAboutTheNeedleWithoutAJump)
     EXPECT_NEAR(-10., editModeRulerOffset(moved, fine.current), 1e-6);
 }
 
-TEST(EditModeRuler, TapeDependsOnTravelOnlySoAWarpDoesNotMoveIt)
-{
-    const EditModeValueStrokeSpec s = spec(eEditModeKindSize, 1.);
-    EditModeValueStroke stroke;
-
-    stroke.begin({ 64. });
-    stroke.addMove(25., -5., 1.);
-
-    const EditModeRulerInput before = input(s, 64., stroke.getTotalDx() - stroke.getTotalDy(), 1.);
-    // A warp recentres the pointer without feeding the stroke a move.
-    const EditModeRulerInput after = input(s, 64., stroke.getTotalDx() - stroke.getTotalDy(), 1.);
-    const EditModeRulerLayout a = layoutEditModeRuler(before);
-    const EditModeRulerLayout b = layoutEditModeRuler(after);
-
-    ASSERT_EQ(a.ticks.size(), b.ticks.size());
-    for (std::size_t i = 0; i < a.ticks.size(); ++i) {
-        EXPECT_NEAR(a.ticks[i].x, b.ticks[i].x, kEps);
-    }
-    EXPECT_NEAR(94., before.current, kEps);
-}
-
 TEST(EditModeRuler, IntTicksLandOnWholeUnitsAtEveryGear)
 {
     for (double gear : kAllGears) {
@@ -392,6 +371,24 @@ TEST(EditModeRuler, HugeAndTinyIncrementsStayBounded)
             EXPECT_FALSE(layout.ticks.empty()) << increment << " gear " << gear;
             EXPECT_LT(layout.ticks.size(), 400u) << increment << " gear " << gear;
             EXPECT_FALSE(labelled(layout).empty()) << increment << " gear " << gear;
+        }
+    }
+}
+
+TEST(EditModeRuler, HugeValuesWithATinyStepEndAndKeepTicksDistinct)
+{
+    const double huge[][2] = { { 1e8, 1e-9 }, { 1e14, 0.01 }, { -1e14, 0.01 }, { 1e300, 1e-9 }, { 1.7e308, 1. } };
+
+    for (const auto& c : huge) {
+        for (EditModeKindEnum kind : { eEditModeKindGeneric, eEditModeKindSize, eEditModeKindRotate, eEditModeKindScale }) {
+            for (double gear : kAllGears) {
+                const EditModeRulerLayout layout = layoutEditModeRuler(input(spec(kind, c[1]), c[0], 5. * gear, gear));
+
+                EXPECT_LT(layout.ticks.size(), 4000u) << c[0] << " step " << c[1] << " gear " << gear;
+                for (std::size_t i = 1; i < layout.ticks.size(); ++i) {
+                    EXPECT_LT(layout.ticks[i - 1].x, layout.ticks[i].x) << c[0] << " step " << c[1] << " gear " << gear;
+                }
+            }
         }
     }
 }

@@ -166,7 +166,7 @@ public:
      * @brief What the ruler shows for a kind that uses one (editModeKindUsesRuler()); see
      * EditModeRulerWidget::setSource().
      **/
-    void setRulerSource(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates, int dimension, double start, double travel, bool strokeActive);
+    void setRulerSource(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates, int dimension, double start, double travel, bool strokeActive, double startMark);
 
     /**
      * @brief The small ruler drawn as the pointer's own graphic, without side pills.

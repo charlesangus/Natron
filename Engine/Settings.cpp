@@ -821,8 +821,7 @@ Settings::initializeKnobsUserInterface()
 
     _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
     _editModeRotateClockwise->setName("editModeRotateClockwise");
-    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns a rotation clockwise, "
-                                                "which lowers the angle, and the ruler's angles fall to the right. \n"
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns the image clockwise. \n"
                                                 "When unchecked, dragging right or up turns it counter-clockwise."));
     _uiPage->addKnob(_editModeRotateClockwise);
 

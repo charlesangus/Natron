@@ -48,6 +48,7 @@ const double kOverhang = 4.;
 const double kStartInset = 6.;
 // More ticks than this means the value is too large for its step to be told apart.
 const double kMaxTicks = 4000.;
+const double kMaxTickIndex = std::ldexp(1., 52);
 // Below this many pixels per decade every log tick is drawn, 1-2-5 at most above.
 const double kLogFineDecade = 300.;
 const double kLogMaxDecade = 1500.;
@@ -233,14 +234,17 @@ linearTicks(const EditModeRulerInput& in,
     const double minor = step / div;
     const double k0 = std::floor(lo / minor) - 1.;
     const double k1 = std::ceil(hi / minor) + 1.;
-    if (!(k1 - k0 < kMaxTicks)) {
+    // Past 2^52 consecutive tick indices stop being distinct doubles, so the tape has no ticks.
+    if (!(k1 - k0 < kMaxTicks) || !(std::abs(k0) < kMaxTickIndex) || !(std::abs(k1) < kMaxTickIndex)) {
         return;
     }
 
     const int decimals = (step < 1.) ? std::max(0, (int)std::ceil(-std::log10(step) - 1e-9)) : 0;
     const std::string unit = angle ? kDegreeSign : "";
 
-    for (double k = k0; k <= k1; k += 1.) {
+    const int count = (int)(k1 - k0);
+    for (int i = 0; i <= count; ++i) {
+        const double k = k0 + i;
         EditModeRulerTick t;
         const double kd = std::fmod(k, (double)div);
 
@@ -284,6 +288,10 @@ logTicks(const EditModeRulerInput& in,
         for (double m : { 2.5, 3., 3.5, 4., 4.5, 5., 6., 7., 8., 9. }) {
             mantissas.push_back(m);
         }
+    }
+
+    if (!(lo > 0.) || !std::isfinite(hi) || !(std::log10(hi) - std::log10(lo) < kMaxTicks / (double)mantissas.size())) {
+        return;
     }
 
     const int n0 = (int)std::floor(std::log10(lo)) - 1;

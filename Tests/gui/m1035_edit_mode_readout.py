@@ -21,6 +21,15 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
   segments.
 - widget-cursor: the Widget cursor graphic is the compact ruler on Blur size, with the readout
   under it and no pills, and the disc with its gear arc on Grade gain.
+- crosshair-only: no graphic comes up; the pointer's hint block carries the value line, read at
+  the press, mid-stroke, after the release and after Ctrl+Z, and still there at Expert.
+- int: FrameHold's increment shows the ruler; its readout and every ruler label are whole
+  numbers before, during and after a stroke.
+
+In every stroke the readout is read at the press, after each gear move, after the release (from
+the pointer's hint block, which takes over once the graphic goes) and after Ctrl+Z. A bare Ctrl
+press with no pointer move relights the gear and redraws the graphic. The ruler, the readout box
+and the pills render nothing at their unpainted corners, so no theme background shows there.
 
 Knob widgets carry no object name; KnobGui puts the knob's script name in bold at the start of its
 tooltip, so that is how a knob's widgets are found. Every stroke is undone with one Ctrl+Z.
@@ -46,10 +55,12 @@ GEAR_STEP_PX = 6
 BLUR_ID = "Blur"
 TRANSFORM_ID = "Transform"
 GRADE_ID = "Grade"
+FRAMEHOLD_ID = "FrameHold"
 GAIN = "gain"
 
 FEEDBACK_CROSSHAIR = 0
 FEEDBACK_WIDGET = 1
+FEEDBACK_CROSSHAIR_ONLY = 2
 HINT_LEVELS = ((0, "basic"), (1, "advanced"), (2, "expert"))
 
 TIMES = u"×"
@@ -325,16 +336,22 @@ try:
 
     class ChildSnapshot(object):
         """The properties of a reveal child, read while the reveal's wrapper is still referenced:
-        PySide marks a child wrapper deleted once its parent's wrapper is collected."""
+        PySide marks a child wrapper deleted once its parent's wrapper is collected. image is the
+        child's own render, taken at the same time."""
 
-        def __init__(self, values):
+        def __init__(self, values, image):
             self._values = values
+            self.image = image
 
         def property(self, name):
             return self._values.get(name)
 
     CHILD_PROPERTIES = ("editModeRulerValue", "editModeRulerReversed", "editModeRulerCompact",
-                        "editModeGear", "editModeGearCaptions", "trackballHudValue", "trackballPillText")
+                        "editModeGear", "editModeGearCaptions", "editModeRulerLabels", "editModeRulerTape",
+                        "trackballHudValue", "trackballPillText")
+
+    def snapshot_of(w):
+        return ChildSnapshot(dict((p, w.property(p)) for p in CHILD_PROPERTIES), w.grab().toImage())
 
     def visible_child(name):
         r = reveal_window()
@@ -343,7 +360,64 @@ try:
         w = r.findChild(QWidget, name)
         if w is None or not w.isVisible():
             return None
-        return ChildSnapshot(dict((p, w.property(p)) for p in CHILD_PROPERTIES))
+        return snapshot_of(w)
+
+    def pointer_block():
+        """The hint block of the window that follows the pointer, when it is up."""
+        for w in QApplication.topLevelWidgets():
+            try:
+                if w.objectName() != "ColorTrackballHudWindow" or not w.isVisible():
+                    continue
+                b = w.findChild(QWidget, "ColorTrackballHudBlock")
+                if b is not None and b.isVisible():
+                    return snapshot_of(b)
+            except RuntimeError:
+                continue
+        return None
+
+    def pointer_value_text():
+        b = pointer_block()
+        return (b.property("trackballHudValue") or "") if b is not None else None
+
+    def alpha_at(image, x, y):
+        dpr = image.devicePixelRatio() or 1.0
+        px, py = int(x * dpr), int(y * dpr)
+        if px < 0 or py < 0 or px >= image.width() or py >= image.height():
+            return None
+        return (image.pixel(px, py) >> 24) & 255
+
+    def unpainted_points(name, snap):
+        """Points the child never paints: the corners outside its rounded shapes, and for the
+        ruler the gap between the tape and the gear bar."""
+        img = snap.image
+        dpr = img.devicePixelRatio() or 1.0
+        w, h = int(img.width() / dpr), int(img.height() / dpr)
+        if name == "EditModeRulerWidget":
+            pts = [(0, 0), (w - 1, 0)]
+            tape = snap.property("editModeRulerTape")
+            if tape is not None:
+                pts.append((w // 2, tape.bottom() + 2))
+            return pts
+        return [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+
+    def check_no_theme_background(tag):
+        """The theme's QWidget background, when it is painted, fills the child's own render
+        edge to edge; these children leave their unpainted points fully transparent."""
+        names = ["ColorTrackballReadoutBox"]
+        if ruler() is not None:
+            names.append("EditModeRulerWidget")
+        for side in ("Right", "Left", "Top", "Bottom"):
+            if visible_child("ColorTrackballRevealPill" + side) is not None:
+                names.append("ColorTrackballRevealPill" + side)
+                break
+        for name in names:
+            snap = visible_child(name)
+            if snap is None:
+                check(False, "%s: %s is up to check its background" % (tag, name))
+                continue
+            alphas = [alpha_at(snap.image, x, y) for x, y in unpainted_points(name, snap)]
+            check(all(a == 0 for a in alphas),
+                  "%s: %s paints no background where it draws nothing (alpha %r)" % (tag, name, alphas))
 
     def ruler():
         return visible_child("EditModeRulerWidget")
@@ -396,10 +470,16 @@ try:
     def numbers_in(text):
         return [float(m) for m in re.findall(r"[-+−]?\d+(?:\.\d+)?", (text or "").replace(u"−", "-"))]
 
-    def readout_shows(values):
-        """True when every value appears among the readout's numbers, to its displayed precision."""
-        nums = numbers_in(readout_text())
+    def text_shows(text, values):
+        """True when every value appears among the text's numbers, to its displayed precision."""
+        nums = numbers_in(text)
         return bool(nums) and all(any(abs(n - v) <= max(0.051, abs(v) * 0.01) for n in nums) for v in values)
+
+    def readout_shows(values):
+        return text_shows(readout_text(), values)
+
+    def is_whole_text(text):
+        return bool(text) and re.match(r"^[-−]?\d+°?$", text.strip()) is not None
 
     # ---- knob values ---------------------------------------------------------------------------
 
@@ -448,18 +528,45 @@ try:
         gmouse(QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         yield ("sleep", SETTLE_MS)
 
-    def release_and_undo(tag, read, before):
+    def check_pointer_value(tag, when, values, whole=False):
+        text = pointer_value_text()
+        check(text is not None and text_shows(text, values),
+              "%s: %s the pointer's hint block shows the value %s (%r)" % (tag, when, fmt(values), text))
+        if whole:
+            check(is_whole_text(text), "%s: %s the hint block's value is a whole number (%r)" % (tag, when, text))
+
+    def release_and_undo(tag, read, before, count=0, whole=False):
+        """Releases and undoes the stroke; with count, the pointer's hint block must show the first
+        count values after the release and again after the undo."""
         g = QCursor.pos()
         gmouse(QEvent.MouseButtonRelease, g, Qt.LeftButton, Qt.NoButton)
         yield ("sleep", STROKE_MS)
+        if count:
+            check_pointer_value(tag, "after the release", read()[:count], whole)
         if read() != before:
             send_key(Qt.Key_Z, Qt.ControlModifier)
             yield ("sleep", SETTLE_MS)
         check(read() == before, "%s: the knob is back at %s after the stroke (%s)" % (tag, fmt(before), fmt(read())))
+        if count:
+            check_pointer_value(tag, "after Ctrl+Z", before[:count], whole)
 
-    def graphic_and_gears(tag, name, read, want_ruler, values, dim=0):
-        """Presses, checks the graphic kind and the readout, then steps through the four gears."""
+    def check_whole_readout(tag, when):
+        text = readout_text()
+        check(is_whole_text(text), "%s: %s the readout is a whole number (%r)" % (tag, when, text))
+        r = ruler()
+        labels = list(r.property("editModeRulerLabels") or []) if r is not None else []
+        check(bool(labels) and all(is_whole_text(l) for l in labels),
+              "%s: %s every ruler label is a whole number (%r)" % (tag, when, labels))
+
+    def graphic_image():
+        g = ruler() or gear_arc()
+        return g.image if g is not None else None
+
+    def graphic_and_gears(tag, name, read, want_ruler, values, dim=0, whole=False):
+        """Presses, checks the graphic kind and the readout, then steps through the four gears,
+        reading the readout after every move, and regears with a bare Ctrl press."""
         before = read()
+        count = len(values)
         start = graph_point()
         yield from press()
         check(reveal_shown(), "%s: the reveal comes up on the press" % tag)
@@ -478,9 +585,14 @@ try:
             check(pair is not None and same_rgb(*pair),
                   "%s: the disc's lower half is on screen as the disc draws it (screen %s, disc %s)"
                   % (tag, "#%06x" % (pair[0] & 0xffffff) if pair else None, "#%06x" % (pair[1] & 0xffffff) if pair else None))
+        check_no_theme_background(tag)
         text = readout_text()
         check(text is not None and readout_shows(values),
               "%s: the readout box shows the value %s (%r)" % (tag, fmt(values), text))
+        if whole:
+            check_whole_readout(tag, "at the press,")
+        box = visible_child("ColorTrackballReadoutBox")
+        press_image = box.image if box is not None else None
         shoot(reveal_window(), name + "-press", "%s: the reveal at the press, readout box under the graphic" % tag)
 
         x = start.x()
@@ -491,9 +603,39 @@ try:
             yield ("sleep", SETTLE_MS)
             lit, _ = gear_shown()
             check(lit == gear_caption(label), "%s, %s: the gear segment %s is lit (%r)" % (tag, mod_name, gear_caption(label), lit))
+            now = read()[:count]
+            check(readout_shows(now), "%s, %s: mid-stroke the readout box shows the live value %s (%r)"
+                  % (tag, mod_name, fmt(now), readout_text()))
+            if whole:
+                check_whole_readout(tag, "with %s held," % mod_name)
             shoot(reveal_window(), "%s-gear-%s" % (name, mod_name),
                   "%s mid-stroke with %s held: the %s segment lit" % (tag, mod_name, gear_caption(label)))
-        yield from release_and_undo(tag, read, before)
+        check(read()[:count] != before[:count], "%s: the stroke moved the knob (%s to %s)" % (tag, fmt(before), fmt(read())))
+        box = visible_child("ColorTrackballReadoutBox")
+        check(press_image is not None and box is not None and box.image != press_image,
+              "%s: the readout box is redrawn with the new value" % tag)
+
+        x += GEAR_STEP_PX
+        gmouse(QEvent.MouseMove, QPoint(x, start.y()), Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        yield ("sleep", SETTLE_MS)
+        held = read()
+        at_one = graphic_image()
+        win = main_window()
+        QApplication.sendEvent(win, QKeyEvent(QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier))
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        lit, _ = gear_shown()
+        regeared = graphic_image()
+        check(lit == gear_caption("x0.1"), "%s: a bare Ctrl press with no move lights %s (%r)" % (tag, gear_caption("x0.1"), lit))
+        check(at_one is not None and regeared is not None and regeared != at_one,
+              "%s: the bare Ctrl press redraws the graphic" % tag)
+        check(read() == held, "%s: the bare Ctrl press leaves the knob at %s (%s)" % (tag, fmt(held), fmt(read())))
+        QApplication.sendEvent(win, QKeyEvent(QEvent.KeyRelease, Qt.Key_Control, Qt.NoModifier))
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        lit, _ = gear_shown()
+        check(lit == gear_caption("x1"), "%s: releasing Ctrl lights %s again (%r)" % (tag, gear_caption("x1"), lit))
+        yield from release_and_undo(tag, read, before, count, whole)
 
     def steps():
         gt.section("setup")
@@ -514,9 +656,10 @@ try:
         blur = create(BLUR_ID, 0, 0)
         transform = create(TRANSFORM_ID, 200, 0)
         grade = create(GRADE_ID, 400, 0)
-        yield ("until", lambda: all(panel_of(n) is not None for n in (blur, transform, grade)), 20.0)
+        framehold = create(FRAMEHOLD_ID, 600, 0)
+        yield ("until", lambda: all(panel_of(n) is not None for n in (blur, transform, grade, framehold)), 20.0)
         yield ("sleep", PANEL_MS)
-        for n in (blur, transform, grade):
+        for n in (blur, transform, grade, framehold):
             require(panel_of(n) is not None, "%s panel opened" % n.getLabel())
 
         setv(blur, "size", 12.0, 12.0)
@@ -524,6 +667,7 @@ try:
         setv(transform, "scale", 1.5, 1.5)
         setv(transform, "translate", 20.0, -10.0)
         setv(transform, "transformAmount", 0.75)
+        setv(framehold, "increment", 5)
 
         def read_gain():
             return val(grade, GAIN)
@@ -563,6 +707,15 @@ try:
         if engage_on(grade, GAIN, colour=True):
             yield ("sleep", SETTLE_MS)
             yield from graphic_and_gears("Grade gain", "grade-gain", read_gain, False, read_gain()[:3])
+        leave()
+        yield ("sleep", SETTLE_MS)
+
+        # ---- int knob -------------------------------------------------------------------------
+        gt.section("int")
+        if engage_on(framehold, "increment"):
+            yield ("sleep", SETTLE_MS)
+            yield from graphic_and_gears("FrameHold increment", "int", lambda: val(framehold, "increment"),
+                                         True, val(framehold, "increment"), whole=True)
         leave()
         yield ("sleep", SETTLE_MS)
 
@@ -646,7 +799,25 @@ try:
             check(not any(reveal_pill_texts()), "Widget cursor, Blur size: no side pills (%r)" % (reveal_pill_texts(),))
             check(readout_shows(val(blur, "size")), "Widget cursor, Blur size: the readout shows %s (%r)"
                   % (fmt(val(blur, "size")), readout_text()))
+            check_no_theme_background("Widget cursor, Blur size")
             shoot(reveal_window(), "widget-cursor-blur-size", "Widget cursor, Blur size: compact ruler with the readout under it")
+            before = val(blur, "size")
+            yield from press()
+            start = QCursor.pos()
+            for k in range(1, 4):
+                gmouse(QEvent.MouseMove, QPoint(start.x() + 10 * k, start.y()), Qt.NoButton, Qt.LeftButton)
+                yield ("sleep", STROKE_MS)
+                now = val(blur, "size")
+                check(readout_shows(now), "Widget cursor, Blur size: mid-stroke the readout shows %s (%r)" % (fmt(now), readout_text()))
+            check(val(blur, "size") != before, "Widget cursor, Blur size: the stroke moved the knob")
+            gmouse(QEvent.MouseButtonRelease, QCursor.pos(), Qt.LeftButton, Qt.NoButton)
+            yield ("sleep", STROKE_MS)
+            now = val(blur, "size")
+            check(readout_shows(now), "Widget cursor, Blur size: after the release the readout shows %s (%r)" % (fmt(now), readout_text()))
+            send_key(Qt.Key_Z, Qt.ControlModifier)
+            yield ("sleep", SETTLE_MS)
+            check(val(blur, "size") == before, "Widget cursor, Blur size: Ctrl+Z restores %s (%s)" % (fmt(before), fmt(val(blur, "size"))))
+            check(readout_shows(before), "Widget cursor, Blur size: after Ctrl+Z the readout shows %s (%r)" % (fmt(before), readout_text()))
         leave()
         yield ("sleep", SETTLE_MS)
         if engage_on(grade, GAIN, colour=True):
@@ -656,6 +827,49 @@ try:
             shoot(reveal_window(), "widget-cursor-grade-gain", "Widget cursor, Grade gain: the disc with the gear arc")
         leave()
         yield ("sleep", SETTLE_MS)
+
+        # ---- crosshair only -------------------------------------------------------------------
+        gt.section("crosshair-only")
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR_ONLY)
+        tag = "Crosshair only, Blur size"
+        if engage_on(blur, "size"):
+            yield ("sleep", SETTLE_MS)
+            before = val(blur, "size")
+            check_pointer_value(tag, "engaged,", before)
+            yield from press()
+            check(not reveal_shown(), "%s: no graphic comes up on the press" % tag)
+            check_pointer_value(tag, "at the press", before)
+            block = pointer_block()
+            press_image = block.image if block is not None else None
+            start = QCursor.pos()
+            for k in range(1, 4):
+                gmouse(QEvent.MouseMove, QPoint(start.x() + 10 * k, start.y()), Qt.NoButton, Qt.LeftButton)
+                yield ("sleep", STROKE_MS)
+                check_pointer_value(tag, "mid-stroke", val(blur, "size"))
+            check(val(blur, "size") != before, "%s: the stroke moved the knob" % tag)
+            block = pointer_block()
+            check(press_image is not None and block is not None and block.image != press_image,
+                  "%s: the hint block is redrawn with the new value" % tag)
+            for w in QApplication.topLevelWidgets():
+                if w.objectName() == "ColorTrackballHudWindow" and w.isVisible():
+                    shoot(w, "crosshair-only-blur-size", "%s mid-stroke: the value line in the pointer's hint block" % tag)
+                    break
+            yield from release_and_undo(tag, lambda: val(blur, "size"), before, 2)
+        leave()
+        yield ("sleep", SETTLE_MS)
+        set_pref("editModeHintDisplay", 2)
+        tag = "Crosshair only, Expert, Blur size"
+        if engage_on(blur, "size"):
+            yield ("sleep", SETTLE_MS)
+            before = val(blur, "size")
+            check_pointer_value(tag, "engaged,", before)
+            yield from press()
+            check_pointer_value(tag, "at the press", before)
+            yield from release_and_undo(tag, lambda: val(blur, "size"), before)
+        leave()
+        yield ("sleep", SETTLE_MS)
+        set_pref("editModeHintDisplay", 0)
+
         set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         check(not engaged(), "the run ends with no override cursor")
         faulthandler.cancel_dump_traceback_later()

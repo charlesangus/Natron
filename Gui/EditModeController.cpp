@@ -683,7 +683,8 @@ EditModeController::EditModeController(Gui* gui)
             if (offerFeedbackSetting()) {
                 applyFeedback();
             } else if (_engaged) {
-                // The hint display level may have changed, which reshapes the block and pills.
+                // The hint display level or the rotate direction may have changed; either
+                // reshapes the block, the pills and the ruler.
                 syncReveal();
             }
         });

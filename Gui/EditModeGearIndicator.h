@@ -37,11 +37,22 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+class QColor;
 class QFont;
 class QPaintEvent;
 class QPainter;
 
 NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Drawing helpers the gear bar, gear arc and ruler share: a DPI-scaled length (as-is
+ * without an app), a colour with another alpha, the dim glyph colour, and a font at a
+ * DPI-scaled pixel size.
+ **/
+double editModeDpi(double v);
+QColor editModeWithAlpha(const QColor& c, int alpha);
+QColor editModeDimColour();
+QFont editModePixelFont(const QFont& base, double px, bool bold = false);
 
 /**
  * @brief The caption of gear index (editModeGearValue()): ×0.01, ×0.1, ×1 or ×4.

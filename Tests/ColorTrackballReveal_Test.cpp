@@ -811,7 +811,7 @@ showRuler(ColorTrackballReveal& reveal,
     spec.increments.assign(1, 1.);
     reveal.setValueKind(kind);
     reveal.setPillTexts(valueModeRevealDirectionLabels(kind));
-    reveal.setRulerSource(spec, EditModeValueRates(), 0, value, 0., false);
+    reveal.setRulerSource(spec, EditModeValueRates(), 0, value, 0., false, value);
     v.text = QString::number(value);
     state.values.push_back(v);
     reveal.setHudState(state);

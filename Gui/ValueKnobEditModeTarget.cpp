@@ -230,6 +230,7 @@ ValueEditModeTargetBase::ValueEditModeTargetBase()
     , _stroke()
     , _highlights()
     , _attached(false)
+    , _strokeTurnClockwise(true)
 {
 }
 
@@ -325,7 +326,7 @@ ValueEditModeTargetBase::fullSpec() const
             spec.clockwisePositive = spec.clockwisePositive || role->isValueRoleClockwise();
         }
     }
-    spec.turnClockwise = clockwiseRotate();
+    spec.turnClockwise = _session.isActive() ? _strokeTurnClockwise : clockwiseRotate();
 
     return spec;
 }
@@ -415,6 +416,7 @@ ValueEditModeTargetBase::beginStroke()
 {
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
 
+    _strokeTurnClockwise = clockwiseRotate();
     if (knobGuis.empty() || !_session.begin(knobGuis, getStrokeLabel())) {
         return false;
     }
@@ -519,8 +521,10 @@ ValueEditModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
     const double start = ((dimension >= 0) && (dimension < (int)values.size())) ? values[dimension] : 0.;
     // The stroke's travel is already gear-weighted, so the tape moves one pixel per pointer pixel.
     const double travel = stroking ? _stroke.getTotalDx() - _stroke.getTotalDy() : 0.;
+    const std::vector<double> strokeStart = stroking ? _session.getStartValues() : std::vector<double>();
+    const double mark = ((dimension >= 0) && (dimension < (int)strokeStart.size())) ? strokeStart[dimension] : start;
 
-    reveal->setRulerSource(spec, _rates, std::max(0, dimension), start, travel, stroking);
+    reveal->setRulerSource(spec, _rates, std::max(0, dimension), start, travel, stroking, mark);
 }
 
 ColorTrackballRevealLabels

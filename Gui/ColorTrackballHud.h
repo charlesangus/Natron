@@ -121,7 +121,7 @@ int colorTrackballHudLitGear(double gear);
 
 /**
  * @brief The decimals a value shows at gear: none for an int, the knob's own at x1 and faster,
- * one more at the slower gears, so the digit the drag moves is always on screen.
+ * one more per tenfold slower gear, so the digit the drag moves is always on screen.
  **/
 int colorTrackballHudValueDecimals(int knobDecimals, bool isInt, double gear);
 

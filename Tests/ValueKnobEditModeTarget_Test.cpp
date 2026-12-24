@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -359,6 +360,27 @@ TEST_F(ValueKnobEditModeTargetTest, RevealRulerFollowsTheLockedOrFirstDimension)
     _target->syncReveal(&reveal, true);
     EXPECT_NEAR(_size->getValue(0), reveal.getRuler()->getInput().current, 1e-9);
     EXPECT_EQ(1, reveal.getRuler()->getLitGearSegment());
+    _target->abandonStroke();
+}
+
+TEST_F(ValueKnobEditModeTargetTest, RulerStartMarkStaysOnTheStrokesStartAcrossALockSwitch)
+{
+    ColorTrackballReveal reveal;
+
+    ASSERT_TRUE(_target->beginStroke());
+    _target->moveStroke(30., 0., 1.);
+    ASSERT_NE(10., _size->getValue(0));
+
+    const double moved = _size->getValue(0);
+
+    EXPECT_TRUE(_target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
+    _target->moveStroke(5., 0., 1.);
+    _target->syncReveal(&reveal, true);
+    ASSERT_TRUE(reveal.isShowingRuler());
+    EXPECT_DOUBLE_EQ(10., reveal.getRuler()->getInput().start);
+    EXPECT_NEAR(_size->getValue(0), reveal.getRuler()->getInput().current, 1e-9);
+    EXPECT_GT(_size->getValue(0), moved);
+    EXPECT_GT(std::abs(reveal.getRuler()->getLayout().startX), 0.);
     _target->abandonStroke();
 }
 

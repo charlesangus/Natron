@@ -67,38 +67,6 @@ const double kArcDimWidth = 3.;
 // gear on the left.
 const double kArcSegments[kEditModeGearCount][2] = { { 212., 237. }, { 241., 266. }, { 270., 295. }, { 299., 324. } };
 
-const QColor kDimColour(170, 170, 170);
-
-double
-dpi(double v)
-{
-    return appPTR ? TO_DPIY(v) : v;
-}
-
-QColor
-withAlpha(const QColor& c,
-          int alpha)
-{
-    QColor out(c);
-
-    out.setAlpha(alpha);
-
-    return out;
-}
-
-QFont
-captionFont(const QFont& base,
-            double px,
-            bool bold)
-{
-    QFont f(base);
-
-    f.setPixelSize(std::max(1, (int)std::lround(dpi(px))));
-    f.setBold(bold);
-
-    return f;
-}
-
 // Where text centred in rect starts and sits on its baseline, so the painted glyphs and the
 // mask built from their outlines line up exactly.
 QPointF
@@ -156,7 +124,7 @@ QRectF
 barCaptionRect(const QRectF& segment,
                bool compact)
 {
-    return QRectF(segment.left(), segment.bottom() + dpi(kBarCaptionGap), segment.width(), dpi(captionPx(compact) + 4.));
+    return QRectF(segment.left(), segment.bottom() + editModeDpi(kBarCaptionGap), segment.width(), editModeDpi(captionPx(compact) + 4.));
 }
 
 QPainterPath
@@ -187,15 +155,51 @@ arcCaptionRect(const QPointF& c,
                int index)
 {
     const double am = 0.5 * (kArcSegments[index][0] + kArcSegments[index][1]) * M_PI / 180.;
-    const double rr = r + dpi(kArcCaptionOffset);
+    const double rr = r + editModeDpi(kArcCaptionOffset);
     const QPointF t(c.x() + rr * std::cos(am), c.y() - rr * std::sin(am));
-    const double w = dpi(kArcCaptionWidth);
-    const double h = dpi(kArcCaptionHeight);
+    const double w = editModeDpi(kArcCaptionWidth);
+    const double h = editModeDpi(kArcCaptionHeight);
 
     return QRectF(t.x() - 0.5 * w, t.y() - 0.5 * h, w, h);
 }
 
 } // namespace
+
+double
+editModeDpi(double v)
+{
+    return appPTR ? TO_DPIY(v) : v;
+}
+
+QColor
+editModeWithAlpha(const QColor& c,
+                  int alpha)
+{
+    QColor out(c);
+
+    out.setAlpha(alpha);
+
+    return out;
+}
+
+QColor
+editModeDimColour()
+{
+    return QColor(170, 170, 170);
+}
+
+QFont
+editModePixelFont(const QFont& base,
+                  double px,
+                  bool bold)
+{
+    QFont f(base);
+
+    f.setPixelSize(std::max(1, (int)std::lround(editModeDpi(px))));
+    f.setBold(bold);
+
+    return f;
+}
 
 QString
 editModeGearCaption(int index)
@@ -218,7 +222,7 @@ editModeGearBarHeight(bool compact,
 {
     const double bar = compact ? kCompactBarHeight : kBarHeight;
 
-    return dpi(bar + kBarCaptionGap + (captions ? captionPx(compact) + 5. : 2.));
+    return editModeDpi(bar + kBarCaptionGap + (captions ? captionPx(compact) + 5. : 2.));
 }
 
 QRectF
@@ -226,10 +230,10 @@ editModeGearBarSegmentRect(const QRectF& bar,
                            int index,
                            bool compact)
 {
-    const double gap = dpi(kBarGap);
+    const double gap = editModeDpi(kBarGap);
     const double w = (bar.width() - (kEditModeGearCount - 1) * gap) / kEditModeGearCount;
 
-    return QRectF(bar.left() + index * (w + gap), bar.top() + 1., w, dpi(compact ? kCompactBarHeight : kBarHeight));
+    return QRectF(bar.left() + index * (w + gap), bar.top() + 1., w, editModeDpi(compact ? kCompactBarHeight : kBarHeight));
 }
 
 void
@@ -250,14 +254,14 @@ paintEditModeGearBar(QPainter& p,
         const double radius = 0.5 * segment.height();
 
         p.setPen(Qt::NoPen);
-        p.setBrush((i == lit) ? accent : withAlpha(kDimColour, 90));
+        p.setBrush((i == lit) ? accent : editModeWithAlpha(editModeDimColour(), 90));
         p.drawRoundedRect(segment, radius, radius);
         if (captions) {
-            const QFont font = captionFont(base, captionPx(compact), i == lit);
+            const QFont font = editModePixelFont(base, captionPx(compact), i == lit);
             const QString text = editModeGearCaption(i);
 
             p.setFont(font);
-            p.setPen((i == lit) ? accent : withAlpha(kDimColour, 170));
+            p.setPen((i == lit) ? accent : editModeWithAlpha(editModeDimColour(), 170));
             p.drawText(centredBaseline(font, barCaptionRect(segment, compact), text, true), text);
         }
     }
@@ -278,7 +282,7 @@ editModeGearBarRegion(const QFont& base,
         region = region.united(QRegion(segment.toAlignedRect()));
         if (captions) {
             // The lit caption is bold and the widest, so every caption is masked as if lit.
-            const QFont font = captionFont(base, captionPx(compact), true);
+            const QFont font = editModePixelFont(base, captionPx(compact), true);
             const QString text = editModeGearCaption(i);
 
             region = region.united(textRegion(font, centredBaseline(font, barCaptionRect(segment, compact), text, true), text));
@@ -314,7 +318,7 @@ EditModeGearArcWidget::reach(bool captions)
     const double arc = kArcOffset + 0.5 * kArcLitWidth + 1.;
     const double caption = kArcOffset + kArcCaptionOffset + 0.5 * kArcCaptionHeight + 1.;
 
-    return (int)std::ceil(dpi(captions ? caption : arc));
+    return (int)std::ceil(editModeDpi(captions ? caption : arc));
 }
 
 void
@@ -355,8 +359,8 @@ EditModeGearArcWidget::getLitSegment() const
 double
 EditModeGearArcWidget::extentBelowCentre() const
 {
-    const double r = _ringRadius + dpi(kArcOffset);
-    double below = r + dpi(0.5 * kArcLitWidth);
+    const double r = _ringRadius + editModeDpi(kArcOffset);
+    double below = r + editModeDpi(0.5 * kArcLitWidth);
 
     if (_captions) {
         for (int i = 0; i < kEditModeGearCount; ++i) {
@@ -371,13 +375,13 @@ QRegion
 EditModeGearArcWidget::paintedRegion() const
 {
     const QPointF c(0.5 * width(), 0.);
-    const double r = _ringRadius + dpi(kArcOffset);
+    const double r = _ringRadius + editModeDpi(kArcOffset);
     QRegion region;
 
     for (int i = 0; i < kEditModeGearCount; ++i) {
-        region = region.united(pathRegion(arcSegmentPath(c, r, i), dpi(kArcLitWidth) + 2.));
+        region = region.united(pathRegion(arcSegmentPath(c, r, i), editModeDpi(kArcLitWidth) + 2.));
         if (_captions) {
-            const QFont f = captionFont(this->font(), kCaptionPx, true);
+            const QFont f = editModePixelFont(this->font(), kCaptionPx, true);
             const QString text = editModeGearCaption(i);
 
             region = region.united(textRegion(f, centredBaseline(f, arcCaptionRect(c, r, i), text, false), text));
@@ -392,7 +396,7 @@ EditModeGearArcWidget::paintEvent(QPaintEvent* /*e*/)
 {
     QPainter p(this);
     const QPointF c(0.5 * width(), 0.);
-    const double r = _ringRadius + dpi(kArcOffset);
+    const double r = _ringRadius + editModeDpi(kArcOffset);
     const int lit = getLitSegment();
     const QColor accent = colorTrackballHudAccent();
 
@@ -400,15 +404,15 @@ EditModeGearArcWidget::paintEvent(QPaintEvent* /*e*/)
     for (int i = 0; i < kEditModeGearCount; ++i) {
         const bool isLit = (i == lit);
 
-        p.setPen(QPen(isLit ? accent : withAlpha(kDimColour, 90), dpi(isLit ? kArcLitWidth : kArcDimWidth), Qt::SolidLine, Qt::RoundCap));
+        p.setPen(QPen(isLit ? accent : editModeWithAlpha(editModeDimColour(), 90), editModeDpi(isLit ? kArcLitWidth : kArcDimWidth), Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
         p.drawPath(arcSegmentPath(c, r, i));
         if (_captions) {
-            const QFont font = captionFont(this->font(), kCaptionPx, isLit);
+            const QFont font = editModePixelFont(this->font(), kCaptionPx, isLit);
             const QString text = editModeGearCaption(i);
 
             p.setFont(font);
-            p.setPen(isLit ? accent : withAlpha(kDimColour, 170));
+            p.setPen(isLit ? accent : editModeWithAlpha(editModeDimColour(), 170));
             p.drawText(centredBaseline(font, arcCaptionRect(c, r, i), text, false), text);
         }
     }

@@ -146,6 +146,9 @@ private:
     EditModeValueStroke _stroke;
     std::vector<QPointer<EditModeRowHighlight>> _highlights;
     bool _attached;
+    // The rotate direction a stroke began with: the travel is re-evaluated from the start on
+    // every move, so a preference change mid-stroke would mirror the value about the start.
+    bool _strokeTurnClockwise;
 };
 
 /**

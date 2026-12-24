@@ -349,6 +349,26 @@ TEST_F(TransformGroupEditModeTargetTest, RotateTurnsClockwiseByDefaultAndBackWhe
     clockwise->setValue(true);
 }
 
+TEST_F(TransformGroupEditModeTargetTest, ARotateStrokeKeepsItsDirectionWhenThePreferenceFlipsMidStroke)
+{
+    KnobBoolPtr clockwise = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("editModeRotateClockwise");
+    ASSERT_TRUE(bool(clockwise));
+    ASSERT_TRUE(appPTR->getCurrentSettings()->getEditModeRotateClockwise());
+
+    _rotate->setValue(0., ViewSpec::all(), 0);
+    ASSERT_TRUE(_target->beginStroke());
+    _target->moveStroke(20., 0., 1.);
+    EXPECT_DOUBLE_EQ(-5., _rotate->getValue(0));
+    clockwise->setValue(false);
+    _target->moveStroke(4., 0., 1.);
+    EXPECT_DOUBLE_EQ(-6., _rotate->getValue(0));
+    _target->endStroke();
+
+    stroke(20., 0.);
+    EXPECT_DOUBLE_EQ(-1., _rotate->getValue(0));
+    clockwise->setValue(true);
+}
+
 TEST_F(TransformGroupEditModeTargetTest, RotateShowsTheRulerWithAnglesFallingToTheRight)
 {
     ColorTrackballReveal reveal;

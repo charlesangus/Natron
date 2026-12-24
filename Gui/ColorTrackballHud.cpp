@@ -325,7 +325,9 @@ colorTrackballHudValueDecimals(int knobDecimals,
         return 0;
     }
 
-    return std::max(0, knobDecimals) + ((g < 1.0) ? 1 : 0);
+    const int slower = ((g > 0.) && (g < 1.)) ? (int)std::ceil(-std::log10(g) - 1e-9) : 0;
+
+    return std::max(0, knobDecimals) + slower;
 }
 
 QString
@@ -573,6 +575,9 @@ ColorTrackballPill::ColorTrackballPill(QWidget* parent)
     , _text()
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // Rounded panels leave their corners unpainted, where the application style sheet's
+    // QWidget background would otherwise show.
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
 }
 
@@ -617,6 +622,7 @@ ColorTrackballReadoutBox::ColorTrackballReadoutBox(QWidget* parent)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
     setObjectName(QString::fromUtf8("ColorTrackballReadoutBox"));
     setValues(_values, false);
@@ -659,8 +665,8 @@ ColorTrackballReadoutBox::setValueFontPx(double px)
 {
     if (px != _valueFontPx) {
         _valueFontPx = px;
-        _strokeWidth = 0;
-        setValues(_values, false);
+        // Mid-stroke the box keeps the width it reached; it only narrows once the stroke ends.
+        setValues(_values, _strokeWidth > 0);
     }
 }
 
@@ -696,6 +702,7 @@ ColorTrackballHudBlock::ColorTrackballHudBlock(QWidget* parent)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
     setObjectName(QString::fromUtf8("ColorTrackballHudBlock"));
     applyState();

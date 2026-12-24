@@ -177,7 +177,7 @@ TEST(ColorTrackballHud, ValueDecimalsFollowTheKnobAndTheGear)
     EXPECT_EQ(2, colorTrackballHudValueDecimals(2, false, gear(false, false)));
     EXPECT_EQ(2, colorTrackballHudValueDecimals(2, false, gear(false, true)));
     EXPECT_EQ(3, colorTrackballHudValueDecimals(2, false, gear(true, false)));
-    EXPECT_EQ(3, colorTrackballHudValueDecimals(2, false, gear(true, true)));
+    EXPECT_EQ(4, colorTrackballHudValueDecimals(2, false, gear(true, true)));
     EXPECT_EQ(0, colorTrackballHudValueDecimals(2, true, gear(true, true)));
     EXPECT_EQ(0, colorTrackballHudValueDecimals(-1, false, 1.0));
 }
@@ -278,6 +278,22 @@ TEST(ColorTrackballHud, ReadoutBoxOnlyGrowsDuringAStrokeAndKeepsItsMinimum)
 
     box.setMinimumBoxWidth(4000.);
     EXPECT_GE(box.width(), 4000);
+}
+
+TEST(ColorTrackballHud, ReadoutBoxKeepsItsStrokeWidthWhenItsFontShrinksMidStroke)
+{
+    ColorTrackballReadoutBox box;
+    std::vector<ColorTrackballHudValue> values;
+
+    values.push_back(hudValue("", "123456789012345.00"));
+    box.setValues(values, true);
+
+    const int wide = box.width();
+
+    box.setValueFontPx(0.5 * box.getValueFontPx());
+    EXPECT_EQ(wide, box.width());
+    box.setValues(values, false);
+    EXPECT_LT(box.width(), wide);
 }
 
 TEST(ColorTrackballHud, HintLevelsDropLinesFromTheValueLayout)

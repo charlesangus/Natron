@@ -206,6 +206,38 @@ What these reports say (D3):
 - **May be new since the OIDN denoiser merge (M513):** the F26 gate g6 report (L510) says the abort test is new since M513 landed on main. Reports from before that merge exist (run 48274597761 on 2026-12-09, M857), so the test was already flaky. Whether the OIDN pass lengthens the abort is Phase 908.1's M908.P1.T4.
 - **Only the Large test, never a MoonRay change:** every branch above changes no MoonRay code (docs-only L113, curve network L561, pyro L567, L590).
 
+### Inbox sightings folded in at claim (2026-12-23)
+
+Verbatim from the inbox; the non-MoonRay retries in them are also M1015 - Gate Flakes Round 3's.
+
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M890 - Pyro Field Wrangle PR CI (run 51439052865, 5885013e61): passed only on retry: NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayLooksTest, USDRenderMoonRayTest (refs M908).
+- **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 7 (run 51442672926, 529f2fa55e): passed only on retry: NatronUtilityRasterPart4, USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41.5 s, refs M908), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (96 s).
+- **2026-12-23 · flake · refs M906, M908** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial gate 5 (run 51420134262, 78262f9ea0): ctest failed first try then passed on retry: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (41 s), USDRenderNodeTest.FreeGpuMemoryReleasesAProgressiveNatronUtilityRendersGpuMemory (91 s), GeoWrangleGpuTest. GUI node_icons_present.py failed its two known main-side checks (PLUGINID_KERNEL_* scanner miss; iconless CardProject25D).
+- **2026-12-23 · flake · refs M908 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g6 (run 51379832119, b0be7ad8d9): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
+- **2026-12-23 · flake · refs M908, M906** — from natron-executor-8. M892 - Volume Activate, Vector And Precision Ops PR CI (run 51355176100, d709e5ebd7) debug ctest: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed twice (22 s, then 55.8 s); USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond failed once (2.27 s) and passed on retry. Rerunning failed jobs.
+- **2026-12-23 · flake · refs M908 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g5 (run 51345016688, 3c0ba1c2cb): `NatronUtilityGoldenTest.TexturedSubdivisionGpu` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each passed only on retry.
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g4 (run 51326824742, 4114c603d9): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed, including its rerun. The lane's own failures in that gate (ProgressiveRender same-pixels, GUI convergence) are being fixed in the lane.
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M1011 - SDF Viewer Display Fixes gate g8 (4f4642c805): `USDRenderMoonRayTest` and `USDRenderMoonRayDeepTest` passed only on retry.
+- **2026-12-23 · flake · refs M908, M906 · from natron-executor-2**
+  M755 - MoonRay Image-Driven Refinement gate g3 (run 51298137846, ae97f4b4ce): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed in shard 2 and on its rerun, and in 1 of 10 repeat iterations (78 s). `NatronUtilityRasterPart4` timed out (300 s) and passed on retry.
+- **2026-12-23 · flake · refs M908 · from natron-executor-2**
+  M1011 - SDF Viewer Display Fixes gate g7 (run 51292457279, fe6ac891ea): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed twice, including the rerun (49 s abort). `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` failed (2000 ms) and passed on retry. Neither test touches M1011's files.
+- kind: change-request
+- refs: M908
+- **2026-12-23 · flake · refs M908, M906** — from natron-executor-8. M889 - Pyro Sharpen And Speed Limit Microsolvers PR CI (run 51251690194, 804295f0ac): debug `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed including its retry (abort 1.45 s, then 2.20 s, against 1 s; USDRenderMoonRay_Test.cpp:680); `USDComponentThumbnailTest` passed only on retry (USDComponentThumbnail_Test.cpp:1238). M889 touches no USD/MoonRay code; re-ran failed jobs.
+- **2026-12-23 · flake · refs M908** — from natron-executor-8. M890 - Pyro Field Wrangle gate 2 (run 51263057344, f8cfa41ea9): retry-only passes for `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` (`AbortOfALargeFrameReturnsPromptly` failed first try).
+- refs: M908
+- kind: change-request
+- refs: M908
+- refs: M908
+- **2026-12-23 · flake · refs M908** — from natron-executor-5. M784 - Viewer Instance Picking gate 5 (run 51256258481, b332eb7d28): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (29.3 s test) and failed its retry; unrelated to the change.
+- **2026-12-23 · flake · refs M908** — from natron-executor-5. M785 - Viewer Surface Snapping gate 3 (run 51384203739, bbbc34ee36): `NatronUtilityRasterPart4` and `USDRenderMoonRayTest` passed only on ctest retry (MoonRay AbortOfALargeFrameReturnsPromptly, 57.6 s); unrelated to the change.
+
+
 ## Phase 908.1: Investigate immediate-abort options
 
 - [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time

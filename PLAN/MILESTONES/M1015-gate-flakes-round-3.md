@@ -12,4 +12,6 @@ Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which close
 - `NatronUtilityRasterPart4` (timeout) and `NatronUtilityGoldenTest`: M488 gates 17/18 (runs 51413589473, 51434324294).
 - MoonRay retries (`USDRenderMoonRayTest`) belong to M908 - MoonRay First Pass Blocks Cancel, not here.
 
+- More non-MoonRay retries (NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderNodeTest.FreeGpuMemory…, NatronUtilityRasterPart4): see M908's "Inbox sightings folded in at claim".
+
 ## Decisions

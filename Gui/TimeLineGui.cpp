@@ -870,17 +870,37 @@ TimeLineGui::paintGL()
         glEnd();
 
         if (!_imp->resumeFrames.empty()) {
-            const double resumeTop = toTimeLineCoordinates(0, lineYPosWidget + 1 - TO_DPIY(TICK_HEIGHT) / 2.).y();
-            const double resumeBottom = toTimeLineCoordinates(0, lineYPosWidget + 1 + TO_DPIY(TICK_HEIGHT) / 2.).y();
-            glBegin(GL_LINES);
-            glColor4f(cachedR, cachedG, cachedB, 1.);
+            // Text colour, outlined in the background colour: every coloured mark on the line already
+            // means something (cache, keyframes, playhead, bounds), and a diamond reads as none of them.
+            const double halfWidth = TO_DPIX(TICK_HEIGHT) / 2. + 1.;
+            const double halfHeight = TO_DPIY(TICK_HEIGHT) / 2. + 1.;
+            const double centerY = lineYPosWidget + 1;
+            glLineWidth(_imp->_screenPixelRatio);
             for (const SequenceTime time : _imp->resumeFrames) {
-                if ((time >= btmLeft.x()) && (time <= topRight.x())) {
-                    glVertex2f(time + 0.5, resumeTop);
-                    glVertex2f(time + 0.5, resumeBottom);
+                if ((time < btmLeft.x()) || (time > topRight.x())) {
+                    continue;
                 }
+                const double centerX = toWidgetCoordinates(time, cachedLineYPos).x();
+                const QPointF corners[4] = {
+                    toTimeLineCoordinates(centerX, centerY - halfHeight),
+                    toTimeLineCoordinates(centerX + halfWidth, centerY),
+                    toTimeLineCoordinates(centerX, centerY + halfHeight),
+                    toTimeLineCoordinates(centerX - halfWidth, centerY),
+                };
+                glColor4f(txtR, txtG, txtB, 1.);
+                glBegin(GL_POLYGON);
+                for (const QPointF& corner : corners) {
+                    glVertex2f(corner.x(), corner.y());
+                }
+                glEnd();
+                glColor4f(clearR, clearG, clearB, 1.);
+                glBegin(GL_LINE_LOOP);
+                for (const QPointF& corner : corners) {
+                    glVertex2f(corner.x(), corner.y());
+                }
+                glEnd();
             }
-            glEnd();
+            glCheckErrorIgnoreOSXBug();
         }
 
         ///now draw keyframes

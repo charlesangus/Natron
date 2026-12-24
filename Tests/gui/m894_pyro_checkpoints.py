@@ -28,11 +28,16 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
+TOAST_TIMEOUT_MS = 600000
 
 try:
     import faulthandler
 
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtWidgets import QLabel, QLineEdit, QScrollArea
+
     import guitest as gt
+    import notification_common as nc
     from guitest import OUT, check, plugin_problem, report, require, run, section, shot, widgets_of
 
     _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
@@ -151,10 +156,88 @@ try:
         got = cached_frames()
         return all(f <= frame for f in got)
 
+    def listing_texts():
+        """The checkpoint listings on the solver's notification cards, oldest first."""
+        title = solver.getLabel()
+        texts = [c["notificationMessage"] or "" for c in nc.cards() if c["notificationTitle"] == title]
+        return [t for t in texts if "Checkpoints in " in t]
+
     def listing():
-        """The checkpoint listing Show Checkpoints posted, or empty while none is up."""
-        text = note()
-        return text if "Checkpoints in " in text else ""
+        """The newest checkpoint listing Show Checkpoints posted, or empty while none is up."""
+        texts = listing_texts()
+        return texts[-1] if texts else ""
+
+    def close_listings():
+        title = solver.getLabel()
+        for _ in range(10):
+            if not nc.press_in_card(title, "notificationToastClose"):
+                break
+            yield ("sleep", 100)
+        ok = yield ("until", lambda: not listing_texts(), POLL_TIMEOUT_S)
+        check(ok, "the listing cards close (%r)" % (nc.titles(),))
+
+    def node_graph():
+        views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
+        return views[0] if views else None
+
+    def status_label(panel):
+        for w in panel.findChildren(QLabel):
+            try:
+                if w.isVisible() and "on disk" in w.text():
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def solver_panel():
+        label = solver.getLabel()
+        for panel in widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return hold(panel)
+                except RuntimeError:
+                    continue
+        return None
+
+    def status_shown():
+        panel = solver_panel()
+        return panel is not None and status_label(panel) is not None
+
+    def grab_status_panel(name):
+        gt.close_all_panels()
+        app.selectNode(solver, True)
+        graph = node_graph()
+        require(graph is not None, "the node graph is on screen")
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: solver_panel() is not None, POLL_TIMEOUT_S)
+        check(ok, "the solver's settings panel opens")
+        if not ok:
+            return
+        param(solver, "checkpoints").setOpened(True)
+        ok = yield ("until", status_shown, POLL_TIMEOUT_S)
+        check(ok, "the solver's panel shows the Checkpoints group with Checkpoint Status")
+        if not ok:
+            return
+        panel = solver_panel()
+        label = status_label(panel)
+        for area in panel.findChildren(QScrollArea):
+            if area.isAncestorOf(label):
+                area.ensureWidgetVisible(label, 50, 200)
+        yield ("sleep", SETTLE_MS)
+        panel = solver_panel()
+        label = status_label(panel) if panel is not None else None
+        check(label is not None and ("frame %d" % WRITTEN_FRAME) in label.text(),
+              "the panel's Checkpoint Status line names frame %d (%r)" % (WRITTEN_FRAME, label.text() if label else None))
+        path = os.path.join(OUT, name)
+        if panel is not None and panel.grab().save(path):
+            report("SHOT " + path)
+        else:
+            report("NOTE could not save " + path)
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
 
     def grab_timeline(name):
         w = timeline()
@@ -177,6 +260,8 @@ try:
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
         ok = yield ("until", lambda: view() is not None and timeline() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view and the timeline are up")
+        require(nc.main_window() is not None, "the main window has its notification button")
+        nc.set_timeouts(TOAST_TIMEOUT_MS, TOAST_TIMEOUT_MS)
         yield from show(1, connected_ms)
         check("none on disk" in status_text(), "Checkpoint Status starts with none on disk (%r)" % status_text())
 
@@ -192,16 +277,20 @@ try:
         on_disk = sorted(n for n in os.listdir(checkpoint_folder) if n.endswith(".ngeo"))
         check(on_disk == [written_name(WRITTEN_FRAME - INTERVAL), written_name(WRITTEN_FRAME)],
               "the folder holds the trail (%r)" % (on_disk,))
+        yield from grab_status_panel("m894_pyro_checkpoints_status.png")
 
         section("listing")
         show_button.trigger()
         ok = yield ("until", lambda: bool(listing()), POLL_TIMEOUT_S)
-        check(ok, "Show Checkpoints posts a listing (%r)" % note())
+        check(ok, "Show Checkpoints posts a listing notification (cards %r)" % (nc.titles(),))
         text = listing()
         for frame in (WRITTEN_FRAME - INTERVAL, WRITTEN_FRAME):
             check(("frame %d, " % frame) in text, "the listing has frame %d (%r)" % (frame, text))
         check(text.count(", matching: ") == TRAIL_LENGTH, "both files match the simulation (%r)" % text)
+        check("Checkpoints in " not in note(), "the listing stays off the node's message (%r)" % note())
         report("NOTE listing: %r" % text)
+        yield ("sleep", SETTLE_MS)
+        shot("m894_pyro_checkpoints_listing.png")
 
         section("stale")
         # Frame 1 is before the first checkpoint is due, so no solve here reads or writes one.
@@ -210,15 +299,14 @@ try:
         bypass.setValue(True)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "bypassing the PyroMerge drops the frames solved in memory (%r)" % cached_frames())
-        # Every render of the solver posts its notes over the node's message, so the listing is
-        # asked for only once the bypassed render is drawn.
         yield from show(1, bypassed_ms)
         yield ("sleep", SETTLE_MS)
         show_button.trigger()
         ok = yield ("until", lambda: ", stale: " in listing(), POLL_TIMEOUT_S)
         text = listing()
         check(ok and text.count(", stale: ") == TRAIL_LENGTH and ", matching: " not in text,
-              "with the PyroMerge bypassed every file is listed stale (%r)" % (text or note()))
+              "with the PyroMerge bypassed every file is listed stale (%r)" % (listing_texts(),))
+        yield from close_listings()
         lifted_ms = now_ms()
         bypass.setValue(False)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)

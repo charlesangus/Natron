@@ -493,7 +493,7 @@ private:
     // Records the checkpoint just written and has the main thread refresh Checkpoint Status. MT-safe.
     void noteCheckpointWritten(int frame,
                                const std::string& path);
-    // Lists the checkpoint files on a worker and posts the listing on the main thread. Main thread only.
+    // Lists the checkpoint files on a worker and posts the listing as a notification from the main thread. Main thread only.
     void showCheckpoints();
     void noteResumed(const GeoSimSeries& series,
                      int frame);

@@ -2750,9 +2750,10 @@ PyroSolver::showCheckpoints()
     }
     const PyroCheckpointSettings settings = readSettings().checkpoints;
     const U64 identity = currentCheckpointIdentity();
-    const std::string prefix = getScriptName_mt_safe() + ": ";
+    const NodePtr thisNode = getNode();
+    const std::string title = thisNode ? thisNode->getLabel_mt_safe() : getScriptName_mt_safe();
     if (!QCoreApplication::instance()) {
-        postMessage(eMessageTypeInfo, prefix + pyroCheckpointListing(settings, pyroListCheckpoints(settings, identity)));
+        Notifications::info(title, pyroCheckpointListing(settings, pyroListCheckpoints(settings, identity)));
 
         return;
     }
@@ -2761,15 +2762,15 @@ PyroSolver::showCheckpoints()
     const EffectInstanceWPtr weakSelf = shared_from_this();
     const KnobI* key = button.get();
     // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
-    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, identity, prefix]() {
+    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, identity, title]() {
         const std::vector<PyroCheckpointFile> files = pyroListCheckpoints(settings, identity, [job]() {
             return job->load();
         });
         if (job->load() || !QCoreApplication::instance()) {
             return;
         }
-        const std::string listing = prefix + pyroCheckpointListing(settings, files);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, listing]() {
+        const std::string listing = pyroCheckpointListing(settings, files);
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, title, listing]() {
             const EffectInstancePtr self = weakSelf.lock();
             PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
             if (!solver || job->load()) {
@@ -2782,7 +2783,7 @@ PyroSolver::showCheckpoints()
             solver->_rangeJobs.erase(it);
             const NodePtr node = solver->getNode();
             if (node && !node->isBeingDestroyed() && node->isActivated()) {
-                solver->postMessage(eMessageTypeInfo, listing);
+                Notifications::info(title, listing);
             } }, Qt::QueuedConnection);
     });
 }

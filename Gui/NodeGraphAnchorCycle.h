@@ -28,7 +28,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-// The scene position of a node, for ordering the links of an anchor.
 struct AnchorCyclePoint {
     double x;
     double y;

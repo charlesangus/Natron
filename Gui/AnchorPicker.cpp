@@ -119,7 +119,7 @@ anchorColor(const NodePtr& node)
 }
 
 struct Entry {
-    NodeGuiPtr node;
+    NodeGuiWPtr node;
     QString label;
     bool isAnchor;
 };
@@ -178,7 +178,7 @@ AnchorPicker::AnchorPicker(NodeGraph* graph,
         }
     }
     for (const Entry& entry : _imp->entries) {
-        _imp->labels.push_back(entry.label.toStdString());
+        _imp->labels.push_back(entry.label.toUtf8().toStdString());
     }
 
     QVBoxLayout* layout = new QVBoxLayout(this);
@@ -213,13 +213,17 @@ AnchorPicker::~AnchorPicker()
 void
 AnchorPicker::onFilterChanged(const QString& filter)
 {
-    const std::vector<std::size_t> order = anchorPickerRank(filter.toStdString(), _imp->labels);
+    const std::vector<std::size_t> order = anchorPickerRank(filter.toUtf8().toStdString(), _imp->labels);
     const QIcon frame = frameIcon();
 
     _imp->list->clear();
     for (std::size_t index : order) {
         const Entry& entry = _imp->entries[index];
-        QListWidgetItem* item = new QListWidgetItem(entry.isAnchor ? swatchIcon(anchorColor(entry.node->getNode())) : frame,
+        const NodeGuiPtr gui = entry.node.lock();
+        if (!gui) {
+            continue;
+        }
+        QListWidgetItem* item = new QListWidgetItem(entry.isAnchor ? swatchIcon(anchorColor(gui->getNode())) : frame,
                                                     entry.label, _imp->list);
 
         item->setData(Qt::UserRole, static_cast<int>(index));
@@ -237,12 +241,17 @@ AnchorPicker::acceptCurrent()
     if (!item) {
         return;
     }
-    const NodeGuiPtr node = _imp->entries[item->data(Qt::UserRole).toInt()].node;
+    const NodeGuiPtr node = _imp->entries[item->data(Qt::UserRole).toInt()].node.lock();
     NodeGraph* graph = _imp->graph;
     const AnchorPicker::Mode mode = _imp->mode;
     const QPointF scenePos = _imp->scenePos;
 
     close();
+    // The pick may have been deleted, or moved out of this level, while the picker was open.
+    const NodePtr effectNode = node ? node->getNode() : NodePtr();
+    if (!effectNode || !effectNode->isActivated() || (effectNode->getGroup() != graph->getGroup())) {
+        return;
+    }
     if (mode == eModeFind) {
         graph->jumpToNode(node);
     } else {

@@ -47,6 +47,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/NodeGraphI.h"
 #include "Engine/EngineFwd.h"
 
+#include "Gui/AnchorPicker.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphConnect.h"
 #include "Gui/NodeGraphPickUp.h"
@@ -477,6 +478,8 @@ public:
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
+    static QRectF nodeSceneRect(const NodeGui& node);
+
 Q_SIGNALS:
 
     /**
@@ -588,9 +591,6 @@ public Q_SLOTS:
 
     void popFindDialog( const QPoint& pos = QPoint(0, 0) );
 
-    // mode is an AnchorPicker::Mode.
-    void popAnchorPicker(int mode);
-
     void renameNode();
 
     void createAnchor();
@@ -603,17 +603,14 @@ public Q_SLOTS:
     // being left.
     void jumpToNode(const NodeGuiPtr& node);
 
-    // With a Link selected, jumps to the anchor it reads.
     void jumpToAnchor();
 
     // With an anchor or one of its links selected, jumps to the next of the anchor's links, in
     // graph order, then back to the anchor.
     void cycleAnchorLinks();
 
-    // Opens the anchor picker at the cursor to jump to its pick.
     void findAnchor();
 
-    // Opens the anchor picker at the cursor to create a Link to its pick there.
     void linkToAnchor();
 
     // Creates a Link to the anchor centred on scenePos, as one undo step, and selects it.
@@ -638,6 +635,11 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 private:
+    void popAnchorPicker(AnchorPicker::Mode mode, const QPoint& globalPos);
+
+    // Fits the view to the scene rectangle, never zooming in past 1.
+    void fitSceneRect(const QRectF& rect);
+
     void goToMergeConflict(int step);
     void goToComparisonChange(int step);
 

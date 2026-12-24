@@ -307,7 +307,6 @@ private:
     QPainterPath _shape;
 };
 
-///A richer text item which allows text alignmenent
 /**
  * @brief The emblem in the left end of an Anchor or Link tile: a dark disc with the kind's symbol
  * drawn over it. It takes no mouse input and has no shape, so clicks and rubber bands reach the
@@ -341,6 +340,7 @@ private:
     double _radius;
 };
 
+/// A richer text item which allows text alignmenent
 class TextItem
     : public QGraphicsTextItem
 {

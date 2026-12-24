@@ -777,12 +777,10 @@ NodeGraph::showMenu(const QPoint & pos)
 
     QAction* findAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor,
                                                        kShortcutDescActionGraphFindAnchor, editMenu);
-    QObject::connect(findAnchorAction, SIGNAL(triggered()), this, SLOT(findAnchor()));
     editMenu->addAction(findAnchorAction);
 
     QAction* linkToAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor,
                                                          kShortcutDescActionGraphLinkToAnchor, editMenu);
-    QObject::connect(linkToAnchorAction, SIGNAL(triggered()), this, SLOT(linkToAnchor()));
     editMenu->addAction(linkToAnchorAction);
 
     QAction* duplicateAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphDuplicate,
@@ -1133,6 +1131,10 @@ NodeGraph::showMenu(const QPoint & pos)
         popFindDialog();
     } else if (ret == createNode) {
         popCreateNodeDialog();
+    } else if (ret == findAnchorAction) {
+        popAnchorPicker(AnchorPicker::eModeFind, pos);
+    } else if (ret == linkToAnchorAction) {
+        popAnchorPicker(AnchorPicker::eModeLink, pos);
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

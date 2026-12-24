@@ -50,9 +50,7 @@ class AnchorPicker
 
 public:
     enum Mode {
-        // The pick is jumped to.
         eModeFind,
-        // A link to the picked anchor is created at the scene position.
         eModeLink
     };
 

@@ -63,13 +63,9 @@ NodeGraphViewHistory::back(const NodeGraphViewState& current,
     if (_pos == _entries.size()) {
         // The live view goes on the stack so forward() can return to it.
         _entries.push_back(current);
+        // trim() drops at most one entry here and moves _pos with it, so _pos stays above 0 and
+        // below the size.
         trim();
-        if (_pos > _entries.size() - 1) {
-            _pos = _entries.size() - 1;
-        }
-        if (_pos == 0) {
-            return false;
-        }
     }
     --_pos;
     *out = _entries[_pos];

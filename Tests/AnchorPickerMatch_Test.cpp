@@ -59,6 +59,26 @@ TEST(AnchorPickerMatch, SubsequenceMatchesIgnoringCase)
     EXPECT_FALSE(anchorPickerMatch("z", "BG_Plate").matched);
 }
 
+TEST(AnchorPickerMatch, NonAsciiMatchesByCodePointIgnoringCase)
+{
+    EXPECT_TRUE(anchorPickerMatch("\xc3\xa9"
+                                  "cl",
+                                  "\xc3\x89"
+                                  "CLAIR")
+                    .matched);
+    EXPECT_TRUE(anchorPickerMatch("\xc3\xa9"
+                                  "cl",
+                                  "\xc3\x89"
+                                  "CLAIR")
+                    .contiguous);
+    EXPECT_FALSE(anchorPickerMatch("\xa9", "\xc3\xa9").matched);
+
+    const AnchorPickerMatch gap = anchorPickerMatch("ab", "a\xc3\xa9"
+                                                          "b");
+    EXPECT_TRUE(gap.matched);
+    EXPECT_EQ(1u, gap.gaps);
+}
+
 TEST(AnchorPickerMatch, ContiguousAndPrefix)
 {
     const AnchorPickerMatch prefix = anchorPickerMatch("bg", "BG_Plate");

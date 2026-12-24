@@ -8,6 +8,9 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
         NATRON_GUI_TEST_OUT=build/m902-nav/out GUI_TEST_TIMEOUT=300 \\
         Tests/gui/run-gui-test.sh Tests/gui/m902_anchor_navigation.py <AppImage or build/fast/App/Natron>'
 
+Also checks that a jump frames only the anchor's tree up to the Links feeding it, and that Cycle
+Anchor Links on an anchor without links changes neither the view nor the history.
+
 Shots: m902_1_jump.png, m902_4_picker_filter.png, m902_5_link_to_anchor.png, m902_tiles.png.
 """
 import os
@@ -37,6 +40,9 @@ CENTRE_SLACK = 30.0
 ZOOM_SLACK = 1e-3
 TILES_ORIGIN = (-4000, -3000)
 TILES_GAP = 60
+FAR_TREE_ORIGIN = (6000, 6000)
+LINKED_TREE_ORIGIN = (9000, -3000)
+LONELY_ORIGIN = (12000, 3000)
 
 try:
     import NatronEngine
@@ -489,6 +495,84 @@ try:
         check(abs(view_zoom() - 1.0) <= ZOOM_SLACK, "the tiles are shown at zoom 1 (got %r)" % view_zoom())
         check(all(view_rect().contains(node_rect(app.getNode(name))) for _, name in row), "all five tiles are in view")
         gt.shot("m902_tiles.png")
+
+        gt.section("8 jump framing stops at links")
+        far_source = app.createNode("Constant", -1, None, props)
+        require(far_source is not None, "create a Constant", gt.plugin_problem("Constant"))
+        far_source.setPosition(FAR_TREE_ORIGIN[0], FAR_TREE_ORIGIN[1])
+        far_source_name = far_source.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(far_source_name), "Far")
+        far = app.getNode("Far")
+        far.setPosition(FAR_TREE_ORIGIN[0], FAR_TREE_ORIGIN[1] + 200)
+        far_links = links_of("Far")
+        require(len(far_links) == 1, "the anchor Far has its link")
+        through = far_links[0]
+        through.setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1])
+        dot = app.createNode("Dot", -1, None, props)
+        require(dot is not None, "create a Dot", gt.plugin_problem("Dot"))
+        dot.setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1] + 200)
+        require(dot.connectInput(0, through), "connect the Dot to Far's link")
+        dot_name = dot.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(dot_name), "Near")
+        near = app.getNode("Near")
+        near.setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1] + 400)
+        near_links = links_of("Near")
+        require(len(near_links) == 1, "the anchor Near has its link")
+        near_links[0].setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1] + 3000)
+        yield ("sleep", SETTLE_MS)
+        graph.setTransform(QTransform())
+        centre_view_on(node_centre(near_links[0]))
+        check(not in_view(near), "Near is out of view before the jump")
+        select(near_links[0])
+        yield from activate()
+        press(Qt.Key_J, Qt.AltModifier)
+        ok = yield ("until", lambda: selected_names() == ["Near"], 5.0)
+        require(ok, "the jump selects Near")
+        check(in_view(near) and in_view(app.getNode(dot_name)) and in_view(through),
+              "the jump frames Near, its Dot and the Link feeding it")
+        check(not in_view(far) and not in_view(app.getNode(far_source_name)),
+              "the jump does not frame the tree past the Link (view %r)" % (view_state(),))
+
+        gt.section("9 cycle on an anchor without links")
+        lonely_source = app.createNode("Constant", -1, None, props)
+        require(lonely_source is not None, "create a Constant", gt.plugin_problem("Constant"))
+        lonely_source.setPosition(LONELY_ORIGIN[0], LONELY_ORIGIN[1])
+        lonely_source_name = lonely_source.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        yield from create_anchor_on(app.getNode(lonely_source_name), "Lonely")
+        lonely = app.getNode("Lonely")
+        lonely.setPosition(LONELY_ORIGIN[0], LONELY_ORIGIN[1] + 200)
+        for link in links_of("Lonely"):
+            link.destroy()
+        ok = yield ("until", lambda: not links_of("Lonely"), 5.0)
+        require(ok, "the anchor Lonely has no links")
+        graph.setTransform(QTransform())
+        centre_view_on(node_centre(near_links[0]))
+        before_jump = view_state()
+        select(near_links[0])
+        yield from activate()
+        press(Qt.Key_J, Qt.AltModifier)
+        ok = yield ("until", lambda: selected_names() == ["Near"], 5.0)
+        require(ok, "a jump to Near records the view before it")
+        centre_view_on(QPointF(LONELY_ORIGIN[0] + 900, LONELY_ORIGIN[1] - 600))
+        panned = view_state()
+        require(not same_view(before_jump, panned), "the pan leaves the view before the jump")
+        select(lonely)
+        yield from activate()
+        press(Qt.Key_J, Qt.AltModifier | Qt.ShiftModifier)
+        yield ("sleep", SETTLE_MS)
+        check(same_view(view_state(), panned), "cycling an anchor without links leaves the view: %r against %r"
+              % (view_state(), panned))
+        check(selected_names() == ["Lonely"], "the anchor stays selected (got %r)" % (selected_names(),))
+        press(Qt.Key_Z, Qt.AltModifier)
+        yield ("sleep", 100)
+        check(same_view(view_state(), before_jump),
+              "Back skips nothing: the no-op cycle added no history entry (%r against %r)" % (view_state(), before_jump))
 
     gt.run(steps())
 except Exception:

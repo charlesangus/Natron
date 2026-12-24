@@ -282,15 +282,6 @@ isLinkNode(const NodeGuiPtr& node)
     return node && node->getNode()->getPluginID() == PLUGINID_NATRON_LINK;
 }
 
-QRectF
-sceneRectOf(const NodeGuiPtr& node)
-{
-    const QSize size = node->getSize();
-    const QPointF pos = node->mapToScene(node->mapFromParent(node->getPos_mt_safe()));
-
-    return QRectF(pos.x(), pos.y(), size.width(), size.height());
-}
-
 // The rectangle of the node and everything upstream of it, in its group, that has a node graph item.
 QRectF
 upstreamBounds(const NodePtr& start)
@@ -307,7 +298,12 @@ upstreamBounds(const NodePtr& start)
         }
         const NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
         if (gui && gui->isVisible()) {
-            bounds = bounds.isNull() ? sceneRectOf(gui) : bounds.united(sceneRectOf(gui));
+            bounds = bounds.isNull() ? NodeGraph::nodeSceneRect(*gui) : bounds.united(NodeGraph::nodeSceneRect(*gui));
+        }
+        // A Link's input is another anchor's tree elsewhere in the graph; the visible tree ends at the Link tile.
+        const std::string pluginID = node->getPluginID();
+        if ((node != start) && ((pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK) || (pluginID == PLUGINID_NATRON_ANCHOR))) {
+            continue;
         }
         const int nInputs = node->getNInputs();
         for (int i = 0; i < nInputs; ++i) {
@@ -503,7 +499,7 @@ NodeGraph::jumpToNode(const NodeGuiPtr& node)
     pushViewHistory();
     if (centerOnly) {
         setTransform(QTransform());
-        centerOn(sceneRectOf(node).center());
+        centerOn(nodeSceneRect(*node).center());
     } else {
         QRectF bounds = upstreamBounds(effectNode);
         const QRectF limit = sceneRect();
@@ -512,11 +508,7 @@ NodeGraph::jumpToNode(const NodeGuiPtr& node)
         if (limit.intersects(bounds)) {
             bounds = bounds.intersected(limit);
         }
-        fitInView(bounds, Qt::KeepAspectRatio);
-        const double zoom = transform().mapRect(QRectF(0, 0, 1, 1)).width();
-        if (zoom > 1.) {
-            scale(1. / zoom, 1. / zoom);
-        }
+        fitSceneRect(bounds);
     }
     refreshDetailLevel();
     refreshOverlays();
@@ -578,7 +570,7 @@ NodeGraph::cycleAnchorLinks()
         }
         const NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(candidate->getNodeGui());
         if (gui) {
-            const QPointF pos = sceneRectOf(gui).topLeft();
+            const QPointF pos = nodeSceneRect(*gui).topLeft();
             AnchorCyclePoint point;
             point.x = pos.x();
             point.y = pos.y();
@@ -587,6 +579,9 @@ NodeGraph::cycleAnchorLinks()
         }
     }
 
+    if (links.empty()) {
+        return;
+    }
     const std::vector<std::size_t> order = anchorCycleOrder(points);
     std::vector<NodeGuiPtr> stops(1, std::dynamic_pointer_cast<NodeGui>(anchorNode->getNodeGui()));
     for (std::size_t index : order) {

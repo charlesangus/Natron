@@ -744,23 +744,21 @@ NodeGraph::centerOnAllNodes()
 
         for (NodesGuiList::iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
             if ( /*(*it)->isActive() &&*/ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     } else {
         for (NodesGuiList::iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
             if ( /*(*it)->isActive() && */ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     }
@@ -769,20 +767,34 @@ NodeGraph::centerOnAllNodes()
     }
     QRectF bbox(xmin, ymin, (xmax - xmin), (ymax - ymin));
     pushViewHistory();
-    fitInView(bbox, Qt::KeepAspectRatio);
-
-    double currentZoomFactor = transform().mapRect( QRectF(0, 0, 1, 1) ).width();
-    assert(currentZoomFactor != 0);
-    //we want to fit at scale 1 at most
-    if (currentZoomFactor > 1.) {
-        double scaleFactor = 1. / currentZoomFactor;
-        scale(scaleFactor, scaleFactor);
-    }
+    fitSceneRect(bbox);
 
     // A new view transform already repaints the viewport.
     refreshDetailLevel();
     refreshOverlays();
 } // NodeGraph::centerOnAllNodes
+
+QRectF
+NodeGraph::nodeSceneRect(const NodeGui& node)
+{
+    const QSize size = node.getSize();
+    const QPointF pos = node.mapToScene(node.mapFromParent(node.getPos_mt_safe()));
+
+    return QRectF(pos.x(), pos.y(), size.width(), size.height());
+}
+
+void
+NodeGraph::fitSceneRect(const QRectF& rect)
+{
+    fitInView(rect, Qt::KeepAspectRatio);
+
+    const double currentZoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(currentZoomFactor != 0);
+    if (currentZoomFactor > 1.) {
+        const double scaleFactor = 1. / currentZoomFactor;
+        scale(scaleFactor, scaleFactor);
+    }
+}
 
 static QString
 briefConnectFailureReason(Node::CanConnectInputReturnValue ret)

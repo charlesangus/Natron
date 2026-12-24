@@ -27,9 +27,11 @@
 #include <string>
 #include <vector>
 
+#include <QString>
+
 NATRON_NAMESPACE_ENTER
 
-// How well a filter matches a label as a case-insensitive subsequence. Better matches sort first:
+// How well a filter matches a label, both UTF-8, as a case-insensitive subsequence of code points. Better matches sort first:
 // contiguous, then starting at the first character, then fewer skipped characters.
 struct AnchorPickerMatch {
     bool matched;
@@ -46,10 +48,10 @@ struct AnchorPickerMatch {
     }
 };
 
-inline char
-anchorPickerLower(char c)
+inline std::u32string
+anchorPickerFolded(const std::string& utf8)
 {
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    return QString::fromUtf8(utf8.data(), static_cast<int>(utf8.size())).toCaseFolded().toStdU32String();
 }
 
 inline AnchorPickerMatch
@@ -57,18 +59,11 @@ anchorPickerMatch(const std::string& filter,
                   const std::string& label)
 {
     AnchorPickerMatch result;
-    std::string needle(filter);
-    std::string text(label);
-
-    for (char& c : needle) {
-        c = anchorPickerLower(c);
-    }
-    for (char& c : text) {
-        c = anchorPickerLower(c);
-    }
+    const std::u32string needle = anchorPickerFolded(filter);
+    const std::u32string text = anchorPickerFolded(label);
 
     const std::size_t whole = text.find(needle);
-    if (whole != std::string::npos) {
+    if (whole != std::u32string::npos) {
         result.matched = true;
         result.contiguous = true;
         result.prefix = (whole == 0);
@@ -81,7 +76,7 @@ anchorPickerMatch(const std::string& filter,
     std::size_t last = 0;
     for (std::size_t i = 0; i < needle.size(); ++i) {
         pos = text.find(needle[i], pos);
-        if (pos == std::string::npos) {
+        if (pos == std::u32string::npos) {
             return AnchorPickerMatch();
         }
         if (i == 0) {

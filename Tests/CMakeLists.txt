@@ -122,6 +122,7 @@ set(Tests_SOURCES
     GeoGroupSummary_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
+    GeoInstanceOverlap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
     GeoMeasure_Test.cpp

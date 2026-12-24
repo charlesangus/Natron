@@ -663,9 +663,6 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         toggleGpuRegionOverlay();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTemplateDisplay, modifiers, key)) {
         toggleTemplateDisplayForSelection();
-    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCurveViewed, modifiers, key)
-               && dynamic_cast<CurveNetwork*>(getGroup().get())) {
-        toggleCurveViewedForSelection();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoPreview, modifiers, key)) {
         toggleAutoPreview();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphToggleAutoTurbo, modifiers, key)) {

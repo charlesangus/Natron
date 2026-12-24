@@ -51,7 +51,6 @@ CLANG_DIAG_OFF(deprecated)
 #include <QDebug>
 #include <QFutureWatcher>
 #include <QMutex>
-#include <QRegularExpression>
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
@@ -1042,36 +1041,6 @@ knobChangesDisplay(const std::string& name)
     return (name == kViewerParamEnableGain) || (name == kViewerParamGain) || (name == kViewerParamEnableGamma) || (name == kViewerParamGamma) || (name == kViewerParamDisplay) || (name == kViewerParamView) || (name == kViewerParamLook);
 }
 
-// The label is rich text: once edited in the panel its lines sit inside a font tag, possibly
-// ahead of a custom-data tag, so the lock lines have to go inside those too.
-QString
-withLockLines(QString label,
-              const QString& lockLines)
-{
-    const QString lockLine = QString::fromUtf8("Locked input \\d+ to [^\\n<]*");
-    const QString fontStart = QString::fromUtf8("<font[^>]*>");
-
-    label.remove(QRegularExpression(QString::fromUtf8("\\n") + lockLine));
-    label.replace(QRegularExpression(QString::fromUtf8("(^|") + fontStart + QString::fromUtf8(")") + lockLine + QString::fromUtf8("\\n?")),
-                  QString::fromUtf8("\\1"));
-    if (lockLines.isEmpty()) {
-        return label;
-    }
-
-    int insertAt = label.indexOf(QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_START));
-    if (insertAt == -1) {
-        insertAt = label.lastIndexOf(QString::fromUtf8(kFontEndTag));
-    }
-    if (insertAt == -1) {
-        insertAt = label.size();
-    }
-    const QString before = label.left(insertAt);
-    const bool startsContent = before.isEmpty() || before.contains(QRegularExpression(fontStart + QString::fromUtf8("$")));
-    label.insert(insertAt, (startsContent ? QString() : QString::fromUtf8("\n")) + lockLines);
-
-    return label;
-}
-
 const char kViewerLookNoneID[] = "none";
 
 // The name a display, view or look menu holds; empty for its first entry, Project default or None.
@@ -1493,21 +1462,6 @@ ViewerInstance::initializeKnobs()
     }
 } // ViewerInstance::initializeKnobs
 
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-const double kLockGrey = 0x11 / 255.;
-
-bool
-isLockGrey(const Node& node)
-{
-    double r, g, b;
-    node.getUserColor(&r, &g, &b);
-
-    return node.hasUserColor() && (std::abs(r - kLockGrey) < 1e-3) && (std::abs(g - kLockGrey) < 1e-3) && (std::abs(b - kLockGrey) < 1e-3);
-}
-
-NATRON_NAMESPACE_ANONYMOUS_EXIT
-
 std::string
 ViewerInstance::getLockedInput(int inputNb) const
 {
@@ -1552,49 +1506,15 @@ ViewerInstance::refreshLockDecoration()
     if (!node) {
         return;
     }
-    QString lockLines;
-    bool anyLock = false;
-
-    const int nLockable = std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
-    for (int i = 0; i < nLockable; ++i) {
-        const std::string name = getLockedInput(i);
-        if (name.empty()) {
-            continue;
-        }
-        if (anyLock) {
-            lockLines += QLatin1Char('\n');
-        }
-        lockLines += QString::fromUtf8("Locked input %1 to %2").arg(i + 1).arg(QString::fromUtf8(name.c_str()));
-        anyLock = true;
-    }
+    const QString lockLines = viewerLockLines(*this);
 
     KnobStringPtr label = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUserLabelKnobName));
     if (label) {
-        const QString updated = withLockLines(QString::fromUtf8(label->getValue().c_str()), lockLines);
+        const QString updated = withViewerLabelLines(QString::fromUtf8(label->getValue().c_str()), lockLines, false);
         SetterKnobWrites guard(&_imp->knobWritesFromSetter);
         label->setValue(updated.toStdString());
     }
-
-    if (anyLock) {
-        if (!_imp->lockColourApplied) {
-            _imp->colourBeforeLock = node->hasUserColor();
-            if (_imp->colourBeforeLock) {
-                node->getUserColor(&_imp->savedColour[0], &_imp->savedColour[1], &_imp->savedColour[2]);
-            }
-            node->setColor(kLockGrey, kLockGrey, kLockGrey);
-            _imp->lockColourApplied = true;
-        }
-    } else if (_imp->lockColourApplied) {
-        _imp->lockColourApplied = false;
-        // A colour other than the grey set on lock was chosen by the user meanwhile.
-        if (isLockGrey(*node)) {
-            if (_imp->colourBeforeLock) {
-                node->setColor(_imp->savedColour[0], _imp->savedColour[1], _imp->savedColour[2]);
-            } else {
-                node->resetColor();
-            }
-        }
-    }
+    _imp->lockColour.update(*node, !lockLines.isEmpty());
 }
 
 bool
@@ -1602,15 +1522,20 @@ ViewerInstance::getColourToSave(bool* hasColour,
                                 double* rgb) const
 {
     NodePtr node = getNode();
-    if (!_imp->lockColourApplied || !node || !isLockGrey(*node)) {
-        return false;
-    }
-    *hasColour = _imp->colourBeforeLock;
-    for (int i = 0; i < 3; ++i) {
-        rgb[i] = _imp->savedColour[i];
-    }
 
-    return true;
+    return node && _imp->lockColour.getColourToSave(*node, hasColour, rgb);
+}
+
+int
+ViewerInstance::getLockableInputCount() const
+{
+    return std::min<int>(getNInputs(), static_cast<int>(std::size(_imp->knobs.lockedInputs)));
+}
+
+int
+ViewerInstance::revealLockableInput(int slot)
+{
+    return ((slot >= 0) && (slot < getNInputs())) ? slot : -1;
 }
 
 bool

@@ -38,7 +38,6 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
-#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
@@ -46,17 +45,18 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Project.h"
 
 using NATRON_NAMESPACE::BaseTest;
 using NATRON_NAMESPACE::CurveNetViewer;
 using NATRON_NAMESPACE::CurveNetwork;
-using NATRON_NAMESPACE::KnobString;
+using NATRON_NAMESPACE::NetworkPorts;
 using NATRON_NAMESPACE::NodeCollection;
 using NATRON_NAMESPACE::NodeCollectionPtr;
 using NATRON_NAMESPACE::NodePtr;
 
-class CurveNetViewed
+class CurveNetViewerTest
     : public BaseTest {
 protected:
     virtual void SetUp() OVERRIDE
@@ -73,11 +73,14 @@ protected:
         noise = create(PLUGINID_CURVE_NOISE, inside(), "Noise");
         ASSERT_TRUE(output && wave && noise);
         ASSERT_TRUE(networkOf()->getResultNode() == output);
+        viewerNode = networkOf()->getCurveViewerNode();
+        ASSERT_TRUE(viewerOf(viewerNode) != nullptr);
     }
 
     virtual void TearDown() OVERRIDE
     {
         container.reset();
+        viewerNode.reset();
         output.reset();
         wave.reset();
         noise.reset();
@@ -117,18 +120,20 @@ protected:
         return node ? dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get()) : nullptr;
     }
 
-    std::string viewedName() const
+    // Reconnects the network's viewer input number to node; null node leaves it disconnected.
+    bool connectViewerInput(int number,
+                            const NodePtr& node)
     {
-        KnobString* knob = dynamic_cast<KnobString*>(container->getKnobByName(kCurveNetworkParamViewedNode).get());
+        CurveNetViewer* const viewer = viewerOf(viewerNode);
+        const int index = viewer ? viewer->revealInput(number) : -1;
+        if (index < 0) {
+            return false;
+        }
+        if (viewerNode->getInput(index)) {
+            viewerNode->disconnectInput(index);
+        }
 
-        return knob ? knob->getValue() : std::string("<no knob>");
-    }
-
-    void setViewedName(const std::string& name)
-    {
-        KnobString* knob = dynamic_cast<KnobString*>(container->getKnobByName(kCurveNetworkParamViewedNode).get());
-        ASSERT_TRUE(knob != nullptr);
-        ignore_result(knob->setValue(name));
+        return !node || viewerNode->connectInput(node, index);
     }
 
     static void pumpPosted()
@@ -149,96 +154,49 @@ protected:
     }
 
     NodePtr container;
+    NodePtr viewerNode;
     NodePtr output;
     NodePtr wave;
     NodePtr noise;
 };
 
-TEST_F(CurveNetViewed, DefaultsToTheOutput)
+TEST_F(CurveNetViewerTest, ADisconnectedViewerInputShowsNothing)
 {
-    EXPECT_TRUE(networkOf()->getViewedNode() == output);
     EXPECT_TRUE(networkOf()->getEditorNode() == output);
-    EXPECT_EQ("", viewedName());
+    ASSERT_TRUE(connectViewerInput(1, NodePtr()));
+    EXPECT_TRUE(networkOf()->getCurveViewerNode() == viewerNode);
+    EXPECT_EQ(1, viewerOf(viewerNode)->getShownInput());
+    EXPECT_TRUE(networkOf()->getEditorNode() == nullptr);
 }
 
-TEST_F(CurveNetViewed, SetSavesTheNameAndFollowsRenames)
-{
-    networkOf()->setViewedNode(wave);
-    EXPECT_TRUE(networkOf()->getViewedNode() == wave);
-    EXPECT_EQ("Wave", viewedName());
-
-    wave->setScriptName("Swell");
-    EXPECT_EQ("Swell", viewedName());
-    EXPECT_TRUE(networkOf()->getViewedNode() == wave);
-
-    // The Output is the default, so viewing it saves no name.
-    networkOf()->setViewedNode(output);
-    EXPECT_TRUE(networkOf()->getViewedNode() == output);
-    EXPECT_EQ("", viewedName());
-}
-
-TEST_F(CurveNetViewed, WritingTheNameViewsThatNode)
-{
-    networkOf()->setViewedNode(wave);
-    setViewedName("Noise");
-    EXPECT_TRUE(networkOf()->getViewedNode() == noise);
-    setViewedName("Nothing");
-    EXPECT_TRUE(networkOf()->getViewedNode() == output);
-    setViewedName("");
-    EXPECT_TRUE(networkOf()->getViewedNode() == output);
-}
-
-TEST_F(CurveNetViewed, OnlyCurveNodesOfTheNetworkAreViewed)
+TEST_F(CurveNetViewerTest, OnlyCurveNodesOfTheNetworkCanBeViewed)
 {
     const NodePtr outside = create(PLUGINID_CURVE_WAVE, getApp()->getProject(), "Outside");
     const NodePtr dot = create(PLUGINID_NATRON_DOT, inside(), "Dot");
     ASSERT_TRUE(outside && dot);
 
-    networkOf()->setViewedNode(noise);
-    networkOf()->setViewedNode(outside);
-    networkOf()->setViewedNode(dot);
-    EXPECT_TRUE(networkOf()->getViewedNode() == noise);
-    EXPECT_EQ("Noise", viewedName());
     EXPECT_FALSE(networkOf()->canView(outside));
     EXPECT_FALSE(networkOf()->canView(dot));
-    EXPECT_TRUE(networkOf()->canView(output));
-}
-
-TEST_F(CurveNetViewed, DeletedNodeFallsBackUntilRestored)
-{
-    networkOf()->setViewedNode(wave);
-    deactivate(wave);
-    EXPECT_TRUE(networkOf()->getViewedNode() == output);
-    EXPECT_EQ("Wave", viewedName());
-    activate(wave);
-    EXPECT_TRUE(networkOf()->getViewedNode() == wave);
-}
-
-TEST_F(CurveNetViewed, CurveViewerTakesPrecedence)
-{
-    networkOf()->setViewedNode(wave);
-    const NodePtr viewerNode = create(PLUGINID_CURVE_VIEWER, inside(), "CurveViewer");
-    CurveNetViewer* const viewer = viewerOf(viewerNode);
-    ASSERT_TRUE(viewer != nullptr);
-    EXPECT_TRUE(networkOf()->getCurveViewerNode() == viewerNode);
     EXPECT_FALSE(networkOf()->canView(viewerNode));
+    EXPECT_TRUE(networkOf()->canView(output));
+    EXPECT_TRUE(networkOf()->canView(wave));
+}
 
-    // With nothing connected to the shown input the editor shows nothing, not the Viewed node.
-    EXPECT_TRUE(networkOf()->getEditorNode() == nullptr);
+TEST_F(CurveNetViewerTest, EditorNodeIsTheShownInput)
+{
+    CurveNetViewer* const viewer = viewerOf(viewerNode);
+    EXPECT_TRUE(networkOf()->getCurveViewerNode() == viewerNode);
+    EXPECT_TRUE(networkOf()->getEditorNode() == output);
 
-    const int first = viewer->revealInput(1);
-    ASSERT_GE(first, 0);
-    EXPECT_TRUE(viewerNode->connectInput(noise, first));
+    EXPECT_TRUE(connectViewerInput(1, noise));
     EXPECT_TRUE(networkOf()->getEditorNode() == noise);
 
-    const NodePtr grain = create(PLUGINID_CURVE_NOISE, inside(), "Grain");
-    ASSERT_TRUE(bool(grain));
     const int third = viewer->revealInput(3);
     ASSERT_GE(third, 0);
-    EXPECT_TRUE(viewerNode->connectInput(grain, third));
+    EXPECT_TRUE(viewerNode->connectInput(wave, third));
     viewer->setShownInput(3);
     EXPECT_EQ(3, viewer->getShownInput());
-    EXPECT_TRUE(networkOf()->getEditorNode() == grain);
+    EXPECT_TRUE(networkOf()->getEditorNode() == wave);
 
     viewer->setShownInput(2);
     EXPECT_TRUE(networkOf()->getEditorNode() == nullptr);
@@ -246,47 +204,55 @@ TEST_F(CurveNetViewed, CurveViewerTakesPrecedence)
     EXPECT_EQ(CurveNetViewer::kInputCount, viewer->getShownInput());
     EXPECT_EQ(-1, viewer->revealInput(CurveNetViewer::kInputCount + 1));
 
+    viewer->setShownInput(1);
+    EXPECT_TRUE(networkOf()->getEditorNode() == noise);
     deactivate(viewerNode);
     EXPECT_TRUE(networkOf()->getCurveViewerNode() == nullptr);
-    EXPECT_TRUE(networkOf()->getEditorNode() == wave);
+    EXPECT_TRUE(networkOf()->getEditorNode() == nullptr);
 }
 
-TEST_F(CurveNetViewed, WatchersHearOnlyChanges)
+TEST_F(CurveNetViewerTest, WatchersHearOnlyChanges)
 {
+    ASSERT_TRUE(connectViewerInput(1, noise));
+    CurveNetViewer* const viewer = viewerOf(viewerNode);
+    const int second = viewer->revealInput(2);
+    ASSERT_GE(second, 0);
+    EXPECT_TRUE(viewerNode->connectInput(wave, second));
+
     int heard = 0;
-    const int watch = networkOf()->watchEditorNode([&heard]() { ++heard; });
+    NodePtr heardEditor;
+    const int watch = networkOf()->watchEditorNode([this, &heard, &heardEditor]() {
+        ++heard;
+        heardEditor = networkOf()->getEditorNode();
+    });
+    networkOf()->requestEditorNodeRefresh();
     pumpPosted();
     const int settled = heard;
+    EXPECT_TRUE(networkOf()->getEditorNode() == noise);
 
-    networkOf()->setViewedNode(wave);
-    networkOf()->setViewedNode(noise);
+    viewer->setShownInput(2);
     pumpPosted();
     EXPECT_EQ(settled + 1, heard);
+    EXPECT_TRUE(heardEditor == wave);
 
-    networkOf()->setViewedNode(noise);
+    viewer->setShownInput(2);
     networkOf()->requestEditorNodeRefresh();
     pumpPosted();
     EXPECT_EQ(settled + 1, heard);
 
     networkOf()->unwatchEditorNode(watch);
-    networkOf()->setViewedNode(wave);
+    viewer->setShownInput(1);
     pumpPosted();
     EXPECT_EQ(settled + 1, heard);
 }
 
-TEST_F(CurveNetViewed, WatchersHearTheCurveViewerGoAndComeBack)
+TEST_F(CurveNetViewerTest, WatchersHearTheViewerGoAndComeBack)
 {
-    networkOf()->setViewedNode(wave);
-    const NodePtr viewerNode = create(PLUGINID_CURVE_VIEWER, inside(), "CurveViewer");
-    CurveNetViewer* const viewer = viewerOf(viewerNode);
-    ASSERT_TRUE(viewer != nullptr);
-    const int first = viewer->revealInput(1);
-    ASSERT_GE(first, 0);
-    EXPECT_TRUE(viewerNode->connectInput(noise, first));
+    ASSERT_TRUE(connectViewerInput(1, noise));
     pumpPosted();
 
     int heard = 0;
-    NodePtr heardEditor;
+    NodePtr heardEditor = noise;
     const int watch = networkOf()->watchEditorNode([this, &heard, &heardEditor]() {
         ++heard;
         heardEditor = networkOf()->getEditorNode();
@@ -295,7 +261,7 @@ TEST_F(CurveNetViewed, WatchersHearTheCurveViewerGoAndComeBack)
     deactivate(viewerNode);
     pumpPosted();
     EXPECT_EQ(1, heard);
-    EXPECT_TRUE(heardEditor == wave);
+    EXPECT_TRUE(heardEditor == nullptr);
 
     activate(viewerNode);
     pumpPosted();
@@ -306,7 +272,26 @@ TEST_F(CurveNetViewed, WatchersHearTheCurveViewerGoAndComeBack)
     viewerNode->destroyNode(true, false);
     pumpPosted();
     EXPECT_EQ(3, heard);
-    EXPECT_TRUE(heardEditor == wave);
+    EXPECT_TRUE(heardEditor == nullptr);
 
     networkOf()->unwatchEditorNode(watch);
+}
+
+TEST_F(CurveNetViewerTest, AutoConnectPutsTheViewerBelowWithoutSplicingIt)
+{
+    NetworkPorts* const outputPorts = NATRON_NAMESPACE::networkPortsOf(output);
+    ASSERT_TRUE(outputPorts != nullptr);
+    ASSERT_TRUE(outputPorts->connectPort(0, wave, std::string()));
+    ASSERT_TRUE(connectViewerInput(1, NodePtr()));
+    EXPECT_TRUE(viewerNode->hasNoOutputs());
+    EXPECT_FALSE(viewerNode->isOutputNode());
+    EXPECT_FALSE(wave->hasNoOutputs());
+
+    EXPECT_TRUE(inside()->autoConnectNodes(wave, viewerNode));
+    EXPECT_TRUE(output->getInput(0) == wave);
+    bool readsWave = false;
+    for (int i = 0; i < viewerNode->getNInputs(); ++i) {
+        readsWave = readsWave || (viewerNode->getInput(i) == wave);
+    }
+    EXPECT_TRUE(readsWave);
 }

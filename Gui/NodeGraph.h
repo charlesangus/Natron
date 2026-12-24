@@ -154,9 +154,6 @@ public:
     // False when no active node has that script name.
     Q_INVOKABLE bool isNodeTemplateRingShown(const QString& scriptName) const;
 
-    // Test hook for GUI scripts: whether the named node shows the Viewed eye of its curve network.
-    Q_INVOKABLE bool isNodeCurveViewedShown(const QString& scriptName) const;
-
     // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
     // node's port attribute ends; empty when no such pipe is drawn.
     Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
@@ -265,7 +262,8 @@ public:
 
     /**
      * @brief In a curve network holding a Curve Viewer node, shows input inputNB of it, connecting
-     * the single selected curve node to that input first. False, doing nothing, anywhere else.
+     * the node the input is locked to, or else the single selected curve node, to that input
+     * first. False, doing nothing, anywhere else.
      **/
     bool showCurveViewerInput(int inputNB);
 
@@ -445,10 +443,6 @@ public Q_SLOTS:
     // Flags the single selected geometry node as the template display node, or clears it when it already is,
     // as one undo step. Does nothing with no or several nodes selected.
     void toggleTemplateDisplayForSelection();
-
-    // Moves the Viewed flag of a curve network to the single selected curve node, or back to the
-    // Output node when it is already there, as one undo step.
-    void toggleCurveViewedForSelection();
 
     void showSelectedNodeSettingsPanel();
 

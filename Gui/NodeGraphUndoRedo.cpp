@@ -44,6 +44,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
@@ -2046,46 +2047,6 @@ TemplateDisplayUndoRedoCommand::redo()
     group->setTemplateNode(_newTemplate.lock());
 }
 
-CurveViewedUndoRedoCommand::CurveViewedUndoRedoCommand(const EffectInstancePtr& network,
-                                                       const NodePtr& viewed,
-                                                       const NodePtr& previous)
-    : QUndoCommand()
-    , _network(network)
-    , _viewed(viewed)
-    , _previous(previous)
-{
-    setText(tr("Curve Viewed"));
-}
-
-CurveViewedUndoRedoCommand::~CurveViewedUndoRedoCommand()
-{
-}
-
-void
-CurveViewedUndoRedoCommand::undo()
-{
-    flag(_previous);
-}
-
-void
-CurveViewedUndoRedoCommand::redo()
-{
-    flag(_viewed);
-}
-
-void
-CurveViewedUndoRedoCommand::flag(const NodeWPtr& node)
-{
-    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(_network.lock().get());
-
-    if (!network) {
-        setObsolete(true);
-
-        return;
-    }
-    network->setViewedNode(node.lock());
-}
-
 static void
 addTreeInputs(const std::list<NodeGuiPtr> & nodes,
               const NodeGuiPtr& node,
@@ -2953,27 +2914,35 @@ InlineGroupCommand::redo()
 
 ViewerInputLockCommand::ViewerInputLockCommand(NodeGraph* graph,
                                                const NodeGuiPtr& viewer,
-                                               Edge* input,
+                                               int slot,
                                                const NodeGuiPtr& source,
                                                QUndoCommand* parent)
     : QUndoCommand(parent)
     , _viewer(viewer)
-    , _inputNb(input->getInputNumber())
+    , _inputNb(slot)
     , _locking(source != nullptr)
     , _oldActiveA(-1)
     , _oldActiveB(-1)
+    , _oldShown(0)
 {
     const NodePtr node = viewer->getNode();
-    if (ViewerInstance* isViewer = node->isEffectViewer()) {
-        _oldLock = isViewer->getLockedInput(_inputNb);
+    ViewerInputLocksI* locks = viewerInputLocksOf(node);
+    if (locks) {
+        _oldLock = locks->getLockedInput(_inputNb);
     }
     if (InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get())) {
         isInspector->getActiveInputs(_oldActiveA, _oldActiveB);
     }
-    if (source) {
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        _oldShown = curveViewer->getShownInput();
+    }
+    if (source && locks) {
         _newLock = source->getNode()->getScriptName_mt_safe();
-        if (input->getSource() != source) {
-            new ConnectCommand(graph, input, input->getSource(), source, this);
+        const int index = locks->revealLockableInput(_inputNb);
+        const NodePtr current = (index >= 0) ? node->getInput(index) : NodePtr();
+        if ((index >= 0) && (current != source->getNode())) {
+            const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+            new ConnectCommand(graph, viewer, index, currentGui, source, this);
         }
     }
     setText((_locking ? tr("Lock Viewer Input %1") : tr("Unlock Viewer Input %1")).arg(_inputNb + 1));
@@ -2983,9 +2952,9 @@ void
 ViewerInputLockCommand::setLock(const std::string& name)
 {
     NodeGuiPtr viewer = _viewer.lock();
-    ViewerInstance* isViewer = viewer ? viewer->getNode()->isEffectViewer() : 0;
-    if (isViewer) {
-        isViewer->setLockedInput(_inputNb, name);
+    ViewerInputLocksI* locks = viewer ? viewerInputLocksOf(viewer->getNode()) : 0;
+    if (locks) {
+        locks->setLockedInput(_inputNb, name);
     }
 }
 
@@ -3008,6 +2977,9 @@ ViewerInputLockCommand::undo()
             activeA->setValue(_oldActiveA);
             activeB->setValue(_oldActiveB);
         }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_oldShown);
+        }
         viewer->refreshEdges();
     }
 }
@@ -3024,9 +2996,13 @@ ViewerInputLockCommand::redo()
     setLock(_newLock);
     QUndoCommand::redo();
     if (_locking) {
-        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(viewer->getNode().get());
+        const NodePtr node = viewer->getNode();
+        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get());
         if (isInspector) {
             isInspector->setActiveInputAndRefresh(_inputNb, true);
+        }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_inputNb + 1);
         }
         viewer->refreshEdges();
     }

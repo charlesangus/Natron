@@ -230,8 +230,9 @@ public:
     }
 
     /**
-     * @brief An outdated plot is dimmed: drawn from the same geometry in its colour mixed toward
-     * the background, so dimming neither builds nor draws anything more. The caller repaints.
+     * @brief An outdated plot, one being cooked again, is dimmed: drawn from the same geometry in
+     * its colour mixed a little toward the background, so dimming neither builds nor draws
+     * anything more. The caller repaints.
      **/
     void setOutdated(bool outdated)
     {

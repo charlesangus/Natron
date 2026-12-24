@@ -1019,19 +1019,23 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
     ///otherwise as output.
     bool connectAsInput = false;
 
+    // A node nothing can read connects like an output node: spliced in-line it would cut the
+    // selected node's outputs off from it.
+    const bool createdEndsTree = created->isOutputNode() || created->hasNoOutputs();
+
     ///cannot connect 2 input nodes together: case 2-b)
     if ( (selected->getNInputs() == 0) && (created->getNInputs() == 0) ) {
         return false;
     }
     ///cannot connect 2 output nodes together: case 1-a)
-    if ( selected->isOutputNode() && created->isOutputNode() ) {
+    if (selected->isOutputNode() && createdEndsTree) {
         return false;
     }
 
     ///1)
     if ( selected->isOutputNode() ) {
         ///assert we're not in 1-a)
-        assert( !created->isOutputNode() );
+        assert(!createdEndsTree);
 
         ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
         connectAsInput = true;
@@ -1039,16 +1043,16 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
     ///2) and 3) are similar exceptfor case b)
     else {
         ///case 2 or 3- a): connect the created node as output of the selected node.
-        if ( created->isOutputNode() ) {
+        if (createdEndsTree) {
             connectAsInput = false;
         }
-        ///case b)
+        /// case b)
         else if (created->getNInputs() == 0) {
             assert(selected->getNInputs() != 0);
             ///case 3-b): connect the created node as input of the selected node
             connectAsInput = true;
         }
-        ///case c) connect created as output of the selected node
+        /// case c) connect created as output of the selected node
         else {
             connectAsInput = false;
         }
@@ -1067,7 +1071,7 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
             ret = false;
         }
     } else {
-        if ( !created->isOutputNode() ) {
+        if (!createdEndsTree) {
             ///we find all the nodes that were previously connected to the selected node,
             ///and connect them to the created node instead.
             std::map<NodePtr, int> outputsConnectedToSelectedNode;

@@ -179,6 +179,14 @@ PortListLayout::outputPortPosition(int outputIndex) const
     return QPointF(body.right() - PortNodeGui::portInset(), body.top() + rowsTop() + rowHeight() * (row + 0.5));
 }
 
+QPointF
+PortListLayout::bodyPosition() const
+{
+    const QRectF body = _node->bodyRect();
+
+    return QPointF(body.right(), body.top() + headerHeight() / 2.);
+}
+
 int
 PortListLayout::outputIndexOf(const std::string& outputName) const
 {
@@ -261,6 +269,12 @@ PortListLayout::outputAnchor(const std::string& outputName,
                              const QGraphicsItem* space) const
 {
     return anchorAt(outputPortPosition(std::max(0, outputIndexOf(outputName))), QPointF(1., 0.), space);
+}
+
+ConnectorAnchor
+PortListLayout::bodyAnchor(const QGraphicsItem* space) const
+{
+    return anchorAt(bodyPosition(), QPointF(1., 0.), space);
 }
 
 static double

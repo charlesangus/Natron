@@ -972,6 +972,12 @@ public:
      **/
     std::vector<OutputPortDescriptor> getOutputPorts() const;
 
+    /**
+     * @brief Whether nothing can read the node: a network node without outputs whose knobs cannot
+     * add one. Unlike isOutputNode(), it says nothing of whether the node renders.
+     **/
+    bool hasNoOutputs() const;
+
     bool isInputOnlyAlpha(int inputNb) const;
 
     bool isInputConnected(int inputNb) const;

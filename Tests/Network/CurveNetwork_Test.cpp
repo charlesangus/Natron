@@ -377,7 +377,8 @@ TEST_F(CurveNetworkTest, CreatesOneOutput)
     ASSERT_TRUE(bool(_output));
 
     EXPECT_EQ(PLUGINID_CURVE_OUTPUT, _output->getPluginID());
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
+    ASSERT_TRUE(network->getCurveViewerNode() != nullptr);
     EXPECT_EQ(1u, network->getResultNodes().size());
     EXPECT_EQ(0, _container->getNInputs());
     EXPECT_EQ(eDataKindNetwork, network->getOutputDataKind());
@@ -387,7 +388,7 @@ TEST_F(CurveNetworkTest, CreatesOneOutput)
     EXPECT_EQ(std::list<std::string>({ PLUGIN_GROUP_OTHER }), grouping);
 
     network->populateNewGraph();
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
 
     // Nothing connected is an empty set, not an error.
     EXPECT_EQ(-1., cookedValue());
@@ -406,7 +407,7 @@ TEST_F(CurveNetworkTest, OutputCannotBeDeletedOrDuplicated)
     EXPECT_TRUE(network->refusesNewNode(PLUGINID_CURVE_OUTPUT, &reason));
     EXPECT_FALSE(reason.empty());
     EXPECT_FALSE(bool(createInside(PLUGINID_CURVE_OUTPUT)));
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
     EXPECT_EQ(_output, network->getResultNode());
 
     const NodePtr inner = createInside(kNetworkTestPluginID);
@@ -427,7 +428,7 @@ TEST_F(CurveNetworkTest, RefusesShaderAndKernelNodes)
         EXPECT_FALSE(reason.empty()) << pluginId;
         EXPECT_FALSE(bool(createInside(pluginId))) << pluginId;
     }
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
 
     EXPECT_FALSE(network->refusesNewNode(kNetworkTestPluginID, nullptr));
     EXPECT_TRUE(bool(createInside(kNetworkTestPluginID)));
@@ -639,7 +640,7 @@ TEST_F(CurveNetworkTest, SaveLoadRestoresGraphAndKey)
     ASSERT_TRUE(saveAndReload(false));
     ASSERT_TRUE(bool(_first) && bool(_second));
     CurveNetwork* const network = networkOf(_container);
-    EXPECT_EQ(3u, network->getNodes().size());
+    EXPECT_EQ(4u, network->getNodes().size());
     EXPECT_EQ(1u, network->getResultNodes().size());
     EXPECT_EQ(PLUGINID_CURVE_OUTPUT, _output->getPluginID());
     EXPECT_EQ(outputName, _output->getScriptName());
@@ -751,7 +752,7 @@ TEST_F(CurveNetworkTest, CopyPasteCooksEqual)
     CurveNetwork* const pastedNetwork = networkOf(pasted);
     ASSERT_TRUE(pastedNetwork != nullptr);
     EXPECT_NE(_container->getScriptName(), pasted->getScriptName());
-    EXPECT_EQ(3u, pastedNetwork->getNodes().size());
+    EXPECT_EQ(4u, pastedNetwork->getNodes().size());
     EXPECT_EQ(1u, pastedNetwork->getResultNodes().size());
     const NodePtr pastedOutput = pastedNetwork->getResultNode();
     ASSERT_TRUE(bool(pastedOutput));

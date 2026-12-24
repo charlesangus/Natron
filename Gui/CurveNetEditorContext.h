@@ -231,7 +231,7 @@ private:
     int _editorWatch;
     bool _followedBefore; //< whether it has followed a node yet
     bool _reframePending; //< frame the next curves of the followed node
-    bool _showsViewed; //< draws the rows unselected, being those of a network's viewed node
+    bool _showsViewerInput; //< draws the rows unselected, being those of a network's Curve Viewer input
 };
 
 NATRON_NAMESPACE_EXIT

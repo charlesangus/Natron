@@ -188,6 +188,10 @@ struct NetworkNodeLayout {
     // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
     // fixed number, and users cannot delete them.
     bool graphInput = false;
+    // A node a builder hosting it holds exactly one of from its creation on (see
+    // NetworkBuilder::populateNewGraph()): another is refused, users cannot delete it, and no
+    // menu offers it.
+    bool builderUnique = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -258,7 +262,7 @@ public:
 
     bool isUserDeletable() const
     {
-        return !_layout->builderResult && !_layout->graphInput;
+        return !_layout->builderResult && !_layout->graphInput && !_layout->builderUnique;
     }
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;

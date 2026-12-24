@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/ViewerInstance.h"
 
@@ -252,16 +253,9 @@ NodeGraph::recallLockedViewerInput(const NodeGuiPtr& viewerGui,
     if (!viewer) {
         return false;
     }
-    const std::string lockedName = viewer->getLockedInput(inputNB);
-    if (lockedName.empty()) {
-        return false;
-    }
-    NodeCollectionPtr collection = viewerNode->getGroup();
-    NodePtr locked = collection ? collection->getNodeByName(lockedName) : NodePtr();
-    NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
-    if (!lockedGui || !locked->isActivated() || !locked->canOthersConnectToThisNode()) {
-        viewer->setLockedInput(inputNB, std::string());
-
+    const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
+    const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
+    if (!lockedGui) {
         return false;
     }
     pipeViewerInput(viewerGui, inputNB, lockedGui, isASide);
@@ -302,35 +296,48 @@ NodeGraph::lockViewerInputToSelection(int inputNB)
     if (!selected) {
         return;
     }
-    const NodeGuiPtr viewerGui = getOrCreateViewerForInputKeys();
-    if (!viewerGui) {
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get());
+    NodeGuiPtr viewerGui;
+    if (network) {
+        const NodePtr viewerNode = network->getCurveViewerNode();
+        if (!viewerNode || !network->canView(selected->getNode())) {
+            return;
+        }
+        viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
+    } else {
+        viewerGui = getOrCreateViewerForInputKeys();
+    }
+    ViewerInputLocksI* const locks = viewerGui ? viewerInputLocksOf(viewerGui->getNode()) : 0;
+    if (!locks || (inputNB < 0) || (inputNB >= locks->getLockableInputCount())) {
         return;
     }
-    Edge* input = viewerGui->getInputArrow(inputNB);
-    if (!input) {
-        return;
+    NodesGuiList touched { viewerGui, selected };
+    const int index = locks->revealLockableInput(inputNB);
+    const NodePtr current = (index >= 0) ? viewerGui->getNode()->getInput(index) : NodePtr();
+    if (const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr()) {
+        touched.push_back(currentGui);
     }
-    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, input, selected),
-                    NodesGuiList { viewerGui, input->getSource(), selected });
+    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, inputNB, selected), touched);
 }
 
 void
 NodeGraph::unlockViewerInput(int inputNB)
 {
-    ViewerTab* viewerTab = getViewerForInputKeys();
-    if (!viewerTab) {
-        return;
+    NodePtr viewerNode;
+    if (CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get())) {
+        viewerNode = network->getCurveViewerNode();
+    } else if (ViewerTab* viewerTab = getViewerForInputKeys()) {
+        viewerNode = viewerTab->getInternalNode()->getNode();
     }
-    const NodePtr viewerNode = viewerTab->getInternalNode()->getNode();
-    if (viewerTab->getInternalNode()->getLockedInput(inputNB).empty()) {
+    ViewerInputLocksI* const locks = viewerInputLocksOf(viewerNode);
+    if (!locks || locks->getLockedInput(inputNB).empty()) {
         return;
     }
     const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
-    Edge* input = viewerGui ? viewerGui->getInputArrow(inputNB) : 0;
-    if (!input) {
+    if (!viewerGui) {
         return;
     }
-    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, input, NodeGuiPtr()),
+    pushUndoCommand(new ViewerInputLockCommand(this, viewerGui, inputNB, NodeGuiPtr()),
                     NodesGuiList(1, viewerGui));
 }
 

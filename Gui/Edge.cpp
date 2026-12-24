@@ -653,8 +653,12 @@ Edge::buildPipe(const NodeGuiPtr& source,
         return false;
     }
 
+    const NetworkPorts* sourceNetwork = sourceLayout->getNetworkPorts();
+    const NetworkPorts* destNetwork = destLayout->getNetworkPorts();
+    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
+    const bool wholeNode = input && input->wholeNode;
     const std::string outputName = destLayout->outputNameForInput(_imp->inputNb);
-    const ConnectorAnchor sourceAnchor = sourceLayout->outputAnchor(outputName, this);
+    const ConnectorAnchor sourceAnchor = wholeNode ? sourceLayout->bodyAnchor(this) : sourceLayout->outputAnchor(outputName, this);
     const ConnectorAnchor destAnchor = destLayout->inputAnchor(_imp->inputNb, this);
     const QPointF start = sourceAnchor.point;
     const QPointF end = destAnchor.point;
@@ -677,15 +681,13 @@ Edge::buildPipe(const NodeGuiPtr& source,
         _imp->enoughSpaceToShowLabel = false;
     }
 
-    const NetworkPorts* sourceNetwork = sourceLayout->getNetworkPorts();
-    const NetworkPorts* destNetwork = destLayout->getNetworkPorts();
-    const OutputPortDescriptor* output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
-    if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
+    const OutputPortDescriptor* output = (sourceNetwork && !wholeNode) ? sourceNetwork->findOutput(outputName) : NULL;
+    if (!output && !wholeNode && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
         output = &sourceNetwork->getOutputPorts().front();
     }
-    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
-    const PortTypeClass sourceClass = output ? output->typeClass : PortTypeClass::Custom;
-    const PortTypeClass destClass = input ? input->typeClass : sourceClass;
+    const PortTypeClass destClass = input ? input->typeClass : (output ? output->typeClass : PortTypeClass::Custom);
+    // A whole-node pipe reads no output, so it converts nothing and takes its input's colour.
+    const PortTypeClass sourceClass = output ? output->typeClass : (wholeNode ? destClass : PortTypeClass::Custom);
     _imp->pipeSourceColor = pipeColor(sourceClass);
     _imp->pipeDestColor = pipeColor(destClass);
     _imp->pipeConverts = (sourceClass != destClass);

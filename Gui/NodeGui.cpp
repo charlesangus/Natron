@@ -210,25 +210,6 @@ makeRingIcon(double diameter)
     return ring;
 }
 
-/**
- * @brief An eye centred on (0,0), sized for a badge of the given diameter and meant to be stroked.
- **/
-static QPainterPath
-makeEyeIcon(double diameter)
-{
-    const double rad = diameter / 2.;
-    const double halfWidth = 0.62 * rad;
-    const double halfHeight = 0.36 * rad;
-    QPainterPath eye;
-    eye.moveTo(-halfWidth, 0.);
-    eye.quadTo(0., -2. * halfHeight, halfWidth, 0.);
-    eye.quadTo(0., 2. * halfHeight, -halfWidth, 0.);
-    eye.closeSubpath();
-    eye.addEllipse(QPointF(0., 0.), 0.16 * rad, 0.16 * rad);
-
-    return eye;
-}
-
 static QColor
 missingPluginColor()
 {
@@ -486,9 +467,6 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _expressionIndicator()
     , _linkedNodeIndicator()
     , _templateIndicator()
-    , _curveViewedIndicator()
-    , _curveViewedNetwork()
-    , _curveViewedWatch(-1)
     , _magnecEnabled()
     , _magnecDistance()
     , _updateDistanceSinceLastMagnec()
@@ -509,7 +487,6 @@ NodeGui::NodeGui(QGraphicsItem* parent)
 
 NodeGui::~NodeGui()
 {
-    unwatchCurveViewed();
     delete _stateIndicator;
 }
 
@@ -846,7 +823,6 @@ NodeGui::restoreStateAfterCreation()
     onPersistentMessageChanged();
     onKnobsLinksChanged();
     refreshTemplateIndicator();
-    refreshCurveViewedIndicator();
 
     // A partner whose GUI was created first could not draw its line to this node yet, and this node can
     // be nearer to a partner than the one that partner's lines join.
@@ -1356,22 +1332,6 @@ NodeGui::createGui()
         _templateIndicator->setActive(false);
     }
 
-    const NodeCollectionPtr group = node->getGroup();
-    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(group.get());
-    if (network && dynamic_cast<CurveNetCookable*>(node->getEffectInstance().get())) {
-        const double eyeDiam = TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
-        _curveViewedIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeEyeIcon(eyeDiam), bbox.bottomLeft(), eyeDiam,
-                                                         QColor(45, 140, 200), QColor(255, 255, 255)));
-        _curveViewedIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("The Curve Editor shows this node's curves for the network, "
-                                                                                    "unless the network holds a Curve Viewer node. "
-                                                                                    "Curve Viewed in the node's right-click menu moves the flag."),
-                                                                                 NATRON_NAMESPACE::WhiteSpaceNormal));
-        _curveViewedIndicator->setActive(false);
-        unwatchCurveViewed();
-        _curveViewedNetwork = std::dynamic_pointer_cast<EffectInstance>(group);
-        _curveViewedWatch = network->watchEditorNode([this]() { refreshCurveViewedIndicator(); });
-    }
-
     onAvailableViewsChanged();
 
     const bool isGroupInput = actsAsGroupInput(node->getEffectInstance().get());
@@ -1499,36 +1459,6 @@ bool
 NodeGui::isTemplateRingShown() const
 {
     return _templateIndicator && _templateIndicator->isActive();
-}
-
-void
-NodeGui::refreshCurveViewedIndicator()
-{
-    if (!_curveViewedIndicator) {
-        return;
-    }
-    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(_curveViewedNetwork.lock().get());
-    const NodePtr node = getNode();
-    const bool shown = network && node && (network->getViewedNode() == node);
-    if (_curveViewedIndicator->isActive() != shown) {
-        _curveViewedIndicator->setActive(shown);
-    }
-}
-
-bool
-NodeGui::isCurveViewedShown() const
-{
-    return _curveViewedIndicator && _curveViewedIndicator->isActive();
-}
-
-void
-NodeGui::unwatchCurveViewed()
-{
-    if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(_curveViewedNetwork.lock().get())) {
-        network->unwatchEditorNode(_curveViewedWatch);
-    }
-    _curveViewedNetwork.reset();
-    _curveViewedWatch = -1;
 }
 
 void
@@ -1820,9 +1750,6 @@ NodeGui::resize(int width,
     }
     if (_templateIndicator) {
         _templateIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
-    }
-    if (_curveViewedIndicator) {
-        _curveViewedIndicator->refreshPosition(QPointF(midNodeX, bottomLeft.y()));
     }
 
     refreshUserColorBorderGeometry();
@@ -3953,7 +3880,6 @@ NodeGui::refreshOutputEdgeVisibility()
 void
 NodeGui::destroyGui()
 {
-    unwatchCurveViewed();
     Gui* guiObj = getDagGui()->getGui();
 
     if (!guiObj) {

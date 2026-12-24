@@ -164,8 +164,8 @@ Node::load(const CreateNodeArgs& args)
         if (layout.hasOverlayColor) {
             setOverlayColor(layout.overlayR, layout.overlayG, layout.overlayB);
         }
-        if (ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(_imp->effect.get())) {
-            viewer->refreshLockDecoration();
+        if (ViewerInputLocksI* locks = dynamic_cast<ViewerInputLocksI*>(_imp->effect.get())) {
+            locks->refreshLockDecoration();
         }
     }
 

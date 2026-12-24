@@ -618,9 +618,6 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphTemplateDisplay "templateDisplay"
 #define kShortcutDescActionGraphTemplateDisplay "Template Display"
 
-#define kShortcutIDActionGraphCurveViewed "curveViewed"
-#define kShortcutDescActionGraphCurveViewed "Curve Viewed"
-
 #define kShortcutIDActionGraphShowGpuRegions "showGpuRegions"
 #define kShortcutDescActionGraphShowGpuRegions "Show GPU Regions"
 

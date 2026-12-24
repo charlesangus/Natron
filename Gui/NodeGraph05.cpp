@@ -70,6 +70,10 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
     /// 2 = pop the node below the selected node and move the outputs of the selected node a little
     int behavior = 0;
 
+    // A node nothing can read is placed like an output node: spliced in-line it would cut the
+    // selected node's outputs off from it.
+    const bool createdEndsTree = node->getNode()->isOutputNode() || node->getNode()->hasNoOutputs();
+
     if (!selected || !autoConnect) {
         behavior = 0;
     } else {
@@ -92,7 +96,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         ///1)
         if ( selected->getNode()->isOutputNode() ) {
             ///case 1-a) just do default we don't know what else to do
-            if ( node->getNode()->isOutputNode() ) {
+            if (createdEndsTree) {
                 behavior = 0;
             } else {
                 ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
@@ -102,11 +106,11 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         ///2) and 3) are similar except for case b)
         else {
             ///case 2 or 3- a): connect the created node as output of the selected node.
-            if ( node->getNode()->isOutputNode() ) {
+            if (createdEndsTree) {
                 behavior = 2;
             }
-            ///case b)
-            else if ( node->getNode()->isInputNode() ) {
+            /// case b)
+            else if (node->getNode()->isInputNode()) {
                 if ( selected->getNode()->getEffectInstance()->isReader() ) {
                     ///case 2-b) just do default we don't know what else to do
                     behavior = 0;
@@ -115,7 +119,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
                     behavior = 1;
                 }
             }
-            ///case c) connect created as output of the selected node
+            /// case c) connect created as output of the selected node
             else {
                 behavior = 2;
             }
@@ -240,7 +244,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         ///pop it below the selected node
 
         const NodesWList& outputs = selectedNodeInternal->getGuiOutputs();
-        if ( !createdNodeInternal->isOutputNode() || outputs.empty() ) {
+        if (!createdEndsTree || outputs.empty()) {
             QSize selectedNodeSize = selected->getSize();
             QSize createdNodeSize = node->getSize();
             QPointF selectedNodeMiddlePos = selected->scenePos() +
@@ -282,7 +286,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
                 ignore_result(connectCreatedToSelection(node, selected, createdInput));
             }
 
-            if ( !createdNodeInternal->isOutputNode() ) {
+            if (!createdEndsTree) {
                 ///we find all the nodes that were previously connected to the selected node,
                 ///and connect them to the created node instead.
                 std::map<NodePtr, int> outputsConnectedToSelectedNode;

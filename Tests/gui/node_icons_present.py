@@ -56,8 +56,8 @@ NOT_NODESPEC = frozenset({
     "PLUGINID_KERNEL_CURVEOUTPUT",
 })
 CURVE_PREFIX = "curve_"
-# The Output every curve network makes for itself is not offered in its menus.
-CURVE_UNLISTED = frozenset({"curve_Output"})
+# The Output and the Curve Viewer every curve network makes for itself are not offered in its menus.
+CURVE_UNLISTED = frozenset({"curve_Output", "curve_Viewer"})
 SHOT_SUBMENU = "Modify"
 
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)

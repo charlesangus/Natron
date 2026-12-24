@@ -242,18 +242,96 @@ CurveWidget::addCurveWithNamedColor(const CurveGuiPtr& curve,
     curve->setColor(colourForName(name));
 }
 
-QColor
-CurveWidget::colourForName(const std::string& name)
+namespace {
+// Lightness and largest chroma of curve colours in OKLCH. At one lightness every hue is about as
+// bright to the eye, well above the dark editor background; full-value HSV blues read near-black.
+constexpr double kNamedColourLightness = 0.76;
+constexpr double kNamedColourChroma = 0.13;
+
+// Mixed into the name's hash: of the seeds tried, this one keeps the curves of the usual families
+// (x/y/z, tx/ty/tz, sx/sy/sz, r/g/b/a, ...) at least 60 degrees of hue apart.
+constexpr std::uint32_t kNamedColourSeed = 197568u;
+
+std::uint32_t
+nameHash(const std::string& name)
 {
-    // FNV-1a rather than std::hash, whose values may change between library versions.
+    // FNV-1a rather than std::hash, whose values may change between library versions. FNV-1a alone
+    // leaves names that differ in their last letter, such as x and z, close together; the
+    // avalanche step spreads them over the whole range.
     std::uint32_t hash = 2166136261u;
     for (const char c : name) {
         hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
     }
-    QColor colour;
-    colour.setHsv(static_cast<int>(hash % 360u), 255, 255);
+    hash ^= kNamedColourSeed;
+    hash ^= hash >> 16;
+    hash *= 0x85ebca6bu;
+    hash ^= hash >> 13;
+    hash *= 0xc2b2ae35u;
+    hash ^= hash >> 16;
 
-    return colour;
+    return hash;
+}
+
+void
+oklabToLinearSrgb(double lightness,
+                  double a,
+                  double b,
+                  double rgb[3])
+{
+    const double l = std::pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3.);
+    const double m = std::pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3.);
+    const double s = std::pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3.);
+
+    rgb[0] = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    rgb[1] = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    rgb[2] = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+}
+
+bool
+inSrgbGamut(const double rgb[3])
+{
+    const double tolerance = 1e-9;
+
+    return std::all_of(rgb, rgb + 3, [tolerance](double c) { return (c >= -tolerance) && (c <= 1. + tolerance); });
+}
+
+double
+srgbEncode(double linear)
+{
+    const double c = std::min(std::max(linear, 0.), 1.);
+
+    return (c <= 0.0031308) ? (12.92 * c) : (1.055 * std::pow(c, 1. / 2.4) - 0.055);
+}
+} // anonymous namespace
+
+QColor
+CurveWidget::colourForName(const std::string& name)
+{
+    const double hue = (nameHash(name) / 4294967296.) * 2. * M_PI;
+    const double cosHue = std::cos(hue);
+    const double sinHue = std::sin(hue);
+    double rgb[3];
+    double chroma = kNamedColourChroma;
+    oklabToLinearSrgb(kNamedColourLightness, chroma * cosHue, chroma * sinHue, rgb);
+    if (!inSrgbGamut(rgb)) {
+        // Hues sRGB cannot show this saturated keep their hue and lightness and lose chroma.
+        double inside = 0.;
+        double outside = chroma;
+        for (int i = 0; i < 24; ++i) {
+            const double mid = 0.5 * (inside + outside);
+            oklabToLinearSrgb(kNamedColourLightness, mid * cosHue, mid * sinHue, rgb);
+            if (inSrgbGamut(rgb)) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        chroma = inside;
+        oklabToLinearSrgb(kNamedColourLightness, chroma * cosHue, chroma * sinHue, rgb);
+    }
+
+    return QColor::fromRgbF(static_cast<float>(srgbEncode(rgb[0])), static_cast<float>(srgbEncode(rgb[1])),
+                            static_cast<float>(srgbEncode(rgb[2])));
 }
 
 void

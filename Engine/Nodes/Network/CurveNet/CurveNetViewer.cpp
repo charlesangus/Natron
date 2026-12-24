@@ -38,12 +38,20 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/ViewerInputLocks.h"
 
 NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kViewerPage = "Controls";
+const char* const kCurveNetViewerNodeParamHideInputs = "hideInputs";
+
+std::string
+lockedInputName(int number)
+{
+    return "lockedInput" + std::to_string(number);
+}
 
 NetworkNodeLayout
 viewerLayout()
@@ -55,14 +63,13 @@ viewerLayout()
     layout.description = "Picks what the Curve Editor shows of the curve network: the curves connected to its "
                          "shown input. Inside the network's node graph or the Curve Editor, the number keys 1 to 9 "
                          "and 0 show inputs 1 to 10, and with a node selected in the node graph they connect it to "
-                         "that input first. While the network holds a Curve Viewer, it decides what the Curve "
-                         "Editor shows instead of the Viewed flag. It passes nothing on: the network's result is "
-                         "still what its Output node reads.";
+                         "that input first. It passes nothing on: the network's result is still what its Output "
+                         "node reads.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetViewer.png";
-    layout.category = "Viewers";
     layout.targets = { kCurveNetTarget };
     layout.pages = { kViewerPage };
+    layout.builderUnique = true;
     layout.searchAliases = { "viewer", "view", "show", "display", "preview" };
     layout.buildEffect = &CurveNetViewer::BuildEffect;
 
@@ -96,7 +103,19 @@ viewerLayout()
         in.port.type = kCurveNetPortType;
         in.port.typeClass = PortTypeClass::Curve;
         in.port.page = kViewerPage;
+        // The Curve Editor shows a node's curves, so the Output node, which has no output, can be
+        // viewed too.
+        in.port.wholeNode = true;
         layout.attributes.push_back(in);
+    }
+    for (int number = 1; number <= CurveNetViewer::kInputCount; ++number) {
+        NetworkAttribute lock;
+        lock.name = lockedInputName(number);
+        lock.label = "Locked Input " + std::to_string(number);
+        lock.hint = "The script name of the node input " + std::to_string(number) + " is locked to, empty for none.";
+        lock.page = kViewerPage;
+        lock.knob = NetworkKnobKind::String;
+        layout.attributes.push_back(lock);
     }
     layout.defaultPorts = { CurveNetViewer::inputPortName(1) };
 
@@ -116,11 +135,33 @@ CurveNetViewer::CurveNetViewer(NodePtr node)
 {
     if (node) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int) { notifyNetwork(); });
+        // The Node page is made after the plug-in's own knobs, so its Hide Inputs default is set
+        // once it exists, before a saved value is read.
+        QObject::connect(node.get(), &Node::knobsInitialized, this, [this]() {
+            const NodePtr self = getNode();
+            const KnobBoolPtr hideInputs = self ? std::dynamic_pointer_cast<KnobBool>(self->getKnobByName(kCurveNetViewerNodeParamHideInputs)) : KnobBoolPtr();
+            if (hideInputs) {
+                hideInputs->setDefaultValue(true);
+            }
+        });
     }
 }
 
 CurveNetViewer::~CurveNetViewer()
 {
+    QObject::disconnect(_labelWatch);
+}
+
+void
+CurveNetViewer::initializeKnobs()
+{
+    NetworkNode::initializeKnobs();
+    for (int number = 1; number <= kInputCount; ++number) {
+        if (const KnobIPtr lock = getAttributeKnob(lockedInputName(number))) {
+            lock->setSecretByDefault(true);
+            lock->setAnimationEnabled(false);
+        }
+    }
 }
 
 std::string
@@ -196,9 +237,93 @@ CurveNetViewer::knobChanged(KnobI* k,
     return handled;
 }
 
+int
+CurveNetViewer::getLockableInputCount() const
+{
+    return kInputCount;
+}
+
+std::string
+CurveNetViewer::getLockedInput(int slot) const
+{
+    const KnobStringPtr knob = ((slot >= 0) && (slot < kInputCount)) ? std::dynamic_pointer_cast<KnobString>(getAttributeKnob(lockedInputName(slot + 1))) : KnobStringPtr();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+void
+CurveNetViewer::setLockedInput(int slot,
+                               const std::string& nodeName)
+{
+    const KnobStringPtr knob = ((slot >= 0) && (slot < kInputCount)) ? std::dynamic_pointer_cast<KnobString>(getAttributeKnob(lockedInputName(slot + 1))) : KnobStringPtr();
+    if (!knob || (knob->getValue() == nodeName)) {
+        return;
+    }
+    ignore_result(knob->setValue(nodeName));
+    refreshLockDecoration();
+}
+
+void
+CurveNetViewer::refreshLockDecoration()
+{
+    const NodePtr node = getNode();
+    if (!node || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    const NodePtr viewed = getShownInputNode();
+    watchViewedLabel(viewed);
+    const QString lockLines = viewerLockLines(*this);
+    QString lines;
+    if (viewed) {
+        lines = QString::fromUtf8("Viewing: %1").arg(QString::fromUtf8(viewed->getLabel().c_str()));
+    }
+    if (!lockLines.isEmpty()) {
+        lines += (lines.isEmpty() ? QString() : QString::fromUtf8("\n")) + lockLines;
+    }
+
+    const KnobStringPtr label = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUserLabelKnobName));
+    if (label) {
+        const std::string updated = withViewerLabelLines(QString::fromUtf8(label->getValue().c_str()), lines, true).toStdString();
+        if (updated != label->getValue()) {
+            ignore_result(label->setValue(updated));
+        }
+    }
+    _lockColour.update(*node, !lockLines.isEmpty());
+}
+
+bool
+CurveNetViewer::getColourToSave(bool* hasColour,
+                                double* rgb) const
+{
+    const NodePtr node = getNode();
+
+    return node && _lockColour.getColourToSave(*node, hasColour, rgb);
+}
+
+int
+CurveNetViewer::revealLockableInput(int slot)
+{
+    return revealInput(slot + 1);
+}
+
+// A renamed viewed node changes the "Viewing:" line, though nothing of the viewer changes.
+void
+CurveNetViewer::watchViewedLabel(const NodePtr& viewed)
+{
+    if (_labelWatched.lock() == viewed) {
+        return;
+    }
+    QObject::disconnect(_labelWatch);
+    _labelWatched = viewed;
+    if (viewed) {
+        _labelWatch = QObject::connect(viewed.get(), &Node::labelChanged, this, [this](QString) { refreshLockDecoration(); });
+    }
+}
+
 void
 CurveNetViewer::notifyNetwork()
 {
+    refreshLockDecoration();
     const NodePtr node = getNode();
     const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
     if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(group.get())) {

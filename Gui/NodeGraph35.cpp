@@ -135,18 +135,6 @@ NodeGraph::isNodeTemplateRingShown(const QString& scriptName) const
     return false;
 }
 
-bool
-NodeGraph::isNodeCurveViewedShown(const QString& scriptName) const
-{
-    for (const NodeGuiPtr& gui : _imp->_nodes) {
-        if (gui->getNode() && (QString::fromStdString(gui->getNode()->getScriptName()) == scriptName)) {
-            return gui->isCurveViewedShown();
-        }
-    }
-
-    return false;
-}
-
 NodesGuiList
 NodeGraph::getAllActiveNodes_mt_safe() const
 {
@@ -779,19 +767,6 @@ NodeGraph::showMenu(const QPoint & pos)
     templateDisplay->setChecked(templateEligible && selectedNodes.front()->getNode()->isTemplateDisplayEnabled());
     QObject::connect(templateDisplay, SIGNAL(triggered()), this, SLOT(toggleTemplateDisplayForSelection()));
     viewMenu->addAction(templateDisplay);
-
-    if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(getGroup().get())) {
-        QAction* curveViewed = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCurveViewed,
-                                                      kShortcutDescActionGraphCurveViewed, viewMenu);
-        curveViewed->setObjectName(QString::fromUtf8("curveViewed"));
-        curveViewed->setCheckable(true);
-        const NodePtr selected = (selectedNodes.size() == 1) ? selectedNodes.front()->getNode() : NodePtr();
-        const bool curveViewedEligible = network->canView(selected);
-        curveViewed->setEnabled(curveViewedEligible);
-        curveViewed->setChecked(curveViewedEligible && (network->getViewedNode() == selected));
-        QObject::connect(curveViewed, SIGNAL(triggered()), this, SLOT(toggleCurveViewedForSelection()));
-        viewMenu->addAction(curveViewed);
-    }
 
     QAction* hideInputs = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs,
                                                  kShortcutDescActionGraphHideInputs, viewMenu);

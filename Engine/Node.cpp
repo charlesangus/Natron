@@ -12769,6 +12769,14 @@ Node::getOutputPorts() const
     return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
 }
 
+bool
+Node::hasNoOutputs() const
+{
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
+
+    return network && !network->hasVaryingOutputs() && network->getOutputPorts().empty();
+}
+
 NATRON_NAMESPACE_EXIT
 
 NATRON_NAMESPACE_USING

@@ -44,16 +44,17 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+// Beside the Output it views, so that a new network's two nodes do not overlap.
+const double kViewerOffsetX = 200.;
+}
+
 CurveNetwork::CurveNetwork(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
     , _followed()
     , _subscription()
     , _shownError()
     , _followRequested(false)
-    , _viewedNodeKnob()
-    , _viewed()
-    , _viewedRenamed()
-    , _shownViewed()
     , _shownEditor()
     , _editorWatchers()
     , _nextEditorWatcher(0)
@@ -63,7 +64,6 @@ CurveNetwork::CurveNetwork(const NodePtr& node)
 
 CurveNetwork::~CurveNetwork()
 {
-    QObject::disconnect(_viewedRenamed);
     if (!_subscription || !qApp || (QThread::currentThread() == qApp->thread())) {
         return;
     }
@@ -94,52 +94,41 @@ CurveNetwork::getPluginGrouping(std::list<std::string>* grouping) const
 }
 
 void
-CurveNetwork::initializeKnobs()
-{
-    NetworkBuilder::initializeKnobs();
-
-    KnobStringPtr viewed = AppManager::createKnob<KnobString>(this, tr("Viewed Node"));
-    viewed->setName(kCurveNetworkParamViewedNode);
-    viewed->setHintToolTip(tr("The script name of the curve node whose curves the Curve Editor shows for this network "
-                              "when it holds no Curve Viewer node. Empty shows the Output node.")
-                               .toStdString());
-    viewed->setAnimationEnabled(false);
-    viewed->setEvaluateOnChange(false);
-    viewed->setHashExempt(true);
-    viewed->setSecret(true);
-    if (KnobPage* page = dynamic_cast<KnobPage*>(getKnobByName(NATRON_PARAMETER_PAGE_NAME_EXTRA).get())) {
-        page->addKnob(viewed);
-    }
-    _viewedNodeKnob = viewed;
-    if (const KnobSignalSlotHandlerPtr handler = viewed->getSignalSlotHandler()) {
-        // Scripts, undo and project loads write the name directly; the bound node has to follow it.
-        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, [this](ViewSpec, int, int) {
-            const KnobStringPtr knob = _viewedNodeKnob.lock();
-            const NodePtr bound = _viewed.lock();
-            const std::string name = knob ? knob->getValue() : std::string();
-            if (bound && (bound->getScriptName() == name)) {
-                return;
-            }
-            const NodePtr named = name.empty() ? NodePtr() : getNodeByName(name);
-            bindViewedNode(canView(named) ? named : NodePtr());
-            requestEditorNodeRefresh();
-        });
-    }
-}
-
-void
 CurveNetwork::populateNewGraph()
 {
     const NodeGroupPtr graph = std::dynamic_pointer_cast<NodeGroup>(shared_from_this());
-    if (!graph || getResultNode()) {
+    if (!graph) {
         return;
     }
-    CreateNodeArgs args(PLUGINID_CURVE_OUTPUT, graph);
-    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
-    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
-    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
-    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-    ignore_result(getApp()->createNode(args));
+    const auto createInside = [&](const std::string& pluginId) {
+        CreateNodeArgs args(pluginId, graph);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+        return getApp()->createNode(args);
+    };
+    NodePtr output = getResultNode();
+    if (!output) {
+        output = createInside(PLUGINID_CURVE_OUTPUT);
+    }
+    NodePtr viewer = getCurveViewerNode();
+    if (!viewer) {
+        viewer = createInside(PLUGINID_CURVE_VIEWER);
+        if (viewer && output) {
+            double x, y;
+            output->getPosition(&x, &y);
+            viewer->setPosition(x + kViewerOffsetX, y);
+        }
+    }
+    CurveNetViewer* const effect = viewer ? dynamic_cast<CurveNetViewer*>(viewer->getEffectInstance().get()) : nullptr;
+    if (effect && output) {
+        const int index = effect->revealInput(1);
+        if ((index >= 0) && !viewer->getInput(index)) {
+            ignore_result(viewer->connectInput(output, index));
+        }
+    }
 }
 
 void
@@ -242,62 +231,6 @@ CurveNetwork::canView(const NodePtr& node) const
 }
 
 NodePtr
-CurveNetwork::getViewedNode() const
-{
-    NodePtr viewed = _viewed.lock();
-    if (!viewed) {
-        const KnobStringPtr knob = _viewedNodeKnob.lock();
-        const std::string name = knob ? knob->getValue() : std::string();
-        viewed = name.empty() ? NodePtr() : getNodeByName(name);
-        if (canView(viewed)) {
-            // A name read from a project has to follow renames from then on too.
-            const_cast<CurveNetwork*>(this)->bindViewedNode(viewed);
-        }
-    }
-
-    return canView(viewed) ? viewed : getResultNode();
-}
-
-void
-CurveNetwork::setViewedNode(const NodePtr& node)
-{
-    if (node && !canView(node)) {
-        return;
-    }
-    const NodePtr viewed = (node == getResultNode()) ? NodePtr() : node;
-    bindViewedNode(viewed);
-    if (const KnobStringPtr knob = _viewedNodeKnob.lock()) {
-        const std::string name = viewed ? viewed->getScriptName() : std::string();
-        if (knob->getValue() != name) {
-            ignore_result(knob->setValue(name));
-        }
-    }
-    requestEditorNodeRefresh();
-}
-
-void
-CurveNetwork::bindViewedNode(const NodePtr& node)
-{
-    if (node == _viewed.lock()) {
-        return;
-    }
-    QObject::disconnect(_viewedRenamed);
-    _viewedRenamed = QMetaObject::Connection();
-    _viewed = node;
-    if (!node) {
-        return;
-    }
-    const NodeWPtr weakNode = node;
-    // The saved name has to follow the node's.
-    _viewedRenamed = QObject::connect(node.get(), &Node::scriptNameChanged, this, [this, weakNode](const QString& name) {
-        const KnobStringPtr knob = _viewedNodeKnob.lock();
-        if (knob && (weakNode.lock() == _viewed.lock())) {
-            ignore_result(knob->setValue(name.toStdString()));
-        }
-    });
-}
-
-NodePtr
 CurveNetwork::getCurveViewerNode() const
 {
     for (const NodePtr& node : getNodes()) {
@@ -313,10 +246,7 @@ NodePtr
 CurveNetwork::getEditorNode() const
 {
     const NodePtr viewer = getCurveViewerNode();
-    if (!viewer) {
-        return getViewedNode();
-    }
-    const CurveNetViewer* effect = dynamic_cast<const CurveNetViewer*>(viewer->getEffectInstance().get());
+    const CurveNetViewer* effect = viewer ? dynamic_cast<const CurveNetViewer*>(viewer->getEffectInstance().get()) : nullptr;
     const NodePtr shown = effect ? effect->getShownInputNode() : NodePtr();
 
     return (shown && shown->getGroup().get() == static_cast<const NodeCollection*>(this)) ? shown : NodePtr();
@@ -353,12 +283,10 @@ CurveNetwork::requestEditorNodeRefresh()
 void
 CurveNetwork::refreshEditorNode()
 {
-    const NodePtr viewed = getViewedNode();
     const NodePtr editor = getEditorNode();
-    if ((viewed == _shownViewed.lock()) && (editor == _shownEditor.lock())) {
+    if (editor == _shownEditor.lock()) {
         return;
     }
-    _shownViewed = viewed;
     _shownEditor = editor;
     // A watcher may stop watching from its callback.
     const std::map<int, std::function<void()>> watchers = _editorWatchers;

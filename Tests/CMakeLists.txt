@@ -507,6 +507,7 @@ set(GuiTests_SOURCES
     AssetGalleryModel_Test.cpp
     AssetGalleryScanner_Test.cpp
     AssetGalleryThumbnails_Test.cpp
+    CurveNameColour_Test.cpp
     CurveNetCurveGui_Test.cpp
     CurveNetworkUndo_Test.cpp
     ColorAdjustPanel_Test.cpp

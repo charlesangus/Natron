@@ -74,6 +74,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
+#include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/TabWidget.h"
@@ -494,7 +495,12 @@ CurveEditor::showCurveViewerInputForKey(QKeyEvent* e)
         return false;
     }
     for (CurveNetViewer* viewer : selected.empty() ? all : selected) {
-        viewer->setShownInput(number);
+        const NodePtr viewerNode = viewer->getNode();
+        const NodeGuiPtr viewerGui = (viewerNode && !viewer->getLockedInput(number - 1).empty()) ? std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui()) : NodeGuiPtr();
+        NodeGraph* const graph = viewerGui ? viewerGui->getDagGui() : nullptr;
+        if (!graph || !graph->showCurveViewerInput(number - 1)) {
+            viewer->setShownInput(number);
+        }
     }
 
     return true;

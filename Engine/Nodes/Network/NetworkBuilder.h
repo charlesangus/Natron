@@ -122,6 +122,11 @@ public:
     NodePtr getResultNode() const;
 
     /**
+     * @brief Whether the graph holds an active node of pluginId that is not being destroyed. Any thread.
+     **/
+    bool holdsActiveNodeOf(const std::string& pluginId) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The result nodes and every node of this builder's graph they read from through
      * their inputs, each once, the results first and every node ahead of the nodes it reads.
      * Empty with no result node. Any thread.

@@ -295,6 +295,18 @@ NetworkBuilder::isIdentity(double time,
 }
 
 bool
+NetworkBuilder::holdsActiveNodeOf(const std::string& pluginId) const
+{
+    for (const NodePtr& node : getNodes()) {
+        if (node && node->isActivated() && !node->isBeingDestroyed() && (node->getPluginID() == pluginId)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
 NetworkBuilder::refusesNewNode(const std::string& pluginId,
                                std::string* reason) const
 {
@@ -327,6 +339,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "This " + getPluginLabel() + " takes its own kind of " + layout->label + " node, not this one.";
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
+        } else if (layout->builderUnique && holdsActiveNodeOf(pluginId)) {
+            why = "A " + getPluginLabel() + " holds one " + layout->label + " node.";
         }
     } else if (!hostTargetsOf(pluginId).empty() && !isHostedHere(pluginId)) {
         why = "That node cannot be created inside a " + getPluginLabel() + ".";

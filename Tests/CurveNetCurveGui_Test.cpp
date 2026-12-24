@@ -408,9 +408,9 @@ TEST(CurveNetPlot, DimmedColourIsOpaqueAndNearerTheBackground)
     const QColor dimmed = CurveNetCurveGui::dimmedColor(color, background);
 
     EXPECT_DOUBLE_EQ(1., dimmed.alphaF());
-    EXPECT_NEAR(0.4 * color.redF() + 0.6 * background.redF(), dimmed.redF(), 1. / 255.);
-    EXPECT_NEAR(0.4 * color.greenF() + 0.6 * background.greenF(), dimmed.greenF(), 1. / 255.);
-    EXPECT_NEAR(0.4 * color.blueF() + 0.6 * background.blueF(), dimmed.blueF(), 1. / 255.);
+    EXPECT_NEAR(0.75 * color.redF() + 0.25 * background.redF(), dimmed.redF(), 1. / 255.);
+    EXPECT_NEAR(0.75 * color.greenF() + 0.25 * background.greenF(), dimmed.greenF(), 1. / 255.);
+    EXPECT_NEAR(0.75 * color.blueF() + 0.25 * background.blueF(), dimmed.blueF(), 1. / 255.);
 }
 
 TEST(CurveNetPlot, BandsRunLeftToRightWithTheLowEdgeUnderTheHighOne)
@@ -805,7 +805,7 @@ TEST_F(CurveNetEditorContextTest, NewCurvesShowUnderASelectedGroup)
     EXPECT_TRUE(curves[1]->isVisible());
 }
 
-TEST_F(CurveNetEditorContextTest, LastGoodCurvesStayDimmedAndTheRowSaysWhy)
+TEST_F(CurveNetEditorContextTest, LastGoodCurvesStayUndimmedAfterAnErrorAndTheRowSaysWhy)
 {
     makeContext();
     const CurveNetSampleSetConstPtr good = makeNamedSet({ "a" }, 3.);
@@ -823,7 +823,7 @@ TEST_F(CurveNetEditorContextTest, LastGoodCurvesStayDimmedAndTheRowSaysWhy)
     publish(good, false, "the period is wrong");
     EXPECT_EQ(namesOf({ "a" }), rowNames());
     EXPECT_TRUE(curve->isVisible());
-    EXPECT_TRUE(curve->isOutdated());
+    EXPECT_FALSE(curve->isOutdated());
     EXPECT_TRUE(curvesItem()->text(0).contains(QLatin1String("the period is wrong")));
     EXPECT_TRUE(curvesItem()->toolTip(0).contains(QLatin1String("the period is wrong")));
 

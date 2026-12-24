@@ -110,8 +110,8 @@ layoutToSerialization(const Node& node,
     bool hasColor = node.hasUserColor();
     double rgb[3];
     node.getUserColor(&rgb[0], &rgb[1], &rgb[2]);
-    if (const ViewerInstance* viewer = dynamic_cast<const ViewerInstance*>(node.getEffectInstance().get())) {
-        viewer->getColourToSave(&hasColor, rgb);
+    if (const ViewerInputLocksI* locks = viewerInputLocksOf(node.getEffectInstance().get())) {
+        locks->getColourToSave(&hasColor, rgb);
     }
     if (hasColor) {
         layout->hasColor = true;

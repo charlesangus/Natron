@@ -58,7 +58,9 @@ const double kMinSamplePixels = 8.;
 const double kCubicStepPixels = 2.;
 
 const double kExtendAlpha = 0.5;
-const double kOutdatedAlpha = 0.4;
+// How much of its colour a plot being cooked again keeps: enough to stay readable, while still
+// telling it apart from a current one.
+const double kOutdatedAlpha = 0.75;
 
 // In widget pixels.
 const double kLineWidth = 1.5;

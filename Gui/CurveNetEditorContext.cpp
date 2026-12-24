@@ -143,7 +143,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     , _editorWatch(-1)
     , _followedBefore(false)
     , _reframePending(false)
-    , _showsViewed(false)
+    , _showsViewerInput(false)
 {
     _slowCookTimer.setSingleShot(true);
     _slowCookTimer.setInterval(kSlowCookMs);
@@ -166,7 +166,7 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
     if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(effect.get())) {
         _network = effect;
-        _showsViewed = true;
+        _showsViewerInput = true;
         _editorWatch = network->watchEditorNode([this]() { refreshSubscription(); });
     }
     refreshState();
@@ -248,7 +248,7 @@ CurveNetEditorContext::setVisible(bool visible)
 void
 CurveNetEditorContext::refreshShown(CurveNetTreeItem* row) const
 {
-    const bool shownUnselected = _visible && _showsViewed;
+    const bool shownUnselected = _visible && _showsViewerInput;
     row->curve()->setShownUnselected(shownUnselected);
     row->curve()->setVisible(shownUnselected || (_visible && row->isSelected()));
 }
@@ -675,8 +675,9 @@ CurveNetEditorContext::refreshState()
 
     bool changed = false;
     for (CurveNetTreeItem* row : _rows) {
-        if (row->curve()->isOutdated() != (cooking || failed)) {
-            row->curve()->setOutdated(cooking || failed);
+        // After an error the row text and tooltip say so; the last good curves draw as they are.
+        if (row->curve()->isOutdated() != cooking) {
+            row->curve()->setOutdated(cooking);
             changed = true;
         }
     }

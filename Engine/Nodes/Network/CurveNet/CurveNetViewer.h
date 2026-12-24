@@ -30,8 +30,11 @@
 
 #include <string>
 
+#include <QMetaObject>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/ViewerInputLocks.h"
 
 #define PLUGINID_CURVE_VIEWER "curve_Viewer"
 #define kCurveNetViewerParamShownInput "shownInput"
@@ -44,7 +47,8 @@ NATRON_NAMESPACE_ENTER
  * its inputs only for that, has no output and is never cooked.
  **/
 class CurveNetViewer
-    : public NetworkNode {
+    : public NetworkNode,
+      public ViewerInputLocksI {
 public:
     static constexpr int kInputCount = 10;
 
@@ -87,8 +91,38 @@ public:
                              double time,
                              bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
 
+    /**
+     * @brief kInputCount: slot N - 1 is input N, whichever port index it has.
+     **/
+    virtual int getLockableInputCount() const OVERRIDE FINAL;
+
+    virtual std::string getLockedInput(int slot) const OVERRIDE FINAL;
+
+    virtual void setLockedInput(int slot, const std::string& nodeName) OVERRIDE FINAL;
+
+    /**
+     * @brief Also writes the "Viewing:" line, naming the shown input's node, ahead of the lock lines.
+     **/
+    virtual void refreshLockDecoration() OVERRIDE FINAL;
+
+    virtual bool getColourToSave(bool* hasColour, double* rgb) const OVERRIDE FINAL;
+
+    /**
+     * @brief revealInput(slot + 1).
+     **/
+    virtual int revealLockableInput(int slot) OVERRIDE FINAL;
+
+protected:
+    virtual void initializeKnobs() OVERRIDE;
+
 private:
     void notifyNetwork();
+
+    void watchViewedLabel(const NodePtr& viewed);
+
+    ViewerLockColour _lockColour;
+    NodeWPtr _labelWatched;
+    QMetaObject::Connection _labelWatch;
 };
 
 // Registers the plug-in, once however often it is called; registerCurveNetPortTypes() comes first.

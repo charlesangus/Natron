@@ -1,7 +1,8 @@
 """A GUI test that inside a curve network the left toolbar and the Tab menu offer curve nodes
-only: the toolbar has a Generators, a Filters, a Timing, a Combine, a Kernels and a Viewers button, each with an
-icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input; the Tab menu lists
-the same node types and no shader, image or kernel_* node; and the main graph's toolbar has its
+only: the toolbar has a Generators, a Filters, a Timing, a Combine and a Kernels button, each with an
+icon of its own rather than the target's colour swatch and listing its curve nodes with an icon, and one button for Backdrop and Dot, without Input;
+no button is a Viewers one and none lists the Curve Viewer the network makes for itself; the Tab menu lists
+the same node types and no shader, image or kernel_* node, nor the Curve Viewer; and the main graph's toolbar has its
 groupings again. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
@@ -28,8 +29,8 @@ CATEGORIES = {
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
                 "curve_LayerMix"),
     "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
-    "Viewers": ("curve_Viewer",),
 }
+UNLISTED = ("curve_Output", "curve_Viewer")
 CURVE_NODES = tuple(pid for ids in CATEGORIES.values() for pid in ids)
 BUTTON_COUNT = len(CATEGORIES) + 1
 UTILITIES = ("Backdrop", "Dot")
@@ -129,6 +130,11 @@ try:
         others = [b for b in buttons if not any(b is c for c in category_buttons)]
         utility_ids = sorted(a.property(PROP_ID) for b in others for a in menu_actions(gt.menu_of(b), []))
         check(utility_ids == sorted(UTILITIES), "%s offers Backdrop and Dot, and no Input (%r)" % (label, utility_ids))
+        groupings = button_groupings()
+        check("Viewers" not in groupings, "%s has no Viewers button (%r)" % (label, groupings))
+        every_id = [a.property(PROP_ID) for b in buttons for a in menu_actions(gt.menu_of(b), [])]
+        offered = sorted(pid for pid in UNLISTED if pid in every_id)
+        check(not offered, "%s offers neither the Output nor the Curve Viewer (%r)" % (label, offered))
 
     def steps():
         if app.getNode("Viewer1") is None:
@@ -168,6 +174,7 @@ try:
         check(sorted(ids) == sorted(CURVE_NODES + UTILITIES),
               "the Tab menu lists the curve nodes, Backdrop and Dot only (%r)" % sorted(ids))
         check("Input" not in ids, "the Tab menu does not list Input")
+        check("curve_Viewer" not in ids, "the Tab menu does not list the Curve Viewer")
         sg.close_tab_menu(popup)
 
         gt.section("back on the main graph")

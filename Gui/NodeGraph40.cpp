@@ -113,32 +113,6 @@ NodeGraph::toggleTemplateDisplayForSelection()
     pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
 }
 
-void
-NodeGraph::toggleCurveViewedForSelection()
-{
-    const EffectInstancePtr effect = std::dynamic_pointer_cast<EffectInstance>(getGroup());
-    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(effect.get());
-    if (!network || (_imp->_selection.size() != 1)) {
-        return;
-    }
-    const NodeGuiPtr gui = _imp->_selection.front();
-    const NodePtr node = gui->getNode();
-    if (!network->canView(node)) {
-        return;
-    }
-    const NodePtr previous = network->getViewedNode();
-    const NodePtr viewed = (previous == node) ? network->getResultNode() : node;
-    if (viewed == previous) {
-        return;
-    }
-    NodesGuiList touched(1, gui);
-    const NodeGuiPtr previousGui = previous ? std::dynamic_pointer_cast<NodeGui>(previous->getNodeGui()) : NodeGuiPtr();
-    if (previousGui && (previousGui != gui)) {
-        touched.push_back(previousGui);
-    }
-    pushUndoCommand(new CurveViewedUndoRedoCommand(effect, viewed, previous), touched);
-}
-
 bool
 NodeGraph::showCurveViewerInput(int inputNB)
 {
@@ -149,7 +123,9 @@ NodeGraph::showCurveViewerInput(int inputNB)
         return false;
     }
     const int number = inputNB + 1;
-    const NodeGuiPtr source = (_imp->_selection.size() == 1) ? _imp->_selection.front() : NodeGuiPtr();
+    const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
+    const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
+    const NodeGuiPtr source = locked ? lockedGui : ((_imp->_selection.size() == 1) ? _imp->_selection.front() : NodeGuiPtr());
     if (source && network->canView(source->getNode())) {
         const int index = viewer->revealInput(number);
         const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());

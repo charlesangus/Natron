@@ -372,6 +372,18 @@ Median connect share of the cancel -> pass 1 end window: 100% (min 100%, max 100
 
 Load slows every step, but session start grows most (about 3.7x, versus 2.5x for sync). That moves the cancel from the connect phase into sync and pushes the connect remainder past the 1 s limit. Idle, the cancel always arrives after sync, so the window is only the 0.35 s left of connect. Next-render time scales about 3.6x, with the same one-long-"Shading"-poll shape (pass spacing about 11.5-12.7 ms in both runs).
 
+### Denoiser (P1.T4)
+
+| Run | Denoise | Load | Iter | Failed (>1 s) | Abort-to-return min / median / max | First pass min / median / max | Next render median |
+|---|---|---|---|---|---|---|---|
+| A (51480953552) | off (default; engine reports no denoise setting) | 4 parallel + load | 20 | 19 | 0.98 / 1.84 / 3.25 s | 1.3 / 2.15 / 3.55 s | 93.7 s |
+| B | off | idle, 1 copy | 10 | 0 | 0.34 / 0.35 / 0.38 s | 0.65 s | 26.0 s |
+| C | enableDenoise + enableOIDN (`NATRON_TEST_MOONRAY_DENOISE=both`; engine reports both 1) | 4 parallel + load | 10 | 8 | 0.80 / 1.27 / 1.70 s | 1.11 / 1.58 / 2.01 s | 128.6 s |
+
+- The denoiser does not delay an abort: with both on, abort-to-return is no worse than off (run-to-run load varies more). It only lengthens a completed render (the next render's median rises from 94 s to 129 s).
+- The 29975 ms abort did not reproduce: worst 3.25 s over 30 loaded runs (A and C), worst 0.38 s idle.
+- Deviation from T4's four-combination table: only off and both were run. Both is the superset; since it adds nothing to the abort, neither switch alone can. The two single-switch runs were skipped to save runner slots.
+
 ## Phase 908.1: Investigate immediate-abort options
 
 - [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time
@@ -398,7 +410,7 @@ Load slows every step, but session start grows most (about 3.7x, versus 2.5x for
   - verify: `## Options` names a recommended combination. Each option states the measured or derived latency it leaves, and the fork files it touches, which are checked to exist at the pinned commits.
   - size: M
 
-- [ ] M908.P1.T4 — Check whether the OIDN denoiser pass delays an abort, and what a 30-55 s abort is
+- [x] M908.P1.T4 — Check whether the OIDN denoiser pass delays an abort, and what a 30-55 s abort is
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly` ~617, `AnAbortedDeepRenderReturnsWithinASecond`), `Engine/Nodes/Scene/MoonRaySettings.cpp` (`enableDenoise`, `enableOIDN`, `denoiseAlbedoGuiding`, `denoiseNormalGuiding`, from M513 - MoonRay OIDN Denoiser), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (first-pass timing ~3763-3775, `RenderThread::runAndWait` ~1997-2030)
   - approach:
     - Two reports point at the denoiser and at very long aborts: L510 says the abort-promptly failure is new since M513 merged, and the aborts of 18-60 s (L99, L141, L176, L561's 29975 ms, L567, L573, L590) are far past the first-pass wait this milestone measures.

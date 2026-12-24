@@ -98,12 +98,24 @@ Code (2026-12-03):
     expected area ratio.
   - size: M
 
-- [ ] M735.P2.T3 — Stretch heat map and checker display
+- [x] M735.P2.T3 — Stretch heat map and checker display (UV-mode half; 3D stretch and Checker split to P2.T5, P2.T6)
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
   - approach: toolbar toggles: Stretch (area/angle) colours faces in UV mode and overrides mesh display
     colour in 3D; Checker swaps in a procedural checker texture on viewed meshes in 3D only.
   - verify: GUI script extended: stretch toggle changes a face probe colour on a stretched mesh.
   - size: M
+
+- [ ] M735.P2.T5 — Stretch colours on the meshes in 3D
+  - files: `Gui/SceneViewport.{h,cpp}` (`SceneViewportRenderer::serviceDisplayOverrides`), `Gui/SceneUVView.{h,cpp}`, `Gui/SceneToolBar.cpp`, `Engine/Nodes/Scene/SceneDisplayOverrides.{h,cpp}` if the merge needs it
+  - approach: run the UV read in 3D while Stretch is on; build per-face colours (USD meshes per face; native geometry per primitive via `partitionElementValues` / `index->indexPath`) and merge them into the viewer's `displayColor` overrides in `serviceDisplayOverrides`, beside the editor's overrides and the Colour visualiser's `GeoDisplay::displayOverrides()` (Stretch wins while on). Viewer-only, never in scene output. Enable `sceneUVStretch` in 3D too.
+  - verify: `m735_uv_view.py`: in 3D, Stretch Area changes a mesh pixel's colour vs Off; Off restores it.
+  - size: L
+
+- [ ] M735.P2.T6 — Checker texture on the meshes in 3D
+  - files: `Engine/Nodes/Scene/SceneDisplayOverrides.{h,cpp}`, `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
+  - approach: extend `SceneDisplayOverride` with a second private material: a UV texture reader on the mesh's chosen texcoord primvar (find how native geometry names its UV primvar when converted) sampling a generated 8x8-per-tile checker image, served beside the scene like the existing displayColor material. Toolbar toggle `sceneUVChecker`, 3D only; `natronSceneUVChecker` property, `setUVChecker(bool)`. Viewer-only.
+  - verify: `m735_uv_view.py`: in 3D, Checker on makes two nearby mesh probes differ; off restores the original colour.
+  - size: L
 
 - [ ] M735.P2.T4 — Check F11 - Texture Painting's UV tools in the UV view
   - files: `Tests/gui/m735_uv_view.py`; reads F11's UV code (`Engine/Geo/GeoUV{FlattenSolver,Islands,Pack}.*`, `Engine/Nodes/Geometry/GeoUVFlatten.*`, `GeoUVLayout.*`)

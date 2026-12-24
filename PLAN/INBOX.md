@@ -22,3 +22,7 @@ Tests/gui/m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seekin
 ### 2026-12-24 change-request (refs M873)
 Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Texture Painting (#502), SceneViewport::setScene's early return skips the sync when GeoToUSD refreshes its served geometry layer in place (same layer identifier and stack hash), so the scene view doesn't update after a geometry edit at the current frame (m404_geo_solver.py `[edit]`). Fixed on the M873 branch (74b2161789: GeoLayers edit count, viewport resyncs when it changes); lands with F52 - Geometry Groups And Cleanup. Other PMs seeing m404 `[edit]` failures on main: this is the cause.
 - **2026-12-24 · flake · refs M916** — from natron-executor-5. M785 - Viewer Surface Snapping PR CI 51501505672 (b2dabb825d): release `Tests/Tests` link OOM (ld signal 9) again.
+
+### 2026-12-24T02:55:39-05:00 — info
+- refs: none
+- Flaky test, seen at the M1028 - ICC Engine gate (run 51516316964, fast, 7f3e5aa3ff), passed on the serial retry: [ FAILED ] 1 test, listed below: [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (48980 ms) test.sh: passed only on retry: USDRenderMoonRayTest . That branch touches no USD code. For the current flakes milestone.

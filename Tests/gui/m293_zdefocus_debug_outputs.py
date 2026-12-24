@@ -3,10 +3,10 @@
 The source is Tests/fixtures/zdefocus-depth.exr, a CG frame (a checkered ground plane and red,
 green and blue spheres at distances 3, 6 and 12) with an inverse-distance depth.Z pass. ZDefocus
 reads depth.Z, focused on the green sphere (Focal Plane 1/6) with Size 20 and Max Size 20, so the
-near ground and the red sphere blur in front and the blue sphere and the sky behind; the ground
-nearest the camera passes Max Size. Edge Split stays on its default, Unmix, and Fill Behind on its
-default, on, so that Defocus Error shows both the fill behind the blurred red sphere and the
-foreground ground limited by Max Size. The Viewer is set to the Un-tone-mapped view.
+near ground and the red sphere blur in front and the blue sphere and the sky behind; the red
+sphere, the nearest object, blurs past Max Size. Edge Split stays on its default, Unmix, and Fill Behind on its
+default, on, so that Defocus Error shows both the fill round the blurred red sphere and where
+the green sphere hides part of the blurred blue one, and the red sphere limited by Max Size. The Viewer is set to the Un-tone-mapped view.
 
 Checks:
   - the Output menu offers Result, Focal Plane, Blur Radius, Slices, Edge Split and Defocus Error,
@@ -58,7 +58,7 @@ OUTPUTS = [
      "Focal Plane: the source tinted red in front of the focus, green in it and blue behind it."),
     ("blurRadius", "Blur Radius", "m293-zdefocus-blur-radius.png",
      "Blur Radius, viewer gain 5 stops down: red the signed diameter (negative, so black, in front), "
-     "green its size, blue its size after Max Size; where Max Size clamps, on the ground at the bottom, "
+     "green its size, blue its size after Max Size; where Max Size clamps, on the red sphere, "
      "green exceeds blue."),
     ("slices", "Slices", "m293-zdefocus-slices.png",
      "Slices: white for the slice in focus around the green sphere, the others in hues that cycle with "
@@ -67,9 +67,10 @@ OUTPUTS = [
      "Edge Split (Unmix): grey levels on the anti-aliased silhouettes of the spheres against what lies "
      "behind them, the share of each pixel placed at the nearer depth; black where nothing splits."),
     ("defocusError", "Defocus Error", "m294-zdefocus-defocus-error.png",
-     "Defocus Error: red where Fill Behind made up what the blurred red sphere and near ground hide, "
-     "brighter the larger the made-up share; green on the ground nearest the camera, whose bokeh "
-     "Max Size limits; yellow where both; black elsewhere."),
+     "Defocus Error: red where Fill Behind made up what the blurred red sphere and the in-focus green "
+     "sphere hide, as a halo round the red sphere and an arc where the green sphere covers part of the "
+     "blurred blue one, brighter the larger the made-up share; green over the whole red sphere, whose "
+     "bokeh Max Size limits; black elsewhere, the near ground included."),
 ]
 
 try:

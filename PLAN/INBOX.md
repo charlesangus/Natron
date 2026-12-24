@@ -1,5 +1,8 @@
 ## Pending
 
+- 2026-12-24 · test-failure · refs M632, M908 · natron-executor-3
+  M632 - Linear Input Data Refresh gate 51539044575 (rerun): new gtest GraphScalingConnectTest.AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint refreshed 144 of 286 nodes (real failure, fix in progress); USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed in shard 1 (evidence for M908 - MoonRay First Pass Blocks Cancel).
+
 ### 2026-12-24 flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly
 - type: change-request
 - refs: F45

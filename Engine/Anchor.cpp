@@ -190,8 +190,8 @@ Anchor::initializeKnobs()
 
     KnobBoolPtr jumpOnly = AppManager::createKnob<KnobBool>(this, std::string("Jump To Anchor Only"));
     jumpOnly->setName(kAnchorParamJumpToAnchorOnly);
-    jumpOnly->setHintToolTip("When checked, jumping to this anchor centres on the anchor alone. Otherwise the view fits the anchor "
-                             "together with everything upstream of it.");
+    jumpOnly->setHintToolTip(std::string("When checked, jumping to this anchor centres on the anchor alone. Otherwise the view fits the anchor "
+                                         "together with everything upstream of it."));
     jumpOnly->setDefaultValue(false);
     jumpOnly->setAnimationEnabled(false);
     jumpOnly->setEvaluateOnChange(false);

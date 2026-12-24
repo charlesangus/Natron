@@ -5,7 +5,8 @@ Graph: a red Constant (1920x1080) into Viewer1 input 1; a USDCamera and a USDCub
 the camera by a USDXformPrim) into a USDMerge into Viewer1 input 2. The script checks the top bar's
 plate button, input choice and opacity slider, the plate's pixels in a screen grab, the knob-to-button
 binding, the film offset moving the scene and not the plate, the top bar's width, and the plate
-following the frame while an animated Constant is stepped through frames as playback does.
+following the frame while an animated Constant, through a wide Blur, is stepped through frames
+faster than a plate fetch finishes, as playback does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m739-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -25,7 +26,8 @@ FILM_OFFSET_MM = 12.0
 MIN_SHIFT_PX = 15
 CORNER_INSET = 10
 PLAYBACK_FRAMES = (2, 3, 4, 5, 6)
-PLAYBACK_STEP_MS = 40
+PLAYBACK_STEP_MS = 2
+PLATE_BLUR_SIZE = 60.0
 
 try:
     from PySide6.QtCore import Qt
@@ -321,9 +323,18 @@ try:
         pyviewer = app.getViewer(viewer.getScriptName())
         require(pyviewer is not None, "the viewer has a Python handle")
         _held.append(pyviewer)
+        # A wide FIR blur makes every fetch outlast many steps, so each is overtaken by later
+        # frames: aborting on a frame change would then show no stepped frame until stepping stops.
+        blur = make("Blur", 0, 160)
+        _held.append(blur)
+        require(blur.connectInput(0, constant), "connect the Constant into a Blur")
+        param(blur, "size").set(PLATE_BLUR_SIZE, PLATE_BLUR_SIZE)
+        require(viewer.connectInput(0, blur), "connect the Blur to Viewer input 1")
         pyviewer.seek(1)
-        ok = yield ("until", lambda: abs(float(prop("natronPlateFrame") or 0.0) - 1.0) < 0.5, POLL_TIMEOUT_S)
-        check(ok, "the plate is fetched at frame 1 (%r)" % (prop("natronPlateFrame"),))
+        ok = yield ("until", lambda: prop("natronPlateSource") == blur.getScriptName()
+                    and abs(float(prop("natronPlateFrame") or 0.0) - 1.0) < 0.5, POLL_TIMEOUT_S)
+        check(ok, "the plate is fetched from the Blur at frame 1 (%r, %r)"
+              % (prop("natronPlateSource"), prop("natronPlateFrame")))
         color = param(constant, "color")
         color.setValueAtTime(0.0, 1, 1)
         color.setValueAtTime(0.05, PLAYBACK_FRAMES[-1], 1)
@@ -331,18 +342,24 @@ try:
         fetches_before = int(prop("natronPlateFetches") or 0)
         seen = []
         updated_midway = False
-        deadline = time.time() + POLL_TIMEOUT_S
+        stepped = 0
+        started = time.time()
+        deadline = started + POLL_TIMEOUT_S
         while time.time() < deadline and not updated_midway:
             for frame in PLAYBACK_FRAMES:
                 pyviewer.seek(frame)
                 QApplication.processEvents()
                 yield ("sleep", PLAYBACK_STEP_MS)
+                stepped += 1
                 shown = prop("natronPlateFrame")
                 seen.append(shown)
                 if shown is not None and abs(float(shown) - float(frame)) > 0.5 \
                         and any(abs(float(shown) - float(f)) < 0.5 for f in PLAYBACK_FRAMES):
                     updated_midway = True
-        report("NOTE plate frames seen while stepping: %r" % (seen[-20:],))
+                    break
+        elapsed_ms = (time.time() - started) * 1000.0
+        report("NOTE plate frames seen while stepping: %r (%d steps, %.1f ms a step, %.0f ms in all)"
+               % (seen[-20:], stepped, elapsed_ms / max(1, stepped), elapsed_ms))
         check(updated_midway, "the plate updates to an earlier stepped frame while the frame keeps changing")
         pyviewer.seek(PLAYBACK_FRAMES[-1])
         last = float(PLAYBACK_FRAMES[-1])
@@ -351,7 +368,11 @@ try:
         fetches_after = int(prop("natronPlateFetches") or 0)
         check(fetches_after > fetches_before, "stepping an animated source fetches new plate images (%d to %d)"
               % (fetches_before, fetches_after))
-        check(plate_ready(), "the plate is still the Constant after stepping (%r)" % (prop("natronPlateSource"),))
+        check(prop("natronPlateSource") == blur.getScriptName(),
+              "the plate is still the Blur after stepping (%r)" % (prop("natronPlateSource"),))
+        require(viewer.connectInput(0, constant), "reconnect the red Constant to Viewer input 1")
+        ok = yield ("until", plate_ready, POLL_TIMEOUT_S)
+        check(ok, "the plate is the Constant again (%r)" % (prop("natronPlateSource"),))
         color.removeAnimation(1)
         pyviewer.seek(1)
         yield settle()

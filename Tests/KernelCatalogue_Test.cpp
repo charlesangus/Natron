@@ -299,8 +299,6 @@ TEST(KernelCatalogue, EveryEntryCompilesInEachContext)
     EXPECT_TRUE(failures.empty()) << failures.size() << " catalogued function(s) do not compile:" << joinLines(failures);
 }
 
-#ifdef KERNEL_CATALOGUE_COMPLETE
-
 namespace {
 
 std::string
@@ -399,5 +397,3 @@ TEST(KernelCatalogue, CoversVolumeBindingVariables)
 {
     expectVariablesCatalogued("volume", GeoVolumeKernelBinding::builtinVariables());
 }
-
-#endif // KERNEL_CATALOGUE_COMPLETE

@@ -23,9 +23,21 @@
       "label": "Volume",
       "aliases": [],
       "variables": [
+        { "name": "P", "type": "vector", "description": "World position of the voxel being processed." },
         { "name": "ix", "type": "int", "description": "Voxel index along X." },
         { "name": "iy", "type": "int", "description": "Voxel index along Y." },
-        { "name": "iz", "type": "int", "description": "Voxel index along Z." }
+        { "name": "iz", "type": "int", "description": "Voxel index along Z." },
+        { "name": "resx", "type": "int", "description": "Number of voxels along X in the bounding box of the voxels the run visits." },
+        { "name": "resy", "type": "int", "description": "Number of voxels along Y in the bounding box of the voxels the run visits." },
+        { "name": "resz", "type": "int", "description": "Number of voxels along Z in the bounding box of the voxels the run visits." },
+        { "name": "dPdx", "type": "vector", "description": "World-space step between neighbouring voxels along X." },
+        { "name": "dPdy", "type": "vector", "description": "World-space step between neighbouring voxels along Y." },
+        { "name": "dPdz", "type": "vector", "description": "World-space step between neighbouring voxels along Z." },
+        { "name": "center", "type": "vector", "description": "World position of the centre of the bounding box of the voxels the run visits." },
+        { "name": "primnum", "type": "int", "description": "Number of the primitive holding the grid the run steps through, as numbered in the input." },
+        { "name": "Frame", "type": "float", "description": "The current frame number." },
+        { "name": "Time", "type": "float", "description": "The current time in seconds." },
+        { "name": "TimeInc", "type": "float", "description": "The time between one frame and the next, in seconds." }
       ]
     }
   ],
@@ -1120,7 +1132,7 @@
     },
     {
       "name": "ch",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. ch and chf are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1131,13 +1143,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["volume"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "float amount = ch(\"amount\");"
     },
     {
       "name": "chf",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a float. chf and ch are the same function. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1148,12 +1168,20 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "float",
+          "contexts": ["volume"],
+          "description": "Reads the first component of the parameter.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ]
     },
     {
       "name": "chi",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as an integer, rounding to the nearest. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1164,13 +1192,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "int",
+          "contexts": ["volume"],
+          "description": "Rounds the first component of the parameter to the nearest integer.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "int count = chi(\"count\");"
     },
     {
       "name": "chv",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Reads a number parameter of the node running the kernel as a vector. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1181,13 +1217,21 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "vector",
+          "contexts": ["volume"],
+          "description": "Components the parameter does not have read as zero.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "vector offset = chv(\"offset\");"
     },
     {
       "name": "chs",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Reads a text parameter of the node running the kernel. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
@@ -1197,19 +1241,35 @@
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
           ]
+        },
+        {
+          "result": "string",
+          "contexts": ["volume"],
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the parameter." }
+          ]
         }
       ],
       "example": "string label = chs(\"label\");"
     },
     {
       "name": "chramp",
-      "contexts": ["geometry"],
+      "contexts": ["geometry", "volume"],
       "category": "Parameter",
       "summary": "Evaluates a ramp parameter of the node running the kernel at a position along the ramp. The name must be a literal naming a parameter of the node running the kernel, of a kind the reader accepts; this is checked when the kernel compiles.",
       "overloads": [
         {
           "result": "float",
           "contexts": ["geometry"],
+          "description": "Returns the ramp's value at the position.",
+          "params": [
+            { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
+            { "name": "position", "type": "float", "description": "Position along the ramp to evaluate." }
+          ]
+        },
+        {
+          "result": "float",
+          "contexts": ["volume"],
           "description": "Returns the ramp's value at the position.",
           "params": [
             { "name": "name", "type": "string", "constant": true, "description": "Name of the ramp parameter." },
@@ -4112,6 +4172,186 @@
         }
       ],
       "example": "float d = volumesample(0, \"density\", @P);"
+    },
+    {
+      "name": "volumesamplev",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Samples a vector grid at a world position, interpolating between voxels. It is the same as volumesample with a vector result.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Samples a vector grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "position", "type": "vector", "description": "World position to sample at." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Samples a vector grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "position", "type": "vector", "description": "World position to sample at." }
+          ]
+        }
+      ],
+      "example": "vector w = volumesamplev(0, \"vel\", @P);"
+    },
+    {
+      "name": "volumegradient",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Gives the world-space gradient of a scalar grid at a position, found by central differences one voxel either side. A vector grid stops the run with an error; a grid that is not found gives zero.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Gradient of a scalar grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "position", "type": "vector", "description": "World position to measure at." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Gradient of a scalar grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "position", "type": "vector", "description": "World position to measure at." }
+          ]
+        }
+      ],
+      "example": "vector g = volumegradient(0, \"density\", @P);"
+    },
+    {
+      "name": "volumeindex",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Reads the value of a single voxel without interpolating. The index is rounded to the nearest voxel; a voxel outside the active region reads as the grid's background value, and a grid that is not found reads as zero. The result must be a float for a scalar grid and a vector for a vector grid, or the run stops with an error.",
+      "overloads": [
+        {
+          "result": "float",
+          "description": "Reads a scalar grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Reads a vector grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        },
+        {
+          "result": "float",
+          "description": "Reads a scalar grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Reads a vector grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        }
+      ],
+      "example": "float d = volumeindex(0, \"density\", {ix + 1, iy, iz});"
+    },
+    {
+      "name": "volumeindexv",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Reads the value of a single voxel of a vector grid without interpolating. It is the same as volumeindex with a vector result.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Reads a vector grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Reads a vector grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "index", "type": "vector", "description": "Voxel index, as a vector of the three index components." }
+          ]
+        }
+      ],
+      "example": "vector w = volumeindexv(0, \"vel\", {ix, iy, iz});"
+    },
+    {
+      "name": "volumepostoindex",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Converts a world position to the continuous index space of a grid. The result is not rounded. A grid that is not found gives zero.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Converts using the transform of a grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "position", "type": "vector", "description": "World position to convert." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Converts using the transform of a grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "position", "type": "vector", "description": "World position to convert." }
+          ]
+        }
+      ],
+      "example": "vector ijk = volumepostoindex(0, \"density\", @P);"
+    },
+    {
+      "name": "volumeindextopos",
+      "contexts": ["volume"],
+      "category": "Volume",
+      "summary": "Converts a position in the continuous index space of a grid to a world position. A grid that is not found gives zero.",
+      "overloads": [
+        {
+          "result": "vector",
+          "description": "Converts using the transform of a grid chosen by name.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "string", "constant": true, "description": "Name of the grid." },
+            { "name": "index", "type": "vector", "description": "Position in index space to convert." }
+          ]
+        },
+        {
+          "result": "vector",
+          "description": "Converts using the transform of a grid chosen by its number.",
+          "params": [
+            { "name": "volume", "type": "int", "constant": true, "description": "Input number of the volume." },
+            { "name": "grid", "type": "int", "constant": true, "description": "Number of the grid, counting the volume primitives of the input from zero." },
+            { "name": "index", "type": "vector", "description": "Position in index space to convert." }
+          ]
+        }
+      ],
+      "example": "vector pos = volumeindextopos(0, \"density\", {ix, iy, iz});"
     }
   ]
 }

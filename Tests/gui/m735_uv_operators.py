@@ -4,8 +4,8 @@ Graph: GeoPrimitive shapes into GeoUVProject, GeoUVFlatten and GeoUVLayout, one 
 which stays in UV mode. The view is framed on the tiles and the screen is grabbed; the view exposes no
 vertex data to Python, so every measure is taken on the pixels of the wireframe inside tile 1001's
 on-screen rectangle, which is computed from the view's centre and scale:
-  - islands are the 4-connected components of the wireframe-coloured pixels. Islands that overlap or
-    touch merge into one component, so a component count equal to the island count the seams cut also
+  - islands are the components of the wireframe-coloured pixels, joining pixels up to ISLAND_LINK_PX
+    apart. Islands that overlap or touch merge into one component, so a component count equal to the island count the seams cut also
     shows the islands do not overlap;
   - cells are the 4-connected components of the other pixels, so each is closed by the wireframe and
     the tile's edge. GeoUVFlatten packs without padding, so its islands share edges and cannot be told
@@ -41,6 +41,11 @@ LABEL_H = 26
 WIRE_MIN = 170
 MAX_STRAY_PIXELS = 0
 MIN_COMPONENT_PIXELS = 12
+# The wireframe's edges are drawn one pixel wide and meet at quad corners only diagonally or across a
+# one-pixel gap, so wire pixels up to this far apart join; padded islands sit about 8 pixels apart.
+ISLAND_LINK_PX = 2
+ISLAND_NEIGHBOURS = [(dx, dy) for dx in range(-ISLAND_LINK_PX, ISLAND_LINK_PX + 1)
+                     for dy in range(-ISLAND_LINK_PX, ISLAND_LINK_PX + 1) if dx or dy]
 MIN_CELL_PIXELS = 50
 MIN_FILLED_FRACTION = 0.5
 MIN_CELL_RATIO = 0.5
@@ -261,7 +266,7 @@ try:
         return pixels
 
     def components(pixels):
-        """Sizes of the 4-connected components of a set of pixels, smallest specks dropped."""
+        """Sizes of the components of a set of pixels joined across ISLAND_LINK_PX, smallest specks dropped."""
         seen = set()
         sizes = []
         for start in pixels:
@@ -273,7 +278,8 @@ try:
             while stack:
                 x, y = stack.pop()
                 size += 1
-                for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                for dx, dy in ISLAND_NEIGHBOURS:
+                    n = (x + dx, y + dy)
                     if n in pixels and n not in seen:
                         seen.add(n)
                         stack.append(n)

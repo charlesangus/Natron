@@ -21,8 +21,9 @@ GeoUVProject (uv2) into Viewer1. Then it:
     restores the centre's colour within a tolerance and drops the overrides;
   - in 3D (shaded), with the orthographic projection, checks the Checker button is enabled (it is
     disabled in UV mode), that Checker on shows display overrides and puts checker edges across the
-    view's centre row, two probes half a checker square apart either side of an edge differing in
-    brightness, and that Off drops the overrides and restores the probes' and the centre's colour;
+    view's centre row, with at least half the rows across the middle of the view alternating several
+    times between two clearly separated brightness levels where none did before, and that Off drops
+    the overrides, restores the centre's colour and leaves no row alternating;
   - views a USD mesh with an indexed faceVarying st primvar (a 2x2 grid fixture inset from the tile
     border) and checks the uv mesh, the tiles and the wireframe colour inside tile 1001;
   - views a GeoScatter point cloud without uv, waits for the uv read to finish with no uv mesh (UV mode
@@ -50,9 +51,15 @@ UV_STRETCH_BUTTON = "sceneUVStretch"
 UV_CHECKER_BUTTON = "sceneUVChecker"
 CHECKER_EDGE_STEP = 20
 CHECKER_TIMEOUT_S = 90.0
-CHECKER_MARGIN = 25
-MIN_CHECKER_SQUARE_PX = 8
 MIN_CHECKER_EDGES = 4
+# The viewer background is darker than this and the card's dark checker squares brighter, so the
+# longest run of a row above it is the card (plus at most a floor grid line touching it).
+CARD_LUMA_FLOOR = 60
+CHECKER_LEVEL_GAP = 20
+# Runs shorter than this are grid or axis lines crossing the card, not checker squares.
+MIN_CHECKER_RUN_PX = 4
+MIN_CHECKER_ALTERNATIONS = 4
+CHECKER_ROWS = 21
 POLAR_PROJECTION = 1
 # The card lies in the plane through the polar projection's centre, where every point has one of
 # two longitudes and the faces fold flat. Moving the projection behind the card gives a layout
@@ -408,38 +415,62 @@ try:
                     edges.append(x + 1)
         return edges
 
-    def point_colour(x, radius):
-        view_widget = view()
-        origin = view_widget.mapToGlobal(QPoint(0, 0))
+    def checker_alternations(row):
+        """How often the card's span of a row alternates between a dark and a light level, and the
+        gap between the two levels' means; (0, 0) when the span has a single level."""
+        best, start = (0, 0), None
+        for x, value in enumerate(row + [0]):
+            if value > CARD_LUMA_FLOOR and start is None:
+                start = x
+            elif value <= CARD_LUMA_FLOOR and start is not None:
+                if x - start > best[1] - best[0]:
+                    best = (start, x)
+                start = None
+        span = row[best[0]:best[1]]
+        if len(span) < 2 * MIN_CHECKER_RUN_PX:
+            return 0, 0.0
+        threshold = (min(span) + max(span)) / 2.0
+        for _ in range(16):
+            dark = [v for v in span if v <= threshold]
+            light = [v for v in span if v > threshold]
+            if not dark or not light:
+                return 0, 0.0
+            threshold = (sum(dark) / len(dark) + sum(light) / len(light)) / 2.0
+        gap = sum(light) / len(light) - sum(dark) / len(dark)
+        runs = []
+        for value in span:
+            level = value > threshold
+            if runs and runs[-1][0] == level:
+                runs[-1][1] += 1
+            else:
+                runs.append([level, 1])
+        levels = []
+        for level, length in runs:
+            if length >= MIN_CHECKER_RUN_PX and (not levels or levels[-1] != level):
+                levels.append(level)
+        return max(len(levels) - 1, 0), gap
+
+    def checker_rows():
+        """The alternation count and level gap of rows spread over the middle half of the view."""
+        v = view()
+        origin = v.mapToGlobal(QPoint(0, 0))
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        y = view_widget.height() // 2
-        sums = [0, 0, 0]
-        count = 0
-        for yy in range(y - radius, y + radius + 1):
-            for xx in range(x - radius, x + radius + 1):
-                if 0 <= xx < view_widget.width() and 0 <= yy < view_widget.height():
-                    c = image.pixelColor(origin.x() + xx, origin.y() + yy)
-                    sums[0] += c.red()
-                    sums[1] += c.green()
-                    sums[2] += c.blue()
-                    count += 1
-        return [n / max(count, 1) for n in sums]
+        rows = []
+        for i in range(CHECKER_ROWS):
+            y = int(v.height() * (0.25 + 0.5 * i / (CHECKER_ROWS - 1)))
+            row = []
+            for x in range(v.width()):
+                c = image.pixelColor(origin.x() + x, origin.y() + y)
+                row.append(0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue())
+            rows.append(checker_alternations(row))
+        return rows
 
-    def luma(colour):
-        return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+    def striped_rows(rows):
+        return sum(1 for alternations, gap in rows
+                   if alternations >= MIN_CHECKER_ALTERNATIONS and gap > CHECKER_LEVEL_GAP)
 
-    def checker_probes():
-        """Two probe x positions half a checker square apart, either side of the edge nearest the
-        view's centre, and the square's width on screen; None without two edges a square apart."""
-        edges = luma_edges(centre_row_luma())
-        gaps = [b - a for a, b in zip(edges, edges[1:]) if b - a >= MIN_CHECKER_SQUARE_PX]
-        if len(edges) < MIN_CHECKER_EDGES or not gaps:
-            return None
-        square = sorted(gaps)[len(gaps) // 2]
-        centre = view().width() // 2
-        edge = min(edges, key=lambda e: abs(e - centre))
-        quarter = max(square // 4, 2)
-        return edge - quarter, edge + quarter, square
+    def checker_shown():
+        return 2 * striped_rows(checker_rows()) >= CHECKER_ROWS
 
     def chromatic_pixels():
         """Pixels of the whole view, grabbed from the screen, whose channels differ by a clear margin."""
@@ -695,6 +726,9 @@ try:
         check(prop("natronSceneUVChecker") is False, "Checker starts off (%r)" % (prop("natronSceneUVChecker"),))
         off_colour = centre_colour()
         off_edges = luma_edges(centre_row_luma())
+        off_rows = checker_rows()
+        check(striped_rows(off_rows) == 0,
+              "with Checker off no row of the view alternates between two levels (%r)" % (off_rows,))
         check(override_prims() == 0, "with Checker off no display overrides are shown in 3D (%d)" % override_prims())
         require(checker is not None, "the Checker button exists")
         checker.click()
@@ -705,21 +739,18 @@ try:
         # The floor grid alone already gives the centre row edges, so the wait is for the checker's
         # own edges to arrive in a drawn frame.
         checker_edges = len(off_edges) + MIN_CHECKER_EDGES - 1
-        ok = yield ("until", lambda: len(luma_edges(centre_row_luma())) >= checker_edges and checker_probes() is not None,
+        ok = yield ("until", lambda: len(luma_edges(centre_row_luma())) >= checker_edges and checker_shown(),
                     CHECKER_TIMEOUT_S)
         yield settle()
-        probes = checker_probes()
-        check(ok and probes is not None,
+        check(ok,
               "Checker puts edges across the centre row (%d edges on, %d off)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
         shot("m735-3d-checker.png")
-        if probes is not None:
-            left, right, square = probes
-            radius = max(min(PROBE_RADIUS, square // 8), 1)
-            on_left, on_right = point_colour(left, radius), point_colour(right, radius)
-            check(abs(luma(on_left) - luma(on_right)) > CHECKER_MARGIN,
-                  "two probes half a checker square apart differ in brightness (%r vs %r, square %d px)" % (on_left, on_right, square))
-            check(len(luma_edges(centre_row_luma())) >= checker_edges,
-                  "the checker adds edges to the centre row (%d vs %d)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
+        on_rows = checker_rows()
+        check(2 * striped_rows(on_rows) >= CHECKER_ROWS,
+              "Checker makes at least half the rows alternate %d+ times between levels over %d apart (%r)"
+              % (MIN_CHECKER_ALTERNATIONS, CHECKER_LEVEL_GAP, on_rows))
+        check(len(luma_edges(centre_row_luma())) >= checker_edges,
+              "the checker adds edges to the centre row (%d vs %d)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
         checker.click()
         QApplication.processEvents()
         check(prop("natronSceneUVChecker") is False, "the Checker button turns the checker off (%r)" % (prop("natronSceneUVChecker"),))
@@ -727,10 +758,9 @@ try:
         check(ok, "Checker off drops the display overrides in 3D (%d)" % override_prims())
         ok = yield ("until", lambda: colour_distance(centre_colour(), off_colour) <= RESTORE_TOLERANCE, POLL_TIMEOUT_S)
         check(ok, "Checker off restores the centre's colour in 3D (%r vs %r)" % (centre_colour(), off_colour))
-        if probes is not None:
-            off_left, off_right = point_colour(left, radius), point_colour(right, radius)
-            check(abs(luma(off_left) - luma(off_right)) <= RESTORE_TOLERANCE,
-                  "with Checker off the probes match again (%r vs %r)" % (off_left, off_right))
+        restored_rows = checker_rows()
+        check(striped_rows(restored_rows) == 0,
+              "with Checker off again no row alternates between two levels (%r)" % (restored_rows,))
         QMetaObject.invokeMethod(view(), "setUVChecker", Q_ARG(bool, True))
         QApplication.processEvents()
         check(prop("natronSceneUVChecker") is True and checker.isChecked(),

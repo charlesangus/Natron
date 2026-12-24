@@ -1,5 +1,7 @@
 ## Pending
 
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
+
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M739 - Look-Through Plate Background release gate 3 (run 51512146093, 6605e345c4): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (1.27 s vs the 1 s limit) and failed again on rerun; the branch does not touch MoonRay or USDRender.
 
 ### 2026-12-24 change-request (refs M916)

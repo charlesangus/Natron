@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M869 - Node Graph Hover Click And Viewer Keys gate 2 (run 51564668967, 8e1fdb9ede): `LiveTextureUdimTest` and `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 
 ### 2026-12-24 — change-request: GeoLayers edit count per layer
 - type: change-request

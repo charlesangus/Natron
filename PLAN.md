@@ -948,7 +948,7 @@ future core work has solid ground to build on.
 | M866 | Project User Pages In Graph Ops | done | M247 | natron-executor-3 | E14 |  | | [M866-project-user-pages-in-graph-ops.md](PLAN/MILESTONES/M866-project-user-pages-in-graph-ops.md) |
 | M867 | GeoScatter Pscale Cache | done | - | natron-executor-6 | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | done | - | natron-executor-6 | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
-| M869 | Node Graph Hover Click And Viewer Keys | doing | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
+| M869 | Node Graph Hover Click And Viewer Keys | done | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
 | M870 | Point Normals Icon | doing | - | natron-executor-2 | E28 | F51 | response | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
 | M871 | Panels Shrink To Their Pane | todo | - | | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
 | M872 | User Knob Sliders And Folding | todo | - | | E10 | F51 | | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |

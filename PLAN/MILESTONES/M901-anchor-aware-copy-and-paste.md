@@ -72,3 +72,4 @@ E31 - Anchors And Links. Today paste restores inputs only between pasted nodes: 
   - size: M
 
 **Verification gate:** ctest green. The remote GUI gate passes with `Tests/gui/m901_anchor_paste.py` and M900's script. User acceptance happens at F53 - Anchors And Links' UAT.
+- 2026-12-24 — Gate: build and ctest green on d5694f079d (run 51629804460). The GUI script needed three fixes: the Dot and Group plugin IDs, and the undo check scoped to the grouped anchor's links. With them, `m901_anchor_paste.py` passes 114/114 (run 51664069390, 30596734bb). Review replies are posted on PR #798.

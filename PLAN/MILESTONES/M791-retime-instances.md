@@ -35,7 +35,7 @@ References (2026-12-05):
   - approach: Every knob above. Compute each instance's (offset, scale) or explicit frame and bucket it by Quantize. Author one retimed internal reference per (prototype, bucket) with `SdfLayerOffset(offset, scale)`, rewrite `protoIndices`, and resample transforms and primvars when asked.
   - verify: gtests on a prototype with an animated translate. Instance 0 with offset 10 shows at frame 1 the prototype's frame −9 value (layer offset semantics). Random Values with Quantize 1 over 1000 instances and range 0–23 makes at most 24 retimed prototypes. Static prototypes make none.
   - size: L
-- [ ] M791.P1.T2 — Render check and parameter audit
+- [x] M791.P1.T2 — Render check and parameter audit (a01bbb2deb; audit in .local/tmp/m791-param-audit.md for the PR body)
   - files: `Tests/gui/m791_retime_instances.py` (new), audit in the PR body
   - approach: A GUI script that renders a waving-grass instancer with Random Values in Storm and Cycles at two frames. Tabulate every Solaris parameter.
   - verify: Rendered frames show instances in different phases, with pixel difference between instances that share a prototype. The audit covers every heading.

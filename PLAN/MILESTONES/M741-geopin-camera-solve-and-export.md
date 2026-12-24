@@ -43,7 +43,7 @@ Code (2026-12-03):
 
 ## Phase 741.1: Camera solve
 
-- [ ] M741.P1.T1 — Camera pose and focal in the solver
+- [x] M741.P1.T1 — Camera pose and focal in the solver (eb50b96d99, milestone/m741-geopin-camera-solve-and-export)
   - files: `Engine/Geo/GeoPinSolve.{h,cpp}`, `Tests/GeoPinSolve_Test.cpp`
   - approach: add a camera-pose problem (geometry fixed) with the same DOF-by-pin-count rule and prior,
     and an optional focal parameter block (log focal, bounded) enabled with ≥4 pins.

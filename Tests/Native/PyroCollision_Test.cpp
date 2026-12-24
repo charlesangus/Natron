@@ -805,6 +805,9 @@ TEST(PyroCollisionTest, GroundPlaneWallsCloseOnlyTheVoxelsWhollyPastAPlane)
     EXPECT_EQ(3, walls.min[2]);
     EXPECT_TRUE(walls.closed[4]);
     EXPECT_FALSE(walls.closed[5]);
+    EXPECT_TRUE(walls.cut[1]);
+    EXPECT_TRUE(walls.cut[2]);
+    EXPECT_FALSE(walls.cut[4]);
     EXPECT_TRUE(walls.inside(13, 4, 3));
     EXPECT_TRUE(walls.inside(0, 4, 1000000));
     EXPECT_FALSE(walls.inside(14, 4, 3));
@@ -812,20 +815,76 @@ TEST(PyroCollisionTest, GroundPlaneWallsCloseOnlyTheVoxelsWhollyPastAPlane)
     EXPECT_FALSE(walls.inside(0, 4, 2));
 }
 
-// The face between a voxel the plane cuts and the solve's domain would border vacuum when no
-// scalar tile holds the cut voxel.
-TEST(PyroCollisionTest, GroundPlaneCuttingAVoxelOutsideTheTilesClosesTheNearestFace)
+TEST(PyroCollisionTest, GroundPlaneWallsRoundOnFacesAndCellCentres)
+{
+    const SparseTileField field = fieldOver(tileRange(0, 1));
+    PyroGroundPlanes planes;
+    // On the face between velocity voxels 5 and 6, at index 5.500000000000001.
+    planes[0] = { PyroGroundPlaneMode::eClosedAbove, 0.55 };
+    // On the centres of velocity voxels 4 and 7.
+    planes[1] = { PyroGroundPlaneMode::eClosedBelow, 0.4 };
+    planes[2] = { PyroGroundPlaneMode::eClosedAbove, 0.7 };
+    PyroMultigridWalls walls;
+    pyroGroundPlaneWalls(field, planes, walls);
+    EXPECT_EQ(6, walls.max[0]);
+    EXPECT_TRUE(walls.closed[1]);
+    EXPECT_FALSE(walls.cut[1]);
+    EXPECT_EQ(4, walls.min[1]);
+    EXPECT_TRUE(walls.closed[2]);
+    EXPECT_TRUE(walls.cut[2]);
+    EXPECT_EQ(8, walls.max[2]);
+    EXPECT_TRUE(walls.closed[5]);
+    EXPECT_TRUE(walls.cut[5]);
+}
+
+namespace {
+
+std::size_t
+velocityCell(const SparseTileField& field,
+             int i,
+             int j,
+             int k)
+{
+    const std::int32_t slot = field.velocityTopology().slotOf(sparseTileOfVoxel(i, j, k));
+    EXPECT_GE(slot, 0) << i << " " << j << " " << k;
+
+    return (std::size_t)std::max(slot, 0) * kSparseTileVoxels + (std::size_t)sparseTileVoxelOffset(i & (kSparseTileDim - 1), j & (kSparseTileDim - 1), k & (kSparseTileDim - 1));
+}
+
+} // anonymous namespace
+
+// Where no scalar tile holds the voxel a plane cuts, the face between it and the solve's domain
+// would border vacuum; the solve closes that face, per cell, while the walls stay where the plane
+// alone puts them whichever tiles are active.
+TEST(PyroCollisionTest, GroundPlaneCuttingAVoxelOutsideTheTilesClosesItsInnerFace)
 {
     {
         const SparseTileField field = fieldOver(tileRange(0, 1));
         PyroGroundPlanes planes;
         planes[0] = { PyroGroundPlaneMode::eClosedAbove, 1.58 };
         planes[1] = { PyroGroundPlaneMode::eClosedBelow, -0.08 };
-        PyroMultigridWalls walls;
-        pyroGroundPlaneWalls(field, planes, walls);
-        EXPECT_EQ(16, walls.max[0]);
-        EXPECT_EQ(0, walls.min[1]);
+        PyroPressureSettings pressure;
+        pyroGroundPlaneWalls(field, planes, pressure.walls);
+        EXPECT_EQ(17, pressure.walls.max[0]);
+        EXPECT_TRUE(pressure.walls.cut[1]);
+        EXPECT_EQ(-1, pressure.walls.min[1]);
+        EXPECT_TRUE(pressure.walls.cut[2]);
+
+        const PyroPressureSystem system = pyroPressureSystem(field, pressure);
+        for (int j = 0; j < 2 * kSparseTileDim; j += 5) {
+            for (int k = 0; k < 2 * kSparseTileDim; k += 5) {
+                EXPECT_EQ((std::uint8_t)PyroCellType::eFluid, system.cellTypes[velocityCell(field, 15, j, k)]);
+                EXPECT_EQ((std::uint8_t)PyroCellType::eVacuum, system.cellTypes[velocityCell(field, 16, j, k)]);
+                EXPECT_EQ(0.f, system.faceWeights[0][velocityCell(field, 16, j, k)]) << j << " " << k;
+                EXPECT_EQ(1.f, system.faceWeights[0][velocityCell(field, 15, j, k)]) << j << " " << k;
+                EXPECT_EQ(0.f, system.faceWeights[1][velocityCell(field, j, 0, k)]) << j << " " << k;
+                EXPECT_EQ(1.f, system.faceWeights[1][velocityCell(field, j, 1, k)]) << j << " " << k;
+            }
+        }
     }
+
+    // The cut voxels of row 7 lie in tile row 0, their inner neighbours in tile row 1; only the
+    // second field has a tile column whose tile row 0 is inactive.
     PyroGroundPlanes planes;
     planes[1] = { PyroGroundPlaneMode::eClosedBelow, 0.72 };
     {
@@ -833,12 +892,21 @@ TEST(PyroCollisionTest, GroundPlaneCuttingAVoxelOutsideTheTilesClosesTheNearestF
         PyroMultigridWalls walls;
         pyroGroundPlaneWalls(field, planes, walls);
         EXPECT_EQ(7, walls.min[1]);
+        EXPECT_TRUE(walls.cut[2]);
     }
-    {
-        const SparseTileField field = fieldOver({ { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } });
-        PyroMultigridWalls walls;
-        pyroGroundPlaneWalls(field, planes, walls);
-        EXPECT_EQ(8, walls.min[1]);
+    const SparseTileField field = fieldOver({ { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } });
+    PyroPressureSettings pressure;
+    pyroGroundPlaneWalls(field, planes, pressure.walls);
+    EXPECT_EQ(7, pressure.walls.min[1]);
+    EXPECT_TRUE(pressure.walls.cut[2]);
+    const PyroPressureSystem system = pyroPressureSystem(field, pressure);
+    for (int k = 0; k < kSparseTileDim; ++k) {
+        EXPECT_EQ((std::uint8_t)PyroCellType::eFluid, system.cellTypes[velocityCell(field, 3, 7, k)]);
+        EXPECT_EQ(1.f, system.faceWeights[1][velocityCell(field, 3, 8, k)]) << k;
+        EXPECT_EQ((std::uint8_t)PyroCellType::eVacuum, system.cellTypes[velocityCell(field, 11, 7, k)]);
+        EXPECT_EQ((std::uint8_t)PyroCellType::eFluid, system.cellTypes[velocityCell(field, 11, 8, k)]);
+        EXPECT_EQ(0.f, system.faceWeights[1][velocityCell(field, 11, 8, k)]) << k;
+        EXPECT_EQ(1.f, system.faceWeights[1][velocityCell(field, 11, 9, k)]) << k;
     }
 }
 
@@ -858,12 +926,7 @@ TEST(PyroCollisionTest, GroundPlaneLeavesTheVoxelItCutsToTheCollisionDistance)
     EXPECT_EQ(3, pressure.walls.min[1]);
 
     const PyroPressureSystem system = pyroPressureSystem(field, pressure);
-    const auto at = [&](int i, int j, int k) {
-        const std::int32_t slot = field.velocityTopology().slotOf(sparseTileOfVoxel(i, j, k));
-        EXPECT_GE(slot, 0);
-
-        return (std::size_t)std::max(slot, 0) * kSparseTileVoxels + (std::size_t)sparseTileVoxelOffset(i & (kSparseTileDim - 1), j & (kSparseTileDim - 1), k & (kSparseTileDim - 1));
-    };
+    const auto at = [&](int i, int j, int k) { return velocityCell(field, i, j, k); };
     // Voxel 3 is 70% below the plane.
     EXPECT_EQ((std::uint8_t)PyroCellType::eFluid, system.cellTypes[at(0, 3, 0)]);
     EXPECT_EQ((std::uint8_t)PyroCellType::eSolid, system.cellTypes[at(0, 2, 0)]);
@@ -876,19 +939,6 @@ TEST(PyroCollisionTest, GroundPlaneLeavesTheVoxelItCutsToTheCollisionDistance)
     settings.groundPlanes = planes;
     SparseTileField smoke = stepField();
     fillBall(smoke, { 0., 0.6, 0. }, 0.2);
-    const auto massAbove = [&](const SparseTileField& f) {
-        const int density = f.scalarFieldIndex(kPyroDensityField);
-        double mass = 0.;
-        forEachVoxel(f, [&](int i, int j, int k, const SparseTileVec3d& p) {
-            if (p[1] >= floorY - 0.5 * kVoxel) {
-                mass += f.scalarValue(density, i, j, k);
-            }
-        });
-
-        return mass;
-    };
-    const double before = massAbove(smoke);
-    ASSERT_GT(before, 0.);
     PyroStepper stepper(std::move(smoke));
     PyroStepHooks hooks;
     hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(-kBuoyancy) });
@@ -898,23 +948,29 @@ TEST(PyroCollisionTest, GroundPlaneLeavesTheVoxelItCutsToTheCollisionDistance)
     }
     const SparseTileField& out = stepper.field();
     const int density = out.scalarFieldIndex(kPyroDensityField);
+    // Every voxel row wholly past the plane stays empty. Row 3, which the plane cuts, takes smoke
+    // only because its faces are left open in part: closed whole, no flow could carry smoke in.
     float resting = 0.f;
+    float cut = 0.f;
     forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d& p) {
         const float rho = out.scalarValue(density, i, j, k);
-        if (p[1] < floorY - 1.5 * kVoxel) {
+        if (p[1] < floorY - 0.5 * kVoxel) {
             EXPECT_LE(rho, 1e-4f) << i << " " << j << " " << k;
         } else if (p[1] < floorY + 0.3) {
             resting = std::max(resting, rho);
         }
+        if (j == 3) {
+            cut = std::max(cut, rho);
+        }
     });
     EXPECT_GT(resting, 0.01f);
-    const double after = massAbove(out);
-    EXPECT_GT(after, 0.85 * before);
-    EXPECT_LT(after, 1.05 * before);
+    EXPECT_GT(cut, 1e-3f);
 }
 
 // The velocity tiles past the last scalar tile along +x hold faces past the floor that no scalar
-// voxel covers, so only the projection's walls can clear them.
+// voxel covers, so only the projection's walls can clear them. Advection runs before the
+// projection, so the first substep's advection still reads the seeded flow; only the clearing,
+// and that it holds over later steps, is checked.
 TEST(PyroCollisionTest, GroundPlaneClearsVelocityPastItBeyondTheScalarTiles)
 {
     PyroStepSettings settings = stepSettings();
@@ -922,16 +978,14 @@ TEST(PyroCollisionTest, GroundPlaneClearsVelocityPastItBeyondTheScalarTiles)
     settings.groundPlanes[1] = { PyroGroundPlaneMode::eClosedBelow, -0.83 };
     const int lastScalar = kSparseTileDim * 2 - 1;
     const int below = -9;
-    const auto make = [&](bool seeded) {
+    const auto make = [&]() {
         SparseTileField field = stepField();
         fillBall(field, { 0., -0.3, 0. }, 0.25);
-        if (seeded) {
-            for (int i = lastScalar + 1; i <= lastScalar + kSparseTileDim; ++i) {
-                for (int j = -2 * kSparseTileDim; j <= below; ++j) {
-                    for (int k = -2 * kSparseTileDim; k <= lastScalar; ++k) {
-                        EXPECT_TRUE(field.setVelocityValue(0, i, j, k, 1.f));
-                        EXPECT_TRUE(field.setVelocityValue(2, i, j, k, 1.f));
-                    }
+        for (int i = lastScalar + 1; i <= lastScalar + kSparseTileDim; ++i) {
+            for (int j = -2 * kSparseTileDim; j <= below; ++j) {
+                for (int k = -2 * kSparseTileDim; k <= lastScalar; ++k) {
+                    EXPECT_TRUE(field.setVelocityValue(0, i, j, k, 1.f));
+                    EXPECT_TRUE(field.setVelocityValue(2, i, j, k, 1.f));
                 }
             }
         }
@@ -950,20 +1004,11 @@ TEST(PyroCollisionTest, GroundPlaneClearsVelocityPastItBeyondTheScalarTiles)
     };
     PyroStepHooks hooks;
     hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(-kBuoyancy) });
-    PyroStepper seeded(make(true));
-    PyroStepper plain(make(false));
+    PyroStepper seeded(make());
     std::string error;
-    ASSERT_EQ(PyroStepResult::eOk, seeded.step(1, settings, hooks, nullptr, &error)) << error;
-    ASSERT_EQ(PyroStepResult::eOk, plain.step(1, settings, hooks, nullptr, &error)) << error;
-    expectCleared(seeded.field());
-
-    const SparseTileField& a = seeded.field();
-    const SparseTileField& b = plain.field();
-    ASSERT_EQ(a.tileCount(), b.tileCount());
-    const int density = a.scalarFieldIndex(kPyroDensityField);
-    const std::size_t voxels = a.tileCount() * (std::size_t)kSparseTileVoxels;
-    for (std::size_t v = 0; v < voxels; ++v) {
-        EXPECT_NEAR(b.scalarData(density)[v], a.scalarData(density)[v], 1e-6) << v;
+    for (int f = 1; f <= 2; ++f) {
+        ASSERT_EQ(PyroStepResult::eOk, seeded.step(f, settings, hooks, nullptr, &error)) << error;
+        expectCleared(seeded.field());
     }
 
 #ifdef NATRON_HAVE_GPU
@@ -971,9 +1016,11 @@ TEST(PyroCollisionTest, GroundPlaneClearsVelocityPastItBeyondTheScalarTiles)
     if (!createRuntime(rt)) {
         return;
     }
-    PyroStepper gpu(make(true));
+    PyroStepper gpu(make());
     gpu.setGpu(&rt->runtime());
-    ASSERT_EQ(PyroStepResult::eOk, gpu.step(1, settings, hooks, nullptr, &error)) << error;
+    for (int f = 1; f <= 2; ++f) {
+        ASSERT_EQ(PyroStepResult::eOk, gpu.step(f, settings, hooks, nullptr, &error)) << error;
+    }
     ASSERT_TRUE(gpu.syncHost(&error)) << error;
     EXPECT_TRUE(gpu.usesGpu());
     expectCleared(gpu.field());

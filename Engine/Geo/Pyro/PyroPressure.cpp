@@ -1364,6 +1364,23 @@ clamp01(float v)
     return std::isfinite(v) ? std::min(1.f, std::max(0.f, v)) : 0.f;
 }
 
+// Whether the lower a-face of cell index g along a joins the domain to a vacuum cell in a layer a
+// plane cuts; dc and dm say whether the cells above and below that face are in the domain.
+bool
+closesCutLayer(const PyroMultigridWalls& walls,
+               int a,
+               std::int64_t g,
+               bool dc,
+               bool dm)
+{
+    const std::size_t lo = static_cast<std::size_t>(2 * a);
+    const std::size_t hi = lo + 1;
+
+    return walls.enabled
+        && ((walls.closed[lo] && walls.cut[lo] && g == std::int64_t(walls.min[static_cast<std::size_t>(a)]) + 1 && dc && !dm)
+            || (walls.closed[hi] && walls.cut[hi] && g == std::int64_t(walls.max[static_cast<std::size_t>(a)]) - 1 && !dc && dm));
+}
+
 } // namespace
 
 PyroPressureSystem
@@ -1465,7 +1482,8 @@ pyroPressureSystem(const SparseTileField& field,
                         const bool dm = below >= 0 && domain[static_cast<std::size_t>(below)] != 0;
                         float w;
                         float fixed = 0.f;
-                        if (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])) {
+                        if (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])
+                            || closesCutLayer(walls, a, g[a], dc, dm)) {
                             w = 0.f;
                         } else if (!dc && !dm) {
                             w = 1.f;
@@ -1620,7 +1638,7 @@ PyroPressureSolver::project(SparseTileField& field,
                         const std::uint8_t tc = cellTypes[self];
                         if (tc == kVacuum && tm == kVacuum) {
                             // Between vacuum cells only a closed wall gives a face weight 0. Its
-                            // velocity is the wall's, so advection never reads flow from past it.
+                            // velocity is the wall's, so the next advection reads no flow from past it.
                             if (wa[self] == 0.f) {
                                 u[self] = fa[self];
                             }

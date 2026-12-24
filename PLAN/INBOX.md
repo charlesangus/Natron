@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 3 (run 51569432700, 017091e085): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond passed only on retry (MoonRay abort flake).
 
 ### 2026-12-24 — test-failure: M294 4K GPU dispatch hang on RTX 3060
 - type: test-failure

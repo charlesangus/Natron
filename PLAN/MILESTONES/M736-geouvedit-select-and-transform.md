@@ -37,10 +37,11 @@ Code (2026-12-03):
 ## Decisions
 
 - 2026-12-24 — Claimed stacked on M735 - UV View Display's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
+- 2026-12-24 — Topology change follows GeoEdit: a fingerprint mismatch skips all edits with a warning and keeps them saved, since vertex numbers no longer name the same corners. GeoUVEdit sits in the geometry Modify group with GeoUVProject/Flatten/Layout (there is no UV submenu). The interact writes through `getEditsKnob()` for labelled per-drag undo, as GeoEdit's viewport does.
 
 ## Phase 736.1: Node
 
-- [ ] M736.P1.T1 — GeoUVEdit node core
+- [x] M736.P1.T1 — GeoUVEdit node core (269651023e, milestone/m736-geouvedit-select-and-transform)
   - files: `Engine/Nodes/Geometry/GeoUVEdit.{h,cpp,reg.inc}` (new),
     `Engine/Nodes/Geometry/docs/GeoUVEdit.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVEdit_Test.cpp`
     (new)

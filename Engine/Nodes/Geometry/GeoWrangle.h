@@ -104,13 +104,17 @@ std::vector<std::string> geoWrangleCreateParameters(EffectInstance& effect,
 class GeoWrangleCookError {
 public:
     /**
-     * @brief True when the node's current snippet compiles or is blank; otherwise false with the
-     * message a cook would show. Runs on a worker thread.
+     * @brief True when the inputs it was made from compile or the snippet is blank; otherwise
+     * false with the message a cook would show. Runs on a worker thread, after the effect may be
+     * gone, so it holds copies of everything it reads.
      **/
-    typedef std::function<bool(std::string* message)> Recheck;
+    typedef std::function<bool(std::string* message)> Compile;
+
+    /** @brief Reads the node's snippet and parameters and returns their Compile. Main thread only. */
+    typedef std::function<Compile()> Capture;
 
     GeoWrangleCookError(EffectInstance* effect,
-                        const Recheck& recheck);
+                        const Capture& capture);
 
     /** @brief Shows message as the node's error and remembers the hash it describes. */
     void post(const std::string& message,
@@ -126,18 +130,24 @@ public:
 private:
     void takeBack();
     void startRecheck();
+    void finishRecheck(U64 hash,
+                       bool compiles,
+                       const std::string& message);
     void applyRecheck(U64 hash,
                       bool compiles,
                       const std::string& message);
 
     EffectInstance* const _effect;
-    const Recheck _recheck;
+    const Capture _capture;
     std::recursive_mutex _lock;
     std::string _text;
     U64 _hash = 0;
     bool _posted = false;
     bool _compile = false;
     std::atomic<bool> _refreshPending { false };
+    // Main thread only. One check runs at a time; a hash move during it asks for one more after.
+    bool _recheckRunning = false;
+    bool _recheckAgain = false;
 };
 
 inline constexpr InputSpec kGeoWrangleInputs[] = {
@@ -239,6 +249,9 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief The GeoWrangleCookError::Capture of this node. */
+    GeoWrangleCookError::Compile captureCompile() const;
 
     GeoAttribClassEnum runOver() const;
     std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,

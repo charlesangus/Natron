@@ -46,6 +46,8 @@ class QToolButton;
 
 NATRON_NAMESPACE_ENTER
 
+class KernelSourceDiagnoser;
+
 /**
  * @brief The editor a kernel-code string knob shows in its panel: a line-numbered monospace code
  * editor with the animation, dirty and read-only states a string knob widget carries.
@@ -97,16 +99,28 @@ public:
     void setCodeText(const QString& text);
 
     /**
-     * @brief Takes source's text as setCodeText() does and shows source's error mark instead of
-     * diagnosing the text again.
+     * @brief Takes source's text as setCodeText() does without diagnosing it, and shows source's
+     * error mark when source diagnosed that text.
      **/
     void mirrorText(const KernelCodeEdit& source);
 
     /**
-     * @brief Shows source's error mark when both editors hold the same text; does nothing
-     * otherwise.
+     * @brief Shows source's error mark when source diagnosed exactly the text this editor holds;
+     * does nothing otherwise. A diagnosis this editor has pending or running goes on.
      **/
     void copyDiagnosis(const KernelCodeEdit& source);
+
+    /**
+     * @brief Makes each editor show the mark the other one diagnoses, for two editors of one knob.
+     * The marks only ever flow from the editor that diagnosed to the other.
+     **/
+    static void shareDiagnoses(KernelCodeEdit& first,
+                               KernelCodeEdit& second);
+
+    /**
+     * @brief Diagnoses with diagnoser, held weakly, instead of the knob's node.
+     **/
+    void setDiagnoser(const std::shared_ptr<const KernelSourceDiagnoser>& diagnoser);
 
     /**
      * @brief Raises editingFinished() now when the user changed the text since the last commit.
@@ -239,10 +253,16 @@ Q_SIGNALS:
     void expandRequested();
 
     /**
-     * @brief Raised when a diagnosis changes what the editor marks. The status is
+     * @brief Raised when the status of the editor's mark changes. The status is
      * "Line L, column C: message", or empty when the code is clean.
      **/
     void diagnosticStatusChanged(const QString& status);
+
+    /**
+     * @brief Raised when the editor's own diagnosis of its current text lands, never for a mark
+     * copied from another editor.
+     **/
+    void diagnosisComputed();
 
     void explicitHeightChanged(int height);
 
@@ -274,6 +294,7 @@ private:
     void updateBracketMatch();
     void runDiagnosis();
     void applyDiagnosis(bool hasError, int line, int column, const QString& message);
+    void startDiagnosisTimer();
     void clearDiagnosis();
     void recomputeFindMatches();
     bool isFindKey(const QKeyEvent* e) const;
@@ -304,9 +325,12 @@ private:
     int _matchedBracket;
     int _matchedPartner;
     KnobWidgetDnDPtr _dnd;
-    std::weak_ptr<EffectInstance> _effect;
+    std::weak_ptr<const KernelSourceDiagnoser> _diagnoser;
     QTimer* _diagnosisTimer;
     quint64 _diagnosisGeneration;
+    // The text the current mark describes, valid while _hasDiagnosedText.
+    QString _diagnosedText;
+    bool _hasDiagnosedText;
     QTextCursor _errorRange;
     int _diagnosticLine;
     int _diagnosticColumn;

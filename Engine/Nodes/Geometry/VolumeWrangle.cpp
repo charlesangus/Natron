@@ -116,7 +116,7 @@ joined(const std::vector<std::string>& lines)
 
 VolumeWrangle::VolumeWrangle(NodePtr node)
     : NativeEffectBase(node)
-    , _cookError(this, [this](std::string* message) { return recheckSnippet(message); })
+    , _cookError(this, [this]() { return captureCompile(); })
 {
 }
 
@@ -463,13 +463,13 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
     return eStatusOK;
 }
 
-bool
-VolumeWrangle::recheckSnippet(std::string* message) const
+GeoWrangleCookError::Compile
+VolumeWrangle::captureCompile() const
 {
     KnobStringPtr snippetKnob = _snippet.lock();
     const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
     if (isBlank(snippet)) {
-        return true;
+        return [](std::string* /*message*/) { return true; };
     }
     std::vector<GeoVolumeKernelLayout> layouts;
     {
@@ -477,16 +477,31 @@ VolumeWrangle::recheckSnippet(std::string* message) const
         layouts = _cookedLayouts;
     }
     const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
-    for (const GeoVolumeKernelLayout& layout : layouts) {
-        const std::shared_ptr<const Compiled> compiled = compile(snippet, layout, parameters);
-        if (!compiled->program) {
-            *message = compileErrorText(compiled->error);
+    KernelCompileError error;
+    if (!layouts.empty() && !geoWrangleCheckParameterNames(*this, snippet, parameters, &error)) {
+        const std::string text = compileErrorText(error);
+
+        return [text](std::string* message) {
+            *message = text;
 
             return false;
-        }
+        };
     }
 
-    return true;
+    return [snippet, layouts, parameters](std::string* message) {
+        for (const GeoVolumeKernelLayout& layout : layouts) {
+            const GeoVolumeKernelBinding binding(layout, &parameters);
+            KernelProgram program;
+            KernelCompileError compileError;
+            if (!kernelCompile(snippet, binding, program, compileError)) {
+                *message = compileErrorText(compileError);
+
+                return false;
+            }
+        }
+
+        return true;
+    };
 }
 
 void

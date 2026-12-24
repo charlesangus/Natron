@@ -690,6 +690,7 @@ KnobGuiString::onKernelExpandRequested()
     NodePtr node = getNode();
     _kernelWindow->setWindowTitle(QString::fromUtf8(node ? node->getLabel_mt_safe().c_str() : "") + QLatin1String(": ") + QString::fromUtf8(knob->getLabel().c_str()));
     popout->setCodeText(_kernelEdit->toPlainText());
+    popout->copyDiagnosis(*_kernelEdit);
     syncKernelWindowState();
     if (!_kernelMirrorTimer) {
         // Copying the whole text on every keystroke would cost the length of the code per key.
@@ -705,12 +706,7 @@ KnobGuiString::onKernelExpandRequested()
         queueKernelMirror(popout);
     });
     // Each editor diagnoses only what is typed in it; the other one shows the same mark.
-    QObject::connect(_kernelEdit, &KernelCodeEdit::diagnosticStatusChanged, popout, [this, popout]() {
-        popout->copyDiagnosis(*_kernelEdit);
-    });
-    QObject::connect(popout, &KernelCodeEdit::diagnosticStatusChanged, this, [this, popout]() {
-        _kernelEdit->copyDiagnosis(*popout);
-    });
+    KernelCodeEdit::shareDiagnoses(*_kernelEdit, *popout);
     QObject::connect(_kernelEdit, &KernelCodeEdit::focusEntered, popout, [this]() { flushKernelMirror(); });
     QObject::connect(popout, &KernelCodeEdit::focusEntered, this, [this]() { flushKernelMirror(); });
     QObject::connect(popout, &KernelCodeEdit::editingFinished, this, [this, popout]() {

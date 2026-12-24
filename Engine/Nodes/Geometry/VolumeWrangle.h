@@ -127,8 +127,8 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
-    /** @brief As GeoWrangleCookError::Recheck, against the runs of the last cook. */
-    bool recheckSnippet(std::string* message) const;
+    /** @brief The GeoWrangleCookError::Capture of this node, against the runs of the last cook. */
+    GeoWrangleCookError::Compile captureCompile() const;
 
     GeoVolumeKernelSelection selection() const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,

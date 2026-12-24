@@ -253,6 +253,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _dnd(KnobWidgetDnD::create(knob, 0, this))
     , _diagnosisTimer(new QTimer(this))
     , _diagnosisGeneration(0)
+    , _hasDiagnosedText(false)
     , _diagnosticLine(0)
     , _diagnosticColumn(0)
     , _findCaseSensitive(false)
@@ -272,8 +273,8 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
         ++_diagnosisGeneration;
         if (_mirroring) {
             _diagnosisTimer->stop();
-        } else if (!_effect.expired() && !isReadOnly()) {
-            _diagnosisTimer->start();
+        } else {
+            startDiagnosisTimer();
         }
     });
     _diagnosisTimer->setSingleShot(true);
@@ -283,8 +284,9 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     });
     if (knob) {
         if (KnobIPtr k = knob->getKnob()) {
-            if (EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder())) {
-                _effect = effect->shared_from_this();
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder());
+            if (const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(effect)) {
+                _diagnoser = std::shared_ptr<const KernelSourceDiagnoser>(effect->shared_from_this(), diagnoser);
             }
         }
     }
@@ -821,9 +823,10 @@ KernelCodeEdit::setReadOnlyNatron(bool ro)
         if (ro) {
             _diagnosisTimer->stop();
             ++_diagnosisGeneration;
+            _hasDiagnosedText = false;
             clearDiagnosis();
-        } else if (!_effect.expired()) {
-            _diagnosisTimer->start();
+        } else {
+            startDiagnosisTimer();
         }
         highlightCurrentLine();
         updateBracketMatch();
@@ -837,32 +840,33 @@ KernelCodeEdit::runDiagnosis()
     if (isReadOnly()) {
         return;
     }
-    std::shared_ptr<EffectInstance> effect = _effect.lock();
-    if (!effect) {
+    if (_diagnoser.expired()) {
         return;
     }
     const quint64 generation = ++_diagnosisGeneration;
-    const std::string source = toPlainText().toStdString();
+    const QString text = toPlainText();
+    const std::string source = text.toStdString();
     struct Result {
         bool clean;
         KernelCompileError error;
     };
     QFutureWatcher<Result>* watcher = new QFutureWatcher<Result>(this);
-    QObject::connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, generation]() {
+    QObject::connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, generation, text]() {
         const Result result = watcher->result();
         watcher->deleteLater();
         if (generation == _diagnosisGeneration) {
+            _diagnosedText = text;
+            _hasDiagnosedText = true;
             applyDiagnosis(!result.clean, result.error.line, result.error.column, QString::fromStdString(result.error.message));
+            Q_EMIT diagnosisComputed();
         }
     });
-    const std::weak_ptr<EffectInstance> weak = _effect;
+    const std::weak_ptr<const KernelSourceDiagnoser> weak = _diagnoser;
     watcher->setFuture(QtConcurrent::run([weak, source]() {
         Result result;
         result.clean = true;
-        if (std::shared_ptr<EffectInstance> locked = weak.lock()) {
-            if (const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(locked.get())) {
-                result.clean = diagnoser->diagnoseKernelSource(source, result.error);
-            }
+        if (const std::shared_ptr<const KernelSourceDiagnoser> diagnoser = weak.lock()) {
+            result.clean = diagnoser->diagnoseKernelSource(source, result.error);
         }
         return result;
     }));
@@ -894,6 +898,7 @@ KernelCodeEdit::applyDiagnosis(bool hasError,
 
         return;
     }
+    const QString previousStatus = _diagnosticStatus;
     _diagnosticLine = line;
     _diagnosticColumn = column;
     QTextDocument* doc = document();
@@ -925,7 +930,24 @@ KernelCodeEdit::applyDiagnosis(bool hasError,
     highlightCurrentLine();
     updateBracketMatch();
     updateLineNumberGutter();
-    Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+    if (_diagnosticStatus != previousStatus) {
+        Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+    }
+}
+
+void
+KernelCodeEdit::startDiagnosisTimer()
+{
+    if (!_diagnoser.expired() && !isReadOnly()) {
+        _diagnosisTimer->start();
+    }
+}
+
+void
+KernelCodeEdit::setDiagnoser(const std::shared_ptr<const KernelSourceDiagnoser>& diagnoser)
+{
+    _diagnoser = diagnoser;
+    startDiagnosisTimer();
 }
 
 void
@@ -1005,16 +1027,27 @@ KernelCodeEdit::mirrorText(const KernelCodeEdit& source)
 void
 KernelCodeEdit::copyDiagnosis(const KernelCodeEdit& source)
 {
-    if (toPlainText() != source.toPlainText()) {
+    // A mark made for any other text would land on the wrong characters.
+    if (!source._hasDiagnosedText || (source._diagnosedText != toPlainText())) {
         return;
     }
-    _diagnosisTimer->stop();
-    ++_diagnosisGeneration;
+    _diagnosedText = source._diagnosedText;
+    _hasDiagnosedText = true;
     if (source._diagnosticStatus.isEmpty()) {
         clearDiagnosis();
     } else {
         applyDiagnosis(true, source._diagnosticLine, source._diagnosticColumn, source._diagnosticMessage);
     }
+}
+
+void
+KernelCodeEdit::shareDiagnoses(KernelCodeEdit& first,
+                               KernelCodeEdit& second)
+{
+    KernelCodeEdit* const a = &first;
+    KernelCodeEdit* const b = &second;
+    QObject::connect(a, &KernelCodeEdit::diagnosisComputed, b, [a, b]() { b->copyDiagnosis(*a); });
+    QObject::connect(b, &KernelCodeEdit::diagnosisComputed, a, [a, b]() { a->copyDiagnosis(*b); });
 }
 
 void

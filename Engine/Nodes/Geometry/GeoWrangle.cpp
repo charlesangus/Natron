@@ -283,16 +283,7 @@ geoWrangleReadParameters(const KnobHolder& holder,
 
 GeoWrangle::GeoWrangle(NodePtr node)
     : NativeEffectBase(node)
-    , _cookError(this, [this](std::string* message) {
-        KernelSetup setup;
-        const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(getCurrentTime(), ViewIdx(0), &setup);
-        if (compiled->program || setup.blank) {
-            return true;
-        }
-        *message = setup.compileError;
-
-        return false;
-    })
+    , _cookError(this, [this]() { return captureCompile(); })
 {
 }
 
@@ -540,10 +531,44 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     return eStatusOK;
 }
 
+GeoWrangleCookError::Compile
+GeoWrangle::captureCompile() const
+{
+    KnobStringPtr snippetKnob = _snippet.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    if (isBlank(snippet)) {
+        return [](std::string* /*message*/) { return true; };
+    }
+    const GeoAttribClassEnum cls = runOver();
+    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    KernelCompileError error;
+    if (!geoWrangleCheckParameterNames(*this, snippet, parameters, &error)) {
+        const std::string text = GeoKernelCook::compileErrorText(error);
+
+        return [text](std::string* message) {
+            *message = text;
+
+            return false;
+        };
+    }
+
+    return [snippet, cls, parameters](std::string* message) {
+        const GeoKernelBinding binding(cls, &parameters);
+        KernelProgram program;
+        KernelCompileError compileError;
+        if (kernelCompile(snippet, binding, program, compileError)) {
+            return true;
+        }
+        *message = GeoKernelCook::compileErrorText(compileError);
+
+        return false;
+    };
+}
+
 GeoWrangleCookError::GeoWrangleCookError(EffectInstance* effect,
-                                         const Recheck& recheck)
+                                         const Capture& capture)
     : _effect(effect)
-    , _recheck(recheck)
+    , _capture(capture)
 {
 }
 
@@ -627,6 +652,11 @@ GeoWrangleCookError::onNodeHashChanged()
 void
 GeoWrangleCookError::startRecheck()
 {
+    if (_recheckRunning) {
+        _recheckAgain = true;
+
+        return;
+    }
     const NodePtr node = _effect->getNode();
     const AppInstancePtr app = _effect->getApp();
     if (!node || !node->isActivated() || node->isBeingDestroyed() || !app || app->isQuitRequested()) {
@@ -642,24 +672,37 @@ GeoWrangleCookError::startRecheck()
             return;
         }
     }
-    // A compile of a long snippet would stall the interface, so it runs on a worker.
+    // Read here, next to the hash: edits land on this thread, so the two describe the same state.
+    const Compile compile = _capture();
+    _recheckRunning = true;
+    // A compile of a long snippet would stall the interface, so it runs on a worker, which holds
+    // the effect only weakly so that its last reference never drops off the main thread.
     const std::weak_ptr<EffectInstance> weakEffect = _effect->shared_from_this();
-    (void)QtConcurrent::run([weakEffect, this, current]() {
-        const EffectInstancePtr effect = weakEffect.lock();
-        if (!effect) {
-            return;
-        }
+    (void)QtConcurrent::run([weakEffect, this, current, compile]() {
         std::string message;
-        const bool compiles = _recheck(&message);
+        const bool compiles = compile(&message);
         QCoreApplication* const application = QCoreApplication::instance();
         if (!application) {
             return;
         }
         QMetaObject::invokeMethod(application, [weakEffect, this, current, compiles, message]() {
             if (const EffectInstancePtr owner = weakEffect.lock()) {
-                applyRecheck(current, compiles, message);
+                finishRecheck(current, compiles, message);
             } }, Qt::QueuedConnection);
     });
+}
+
+void
+GeoWrangleCookError::finishRecheck(U64 hash,
+                                   bool compiles,
+                                   const std::string& message)
+{
+    _recheckRunning = false;
+    applyRecheck(hash, compiles, message);
+    if (_recheckAgain) {
+        _recheckAgain = false;
+        startRecheck();
+    }
 }
 
 void

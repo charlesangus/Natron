@@ -35,7 +35,11 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QString>
+#include <QThread>
+#include <QThreadPool>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -102,6 +106,35 @@ detailFloat(const GeoDetail& detail,
     const GeoAttribute* a = detail.findAttribute(eGeoAttribClassDetail, name);
 
     return a ? a->get<float>(0, 0) : NAN;
+}
+
+// Runs the event loop until done() holds or ten seconds pass, for the checks a hash move queues
+// on the main thread and the compiles it hands to a worker.
+template <typename Done>
+bool
+waitFor(Done done)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > 10000) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+
+    return true;
+}
+
+QString
+nodeMessage(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return message;
 }
 
 } // namespace
@@ -358,6 +391,50 @@ TEST_F(GeoWrangleTest, ACompileErrorReportsLineAndColumnOnTheNode)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
     ASSERT_TRUE(result != NULL);
     EXPECT_FALSE(node->hasPersistentMessage());
+}
+
+TEST_F(GeoWrangleTest, AnUndoBackToACachedGoodSnippetClearsTheCompileError)
+{
+    NodePtr node = wrangle(_cube, "@P.z *= 2;");
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+    setString(node, kGeoWrangleParamSnippet, "@P.z *= 2;\n@P.y = missing;");
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(node, 1., &result, &error));
+    ASSERT_TRUE(node->hasPersistentMessage());
+
+    // The cache would serve the good snippet without a cook, so only the re-check clears it.
+    setString(node, kGeoWrangleParamSnippet, "@P.z *= 2;");
+    (void)node->getHashValue();
+    EXPECT_TRUE(waitFor([&node]() { return !node->hasPersistentMessage(); })) << nodeMessage(node).toStdString();
+}
+
+TEST_F(GeoWrangleTest, ARecheckShowsTheErrorOfTheLatestSnippet)
+{
+    NodePtr node = wrangle(_cube, "@P.y = missing;");
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(node, 1., &result, &error));
+    ASSERT_NE(-1, nodeMessage(node).indexOf(QString::fromUtf8("missing")));
+
+    setString(node, kGeoWrangleParamSnippet, "@P.y = missingFirst;");
+    (void)node->getHashValue();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    setString(node, kGeoWrangleParamSnippet, "@P.y = missingSecond;");
+    (void)node->getHashValue();
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    setString(node, kGeoWrangleParamSnippet, "@P.y = missingLatest;");
+    (void)node->getHashValue();
+    EXPECT_TRUE(waitFor([&node]() { return nodeMessage(node).indexOf(QString::fromUtf8("missingLatest")) != -1; })) << nodeMessage(node).toStdString();
+
+    // A verdict for an earlier snippet that lands late must not replace it.
+    QThreadPool::globalInstance()->waitForDone(10000);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    EXPECT_NE(-1, nodeMessage(node).indexOf(QString::fromUtf8("missingLatest"))) << nodeMessage(node).toStdString();
 }
 
 TEST_F(GeoWrangleTest, TheSecondInputIsReadable)

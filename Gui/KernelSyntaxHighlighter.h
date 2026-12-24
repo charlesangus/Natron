@@ -83,7 +83,6 @@ public:
 
     void setFormats(const KernelHighlightFormats& formats);
 
-    /// True when the highlighter left block ending inside a /* */ comment.
     static bool endsInComment(const QTextBlock& block);
 
 protected:

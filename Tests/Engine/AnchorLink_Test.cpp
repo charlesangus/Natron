@@ -468,7 +468,7 @@ TEST_F(AnchorLinkTest, ASourceWithAFileIsNamedAfterTheFileStem)
 {
     NodePtr reader = createWorkingSpaceRead(std::string(NATRON_TESTS_FIXTURES_DIR "/flat-rgba-only.exr"));
     ASSERT_NE(reader, nullptr);
-    EXPECT_EQ(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly("flat-rgba-only"), Anchor::suggestName(reader));
+    EXPECT_EQ(NATRON_NAMESPACE::NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly("flat-rgba-only"), Anchor::suggestName(reader));
 }
 
 TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)

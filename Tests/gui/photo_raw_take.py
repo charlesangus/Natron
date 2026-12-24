@@ -5,11 +5,11 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_raw_t
 Asserts, with two copies of the CR2 fixture imported into a new catalog:
   - double-clicking the first raw tile creates and opens its main take, whose graph has exactly one
     each of Read, RawPrepare, RawTemperature, RawHighlights, RawDemosaic, DenoiseProfiled, Switch,
-    RawInputColor, RawColorCalibration, Write, StillsCrop, RenderOutput and Viewer, all with their
+    RawInputColor, RawColorCalibration, Write, StillsCrop, StillsOrient, RenderOutput and Viewer, all with their
     default script names, and at most one RawNeuralDenoise (none leaves the Switch's input 2 empty);
   - the wiring Read > RawPrepare > RawTemperature > RawHighlights > RawDemosaic > Switch
     (input 0 straight, 1 through DenoiseProfiled, 2 through RawNeuralDenoise from RawHighlights) >
-    RawInputColor > RawColorCalibration > Write > StillsCrop > RenderOutput > Viewer;
+    RawInputColor > RawColorCalibration > Write > StillsCrop > StillsOrient > RenderOutput > Viewer;
   - the crop has Sets Project Format off;
   - the Switch's which is 0; the Write has Read Back on, its file is <image>.v001.develop.exr and its
     Render button is enabled;
@@ -213,7 +213,8 @@ try:
 
         gt.section("nodes")
         for plugin_id in ("Read", "RawPrepare", "RawTemperature", "RawHighlights", "RawDemosaic", "DenoiseProfiled",
-                          "Switch", "RawInputColor", "RawColorCalibration", "Write", "StillsCrop", "RenderOutput", "Viewer"):
+                          "Switch", "RawInputColor", "RawColorCalibration", "Write", "StillsCrop", "StillsOrient", "RenderOutput",
+                          "Viewer"):
             found = nodes_of(plugin_id)
             check(len(found) == 1, "exactly one %s (%r)" % (plugin_id, [n.getScriptName() for n in found]))
         neural_nodes = nodes_of("RawNeuralDenoise")
@@ -240,10 +241,11 @@ try:
         calibration = only("RawColorCalibration")
         bake = only("Write")
         crop = only("StillsCrop")
+        orient = only("StillsOrient")
         render_output = only("RenderOutput")
         viewer = only("Viewer")
         require(None not in (read, prepare, temperature, highlights, demosaic, profiled, denoise, input_color,
-                             calibration, bake, crop, render_output, viewer), "every node of the graph is found")
+                             calibration, bake, crop, orient, render_output, viewer), "every node of the graph is found")
         check(name(crop) not in ("crop",) and name(denoise) != "denoise" and name(bake) != "developBake",
               "the take's nodes keep their default names (%r, %r, %r)" % (name(crop), name(denoise), name(bake)))
 
@@ -261,7 +263,8 @@ try:
             ("RawColorCalibration reads RawInputColor", input_name(calibration, 0), name(input_color)),
             ("the bake Write reads RawColorCalibration", input_name(bake, 0), name(calibration)),
             ("the crop reads the bake Write", input_name(crop, 0), name(bake)),
-            ("RenderOutput reads the crop", input_name(render_output, 0), name(crop)),
+            ("StillsOrient reads the crop", input_name(orient, 0), name(crop)),
+            ("RenderOutput reads StillsOrient", input_name(render_output, 0), name(orient)),
             ("the Viewer reads RenderOutput", input_name(viewer, 0), name(render_output)),
         ]
         for label, actual, expected in wiring:

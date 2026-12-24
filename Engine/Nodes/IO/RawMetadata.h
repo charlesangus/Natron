@@ -81,6 +81,8 @@
 #define kExifMetadataFocalLength "exif/FocalLength"
 #define kExifMetadataFNumber "exif/FNumber"
 #define kExifMetadataSubjectDistance "exif/SubjectDistance"
+// The EXIF orientation, 1 to 8. The Read never applies it to the pixels.
+#define kExifMetadataOrientation "exif/Orientation"
 
 #define kRawCfaPatternNone "none"
 #define kRawStageRaw "raw"

@@ -293,6 +293,16 @@ namespace {
         setNumber(rawspeed::TiffTag::FOCALLENGTH, kExifMetadataFocalLength);
         setNumber(rawspeed::TiffTag::FNUMBER, kExifMetadataFNumber);
         setNumber(rawspeed::TiffTag::SUBJECTDISTANCE, kExifMetadataSubjectDistance);
+        try {
+            const rawspeed::TiffEntry* entry = root->getEntryRecursive(rawspeed::TiffTag::ORIENTATION);
+            if (entry && entry->isInt() && entry->count >= 1) {
+                const std::uint32_t value = entry->getU32();
+                if (value >= 1 && value <= 8) {
+                    metadata->setInt(kExifMetadataOrientation, (int)value);
+                }
+            }
+        } catch (const std::exception&) {
+        }
     }
 
     // rawspeed parses a makernote into a TiffRootIFD under the IFD holding the MakerNote tag. A

@@ -500,7 +500,7 @@ GuiPrivate::createPhotoLibraryPanelGui()
 {
     _photoLibraryPanel = new PhotoLibraryPanel(_gui);
     _photoLibraryPanel->setScriptName("photoLibrary");
-    _photoLibraryPanel->setLabel(tr("Library").toStdString());
+    _photoLibraryPanel->setLabel(tr("Stills Library").toStdString());
     _photoLibraryPanel->setVisible(false);
     _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
 }

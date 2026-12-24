@@ -77,6 +77,7 @@
 #include "Engine/Nodes/Raw/RawPrepare.h"
 #include "Engine/Nodes/Raw/RawTemperature.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
+#include "Engine/Nodes/Transform/StillsOrient.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
@@ -419,7 +420,10 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
     EXPECT_NE(std::string("crop"), crop->getScriptName());
     EXPECT_EQ(reads.front(), crop->getInput(0));
-    EXPECT_EQ(crop, output->getInput(0));
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSORIENT).size());
+    const NodePtr orient = nodesOf(PLUGINID_NATRON_STILLSORIENT).front();
+    EXPECT_EQ(crop, orient->getInput(0));
+    EXPECT_EQ(orient, output->getInput(0));
     KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
     ASSERT_TRUE(setsFormat != nullptr);
     EXPECT_FALSE(setsFormat->getValue());
@@ -572,6 +576,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
         PLUGINID_NATRON_RAWCOLORCALIBRATION,
         PLUGINID_NATRON_WRITE,
         PLUGINID_NATRON_STILLSCROP,
+        PLUGINID_NATRON_STILLSORIENT,
         PLUGINID_NATRON_RENDEROUTPUT,
         PLUGINID_NATRON_VIEWER,
     };
@@ -594,6 +599,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     const NodePtr calibration = nodesOf(PLUGINID_NATRON_RAWCOLORCALIBRATION).front();
     const NodePtr bake = nodesOf(PLUGINID_NATRON_WRITE).front();
     const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    const NodePtr orient = nodesOf(PLUGINID_NATRON_STILLSORIENT).front();
     const NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
     const NodePtr viewer = nodesOf(PLUGINID_NATRON_VIEWER).front();
 
@@ -610,7 +616,8 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     EXPECT_EQ(inputColor, calibration->getInput(0));
     EXPECT_EQ(calibration, bake->getInput(0));
     EXPECT_EQ(bake, crop->getInput(0));
-    EXPECT_EQ(crop, output->getInput(0));
+    EXPECT_EQ(crop, orient->getInput(0));
+    EXPECT_EQ(orient, output->getInput(0));
     EXPECT_EQ(output, viewer->getInput(0));
 
     EXPECT_NE(std::string("crop"), crop->getScriptName());

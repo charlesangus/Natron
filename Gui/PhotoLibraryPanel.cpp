@@ -869,7 +869,7 @@ PhotoLibraryPanel::Implementation::buildUi()
     bar->setContentsMargins(4, 0, 4, 2);
     QToolButton* menuButton = new QToolButton(panel);
     menuButton->setObjectName(QStringLiteral("photoLibraryMenuButton"));
-    menuButton->setText(tr("Library"));
+    menuButton->setText(tr("Stills Library"));
     menuButton->setToolTip(tr("Catalog, import, metadata, export, take and develop actions"));
     menuButton->setPopupMode(QToolButton::InstantPopup);
     menuButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -907,6 +907,7 @@ PhotoLibraryPanel::Implementation::buildUi()
     bar->addWidget(sizeLabel);
     bar->addWidget(tileSize);
     exportQueue = new PhotoExportQueue(gui, panel);
+    QObject::connect(exportQueue, &PhotoExportQueue::runningChanged, model, &PhotoLibraryModel::setExportRunning);
     outer->addWidget(exportQueue);
     outer->addLayout(bar);
     QObject::connect(exportButton, &QPushButton::clicked, panel, [this]() { exportSelection(); });

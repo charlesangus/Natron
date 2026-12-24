@@ -727,7 +727,7 @@ Settings::initializeKnobsProjectSetup()
     _projectsPage->addKnob(_photoDefaultTemplate);
     _photoBackgroundThumbnails = AppManager::createKnob<KnobBool>(this, tr("Photo Background Thumbnails"));
     _photoBackgroundThumbnails->setName("photoBackgroundThumbnails");
-    _photoBackgroundThumbnails->setHintToolTip(tr("If checked, the Photo Library renders the thumbnails of takes that have none in the "
+    _photoBackgroundThumbnails->setHintToolTip(tr("If checked, the Stills Library renders the thumbnails of takes that have none in the "
                                                   "background, on one low-priority process, and pauses while a viewer renders. "
                                                   "Otherwise only the tiles on screen are rendered."));
     _projectsPage->addKnob(_photoBackgroundThumbnails);

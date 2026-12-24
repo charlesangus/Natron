@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Raw/RawDevelop.h"
 #include "Engine/Nodes/Raw/RawNeuralDenoise.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
+#include "Engine/Nodes/Transform/StillsOrient.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Project.h"
@@ -606,6 +607,11 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         return "Cannot create the crop of the take";
     }
 
+    const NodePtr orient = createGraphNode(app, PLUGINID_NATRON_STILLSORIENT);
+    if (!orient || !orient->connectInput(crop, 0)) {
+        return "Cannot create the orientation of the take";
+    }
+
     CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
     NodePtr output = app->createNode(outArgs);
     CreateNodeArgs viewerArgs(PLUGINID_NATRON_VIEWER, project);
@@ -613,7 +619,7 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     if (!output || !viewer) {
         return "Cannot create the default take graph";
     }
-    if (!output->connectInput(crop, 0) || !viewer->connectInput(output, 0)) {
+    if (!output->connectInput(orient, 0) || !viewer->connectInput(output, 0)) {
         return "Cannot connect the default take graph";
     }
 
@@ -623,6 +629,7 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         column = { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, rawNodes.denoise, chain.inputColor, chain.colorCalibration, rawNodes.bake };
     }
     column.push_back(crop);
+    column.push_back(orient);
     column.push_back(output);
     column.push_back(viewer);
     layoutTakeGraph(read, column, raw ? &rawNodes : nullptr);

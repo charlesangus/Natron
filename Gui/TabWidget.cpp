@@ -457,7 +457,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
-    menu.addAction(tr("Library here"), this, SLOT(movePhotoLibraryHere()));
+    menu.addAction(tr("Stills Library here"), this, SLOT(movePhotoLibraryHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();

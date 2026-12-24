@@ -359,6 +359,14 @@ TEST(GeoAttribDeleteTest, NamingPositionExplicitlyIsReported)
     const Result kept = run(input, keep);
     EXPECT_FALSE(kept.namedPosition);
     EXPECT_EQ((std::vector<std::string> { "P" }), attributeNames(kept.detail, eGeoAttribClassPoint));
+
+    GeoAttribDeleteParams excluded = withPattern(eGeoAttribClassPoint, "* ^P");
+    excluded.deleteNonSelected = true;
+    EXPECT_TRUE(run(input, excluded).namedPosition);
+
+    GeoAttribDeleteParams blank;
+    blank.deleteNonSelected = true;
+    EXPECT_FALSE(run(input, blank).namedPosition);
 }
 
 TEST(GeoAttribDeleteTest, PrependReferenceAddsTheReferenceNames)
@@ -573,6 +581,46 @@ TEST_F(GeoAttribDeleteNodeTest, NamingPositionPostsAnInfoMessage)
     point->setValue(std::string());
     ASSERT_TRUE(pull(_delete) != NULL);
     EXPECT_EQ(std::string(), persistentMessage());
+
+    point->setValue(std::string("P"));
+    ASSERT_TRUE(pull(_delete) != NULL);
+    EXPECT_FALSE(persistentMessage().empty());
+}
+
+TEST_F(GeoAttribDeleteNodeTest, ExcludingPositionWithDeleteNonSelectedPostsAnInfoMessage)
+{
+    const KnobStringPtr point = stringKnob(kGeoAttribDeleteParamPointAttributes);
+    const KnobBoolPtr nonSelected = boolKnob(kGeoAttribDeleteParamDeleteNonSelected);
+    ASSERT_TRUE(point != NULL);
+    ASSERT_TRUE(nonSelected != NULL);
+    nonSelected->setValue(true);
+    point->setValue(std::string("* ^P"));
+    EXPECT_FALSE(persistentMessage().empty());
+
+    point->setValue(std::string("*"));
+    EXPECT_EQ(std::string(), persistentMessage());
+}
+
+TEST_F(GeoAttribDeleteNodeTest, NoInputGivesNoGeometry)
+{
+    disconnectNodes(_source, _delete, true);
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    ParallelRenderArgsSetter frameRenderArgs(1.,
+                                             ViewIdx(0),
+                                             true /*isRenderUserInteraction*/,
+                                             false /*isSequential*/,
+                                             abortInfo,
+                                             _delete,
+                                             0 /*textureIndex*/,
+                                             getApp()->getTimeLine().get(),
+                                             NodePtr(),
+                                             false /*isAnalysis*/,
+                                             false /*draftMode*/,
+                                             RenderStatsPtr());
+    GeoDetailConstPtr detail;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = _delete->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(1., ViewIdx(0), false /*byPassCache*/), &detail, &error);
+    EXPECT_TRUE(detail == NULL || code != EffectInstance::eRenderRoIRetCodeOk);
 }
 
 TEST_F(GeoAttribDeleteNodeTest, PrependReferenceReadsTheReferenceInput)
@@ -595,4 +643,28 @@ TEST_F(GeoAttribDeleteNodeTest, PrependReferenceReadsTheReferenceInput)
     ASSERT_EQ(1u, output->attributeCount(eGeoAttribClassPoint));
     EXPECT_EQ(std::string(GeoDetail::kPositionName), output->attribute(eGeoAttribClassPoint, 0).name());
     EXPECT_EQ(std::string(), persistentMessage());
+
+    prepend->setValue(false);
+    const GeoDetailConstPtr restored = pull(_delete);
+    ASSERT_TRUE(restored != NULL);
+    EXPECT_EQ(input->contentHash(), restored->contentHash());
+
+    NodePtr trimmed = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOATTRIBDELETE));
+    ASSERT_TRUE(trimmed != NULL);
+    connectNodes(_source, trimmed, 0, true);
+    const KnobStringPtr trimmedVertex = std::dynamic_pointer_cast<KnobString>(trimmed->getKnobByName(kGeoAttribDeleteParamVertexAttributes));
+    ASSERT_TRUE(trimmedVertex != NULL);
+    disconnectNodes(_reference, _delete, true);
+    connectNodes(trimmed, _delete, 1, true);
+
+    prepend->setValue(true);
+    const GeoDetailConstPtr full = pull(_delete);
+    ASSERT_TRUE(full != NULL);
+    trimmedVertex->setValue(std::string("*"));
+    const GeoDetailConstPtr fewer = pull(_delete);
+    ASSERT_TRUE(fewer != NULL);
+    EXPECT_NE(full->contentHash(), fewer->contentHash());
+
+    appPTR->removeAllCacheEntriesForHolder(trimmed.get(), true);
+    trimmed->destroyNode(false, false);
 }

@@ -98,9 +98,16 @@ public:
                                         const GeoDetail* reference);
 
     /**
+     * @brief True when the typed point pattern names P explicitly and would delete it: a P term
+     * that selects it, or with deleteNonSelected a ^P term that leaves it unselected. The
+     * reference never changes this.
+     **/
+    static bool namesPosition(const GeoAttribDeleteParams& params);
+
+    /**
      * @brief Removes the selected attributes (or, with deleteNonSelected, the others) and returns
      * the names removed per class, in creation order. @p reference may be null. @p namedPosition,
-     * when given, is set when the typed point pattern names P on its own and would have deleted it.
+     * when given, is set to namesPosition(params).
      **/
     static std::array<std::vector<std::string>, kGeoAttribClassCount> deleteAttributes(GeoDetailBuilder& builder,
                                                                                        const GeoAttribDeleteParams& params,
@@ -110,6 +117,12 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual FramesNeededMap getFramesNeeded(double time,
                                             ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
@@ -118,6 +131,8 @@ private:
 
     GeoAttribDeleteParams readParams(double time,
                                      ViewSpec view) const;
+    void updatePositionMessage(double time,
+                               ViewSpec view);
 
     KnobBoolWPtr _prependReference;
     KnobBoolWPtr _deleteNonSelected;

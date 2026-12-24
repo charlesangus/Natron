@@ -90,6 +90,21 @@ GeoAttribDelete::effectivePattern(const GeoAttribDeleteParams& params,
     return pattern + typed;
 }
 
+bool
+GeoAttribDelete::namesPosition(const GeoAttribDeleteParams& params)
+{
+    const std::string& typed = params.patterns[std::size_t(eGeoAttribClassPoint)];
+    const std::vector<std::string> terms = GeoAttribOps::splitNames(typed);
+    const bool selectsPosition = geoNameMatchesPattern(typed, GeoDetail::kPositionName);
+    if (params.deleteNonSelected) {
+        const std::string excluded = std::string("^") + GeoDetail::kPositionName;
+
+        return std::find(terms.begin(), terms.end(), excluded) != terms.end() && !selectsPosition;
+    }
+
+    return std::find(terms.begin(), terms.end(), GeoDetail::kPositionName) != terms.end() && selectsPosition;
+}
+
 std::array<std::vector<std::string>, kGeoAttribClassCount>
 GeoAttribDelete::deleteAttributes(GeoDetailBuilder& builder,
                                   const GeoAttribDeleteParams& params,
@@ -119,10 +134,8 @@ GeoAttribDelete::deleteAttributes(GeoDetailBuilder& builder,
         }
     }
 
-    if (namedPosition && !params.deleteNonSelected) {
-        const std::vector<std::string> terms = GeoAttribOps::splitNames(params.patterns[std::size_t(eGeoAttribClassPoint)]);
-        const bool named = std::find(terms.begin(), terms.end(), GeoDetail::kPositionName) != terms.end();
-        *namedPosition = named && geoNameMatchesPattern(effectivePattern(params, eGeoAttribClassPoint, reference), GeoDetail::kPositionName);
+    if (namedPosition) {
+        *namedPosition = namesPosition(params);
     }
 
     return removed;
@@ -215,6 +228,42 @@ GeoAttribDelete::getFramesNeeded(double time,
     return frames;
 }
 
+void
+GeoAttribDelete::onKnobsLoaded()
+{
+    updatePositionMessage(0., ViewSpec(0));
+}
+
+bool
+GeoAttribDelete::knobChanged(KnobI* k,
+                             ValueChangedReasonEnum /*reason*/,
+                             ViewSpec view,
+                             double time,
+                             bool /*originatedFromMainThread*/)
+{
+    const KnobIPtr watched[] = { _deleteNonSelected.lock(), _patterns[std::size_t(eGeoAttribClassPoint)].lock() };
+    for (const KnobIPtr& knob : watched) {
+        if (knob && (k == knob.get())) {
+            updatePositionMessage(time, view);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+GeoAttribDelete::updatePositionMessage(double time,
+                                       ViewSpec view)
+{
+    if (namesPosition(readParams(time, view))) {
+        setPersistentMessage(eMessageTypeInfo, tr("P is never deleted, so the point pattern leaves it in place.").toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
+}
+
 StatusEnum
 GeoAttribDelete::renderGeometry(const GeoRenderActionArgs& args,
                                 GeoDetailConstPtr* outputDetail,
@@ -222,10 +271,9 @@ GeoAttribDelete::renderGeometry(const GeoRenderActionArgs& args,
 {
     const GeoAttribDeleteParams params = readParams(args.time, args.view);
     const GeoDetailConstPtr reference = params.prependReference ? args.getInputDetail(1) : GeoDetailConstPtr();
-    bool namedPosition = false;
-    const StatusEnum status = renderGeometryFromInput(args, 0, [&params, &reference, &namedPosition](GeoDetailBuilder& detail, std::string* error) {
+    return renderGeometryFromInput(args, 0, [&params, &reference](GeoDetailBuilder& detail, std::string* error) {
         try {
-            deleteAttributes(detail, params, reference.get(), &namedPosition);
+            deleteAttributes(detail, params, reference.get(), nullptr);
 
             return eStatusOK;
         } catch (const std::exception& e) {
@@ -235,13 +283,6 @@ GeoAttribDelete::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if (status == eStatusOK && namedPosition) {
-        setPersistentMessage(eMessageTypeInfo, tr("P is never deleted, so the point pattern leaves it in place.").toStdString());
-    } else {
-        clearPersistentMessage(false);
-    }
-
-    return status;
 }
 
 NATRON_NAMESPACE_EXIT

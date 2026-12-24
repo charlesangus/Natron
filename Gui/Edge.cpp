@@ -481,6 +481,26 @@ Edge::setSourceAndDestination(const NodeGuiPtr & src,
     invalidateGraphNavigator();
 }
 
+// A Link or Local Link keeps its input edge hidden, since its source can be anywhere in the
+// graph; selecting either end brings the edge back.
+static bool
+isLinkNode(const NodeGuiPtr& gui)
+{
+    if (!gui || !gui->getNode()) {
+        return false;
+    }
+    const std::string pluginID = gui->getNode()->getPluginID();
+
+    return pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK;
+}
+
+static bool
+isLinkEdgeRevealed(const NodeGuiPtr& dst,
+                   const NodeGuiPtr& src)
+{
+    return isLinkNode(dst) && (dst->getIsSelected() || (src && src->getIsSelected()));
+}
+
 bool
 Edge::computeVisibility() const
 {
@@ -498,6 +518,10 @@ Edge::computeVisibility() const
     // A deactivated node keeps its edges in the scene, hidden until the node is shown again.
     if (!dst->isVisibleTo(dst->parentItem())) {
         return false;
+    }
+
+    if (!_imp->isOutputEdge && isLinkNode(dst)) {
+        return isLinkEdgeRevealed(dst, _imp->source.lock());
     }
 
     if (!_imp->isOutputEdge && dst->isConnectorCarried(_imp->inputNb) && dst->getNode()->isInputVisible(_imp->inputNb)) {
@@ -1953,7 +1977,9 @@ QPen
 Edge::getDrawnPen() const
 {
     QPen myPen = pen();
-    if (_imp->paintWithDash) {
+    const NodeGuiPtr linkDst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    const bool linkRevealed = isLinkNode(linkDst) && isLinkEdgeRevealed(linkDst, _imp->source.lock());
+    if (_imp->paintWithDash || linkRevealed) {
         QVector<qreal> dashStyle;
         const qreal unit = DASH_PEN_WIDTH / std::max(myPen.widthF(), 1.);
         dashStyle << 3 * unit << 4 * unit;
@@ -1967,6 +1993,15 @@ Edge::getDrawnPen() const
     // selection of its node.
     if (_imp->useHighlight || _imp->hoverHighlight || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo)) {
         color = selectionColorWithAlpha();
+    } else if (linkRevealed) {
+        color = QColor(0xcc, 0x55, 0x00);
+        if (linkDst->getNode()->getPluginID() == PLUGINID_NATRON_LINK) {
+            double r = 0., g = 0., b = 0.;
+            const NodeGuiPtr src = _imp->source.lock();
+            if (src && src->getNode() && src->getNode()->getColor(&r, &g, &b)) {
+                color = QColor::fromRgbF(r, g, b);
+            }
+        }
     } else if (_imp->useSelected) {
         color = Qt::white;
     } else if (_imp->useRenderingColor) {

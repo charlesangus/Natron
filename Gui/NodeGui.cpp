@@ -2553,6 +2553,27 @@ NodeGui::outlineBoundingRect() const
 }
 
 void
+NodeGui::refreshLinkOutputsVisility()
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const NodesWList& outputs = node->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui) {
+            continue;
+        }
+        const std::string pluginID = output->getPluginID();
+        if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+            outputGui->refreshEdgesVisility();
+        }
+    }
+}
+
+void
 NodeGui::refreshEdgesVisility()
 {
     std::vector<bool> edgesVisibility( _inputEdges.size() );
@@ -3303,6 +3324,7 @@ NodeGui::setUserSelected(bool b)
 
     if (changed) {
         refreshEdgesVisility();
+        refreshLinkOutputsVisility();
         refreshStateIndicator();
         if (_graph && _graph->getGui()) {
             _graph->getGui()->notifyLocalPresenceChanged();

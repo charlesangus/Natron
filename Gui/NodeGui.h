@@ -1086,6 +1086,7 @@ public Q_SLOTS:
     void onParentMultiInstancePositionChanged(int x, int y);
 
     void refreshEdgesVisility();
+    void refreshLinkOutputsVisility();
 
     void onPreviewImageComputed();
 

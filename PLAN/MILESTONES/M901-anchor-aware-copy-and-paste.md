@@ -34,6 +34,7 @@ E31 - Anchors And Links. Today paste restores inputs only between pasted nodes: 
 
 - 2026-12-24 — A copy-paste or duplicate always gives each Anchor a fresh ID. M900's "fresh only when a live anchor holds it" rule stays as a uniqueness backstop, for example when a cut is pasted twice. Orphan adoption matches by anchorId as well as by name. The clipboard carries `cut` and `sourceGroup` in its YAML, because paste re-reads the system clipboard. A Local Link reconnects by script name only in the project and group it was copied from; otherwise it warns "Source X no longer exists".
 - 2026-12-24 — Duplicating a selection of only Anchors creates Links, since duplicate follows the paste rules. Inline Group is exempt and keeps anchors. Anchors-only pastes skip the paste-onto-selection splice.
+- 2026-12-24 — Review round 1 (Claude: 0 high, 2 medium, 6 low). Six fixed. Group From Selection now keeps anchor IDs through a three-way paste ID mode (Fresh / Keep / Replace) and `kCreateNodeArgsPropReplacedNode`. Two declined: a Link matches an anchor by name at any group level, the same rule as M900 adoption, with cross-project paste only the motivating case; and labels are script names in this fork.
 
 ## Phase 901.1: Paste rules
 

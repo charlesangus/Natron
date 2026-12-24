@@ -53,3 +53,4 @@ Three follow-ups from M545 - Pyro Collisions' review (PR #655, e1f5af1cbe; inbox
 ## Decisions
 
 - 2026-12-13 — From M545's review; no user decision. The planner default follows the reviewer's proposal (close only wholly-past cells, `lo = floor(index + 0.5)`).
+- 2dda58a8f5 (not yet compiled): P1.T1–T3. Open question answered: half-snap per plane, falling back to the old snap when the cut cell is not covered by an active scalar tile (walls are one integer per axis, so the choice can't be per tile). P1.T2 sits in the projection velocity update rather than pyroApplyGroundPlanes: a face between two vacuum cells with weight 0 (only a closed wall makes one) takes its fixed flux 0; CPU PyroPressure.cpp and GPU pyro_pressure.slang alike, since ground planes are host-built and both paths share the weights. Gate 1 running.

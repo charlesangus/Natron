@@ -3,7 +3,8 @@
 Solved on the CPU: it is deterministic and needs no device. Nothing is connected to the PyroMerge
 on the solver's Forces input, so the chain runs no microsolver; bypassing the PyroMerge still makes
 another simulation, which is how the frames solved in memory are dropped while the checkpoints on
-disk stay.
+disk stay. The viewer is parked on frame 1 meanwhile: a bypassed solve up to the written frame
+would write its own checkpoints over the ones the resume is meant to find.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m894_pyro_checkpoints.py
 """
@@ -150,8 +151,10 @@ try:
         got = cached_frames()
         return all(f <= frame for f in got)
 
-    def listing_shown():
-        return "Checkpoints in " in note()
+    def listing():
+        """The checkpoint listing Show Checkpoints posted, or empty while none is up."""
+        text = note()
+        return text if "Checkpoints in " in text else ""
 
     def grab_timeline(name):
         w = timeline()
@@ -192,28 +195,35 @@ try:
 
         section("listing")
         show_button.trigger()
-        ok = yield ("until", listing_shown, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: bool(listing()), POLL_TIMEOUT_S)
         check(ok, "Show Checkpoints posts a listing (%r)" % note())
-        listing = note()
+        text = listing()
         for frame in (WRITTEN_FRAME - INTERVAL, WRITTEN_FRAME):
-            check(("frame %d, " % frame) in listing, "the listing has frame %d (%r)" % (frame, listing))
-        check(listing.count(", matching: ") == TRAIL_LENGTH, "both files match the simulation (%r)" % listing)
-        report("NOTE listing: %r" % listing)
+            check(("frame %d, " % frame) in text, "the listing has frame %d (%r)" % (frame, text))
+        check(text.count(", matching: ") == TRAIL_LENGTH, "both files match the simulation (%r)" % text)
+        report("NOTE listing: %r" % text)
 
         section("stale")
+        # Frame 1 is before the first checkpoint is due, so no solve here reads or writes one.
+        yield from show(1)
+        bypassed_ms = now_ms()
         bypass.setValue(True)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "bypassing the PyroMerge drops the frames solved in memory (%r)" % cached_frames())
+        # Every render of the solver posts its notes over the node's message, so the listing is
+        # asked for only once the bypassed render is drawn.
+        yield from show(1, bypassed_ms)
         yield ("sleep", SETTLE_MS)
         show_button.trigger()
-        # The listing posted before the bypass may still be up, so only one naming stale files counts.
-        ok = yield ("until", lambda: listing_shown() and ", stale: " in note(), POLL_TIMEOUT_S)
-        listing = note()
-        check(ok and listing.count(", stale: ") == TRAIL_LENGTH and ", matching: " not in listing,
-              "with the PyroMerge bypassed every file is listed stale (%r)" % listing)
+        ok = yield ("until", lambda: ", stale: " in listing(), POLL_TIMEOUT_S)
+        text = listing()
+        check(ok and text.count(", stale: ") == TRAIL_LENGTH and ", matching: " not in text,
+              "with the PyroMerge bypassed every file is listed stale (%r)" % (text or note()))
+        lifted_ms = now_ms()
         bypass.setValue(False)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "lifting the bypass brings back none of the frames solved before it (%r)" % cached_frames())
+        yield from show(1, lifted_ms)
         yield ("sleep", SETTLE_MS)
 
         section("resume")

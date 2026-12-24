@@ -1877,11 +1877,30 @@ namespace LensTrace {
             // Where the last chief ray solved crosses the plane z = zAim. Far off axis the paraxial
             // aim of a wide angle lens misses a surface, its pupil having moved with the field, while
             // the ray through the last solved one's crossing gets through from a nearby object point.
-            double lastAimX = 0., lastAimY = 0.;
+            double lastAimX = 0., lastAimY = 0., lastX = 0.;
             bool lastAim = false;
+            // Behind a front anamorphic attachment the real chief ray's pupil crossing runs far from
+            // both paraxial pupils, and only a narrow fan of slopes from a wide object point traces at
+            // all: no start reaches it from a solver step's length away. Walking the object point out
+            // from the last solved one in shorter steps, each solve starting from the one before, keeps
+            // every start inside that fan. solveAt(t) solves the point a fraction t of the way.
+            const auto walkOut = [](const auto& solveAt) -> bool {
+                double t = 0., step = 0.5;
+                for (int k = 0; k < 32 && t < 1.; ++k) {
+                    const double tn = std::min(1., t + step);
+                    if (solveAt(tn)) {
+                        t = tn;
+                        step *= 2.;
+                    } else {
+                        step *= 0.5;
+                    }
+                }
+
+                return t >= 1.;
+            };
             // Solves the object height by secant, aiming each chief ray at the stop centre by secant
             // on its slope.
-            auto chief = [&](double X, double* hImg, Vec3* front) -> bool {
+            auto chiefAt = [&](double X, double* hImg, Vec3* front) -> bool {
                 auto stopMm = [&](double slope, SensorHit* hit) {
                     if (!oc.trace(Vec3 { X, 0., zObj }, normalised(Vec3 { slope, 0., 1. }), hit)) {
                         return std::numeric_limits<double>::quiet_NaN();
@@ -1937,9 +1956,19 @@ namespace LensTrace {
                 const double tf = (0. - zObj) / dd.z;
                 *front = Vec3 { X + tf * dd.x, 0., 0. };
                 lastAimX = X + s1 * (zAim - zObj);
+                lastX = X;
                 lastAim = true;
 
                 return true;
+            };
+            auto chief = [&](double X, double* hImg, Vec3* front) -> bool {
+                if (chiefAt(X, hImg, front)) {
+                    return true;
+                }
+                const double X0 = lastX;
+                const auto solveAt = [&](double t) { return chiefAt(t < 1. ? X0 + t * (X - X0) : X, hImg, front); };
+
+                return lastAim && walkOut(solveAt);
             };
             double X = 0., hc = 0., Y = 0., hcY = 0.;
             Vec3 front { 0., 0., 0. };
@@ -2036,32 +2065,16 @@ namespace LensTrace {
                     // the last solved chief ray's pupil crossing is nearer.
                     return solve(a, b) || (warm && solve((warmPX - X) / (zEP - zObj), (warmPY - Y) / (zEP - zObj)));
                 };
-                // Behind a front anamorphic attachment the real chief ray's pupil crossing runs far
-                // from both paraxial pupils, and only a narrow fan of slopes from a wide object point
-                // traces at all: neither start reaches it from a Newton step's length away. Walking
-                // the object point out from the last solved one in shorter steps, each solve starting
-                // from the one before, keeps every start inside that fan.
                 auto chief2 = [&](double X, double Y, double h[2], Vec3* front) -> bool {
                     if (chief2At(X, Y, h, front)) {
                         return true;
                     }
-                    if (!warm) {
-                        return false;
-                    }
                     const double X0 = warmX, Y0 = warmY;
-                    double t = 0., step = 0.5;
-                    for (int k = 0; k < 32 && t < 1.; ++k) {
-                        const double tn = std::min(1., t + step);
-                        const bool ok = tn < 1. ? chief2At(X0 + tn * (X - X0), Y0 + tn * (Y - Y0), h, front) : chief2At(X, Y, h, front);
-                        if (ok) {
-                            t = tn;
-                            step *= 2.;
-                        } else {
-                            step *= 0.5;
-                        }
-                    }
+                    const auto solveAt = [&](double t) {
+                        return t < 1. ? chief2At(X0 + t * (X - X0), Y0 + t * (Y - Y0), h, front) : chief2At(X, Y, h, front);
+                    };
 
-                    return t >= 1.;
+                    return warm && walkOut(solveAt);
                 };
                 // Newton on the object point until its chief ray lands at (hTarget, 0), from the axis,
                 // with the Jacobian by differences at each step.

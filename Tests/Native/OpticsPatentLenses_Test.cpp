@@ -128,7 +128,7 @@ TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
     std::string error;
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
-    EXPECT_GE(checkedPatentLensIds().size(), 80u);
+    EXPECT_GE(checkedPatentLensIds().size(), 82u);
 }
 
 TEST(OpticsPatentLenses, TheBakeShardsHoldEveryCheckedLensOnce)
@@ -142,6 +142,34 @@ TEST(OpticsPatentLenses, TheBakeShardsHoldEveryCheckedLensOnce)
     std::vector<std::string> checked = checkedPatentLensIds();
     std::sort(checked.begin(), checked.end());
     EXPECT_EQ(checked, sharded);
+}
+
+// At the edge of this lens's x axis the chief ray's pupil crossing lies far from both paraxial pupils,
+// so a full step of the object-height search finds no ray until the point is walked out to it. The
+// image ends less than 2 % past the edge, and no walk may report a ray beyond that.
+TEST(OpticsPatentLenses, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
+{
+    const LensInfo* lens = database().find("Kowa/prominar-40mm-t2.3");
+    ASSERT_NE(nullptr, lens);
+    Prescription rx;
+    std::string error;
+    ASSERT_TRUE(database().prescription(lens->id, &rx, &error)) << error;
+    LensTableParams p;
+    p.colour = false;
+    p.quality = LensTableQuality::Draft;
+    p.spotMeshes = false;
+    p.focalLengthMm = lens->statedFocalLength;
+    p.fNumber = lens->statedFNumber;
+    p.focusDistanceMm = kFocusDistanceMm;
+    p.fieldRadiusMm = 0.5 * lens->imageCircle;
+    std::shared_ptr<const LensTable> table = LensTable::build(rx, catalogue(), p, &error);
+    ASSERT_NE(nullptr, table) << error;
+    for (double u : table->uAxis()) {
+        std::vector<double> hx, hy;
+        EXPECT_TRUE(table->tracePoint(u, 1., 1, 32, &hx, &hy)) << "u " << u;
+        EXPECT_FALSE(hx.empty()) << "u " << u;
+        EXPECT_FALSE(table->tracePoint(u, 1.05, 1, 32, &hx, &hy)) << "u " << u;
+    }
 }
 
 TEST_P(OpticsPatentLens, Parses)

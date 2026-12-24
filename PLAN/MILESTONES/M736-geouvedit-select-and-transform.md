@@ -71,7 +71,7 @@ Code (2026-12-03):
   - verify: build passes; GUI script below.
   - size: L
 
-- [ ] M736.P2.T3 — GeoUVEdit GUI script
+- [x] M736.P2.T3 — GeoUVEdit GUI script (b4e0d95210, milestone/m736-geouvedit-select-and-transform; runs in the milestone gate)
   - files: `Tests/gui/m736_uv_edit.py`
   - approach: grid + GeoUVProject + GeoUVEdit; in UV mode box-select faces, drag the handle, check the
     output `uv` changed for those vertices only; select an island and rotate 90°; undo restores.

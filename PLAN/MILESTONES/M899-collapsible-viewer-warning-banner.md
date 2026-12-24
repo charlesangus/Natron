@@ -31,7 +31,7 @@ Requested by the user on 2026-12-18. The viewer's persistent-message banner (`Vi
 
 ## Phase 899.1: Banner
 
-- [ ] M899.P1.T1 — Viewer Messages Collapsed preference
+- [x] M899.P1.T1 — Viewer Messages Collapsed preference
   - files: `Engine/Settings.h`, `Engine/Settings.cpp`
   - approach: Add a `KnobBool` `viewerMessagesCollapsed`, "Viewer Messages Collapsed", default false, on the viewer page beside `staleCueStyle` (`Settings.cpp` ~:1302), with a tooltip ("New viewers show node warnings and errors as one summary line; click it to expand"). Add a getter `Settings::isViewerMessagesCollapsed()` following the neighbouring getters.
   - verify: syntax-check both files. The knob appears in the settings file round trip (an existing Settings save/load test, if one covers viewer knobs, passes).

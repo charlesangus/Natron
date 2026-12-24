@@ -15,7 +15,7 @@ The 3D viewer display bar's Normals toggle (`eViewerMarkerPointNormals`, drawn f
 
 ## Phase 870.1: Redraw the icon
 
-- [ ] M870.P1.T1 — Draw two points with an up arrow from each
+- [x] M870.P1.T1 — Draw two points with an up arrow from each
   - files: `Gui/Resources/Icons/natron/normals.svg` (24x24, stroke-only, `currentColor`), compare `Gui/Resources/Icons/natron/primitive-normals.svg` and `Gui/Resources/Icons/natron/point-markers.svg`; `Gui/SceneDisplayBar.cpp:202` (the toggle row, unchanged), `Gui/Resources/Icons/SOURCES.txt:212` (unchanged unless the licence line needs it)
   - approach: keep the file name so `GuiResources.qrc` and `SceneDisplayBar.cpp` need no change. Two filled dots (circles of radius about 1.75, `fill="currentColor"`) near the bottom, about 8 px apart, each with a straight vertical shaft and an open arrowhead pointing up, the shaft starting just above its dot. Match the stroke width, line caps and joins of the sibling marker icons. Use only `currentColor` for strokes and fills so `ThemedIcon` can tint it. No other shapes; drop the arc.
   - verify: `rsvg-convert -w 24` and `-w 96` render the SVG without errors (in natron-dev), and the 96 px render shows two dots each with an up arrow; an Xvfb screenshot of the 3D viewer's display bar with the Normals toggle off and on is shared with the user (`SendUserFile`).

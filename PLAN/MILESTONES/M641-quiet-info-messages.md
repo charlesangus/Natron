@@ -18,18 +18,18 @@
 
 ## Phase 641.1: Move to quiet info
 
-- [ ] M641.P1.T1 — List every node that posts an info-type persistent message
+- [x] M641.P1.T1 — List every node that posts an info-type persistent message (f2c053c9f6, m641-quiet-info-messages)
   - files: read-only: `grep` for `setPersistentMessage` with the info message type across `Engine/`, `Gui/`; list to `build/m641/info-audit.md`
   - approach: per call site, note the node, the message, whether it runs on a render thread, and whether quiet info fits or it should be a warning.
   - verify: the list covers every call site with file:line and a verdict
   - size: S
-- [ ] M641.P1.T2 — Move USDToGeo, USDRender and every other listed node to the quiet info message
+- [x] M641.P1.T2 — Move USDToGeo, USDRender and every other listed node to the quiet info message (f2c053c9f6, m641-quiet-info-messages)
   - files: `Engine/Nodes/Geo/USDToGeo.cpp` (~:426), `Engine/Nodes/Scene/USDRender.cpp` (~:1438), and each call site in T1's list; the nodes' tests
   - approach: replace the info-type persistent message with `setQuietInfoMessage` (and its clear) per T1's verdicts. Add a test that USDToGeo's info lands on the node without a dialog, mirroring M418's VDBFromPolygons test.
   - verify: the new test passes; the nodes' existing tests pass; under Xvfb, cooking USDToGeo on the main thread opens no dialog
   - size: M
 
-- [ ] M641.P1.T3 — Store info messages quietly in Node::postPersistentMessage
+- [x] M641.P1.T3 — Store info messages quietly in Node::postPersistentMessage (f2c053c9f6, m641-quiet-info-messages)
   - files: `Engine/Node.cpp` (`postPersistentMessage` ~7307, `setQuietInfoMessage` ~7248), `Tests/` test of the node message state
   - approach: in the GUI branch, replace the `eMessageTypeInfo` hand-off to `message()` with the same path as `setQuietInfoMessage`: `storePersistentMessage(eMessageTypeInfo, ...)`, then emit `persistentMessageChanged()` when it changed. Keep the group forwarding and the destroyed-node and silent-creation early returns. Every caller that posts info then stores it, and a later info replaces an earlier warning.
   - verify: a gtest posts a warning and then an info message on a node and expects the info stored (`hasPersistentMessage`, type info) with the warning gone. Batch mode behaves as before. The nodes' existing message tests pass.
@@ -42,3 +42,7 @@
   - size: M
 
 **Verification gate:** full build and ctest green; GUI script `Tests/gui/m641_quiet_info_messages.py` passes under Xvfb; no informational dialog appears during a GUI check that cooks USDToGeo and USDRender.
+
+## Decisions
+
+- 2026-12-24 — Audit (PM, from implementer): 16 direct info sites moved to the quiet info message; 8 runtime-typed sites (loops, solvers, Raw, Cryptomatte, Precomp, GeoKernelGraph inner) are covered by T3's postPersistentMessage change. USDRender already used setQuietInfoMessage. ParticleSolverEnd.cpp:1585 posts a body error as info, a candidate to raise to a warning later.

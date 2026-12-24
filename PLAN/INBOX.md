@@ -1,8 +1,6 @@
 ## Pending
 
-### 2026-12-23T00:00:00Z — info
-- refs: none
-- Test flake (natron-executor-1, remote gate run 51502280091 on milestone/m735-uv-view-display, fast preset): USDRenderMoonRayTest failed in ctest shard 2 and passed on retry (test #1382, 108 s; last case seen ASessionLoadingItsSceneIsNotFailedByTheEngineBound; log "{sendFailed} Message send from computation failed for ProgressiveFrame"). The branch does not touch MoonRay or USDRender. File under the current flakes milestone.
+- **2026-12-23 · flake · refs M908** — from natron-executor-1. M735 - UV View Display phase-1 gate (run 51502280091, 6c9987647d): USDRenderMoonRayTest failed in shard 2 (108 s, "{sendFailed} Message send from computation failed for ProgressiveFrame"), passed on retry; the branch does not touch MoonRay or USDRender.
 
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M893 - Volume Look In USDVolumeMaterial PR CI (run 51475635536, 079ef3430b): passed only on retry: NatronUtilityGoldenTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderMoonRayTest (refs M908).
 - **2026-12-23 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 2 (run 51489629412, 907fb0ead8): NatronUtilityRasterPart4 passed only on retry.

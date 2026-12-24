@@ -140,7 +140,7 @@ Existing pieces:
   - verify: syntax-check. Screenshots in P3.T1.
   - size: M
 
-- [ ] M900.P2.T3 — Create Anchor, Create Link and Create Local Link commands
+- [x] M900.P2.T3 — Create Anchor, Create Link and Create Local Link commands
   - files: `Gui/ActionShortcuts.h`, `Gui/ActionShortcuts.cpp`, `Gui/NodeGraph35.cpp` (action wiring), `Gui/NodeGraph45.cpp` (or wherever the graph's node actions live), the node graph right-click menu, `Engine/Settings.h`, `Engine/Settings.cpp` (`createLinkWithAnchor`)
   - approach:
     - "Create Anchor" with one non-anchor node selected opens a small dialog with the name, prefilled from `Anchor::suggestName`, and a colour, defaulting to the containing Backdrop's colour, else the source's tile colour, else purple. It inserts an Anchor below the node, wired to it, and, when `createLinkWithAnchor` is on, one Link under the anchor. With an anchor selected, the same command opens the dialog to rename or recolour it, with duplicate names refused inline.
@@ -182,3 +182,4 @@ Existing pieces:
 - 2026-12-18 — Link edges show only while the link or its source is selected, drawn dashed (user).
 - 2026-12-23 — Links follow `Node::scriptNameChanged` (Node has no `labelChanged`; a node label is its script name) and a new `Node::userColorChanged`; the tile text is written to the node's Label knob for now, and a deliberate disconnect warns "is disconnected", distinct from a deleted source.
 - 2026-12-23 — Duplicate anchor names are refused by the existing per-group script-name check; re-adoption runs in `Anchor::onEffectCreated` and `onScriptNameChanged`. The engine has no undo grouping, so "same undo step" is the GUI command's job (P2.T3) and the engine test checks deactivation instead.
+- 2026-12-23 — Default shortcuts: Create Anchor Alt+A, Create Link Alt+L, Create Local Link Alt+Shift+L (action IDs `createAnchor`, `createAnchorLink`, `createLocalLink`; none collide in the node-graph, global or nodes groups). The commands also sit in the graph's Edit menu.

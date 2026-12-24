@@ -87,7 +87,7 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 
 ## Phase 902.4: User feedback
 
-- [ ] M902.P4.T1 — Back/Forward on Alt+Z / Alt+Shift+Z; distinct Anchor and Link tiles
+- [x] M902.P4.T1 — Back/Forward on Alt+Z / Alt+Shift+Z; distinct Anchor and Link tiles (9c01319a39)
   - files: `Gui/GuiApplicationManager10.cpp`, `Gui/NodeGraph25.cpp`, `Gui/AnchorGui.h`, `Gui/LinkGui.h`, `Gui/NodeGui.cpp`/`.h`, `Tests/gui/m902_anchor_navigation.py`, `Tests/gui/m900_anchor_link_nodes.py`
   - approach: rebind the history shortcuts. Give Anchor, Link and Local Link tiles a shape and style that read as different from regular nodes at a glance, and keep them consistent with each other.
   - verify: the GUI scripts press Alt+Z/Alt+Shift+Z; screenshots of the tiles beside a regular node, shared with the user.
@@ -105,3 +105,4 @@ The anchors plugin keeps a single slot that one Back consumes; this history is a
 - 2026-12-24 — Find Anchor is Alt+F and Link To Anchor is Alt+Shift+A. Neither clashes, and the menus have no Alt mnemonics. The picker lists the current graph level only. Link mode lists anchors only, while Find also lists backdrops. Matching is a case-insensitive subsequence match, ranked contiguous, then prefix, then fewer gaps.
 - 2026-12-24 — (user) Back and Forward are Alt+Z and Alt+Shift+Z, replacing Alt+Left and Alt+Right.
 - 2026-12-24 — (user) Anchor and Link tiles should look more distinct from regular nodes. This is done in this milestone as task P4.T1, since M900 has merged.
+- 2026-12-24 — Tile look: Anchor, Link and Local Link are pill-shaped, with a 2 px outline in a tint of the anchor colour (dotted for Local Link) and a dark disc on the left holding an anchor or chain symbol. Edges end on the rounded outline. Orphaned links stay grey, with the symbol dimmed.

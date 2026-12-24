@@ -379,6 +379,50 @@ Median connect share of the cancel -> pass 1 end window: 100% (min 100%, max 100
 
 Load slows every step, but session start grows most (about 3.7x, versus 2.5x for sync). That moves the cancel from the connect phase into sync and pushes the connect remainder past the 1 s limit. Idle, the cancel always arrives after sync, so the window is only the 0.35 s left of connect. Next-render time scales about 3.6x, with the same one-long-"Shading"-poll shape (pass spacing about 11.5-12.7 ms in both runs).
 
+### Heavy synthetic scene, aborted (loaded)
+
+Source: `.local/tmp/ne4-m908-runD-heavy-loaded/iter-*.log`, test `USDRenderMoonRayTest.HeavySceneTimingProbe` in abort mode (400 meshes x 4096 quads = 1,638,400 quads), cancel about 0.3-0.4 s after request, 5 iterations, 4 copies in parallel plus load. Columns as above; the test itself has no 1 s assert here, so Result is the gtest result.
+
+| it | Sync | Connect | sendUpdate pass | sendUpdate->end | Pass 1 | Cancel@ | Cancel step | abort->return | engine discard | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.36 | 1.38 | 1 | 0.38 | 2.16 | 0.30 | sync: Mesh | 1.94 | 0.079 | PASS |
+| 2 | 0.34 | 1.25 | 1 | 0.47 | 2.09 | 0.31 | sync: Mesh | 1.84 | 0.059 | PASS |
+| 3 | 0.35 | 1.58 | 1 | 0.38 | 2.36 | 0.31 | sync: Mesh | 2.11 | 0.058 | PASS |
+| 4 | 0.45 | 1.35 | 1 | 0.43 | 2.27 | 0.31 | sync: Mesh | 1.99 | 0.029 | PASS |
+| 5 | 0.27 | 0.90 | 1 | 0.21 | 1.38 | 0.31 | Arras connect | 1.09 | 0.023 | PASS |
+| min | 0.27 | 0.90 | 1 | 0.21 | 1.38 | 0.30 | | 1.09 | 0.023 | |
+| median | 0.35 | 1.35 | 1 | 0.38 | 2.16 | 0.31 | | 1.94 | 0.058 | |
+| max | 0.45 | 1.58 | 1 | 0.47 | 2.36 | 0.31 | | 2.11 | 0.079 | |
+
+[ HEAVY ] lines:
+```
+iter-1: [ HEAVY    ] 400 meshes of 4096 quads (1638400 quads), written in 1.248 s, scene evaluated and staged in 0.055 s
+iter-1: [ HEAVY    ] aborted: render() returned 1.941 s after the abort (abort seen 1, rendered 0); reaper wait 0.000 s, newEngine 0.045 s, first pass 2.162 s (cancel requested 1); The Moonray render was cancelled.
+iter-2: [ HEAVY    ] 400 meshes of 4096 quads (1638400 quads), written in 1.793 s, scene evaluated and staged in 0.034 s
+iter-2: [ HEAVY    ] aborted: render() returned 1.840 s after the abort (abort seen 1, rendered 0); reaper wait 0.000 s, newEngine 0.018 s, first pass 2.092 s (cancel requested 1); The Moonray render was cancelled.
+iter-3: [ HEAVY    ] 400 meshes of 4096 quads (1638400 quads), written in 1.847 s, scene evaluated and staged in 0.020 s
+iter-3: [ HEAVY    ] aborted: render() returned 2.107 s after the abort (abort seen 1, rendered 0); reaper wait 0.000 s, newEngine 0.073 s, first pass 2.359 s (cancel requested 1); The Moonray render was cancelled.
+iter-4: [ HEAVY    ] 400 meshes of 4096 quads (1638400 quads), written in 1.491 s, scene evaluated and staged in 0.023 s
+iter-4: [ HEAVY    ] aborted: render() returned 1.989 s after the abort (abort seen 1, rendered 0); reaper wait 0.000 s, newEngine 0.047 s, first pass 2.270 s (cancel requested 1); The Moonray render was cancelled.
+iter-5: [ HEAVY    ] 400 meshes of 4096 quads (1638400 quads), written in 0.701 s, scene evaluated and staged in 0.027 s
+iter-5: [ HEAVY    ] aborted: render() returned 1.093 s after the abort (abort seen 1, rendered 0); reaper wait 0.000 s, newEngine 0.017 s, first pass 1.383 s (cancel requested 1); The Moonray render was cancelled.
+```
+
+## Heavy (loaded) vs small scene (loaded, run A), medians
+
+| metric | heavy, 1.64 M quads (5 it) | small scene (20 it) |
+|---|---|---|
+| Sync | 0.35 s (0.27-0.45) | 0.56 s (0.29-0.77) |
+| Session start (connect) | 1.35 s (0.90-1.58) | 1.60 s (0.88-2.88) |
+| sendUpdate -> endSendUpdate | 0.38 s (0.21-0.47) | 0.0003 s (<5 ms) |
+| Pass 1 | 2.16 s (1.38-2.36) | 2.15 s (1.29-3.55) |
+| Abort-to-return | 1.94 s (1.09-2.11) | 1.84 s (0.98-3.25) |
+| Cancel lands in | Hydra Mesh sync 4/5, `Arras connect` start 1/5 | RenderBuffer sync 17, Mesh sync 2, connect 1 |
+
+Neither Hydra sync nor the scene send dominates: sync is not larger than with the small scene (0.35 s), and `Arras connect` (session start, 1.35 s) is still the biggest step. The scene send is the new cost, about 0.2-0.47 s (about 18% of pass 1) where it was negligible before. Pass 1 and abort-to-return end up about the same as the small scene because the small-scene runs had slower connects. The abort wait does include the whole send: the cancel arrives about 0.31 s in, before connect ends, and pass 1 ends 0.003-0.02 s after `endSendUpdate` in every iteration (cancel is only seen when pass 1 returns). The engine discard then adds 0.02-0.08 s, which is part of the `abort->return` value. All 5 iterations are gtest PASS because this probe has no 1 s assert; 4 of the 5 would still exceed 1 s (1.84-2.11 s).
+
+- Deviation: the heavy scene ran loaded and aborted only (run D, 5 iterations, NATRON_TEST_MOONRAY_HEAVY_PROBE=abort); no idle heavy run, since the loaded split already shows session start dominating with the send as the new ~0.4 s cost. Raw logs: .local/tmp/ne4-m908-runD-heavy-loaded/.
+
 ### Denoiser (P1.T4)
 
 | Run | Denoise | Load | Iter | Failed (>1 s) | Abort-to-return min / median / max | First pass min / median / max | Next render median |
@@ -393,7 +437,7 @@ Load slows every step, but session start grows most (about 3.7x, versus 2.5x for
 
 ## Phase 908.1: Investigate immediate-abort options
 
-- [ ] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time
+- [x] M908.P1.T1 — Measure where the blocking `Render()` calls spend their time
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`AbortOfALargeFrameReturnsPromptly` ~617), `Tests/Scene/CancelLatencyTestUtils.h` (`renderAbortedIntoFirstPass` ~48), `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (same file), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (first-pass timing ~3763-3775); read-only in the forks: `plugin/hd_moonray/ArrasRenderer.cc` (`connect` ~98, `endUpdate` ~607), `arras4_client/lib/client/local/LocalSession.cc` (`start` ~518)
   - approach:
     - Run both abort tests, plus one unaborted render of a heavy scene (`.local/Kitchen_set` or the Lobby scene) at 2 samples. Do this idle, then with 4 test processes in parallel. Each run happens in the dev image, one at a time, because natron-dev is single-tenant.

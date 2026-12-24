@@ -1108,6 +1108,7 @@ future core work has solid ground to build on.
 | M1046 | Renderer Data Files | todo | M1044 |  | E34 | F66 |  | [M1046-renderer-data-files.md](PLAN/MILESTONES/M1046-renderer-data-files.md) |
 | M1047 | Shader Nodes From Data | todo | M1046 |  | E34 | F66 |  | [M1047-shader-nodes-from-data.md](PLAN/MILESTONES/M1047-shader-nodes-from-data.md) |
 | M1048 | MaterialX Projection And Volumes | todo | M1046 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
+| M1049 | Search Path Colour File Gaps | todo |  |  |  |  |  | [M1049-search-path-colour-file-gaps.md](PLAN/MILESTONES/M1049-search-path-colour-file-gaps.md) |
 
 # Epics
 

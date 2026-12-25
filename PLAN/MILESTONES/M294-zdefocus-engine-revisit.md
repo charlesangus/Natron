@@ -74,6 +74,7 @@ Acceptance sketch:
   - approach: score the prototype (Off / Snap / Unmix × fill on/off) against the baseline, state the acceptance check per scene, and recommend defaults for Edge Split and Fill Behind.
   - verify: edge RMSE better on blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh, and no worse on grazingFloor and sharpFgBlurBg; the `eclipsedDisc` halo falls; report and crops sent to the user and their go-ahead for GPU work recorded in ## Decisions.
   - size: M
+- 2026-12-25 — **VM run 3 and traced 4K plan:** thin 4K branch beats main (GPU 4.2 vs 7.1 s, CPU 7.2 vs 11.9 s). Traced 4K still no frame in 900 s; table bake is ~1 s, so the time is after it. Consultant: CPU traced gather scales with runs per kernel (Accurate gives 3-10x the 32-level count) and the GPU path builds every kernel (~5.4M at 4K, run table likely over the scratch range, so probably falls back to CPU after a full build). Exact fixes first: per-frame stats (env-gated), GPU fail-fast before the build, cheaper tracedQuantised with the same choice; then VM run 4. Output-changing options (looser Accurate rounding above a radius, faster cell growth at High) and a GPU occupancy route go to the user with measured numbers. Abort-test failure: the composite's minimum 8-row band held a whole traced gather; bands now also split by columns.
 
 ## Phase 294.3: Auto layers
 

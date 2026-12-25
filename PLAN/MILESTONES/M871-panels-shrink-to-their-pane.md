@@ -56,7 +56,7 @@ A panel must respect the pane it sits in and show what it can in the space it is
   - verify: a GUI script `Tests/gui/m871_panels_shrink.py` docks each panel type listed above into a pane, shrinks the pane to 150x150 and checks the panel's widget geometry fits inside the pane; the default 1920x1080 layout's panel sizes are unchanged (compare widget sizes before and after against the values read on main).
   - size: L
 
-- [ ] M871.P3.T2 — Let a pane's tab header shrink below its button row
+- [x] M871.P3.T2 — Let a pane's tab header shrink below its button row (79c7839919)
   - files: `Gui/TabWidget.cpp` (header row: left corner button, tab bar, float and close buttons ~280-320), `Gui/TabBar.cpp`, `Tests/gui/m871_panels_shrink.py`
   - approach: the header's minimum width is about 170-220 px (the corner, float and close buttons at a fixed size plus the tab bar's minimum), so no pane reaches 150 px wide. Let the tab bar scroll or elide its tabs (`QTabBar::setUsesScrollButtons`/`setElideMode`) down to one tab's minimum, and keep the three fixed buttons at their size, so the header's minimum is the buttons plus a minimal tab bar. If that is still above 150 px, the tab bar collapses to zero width and its tabs stay reachable through the corner button's menu. Buttons keep their fixed size (Out).
   - verify: `m871_panels_shrink.py` drops its header-width allowance and checks every listed pane reaches 150x150 wide and high; at the default layout the headers look as they do today (no scroll arrows, no elided tab labels).

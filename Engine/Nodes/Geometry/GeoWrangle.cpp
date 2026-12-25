@@ -281,6 +281,24 @@ geoWrangleReadParameters(const KnobHolder& holder,
     return parameters;
 }
 
+std::vector<std::string>
+geoWrangleParameterNames(const KnobHolder& holder)
+{
+    std::vector<std::string> names;
+    for (const KnobIPtr& knob : holder.getKnobs_mt_safe()) {
+        if (!knob || !knob->isUserKnob()) {
+            continue;
+        }
+        const KnobI* raw = knob.get();
+        if (dynamic_cast<const KnobParametric*>(raw) || dynamic_cast<const KnobDoubleBase*>(raw) || dynamic_cast<const KnobInt*>(raw)
+            || dynamic_cast<const KnobChoice*>(raw) || dynamic_cast<const KnobBool*>(raw) || dynamic_cast<const KnobString*>(raw)) {
+            names.push_back(knob->getName());
+        }
+    }
+
+    return names;
+}
+
 GeoWrangle::GeoWrangle(NodePtr node)
     : NativeEffectBase(node)
     , _cookError(this, [this]() { return captureCompile(); })
@@ -447,6 +465,83 @@ GeoWrangle::diagnoseKernelSource(const std::string& source,
     return kernelCompile(source, binding, program, error);
 }
 
+std::vector<KernelInputAttribute>
+geoDetailInputAttributes(const GeoDetail& detail)
+{
+    static constexpr std::array<std::pair<GeoAttribClassEnum, KernelAttributeClass>, kGeoAttribClassCount> kClasses = { {
+        { eGeoAttribClassPoint, KernelAttributeClass::ePoint },
+        { eGeoAttribClassPrimitive, KernelAttributeClass::ePrimitive },
+        { eGeoAttribClassVertex, KernelAttributeClass::eVertex },
+        { eGeoAttribClassDetail, KernelAttributeClass::eDetail },
+    } };
+    std::vector<KernelInputAttribute> table;
+    for (const auto& [cls, kernelClass] : kClasses) {
+        for (std::size_t i = 0; i < detail.attributeCount(cls); ++i) {
+            const GeoAttribute& attribute = detail.attribute(cls, i);
+            KernelBaseType base = KernelBaseType::eVoid;
+            switch (attribute.storage()) {
+            case eGeoStorageString:
+                base = KernelBaseType::eString;
+                break;
+            case eGeoStorageDict:
+                break;
+            case eGeoStorageInt32:
+            case eGeoStorageInt64:
+                base = attribute.tupleSize() == 1 ? KernelBaseType::eInt : KernelBaseType::eVoid;
+                break;
+            case eGeoStorageFloat32:
+            case eGeoStorageFloat64:
+                switch (attribute.tupleSize()) {
+                case 1:
+                    base = KernelBaseType::eFloat;
+                    break;
+                case 2:
+                    base = KernelBaseType::eVector2;
+                    break;
+                case 3:
+                    base = KernelBaseType::eVector;
+                    break;
+                case 4:
+                    base = KernelBaseType::eVector4;
+                    break;
+                case 9:
+                    base = KernelBaseType::eMatrix3;
+                    break;
+                case 16:
+                    base = KernelBaseType::eMatrix;
+                    break;
+                default:
+                    break;
+                }
+                break;
+            }
+            if (base == KernelBaseType::eVoid) {
+                continue;
+            }
+            table.push_back({ attribute.name(), KernelType(base, attribute.isArray()), kernelClass });
+        }
+    }
+
+    return table;
+}
+
+std::vector<KernelInputAttribute>
+GeoWrangle::kernelInputAttributes(int input) const
+{
+    if (input < 0 || input >= int(_inputAttributes.size())) {
+        return std::vector<KernelInputAttribute>();
+    }
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+
+    return _inputAttributes[std::size_t(input)];
+}
+
+std::vector<std::string>
+GeoWrangle::kernelParameterNames() const
+{
+    return geoWrangleParameterNames(*this);
+}
+
 Route
 GeoWrangle::route(double time,
                   ViewIdx /*view*/)
@@ -455,6 +550,8 @@ GeoWrangle::route(double time,
     if (snippet && !isBlank(snippet->getValue())) {
         return Route::none();
     }
+    // The pass-through does not cook, so an older input's table would otherwise outlive it.
+    recordInputAttributes(nullptr, nullptr);
     // renderGeometry(), which clears a compile error once the snippet compiles, does not run.
     _cookError.forget();
     clearPersistentMessage(false);
@@ -492,6 +589,10 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     KernelSetup setup;
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(args.time, args.view, &setup);
     const GeoAttribClassEnum cls = setup.runOver;
+    const GeoDetailConstPtr source = args.getInputDetail(0);
+    const GeoDetailConstPtr second = args.getInputDetail(1);
+    // Recorded before the compile check so completion still sees the input while the snippet is broken.
+    recordInputAttributes(source.get(), second.get());
     if (!compiled->program) {
         const std::string message = setup.compileError;
         _cookError.post(message, true, getContextFreeRenderHash());
@@ -500,8 +601,6 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
 
-    const GeoDetailConstPtr source = args.getInputDetail(0);
-    const GeoDetailConstPtr second = args.getInputDetail(1);
     const GeoDetail empty;
     const std::array<const GeoDetail*, 2> inputs = { source ? source.get() : &empty, second.get() };
 
@@ -529,6 +628,29 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = outcome.detail;
 
     return eStatusOK;
+}
+
+void
+GeoWrangle::recordFirstInputAttributes(const GeoDetail& first) const
+{
+    std::vector<KernelInputAttribute> table = geoDetailInputAttributes(first);
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes[0] = std::move(table);
+}
+
+void
+GeoWrangle::recordInputAttributes(const GeoDetail* first,
+                                  const GeoDetail* second) const
+{
+    std::array<std::vector<KernelInputAttribute>, 2> table;
+    if (first) {
+        table[0] = geoDetailInputAttributes(*first);
+    }
+    if (second) {
+        table[1] = geoDetailInputAttributes(*second);
+    }
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes = std::move(table);
 }
 
 GeoWrangleCookError::Compile

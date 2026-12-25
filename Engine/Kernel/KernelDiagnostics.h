@@ -28,13 +28,34 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "Global/GlobalDefines.h"
 
 #include "Engine/Kernel/KernelLexer.h"
+#include "Engine/Kernel/KernelTypes.h"
 
 NATRON_NAMESPACE_ENTER
+
+/** @brief What a name offered by KernelSourceDiagnoser::kernelInputAttributes() stands for. */
+enum class KernelAttributeClass : std::uint8_t {
+    ePoint,
+    ePrimitive,
+    eVertex,
+    eDetail,
+    // A volume grid, read as @name.
+    eGrid,
+    // A local of a kernel graph's Code node.
+    eVariable,
+};
+
+struct KernelInputAttribute {
+    std::string name;
+    KernelType type;
+    KernelAttributeClass attributeClass = KernelAttributeClass::ePoint;
+};
 
 /**
  * @brief Implemented by a node whose kernel code an editor can check while the user types. The
@@ -55,6 +76,23 @@ public:
                                       KernelCompileError& /*error*/) const
     {
         return true;
+    }
+
+    /**
+     * @brief The names, kernel types and classes the node's last cook saw on input, or, for a
+     * Code node, its declared inputs and outputs as eVariable entries on input 0. Empty when it
+     * has not cooked, when the input was not connected, and for an input the node lacks. Never
+     * cooks anything and keeps no geometry alive. Any thread.
+     **/
+    virtual std::vector<KernelInputAttribute> kernelInputAttributes(int /*input*/) const
+    {
+        return std::vector<KernelInputAttribute>();
+    }
+
+    /** @brief The script names of the user parameters the ch functions read, as Create Parameters makes them. Any thread. */
+    virtual std::vector<std::string> kernelParameterNames() const
+    {
+        return std::vector<std::string>();
     }
 };
 

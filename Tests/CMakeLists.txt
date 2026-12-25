@@ -568,6 +568,7 @@ set(GuiTests_SOURCES
     HeldOverlayPress_Test.cpp
     KernelCodeEditEditing_Test.cpp
     KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
     KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp

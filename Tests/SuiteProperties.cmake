@@ -65,6 +65,9 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTrace 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensStages 900
+    LensTableFieldGrid 900
+    LensTableGridLobes 900
     LensTraceCost 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceSweepWideOpen 1200

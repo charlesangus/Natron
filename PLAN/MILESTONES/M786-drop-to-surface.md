@@ -40,28 +40,28 @@ Code (origin/main, 2026-12-05):
 
 ## Phase 786.1: Solver and node
 
-- [ ] M786.P1.T1 — Drop solver
+- [x] M786.P1.T1 — Drop solver
   - files: `Engine/Nodes/Scene/SceneDrop.{h,cpp}` (new; Engine sources are globbed, `Engine/CMakeLists.txt:45`), `Tests/Scene/SceneDrop_Test.cpp` (new; tests globbed, `Tests/CMakeLists.txt:419`)
   - approach: Take a `std::shared_ptr<const SceneRayCaster>` from `SceneRayCaster::get(stage, time, SceneCollisionPurposeEnum)` (`SceneRayCaster.h:~147`; the enum maps one to one to Collision Purpose). For each target (prim world matrix plus bounds, or instance matrix plus prototype bounds) cast from the contact point (from above the bounds top when Search From Above is on) along the direction with `intersect(Ray{origin, direction, maxDistance}, Filter)`: exclude a prim target with `Filter.exclude = {path}`, an instancer's own instances with `Filter.skipInstancesOf`, and narrow the ground with Collision Pattern in `Filter.include`. Return the new world matrices, applying Offset along the hit normal and the Align To Normal shortest-arc rotation (`Hit::geometricNormal`) blended by Align Amount.
   - verify: gtests. A cube above a tilted plane lands with its bounds bottom on the plane. With Align on it is tilted to the plane normal, and with Align Amount 0.5 halfway. A miss beyond Max Distance returns unchanged. A sunk cube with Search From Above rises to the surface.
   - size: M
-- [ ] M786.P1.T2 — USDDropToSurface node: prims
+- [x] M786.P1.T2 — USDDropToSurface node: prims
   - files: `Engine/Nodes/Scene/USDDropToSurface.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDDropToSurface.md` (new), `Engine/CMakeLists.txt` (docs list ~:301), `Tests/gui/usd_toolbar_menu.py:35` (Edit list, between USDAssignPrototypes and USDEditPrim), `Tests/Scene/USDDropToSurface_Test.cpp` (new)
   - approach: Knobs as listed under In, labels matching script names. Copy `USDEditTransform::renderScene` (`USDEditTransform.cpp:691`): `SceneNodeAuthoring::matchPattern` (:716), `getFreeOpName` (:59, file-local: hoist into SceneNodeAuthoring or copy), `reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts` (:816) with `reads.factsDigest` = the result digest (`SceneLayerMemo.h:70`, pattern `USDInstanceOverlap.cpp:1242`), `SceneNodeAuthoring::authorValue` over `getSampleFrames`, `emitSceneLayer` (:876). Split `primPattern` with `InstanceSelector::split` (`InstanceSelector.h:89`). Prims get USDEditTransform's own Replace form: an `xformOp:transform:<name>` Matrix4d holding the world matrix with `resetXformStack` in front of it (`USDEditTransform.cpp:858-866`). Only the topmost matched ancestor drops. Miss Action: Hide authors visibility, Deactivate authors active.
   - verify: gtests on in-memory stages. Ten cubes above a displaced grid all end on it. Moving the grid upstream re-drops them. A static input authors no time samples. Miss Action Hide authors invisibility. An upstream edit that moves nothing keeps the layer (memo).
   - size: M
-- [ ] M786.P1.T4 — USDDropToSurface node: point instances
+- [x] M786.P1.T4 — USDDropToSurface node: point instances
   - files: `Engine/Nodes/Scene/USDDropToSurface.{h,cpp}`, `Engine/Nodes/Scene/docs/USDDropToSurface.md`, `Tests/Scene/USDDropToSurface_Test.cpp`
   - approach: Resolve `/instancer[...]` entries with `InstanceSelector::resolve`/`resolveOverTime` (`InstanceSelector.h:136/:169`); read with `PointInstanceEdit::read`, take each instance's world matrix with `getTransform`, write with `setTransforms` (and `setHidden` for Hide), collecting per frame with `EditCollector::add`/`finish`, then `PointInstanceEdit::author` and `computeDigest` (`PointInstanceEdit.h:~240-300`). Deactivate has no per-instance form: it hides (`invisibleIds`), documented.
   - verify: gtests. A 100-instance instancer above a displaced grid ends on it; time-sampled input `positions` author samples at every `getSampleFrames()` frame; Hide authors `invisibleIds`.
   - size: M
-- [ ] M786.P1.T5 — Per-prim transforms in USDEditTransform
+- [x] M786.P1.T5 — Per-prim transforms in USDEditTransform
   - files: `Engine/Nodes/Scene/USDEditTransform.{h,cpp}`, `Engine/Nodes/Scene/docs/USDEditTransform.md`, `Gui/SceneTransformTarget.{h,cpp}`, `Tests/Scene/USDEditTransform_Test.cpp` (or the existing USDEditTransform test file), a GuiTests test beside the SceneTransformTarget tests
   - approach: One USDEditTransform can hold a different transform for each prim it matches. A per-prim table (a saved knob, keyed by prim path, one world-space or parent-space matrix per prim, animatable per frame like the TRS knobs) is authored as each prim's own op; prims without an entry use the node's shared TRS as now. `SceneTransformTarget::commit` with differing `primDeltas` (and the policy target's create/edit paths, `SceneTransformTarget.cpp` ~:486, ~:530, ~:860-950) writes those prims' entries into one node in one undo step instead of collapsing to the last prim's delta. A handle drag on such a node edits each dragged prim's entry. Renames of matched prims are out of scope (entries keyed by path).
   - verify: gtests. One node moves two cubes by different deltas; save/reload keeps them; undo restores both in one step; a node with no table entries behaves exactly as before (existing USDEditTransform and SceneTransformTarget tests pass unchanged); a later shared-TRS drag still applies to prims without entries.
   - size: L
 
-- [ ] M786.P1.T3 — Drop Selection viewer command
+- [x] M786.P1.T3 — Drop Selection viewer command
   - files: `Gui/ActionShortcuts.h` (new `kShortcutIDActionViewer3DDropToSurface` ~:480), `Gui/ActionShortcuts.cpp` (`getViewer3DDefaultKeyBindings()` ~:653, End — free), `Gui/SceneViewport.cpp` (shortcut-override ~:26984, `keyPressEvent` ~:27286, menu action ~:28341), `Gui/SceneSelectionActions.{h,cpp}`, `Tests/gui/m786_drop_to_surface.py` (new)
   - approach: The cast runs on a worker (a first BVH build would stall the viewer; copy the `startSelectionAction`/`SceneMenuJob` pattern, `USDModifyPointInstances.h:286-293`) and the result is applied on the main thread in one undo step. Instances: `USDModifyPointInstances::applyInstanceDeltas(instancer, keys, deltas, undoText)` (`USDModifyPointInstances.h:231`) on the node from `instanceEditNodeProvider` (`SceneViewport.cpp:22083`); none current → report that a Modify Point Instances node is needed. Prims: one `SceneTransformDrag` with per-prim `primDeltas` committed through the transform target, stored in one USDEditTransform via T5's per-prim table.
   - verify: Xvfb script. Select two floating cubes over a ground mesh, press End: both rest on the ground, and one Ctrl+Z restores them.

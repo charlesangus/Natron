@@ -27,7 +27,7 @@ When you type a function call in the kernel code editor — `removepoint(` — a
 
 ## Phase 956.1: Call-site analysis
 
-- [ ] M956.P1.T1 — Call-site analysis for signature help
+- [x] M956.P1.T1 — Call-site analysis for signature help (db000c5828)
   - files: `Gui/KernelCompletion.h`, `Gui/KernelCompletion.cpp`
   - approach: add a pure `KernelCallSite findCallSite(text, cursor)` returning the innermost enclosing call's function name, argument index and argument count so far (string- and comment-aware, depth-counted, crossing newlines), and `rankOverloads(function, argCount)`; plus `hoverTarget(text, position)` classifying the word under a position (function, variable, attribute with prefix, keyword, type, none).
   - verify: gtest table: `removepoint(|` → (removepoint, 0); `removepoint(0, |` → index 1; `clamp(fit(x, |` → (fit, 1); `clamp(fit(x, 0, 1, 2, 3), |` → (clamp, 1); `f("a,b", |` → index 1; multi-line call → correct index; `// removepoint(|` → none.

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -84,6 +85,9 @@ bool geoWrangleCheckParameterNames(const KnobHolder& holder,
 GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
                                              double time,
                                              ViewIdx view);
+
+/** @brief The name, kernel type and class of each attribute detail holds that a kernel can read. */
+std::vector<KernelInputAttribute> geoDetailInputAttributes(const GeoDetail& detail);
 
 /**
  * @brief Adds a user parameter to effect for each name snippet reads with a ch function that the
@@ -200,6 +204,10 @@ public:
     virtual bool diagnoseKernelSource(const std::string& source,
                                       KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual std::vector<KernelInputAttribute> kernelInputAttributes(int input) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::vector<std::string> kernelParameterNames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 protected:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
 
@@ -264,6 +272,10 @@ private:
     KnobButtonWPtr _createParameters;
 
     GeoKernelCook _cook;
+
+    // Names and types of the inputs of the last cook, never the geometry.
+    mutable std::mutex _inputAttributesLock;
+    std::array<std::vector<KernelInputAttribute>, 2> _inputAttributes;
 
     GeoWrangleCookError _cookError;
 };

@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -664,4 +665,76 @@ TEST_F(GeoWrangleTest, XyzdistPrimAndUVFeedPrimuv)
     EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "groupprimread"));
     EXPECT_FLOAT_EQ(detailFloat(*result, "d"), detailFloat(*result, "all"));
     EXPECT_FLOAT_EQ(detailFloat(*result, "prim"), detailFloat(*result, "allprim"));
+}
+
+namespace {
+
+const KernelInputAttribute*
+findInputAttribute(const std::vector<KernelInputAttribute>& table,
+                   const char* name)
+{
+    for (const KernelInputAttribute& entry : table) {
+        if (entry.name == name) {
+            return &entry;
+        }
+    }
+
+    return nullptr;
+}
+
+} // namespace
+
+TEST_F(GeoWrangleTest, TheInputAttributeQueryIsEmptyBeforeACookAndListsTheLastCooksInput)
+{
+    NodePtr colours = wrangle(_cube, "v@Cd = {1, 0, 0};", 0);
+    NodePtr named = wrangle(colours, "s@name = \"a\";", 1);
+    NodePtr counted = wrangle(named, "i@count = 3;", 3);
+    NodePtr node = wrangle(counted, "f@seen = 1;", 0);
+    ASSERT_TRUE(node != NULL);
+    const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(node->getEffectInstance().get());
+    ASSERT_TRUE(diagnoser != NULL);
+
+    EXPECT_TRUE(diagnoser->kernelInputAttributes(0).empty());
+    EXPECT_TRUE(diagnoser->kernelInputAttributes(1).empty());
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
+
+    const std::vector<KernelInputAttribute> table = diagnoser->kernelInputAttributes(0);
+    const KernelInputAttribute* colour = findInputAttribute(table, "Cd");
+    ASSERT_TRUE(colour != NULL);
+    EXPECT_TRUE(colour->type.is(KernelBaseType::eVector));
+    EXPECT_EQ(KernelAttributeClass::ePoint, colour->attributeClass);
+    const KernelInputAttribute* name = findInputAttribute(table, "name");
+    ASSERT_TRUE(name != NULL);
+    EXPECT_TRUE(name->type.is(KernelBaseType::eString));
+    EXPECT_EQ(KernelAttributeClass::ePrimitive, name->attributeClass);
+    const KernelInputAttribute* count = findInputAttribute(table, "count");
+    ASSERT_TRUE(count != NULL);
+    EXPECT_TRUE(count->type.is(KernelBaseType::eInt));
+    EXPECT_EQ(KernelAttributeClass::eDetail, count->attributeClass);
+
+    EXPECT_TRUE(findInputAttribute(table, "seen") == NULL);
+    EXPECT_TRUE(diagnoser->kernelInputAttributes(1).empty());
+    EXPECT_TRUE(diagnoser->kernelInputAttributes(2).empty());
+}
+
+TEST_F(GeoWrangleTest, CreateParametersMakesTheParameterNameListed)
+{
+    NodePtr node = wrangle(_cube, "@P.y += ch(\"amp\");");
+    ASSERT_TRUE(node != NULL);
+    const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(node->getEffectInstance().get());
+    ASSERT_TRUE(diagnoser != NULL);
+    {
+        const std::vector<std::string> before = diagnoser->kernelParameterNames();
+        EXPECT_TRUE(std::find(before.begin(), before.end(), "amp") == before.end());
+    }
+
+    KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kGeoWrangleParamCreateParameters));
+    ASSERT_TRUE(button != NULL);
+    EXPECT_TRUE(button->trigger());
+
+    const std::vector<std::string> after = diagnoser->kernelParameterNames();
+    EXPECT_TRUE(std::find(after.begin(), after.end(), "amp") != after.end());
 }

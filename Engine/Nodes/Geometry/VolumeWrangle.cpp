@@ -328,6 +328,28 @@ VolumeWrangle::diagnoseKernelSource(const std::string& source,
     return true;
 }
 
+std::vector<KernelInputAttribute>
+VolumeWrangle::kernelInputAttributes(int input) const
+{
+    if (input < 0 || input >= int(_cookedGrids.size())) {
+        return std::vector<KernelInputAttribute>();
+    }
+    std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
+
+    return _cookedGrids[std::size_t(input)];
+}
+
+std::vector<std::string>
+VolumeWrangle::kernelParameterNames() const
+{
+    std::vector<std::string> names;
+    for (const auto& entry : geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0))) {
+        names.push_back(entry.first);
+    }
+
+    return names;
+}
+
 Route
 VolumeWrangle::route(double time,
                      ViewIdx /*view*/)
@@ -386,9 +408,26 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
 
     std::vector<std::string> notes;
     const std::vector<GeoVolumeKernelLayout> layouts = geoVolumeKernelLayouts(*inputs[0], selection(), &notes);
+    std::array<std::vector<KernelInputAttribute>, 2> grids;
+    {
+        const auto addGrids = [](const std::vector<GeoVolumeKernelLayout>& runs, std::vector<KernelInputAttribute>* out) {
+            for (const GeoVolumeKernelLayout& run : runs) {
+                for (const GeoVolumeKernelGrid& grid : run.grids) {
+                    if (grid.type != KernelBaseType::eVoid) {
+                        out->push_back({ grid.name, KernelType(grid.type), KernelAttributeClass::eGrid });
+                    }
+                }
+            }
+        };
+        addGrids(layouts, &grids[0]);
+        if (second) {
+            addGrids(geoVolumeKernelLayouts(*second, GeoVolumeKernelSelection()), &grids[1]);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
         _cookedLayouts = layouts;
+        _cookedGrids = std::move(grids);
     }
 
     GeoVolumeKernelRunOptions options;

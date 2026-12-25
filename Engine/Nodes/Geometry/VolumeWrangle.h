@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -103,6 +104,11 @@ public:
     virtual bool diagnoseKernelSource(const std::string& source,
                                       KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /** @brief The grids the last cook bound on input 0, and those of input 1, by name. */
+    virtual std::vector<KernelInputAttribute> kernelInputAttributes(int input) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::vector<std::string> kernelParameterNames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
@@ -152,6 +158,7 @@ private:
     // The runs of the last cook, kept apart from the compile cache so a diagnosis never fills it.
     mutable std::mutex _cookedLayoutsLock;
     std::vector<GeoVolumeKernelLayout> _cookedLayouts;
+    std::array<std::vector<KernelInputAttribute>, 2> _cookedGrids;
 
     // Bumped by every edit, which stops a run started before it even when the render carries no
     // abort information.

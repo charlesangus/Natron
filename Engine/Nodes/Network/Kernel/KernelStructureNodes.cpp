@@ -676,6 +676,51 @@ KernelCodeNode::expandCode(const std::function<std::string(const std::string&)>&
     return code;
 }
 
+std::vector<KernelInputAttribute>
+KernelCodeNode::kernelInputAttributes(int input) const
+{
+    std::vector<KernelInputAttribute> variables;
+    if (input != 0) {
+        return variables;
+    }
+    std::vector<KernelCodePort> inputs;
+    std::vector<KernelCodePort> outputs;
+    readLists(&inputs, &outputs, nullptr);
+    for (const std::vector<KernelCodePort>* ports : { &inputs, &outputs }) {
+        for (const KernelCodePort& port : *ports) {
+            std::string base = port.type;
+            const bool array = base.size() > 2 && base.compare(base.size() - 2, 2, "[]") == 0;
+            if (array) {
+                base.resize(base.size() - 2);
+            }
+            for (int t = int(KernelBaseType::eInt); t <= int(KernelBaseType::eString); ++t) {
+                if (base == kernelBaseTypeName(KernelBaseType(t))) {
+                    variables.push_back({ port.name, KernelType(KernelBaseType(t), array), KernelAttributeClass::eVariable });
+                    break;
+                }
+            }
+        }
+    }
+
+    return variables;
+}
+
+std::vector<std::string>
+KernelCodeNode::kernelParameterNames() const
+{
+    std::vector<std::string> names;
+    const NodePtr node = getNode();
+    const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+    const NetworkBuilder* builder = group ? kernelContextBuilder(group) : nullptr;
+    if (builder) {
+        for (const auto& entry : KernelParameterNode::readParameters(*builder, getCurrentTime(), ViewIdx(0))) {
+            names.push_back(entry.first);
+        }
+    }
+
+    return names;
+}
+
 bool
 KernelCodeNode::diagnoseKernelSource(const std::string& source,
                                      KernelCompileError& error) const

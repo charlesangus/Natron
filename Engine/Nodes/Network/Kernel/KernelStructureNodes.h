@@ -164,6 +164,12 @@ public:
     virtual bool diagnoseKernelSource(const std::string& source,
                                       KernelCompileError& error) const OVERRIDE WARN_UNUSED_RETURN;
 
+    /** @brief Its declared inputs, then its outputs, as eVariable entries of input 0. */
+    virtual std::vector<KernelInputAttribute> kernelInputAttributes(int input) const OVERRIDE WARN_UNUSED_RETURN;
+
+    /** @brief The graph's parameters. */
+    virtual std::vector<std::string> kernelParameterNames() const OVERRIDE WARN_UNUSED_RETURN;
+
 protected:
     virtual void initializeKnobs() OVERRIDE;
 

@@ -592,7 +592,10 @@ TEST(KernelParserTest, KernelDirectoryIncludesNoGeometryHeaders)
     const std::filesystem::path kernel = std::filesystem::path(NATRON_TESTS_ENGINE_DIR) / "Kernel";
     std::vector<std::filesystem::path> files;
     for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(kernel)) {
-        files.push_back(entry.path());
+        const std::string extension = entry.path().extension().string();
+        if (extension == ".h" || extension == ".hpp" || extension == ".cpp" || extension == ".cc" || extension == ".inl") {
+            files.push_back(entry.path());
+        }
     }
     ASSERT_GE(files.size(), 6u);
 

@@ -2,9 +2,6 @@ name: Lint
 
 on:
   workflow_dispatch: {}
-  push:
-    branches:
-    - main
   pull_request:
     branches:
     - main
@@ -59,20 +56,8 @@ jobs:
                 base_rev="$base_sha"
               fi
               ;;
-            push)
-              before_sha="${{ github.event.before }}"
-              if [ -n "$before_sha" ] && [ "$before_sha" != "0000000000000000000000000000000000000000" ] \
-                 && git cat-file -e "${before_sha}^{commit}" 2>/dev/null; then
-                base_rev="$before_sha"
-              elif git rev-parse --verify --quiet "${{ github.sha }}~1" >/dev/null 2>&1; then
-                base_rev="${{ github.sha }}~1"
-              else
-                # Root commit with no parent: diff against the empty tree.
-                base_rev="$(git hash-object -t tree /dev/null)"
-              fi
-              ;;
             workflow_dispatch)
-              # Manual runs have no PR/push base to key off of; diff against
+              # Manual runs have no PR base to key off of; diff against
               # the merge-base with main so the gate is exercisable by hand
               # from a branch that isn't targeting main yet.
               git fetch --no-tags --quiet origin main
@@ -102,7 +87,7 @@ jobs:
           # HTML that Engine/ emits as string literals, kept so a human can
           # diff them against those literals. Reformatting would destroy
           # that verbatim property, so exclude the directory via pathspec.
-          # libs/VulkanMemoryAllocator/, libs/SPIRV-Reflect/, libs/xxhash/, libs/nanovdb/, libs/CDT/ and the noise spike's vendored
+          # libs/VulkanMemoryAllocator/, libs/SPIRV-Reflect/, libs/xxhash/, libs/nanovdb/, libs/CDT/, libs/mikktspace/ and the noise spike's vendored
           # FastNoise2, FastSIMD and FastNoiseLite
           # are vendored upstream code that must stay byte-identical to their
           # pinned releases, so exclude them too. Global/gladRel/ and
@@ -117,6 +102,7 @@ jobs:
                ':(exclude)libs/xxhash/' \
                ':(exclude)libs/nanovdb/' \
                ':(exclude)libs/CDT/' \
+               ':(exclude)libs/mikktspace/' \
                ':(exclude)Global/gladRel/' \
                ':(exclude)Global/gladDeb/' \
                ':(exclude)tools/spikes/noise/fn2lib/' \

@@ -26,6 +26,7 @@
 #include "USDWrite.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -47,6 +48,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/BakeCommon.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
@@ -264,9 +266,75 @@ USDWrite::initializeKnobs()
 
     _exportLiveTextures = UsdWriterKnobs::createExportLiveTextures(this, page, kUSDWriteParamExportLiveTextures,
                                                                    tr("Renders the images a USDPreviewSurface's image inputs feed the scene to OpenEXR files in "
-                                                                      "<file name>_textures beside the file, one per frame for an image that changes over "
-                                                                      "time, and points the materials at them. Off, the file names the images as only this "
+                                                                      "<file name>_textures beside the file (scene.usda_textures for scene.usda), one per frame for an "
+                                                                      "image that changes over time and one per UDIM tile, and points the materials at them. Off, the file names the images as only this "
                                                                       "Natron session can read them."));
+
+    KnobBoolPtr bakeToTexture = createKnob<KnobBool>(tr("Bake To Texture"));
+    bakeToTexture->setName(kUSDWriteParamBakeToTexture);
+    bakeToTexture->setHintToolTip(tr("How a USDProject3D projection onto a mesh with UVs of its own (primvars:st) is written for "
+                                     "renderers other than Storm. On, the projection is baked, as it shows live, into UDIM "
+                                     "OpenEXR files at Bake Texture Path, which the mesh reads through its own UVs, left as "
+                                     "they are; faces behind the projecting camera take the projection's Outside colour. Off, "
+                                     "the mesh's UVs are replaced by the projection's, which read the image directly and "
+                                     "write no file. A mesh without UVs is given the projection's either way."));
+    bakeToTexture->setDefaultValue(false);
+    bakeToTexture->setAnimationEnabled(false);
+    page->addKnob(bakeToTexture);
+    _bakeToTexture = bakeToTexture;
+
+    KnobOutputFilePtr bakeTexturePath = createKnob<KnobOutputFile>(tr("Bake Texture Path"));
+    bakeTexturePath->setName(kUSDWriteParamBakeTexturePath);
+    bakeTexturePath->setHintToolTip(tr("The OpenEXR files Bake To Texture writes, one per group of Bake Grouping and UDIM tile "
+                                       "its UVs cover. A relative path is relative to File's folder. <UDIM> stands for the tile "
+                                       "number, <file> for File, its extension included, and <group> for the group's mesh or "
+                                       "material, its prim path with '/' and other characters a file name cannot hold made '_': "
+                                       "for scene.usda and /World/Box, scene.usda_textures/World_Box/proj.1001.exr, so that "
+                                       "scene.usda and scene.usdc beside it keep their textures apart, as live textures do. Groups whose paths "
+                                       "give the same name add _2, _3 and so on in path order, and a path without <group> bakes "
+                                       "more than one group into folders named so, inserted before the file name. When a "
+                                       "projection changes over the frame range, a file is baked per frame: a frame token such as "
+                                       "#### places its number, and without one it goes before .exr (proj.1001.0001.exr). The "
+                                       "exported scene refers to the files as Asset Paths says. Missing folders are created and "
+                                       "existing files are overwritten."));
+    bakeTexturePath->setDefaultValue("<file>_textures/<group>/proj.<UDIM>.exr");
+    bakeTexturePath->setAnimationEnabled(false);
+    page->addKnob(bakeTexturePath);
+    _bakeTexturePath = bakeTexturePath;
+
+    KnobChoicePtr bakeGrouping = createKnob<KnobChoice>(tr("Bake Grouping"));
+    bakeGrouping->setName(kUSDWriteParamBakeGrouping);
+    bakeGrouping->setHintToolTip(tr("Which meshes Bake To Texture bakes into one UDIM texture set, named by <group> in Bake "
+                                    "Texture Path."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("perMesh", tr("Per Mesh").toStdString(),
+                                       tr("Each mesh bakes its own set, so meshes laid out over the same tiles do not overwrite "
+                                          "each other. <group> is the mesh's path, and meshes sharing a material are each given "
+                                          "a material of their own, <material>_<mesh>_bakedTexture, reading their set.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("perMaterial", tr("Per Material").toStdString(),
+                                       tr("The meshes bound to one material bake into one set, which the material reads. <group> "
+                                          "is the material's path. Where meshes of a set overlap in UV, the later mesh in the "
+                                          "scene wins.")
+                                           .toStdString()));
+        bakeGrouping->populateChoices(options);
+    }
+    bakeGrouping->setDefaultValue((int)eBakeGroupingPerMesh);
+    bakeGrouping->setAnimationEnabled(false);
+    page->addKnob(bakeGrouping);
+    _bakeGrouping = bakeGrouping;
+
+    KnobIntPtr bakeResolution = createKnob<KnobInt>(tr("Bake Resolution"));
+    bakeResolution->setName(kUSDWriteParamBakeResolution);
+    bakeResolution->setHintToolTip(tr("The width and height, in texels, of each UDIM tile Bake To Texture writes."));
+    bakeResolution->setDefaultValue(1024);
+    bakeResolution->setMinimum(1);
+    bakeResolution->setDisplayMinimum(1);
+    bakeResolution->setDisplayMaximum(8192);
+    bakeResolution->setAnimationEnabled(false);
+    page->addKnob(bakeResolution);
+    _bakeResolution = bakeResolution;
 
     UsdWriterKnobs::FrameRangeSpec rangeSpec;
     rangeSpec.frameRangeName = kUSDWriteParamFrameRange;
@@ -289,13 +357,29 @@ USDWrite::initializeKnobs()
     });
     previewPage->addKnob(preview);
     _preview = preview;
+
+    refreshBakeKnobs();
 } // USDWrite::initializeKnobs
 
 void
 USDWrite::onKnobsLoaded()
 {
     UsdWriterKnobs::refresh(_range);
+    refreshBakeKnobs();
     scheduleExportCheck();
+}
+
+void
+USDWrite::refreshBakeKnobs()
+{
+    KnobBoolPtr bakeToTexture = _bakeToTexture.lock();
+    const bool baking = bakeToTexture && bakeToTexture->getValue();
+
+    for (const KnobIPtr& knob : { KnobIPtr(_bakeTexturePath.lock()), KnobIPtr(_bakeGrouping.lock()), KnobIPtr(_bakeResolution.lock()) }) {
+        if (knob) {
+            knob->setAllDimensionsEnabled(baking);
+        }
+    }
 }
 
 bool
@@ -308,12 +392,19 @@ USDWrite::knobChanged(KnobI* k,
     if (reason == eValueChangedReasonTimeChanged) {
         return false;
     }
-    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), _range.frameRange.lock(), _range.firstFrame.lock(), _range.lastFrame.lock() };
+    KnobBoolPtr bakeToTexture = _bakeToTexture.lock();
+    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), _range.frameRange.lock(), _range.firstFrame.lock(), _range.lastFrame.lock(),
+                                 bakeToTexture, _bakeTexturePath.lock(), _bakeGrouping.lock(), _bakeResolution.lock() };
     const bool readByPlan = std::any_of(std::begin(planned), std::end(planned), [k](const KnobIPtr& knob) {
         return knob && (knob.get() == k);
     });
     if (readByPlan) {
         scheduleExportCheck();
+    }
+    if (bakeToTexture && (k == bakeToTexture.get())) {
+        refreshBakeKnobs();
+
+        return true;
     }
 
     return UsdWriterKnobs::onKnobChanged(_range, k, getApp()) || readByPlan;
@@ -423,6 +514,48 @@ USDWrite::getExportSettings(int firstFrame,
     if (app && app->getProject()) {
         settings->views = app->getProject()->getProjectViewNames();
         app->getProject()->getEnvironmentVariables(settings->env);
+    }
+
+    KnobBoolPtr bakeToTextureKnob = _bakeToTexture.lock();
+    KnobOutputFilePtr bakeTexturePathKnob = _bakeTexturePath.lock();
+    KnobIntPtr bakeResolutionKnob = _bakeResolution.lock();
+    KnobChoicePtr bakeGroupingKnob = _bakeGrouping.lock();
+    TextureBakeSettings& textureBake = settings->textureBake;
+    textureBake = TextureBakeSettings();
+    textureBake.enabled = bakeToTextureKnob && bakeToTextureKnob->getValue();
+    textureBake.perMaterial = bakeGroupingKnob && (bakeGroupingKnob->getValue() == (int)eBakeGroupingPerMaterial);
+    textureBake.resolution = bakeResolutionKnob ? bakeResolutionKnob->getValue() : 1024;
+    if (textureBake.enabled) {
+        const QString outputDir = outputInfo.absolutePath();
+        const auto bakePathAt = [&](int frame) {
+            QString path = bakeTexturePathKnob ? bakeTexturePathKnob->generateFileNameAtTime(frame, view) : QString();
+            path.replace(QString::fromUtf8("<file>"), outputPath);
+
+            return path.isEmpty() ? QString() : QDir::cleanPath(QDir(outputDir).absoluteFilePath(path));
+        };
+        const QString bakePath = bakePathAt(firstFrame);
+        if (bakePath.isEmpty()) {
+            return tr("No file to bake the projections into: set Bake Texture Path, or turn off Bake To Texture.");
+        }
+        if (!bakePath.contains(QString::fromUtf8("<UDIM>"))) {
+            return tr("%1 holds no <UDIM> token, which stands for the tile number, as in <file>_textures/<group>/proj.<UDIM>.exr.").arg(bakePath);
+        }
+        if (QFileInfo(bakePath).suffix().toLower() != QString::fromUtf8("exr")) {
+            return tr("%1 is not an OpenEXR file name: it must end in .exr.").arg(bakePath);
+        }
+        if (textureBake.resolution <= 0) {
+            return tr("Bake Resolution must be at least 1.");
+        }
+        const bool framed = (bakePathAt(firstFrame + 1) != bakePath);
+        textureBake.path = bakePath.toStdString();
+        for (int frame = firstFrame; frame <= lastFrame; ++frame) {
+            QString path = bakePathAt(frame);
+            if (!framed) {
+                path.chop(4);
+                path += QString::fromUtf8(".%1.exr").arg(frame, 4, 10, QLatin1Char('0'));
+            }
+            textureBake.framePaths.push_back(path.toStdString());
+        }
     }
 
     return QString();
@@ -668,8 +801,16 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
+    bool userInteraction = false;
+    AbortableRenderInfoPtr abortInfo;
+    EffectInstancePtr treeRoot;
+    ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
     UsdExport::ExportReport report;
-    if (!UsdExport::writeScene(scene, settings, &report)) {
+    if (!UsdExport::writeScene(scene, settings, &report, BakeCommon::makeAbortPoll(this, abortInfo))) {
+        if (report.cancelled) {
+            return eStatusOK;
+        }
+
         return fail(report.error);
     }
 

@@ -25,6 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <chrono>
+#include <limits>
 #include <list>
 #include <string>
 #include <vector>
@@ -34,14 +37,20 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Project.h"
+#include "Engine/RotoContext.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_USING
@@ -75,6 +84,139 @@ buildChain(const AppInstancePtr& app,
         chain->push_back(grade);
     }
 }
+
+void
+buildGradeChain(const AppInstancePtr& app,
+                int length,
+                std::vector<NodePtr>* chain)
+{
+    NodePtr constant = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "RefreshConstant");
+    ASSERT_TRUE(bool(constant));
+    chain->push_back(constant);
+    for (int i = 1; i < length; ++i) {
+        NodePtr grade = createNamedNode(app, PLUGINID_NATRON_GRADE, "RefreshGrade" + std::to_string(i));
+        ASSERT_TRUE(bool(grade));
+        ASSERT_TRUE(grade->connectInput(chain->back(), 0));
+        chain->push_back(grade);
+    }
+}
+
+// Each stage is a node feeding two Grades that rejoin in a third, which feeds the next stage.
+void
+buildDiamondChain(const AppInstancePtr& app,
+                  int stages,
+                  std::vector<NodePtr>* nodes)
+{
+    NodePtr top = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "DiamondsConstant");
+    ASSERT_TRUE(bool(top));
+    nodes->push_back(top);
+    for (int i = 0; i < stages; ++i) {
+        const std::string suffix = std::to_string(i);
+        NodePtr left = createNamedNode(app, PLUGINID_NATRON_GRADE, "DiamondsLeft" + suffix);
+        NodePtr right = createNamedNode(app, PLUGINID_NATRON_GRADE, "DiamondsRight" + suffix);
+        NodePtr join = createNamedNode(app, PLUGINID_NATRON_GRADE, "DiamondsJoin" + suffix);
+        ASSERT_TRUE(left && right && join);
+        ASSERT_TRUE(left->connectInput(top, 0));
+        ASSERT_TRUE(right->connectInput(top, 0));
+        ASSERT_TRUE(join->connectInput(left, 0));
+        bool rejoined = false;
+        for (int input = 1; !rejoined && input < join->getNInputs(); ++input) {
+            rejoined = join->connectInput(right, input);
+        }
+        ASSERT_TRUE(rejoined);
+        nodes->push_back(left);
+        nodes->push_back(right);
+        nodes->push_back(join);
+        top = join;
+    }
+}
+
+// A source, then groups in series, each an Input, a Grade and an Output, then a consumer Grade.
+// Every group's Output has no output inside its group, so each one is the root of its own tree.
+void
+buildGroupChain(const AppInstancePtr& app,
+                int groups,
+                std::vector<NodePtr>* nodes)
+{
+    NodePtr upstream = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "GroupChainSource");
+    ASSERT_TRUE(bool(upstream));
+    nodes->push_back(upstream);
+    for (int i = 0; i < groups; ++i) {
+        CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, app->getProject());
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr container = app->createNode(groupArgs);
+        ASSERT_TRUE(bool(container));
+        NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(container->getEffectInstance());
+        ASSERT_TRUE(bool(group));
+        CreateNodeArgs inputArgs(PLUGINID_NATRON_INPUT, group);
+        inputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr groupInput = app->createNode(inputArgs);
+        CreateNodeArgs innerArgs(PLUGINID_NATRON_GRADE, group);
+        innerArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr inner = app->createNode(innerArgs);
+        CreateNodeArgs outputArgs(PLUGINID_NATRON_OUTPUT, group);
+        outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        NodePtr groupOutput = app->createNode(outputArgs);
+        ASSERT_TRUE(groupInput && inner && groupOutput);
+        ASSERT_TRUE(inner->connectInput(groupInput, 0));
+        ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+        ASSERT_GE(container->getNInputs(), 1);
+        ASSERT_TRUE(container->connectInput(upstream, 0));
+        nodes->push_back(container);
+        nodes->push_back(groupInput);
+        nodes->push_back(inner);
+        nodes->push_back(groupOutput);
+        upstream = container;
+    }
+    NodePtr consumer = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupChainConsumer");
+    ASSERT_TRUE(bool(consumer));
+    ASSERT_TRUE(consumer->connectInput(upstream, 0));
+    nodes->push_back(consumer);
+}
+
+// A pass-through container has no data of its own to refresh: its consumers read the nodes inside it.
+std::vector<NodePtr>
+withoutContainers(const std::vector<NodePtr>& nodes)
+{
+    std::vector<NodePtr> refreshed;
+    for (const NodePtr& node : nodes) {
+        if (!node->isPassThroughGroup()) {
+            refreshed.push_back(node);
+        }
+    }
+
+    return refreshed;
+}
+
+// The refreshes a whole-project refresh runs, which leaves every node clean.
+U64
+refreshesOfAWholeProjectRefresh(const AppInstancePtr& app,
+                                const std::vector<NodePtr>& nodes)
+{
+    const U64 before = Node::getInputRelatedDataRefreshCount();
+    app->getProject()->forceComputeInputDependentDataOnAllTrees();
+    const U64 refreshes = Node::getInputRelatedDataRefreshCount() - before;
+    for (const NodePtr& node : nodes) {
+        EXPECT_FALSE(node->isInputRelatedDataDirty()) << node->getScriptName_mt_safe();
+    }
+
+    return refreshes;
+}
+
+double
+fastestWholeProjectRefreshSeconds(const AppInstancePtr& app)
+{
+    double fastest = std::numeric_limits<double>::max();
+    for (int run = 0; run < 9; ++run) {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        app->getProject()->forceComputeInputDependentDataOnAllTrees();
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        fastest = std::min(fastest, elapsed.count());
+    }
+
+    return fastest;
+}
 } // anonymous namespace
 
 class GraphScalingConnectTest
@@ -92,6 +234,10 @@ protected:
         BaseTest::TearDown();
     }
 };
+
+// These cases assert ratios between wall-clock timings, so they form their own suite and run alone
+// while the rest of the fixture's cases run in parallel.
+class GraphScalingConnectTiming : public GraphScalingConnectTest { };
 
 TEST_F(GraphScalingConnectTest, ConnectingANewLeafWalksNeitherUpNorDownTheGraph)
 {
@@ -494,4 +640,183 @@ TEST_F(GraphScalingConnectTest, ReconnectingAFanOutInOneBatchRefreshesWhatIsBelo
     EXPECT_EQ(selected, inserted->getInput(0));
     // No draft flag changes and no viewer is connected, so nothing below the edit is visited.
     EXPECT_LE(visits, (U64)2);
+}
+
+TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesEachNodeOfAChainOnce)
+{
+    const AppInstancePtr app = getApp();
+    std::vector<NodePtr> chain;
+    buildGradeChain(app, 140, &chain);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodesList nodes;
+    app->getProject()->getNodes_recursive(nodes, true);
+    ASSERT_EQ(chain.size(), nodes.size());
+
+    EXPECT_EQ((U64)chain.size(), refreshesOfAWholeProjectRefresh(app, chain));
+}
+
+TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesEachNodeOfDiamondsOnce)
+{
+    const AppInstancePtr app = getApp();
+    std::vector<NodePtr> diamonds;
+    buildDiamondChain(app, 40, &diamonds);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodesList nodes;
+    app->getProject()->getNodes_recursive(nodes, true);
+    ASSERT_EQ(diamonds.size(), nodes.size());
+
+    EXPECT_EQ((U64)diamonds.size(), refreshesOfAWholeProjectRefresh(app, diamonds));
+}
+
+TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint)
+{
+    const AppInstancePtr app = getApp();
+    NodePtr constant = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "PaintSource");
+    ASSERT_TRUE(bool(constant));
+    NodePtr roto = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
+    ASSERT_TRUE(bool(roto));
+    ASSERT_TRUE(roto->connectInput(constant, 0));
+    RotoContextPtr context = roto->getRotoContext();
+    ASSERT_TRUE(bool(context));
+    context->setAutoKeyingEnabled(false);
+    for (int i = 0; i < 70; ++i) {
+        ASSERT_TRUE(bool(context->makeSquare(4. + (i * 37) % 200, 6. + (i * 53) % 190, 24., 1.)));
+    }
+    context->refreshRotoPaintTree();
+
+    NodesList tree;
+    context->getRotoPaintTreeNodes(&tree);
+    ASSERT_FALSE(tree.empty());
+    NodesList nodes;
+    app->getProject()->getNodes_recursive(nodes, true);
+
+    // The paint tree's nodes are created in the project's collection, so the project lists them.
+    std::vector<NodePtr> all(nodes.begin(), nodes.end());
+    for (const NodePtr& node : tree) {
+        EXPECT_EQ((std::ptrdiff_t)1, std::count(all.begin(), all.end(), node)) << node->getScriptName_mt_safe();
+    }
+    EXPECT_EQ(tree.size() + 2, all.size());
+    // The tree is dirtied again by the RotoPaint's refresh and refreshed once after it.
+    EXPECT_EQ((U64)all.size(), refreshesOfAWholeProjectRefresh(app, all));
+}
+
+TEST_F(GraphScalingConnectTest, AGroupRefreshAlsoRefreshesTheNodesBelowTheGroup)
+{
+    const AppInstancePtr app = getApp();
+    NodePtr source = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "GroupSource");
+    ASSERT_TRUE(bool(source));
+    CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, app->getProject());
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr container = app->createNode(groupArgs);
+    ASSERT_TRUE(bool(container));
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(container->getEffectInstance());
+    ASSERT_TRUE(bool(group));
+
+    CreateNodeArgs inputArgs(PLUGINID_NATRON_INPUT, group);
+    inputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr groupInput = app->createNode(inputArgs);
+    CreateNodeArgs innerArgs(PLUGINID_NATRON_GRADE, group);
+    innerArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr inner = app->createNode(innerArgs);
+    CreateNodeArgs outputArgs(PLUGINID_NATRON_OUTPUT, group);
+    outputArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr groupOutput = app->createNode(outputArgs);
+    ASSERT_TRUE(groupInput && inner && groupOutput);
+    ASSERT_TRUE(inner->connectInput(groupInput, 0));
+    ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+    ASSERT_GE(container->getNInputs(), 1);
+    ASSERT_TRUE(container->connectInput(source, 0));
+
+    NodePtr consumer = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupConsumer");
+    NodePtr below = createNamedNode(app, PLUGINID_NATRON_GRADE, "GroupConsumerBelow");
+    ASSERT_TRUE(consumer && below);
+    ASSERT_TRUE(consumer->connectInput(container, 0));
+    ASSERT_TRUE(below->connectInput(consumer, 0));
+
+    app->getProject()->forceComputeInputDependentDataOnAllTrees();
+    ASSERT_FALSE(consumer->isInputRelatedDataDirty());
+    ASSERT_FALSE(below->isInputRelatedDataDirty());
+    consumer->markAllInputRelatedDataDirty();
+    below->markAllInputRelatedDataDirty();
+
+    group->forceComputeInputDependentDataOnAllTrees();
+    EXPECT_FALSE(inner->isInputRelatedDataDirty());
+    EXPECT_FALSE(consumer->isInputRelatedDataDirty());
+    EXPECT_FALSE(below->isInputRelatedDataDirty());
+}
+
+TEST_F(GraphScalingConnectTest, RefreshingABuilderRefreshesItsDirtyResultNodesFirst)
+{
+    const AppInstancePtr app = getApp();
+    CreateNodeArgs args(PLUGINID_NATRON_GEOKERNELGRAPH, app->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+    NodePtr graph = app->createNode(args);
+    ASSERT_TRUE(bool(graph));
+    NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(graph->getEffectInstance().get());
+    ASSERT_TRUE(builder != NULL);
+    const std::vector<NodePtr> results = builder->getResultNodes();
+    ASSERT_FALSE(results.empty());
+
+    app->getProject()->forceComputeInputDependentDataOnAllTrees();
+    graph->markAllInputRelatedDataDirty();
+    for (const NodePtr& result : results) {
+        result->markAllInputRelatedDataDirty();
+    }
+
+    // The builder alone is listed: its result nodes are reached only as what it reads.
+    Node::refreshInputRelatedDataOf(std::vector<NodePtr>(1, graph));
+    EXPECT_FALSE(graph->isInputRelatedDataDirty());
+    for (const NodePtr& result : results) {
+        EXPECT_FALSE(result->isInputRelatedDataDirty()) << result->getScriptName_mt_safe();
+    }
+}
+
+TEST_F(GraphScalingConnectTest, AWholeProjectRefreshRefreshesEachNodeOfAChainOfGroupsOnce)
+{
+    const AppInstancePtr app = getApp();
+    std::vector<NodePtr> all;
+    buildGroupChain(app, 12, &all);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodesList nodes;
+    app->getProject()->getNodes_recursive(nodes, true);
+    ASSERT_EQ(all.size(), nodes.size());
+
+    // Every group's Output is a tree root whose consumers are below every later group, so a
+    // refresh per tree would refresh what is below each group once per group above it.
+    const std::vector<NodePtr> refreshed = withoutContainers(all);
+    EXPECT_EQ((U64)refreshed.size(), refreshesOfAWholeProjectRefresh(app, refreshed));
+}
+
+TEST_F(GraphScalingConnectTiming, AWholeProjectRefreshTakesTimeInProportionToAChainOfGroups)
+{
+    const AppInstancePtr app = getApp();
+    std::vector<NodePtr> nodes;
+    buildGroupChain(app, 30, &nodes);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const double shortChain = fastestWholeProjectRefreshSeconds(app);
+
+    app->getProject()->reset(false, true);
+    nodes.clear();
+    buildGroupChain(app, 60, &nodes);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const double longChain = fastestWholeProjectRefreshSeconds(app);
+
+    // A loose bound against a refresh growing faster than the graph, not a benchmark: a refresh
+    // per group's tree grows with the square of the chain, four times over when it doubles. The
+    // millisecond absorbs timer and scheduler noise at these sizes.
+    EXPECT_LT(longChain, 2.5 * shortChain + 0.001) << "30 groups: " << shortChain << " s, 60 groups: " << longChain << " s";
 }

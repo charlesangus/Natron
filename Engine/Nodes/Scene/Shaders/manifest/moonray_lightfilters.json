@@ -4,7 +4,7 @@
   "source": {
     "description": "rdl2 class JSON exported from each rdl2 DSO by rdl2_json_exporter",
     "repository": "https://github.com/charlesangus/openmoonray.git",
-    "commit": "2a77213e0eb93d9f2ec1102399a53470ec96de3a",
+    "commit": "75d119c5f0674398377877baa5d0e2f5ecc3c6e9",
     "submodules": {
       "moonray/moonray": {
         "repository": "https://github.com/charlesangus/moonray",

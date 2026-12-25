@@ -177,6 +177,14 @@ std::string anchorAssetPath(const std::string& path,
  * the project's frame range. False when nothing is connected. A node keys its layer on these (appendLiveTextureSource) and
  * authors them through recordLiveTexture().
  *
+ * With udimError not null, the source's tiles are read from the connected image's
+ * kNatronMetadataKeyUdimTiles metadata: a static image's at the consumer's current time held to
+ * the frame range, a varying image's at every frame of the range. A varying image is a UDIM set
+ * when any frame declares tiles; its frameTiles then hold each frame's, and its
+ * missingTilesWarning names the frames without. With no tiles, a declaration that does not parse
+ * leaves the source a single texture and sets udimError to the reason, empty otherwise. With
+ * udimError null, tiles are not read and the source is always a single texture.
+ *
  * An empty input whose source was deleted (recordDeletedTextureSource) has a source too, with a null
  * node and content hash 0, which no rendered image's URI has: it fails to render as any texture whose
  * node is gone does, so every renderer shows it as missing and the consumer warns, naming the node.
@@ -184,7 +192,19 @@ std::string anchorAssetPath(const std::string& path,
 bool getLiveTextureSource(const EffectInstance& consumer,
                           int inputNb,
                           const std::string& layer,
-                          LiveTextureSource* source);
+                          LiveTextureSource* source,
+                          std::string* udimError = nullptr);
+
+/**
+ * @brief The live texture of layer of the image sourceEffect renders itself, read as
+ * getLiveTextureSource() reads the node connected to an input, for consumer: its frame range,
+ * time variation, content hash and UDIM tiles. False when sourceEffect has no node.
+ **/
+bool getOwnLiveTextureSource(const EffectInstance& sourceEffect,
+                             const EffectInstance& consumer,
+                             const std::string& layer,
+                             LiveTextureSource* source,
+                             std::string* udimError = nullptr);
 
 /**
  * @brief Why source, from getLiveTextureSource(), shows kLiveTextureMissingColour at time, or empty
@@ -217,6 +237,15 @@ void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
 
 /**
+ * @brief Whether the image source reads is a texture paint's output, in either output mode, whose
+ * colour is already multiplied by its alpha: Paint Only by the stroke coverage, Over Base by the
+ * composite's alpha, which with no base is the stroke coverage too. A consumer whose shader does
+ * not multiply the colour by the alpha itself sets LiveTextureSource::premultiplied from it, so
+ * that the store serves the colour as rendered.
+ **/
+bool isPremultipliedPaintSource(const LiveTextureSource& source);
+
+/**
  * @brief Names on the texture prim the consumer and input source comes through: one image fed to
  * several nodes gives their textures the same URI, and layers composed into one stage are copies,
  * so nothing else tells which node's texture a prim is.
@@ -232,10 +261,21 @@ bool readLiveTextureMark(const PXR_NS::UsdPrim& texture,
 /**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as
  * recorded: its getUri(frame) is what the layer authors at frame, and its getWindow(frame) where
- * that texture lies over the image, found without rendering.
+ * that texture lies over the image, found without rendering. A varying UDIM source's
+ * getTiles(frame) is the set its image declares at frame, which can differ between frames.
  **/
 LiveTextureSource recordLiveTexture(const SceneLayerEdit& edit,
                                     const LiveTextureSource& source);
+
+/**
+ * @brief What a consumer of source says of its live texture at time, on every evaluation: the
+ * store's reason it could not be rendered, a UDIM set's failed tiles showing magenta, the tiles
+ * above what USD reads and the frames without tiles. time is held to the source's frames, as its
+ * URIs are. A consumer's LiveTextureStore::prepare() warns once, and an
+ * evaluation clears its messages, so the consumer repeats these.
+ **/
+std::vector<std::string> getLiveTextureWarnings(const LiveTextureSource& source,
+                                                double time);
 
 // True when the window of recorded changes over the frames it was recorded for.
 bool liveTextureWindowVaries(const LiveTextureSource& recorded);

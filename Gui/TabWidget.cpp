@@ -62,6 +62,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/FloatPaneTrace.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
@@ -590,13 +591,9 @@ getOtherSplitWidget(Splitter* parentSplitter,
  * Otherwise if the parent is a floating window we will insert it as embedded widget of the window.
  **/
 void
-TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container)
+TabWidget::closeSplitterAndMoveOtherSplitToParent(Splitter* container,
+                                                  QWidget* otherSplit)
 {
-    QWidget* otherSplit = 0;
-
-    /*identifying the other split*/
-    getOtherSplitWidget(container, this, otherSplit);
-
     Splitter* parentSplitter = dynamic_cast<Splitter*>( container->parentWidget() );
     QWidget* parent = container->parentWidget();
     FloatingWidget* parentWindow = 0;
@@ -699,7 +696,9 @@ TabWidget::closePane()
 
     Splitter* container = dynamic_cast<Splitter*>( parentWidget() );
     if (container) {
-        closeSplitterAndMoveOtherSplitToParent(container);
+        QWidget* otherSplit = 0;
+        getOtherSplitWidget(container, this, otherSplit);
+        closeSplitterAndMoveOtherSplitToParent(container, otherSplit);
     }
 } // closePane
 
@@ -716,22 +715,43 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    // Read the size while still docked: the resizable scroll area may resize this pane to its
+    // viewport, which is not laid out until the window is shown.
     const QSize dockedSize = size();
+    FloatPaneTrace::Laps trace;
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
+    trace.lap("FloatingWidget-construct");
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
-    //setParent(0);
+    QWidget* otherSplit = 0;
     if (parentSplitter) {
-        closeSplitterAndMoveOtherSplitToParent(parentSplitter);
+        getOtherSplitWidget(parentSplitter, this, otherSplit);
     }
 
-    floatingW->setWidget(this, dockedSize);
+    // This pane goes straight from the splitter into the window, before the splitter is
+    // collapsed: collapsing first would carry it along with the container into Gui and then move
+    // it again, re-polishing the whole viewer subtree twice. The window is a child of Gui, so the
+    // GL widgets never lose a top-level window.
+    floatingW->embedWidget(this);
+    trace.lap("embedWidget");
+
+    if (parentSplitter) {
+        closeSplitterAndMoveOtherSplitToParent(parentSplitter, otherSplit);
+    }
+    trace.lap("closeSplitterAndMoveOtherSplitToParent");
+
+    floatingW->showEmbeddedWidget(dockedSize);
+    trace.lap("showEmbeddedWidget");
 
     if (position) {
         floatingW->move(*position);
     }
     _imp->gui->registerFloatingWindow(floatingW);
     _imp->gui->checkNumberOfNonFloatingPanes();
+    trace.lap("register-and-count");
+    trace.total("floatPane-total");
+    if (FloatPaneTrace::enabled() && qApp) {
+        qApp->setProperty("natronFloatPaneTrace", trace.summary());
+    }
 }
 
 void

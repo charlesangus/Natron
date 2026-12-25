@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M1015** — from natron-executor-4. M959 - RenderScheduler Concurrent Test Latch PR #804 CI (run 51655152006, dd1db2e8a0), debug leg: `USDTexturePaintPrepareTest` (timeout 300 s) and `USDTexturePaintTest` (timeout 600 s) timed out on a slow runner (total test time 7731 s) and passed on retry; the PR only touches Tests/RenderSchedulerConcurrent_Test.cpp.
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M736 - GeoUVEdit Select And Transform gate 3 (run 51674906489, ec43e60b34): `LiveTextureUdimTest` and `USDRenderMoonRayTest` each failed once in shard 2 and passed on retry.
 
 - **2026-12-24 · change-request · refs M1064, F13** — from natron-executor-networked-1. New follow-up row M1064 - Sub-Pixel Traced Lens Kernel Placement: suggest Epic E24, Deps M294 (same kernel code) and, if its owner agrees, Feature F13 - ZDefocus Rework.

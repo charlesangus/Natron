@@ -58,7 +58,7 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 
 ## Phase 1037.3: Remembered locks
 
-- [ ] M1037.P3.T1 — Restore the last axis lock or colour mode per knob
+- [x] M1037.P3.T1 — Restore the last axis lock or colour mode per knob
   - files: `Gui/EditModeController.{h,cpp}` (`setTarget`, `engage`, `setMode`), `Gui/ValueKnobEditModeTarget.{h,cpp}`, `Gui/TransformGroupEditModeTarget.{h,cpp}`, `Gui/EditModeTarget.h`, `Tests/EditModeController_Test.cpp`
   - approach: targets get `getEditState`/`setEditState`, a small value holding the lock or the colour mode. The controller keeps a map from the knob's weak pointer to that state, written whenever a key changes it and read in `setTarget`; expired entries are dropped on write. In a transform group, the axis lock is kept per member. A knob not visited yet behaves as today: a colour starts in C on a fresh engage and keeps the current mode when moved onto, and a value knob starts with all axes.
   - verify: gtests: lock Blur `size` to y, move away and back, and leave and engage again: still y; Grade `gain` in S and `gamma` in V each come back in their own mode; an unvisited knob behaves as before; a closed and reopened panel still remembers.
@@ -66,7 +66,7 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 
 ## Phase 1037.4: GUI check
 
-- [ ] M1037.P4.T1 — GUI script and Edit Mode steps for the UAT
+- [x] M1037.P4.T1 — GUI script and Edit Mode steps for the UAT
   - files: new `Tests/gui/m1037_edit_mode_pie.py`
   - approach: real key events with the pointer moved by `QCursor.setPos`. Tap toggles; hold and flick on a Transform, a Grade and a ColorCorrect (through a group ring), with the mode off and on; cancel in the centre; a pie near each screen corner at 1920x1080; a remembered lock after picking the knob again. Screenshot the pie on each node and one nested ring.
   - verify: zero FAIL; the screenshots are kept for the Feature's UAT.
@@ -82,3 +82,4 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 - 2026-12-23 — A child ring recentres on the pointer instead of fanning out round the first one (planner): each level is then the same flick, and deep groups do not grow the pie.
 
 - 2026-12-25 — P1/P2 implementation calls (431e3ebce4): a top ring holding only one group shows that group's entries directly; releasing the shortcut on a group wedge opens its ring and keeps the pie up until a click; right-click cancels the pie (and with the mode off eats that click's menu). Panel close is covered by code (closeChanged) but only panel deletion is tested.
+- 2026-12-25 — P3/P4 calls (a1eaf9388e): remembered state is keyed by the engine knob, so it survives a panel close; Skew X/Y share one remembered lock; ColorWarp pin parts share one colour mode per knob; added a `ringCentre` property on the pie for scripts.

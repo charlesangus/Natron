@@ -36,6 +36,7 @@ Code (2026-12-03):
 
 ## Decisions
 
+- 2026-12-24 — Review round 1 on PR #813 (Claude opus; codex exhausted): 9 findings fixed in 6aea2e618b, milestone/m741-geopin-camera-solve-and-export. Camera mode now draws the Source surface as a wireframe through the solved camera, and Focal Length is in millimetres to match USDCamera. Rebased onto F47 after M740 merged; PR retargeted to feature/f47-geometry-pin-alignment.
 - 2026-12-03 — Camera mode outputs a USD camera; Export Camera creates a baked camera node (user: "export
   camera as action creates a baked camera node, node outputs usd camera which user can merge into a
   stream or manipulate at will").

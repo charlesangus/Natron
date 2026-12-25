@@ -34,7 +34,7 @@ A panel must respect the pane it sits in and show what it can in the space it is
 
 ## Phase 871.2: The viewer shrinks
 
-- [ ] M871.P2.T1 — Put the viewer's side bars on `OverflowBar`
+- [x] M871.P2.T1 — Put the viewer's side bars on `OverflowBar` (942ef0f01a)
   - files: `Gui/SceneDisplayBar.cpp`/`.h` (`QVBoxLayout` with `setFixedWidth(kBarSize)` ~149-370, the marker toggles ~213-229), `Gui/SceneToolBar.cpp`/`.h` (~72-192), `Gui/SceneBarCommon.cpp` (`makeIconButton` ~43-71)
   - approach: replace each bar's `QVBoxLayout` of buttons with a vertical `OverflowBar`, adding every button as its existing `QAction` (create one where a button has none yet, wired to the same slot) so the overflow menu and the button share state. Keep the fixed width and the button order; the trailing stretch becomes the bar's natural end.
   - verify: an Xvfb GUI script `Tests/gui/m871_viewer_shrinks.py` sets the viewer pane to 250 px high and checks the viewer tab's height is at most 250, that the display bar shows its `»` button, and that toggling Normals from the overflow menu changes `settings.shown` the same way as its button (read back through the viewer's Python API or the action's checked state); at the default 1920x1080 layout no `»` button shows.
@@ -63,3 +63,4 @@ A panel must respect the pane it sits in and show what it can in the space it is
 ## Decisions
 
 - 2026-12-24 — OverflowBar: a widget added without a `QWidgetAction` stand-in cannot fold. It keeps its place and clips, with the entries before it, and only the entries after it fold, so order is preserved. The phase 1 gate (`OverflowBar*` gtest) is batched into the phase 2 remote gate to save a runner cycle.
+- 2026-12-24 — P2.T1: buttons without a `QAction` (show grid, group list, visualisers, tools, node handle, pick modes) fold as menu entries that click the button and mirror its checked state. Giving them new default actions would change their click/toggle handlers. Marker toggles share their existing actions, and menu buttons fold as submenus.

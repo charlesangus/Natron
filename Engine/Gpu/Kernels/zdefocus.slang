@@ -1705,13 +1705,21 @@ static const uint kFftBlendY = 16;
 static const uint kFftBlendWidth = 17;
 static const uint kFftBlendHeight = 18;
 static const uint kFftSums = 19;
-static const uint kFftRecordWords = 20;
+// The cell's entry in workBuf of the traced build's cell mask: a cell it does not mark with the
+// slice's mark has no kernel, and no pixel of the slice reads it.
+static const uint kFftMask = 20;
+static const uint kFftRecordWords = 21;
 
 static const uint kSlotHeader = 8;
 
 int fftInt(uint r, uint i)
 {
     return int(metaBuf[r + i]);
+}
+
+bool fftCellWanted(uint r)
+{
+    return workBuf[metaBuf[r + kFftMask]] == float(params.slice + 1u);
 }
 
 // The layer channel of the block's plane p: the weights, channel `channels`, then the group's.
@@ -1752,7 +1760,7 @@ void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
     const int capY = fftInt(r, kFftCapY);
     const uint width = metaBuf[r + kFftOutWidth] + 2u * uint(capX);
     const uint height = metaBuf[r + kFftOutHeight] + 2u * uint(capY);
-    if (tid.x >= width || tid.y >= height || !sliceUsed(params.slice))
+    if (tid.x >= width || tid.y >= height || !sliceUsed(params.slice) || !fftCellWanted(r))
         return;
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
@@ -1783,7 +1791,7 @@ void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
     const int capX = fftInt(r, kFftCapX);
     const int capY = fftInt(r, kFftCapY);
     const uint kw = 2u * uint(capX) + 1u;
-    if (tid.x >= kw || tid.y >= 2u * uint(capY) + 1u)
+    if (tid.x >= kw || tid.y >= 2u * uint(capY) + 1u || !fftCellWanted(r))
         return;
     const uint columns = metaBuf[params.runOffset];
     const uint slot = metaBuf[r + kFftSlots] + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * metaBuf[r + kFftSlotStride];
@@ -1806,7 +1814,7 @@ void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
 void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
 {
     const uint r = params.runCount;
-    if (tid.x >= metaBuf[r + kFftBlendWidth] || tid.y >= metaBuf[r + kFftBlendHeight] || !sliceUsed(params.slice))
+    if (tid.x >= metaBuf[r + kFftBlendWidth] || tid.y >= metaBuf[r + kFftBlendHeight] || !sliceUsed(params.slice) || !fftCellWanted(r))
         return;
     const uint ox = metaBuf[r + kFftBlendX] + tid.x;
     const uint oy = metaBuf[r + kFftBlendY] + tid.y;
@@ -1921,13 +1929,18 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 if (blurs)
                     gathers = tileNeeded(g, x, y);
                 if (gathers && (fftGroups & (1u << g)) != 0u) {
+                    // The blends wrote exactly the sums read here, so zeroing them leaves the
+                    // region clear for the next slice that gathers by FFT.
                     const uint sums = fftSums + outPixel;
                     [ForceUnroll]
                     for (uint c = 0; c < 4; ++c) {
-                        if ((mask & (1u << c)) != 0u)
+                        if ((mask & (1u << c)) != 0u) {
                             partColours[c] = workBuf[sums + c];
+                            workBuf[sums + c] = 0.0;
+                        }
                     }
                     partWeights = workBuf[sums + n + g];
+                    workBuf[sums + n + g] = 0.0;
                 } else if (gathers && (params.flags & kBlend) != 0u) {
                     blendGatherRuns(g, mask | (1u << n), ox, oy, x, y, partColours, partWeights);
                 } else if (gathers) {

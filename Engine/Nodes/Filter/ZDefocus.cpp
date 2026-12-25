@@ -65,6 +65,7 @@
 #include "Engine/Nodes/Filter/BokehFft.h"
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
+#include "Engine/Nodes/Filter/TracedGpu.h"
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
 #include "Engine/Nodes/Filter/ZDefocusFill.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
@@ -3825,6 +3826,7 @@ std::atomic<int> fftModeNow { (int)fftModeFromEnvironment() };
 std::atomic<bool> exactTracedRunsOn { false };
 std::mutex lastFftStatsMutex;
 ZDefocusFftStats lastFftStatsSeen;
+std::string lastGpuFallbackSeen;
 
 } // anon namespace
 
@@ -3866,6 +3868,14 @@ void
 ZDefocus::setExactTracedRuns(bool exact)
 {
     exactTracedRunsOn.store(exact, std::memory_order_relaxed);
+}
+
+std::string
+ZDefocus::lastGpuFallback()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuFallbackSeen;
 }
 
 ZDefocusFftStats
@@ -4230,22 +4240,148 @@ struct ZDefocusGpuStatsLine {
     double buildMs = 0.;
     uint64_t commandBuffers = 0;
     uint64_t batchWork = 0;
+    std::size_t fftSlices = 0;
+    uint64_t fftCells = 0;
+    uint64_t fftBlocks = 0;
+    uint64_t fftBytes = 0;
 
     ~ZDefocusGpuStatsLine()
     {
+        {
+            const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+            lastGpuFallbackSeen = ok ? std::string() : std::string(reason);
+        }
         if (!active) {
             return;
         }
         char line[768];
         std::snprintf(line, sizeof(line),
                       "zdefocus device=gpu ok=%d fallback=%s lens=%s window=%dx%d slices=%zu kernels=%llu sampled=%llu runs=%llu max_kernel_runs=%llu "
-                      "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu command_buffers=%llu batch_work=%llu build_ms=%.3f record_ms=%.3f",
+                      "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu command_buffers=%llu batch_work=%llu fft_slices=%zu fft_cells=%llu fft_blocks=%llu "
+                      "fft_bytes=%llu build_ms=%.3f record_ms=%.3f",
                       ok ? 1 : 0, ok ? "none" : reason, lens, width, height, slices, (unsigned long long)kernels, (unsigned long long)sampled,
                       (unsigned long long)runs, (unsigned long long)maxKernelRuns, (unsigned long long)maxSliceRuns, (unsigned long long)estimateBytes,
-                      (unsigned long long)limitBytes, (unsigned long long)commandBuffers, (unsigned long long)batchWork, buildMs, millisecondsSince(started));
+                      (unsigned long long)limitBytes, (unsigned long long)commandBuffers, (unsigned long long)batchWork, fftSlices, (unsigned long long)fftCells,
+                      (unsigned long long)fftBlocks, (unsigned long long)fftBytes, buildMs, millisecondsSince(started));
         writeStatsLine(line);
     }
 };
+
+#ifdef NATRON_HAVE_GPU
+// zdefocus_fft.slang's push constants and flags.
+struct ZDefocusFftGpuParams {
+    uint32_t lines = 0;
+    uint32_t offset = 0;
+    uint32_t lineStride = 0;
+    uint32_t elemStride = 0;
+    uint32_t flags = 0;
+    float scale = 1.f;
+    uint32_t realOffsetA = 0;
+    uint32_t realOffsetB = 0;
+    uint32_t realStride = 0;
+    uint32_t realWidth = 0;
+    uint32_t realHeight = 0;
+    uint32_t nx = 0;
+    uint32_t ny = 0;
+    uint32_t auxOffset = 0;
+    uint32_t auxPlaneStride = 0;
+    uint32_t guardOffset = 0;
+    uint32_t guardMark = 0;
+};
+static_assert(sizeof(ZDefocusFftGpuParams) == 68);
+const uint32_t kGpuFftInverse = 1;
+const uint32_t kGpuFftLoadReal = 2;
+const uint32_t kGpuFftStoreReal = 4;
+const uint32_t kGpuFftHasB = 8;
+// zdefocus.slang's record of one FFT block.
+const std::size_t kGpuFftRecordWords = 21;
+// A block's planes: the weights and up to four channels.
+const uint32_t kGpuFftPlanes = 5;
+// zdefocus_traced.slang's lookup of one kernel, and the threads it takes.
+const uint32_t kTracedLookupFloats = 16 + 2 * LensTrace::TracedKernel::kMaxRings + 2 * LensTrace::RimOutline::kSamples
+    + 6 * LensTrace::TracedKernel::kMeshMax * LensTrace::TracedKernel::kMeshMax;
+const uint32_t kTracedLookupThreads = 1 + TracedGpu::kMeshMax * TracedGpu::kMeshMax;
+// The spot mesh samples past which the device leaves a kernel to the host.
+const uint64_t kTracedMeshSampleBudget = 1ull << 24;
+
+// One cell of a slice's FFT gather: its held column and row, the output rect from the output's
+// origin its blend writes, and the blocks of transform size n tiling, from (x1, y1) in domain
+// pixels, every pixel the blend can move a pixel of that rect to.
+struct GpuFftCell {
+    uint32_t heldI = 0;
+    uint32_t heldJ = 0;
+    RectI blend;
+    int n = 0;
+    int x1 = 0;
+    int y1 = 0;
+    int columns = 0;
+    int rows = 0;
+    int blockWidth = 0;
+    int blockHeight = 0;
+};
+
+// The FFT gather of one slice's kernels of one channel group: the traced build's record and
+// queries for its grid's held cells, and the cells its blend writes.
+struct GpuFftGroup {
+    std::size_t slice = 0;
+    int group = 0;
+    std::size_t grid = 0;
+    int capX = 0;
+    int capY = 0;
+    // The weights' plane and one per channel of the group.
+    uint32_t planes = 1;
+    uint32_t count = 0;
+    uint32_t columns = 0;
+    uint32_t rows = 0;
+    TracedGpu::Layout layout;
+    std::vector<uint32_t> record;
+    std::vector<float> queries;
+    std::vector<GpuFftCell> cells;
+    // The meta index of its first block's record.
+    std::size_t records = 0;
+};
+
+/**
+ * @brief The transform size and equal blocks over a width x height rect whose convolution by a
+ * kernel capped at capX x capY leaves each block's output clear of the transform's wrap, the
+ * fewest N^2 log2 N over all; false when no size holds the caps.
+ **/
+bool
+gpuFftBlocks(int width,
+             int height,
+             int capX,
+             int capY,
+             GpuFftCell* cell)
+{
+    double best = std::numeric_limits<double>::infinity();
+    for (int n : { 256, 512, 1024 }) {
+        const int sideX = n - 2 * capX;
+        const int sideY = n - 2 * capY;
+        if ((sideX < 1) || (sideY < 1)) {
+            continue;
+        }
+        const int columns = (width + sideX - 1) / sideX;
+        const int rows = (height + sideY - 1) / sideY;
+        const double cost = (double)columns * rows * (double)n * n * std::log2((double)n);
+        if (cost < best) {
+            best = cost;
+            cell->n = n;
+            cell->columns = columns;
+            cell->rows = rows;
+            cell->blockWidth = (width + columns - 1) / columns;
+            cell->blockHeight = (height + rows - 1) / rows;
+        }
+    }
+
+    return std::isfinite(best);
+}
+
+gpu::GpuKernelId
+gpuFftLines(int n)
+{
+    return (n == 256) ? gpu::GpuKernelId::zdefocus_fft_lines_256 : ((n == 512) ? gpu::GpuKernelId::zdefocus_fft_lines_512 : gpu::GpuKernelId::zdefocus_fft_lines_1024);
+}
+#endif // NATRON_HAVE_GPU
 
 } // anon namespace
 
@@ -4458,6 +4594,12 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     // With the lens aberrations, per slice, the runs a pixel gathers on average over its cells,
     // every group's kernel.
     std::vector<uint64_t> sliceTaps(sliceList.size(), 1);
+    // With a traced lens, per slice a bit per channel group whose kernels gather by FFT, those
+    // gathers, and per grid the cell ranges of zdefocus_traced_cells from where its own start.
+    std::vector<uint32_t> fftMask(sliceList.size(), 0u);
+    std::vector<GpuFftGroup> fftGroups;
+    std::vector<uint32_t> fftRanges;
+    std::vector<std::size_t> fftRangeStart;
     if (lensActive) {
         meta[kGpuMetaSharp] = (uint32_t)meta.size();
         meta.insert(meta.end(), groupSharp.begin(), groupSharp.end());
@@ -4525,6 +4667,55 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             threadLease = appPTR->getRenderScheduler()->leaseCpuThreads(&nThreads);
         }
         const StatsClock::time_point buildStarted = StatsClock::now();
+        if (traced) {
+            // As the CPU chooses, so that both gather a slice alike.
+            const int formatWidth = std::max(1, (int)std::ceil(format.width() * rs.x));
+            const int formatHeight = std::max(1, (int)std::ceil(format.height() * rs.y));
+            std::vector<std::pair<std::size_t, int>> blurred;
+            for (std::size_t k = 0; k < sliceList.size(); ++k) {
+                for (int g = 0; g < groups; ++g) {
+                    if (!(groupSharp[k] & (1u << g)) && (used & (1u << g))) {
+                        blurred.emplace_back(k, g);
+                    }
+                }
+            }
+            std::vector<unsigned char> byFft(blurred.size(), 0);
+            parallelForCancellable((int)blurred.size(), nThreads, cancel, [&](int c) {
+                const std::size_t k = blurred[(std::size_t)c].first;
+                const int g = blurred[(std::size_t)c].second;
+                double rx = 0.;
+                double ry = 0.;
+                radii(params, context, sliceList[k].coc, lens.groupScale(g), &rx, &ry);
+                int capX = 0;
+                int capY = 0;
+                tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &capX, &capY);
+                const std::pair<double, double> r(rx, ry);
+                const LensAberration& sliceLens = *lenses[k];
+                const std::function<BokehRunCache::Dense()> dense = [&]() {
+                    return tracedSliceDense(params, context, *table, sliceLens, *cache, sliceList[k], r, g, 0, 0, cancelled);
+                };
+                const std::function<BokehRunCache::Runs()> runs = [&]() -> BokehRunCache::Runs {
+                    if (exactTracedRuns()) {
+                        const BokehRunCache::Dense kernel = dense();
+
+                        return kernel ? std::make_shared<const std::vector<BokehRun>>(bokehDenseRuns(*kernel)) : BokehRunCache::Runs();
+                    }
+
+                    return tracedSliceRuns(params, context, *table, sliceLens, *cache, sliceList[k], r, g, 0, 0, cancelled);
+                };
+                byFft[(std::size_t)c] = tracedGathersByFft(sliceLens, formatWidth, formatHeight, capX, capY, dense, runs) ? 1 : 0;
+            });
+            if (cancel.check()) {
+                stats.reason = "cancelled";
+
+                return eStatusFailed;
+            }
+            for (std::size_t c = 0; c < blurred.size(); ++c) {
+                if (byFft[c]) {
+                    fftMask[blurred[c].first] |= 1u << blurred[c].second;
+                }
+            }
+        }
         const auto build = [&](std::size_t item) {
             if (tally.over()) {
                 return;
@@ -4535,7 +4726,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             int i = 0;
             int j = 0;
             grids[gridOf[k]].item(gridBands[gridOf[k]], item - sliceStart[k], &group, &i, &j);
-            if ((groupSharp[k] & (1u << group)) || !(used & (1u << group))) {
+            if ((groupSharp[k] & (1u << group)) || !(used & (1u << group)) || (fftMask[k] & (1u << group))) {
                 return;
             }
             double rx = 0.;
@@ -4574,7 +4765,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 const int spreadColumns[3] = { std::min(m, columns - 1), columns / 2, std::max(0, columns - 1 - m) };
                 const int spreadRows[3] = { std::min(m, rows - 1), rows / 2, std::max(0, rows - 1 - m) };
                 for (int g = 0; g < groups; ++g) {
-                    if ((groupSharp[k] & (1u << g)) || !(used & (1u << g))) {
+                    if ((groupSharp[k] & (1u << g)) || !(used & (1u << g)) || (fftMask[k] & (1u << g))) {
                         continue;
                     }
                     for (int r : spreadRows) {
@@ -4726,6 +4917,148 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
 
             return eStatusFailed;
         }
+        if (traced) {
+            const double cocAtInfinity = tracedCocAtInfinity(params);
+            const RectI outputArea(0, 0, io.output.width(), io.output.height());
+            // Per grid, each held cell's blend rect, which no slice changes.
+            std::vector<std::vector<RectI>> blendRects(grids.size());
+            fftRangeStart.assign(grids.size(), 0);
+            std::atomic<bool> meshOver { false };
+            for (std::size_t k = 0; k < sliceList.size(); ++k) {
+                for (int g = 0; g < groups; ++g) {
+                    if (!(fftMask[k] & (1u << g))) {
+                        continue;
+                    }
+                    const std::size_t gridAt = gridOf[k];
+                    const LensBandRuns& grid = grids[gridAt];
+                    const LensBand& band = gridBands[gridAt];
+                    GpuFftGroup job;
+                    job.slice = k;
+                    job.group = g;
+                    job.grid = gridAt;
+                    job.columns = (uint32_t)grid.heldColumns();
+                    job.rows = (uint32_t)grid.heldRows(band);
+                    job.count = job.columns * job.rows;
+                    for (int c = 0; c < nChannels; ++c) {
+                        job.planes += (lens.groupOf(channelBits[c]) == g) ? 1u : 0u;
+                    }
+                    const std::size_t first = (std::size_t)g * job.count;
+                    if (blendRects[gridAt].empty()) {
+                        std::vector<RectI>& rects = blendRects[gridAt];
+                        rects.resize(job.count);
+                        parallelForCancellable((int)job.count, nThreads, cancel, [&](int c) {
+                            int cellGroup = 0;
+                            int i = 0;
+                            int j = 0;
+                            grid.item(band, (std::size_t)c, &cellGroup, &i, &j);
+                            rects[(std::size_t)c] = lensBlendCellRect(*gridLens[gridAt], grid, band, i, j, io.output.x1, io.output.y1, outputArea);
+                        });
+                        fftRangeStart[gridAt] = fftRanges.size();
+                        // Each output column's and row's lowest and highest held cell its blend reads.
+                        const std::size_t nx = (std::size_t)io.output.width();
+                        const std::size_t ny = (std::size_t)io.output.height();
+                        std::vector<uint32_t> ranges(2 * (nx + ny));
+                        for (std::size_t x = 0; x < nx; ++x) {
+                            ranges[x] = meta[columnMaps[gridAt] + 3 * x];
+                            ranges[nx + x] = ranges[x] + 1;
+                        }
+                        for (std::size_t y = 0; y < ny; ++y) {
+                            ranges[2 * nx + y] = meta[rowMaps[gridAt] + 3 * y];
+                            ranges[2 * nx + ny + y] = ranges[2 * nx + y] + 1;
+                        }
+                        fftRanges.insert(fftRanges.end(), ranges.begin(), ranges.end());
+                    }
+                    double rx = 0.;
+                    double ry = 0.;
+                    radii(params, context, sliceList[k].coc, lens.groupScale(g), &rx, &ry);
+                    tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &job.capX, &job.capY);
+                    double infX = 0.;
+                    double infY = 0.;
+                    tracedRadiiAtInfinity(cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+                    infX *= sliceList[k].shapeScale;
+                    infY *= sliceList[k].shapeScale;
+                    const double u = tracedRelativeDefocus(cocAtInfinity, sliceList[k].shapeCoc());
+                    const LensAberration& sliceLens = *lenses[k];
+                    const auto cellAt = [&](uint32_t c, int* i, int* j) {
+                        int cellGroup = 0;
+                        grid.item(band, first + c, &cellGroup, i, j);
+                    };
+                    int i0 = 0;
+                    int j0 = 0;
+                    cellAt(0, &i0, &j0);
+                    // What the slice's kernels share, which the first one's request holds.
+                    const TracedGpuQuery shared = tracedGpuQuery(*table, params.traced, sliceLens, params.shape, u, infX, infY, job.capX, job.capY, g, i0, j0);
+                    TracedGpu::Slice slice;
+                    slice.iris = shared.shape;
+                    slice.traced = shared.traced;
+                    slice.radiusX = rx;
+                    slice.radiusY = ry;
+                    // An untraced kernel is drawn to its thin-lens halo rather than to the caps.
+                    const int haloX = std::max(job.capX, BokehKernel::extent(rx));
+                    const int haloY = std::max(job.capY, BokehKernel::extent(ry));
+                    const uint64_t slotStride = TracedGpu::kSlotHeader + (uint64_t)(2 * haloX + 1) * (uint64_t)(2 * haloY + 1);
+                    if (slotStride > UINT32_MAX / std::max<uint64_t>(1, job.count)) {
+                        stats.reason = "fft-scratch";
+
+                        return eStatusFailed;
+                    }
+                    job.layout = TracedGpu::layout(slice, job.count, (uint32_t)slotStride);
+                    job.record.assign(job.layout.maskOffset, 0u);
+                    TracedGpu::packSlice(slice, job.layout, &job.record);
+                    // The run table would round the kernels as the CPU's FFT does not.
+                    if (job.record[TracedGpu::kSlFlags] & TracedGpu::kSlHost) {
+                        stats.reason = "fft-host-kernel";
+
+                        return eStatusFailed;
+                    }
+                    job.queries.assign((std::size_t)job.count * TracedGpuQuery::kQueryFloats, 0.f);
+                    parallelForCancellable((int)job.count, nThreads, cancel, [&](int c) {
+                        int i = 0;
+                        int j = 0;
+                        cellAt((uint32_t)c, &i, &j);
+                        const TracedGpuQuery q = tracedGpuQuery(*table, params.traced, sliceLens, params.shape, u, infX, infY, job.capX, job.capY, g, i, j);
+                        std::copy(q.query, q.query + TracedGpuQuery::kQueryFloats, job.queries.begin() + (std::ptrdiff_t)c * TracedGpuQuery::kQueryFloats);
+                        if (tracedMeshSamplesBound(*table, params.traced, sliceLens, params.shape, u, rx, ry, infX, infY, job.capX, job.capY, g, i, j) > kTracedMeshSampleBudget) {
+                            meshOver = true;
+                        }
+                    });
+                    if (cancel.check()) {
+                        stats.reason = "cancelled";
+
+                        return eStatusFailed;
+                    }
+                    // The device would leave such a kernel to the host, and the FFT has no host path.
+                    if (meshOver) {
+                        stats.reason = "fft-mesh-budget";
+
+                        return eStatusFailed;
+                    }
+                    for (uint32_t c = 0; c < job.count; ++c) {
+                        const RectI& blend = blendRects[gridAt][c];
+                        if ((blend.x1 >= blend.x2) || (blend.y1 >= blend.y2)) {
+                            continue;
+                        }
+                        GpuFftCell cell;
+                        cell.heldI = c % job.columns;
+                        cell.heldJ = c / job.columns;
+                        cell.blend = blend;
+                        // The blend moves a pixel by at most the caps.
+                        cell.x1 = blend.x1 + io.output.x1 - domain.x1 - job.capX;
+                        cell.y1 = blend.y1 + io.output.y1 - domain.y1 - job.capY;
+                        if (!gpuFftBlocks(blend.width() + 2 * job.capX, blend.height() + 2 * job.capY, job.capX, job.capY, &cell)) {
+                            stats.reason = "fft-cap";
+
+                            return eStatusFailed;
+                        }
+                        stats.fftBlocks += (uint64_t)cell.columns * (uint64_t)cell.rows;
+                        job.cells.push_back(cell);
+                    }
+                    stats.fftCells += job.cells.size();
+                    fftGroups.push_back(std::move(job));
+                }
+                stats.fftSlices += fftMask[k] ? 1 : 0;
+            }
+        }
     }
     // Per slice and channel group, what its gather reads around a pixel, as the CPU's tile skip finds it.
     const bool skipTiles = gathers && ZDefocus::tileSkipping();
@@ -4791,10 +5124,11 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         }
     }
     // Work buffer floats, in order: the slice table, the composite, the occupied tiles and each
-    // channel group's needed tiles, the open group's sums, the boosted source, the samples, the
-    // unmixed colours, the flood, the fill, the holes' rows and bounds, the block prefixes and the
-    // block totals. The tiles are zeroed with the composite, so that no tile holds a slice's mark
-    // before that slice's passes put it there.
+    // channel group's needed tiles, the FFT gathers' sums, the open group's sums, the boosted
+    // source, the samples, the unmixed colours, the flood, the fill, the holes' rows and bounds,
+    // the block prefixes and the block totals, then the FFT gathers' scratch. The tiles are zeroed
+    // with the composite, so that no tile holds a slice's mark before that slice's passes put it
+    // there, and the FFT sums too, which the composite zeroes again as it reads them.
     const uint64_t tableFloats = gathers ? kGpuTableFloats * (uint64_t)sliceList.size() : 0;
     const uint64_t accFloats = gathers ? outPixels * (n + (uint64_t)groups) : 0;
     const uint64_t tileFloats = tileColumns * tileRows * (1 + (uint64_t)groups);
@@ -4808,7 +5142,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t boxFloats = fill ? 2 * height + 4 : 0;
     const uint64_t localFloats = gathers ? (width + 1) * height * (n + 1) : 0;
     const uint64_t totalFloats = gathers ? nBlocks * height * (n + 1) : 0;
-    const uint64_t groupAccOffset = tileOffset + tileFloats;
+    const uint64_t fftSumsOffset = tileOffset + tileFloats;
+    const uint64_t fftSumsFloats = fftGroups.empty() ? 0 : accFloats;
+    const uint64_t groupAccOffset = fftSumsOffset + fftSumsFloats;
     const uint64_t slotOffset = groupAccOffset + groupAccFloats;
     const uint64_t sampleOffset = slotOffset + slotFloats;
     const uint64_t colourOffset = sampleOffset + sampleFloats;
@@ -4817,7 +5153,99 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t boxOffset = fillOffset + fillFloats;
     const uint64_t localOffset = boxOffset + boxFloats;
     const uint64_t totalOffset = localOffset + localFloats;
-    const uint64_t workFloats = std::max<uint64_t>(1, totalOffset + totalFloats);
+    // The FFT gathers' scratch: one traced build's region, which each slice's groups take in
+    // turn, every grid's cell ranges, then one block's planes, its kernel and the two spectra,
+    // whose float2s start at even floats.
+    const auto evenFloats = [](uint64_t v) { return (v + 1) & ~(uint64_t)1; };
+    uint64_t tracedOffset = 0;
+    uint64_t rangesOffset = 0;
+    uint64_t planesOffset = 0;
+    uint64_t fftKernelOffset = 0;
+    uint64_t specOffset = 0;
+    uint64_t auxOffset = 0;
+    uint64_t lookupFloats = 0;
+    uint64_t queryFloats = 0;
+    uint64_t fftEnd = totalOffset + totalFloats;
+    const std::vector<uint32_t>* tableWords = nullptr;
+    if (!fftGroups.empty()) {
+        tableWords = &table->gpuLayout().words;
+        if (tableWords->empty()) {
+            stats.reason = "fft-table";
+
+            return eStatusFailed;
+        }
+        uint64_t regionFloats = 0;
+        uint64_t kernelFloats = 0;
+        uint64_t n = 0;
+        for (const GpuFftGroup& job : fftGroups) {
+            regionFloats = std::max<uint64_t>(regionFloats, job.layout.words);
+            kernelFloats = std::max<uint64_t>(kernelFloats, (uint64_t)(2 * job.capX + 1) * (uint64_t)(2 * job.capY + 1));
+            lookupFloats = std::max<uint64_t>(lookupFloats, (uint64_t)job.count * kTracedLookupFloats);
+            queryFloats = std::max<uint64_t>(queryFloats, job.queries.size());
+            for (const GpuFftCell& cell : job.cells) {
+                n = std::max<uint64_t>(n, (uint64_t)cell.n);
+            }
+        }
+        tracedOffset = evenFloats(fftEnd);
+        rangesOffset = evenFloats(tracedOffset + regionFloats);
+        planesOffset = evenFloats(rangesOffset + fftRanges.size());
+        fftKernelOffset = evenFloats(planesOffset + kGpuFftPlanes * n * n);
+        specOffset = evenFloats(fftKernelOffset + kernelFloats);
+        auxOffset = evenFloats(specOffset + 2 * n * n);
+        fftEnd = auxOffset + 2 * (n / 2 + 1) * n;
+        stats.fftBytes = (fftEnd - (totalOffset + totalFloats) + fftSumsFloats + lookupFloats + queryFloats) * sizeof(float) + tableWords->size() * sizeof(uint32_t);
+        const uint64_t limit = ctx.maxScratchBytes();
+        if ((fftEnd > UINT32_MAX) || (fftEnd * sizeof(float) > limit) || (lookupFloats * sizeof(float) > limit) || (stats.fftBytes > limit)) {
+            stats.reason = "fft-scratch";
+
+            return eStatusFailed;
+        }
+    }
+    // Each slice's entry for the composite: its groups that gather by FFT, and their sums; then
+    // each block's record.
+    std::vector<uint32_t> fftEntries(sliceList.size(), 0u);
+    for (std::size_t k = 0; k < sliceList.size(); ++k) {
+        if (fftMask[k]) {
+            fftEntries[k] = (uint32_t)meta.size();
+            meta.push_back(fftMask[k]);
+            meta.push_back((uint32_t)fftSumsOffset);
+        }
+    }
+    for (GpuFftGroup& job : fftGroups) {
+        job.records = meta.size();
+        for (const GpuFftCell& cell : job.cells) {
+            const uint32_t kernelIndex = cell.heldJ * job.columns + cell.heldI;
+            for (int r = 0; r < cell.rows; ++r) {
+                for (int c = 0; c < cell.columns; ++c) {
+                    const uint32_t record[kGpuFftRecordWords] = {
+                        (uint32_t)job.group,
+                        cell.heldI,
+                        cell.heldJ,
+                        (uint32_t)(tracedOffset + job.layout.slotOffset),
+                        job.layout.slotStride,
+                        (uint32_t)job.capX,
+                        (uint32_t)job.capY,
+                        (uint32_t)(cell.x1 + c * cell.blockWidth),
+                        (uint32_t)(cell.y1 + r * cell.blockHeight),
+                        (uint32_t)cell.blockWidth,
+                        (uint32_t)cell.blockHeight,
+                        (uint32_t)cell.n,
+                        (uint32_t)planesOffset,
+                        (uint32_t)cell.n * (uint32_t)cell.n,
+                        (uint32_t)fftKernelOffset,
+                        (uint32_t)cell.blend.x1,
+                        (uint32_t)cell.blend.y1,
+                        (uint32_t)cell.blend.width(),
+                        (uint32_t)cell.blend.height(),
+                        (uint32_t)fftSumsOffset,
+                        (uint32_t)(tracedOffset + job.layout.maskOffset + kernelIndex),
+                    };
+                    meta.insert(meta.end(), record, record + kGpuFftRecordWords);
+                }
+            }
+        }
+    }
+    const uint64_t workFloats = std::max<uint64_t>(1, fftEnd);
     // Past what one binding reaches the device cannot run the passes; below it, scratch() refuses
     // what the pool's VRAM budget cannot hold, and the region evicts, splits into strips or falls back.
     if ((workFloats > UINT32_MAX) || (meta.size() > UINT32_MAX) || (workFloats * sizeof(float) > ctx.maxScratchBytes()) || ((uint64_t)meta.size() * sizeof(uint32_t) > ctx.maxScratchBytes())) {
@@ -4963,8 +5391,21 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         return dispatchZDefocus(ctx, gpu::GpuKernelId::zdefocus_debug, buffers, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
     }
 
-    if (!ctx.fillBuffer(*work, (tableFloats + accFloats + tileFloats) * sizeof(float), 0u)) {
+    if (!ctx.fillBuffer(*work, (tableFloats + accFloats + tileFloats + fftSumsFloats) * sizeof(float), 0u)) {
         return eStatusFailed;
+    }
+    gpu::GpuBuffer* lensBuffer = nullptr;
+    gpu::GpuBuffer* queryBuffer = nullptr;
+    gpu::GpuBuffer* lookupBuffer = nullptr;
+    if (!fftGroups.empty()) {
+        if (!ctx.scratch(tableWords->size() * sizeof(uint32_t), lensBuffer) || !lensBuffer || !ctx.scratch(std::max<uint64_t>(1, queryFloats) * sizeof(float), queryBuffer) || !queryBuffer
+            || !ctx.scratch(std::max<uint64_t>(1, lookupFloats) * sizeof(float), lookupBuffer) || !lookupBuffer) {
+            return eStatusFailed;
+        }
+        if (!ctx.uploadBuffer(*lensBuffer, 0, std::as_bytes(std::span<const uint32_t>(*tableWords)))
+            || (!fftRanges.empty() && !ctx.uploadBuffer(*work, rangesOffset * sizeof(float), std::as_bytes(std::span<const uint32_t>(fftRanges))))) {
+            return eStatusFailed;
+        }
     }
     const auto pass = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY) {
         if (!dispatchZDefocus(ctx, kernel, buffers, p, threadsX, threadsY)) {
@@ -4991,6 +5432,21 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         }
         recordingWork += outPixels * compositeTaps[k];
     }
+    // An FFT line pass's butterflies, which each pass is charged as it is recorded so that no
+    // command buffer holds a whole transform's planes; and per gather its build.
+    const auto fftLinesWork = [](int n) {
+        return (uint64_t)n * (uint64_t)n * (uint64_t)std::log2((double)n);
+    };
+    for (const GpuFftGroup& job : fftGroups) {
+        recordingWork += (uint64_t)job.count * (job.layout.slotStride + kTracedLookupThreads);
+        for (const GpuFftCell& cell : job.cells) {
+            const uint64_t points = (uint64_t)cell.n * (uint64_t)cell.n;
+            const uint64_t pairs = (job.planes + 1) / 2;
+            const uint64_t blocks = (uint64_t)cell.columns * (uint64_t)cell.rows;
+            const uint64_t block = 2 * points * job.planes + pairs * (4 * fftLinesWork(cell.n) + points);
+            recordingWork += 2 * fftLinesWork(cell.n) + points + blocks * block;
+        }
+    }
     struct BatchFloorScope {
         gpu::GpuRecordContext& ctx;
         const uint64_t previous;
@@ -5012,6 +5468,177 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (!pass(gpu::GpuKernelId::zdefocus_groups, base, 1, 1)) {
         return eStatusFailed;
     }
+    const auto fftLines = [&](int n, uint32_t lines, ZDefocusFftGpuParams f) {
+        f.lines = lines;
+        if (!ctx.dispatch(gpuFftLines(n), { work, work, work }, f, { (uint32_t)n / 4, lines, 1 })) {
+            return false;
+        }
+        ctx.computeBarrier();
+
+        return (bool)ctx.chargeWork(fftLinesWork(n));
+    };
+    const auto fftPass = [&](gpu::GpuKernelId kernel, const ZDefocusFftGpuParams& f, uint32_t threadsX, uint32_t threadsY) {
+        if (!ctx.dispatch(kernel, { work, work, work }, f, { threadsX, threadsY, 1 })) {
+            return false;
+        }
+        ctx.computeBarrier();
+
+        return (bool)ctx.chargeWork((uint64_t)threadsX * threadsY);
+    };
+    // The packed spectrum of the inWidth x inHeight planes at realA and realB, the rest 0.
+    const auto fftForward = [&](ZDefocusFftGpuParams f, int n, uint32_t realA, uint32_t realB, bool hasB, uint32_t realStride, uint32_t inWidth, uint32_t inHeight) {
+        f.flags = kGpuFftLoadReal | (hasB ? kGpuFftHasB : 0u);
+        f.realOffsetA = realA;
+        f.realOffsetB = realB;
+        f.realStride = realStride;
+        f.realWidth = inWidth;
+        f.realHeight = inHeight;
+        f.lineStride = (uint32_t)n;
+        f.elemStride = 1;
+        if (!fftLines(n, (uint32_t)n, f)) {
+            return false;
+        }
+        f.flags = 0;
+        f.lineStride = 1;
+        f.elemStride = (uint32_t)n;
+
+        return fftLines(n, (uint32_t)n, f);
+    };
+    const auto fftInverse = [&](ZDefocusFftGpuParams f, int n, uint32_t realA, uint32_t realB, bool hasB) {
+        f.flags = kGpuFftInverse;
+        f.lineStride = 1;
+        f.elemStride = (uint32_t)n;
+        if (!fftLines(n, (uint32_t)n, f)) {
+            return false;
+        }
+        f.flags = kGpuFftInverse | kGpuFftStoreReal | (hasB ? kGpuFftHasB : 0u);
+        f.realOffsetA = realA;
+        f.realOffsetB = realB;
+        f.realWidth = (uint32_t)n;
+        f.realHeight = (uint32_t)n;
+        f.lineStride = (uint32_t)n;
+        f.elemStride = 1;
+
+        return fftLines(n, (uint32_t)n, f);
+    };
+    // Slice k's gathers by FFT: per channel group the traced build of the kernels its needed tiles
+    // read, then per cell its kernel's spectrum and per block the convolved planes its blend adds
+    // to the slice's sums.
+    const auto recordFft = [&](std::size_t k, const ZDefocusGpuParams& p) {
+        const uint32_t mark = (uint32_t)k + 1u;
+        const uint32_t base = (uint32_t)tracedOffset;
+        const int32_t x1 = io.output.x1 - domain.x1;
+        const int32_t y1 = io.output.y1 - domain.y1;
+        for (const GpuFftGroup& job : fftGroups) {
+            if (job.slice != k) {
+                continue;
+            }
+            std::vector<uint32_t> region = job.record;
+            region[TracedGpu::kSlMapOffset] += base;
+            region[TracedGpu::kSlFilterImage] += base;
+            region.resize((std::size_t)job.layout.maskOffset + job.count, skipTiles ? 0u : std::bit_cast<uint32_t>((float)mark));
+            if (!ctx.uploadBuffer(*work, (uint64_t)base * sizeof(float), std::as_bytes(std::span<const uint32_t>(region)))
+                || !ctx.uploadBuffer(*queryBuffer, 0, std::as_bytes(std::span<const float>(job.queries)))) {
+                return false;
+            }
+            TracedGpu::TracedParams tp;
+            tp.count = job.count;
+            tp.slice = (uint32_t)k;
+            tp.flags = TracedGpu::kSkipCells;
+            tp.sliceOffset = base;
+            tp.maskOffset = base + job.layout.maskOffset;
+            tp.slotOffset = base + job.layout.slotOffset;
+            tp.slotStride = job.layout.slotStride;
+            tp.cellColumns = job.columns;
+            tp.cellRows = job.rows;
+            tp.groups = 1;
+            tp.groupMask = 1;
+            tp.tileColumns = (uint32_t)tileColumns;
+            tp.tileRows = (uint32_t)tileRows;
+            tp.tileOffset = (uint32_t)(tileOffset + tileColumns * tileRows * (1 + (uint64_t)job.group));
+            tp.tile = (uint32_t)kOccupancyTile;
+            tp.rangeOffset = (uint32_t)(rangesOffset + fftRangeStart[job.grid]);
+            tp.x1 = x1;
+            tp.x2 = x1 + io.output.width();
+            tp.y1 = y1;
+            tp.y2 = y1 + io.output.height();
+            tp.meshOffset = base + job.layout.meshOffset;
+            tp.meshTiles = std::max(1u, TracedGpu::meshTiles(job.capX, job.capY));
+            const auto tracedPass = [&](gpu::GpuKernelId kernel, uint32_t threadsX, uint32_t threadsY, uint32_t threadsZ) {
+                if (!ctx.dispatch(kernel, { lensBuffer, queryBuffer, lookupBuffer, work, work }, tp, { threadsX, threadsY, threadsZ })) {
+                    return false;
+                }
+                ctx.computeBarrier();
+
+                return true;
+            };
+            if (skipTiles) {
+                const uint32_t tile = (uint32_t)kOccupancyTile;
+                const uint32_t tilesX = (uint32_t)(tp.x2 - 1) / tile - (uint32_t)tp.x1 / tile + 1;
+                const uint32_t tilesY = (uint32_t)(tp.y2 - 1) / tile - (uint32_t)tp.y1 / tile + 1;
+                if (!tracedPass(gpu::GpuKernelId::zdefocus_traced_cells, tilesX, tilesY, 1)) {
+                    return false;
+                }
+            }
+            if (!tracedPass(gpu::GpuKernelId::zdefocus_traced_lookup, kTracedLookupThreads, job.count, 1) || !tracedPass(gpu::GpuKernelId::zdefocus_traced_build, TracedGpu::kBuildThreads, job.count, 1)
+                || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_sums, TracedGpu::kMeshParts * TracedGpu::kBuildThreads, job.count, 1)
+                || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_pass, TracedGpu::kBuildThreads, job.count, 1)
+                || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_splat, tp.meshTiles * TracedGpu::kBuildThreads, job.count, 1)
+                || !tracedPass(gpu::GpuKernelId::zdefocus_traced_mesh_finish, TracedGpu::kBuildThreads, job.count, 1)
+                || !ctx.chargeWork((uint64_t)job.count * (job.layout.slotStride + kTracedLookupThreads))) {
+                return false;
+            }
+            std::size_t record = job.records;
+            for (const GpuFftCell& cell : job.cells) {
+                const int n = cell.n;
+                const uint32_t points = (uint32_t)n * (uint32_t)n;
+                ZDefocusFftGpuParams f;
+                f.offset = (uint32_t)(specOffset / 2);
+                f.nx = (uint32_t)n;
+                f.ny = (uint32_t)n;
+                f.realStride = (uint32_t)n;
+                f.auxOffset = (uint32_t)(auxOffset / 2);
+                f.auxPlaneStride = ((uint32_t)n / 2 + 1) * (uint32_t)n;
+                f.guardOffset = tp.maskOffset + cell.heldJ * job.columns + cell.heldI;
+                f.guardMark = mark;
+                const uint32_t kw = 2u * (uint32_t)job.capX + 1u;
+                const uint32_t kh = 2u * (uint32_t)job.capY + 1u;
+                ZDefocusGpuParams q = p;
+                q.runCount = (uint32_t)record;
+                ZDefocusFftGpuParams split = f;
+                split.scale = 1.f / (float)points;
+                if (!pass(gpu::GpuKernelId::zdefocus_fft_kernel, q, kw, kh) || !fftForward(f, n, (uint32_t)fftKernelOffset, 0, false, kw, kw, kh)
+                    || !fftPass(gpu::GpuKernelId::zdefocus_fft_split, split, (uint32_t)n / 2 + 1, (uint32_t)n)) {
+                    return false;
+                }
+                const uint32_t inWidth = (uint32_t)(cell.blockWidth + 2 * job.capX);
+                const uint32_t inHeight = (uint32_t)(cell.blockHeight + 2 * job.capY);
+                for (int b = 0; b < cell.columns * cell.rows; ++b) {
+                    q.runCount = (uint32_t)record;
+                    record += kGpuFftRecordWords;
+                    if (!charged(gpu::GpuKernelId::zdefocus_fft_stage, q, inWidth, inHeight, (uint64_t)inWidth * inHeight * job.planes)) {
+                        return false;
+                    }
+                    for (uint32_t a = 0; a < job.planes; a += 2) {
+                        const bool hasB = a + 1 < job.planes;
+                        const uint32_t realA = (uint32_t)planesOffset + a * points;
+                        const uint32_t realB = hasB ? realA + points : 0u;
+                        ZDefocusFftGpuParams multiply = f;
+                        multiply.scale = 1.f;
+                        if (!fftForward(f, n, realA, realB, hasB, (uint32_t)n, inWidth, inHeight) || !fftPass(gpu::GpuKernelId::zdefocus_fft_multiply, multiply, (uint32_t)n, (uint32_t)n)
+                            || !fftInverse(f, n, realA, realB, hasB)) {
+                            return false;
+                        }
+                    }
+                    if (!charged(gpu::GpuKernelId::zdefocus_fft_blend, q, (uint32_t)cell.blend.width(), (uint32_t)cell.blend.height(), (uint64_t)cell.blend.area() * job.planes)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    };
     // Back to front, each slice added to its occlusion group, the group laid over the farther ones
     // as it closes. Which slices are used, and so open, close and fill a group, the GPU found: every
     // slice is recorded, and those that do not apply exit at once.
@@ -5044,6 +5671,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             if (skipTiles && !pass(gpu::GpuKernelId::zdefocus_needed, p, (uint32_t)tileColumns, (uint32_t)tileRows)) {
                 return eStatusFailed;
             }
+            if (fftMask[(std::size_t)k] && !recordFft((std::size_t)k, p)) {
+                return eStatusFailed;
+            }
         }
         const uint64_t taps = compositeTaps[k];
         const uint64_t batchWork = ctx.batchWork();
@@ -5068,6 +5698,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             for (uint64_t column = 0; column < p.outWidth; column += bandColumns) {
                 const uint64_t columns = std::min<uint64_t>(bandColumns, p.outWidth - column);
                 ZDefocusGpuParams band = p;
+                if (fftMask[(std::size_t)k]) {
+                    band.runCount = fftEntries[(std::size_t)k];
+                }
                 band.dstOffset = (uint32_t)row;
                 band.dstStride = (uint32_t)column;
                 if (!charged(gpu::GpuKernelId::zdefocus_composite, band, (uint32_t)columns, (uint32_t)rows, rows * columns * taps)) {

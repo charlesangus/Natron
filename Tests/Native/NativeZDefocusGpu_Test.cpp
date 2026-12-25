@@ -199,6 +199,24 @@ setDepthChannel(const NodePtr& node,
     return true;
 }
 
+// Sets the FFT gather's mode for both devices, and puts it back on leaving the scope.
+class FftModeGuard {
+public:
+    explicit FftModeGuard(ZDefocusFftMode mode)
+        : _mode(ZDefocus::fftMode())
+    {
+        ZDefocus::setFftMode(mode);
+    }
+
+    ~FftModeGuard() { ZDefocus::setFftMode(_mode); }
+
+    FftModeGuard(const FftModeGuard&) = delete;
+    FftModeGuard& operator=(const FftModeGuard&) = delete;
+
+private:
+    const ZDefocusFftMode _mode;
+};
+
 } // namespace
 
 class NativeZDefocusGpuTest
@@ -1050,6 +1068,72 @@ TEST_F(NativeZDefocusGpuTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
     expectParity(zdefocus, "traced, draft, wide halo");
 }
 
+// With every traced kernel gathered by FFT, the GPU's transforms match the CPU's.
+TEST_F(NativeZDefocusGpuTest, TracedWideHaloByFftMatchesTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr zdefocus = makeWideHaloZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 4. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 5. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+
+    expectParity(zdefocus, "traced, draft, wide halo, by FFT");
+}
+
+TEST_F(NativeZDefocusGpuTest, TracedPupilPhaseByFftMatchesTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths());
+    NodePtr dirt = makeDirtFilter();
+    ASSERT_TRUE(bool(zdefocus) && bool(dirt));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+    connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+
+    expectParity(zdefocus, "traced, pupil phase, depth step, by FFT");
+}
+
+TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesByFftMatchTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. }));
+
+    expectParity(zdefocus, "traced, draft, Max Size 2, by FFT");
+}
+
+// The aperture's layers are rasterised per kernel on the host, which the FFT gather on the device
+// cannot take, so the frame renders on the CPU rather than through the run table.
+TEST_F(NativeZDefocusGpuTest, ApertureLayersByFftFallBackToTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, "apertureDustStrength", { 0.5 }));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(result.cpuFallbackReasons.empty()) << "the frame stayed on the GPU";
+    EXPECT_EQ(std::string("fft-host-kernel"), ZDefocus::lastGpuFallback());
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
 #ifdef NATRON_HAVE_GPU
 // An abort while the slices run stops the device within the command buffer it is in: a slice's
 // passes and its gather's bands of rows each end one, so nothing of a later slice runs.
@@ -1197,6 +1281,36 @@ TEST_F(NativeZDefocusGpuTest, FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCp
     ASSERT_TRUE(result.ok) << result.error;
     EXPECT_TRUE(result.ranInRegion(zdefocus));
     EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    EXPECT_TRUE(result.cpuFallbackReasons.empty());
+
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
+// Opt-in with NATRON_ZDEFOCUS_4K=1: the 4K frame with every traced kernel gathered by FFT.
+TEST_F(NativeZDefocusGpuTest, FourKWide22ByFftRunsOnTheGpuAndMatchesTheCpu)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr zdefocus = makeFourKWide22ZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+
+    const RectI window(0, 0, kFourKWidth, kFourKHeight);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+    if (result.skipped) {
+        std::cout << "skipped: no GPU device\n";
+
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.ranInRegion(zdefocus));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the region fell back to the CPU: " << ZDefocus::lastGpuFallback();
     EXPECT_TRUE(result.cpuFallbackReasons.empty());
 
     ASSERT_EQ(result.cpu.size(), result.gpu.size());

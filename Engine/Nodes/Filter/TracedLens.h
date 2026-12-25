@@ -443,6 +443,51 @@ BokehRunCache::Dense tracedKernelDense(const LensTrace::LensTable& table,
                                        const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
 /**
+ * @brief tracedKernelRuns()'s kernel as zdefocus_traced.slang builds it: the query its lookup and
+ * build read, kQueryFloats floats, and the iris and traced settings the kernel's slice record
+ * holds, whose field and chief slope the query overrides.
+ **/
+struct TracedGpuQuery {
+    static constexpr int kQueryFloats = 16;
+    float query[kQueryFloats] = {};
+    BokehShapeParams shape;
+    BokehTracedParams traced;
+};
+
+TracedGpuQuery tracedGpuQuery(const LensTrace::LensTable& table,
+                              const TracedLensSettings& settings,
+                              const LensAberration& lens,
+                              const BokehShapeParams& shape,
+                              double u,
+                              double infX,
+                              double infY,
+                              int capX,
+                              int capY,
+                              int group,
+                              int i,
+                              int j) WARN_UNUSED_RETURN;
+
+/**
+ * @brief At least as many samples as the spot mesh of tracedKernelRuns()'s kernel splats, for
+ * thin-lens radii radiusX and radiusY, the float rounding of a device's count included; 0 when the
+ * kernel is not drawn from a mesh.
+ **/
+uint64_t tracedMeshSamplesBound(const LensTrace::LensTable& table,
+                                const TracedLensSettings& settings,
+                                const LensAberration& lens,
+                                const BokehShapeParams& shape,
+                                double u,
+                                double radiusX,
+                                double radiusY,
+                                double infX,
+                                double infY,
+                                int capX,
+                                int capY,
+                                int group,
+                                int i,
+                                int j) WARN_UNUSED_RETURN;
+
+/**
  * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens
  * settings, the table's focal length, f-number, focus distance and field radius filled in whatever
  * the Lens Model, and its iris and aspect ratio.

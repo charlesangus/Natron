@@ -870,6 +870,120 @@ tracedKernelDense(const LensTrace::LensTable& table,
     return cache.tracedDense(request.shape, radiusX, radiusY, request.key, build, cancelled);
 } // tracedKernelDense
 
+TracedGpuQuery
+tracedGpuQuery(const LensTrace::LensTable& table,
+               const TracedLensSettings& settings,
+               const LensAberration& lens,
+               const BokehShapeParams& mapShape,
+               double u,
+               double infX,
+               double infY,
+               int capX,
+               int capY,
+               int group,
+               int i,
+               int j)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    const BokehRunCache::TracedKey& key = request.key;
+    const BokehTracedParams& traced = key.traced;
+    TracedGpuQuery q;
+    q.shape = request.shape;
+    q.traced = traced;
+    const double angle = std::atan2(traced.fieldY, traced.fieldX);
+    q.query[0] = (float)key.u;
+    q.query[1] = (float)key.rho;
+    q.query[2] = (float)std::cos(angle);
+    q.query[3] = (float)std::sin(angle);
+    q.query[4] = (float)(request.coverage * traced.fieldX);
+    q.query[5] = (float)(request.coverage * traced.fieldY);
+    q.query[6] = (float)key.channel;
+    q.query[7] = (float)key.stopScale;
+    q.query[8] = (float)request.lobes.frameRadius;
+    q.query[9] = request.lobes.halfTurn ? 1.f : 0.f;
+    q.query[10] = (float)traced.fieldX;
+    q.query[11] = (float)traced.fieldY;
+    q.query[12] = (float)traced.chiefSlopeX;
+    q.query[13] = (float)traced.chiefSlopeY;
+
+    return q;
+} // tracedGpuQuery
+
+uint64_t
+tracedMeshSamplesBound(const LensTrace::LensTable& table,
+                       const TracedLensSettings& settings,
+                       const LensAberration& lens,
+                       const BokehShapeParams& mapShape,
+                       double u,
+                       double radiusX,
+                       double radiusY,
+                       double infX,
+                       double infY,
+                       int capX,
+                       int capY,
+                       int group,
+                       int i,
+                       int j)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    const BokehTracedParams& traced = request.key.traced;
+    const double ch = std::isfinite(traced.character) ? std::clamp(traced.character, 0., 1.) : 1.;
+    const double ix = std::isfinite(traced.radiusAtInfinityX) ? traced.radiusAtInfinityX : 0.;
+    const double iy = std::isfinite(traced.radiusAtInfinityY) ? traced.radiusAtInfinityY : 0.;
+    if (!(ch > 0.) || !(ix > 0.) || !(iy > 0.) || !std::isfinite(radiusX) || !std::isfinite(radiusY)) {
+        return 0;
+    }
+    const std::unique_ptr<LensTrace::KernelLookup> lookup = tracedLookup(table, request);
+    if (!lookup->useMesh) {
+        return 0;
+    }
+    const int n = std::clamp(lookup->meshSize, 2, LensTrace::TracedKernel::kMeshMax);
+    const double step = 2. / (n - 1);
+    double c = 1.;
+    double s = 0.;
+    const double field = std::hypot(std::isfinite(traced.fieldX) ? traced.fieldX : 0., std::isfinite(traced.fieldY) ? traced.fieldY : 0.);
+    if (field > 1e-9) {
+        c = traced.fieldX / field;
+        s = traced.fieldY / field;
+    }
+    const double o = traced.beyondFocus ? -1. : 1.;
+    const double rx = std::abs(radiusX);
+    const double ry = std::abs(radiusY);
+    std::vector<double> vx((std::size_t)n * n);
+    std::vector<double> vy((std::size_t)n * n);
+    for (int b = 0; b < n; ++b) {
+        for (int a = 0; a < n; ++a) {
+            const std::size_t v = (std::size_t)b * n + a;
+            const double mx = lookup->mesh[2 * v];
+            const double my = lookup->mesh[2 * v + 1];
+            const double sx = -1. + a * step;
+            const double sy = -1. + b * step;
+            vx[v] = (1. - ch) * rx * o * (c * sx - s * sy) + ch * ix * (c * mx - s * my);
+            vy[v] = (1. - ch) * ry * o * (s * sx + c * sy) + ch * iy * (s * mx + c * my);
+        }
+    }
+    // The device scales the vertices down past its largest radius, which only shortens the edges,
+    // and counts in float: the slack covers its rounding.
+    uint64_t samples = 0;
+    for (int b = 0; b + 1 < n; ++b) {
+        for (int a = 0; a + 1 < n; ++a) {
+            const std::size_t corners[4] = { (std::size_t)b * n + a, (std::size_t)b * n + a + 1, (std::size_t)(b + 1) * n + a, (std::size_t)(b + 1) * n + a + 1 };
+            double edge = 0.;
+            for (int p = 0; p < 4; ++p) {
+                for (int q = p + 1; q < 4; ++q) {
+                    edge = std::max(edge, std::hypot(vx[corners[p]] - vx[corners[q]], vy[corners[p]] - vy[corners[q]]));
+                }
+            }
+            if (std::isfinite(edge)) {
+                const double m = std::min(1024., std::max(1., std::ceil(edge / 0.5 * (1. + 1e-4) + 1e-3)));
+                samples += (uint64_t)m * (uint64_t)m;
+            }
+        }
+    }
+
+    return samples;
+} // tracedMeshSamplesBound
+
 namespace {
 
 // The farthest, in field radii, the stages read an output pixel's colour from: a bound on every

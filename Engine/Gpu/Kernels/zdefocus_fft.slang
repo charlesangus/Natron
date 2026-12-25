@@ -47,6 +47,9 @@ struct ZDefocusFftParams
     uint ny;
     uint auxOffset;
     uint auxPlaneStride;
+    // With a guardMark other than 0, a pass does nothing unless realBuf[guardOffset] holds it.
+    uint guardOffset;
+    uint guardMark;
 };
 [[vk::push_constant]] ConstantBuffer<ZDefocusFftParams> fp;
 
@@ -75,6 +78,12 @@ static const bool kRadix2Stage = false;
 static const float kTwoPi = 6.28318530717958647692;
 
 groupshared float2 lineData[kN];
+
+// Uniform over a dispatch, so every thread still reaches every barrier.
+bool guarded()
+{
+    return (fp.guardMark == 0u) || (realBuf[fp.guardOffset] == float(fp.guardMark));
+}
 
 float2 cmul(float2 a, float2 b)
 {
@@ -185,7 +194,7 @@ void zdefocus_fft_lines(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     const uint t = gtid.x;
     const uint line = gid.y;
     // Every thread reaches every barrier, so lines past the end only skip their loads and stores.
-    const bool valid = line < fp.lines;
+    const bool valid = (line < fp.lines) && guarded();
     const float sign = ((fp.flags & kInverse) != 0) ? 1.0 : -1.0;
     lineData[t] = loadPoint(line, t, valid);
     lineData[t + kQuarter] = loadPoint(line, t + kQuarter, valid);
@@ -224,7 +233,7 @@ void zdefocus_fft_split(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx / 2 + 1) && (ky < fp.ny)) {
+    if ((kx < fp.nx / 2 + 1) && (ky < fp.ny) && guarded()) {
         const uint mx = (kx == 0) ? 0 : fp.nx - kx;
         const uint my = (ky == 0) ? 0 : fp.ny - ky;
         const float2 z = specBuf[fp.offset + ky * fp.nx + kx];
@@ -245,7 +254,7 @@ void zdefocus_fft_merge(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx) && (ky < fp.ny)) {
+    if ((kx < fp.nx) && (ky < fp.ny) && guarded()) {
         float2 z = halfSpectrumAt(0, kx, ky);
         if ((fp.flags & kHasB) != 0) {
             const float2 b = halfSpectrumAt(1, kx, ky);
@@ -262,7 +271,7 @@ void zdefocus_fft_multiply(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx) && (ky < fp.ny)) {
+    if ((kx < fp.nx) && (ky < fp.ny) && guarded()) {
         const uint at = fp.offset + ky * fp.nx + kx;
         specBuf[at] = cmul(specBuf[at], halfSpectrumAt(0, kx, ky)) * fp.scale;
     }

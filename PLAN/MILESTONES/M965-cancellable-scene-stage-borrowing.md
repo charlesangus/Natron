@@ -51,7 +51,7 @@ M965 - Cancellable Scene Stage Borrowing makes `SceneQueryPool::borrow` respect 
   - verify: USDRender and LensDistortion tests that abort a render during a slow stage load and check it returns within the bound and posts no error. Same gtest constraints. `--ctest-regex "SceneQueryPool|USDRender_|LensDistortion"`.
   - size: M
 
-- [ ] M965.P2.T2 — Remaining render-time borrows pass `aborted()`
+- [x] M965.P2.T2 — Remaining render-time borrows pass `aborted()`
   - files: `Engine/Nodes/Scene/DeepWorldPosition.cpp`, `GeoUVProject.cpp`, `ParticleRender.cpp`, `USDProjectUV.cpp`, `Engine/Nodes/Transform/CardProject25D.cpp` (other `worldToFrame`/`cameraMatrices` callers, ~849, ~2672), `GeoCameraProjection::cameraPaths` if a render calls it
   - approach: same as P2.T1 — pass the render's `aborted()` into each render-time `borrow` (directly or via the GeoCameraProjection/SceneLensSource `aborted` arguments); on an aborted lease return the aborted status, post no message, cache nothing. Authoring/menu borrows keep the default.
   - verify: P2.T1's gate; syntax check of touched TUs.

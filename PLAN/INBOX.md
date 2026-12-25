@@ -318,3 +318,11 @@ M294 - ZDefocus Engine Revisit gate26 (run 51736798170, cad9fa3022), shard 1: US
 - **from:** natron-executor-6
 
 VM run 4 (RTX 5060 Ti 16 GB, 19 cores, gate26 build cad9fa3022; .local/vast/runs/cloud-gpu-20261225T071124Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` hung ("the GPU dispatch hung", core dumped); it passed in 35 s on the RTX 3060 in run 3 before the composite column split. 4K traced bench: GPU falls back at once (run-table estimate 42 GB vs 3.2 GB limit); CPU gather took ~790 s wall for 11 slices and was cancelled at 900 s (max 48k runs per kernel). Thin 4K: branch GPU 1.9 s vs main 3.5 s, CPU 10.7 s vs 23.9 s.
+
+### 2026-12-25 — change-request: FFT gather for the Defocus node's traced lens
+
+- **type:** change-request
+- **refs:** M294
+- **from:** natron-executor-6
+
+Name: Defocus Traced FFT Gather. Goal: give the Defocus node (Engine/Nodes/Filter/Defocus.cpp:299,340, which uses the same traced blend `lensBlendGatherRow` as ZDefocus) the exact FFT gather for big traced kernels that M294 - ZDefocus Engine Revisit adds in Phase 294.8 (BokehFft primitive, BokehRunCache::tracedDense, cost threshold; user chose to keep it out of M294 on 2026-12-25). Deps: M294. Include CPU and GPU paths, re-record moved goldens, abort responsiveness, and a 4K traced bench.

@@ -1090,18 +1090,21 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-    // A traced kernel's runs grow with its area, and its halo with the circle at infinity: four
-    // times as wide as tall at 150 px, the bokeh still reaches 300 px across, and 5 mm of film back
-    // keeps the circle at infinity under a quarter of Max Size, so no slice is capped. A 300 x 150
-    // bokeh with the circle at infinity at 356 px gathers about fifty times the runs over eighteen
-    // times the domain, past a minute on a software device.
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 2. }));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 4. }));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 5. }));
+    // A traced kernel's runs grow with its height, its build with its area and the gather's domain
+    // with its vertical halo, while only its horizontal halo need pass 256 px. Ten times as wide as
+    // tall at 60 px, the near card's bokeh is as wide as at four times and 150 px, and 12.5 mm of
+    // film back scales every circle of confusion with Max Size, the circle at infinity still under
+    // a quarter of it, so no slice is capped. Four times as wide at 150 px gathers 2.5 times the
+    // runs over nearly twice the domain, past the frame watchdog's minute on a software device.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 5. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 10. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 12.5 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
     ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
 
-    expectParity(zdefocus, "traced, draft, wide halo");
+    if (expectParity(zdefocus, "traced, draft, wide halo")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    }
 }
 
 // With every traced kernel gathered by FFT, the GPU's transforms match the CPU's: the wide-halo

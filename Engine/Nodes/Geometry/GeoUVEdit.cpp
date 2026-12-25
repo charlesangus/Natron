@@ -49,12 +49,6 @@ const char kDefaultUVName[] = "uv";
 
 using namespace GeoEditText;
 
-bool
-isUVAttribute(const GeoAttribute* attribute)
-{
-    return attribute && geoIsUVAttribute(*attribute);
-}
-
 const char*
 classWord(GeoAttribClassEnum cls)
 {
@@ -238,12 +232,10 @@ GeoUVEdit::resolveTarget(const GeoDetail& detail,
                          const std::string& name)
 {
     GeoUVEditTarget target;
-    if (isUVAttribute(detail.findAttribute(eGeoAttribClassVertex, name))) {
+    bool onPoints = false;
+    if (geoFindUVAttribute(detail, name, &onPoints)) {
         target.found = true;
-        target.attributeClass = eGeoAttribClassVertex;
-    } else if (isUVAttribute(detail.findAttribute(eGeoAttribClassPoint, name))) {
-        target.found = true;
-        target.attributeClass = eGeoAttribClassPoint;
+        target.attributeClass = onPoints ? eGeoAttribClassPoint : eGeoAttribClassVertex;
     }
 
     return target;

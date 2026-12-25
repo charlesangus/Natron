@@ -1493,24 +1493,25 @@ Settings::initializeKnobsViewers()
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
     _viewerUVSnapGrid = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Grid"));
     _viewerUVSnapGrid->setName("viewerUVSnapGrid");
-    _viewerUVSnapGrid->setHintToolTip(tr("Whether handle drags in the viewer's UV view, while snapping is on, land on the uv grid "
+    _viewerUVSnapGrid->setHintToolTip(tr("Whether handle and pin drags in the viewer's UV view, while snapping is on, land on the uv grid "
                                          "spaced as the Viewer UV Snap Grid Spacing says."));
     _viewersTab->addKnob(_viewerUVSnapGrid);
     _viewerUVSnapPixel = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Pixel"));
     _viewerUVSnapPixel->setName("viewerUVSnapPixel");
-    _viewerUVSnapPixel->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on the pixel corners of the texture: "
+    _viewerUVSnapPixel->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on the pixel corners of the texture: "
                                           "the Viewer UV Snap Pixel Width and Height when set, else the image the UV view shows. "
                                           "With neither, drags land on the grid instead."));
     _viewersTab->addKnob(_viewerUVSnapPixel);
     _viewerUVSnapTileEdge = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Tile Edge"));
     _viewerUVSnapTileEdge->setName("viewerUVSnapTileEdge");
-    _viewerUVSnapTileEdge->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on a UDIM tile edge "
+    _viewerUVSnapTileEdge->setHintToolTip(tr("Whether handle and pin drags in the UV view, while snapping is on, land on a UDIM tile edge "
                                              "they come within a few screen pixels of."));
     _viewersTab->addKnob(_viewerUVSnapTileEdge);
     _viewerUVSnapPoint = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Point"));
     _viewerUVSnapPoint->setName("viewerUVSnapPoint");
-    _viewerUVSnapPoint->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on a uv the drag does not move "
-                                          "when they come within a few screen pixels of it. It wins over the other targets."));
+    _viewerUVSnapPoint->setHintToolTip(tr("Whether GeoUVEdit handle drags in the UV view, while snapping is on, land on a uv the drag does not move "
+                                          "when they come within a few screen pixels of it. It wins over the other targets. GeoUVFlatten "
+                                          "pin drags do not snap to uvs."));
     _viewersTab->addKnob(_viewerUVSnapPoint);
     _viewerUVSnapGridSpacing = AppManager::createKnob<KnobDouble>(this, tr("Viewer UV Snap Grid Spacing"));
     _viewerUVSnapGridSpacing->setName("viewerUVSnapGridSpacing");

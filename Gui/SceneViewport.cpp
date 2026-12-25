@@ -14251,9 +14251,13 @@ uvSnapTargetName(GeoUVSnapTargetEnum target)
     return QString();
 }
 
-// The GeoUVEdit or GeoUVFlatten whose settings panel was opened last, among the panels shown.
+// The GeoUVEdit or GeoUVFlatten whose settings panel was opened last among the panels shown and
+// that @p viewed is or depends on, else the one opened last: a tool's panel opened later in another
+// branch must not take the editing away from the tool that feeds the view. The upstream walk is
+// only paid when several tool panels are open.
 NodePtr
-openUVToolNode(const QWidget* widget)
+openUVToolNode(const QWidget* widget,
+               const NodePtr& viewed)
 {
     for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
         ViewerTab* tab = dynamic_cast<ViewerTab*>(w);
@@ -14264,20 +14268,43 @@ openUVToolNode(const QWidget* widget)
         if (!gui) {
             return NodePtr();
         }
+        std::vector<NodePtr> tools;
         for (DockablePanel* dockable : gui->getVisiblePanels_mt_safe()) {
             NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
             NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
             NodePtr node = nodeGui ? nodeGui->getNode() : NodePtr();
             const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
             if (node && node->isActivated() && (dynamic_cast<const GeoUVEdit*>(effect) || dynamic_cast<const GeoUVFlatten*>(effect))) {
-                return node;
+                tools.push_back(node);
+            }
+        }
+        if (tools.size() > 1) {
+            for (const NodePtr& node : tools) {
+                if ((node == viewed) || (viewed && viewed->hashDependsOn(node.get(), nullptr, 0))) {
+                    return node;
+                }
             }
         }
 
-        return NodePtr();
+        return tools.empty() ? NodePtr() : tools.front();
     }
 
     return NodePtr();
+}
+
+// The uv attribute the tool @p node edits or pins; empty when it names none.
+std::string
+uvToolAttributeName(const NodePtr& node)
+{
+    const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+    if (const GeoUVEdit* edit = dynamic_cast<const GeoUVEdit*>(effect)) {
+        return edit->getUVAttributeName();
+    }
+    if (const GeoUVFlatten* flatten = dynamic_cast<const GeoUVFlatten*>(effect)) {
+        return flatten->getUVAttributeName();
+    }
+
+    return std::string();
 }
 } // anon namespace
 
@@ -28258,12 +28285,19 @@ SceneViewport::populateUVAttributeMenu(QMenu* menu)
 {
     resetMenu(menu);
     const SceneUVSource& source = _imp->uvView.getSource();
+    const bool toolChooses = !uvToolSourceAttribute().empty();
+    if (toolChooses) {
+        QAction* note = menu->addAction(tr("Set by %1's UV Attribute").arg(QString::fromStdString(uvToolNode()->getLabel())));
+        note->setEnabled(false);
+        menu->addSeparator();
+    }
     QActionGroup* names = new QActionGroup(menu);
     for (const std::string& name : source.attributes) {
         const QString qname = QString::fromStdString(name);
         QAction* action = menu->addAction(qname);
         action->setCheckable(true);
         action->setChecked(name == source.attribute);
+        action->setEnabled(!toolChooses);
         action->setActionGroup(names);
         QObject::connect(action, &QAction::triggered, this, [this, qname]() {
             setUVAttribute(qname);
@@ -28541,7 +28575,10 @@ SceneViewport::refreshUVSource()
     key.loadEdits = _imp->renderer.getStageLoadEditCount();
     key.syncSerial = _imp->renderer.getStageSyncSerial();
     key.timeCode = _imp->renderer.getTimeCode();
-    key.attribute = _imp->uvAttribute;
+    key.attribute = uvToolSourceAttribute();
+    if (key.attribute.empty()) {
+        key.attribute = _imp->uvAttribute;
+    }
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
     key.detail = convert ? convert->detail() : GeoDetailConstPtr();
     if (key == _imp->uvReadKey) {
@@ -28701,6 +28738,11 @@ SceneViewport::uvMousePress(QMouseEvent* e)
                 publishUVPinState();
                 update();
             }
+        }
+    } else if ((e->button() == Qt::LeftButton) && (_imp->uvHandle == SceneGizmo::kNoHandle) && (_imp->uvPinDrag < 0)) {
+        const QString why = uvToolRefusal();
+        if (!why.isEmpty()) {
+            showTransformMessage(why);
         }
     }
     setFocus(Qt::MouseFocusReason);
@@ -28897,12 +28939,13 @@ SceneViewport::uvEditComponentType() const
 bool
 SceneViewport::refreshUVEdit()
 {
-    NodePtr node = (_imp->uvMode && !_imp->closing) ? openUVToolNode(this) : NodePtr();
+    NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
     GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
     const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
     GeoDetailConstPtr detail;
-    if (effect && shown) {
+    // Picks and handles sit on the tool's attribute, so it must be the one drawn.
+    if (effect && shown && uvDrawnFrom(effect->getUVAttributeName())) {
         const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
         if (viewed == node) {
             detail = shown;
@@ -29190,9 +29233,53 @@ SceneViewport::uvEditUVs()
 bool
 SceneViewport::isUVEditOpen() const
 {
-    const NodePtr node = (_imp->uvMode && !_imp->closing) ? openUVToolNode(this) : NodePtr();
+    return _imp->uvMode && !_imp->closing && _imp->uvEditMesh && !_imp->uvEditNode.expired();
+}
 
-    return node && dynamic_cast<const GeoUVEdit*>(node->getEffectInstance().get());
+NodePtr
+SceneViewport::uvToolNode() const
+{
+    return openUVToolNode(this, _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr());
+}
+
+std::string
+SceneViewport::uvToolSourceAttribute() const
+{
+    const NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
+    const NodePtr viewed = (node && _imp->viewedNodeProvider) ? _imp->viewedNodeProvider() : NodePtr();
+    const bool feedsView = viewed && ((viewed == node) || viewed->hashDependsOn(node.get(), nullptr, 0));
+
+    return feedsView ? uvToolAttributeName(node) : std::string();
+}
+
+bool
+SceneViewport::uvDrawnFrom(const std::string& attribute) const
+{
+    return _imp->uvNativeRead.valid && !attribute.empty() && (_imp->uvNativeRead.attribute == attribute);
+}
+
+QString
+SceneViewport::uvToolRefusal() const
+{
+    const NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
+    if (!node) {
+        return QString();
+    }
+    const QString name = QString::fromStdString(node->getLabel());
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    if (!viewed || ((viewed != node) && !viewed->hashDependsOn(node.get(), nullptr, 0))) {
+        return tr("%1 is not upstream of the viewed node, so the UV view does not show what it edits").arg(name);
+    }
+    const GeoUVFlatten* flatten = dynamic_cast<const GeoUVFlatten*>(node->getEffectInstance().get());
+    if (flatten && !flatten->arePinsEnabled()) {
+        return tr("Enable Pins is off on %1").arg(name);
+    }
+    const std::string attribute = uvToolAttributeName(node);
+    if (!uvDrawnFrom(attribute)) {
+        return tr("The viewed geometry has no uv attribute \"%1\" for %2 to edit").arg(QString::fromStdString(attribute)).arg(name);
+    }
+
+    return tr("The viewed node changes the uvs or topology %1 outputs, so they cannot be edited here").arg(name);
 }
 
 bool
@@ -29696,13 +29783,14 @@ SceneViewport::publishUVEditState()
 bool
 SceneViewport::refreshUVPins()
 {
-    NodePtr node = !_imp->closing ? openUVToolNode(this) : NodePtr();
+    NodePtr node = !_imp->closing ? uvToolNode() : NodePtr();
     GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
     const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
     GeoDetailConstPtr detail;
     // With Enable Pins off the cook ignores the table, so a pin placed or dragged would do nothing.
-    if (effect && shown && effect->arePinsEnabled()) {
+    // In UV mode the markers sit on the flatten's attribute, so it must be the one drawn.
+    if (effect && shown && effect->arePinsEnabled() && (!_imp->uvMode || uvDrawnFrom(effect->getUVAttributeName()))) {
         const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
         if (viewed == node) {
             detail = shown;

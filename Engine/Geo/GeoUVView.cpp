@@ -343,6 +343,27 @@ geoIsUVAttribute(const GeoAttribute& attribute)
         && (std::find(notUV.begin(), notUV.end(), attribute.name()) == notUV.end());
 }
 
+const GeoAttribute*
+geoFindUVAttribute(const GeoDetail& detail,
+                   const std::string& name,
+                   bool* onPoints)
+{
+    bool points = false;
+    const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, name);
+    if (!uv || !geoIsUVAttribute(*uv)) {
+        uv = detail.findAttribute(eGeoAttribClassPoint, name);
+        points = true;
+    }
+    if (!uv || !geoIsUVAttribute(*uv)) {
+        return nullptr;
+    }
+    if (onPoints) {
+        *onPoints = points;
+    }
+
+    return uv;
+}
+
 GeoStretchColor
 geoStretchAreaColor(float areaRatio)
 {
@@ -459,13 +480,9 @@ GeoUVViewData
 geoExtractUVView(const GeoDetail& detail,
                  const std::string& uvAttribute)
 {
-    const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, uvAttribute);
     bool onPoints = false;
-    if (!uv || !geoIsUVAttribute(*uv)) {
-        uv = detail.findAttribute(eGeoAttribClassPoint, uvAttribute);
-        onPoints = true;
-    }
-    if (!uv || !geoIsUVAttribute(*uv)) {
+    const GeoAttribute* uv = geoFindUVAttribute(detail, uvAttribute, &onPoints);
+    if (!uv) {
         return GeoUVViewData();
     }
 
@@ -559,16 +576,15 @@ GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
                          bool withIslands)
     : _islandOptions(islandOptions)
 {
-    const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, uvAttribute);
     bool onPoints = false;
-    if (!uv || !geoIsUVAttribute(*uv)) {
-        uv = detail.findAttribute(eGeoAttribClassPoint, uvAttribute);
-        onPoints = true;
-    }
-    if (!uv || !geoIsUVAttribute(*uv)) {
+    const GeoAttribute* uv = geoFindUVAttribute(detail, uvAttribute, &onPoints);
+    if (!uv) {
         return;
     }
     _onPoints = onPoints;
+    if (_islandOptions.uvAttribute == uvAttribute) {
+        _islandOptions.uvAttributeClass = onPoints ? eGeoAttribClassPoint : eGeoAttribClassVertex;
+    }
 
     const GeoIndexMap& points = detail.pointMap();
     const GeoIndexMap& vertices = detail.vertexMap();

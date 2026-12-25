@@ -553,6 +553,47 @@ TEST(GeoUVPicker, BoxSelectsEachComponentType)
     EXPECT_TRUE(picker.selectBox(eGeoUVComponentFaces, 1.2, 0.2, 1.8, 0.8).empty());
 }
 
+namespace {
+// seamedQuads() with its vertex uv swapped for an int2 one geoIsUVAttribute() refuses, which still
+// splits the quads at their shared edge, and a point uv = (x / 2, y / 2) joining them in one island.
+GeoDetail
+refusedVertexUVOverPointUV()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(6);
+    for (int i = 0; i < 6; ++i) {
+        b.setPointPosition(first + i, i % 3, i / 3, 0.);
+    }
+    const std::vector<std::int32_t> counts(2, 4);
+    const std::vector<GeoOffset> corners = { 0, 1, 4, 3, 1, 2, 5, 4 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+    GeoAttribute& refused = b.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "uv", eGeoStorageInt32, 2, eGeoTypeInfoNone, false });
+    const std::int32_t st[8][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, { 5, 0 }, { 6, 0 }, { 6, 1 }, { 5, 1 } };
+    for (std::size_t i = 0; i < 8; ++i) {
+        refused.setTuple<std::int32_t>(i, std::span<const std::int32_t>(st[i], 2));
+    }
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "uv", eGeoStorageFloat32, 2, eGeoTypeInfoNone, false });
+    for (GeoOffset i = 0; i < 6; ++i) {
+        const float p[2] = { (float)((i % 3) / 2.), (float)((i / 3) / 2.) };
+        uv.setTuple<float>((std::size_t)i, std::span<const float>(p, 2));
+    }
+
+    return b.finish();
+}
+} // anonymous namespace
+
+TEST(GeoUVPicker, IslandsReadTheAttributeThePickerResolved)
+{
+    const GeoDetail detail = refusedVertexUVOverPointUV();
+    bool onPoints = false;
+    ASSERT_TRUE(geoFindUVAttribute(detail, "uv", &onPoints) != nullptr);
+    EXPECT_TRUE(onPoints);
+    EXPECT_EQ(7u, geoExtractUVView(detail).segmentCount());
+    const GeoUVPicker picker(detail);
+    EXPECT_TRUE(picker.onPoints());
+    EXPECT_EQ(Indices({ 0, 1 }), picker.pickIsland(0.25, 0.25).elements);
+}
+
 TEST(GeoUVPicker, EmptyWithoutTheAttribute)
 {
     const GeoDetail detail = grid(false);

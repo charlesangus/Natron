@@ -2285,10 +2285,12 @@ public:
     // Whether the view shows the uv layout of the geometry shown in place of the scene.
     bool isUVMode() const;
 
-    // Whether the view is in UV mode with a GeoUVEdit's settings panel open, whose selection the align and straighten actions edit.
+    // Whether the view is in UV mode editing a GeoUVEdit, whose selection the align and straighten
+    // actions edit: its panel is open and the view shows its uvs, as of the last paint.
     bool isUVEditOpen() const;
 
-    // The uv attribute or texcoord primvar asked for, empty for the default one.
+    // The uv attribute or texcoord primvar asked for, empty for the default one. While a GeoUVEdit
+    // or GeoUVFlatten is edited in UV mode the view draws that tool's attribute instead.
     QString getUVAttribute() const;
 
     bool getShowUVPoints() const;
@@ -2772,6 +2774,15 @@ private:
     bool uvMouseRelease(QMouseEvent* e);
     bool uvWheel(QWheelEvent* e);
     bool uvKeyPress(QKeyEvent* e);
+    // The GeoUVEdit or GeoUVFlatten whose open panel UV editing goes to, preferring one feeding the viewed node.
+    NodePtr uvToolNode() const;
+    // In UV mode, the attribute of the UV tool feeding the viewed node, which the view draws in
+    // place of the one chosen; empty when there is none.
+    std::string uvToolSourceAttribute() const;
+    // Whether the uv layout drawn now was read from the native attribute @p attribute.
+    bool uvDrawnFrom(const std::string& attribute) const;
+    // Why a click in UV mode edits nothing while a UV tool's panel is open; empty when it would.
+    QString uvToolRefusal() const;
     // Finds the GeoUVEdit edited in UV mode and the geometry it is edited on, refreshing what is
     // drawn as selected; false when none is edited.
     bool refreshUVEdit();

@@ -372,7 +372,7 @@ SceneToolBar::makeSnapButton()
     SceneBar::setShortcutTip(_snap, kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold, SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
                                                                                                                             "increments, as its menu says. Ctrl snaps a drag to increments; "
                                                                                                                             "holding the key below snaps the other way while it is down. "
-                                                                                                                            "In the UV view, drags snap to the uv grid, texture pixels, tile edges or other uvs instead. "
+                                                                                                                            "In the UV view, handle drags snap to the uv grid, texture pixels, tile edges or other uvs instead, and pin drags to all but other uvs. "
                                                                                                                             "Right-click or hold for the mode and the increments, or in the UV view the targets.")));
     QObject::connect(_snap, &QToolButton::clicked, this, [this](bool on) {
         if (_viewport) {

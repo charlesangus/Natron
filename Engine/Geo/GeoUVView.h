@@ -151,9 +151,8 @@ struct GeoUVViewData {
 GeoUVViewData geoExtractUVView(const GeoUVMeshInput& mesh);
 
 /**
- * @brief Reads uv from a vertex attribute named @p uvAttribute, or from the point attribute of
- * that name when there is no vertex one. Only live polygons are read. Empty when the attribute
- * is missing or geoIsUVAttribute() refuses it.
+ * @brief Reads uv from the attribute geoFindUVAttribute() resolves @p uvAttribute to. Only live
+ * polygons are read. Empty when it resolves to none.
  **/
 GeoUVViewData geoExtractUVView(const GeoDetail& detail,
                                const std::string& uvAttribute = "uv");
@@ -163,6 +162,15 @@ GeoUVViewData geoExtractUVView(const GeoDetail& detail,
  * of the standard position, normal, colour and velocity attributes.
  **/
 bool geoIsUVAttribute(const GeoAttribute& attribute);
+
+/**
+ * @brief The vertex attribute named @p name that geoIsUVAttribute() accepts, else the point one of
+ * that name; null when neither is. @p onPoints, when given, is set to whether the point one was
+ * taken. Every reader of a uv attribute by name resolves it this way, so that they agree.
+ **/
+const GeoAttribute* geoFindUVAttribute(const GeoDetail& detail,
+                                       const std::string& name,
+                                       bool* onPoints = nullptr);
 
 /** @brief Names of the vertex and point attributes geoIsUVAttribute() accepts, vertex ones first, each once. */
 std::vector<std::string> geoUVAttributeNames(const GeoDetail& detail);

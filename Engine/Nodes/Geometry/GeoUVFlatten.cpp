@@ -29,10 +29,8 @@
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <deque>
 #include <exception>
 #include <initializer_list>
@@ -46,6 +44,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -58,6 +57,7 @@
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoUVIslands.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoEditText.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/ParallelRenderArgs.h"
 
@@ -81,27 +81,13 @@ trimmed(const std::string& s)
     return s.substr(begin, end - begin);
 }
 
-bool
-parseInteger(const std::string& s,
-             long* out)
-{
-    const std::string t = trimmed(s);
-    char* end = nullptr;
-    const long value = std::strtol(t.c_str(), &end, 10);
-    if (t.empty() || !end || (*end != '\0')) {
-        return false;
-    }
-    *out = value;
-
-    return true;
-}
-
 GeoUVFlattenPinSpec
 parsePinRow(const std::vector<std::string>& row)
 {
     GeoUVFlattenPinSpec pin;
     long primitive = 0, vertex = 0;
-    if ((row.size() < 3) || !parseInteger(row[0], &primitive) || !parseInteger(row[1], &vertex) || !geoUVFlattenParseUV(row[2], &pin.uv)) {
+    if ((row.size() < 3) || !GeoEditText::parseNumber(std::string_view(trimmed(row[0])), &primitive) || !GeoEditText::parseNumber(std::string_view(trimmed(row[1])), &vertex)
+        || !geoUVFlattenParseUV(row[2], &pin.uv)) {
         pin.primitive = -1;
     } else {
         pin.primitive = (GeoIndex)primitive;
@@ -114,30 +100,24 @@ parsePinRow(const std::vector<std::string>& row)
     return pin;
 }
 
-// The shortest text that reads back as the same doubles, so a stored pin lands exactly.
 std::string
 formatUV(const GeoUV& uv)
 {
     std::string out;
-    for (std::size_t i = 0; i < 2; ++i) {
-        char buffer[64];
-        const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), uv[i]);
-        if (i > 0) {
-            out += ' ';
-        }
-        out.append(buffer, r.ptr);
-    }
+    GeoEditText::appendNumber(&out, uv[0]);
+    out += ' ';
+    GeoEditText::appendNumber(&out, uv[1]);
 
     return out;
 }
 
 std::string
-formatInteger(long value)
+formatIndex(GeoIndex value)
 {
-    char buffer[32];
-    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    std::string out;
+    GeoEditText::appendNumber(&out, value);
 
-    return std::string(buffer, r.ptr);
+    return out;
 }
 
 bool
@@ -1253,7 +1233,7 @@ GeoUVFlatten::addPinRow(std::list<std::vector<std::string>>* rows,
 
         return existing;
     }
-    rows->push_back({ formatInteger((long)primitive), formatInteger(vertex), formatUV(uv), std::string() });
+    rows->push_back({ formatIndex(primitive), formatIndex(GeoIndex(vertex)), formatUV(uv), std::string() });
 
     return (int)rows->size() - 1;
 }

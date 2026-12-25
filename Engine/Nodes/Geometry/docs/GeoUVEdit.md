@@ -20,3 +20,31 @@ Edits are offsets added to the uvs of the input. A second edit of the same corne
 ## When the input changes
 
 Edits are stored by vertex or point number, together with the attribute class and a fingerprint of the input's topology: its point, vertex and face counts, each face's type and corner count, and which point each corner uses. If the input's topology later differs, the numbers may name other corners or points, so GeoUVEdit applies none of its edits, passes the input through and shows a warning. The same happens when UV Attribute is missing from the input, or is on the other class than the edits were made on. The edits are kept, so reconnecting the input they were made on applies them again; press Reset to start over. Changing the uvs upstream without changing the topology keeps the edits, which are then added to the new uvs.
+
+## In the viewer
+
+Open GeoUVEdit's settings panel and switch the viewer to the **UV** view. The view then draws GeoUVEdit's UV Attribute, and clicks select and move its uvs. Editing works while the viewed node is GeoUVEdit, or a node below it that passes its uvs and topology on unchanged; otherwise the view says why a click edits nothing. With several UV tool panels open, the one feeding the viewed node is edited.
+
+### Selecting
+
+The pick mode keys choose what a click or a box selects:
+
+- **Points** (F9): every corner of the 3D point, on both sides of a seam.
+- **Vertices** (F12, or the Vertices button on the tool bar): one face corner, so a seam can be torn apart.
+- **Edges** (F10): the edge under the cursor, on the side of a seam the cursor is on.
+- **Faces** (F11): the face under the cursor.
+- **Islands** (F8): the whole island of the face under the cursor.
+
+A click replaces the selection, Shift adds, Ctrl toggles and Ctrl+Shift removes. Dragging on empty space selects with a box. Ctrl+A selects everything and Ctrl+Shift+I inverts the selection.
+
+### Moving
+
+The transform handle sits at the centre of the selection and moves, rotates and scales it in the uv plane. In the viewer's pivot mode the handle moves the pivot instead. Each drag is one undoable edit, and Escape cancels a drag under way.
+
+### Align and Straighten
+
+The **Align** button on the UV tool bar puts the selection on the smallest, largest or middle u or v of the selection. **Straighten** lays an open chain of selected edges, or the edges between selected points or vertices, on the straight line fitted through them. **UV Straighten** keeps the length of each edge of the chain; **UV Straighten Evenly** spaces the points equally between the ends. Straighten is refused, with a message, when the selection branches or falls apart, closes into a loop, has fewer than three points, runs along a UV seam, or is a face or island selection. Each operation is one undoable edit, and both buttons are enabled only while the view can edit GeoUVEdit.
+
+### Snapping
+
+With snapping on, a drag lands on the targets chosen in the snap button's menu in the UV view: the uv grid, the pixel corners of the texture, UDIM tile edges, or a uv the drag does not move, which wins over the others. A move snaps the pivot; a rotation or scale snaps the selected uv farthest from the pivot. The targets and the grid spacing are Viewer preferences.

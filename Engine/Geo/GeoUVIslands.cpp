@@ -144,10 +144,15 @@ geoComputeUVIslands(const GeoDetail& detail,
     const GeoAttribute* uv = nullptr;
     bool uvOnPoints = false;
     if (options.connectivity == eGeoUVIslandConnectivityUV) {
-        uv = detail.findAttribute(eGeoAttribClassVertex, options.uvAttribute);
-        if (!uv) {
-            uv = detail.findAttribute(eGeoAttribClassPoint, options.uvAttribute);
-            uvOnPoints = (uv != nullptr);
+        if (options.uvAttributeClass) {
+            uv = detail.findAttribute(*options.uvAttributeClass, options.uvAttribute);
+            uvOnPoints = (uv != nullptr) && (*options.uvAttributeClass == eGeoAttribClassPoint);
+        } else {
+            uv = detail.findAttribute(eGeoAttribClassVertex, options.uvAttribute);
+            if (!uv) {
+                uv = detail.findAttribute(eGeoAttribClassPoint, options.uvAttribute);
+                uvOnPoints = (uv != nullptr);
+            }
         }
         if (!uv) {
             *errorMessage = "There is no vertex or point attribute \"" + options.uvAttribute + "\" to find the islands from.";

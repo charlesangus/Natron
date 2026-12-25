@@ -249,6 +249,13 @@ try:
                             return True
         return False
 
+    def operation_buttons_enabled(enabled):
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return False
+        buttons = [hold(b) for b in (tabs[0].findChild(QWidget, name) for name in ("sceneUVAlign", "sceneUVStraighten")) if b is not None]
+        return len(buttons) == 2 and all(b.isEnabled() == enabled for b in buttons)
+
     def pick_mode(shortcut, name):
         key(shortcut)
         return ("until", lambda: prop("natronGeoPickMode") == name, PICK_TIMEOUT_S)
@@ -443,6 +450,68 @@ try:
         check(edit_undo(), "Edit > Undo is available after the translation")
         ok = yield ("until", lambda: edits_text() == initial, POLL_TIMEOUT_S)
         check(ok, "a second undo restores the edits from before the translation (%r)" % (edits_text(),))
+
+        section("Unrelated tool panel")
+        other = make("GeoUVFlatten", 300, 120, True)
+        require(other.connectInput(0, card), "connect the unrelated GeoUVFlatten")
+        yield settle()
+        yield settle()
+        ok = yield ("until", lambda: prop("natronSceneUVEditNode") == edit.getScriptName(), POLL_TIMEOUT_S)
+        check(ok, "a later panel of a GeoUVFlatten in another branch leaves the view editing GeoUVEdit (%r)"
+              % (prop("natronSceneUVEditNode"),))
+        ok = yield ("until", lambda: operation_buttons_enabled(True), POLL_TIMEOUT_S)
+        check(ok, "Align and Straighten stay enabled")
+        check(call("uvSelectAt", 0.25, 0.25, "replace"), "a click is still taken by GeoUVEdit")
+
+        section("Panel open, view not fed")
+        require(viewer.connectInput(0, project), "view GeoUVProject, upstream of GeoUVEdit")
+        ok = yield ("until", lambda: prop("natronSceneUVEditNode") == "" and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        check(ok, "the view does not edit a GeoUVEdit it does not show (%r)" % (prop("natronSceneUVEditNode"),))
+        ok = yield ("until", lambda: operation_buttons_enabled(False), POLL_TIMEOUT_S)
+        check(ok, "Align and Straighten are disabled while GeoUVEdit's uvs are not shown")
+        centre = QPointF(view().width() / 2., view().height() / 2.)
+        mouse(QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton)
+        mouse(QEvent.MouseButtonRelease, centre, Qt.LeftButton, Qt.NoButton)
+        QApplication.processEvents()
+        message = str(prop("natronSceneTransformMessage", ""))
+        check("not upstream" in message, "a click says why it edits nothing (%r)" % (message,))
+        require(viewer.connectInput(0, edit), "view GeoUVEdit again")
+        ok = yield ("until", lambda: prop("natronSceneUVEditNode") == edit.getScriptName(), POLL_TIMEOUT_S)
+        check(ok, "editing resumes once GeoUVEdit is viewed again (%r)" % (prop("natronSceneUVEditNode"),))
+
+        section("Tool's UV Attribute")
+        project2 = make("GeoUVProject", 0, 180)
+        require(project2.connectInput(0, project), "connect the second GeoUVProject")
+        param(project2, "UVAttribute").setValue("uv2")
+        param(project2, "projection").setValue(ORTHOGRAPHIC)
+        require(edit.connectInput(0, project2), "feed GeoUVEdit both uv attributes")
+        choice = param(edit, "UVAttribute")
+
+        def chose_uv2():
+            try:
+                choice.setValue("uv2")
+            except Exception:
+                return False
+            return str(choice.getOption(choice.getValue())) == "uv2"
+        ok = yield ("until", chose_uv2, POLL_TIMEOUT_S)
+        require(ok, "GeoUVEdit's UV Attribute lists uv2 once it cooks")
+        ok = yield ("until", lambda: (prop("natronSceneUVAttribute") == "uv2" and prop("natronSceneUVPending") is False
+                                      and prop("natronSceneUVEditNode") == edit.getScriptName()), POLL_TIMEOUT_S)
+        check(ok, "the view draws the attribute GeoUVEdit edits (%r, %r)"
+              % (prop("natronSceneUVAttribute"), prop("natronSceneUVEditNode")))
+        tabs = widgets_of("ViewerTab")
+        menu_button = hold(tabs[0].findChild(QWidget, "sceneUVAttribute")) if tabs else None
+        menu = menu_button.menu() if menu_button is not None else None
+        require(menu is not None, "the UV Attribute button has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        entries = [a for a in menu.actions() if a.text().replace("&", "") in ("uv", "uv2")]
+        check(any(a.text().startswith("Set by") for a in menu.actions()) and entries and not any(a.isEnabled() for a in entries),
+              "the UV Attribute menu says GeoUVEdit sets it and offers no other choice")
+        check(any(a.isChecked() and a.text().replace("&", "") == "uv2" for a in entries), "uv2 is checked in the menu")
+        choice.setValue("uv")
+        ok = yield ("until", lambda: prop("natronSceneUVAttribute") == "uv" and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
+        check(ok, "the view follows GeoUVEdit back to uv (%r)" % (prop("natronSceneUVAttribute"),))
 
     run(steps())
 except Exception:

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -40,11 +41,33 @@
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
+#include "Engine/GpuWeight.h"
 #include "Engine/KnobTypes.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+#ifdef NATRON_HAVE_GPU
+constexpr std::chrono::milliseconds kGpuInitPoll(20);
+constexpr std::chrono::milliseconds kGpuInitWait(10000);
+constexpr std::uint64_t kGpuSubmitTimeoutNs = 30'000'000'000ull;
+#endif
+
+bool
+filterableType(const openvdb::GridBase& grid)
+{
+    return grid.isType<openvdb::FloatGrid>() || grid.isType<openvdb::DoubleGrid>() || grid.isType<openvdb::Vec3fGrid>()
+        || grid.isType<openvdb::Vec3dGrid>();
+}
 
 openvdb::FloatGrid::ConstPtr
 resolveMask(const VolumeFilterParams& params,
@@ -197,6 +220,78 @@ enum class FilterOutcome {
     eFailed,
 };
 
+/** @brief Why a grid meant for the GPU was filtered on the CPU. */
+struct GpuFallback {
+    std::string reason;
+    bool outOfMemory = false;
+};
+
+#ifdef NATRON_HAVE_GPU
+enum class GpuOutcome {
+    eFiltered,
+    eAborted,
+    // The host field is as it was before the call.
+    eFailed,
+    // A failed download may have overwritten part of the host field.
+    eFailedHostWritten,
+};
+
+/**
+ * @brief Filters field @p index of @p field, @p width floats per voxel, on the GPU and copies the
+ * result back. Every device buffer is released before it returns.
+ **/
+GpuOutcome
+filterOnGpu(gpu::GpuRuntime& runtime,
+            SparseTileField& field,
+            int index,
+            int width,
+            const float* background,
+            const SparseTileBlurSettings& blur,
+            const SparseTileSharpenSettings* sharpen,
+            const SparseTileAbortCheck& aborted,
+            GpuFallback* fallback)
+{
+    SparseTileFieldGpu device;
+    const auto failed = [&](const gpu::GpuStatus& status, GpuOutcome outcome) -> GpuOutcome {
+        device.release();
+        if (status.aborted || (aborted && aborted())) {
+            return GpuOutcome::eAborted;
+        }
+        fallback->outOfMemory = SparseTileFieldGpu::isOutOfDeviceMemory(status);
+        fallback->reason = status.message;
+
+        return outcome;
+    };
+    gpu::GpuStatus status = device.upload(runtime, field);
+    if (!status) {
+        return failed(status, GpuOutcome::eFailed);
+    }
+    {
+        std::unique_ptr<gpu::GpuRecordContext> context;
+        status = runtime.newRecordContext(context);
+        if (status) {
+            context->setAbortCheck(aborted);
+            const gpu::GpuBuffer& data = (width == 3) ? device.vectorData(index) : device.scalarData(index);
+            status = sharpen ? sparseTileSharpenGpu(*context, device, false, data, width, background, *sharpen)
+                             : sparseTileBlurGpu(*context, device, false, data, width, background, blur);
+        }
+        if (status) {
+            status = runtime.note(context->submitAndWait(kGpuSubmitTimeoutNs, aborted));
+        }
+    }
+    if (!status) {
+        return failed(status, GpuOutcome::eFailed);
+    }
+    status = device.download(runtime, field);
+    if (!status) {
+        return failed(status, GpuOutcome::eFailedHostWritten);
+    }
+    device.release();
+
+    return GpuOutcome::eFiltered;
+}
+#endif // NATRON_HAVE_GPU
+
 /**
  * @brief Filters @p base into @p out, a copy of it under the same name with its metadata, class
  * and transform. The grid is read straight into a field of its own index space and the result
@@ -209,6 +304,8 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
            const VolumeSharpenParams* sharpen,
            const openvdb::FloatGrid* mask,
            const SparseTileAbortCheck& aborted,
+           gpu::GpuRuntime* runtime,
+           GpuFallback* fallback,
            GeoVDBGridBaseConstPtr* out,
            std::string* error)
 {
@@ -240,15 +337,41 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
     }
 
     float* data = (kWidth == 3) ? field.vectorData(index) : field.scalarData(index);
-    bool finished = false;
+    SparseTileSharpenSettings sharpenSettings;
     if (sharpen) {
-        SparseTileSharpenSettings s;
-        s.blur = blur;
-        s.amount = sharpen->amount;
-        s.threshold = sharpen->threshold;
-        finished = sparseTileSharpen(field, false, data, kWidth, background, s, aborted);
-    } else {
-        finished = sparseTileBlur(field, false, data, kWidth, background, blur, aborted);
+        sharpenSettings.blur = blur;
+        sharpenSettings.amount = sharpen->amount;
+        sharpenSettings.threshold = sharpen->threshold;
+    }
+    bool finished = false;
+    bool onGpu = false;
+#ifdef NATRON_HAVE_GPU
+    if (runtime && runtime->isLost()) {
+        fallback->reason = "the GPU device was lost";
+    } else if (runtime) {
+        const GpuOutcome outcome = filterOnGpu(*runtime, field, index, kWidth, background, blur, sharpen ? &sharpenSettings : nullptr, aborted, fallback);
+        if (outcome == GpuOutcome::eAborted) {
+            return FilterOutcome::eAborted;
+        }
+        onGpu = (outcome == GpuOutcome::eFiltered);
+        finished = onGpu;
+        if (outcome == GpuOutcome::eFailedHostWritten) {
+            const std::size_t floats = field.tileCount() * kSparseTileVoxels * width;
+            for (std::size_t at = 0; at < floats; ++at) {
+                data[at] = background[at % width];
+            }
+            if (!sparseTileImportActiveIndexValues(field, index, base, error)) {
+                return FilterOutcome::eFailed;
+            }
+        }
+    }
+#else
+    (void)runtime;
+    (void)fallback;
+#endif
+    if (!onGpu) {
+        finished = sharpen ? sparseTileSharpen(field, false, data, kWidth, background, sharpenSettings, aborted)
+                           : sparseTileBlur(field, false, data, kWidth, background, blur, aborted);
     }
     if (!finished || (aborted && aborted())) {
         return FilterOutcome::eAborted;
@@ -344,23 +467,95 @@ filterAnyGrid(const GeoVDBGridBaseConstPtr& grid,
               const VolumeSharpenParams* sharpen,
               const openvdb::FloatGrid* mask,
               const SparseTileAbortCheck& aborted,
+              gpu::GpuRuntime* runtime,
+              GpuFallback* fallback,
               GeoVDBGridBaseConstPtr* out,
               std::string* error)
 {
     if (grid->isType<openvdb::FloatGrid>()) {
-        return filterGrid<openvdb::FloatGrid>(grid, params, sharpen, mask, aborted, out, error);
+        return filterGrid<openvdb::FloatGrid>(grid, params, sharpen, mask, aborted, runtime, fallback, out, error);
     }
     if (grid->isType<openvdb::DoubleGrid>()) {
-        return filterGrid<openvdb::DoubleGrid>(grid, params, sharpen, mask, aborted, out, error);
+        return filterGrid<openvdb::DoubleGrid>(grid, params, sharpen, mask, aborted, runtime, fallback, out, error);
     }
     if (grid->isType<openvdb::Vec3fGrid>()) {
-        return filterGrid<openvdb::Vec3fGrid>(grid, params, sharpen, mask, aborted, out, error);
+        return filterGrid<openvdb::Vec3fGrid>(grid, params, sharpen, mask, aborted, runtime, fallback, out, error);
     }
 
-    return filterGrid<openvdb::Vec3dGrid>(grid, params, sharpen, mask, aborted, out, error);
+    return filterGrid<openvdb::Vec3dGrid>(grid, params, sharpen, mask, aborted, runtime, fallback, out, error);
 }
 
 } // anonymous namespace
+
+bool
+volumeFilterGridWantsGpu(VolumeFilterUseGpuEnum mode,
+                         std::size_t activeVoxels)
+{
+    if (mode == eVolumeFilterUseGpuOff) {
+        return false;
+    }
+
+    return (mode == eVolumeFilterUseGpuOn) || ((double)activeVoxels >= kGpuRegionMinPixels);
+}
+
+VolumeFilterGpu
+volumeFilterChooseGpu(VolumeFilterUseGpuEnum mode,
+                      const GeoDetail& detail,
+                      const VolumeFilterParams& params,
+                      const std::function<bool()>& aborted,
+                      VDBNotes* notes)
+{
+    VolumeFilterGpu choice;
+    if ((mode == eVolumeFilterUseGpuOff) || (params.radius == 0.) || (params.iterations == 0)) {
+        return choice;
+    }
+    bool wanted = false;
+    for (const VDBSelected& s : vdbSelect(detail, params.group)) {
+        if (filterableType(*s.grid) && (s.grid->getGridClass() != openvdb::GRID_LEVEL_SET)) {
+            const openvdb::Index64 voxels = s.grid->activeVoxelCount();
+            if ((voxels > 0) && volumeFilterGridWantsGpu(mode, static_cast<std::size_t>(voxels))) {
+                wanted = true;
+                break;
+            }
+        }
+    }
+    if (!wanted) {
+        return choice;
+    }
+    std::string unavailable;
+#ifdef NATRON_HAVE_GPU
+    GpuContext* context = appPTR ? appPTR->getGpuContext() : nullptr;
+    if (!context) {
+        unavailable = "GPU compute is turned off in the preferences";
+    } else {
+        for (std::chrono::milliseconds waited(0); context->isInitializing() && (waited < kGpuInitWait); waited += kGpuInitPoll) {
+            if (aborted && aborted()) {
+                break;
+            }
+            (void)context->waitForInit(kGpuInitPoll);
+        }
+        if (!context->recoverIfLost() || !context->isAvailable()) {
+            const std::string reason = context->unavailableReason();
+            unavailable = !reason.empty() ? reason : std::string("no usable Vulkan device is available");
+        } else {
+            choice.hold = context->holdRuntime();
+            choice.runtime = context->runtime();
+            if (!choice.hold || !choice.runtime || choice.runtime->isLost()) {
+                choice = VolumeFilterGpu();
+                unavailable = "the Vulkan device was lost";
+            }
+        }
+    }
+#else
+    (void)aborted;
+    unavailable = "Natron was built without the Vulkan backend";
+#endif
+    if (!choice.runtime && (mode == eVolumeFilterUseGpuOn) && notes) {
+        notes->warn("Use Gpu is On but " + unavailable + ", so the grids were filtered on the CPU.");
+    }
+
+    return choice;
+}
 
 bool
 volumeFilterApply(GeoDetailBuilder& builder,
@@ -410,9 +605,10 @@ volumeFilterApply(GeoDetailBuilder& builder,
 
     std::vector<std::pair<GeoOffset, GeoVDBGridBaseConstPtr>> replacements;
     for (const VDBSelected& s : vdbSelect(builder.detail(), params.group)) {
-        const bool supported = s.grid->isType<openvdb::FloatGrid>() || s.grid->isType<openvdb::DoubleGrid>()
-            || s.grid->isType<openvdb::Vec3fGrid>() || s.grid->isType<openvdb::Vec3dGrid>();
-        if (!supported) {
+        if (aborted && aborted()) {
+            return vdbFail(error, "aborted");
+        }
+        if (!filterableType(*s.grid)) {
             notes->skipped(params.group, s.name, s.name + " holds " + s.grid->valueType() + " values, not float or double numbers or "
                                                                                             "vectors, so it was left as it is.");
             continue;
@@ -422,13 +618,17 @@ volumeFilterApply(GeoDetailBuilder& builder,
                                                                                                                                       "VDBSmoothSDF to smooth an SDF.");
             continue;
         }
-        if (s.grid->activeVoxelCount() == 0) {
+        const openvdb::Index64 activeVoxels = s.grid->activeVoxelCount();
+        if (activeVoxels == 0) {
             continue;
         }
+        const bool wantsGpu = exec.gpuAnySize || ((double)activeVoxels >= kGpuRegionMinPixels);
+        gpu::GpuRuntime* runtime = wantsGpu ? exec.runtime : nullptr;
         GeoVDBGridBaseConstPtr filtered;
+        GpuFallback fallback;
         FilterOutcome outcome = FilterOutcome::eFailed;
         try {
-            outcome = filterAnyGrid(s.grid, params, sharpen, mask.get(), aborted, &filtered, error);
+            outcome = filterAnyGrid(s.grid, params, sharpen, mask.get(), aborted, runtime, &fallback, &filtered, error);
         } catch (const std::invalid_argument& e) {
             return vdbFail(error, s.name + ": " + e.what());
         }
@@ -441,6 +641,11 @@ volumeFilterApply(GeoDetailBuilder& builder,
             }
 
             return false;
+        }
+        if (fallback.outOfMemory) {
+            notes->info.push_back(s.name + " did not fit in the GPU memory, so it was filtered on the CPU.");
+        } else if (!fallback.reason.empty()) {
+            notes->warn(s.name + " was filtered on the CPU because the GPU failed: " + fallback.reason);
         }
         replacements.emplace_back(s.primitive, filtered);
     }
@@ -530,6 +735,34 @@ VolumeFilterKnobs::createMask(KnobHolder* holder,
                                                     "values between the cutoffs blend smoothly."),
                                      defaults.maxMaskCutoff, std::numeric_limits<double>::lowest(), 1.);
     maxMaskCutoff.lock()->setDisplayMinimum(0.);
+}
+
+void
+VolumeFilterKnobs::createUseGpu(KnobHolder* holder,
+                                const KnobPagePtr& page)
+{
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("auto", volumeFilterTr("Auto"),
+                                 volumeFilterTr("The GPU filters a grid when one is available and the grid has at least "
+                                                "65536 active voxels.")));
+    modes.push_back(ChoiceOption("on", volumeFilterTr("On"),
+                                 volumeFilterTr("The GPU filters every grid. Without a usable GPU the CPU does, with a "
+                                                "warning.")));
+    modes.push_back(ChoiceOption("off", volumeFilterTr("Off"), volumeFilterTr("The CPU filters every grid.")));
+    useGpu = geoAddChoiceKnob(holder, page, volumeFilterTr("Use Gpu"), kVolumeFilterParamUseGpu,
+                              volumeFilterTr("Where the grids are filtered. A grid the GPU cannot hold or fails on is "
+                                             "filtered on the CPU, with a note."),
+                              modes, eVolumeFilterUseGpuAuto);
+}
+
+VolumeFilterUseGpuEnum
+VolumeFilterKnobs::readUseGpu() const
+{
+    if (const KnobChoicePtr k = useGpu.lock()) {
+        return (VolumeFilterUseGpuEnum)std::clamp(k->getValue(), 0, (int)eVolumeFilterUseGpuOff);
+    }
+
+    return eVolumeFilterUseGpuAuto;
 }
 
 void

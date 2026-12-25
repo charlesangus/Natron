@@ -25,10 +25,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,9 +47,16 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Sparse/SparseTileFilter.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/VolumeBlur.h"
 #include "Engine/Nodes/Geometry/VolumeSharpen.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Native/NativeGpuParity.h"
+
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
 
 NATRON_NAMESPACE_USING
 
@@ -146,6 +155,170 @@ resetPeakResident()
         std::fclose(f);
     }
 }
+
+float
+wave(int i,
+     int j,
+     int k)
+{
+    return 0.5f + 0.4f * std::sin(0.37f * (float)i + 0.23f * (float)j) * std::cos(0.19f * (float)k - 0.11f * (float)i);
+}
+
+/**
+ * Active voxels over x in [-20, 60), y in [-12, 28), z in [-5, 35), more than kGpuRegionMinPixels,
+ * so the box crosses tile seams and the origin, less a block of inactive voxels that hold values a
+ * filter must read as the background. Every value is positive.
+ **/
+template <typename GridT, typename ValueFn>
+typename GridT::Ptr
+seamGrid(const typename GridT::ValueType& background,
+         ValueFn value)
+{
+    geoInitializeOpenVDB();
+    typename GridT::Ptr grid = GridT::create(background);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    typename GridT::Accessor acc = grid->getAccessor();
+    for (int i = -20; i < 60; ++i) {
+        for (int j = -12; j < 28; ++j) {
+            for (int k = -5; k < 35; ++k) {
+                const openvdb::Coord ijk(i, j, k);
+                const bool hole = (i >= 10) && (i < 18) && (j >= 0) && (j < 8) && (k >= 8) && (k < 16);
+                if (hole) {
+                    acc.setValueOff(ijk, value(i, j, k));
+                } else {
+                    acc.setValue(ijk, value(i, j, k));
+                }
+            }
+        }
+    }
+
+    return grid;
+}
+
+openvdb::FloatGrid::Ptr
+seamFloat()
+{
+    return seamGrid<openvdb::FloatGrid>(0.f, [](int i, int j, int k) { return wave(i, j, k); });
+}
+
+openvdb::DoubleGrid::Ptr
+seamDouble()
+{
+    return seamGrid<openvdb::DoubleGrid>(0., [](int i, int j, int k) { return 2. * (double)wave(k, i, j); });
+}
+
+openvdb::Vec3fGrid::Ptr
+seamVector()
+{
+    return seamGrid<openvdb::Vec3fGrid>(openvdb::Vec3f(0.f), [](int i, int j, int k) {
+        return openvdb::Vec3f(wave(i, j, k), wave(j, k, i), 3.f * wave(k, i, j));
+    });
+}
+
+#ifdef NATRON_HAVE_GPU
+template <typename T>
+double
+valueRelative(const T& a,
+              const T& b)
+{
+    const double x = (double)a;
+    const double y = (double)b;
+
+    return std::abs(x - y) / std::max({ std::abs(x), std::abs(y), 1e-3 });
+}
+
+double
+valueRelative(const openvdb::Vec3f& a,
+              const openvdb::Vec3f& b)
+{
+    return std::max({ valueRelative(a[0], b[0]), valueRelative(a[1], b[1]), valueRelative(a[2], b[2]) });
+}
+
+// The grids named @p name of @p cpu and @p device have the same active voxels and values within 1e-5
+// of each other, relative to the larger and at least 1e-3.
+template <typename GridT>
+void
+expectGridsMatch(const GeoDetail& cpu,
+                 const GeoDetail& device,
+                 const std::string& name,
+                 const std::string& label)
+{
+    const typename GridT::ConstPtr c = openvdb::gridConstPtrCast<GridT>(findVDB(cpu, name));
+    const typename GridT::ConstPtr g = openvdb::gridConstPtrCast<GridT>(findVDB(device, name));
+    ASSERT_TRUE(c != nullptr) << label << " " << name;
+    ASSERT_TRUE(g != nullptr) << label << " " << name;
+    EXPECT_EQ(c->activeVoxelCount(), g->activeVoxelCount()) << label << " " << name;
+    typename GridT::ConstAccessor acc = g->getConstAccessor();
+    std::size_t missing = 0;
+    double worst = 0.;
+    for (auto it = c->cbeginValueOn(); it; ++it) {
+        if (!acc.isValueOn(it.getCoord())) {
+            ++missing;
+            continue;
+        }
+        worst = std::max(worst, valueRelative(*it, acc.getValue(it.getCoord())));
+    }
+    EXPECT_EQ(missing, 0u) << label << " " << name;
+    EXPECT_LT(worst, 1e-5) << label << " " << name;
+}
+
+GeoDetail
+filtered(const GeoDetail& input,
+         const VolumeFilterParams& params,
+         const VolumeSharpenParams* sharpen,
+         const GeoDetail* mask,
+         const VolumeFilterExec& exec,
+         VDBNotes* notes)
+{
+    GeoDetailBuilder b(input);
+    std::string error;
+    const bool ok = sharpen ? VolumeSharpen::apply(b, *sharpen, mask, notes, &error, exec)
+                            : VolumeBlur::apply(b, params, mask, notes, &error, exec);
+    EXPECT_TRUE(ok) << error;
+
+    return b.finish();
+}
+
+// Filters @p input on the CPU and on @p runtime and compares density, heat and vel.
+void
+expectGpuMatchesCpu(gpu::GpuRuntime& runtime,
+                    const GeoDetail& input,
+                    const VolumeFilterParams& params,
+                    const VolumeSharpenParams* sharpen,
+                    const GeoDetail* mask,
+                    bool anySize,
+                    const std::string& label)
+{
+    const GeoDetail cpu = filtered(input, params, sharpen, mask, VolumeFilterExec(), nullptr);
+    VolumeFilterExec exec;
+    exec.runtime = &runtime;
+    exec.gpuAnySize = anySize;
+    VDBNotes notes;
+    const GeoDetail onGpu = filtered(input, params, sharpen, mask, exec, &notes);
+    // A grid that fell back to the CPU leaves a note, and would match without testing the GPU.
+    EXPECT_TRUE(notes.warnings.empty()) << label << ": " << (notes.warnings.empty() ? std::string() : notes.warnings.front());
+    EXPECT_TRUE(notes.info.empty()) << label << ": " << (notes.info.empty() ? std::string() : notes.info.front());
+    if (findVDB(input, "density")) {
+        expectGridsMatch<openvdb::FloatGrid>(cpu, onGpu, "density", label);
+    }
+    if (findVDB(input, "heat")) {
+        expectGridsMatch<openvdb::DoubleGrid>(cpu, onGpu, "heat", label);
+    }
+    if (findVDB(input, "vel")) {
+        expectGridsMatch<openvdb::Vec3fGrid>(cpu, onGpu, "vel", label);
+    }
+}
+
+GeoDetail
+seamMask()
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr mask = openvdb::FloatGrid::create(0.f);
+    mask->fill(openvdb::CoordBBox(openvdb::Coord(5, -20, -20), openvdb::Coord(70, 40, 40)), 0.7f, true);
+
+    return detailWith({ { "mask", mask } });
+}
+#endif // NATRON_HAVE_GPU
 
 } // anonymous namespace
 
@@ -536,6 +709,146 @@ TEST(VolumeFilterNodesTest, CpuAbortReplacesNothing)
     }
 }
 
+TEST(VolumeFilterNodesTest, GpuBlurMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    gpu::GpuRuntime& runtime = rt->runtime();
+    const GeoDetail input = detailWith({ { "density", seamFloat() }, { "heat", seamDouble() }, { "vel", seamVector() } });
+
+    VolumeFilterParams box;
+    box.kernel = SparseTileFilterKernel::eBox;
+    box.radius = 2.5;
+    expectGpuMatchesCpu(runtime, input, box, nullptr, nullptr, false, "box");
+
+    VolumeFilterParams gaussian;
+    gaussian.kernel = SparseTileFilterKernel::eGaussian;
+    gaussian.radius = 3.;
+    gaussian.iterations = 2;
+    expectGpuMatchesCpu(runtime, input, gaussian, nullptr, nullptr, false, "gaussian x2");
+
+    const GeoDetail mask = seamMask();
+    VolumeFilterParams masked = gaussian;
+    masked.useAlphaMask = true;
+    masked.alphaMask = "mask";
+    masked.maxMaskCutoff = 0.9;
+    expectGpuMatchesCpu(runtime, input, masked, nullptr, &mask, false, "masked");
+
+    const GeoDetail small = detailWith({ { "density", fog({ { openvdb::Coord(3, 4, 5), 2.f }, { openvdb::Coord(9, 4, 5), 1.f } }) } });
+    expectGpuMatchesCpu(runtime, small, box, nullptr, nullptr, true, "small grid, any size");
+#endif
+}
+
+TEST(VolumeFilterNodesTest, GpuSharpenMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    gpu::GpuRuntime& runtime = rt->runtime();
+    const GeoDetail input = detailWith({ { "density", seamFloat() }, { "heat", seamDouble() }, { "vel", seamVector() } });
+
+    VolumeSharpenParams plain;
+    plain.filter.kernel = SparseTileFilterKernel::eGaussian;
+    plain.filter.radius = 2.;
+    plain.amount = 0.8;
+    expectGpuMatchesCpu(runtime, input, plain.filter, &plain, nullptr, false, "sharpen");
+
+    VolumeSharpenParams gated = plain;
+    gated.filter.kernel = SparseTileFilterKernel::eBox;
+    gated.filter.iterations = 2;
+    gated.threshold = 0.02;
+    expectGpuMatchesCpu(runtime, input, gated.filter, &gated, nullptr, false, "sharpen with threshold");
+
+    const GeoDetail mask = seamMask();
+    VolumeSharpenParams masked = plain;
+    masked.filter.useAlphaMask = true;
+    masked.filter.alphaMask = "mask";
+    masked.filter.maxMaskCutoff = 0.9;
+    expectGpuMatchesCpu(runtime, input, masked.filter, &masked, &mask, false, "masked sharpen");
+#endif
+}
+
+TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    const GeoVDBGridBaseConstPtr density = seamFloat();
+    const GeoVDBGridBaseConstPtr vel = seamVector();
+    const GeoDetail input = detailWith({ { "density", density }, { "vel", vel } });
+    VolumeFilterParams params;
+    params.radius = 2.;
+    params.iterations = 2;
+
+    // The first two checks come before any grid; later ones land in the GPU recording, the submit
+    // and the second grid.
+    int abortedOnGpu = 0;
+    for (int limit = 0; limit < 24; ++limit) {
+        int calls = 0;
+        VolumeFilterExec exec;
+        exec.runtime = &rt->runtime();
+        exec.aborted = [&] { return ++calls > limit; };
+        GeoDetailBuilder b(input);
+        std::string error;
+        const bool ok = VolumeBlur::apply(b, params, nullptr, nullptr, &error, exec);
+        const GeoDetail out = b.finish();
+        if (ok) {
+            EXPECT_NE(findVDB(out, "density"), density) << limit;
+            EXPECT_NE(findVDB(out, "vel"), vel) << limit;
+            break;
+        }
+        EXPECT_EQ(error, "aborted") << limit;
+        EXPECT_EQ(findVDB(out, "density"), density) << limit;
+        EXPECT_EQ(findVDB(out, "vel"), vel) << limit;
+        if (limit >= 2) {
+            ++abortedOnGpu;
+        }
+    }
+    EXPECT_GT(abortedOnGpu, 0);
+
+    VolumeSharpenParams sharpen;
+    sharpen.filter = params;
+    int calls = 0;
+    VolumeFilterExec exec;
+    exec.runtime = &rt->runtime();
+    exec.aborted = [&] { return ++calls > 2; };
+    GeoDetailBuilder b(input);
+    std::string error;
+    EXPECT_FALSE(VolumeSharpen::apply(b, sharpen, nullptr, nullptr, &error, exec));
+    EXPECT_EQ(error, "aborted");
+    const GeoDetail out = b.finish();
+    EXPECT_EQ(findVDB(out, "density"), density);
+    EXPECT_EQ(findVDB(out, "vel"), vel);
+#endif
+}
+
+TEST(VolumeFilterNodesTest, UseGpuPicksGridsBySize)
+{
+    EXPECT_FALSE(volumeFilterGridWantsGpu(eVolumeFilterUseGpuOff, std::size_t(1) << 30));
+    EXPECT_TRUE(volumeFilterGridWantsGpu(eVolumeFilterUseGpuOn, 1));
+    EXPECT_FALSE(volumeFilterGridWantsGpu(eVolumeFilterUseGpuAuto, 65535));
+    EXPECT_TRUE(volumeFilterGridWantsGpu(eVolumeFilterUseGpuAuto, 65536));
+
+    const GeoDetail input = detailWith({ { "density", seamFloat() } });
+    VDBNotes notes;
+    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), std::function<bool()>(), &notes);
+    EXPECT_TRUE(off.runtime == nullptr);
+    EXPECT_TRUE(off.hold == nullptr);
+    EXPECT_TRUE(notes.warnings.empty());
+
+    const GeoDetail small = detailWith({ { "density", fog({ { openvdb::Coord(3, 4, 5), 2.f } }) } });
+    const VolumeFilterGpu autoSmall = volumeFilterChooseGpu(eVolumeFilterUseGpuAuto, small, VolumeFilterParams(), std::function<bool()>(), &notes);
+    EXPECT_TRUE(autoSmall.runtime == nullptr);
+    EXPECT_TRUE(notes.warnings.empty());
+}
+
 class VolumeFilterNodeTest
     : public BaseTest {
 protected:
@@ -569,4 +882,32 @@ TEST_F(VolumeFilterNodeTest, TheHelpPagesCarryTheNodeDocs)
 {
     expectHelpPageCarries(PLUGINID_NATRON_VOLUMEBLUR, "with a box or Gaussian filter");
     expectHelpPageCarries(PLUGINID_NATRON_VOLUMESHARPEN, "by pushing each voxel away from a blur");
+}
+
+TEST_F(VolumeFilterNodeTest, UseGpuDefaultsToAutoAndOffKeepsTheCpu)
+{
+    const char* const ids[] = { PLUGINID_NATRON_VOLUMEBLUR, PLUGINID_NATRON_VOLUMESHARPEN };
+    for (const char* id : ids) {
+        NodePtr node = createNode(QString::fromUtf8(id));
+        ASSERT_TRUE(node != NULL) << id;
+        const KnobChoicePtr useGpu = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kVolumeFilterParamUseGpu));
+        ASSERT_TRUE(useGpu != nullptr) << id;
+        EXPECT_EQ(int(eVolumeFilterUseGpuAuto), useGpu->getValue()) << id;
+        EXPECT_EQ(3, useGpu->getNumEntries()) << id;
+        EXPECT_EQ(std::string("Use Gpu"), useGpu->getLabel()) << id;
+        appPTR->removeAllCacheEntriesForHolder(node.get(), true);
+        node->destroyNode(false, false);
+    }
+
+    const GeoDetail input = detailWith({ { "density", seamFloat() } });
+    VDBNotes offNotes;
+    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), std::function<bool()>(), &offNotes);
+    EXPECT_TRUE(off.runtime == nullptr);
+    EXPECT_TRUE(offNotes.warnings.empty());
+
+    // On either holds a runtime or says why the CPU filters instead.
+    VDBNotes onNotes;
+    const VolumeFilterGpu on = volumeFilterChooseGpu(eVolumeFilterUseGpuOn, input, VolumeFilterParams(), std::function<bool()>(), &onNotes);
+    EXPECT_TRUE((on.runtime != nullptr) || !onNotes.warnings.empty());
+    EXPECT_EQ(on.runtime != nullptr, on.hold != nullptr);
 }

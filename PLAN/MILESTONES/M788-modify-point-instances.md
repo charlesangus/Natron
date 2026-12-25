@@ -33,17 +33,17 @@ Code and references (2026-12-05):
 
 ## Phase 788.1: Node
 
-- [ ] M788.P1.T1 — Instance array edit core
+- [x] M788.P1.T1 — Instance array edit core
   - files: `Engine/Scene/PointInstanceEdit.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/PointInstanceEdit_Test.cpp` (new)
   - approach: Load an instancer's per-instance arrays at a time. Apply an ordered list of edits (delta transform about a pivot, set-attribute, prune hide or delete, duplicate) keyed by id or index, and write the arrays back, keeping every per-instance primvar in step on delete and duplicate.
   - verify: gtests. Deleting instance 3 of 10 removes element 3 from positions, orientations, scales, protoIndices and a vertex primvar. A duplicate appends a copy with a new id. A rotate about Match Pivot to Instance keeps the position.
   - size: M
-- [ ] M788.P1.T2 — USDModifyPointInstances with Uniform Values, External Geometry and Properties
+- [x] M788.P1.T2 — USDModifyPointInstances with Uniform Values, External Geometry and Properties
   - files: `Engine/Nodes/Scene/USDModifyPointInstances.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDModifyPointInstances.md` (new), `Engine/CMakeLists.txt`, `Tests/USDModifyPointInstances_Test.cpp` (new)
   - approach: Every knob above, with labels matching script names. Uniform Values and External Geometry modes, the Properties list, Prune, Add Duplicates, Skip Validation, Import Frame, and authoring and memo as for M576's nodes.
   - verify: gtests. Uniform translate (1,0,0) on `/inst[0-4]` moves exactly those five. External geometry with an `id` attribute sets positions. A property row sets a `Cd` primvar on the selection. Prune Hide authors `invisibleIds`.
   - size: L
-- [ ] M788.P1.T3 — Snippet mode
+- [x] M788.P1.T3 — Snippet mode
   - files: `Engine/Nodes/Scene/USDModifyPointInstances.cpp`, `Tests/USDModifyPointInstances_Test.cpp`
   - approach: Convert the selected instances to a points `GeoDetail` (P, orient, scale, protoIndex, id and primvars as attributes), run the native wrangle kernel per point, and read the attributes back.
   - verify: gtest. The snippet `@P.y += @id * 0.1;` raises each instance by its id.
@@ -64,3 +64,4 @@ Code and references (2026-12-05):
 ## Decisions
 - 2026-12-05 — Reopens M576 - Point Instance Extract And Prune's "Modify Point Instances: not chosen" (user, grill).
 - 2026-12-05 — All four Modify Using modes: recorded handle edits (Internal SOP), external geometry, uniform values, wrangle snippet (user, grill).
+- 2026-12-24 — T1-T3 landed in 65c568213d on milestone/m788-modify-point-instances (unbuilt; first gate after T4). The edit core lives at Engine/Nodes/Scene/PointInstanceEdit.{h,cpp}, not Engine/Scene/. Modify Using defaults to Recorded Edits (the reference's first option), which is a no-op until T4's table.

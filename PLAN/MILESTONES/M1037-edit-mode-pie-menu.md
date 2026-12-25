@@ -37,7 +37,7 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 
 ## Phase 1037.1: Tap and hold
 
-- [ ] M1037.P1.T1 — Tell a tap from a hold on the Edit Mode shortcut
+- [x] M1037.P1.T1 — Tell a tap from a hold on the Edit Mode shortcut
   - files: new `Gui/EditModeHoldTracker.{h,cpp}`, `Gui/Gui.cpp` (~710), `Gui/Gui50.cpp` (~1000), `Gui/EditModeController.{h,cpp}` (`handleShortcutOverride`, `handleKeyRelease`), `Gui/CMakeLists.txt`, new `Tests/EditModeHoldTracker_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: turn off the action's auto-repeat. On `triggered`, the tracker watches the application's events. Releasing the key or any of its modifiers before 250 ms emits `tapped`, which runs today's toggle. Reaching 250 ms, or moving the pointer further than twice the drag distance while held, emits `held(origin)`; the later release emits `released`. Ignore events with `isAutoRepeat()`. Focus loss or a modal dialog emits `cancelled`. While the mode is on, its own filter must hand these key events to the tracker first.
   - verify: gtests with synthetic key events and a settable delay: tap, hold by time, hold by movement, release of either key, auto-repeat release pairs, focus loss, and a two-step sequence that taps at once.
@@ -45,12 +45,12 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 
 ## Phase 1037.2: The pie
 
-- [ ] M1037.P2.T1 — Entries and layout
+- [x] M1037.P2.T1 — Entries and layout
   - files: new `Gui/EditModePieModel.{h,cpp}`, `Gui/CMakeLists.txt`, new `Tests/EditModePieModel_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: `buildEditModePie(panel, page)` returns a tree of entries (label, kind, weak knob, children) from `orderedEditModeKnobs` and each knob's parent groups, with the single-knob group, skew pair and "More" rules from Scope. Pure layout functions map an entry count to wedge angles (the first at 12 o'clock, then clockwise), a position to a wedge or the centre, and place the pie on screen. Labels are the knobs' labels.
   - verify: gtests on a Transform, a Grade, a ColorCorrect (groups nest) and a node with 20 user knobs ("More"), plus wedge hits at boundaries and inside the centre.
   - size: M
-- [ ] M1037.P2.T2 — Pie window and picking
+- [x] M1037.P2.T2 — Pie window and picking
   - files: new `Gui/EditModePieMenu.{h,cpp}`, `Gui/EditModeController.{h,cpp}`, `Gui/Gui50.cpp`, `Gui/CMakeLists.txt`, new `Tests/EditModePieMenu_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a frameless window made with `colorTrackballFollowCursorWindowFlags()`, drawn in the hint block's colours, with a compact kind glyph and the label per wedge, a swatch for colour knobs, an arrow on wedges with children, and the current target's wedge marked. `held` opens it; the pointer's direction from the centre lights a wedge. Crossing the outer edge of a wedge with children replaces the ring with the child ring, centred on the pointer. `released` over a knob engages it, or moves an engaged mode to it, through `makeEditModeTarget`; a mouse click on a wedge picks it too. Hide the mode's pointer block and crosshair while the pie is open. Expose the entries and the lit one as properties for scripts.
   - verify: gtests: hold, move and release engages the right knob from off and from on; centre release and Esc change nothing; entering a group ring and picking inside it; closing the panel closes the pie.
@@ -80,3 +80,5 @@ Code facts (`origin/main` 15c739c11a, names before M1034 - Edit Mode Rename):
 - 2026-12-23 — **The pie offers the current page, with groups nested (user),** over whole-node and recent-first orderings, so positions stay put.
 - 2026-12-23 — **Remember the axis lock or colour mode per knob (user).** Typing a value, reset and key shortcuts, and snapping were offered and not picked.
 - 2026-12-23 — A child ring recentres on the pointer instead of fanning out round the first one (planner): each level is then the same flick, and deep groups do not grow the pie.
+
+- 2026-12-25 — P1/P2 implementation calls (431e3ebce4): a top ring holding only one group shows that group's entries directly; releasing the shortcut on a group wedge opens its ring and keeps the pie up until a click; right-click cancels the pie (and with the mode off eats that click's menu). Panel close is covered by code (closeChanged) but only panel deletion is tested.

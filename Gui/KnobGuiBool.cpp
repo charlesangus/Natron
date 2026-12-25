@@ -266,6 +266,9 @@ KnobGuiBool::reflectAnimationLevel(int /*dimension*/,
         value = 0;
         break;
     }
+    if (isDimensionDriven(_knob.lock(), 0)) {
+        value = 4;
+    }
     if ( value != _checkBox->getAnimation() ) {
         _checkBox->setAnimation(value);
     }
@@ -326,7 +329,7 @@ void
 KnobGuiBool::setEnabled()
 {
     KnobBoolPtr knob = _knob.lock();
-    bool b = knob->isEnabled(0)  && knob->getExpression(0).empty();
+    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionDriven(knob, 0);
 
     _checkBox->setReadOnly(!b);
 }
@@ -359,9 +362,10 @@ KnobGuiBool::reflectExpressionState(int /*dimension*/,
         return;
     }
     bool isEnabled = knob->isEnabled(0);
+    const bool driven = isDimensionDriven(knob, 0);
 
-    _checkBox->setAnimation(3);
-    _checkBox->setReadOnly(hasExpr || !isEnabled);
+    _checkBox->setAnimation(driven ? 4 : 3);
+    _checkBox->setReadOnly(driven || hasExpr || !isEnabled);
 }
 
 void

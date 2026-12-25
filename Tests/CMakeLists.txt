@@ -559,6 +559,7 @@ set(GuiTests_SOURCES
     CurveWeightedTangent_Test.cpp
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
+    DrivenKnobGui_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp

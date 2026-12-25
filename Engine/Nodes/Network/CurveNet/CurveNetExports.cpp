@@ -183,6 +183,25 @@ public:
         h.appendU64(_pin->serial);
     }
 
+    virtual bool getSampledCurve(CurveNetSampleSetConstPtr* set,
+                                 std::size_t* index) const OVERRIDE FINAL
+    {
+        if (!_pin->set) {
+            return false;
+        }
+        const CurveNetSampleSet::SampledCurve* const curve = findCurve(*_pin->set, _curve, _order, _pattern);
+        for (std::size_t i = 0; curve && (i < _pin->set->curveCount()); ++i) {
+            if (&_pin->set->curve(i) == curve) {
+                *set = _pin->set;
+                *index = i;
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
 private:
     CurveNetReadPins::PinConstPtr waitIfRendering() const
     {

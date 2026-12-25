@@ -883,6 +883,15 @@ HierarchyView::drawRow(QPainter *painter,
             newOpt.state |= QStyle::State_Selected;
         }
 
+        const DSKnobPtr knobRow = _imp->dopeSheetModel->mapNameItemToDSKnob(item);
+        if (knobRow && knobRow->isDriven()) {
+            double r, g, b;
+            appPTR->getCurrentSettings()->getDrivenColor(&r, &g, &b);
+            const QColor drivenColor = QColor::fromRgbF(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+            newOpt.palette.setColor(QPalette::Text, drivenColor);
+            newOpt.palette.setColor(QPalette::HighlightedText, drivenColor);
+        }
+
         itemDelegate()->paint(painter, newOpt, index);
 
         _imp->drawColoredIndicators(painter, item, itemRect);

@@ -119,7 +119,8 @@ static const int KF_X_OFFSET = KF_PIXMAP_SIZE / 2;
 static const int DISTANCE_ACCEPTANCE_FROM_KEYFRAME = 5;
 static const int DISTANCE_ACCEPTANCE_FROM_READER_EDGE = 14;
 static const int DISTANCE_ACCEPTANCE_FROM_READER_BOTTOM = 8;
-
+// The keys of a driven dimension have no effect: they show faintly, behind what does.
+static const double kDrivenKeyOpacity = 0.35;
 
 ////////////////////////// Helpers //////////////////////////
 
@@ -295,7 +296,8 @@ public:
                               bool drawTime,
                               double time,
                               const QColor& textColor,
-                              const RectD &rect) const;
+                              const RectD& rect,
+                              double opacity = 1.) const;
 
     void drawGroupOverlay(const DSNodePtr &dsNode, const DSNodePtr &group) const;
 
@@ -842,7 +844,7 @@ DopeSheetViewPrivate::isNearByKeyframe(DSNodePtr dsNode,
         DSKnobPtr dsKnob = (*it).second;
         int dim = dsKnob->getDimension();
 
-        if ((dim == -1) || dsKnob->isHiddenDriverRow()) {
+        if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isDriven()) {
             continue;
         }
         if (underItem && !isTreeItemUnder(it->first, underItem)) {
@@ -1637,6 +1639,7 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
             const double offset = keyTimeOffset(dsKnob);
             KeyFrameSet keyframes = dsKnob->getKeyFrames(dim);
             const double rowCenterYWidget = hierarchyView->visualItemRect(knobTreeItem).center().y();
+            const bool driven = dsKnob->isDriven();
 
             for (KeyFrameSet::const_iterator kIt = keyframes.begin();
                  kIt != keyframes.end();
@@ -1650,13 +1653,13 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
                 }
 
                 RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(keyTime, rowCenterYWidget);
-                bool kfSelected = model->getSelectionModel()->keyframeIsSelected(dsKnob, kf);
+                bool kfSelected = !driven && model->getSelectionModel()->keyframeIsSelected(dsKnob, kf);
                 DopeSheetViewPrivate::KeyframeTexture texType = kfTextureFromKeyframeType(kf.getInterpolation(),
-                                                                                          kfSelected || selectionRect.intersects(zoomKfRect));
+                                                                                          kfSelected || (!driven && selectionRect.intersects(zoomKfRect)));
 
                 if (texType != DopeSheetViewPrivate::kfTextureNone) {
                     drawTexturedKeyframe(texType, hasSingleKfTimeSelected && kfSelected,
-                                         keyTime, selectionColor, zoomKfRect);
+                                         keyTime, selectionColor, zoomKfRect, driven ? kDrivenKeyOpacity : 1.);
                 }
             }
         }
@@ -1711,13 +1714,16 @@ DopeSheetViewPrivate::drawTexturedKeyframe(DopeSheetViewPrivate::KeyframeTexture
                                            bool drawTime,
                                            double time,
                                            const QColor& textColor,
-                                           const RectD &rect) const
+                                           const RectD& rect,
+                                           double opacity) const
 {
     GLProtectAttrib a(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_TRANSFORM_BIT);
     GLProtectMatrix pr(GL_MODELVIEW);
 
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, kfTexturesIDs[textureType]);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor4f(1.f, 1.f, 1.f, static_cast<float>(opacity));
 
     // The texture's first row is the image's top scanline, and t = 0 addresses that
     // first row, so the top edge of the quad samples t = 0 to draw the marker upright.
@@ -2627,7 +2633,7 @@ DopeSheetViewPrivate::createSelectionFromRect(const RectD &zoomCoordsRect,
             DSKnobPtr dsKnob = (*it2).second;
             int dim = dsKnob->getDimension();
 
-            if ((dim == -1) || dsKnob->isHiddenDriverRow()) {
+            if ((dim == -1) || dsKnob->isHiddenDriverRow() || dsKnob->isDriven()) {
                 continue;
             }
 

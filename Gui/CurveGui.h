@@ -184,6 +184,15 @@ public:
      **/
     virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
 
+    /**
+     * @brief True while the keyframes have no effect, drawCurve() then drawing them and their
+     * curve mixed toward the background.
+     **/
+    virtual bool isKeysDimmed() const
+    {
+        return false;
+    }
+
     virtual Curve::YRange getCurveYRange() const;
     virtual bool areKeyFramesTimeClampedToIntegers() const;
     virtual bool areKeyFramesValuesClampedToBooleans() const;
@@ -291,6 +300,25 @@ public:
 
     virtual int getKeyFrameIndex(double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index) OVERRIDE FINAL;
+
+    /// True while a value override gives the dimension (KnobHelper::setValueOverride()).
+    bool isDriven() const WARN_UNUSED_RETURN;
+
+    /// The keyframes of a driven dimension have no effect and cannot be edited.
+    virtual bool isEditable() const OVERRIDE FINAL
+    {
+        return !isDriven();
+    }
+
+    virtual bool isKeysDimmed() const OVERRIDE FINAL
+    {
+        return isDriven();
+    }
+
+    /// Over the knob's own curve, the curve that drives the dimension, in the driven colour.
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;
+
+    virtual bool getPlotBounds(RectD* bounds) const OVERRIDE FINAL;
 
 public Q_SLOTS:
 

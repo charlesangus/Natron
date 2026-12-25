@@ -158,6 +158,8 @@ AnimatedCheckBox::paintEvent(QPaintEvent* e)
         appPTR->getCurrentSettings()->getKeyframeColor(&bgR, &bgG, &bgB);
     } else if (animation == 3) {
         appPTR->getCurrentSettings()->getExprColor(&bgR, &bgG, &bgB);
+    } else if (animation == 4) {
+        appPTR->getCurrentSettings()->getDrivenColor(&bgR, &bgG, &bgB);
     }
     activeColor.setRgbF(bgR, bgG, bgB);
     pen.setColor(activeColor);
@@ -168,7 +170,7 @@ AnimatedCheckBox::paintEvent(QPaintEvent* e)
 
     ///Draw tick
     if (checked) {
-        if (animation == 3) {
+        if ((animation == 3) || (animation == 4)) {
             activeColor = Qt::black;
         } else if (readOnly) {
             activeColor = ThemedIcon::themeDisabledColor();

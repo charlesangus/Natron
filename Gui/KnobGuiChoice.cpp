@@ -389,13 +389,16 @@ void
 KnobGuiChoice::reflectExpressionState(int /*dimension*/,
                                       bool hasExpr)
 {
-    _comboBox->setAnimation(3);
     KnobChoicePtr knob = _knob.lock();
     if (!knob) {
+        _comboBox->setAnimation(3);
+
         return;
     }
+    const bool driven = isDimensionDriven(knob, 0);
+    _comboBox->setAnimation(driven ? 4 : 3);
     bool isEnabled = knob->isEnabled(0);
-    _comboBox->setEnabled_natron(!hasExpr && isEnabled);
+    _comboBox->setEnabled_natron(!driven && !hasExpr && isEnabled);
 }
 
 void
@@ -458,6 +461,9 @@ KnobGuiChoice::reflectAnimationLevel(int /*dimension*/,
         value = 0;
         break;
     }
+    if (isDimensionDriven(_knob.lock(), 0)) {
+        value = 4;
+    }
     if ( value != _comboBox->getAnimation() ) {
         _comboBox->setAnimation(value);
     }
@@ -479,7 +485,7 @@ void
 KnobGuiChoice::setEnabled()
 {
     KnobChoicePtr knob = _knob.lock();
-    bool b = knob->isEnabled(0) && knob->getExpression(0).empty();
+    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionDriven(knob, 0);
 
     _comboBox->setEnabled_natron(b);
 }

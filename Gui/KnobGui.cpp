@@ -33,12 +33,16 @@
 
 #include <QCoreApplication>
 #include <QStatusBar>
+#include <QTimer>
 #include <QUndoCommand>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -57,6 +61,10 @@
 #include "Gui/GuiDefines.h"
 #include "Gui/KnobDriverRow.h"
 #include "Gui/KnobGuiPrivate.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
+#include "Gui/TabWidget.h"
 #include "Gui/UndoHistory.h"
 
 NATRON_NAMESPACE_ENTER
@@ -116,6 +124,7 @@ KnobGui::initialize()
         QObject::connect(handler, &KnobSignalSlotHandler::dimensionNameChanged, this, &KnobGui::onDimensionNameChanged);
         QObject::connect(handler, &KnobSignalSlotHandler::viewerContextSecretChanged, this, &KnobGui::onViewerContextSecretChanged);
         QObject::connect(handler, &KnobSignalSlotHandler::linkChanged, this, &KnobGui::onLinkStateChanged);
+        QObject::connect(handler, &KnobSignalSlotHandler::valueOverrideChanged, this, &KnobGui::onValueOverrideChanged);
     }
     // A linked node being deactivated or reactivated changes whether the knob reads as linked.
     EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
@@ -304,6 +313,7 @@ KnobGui::createGUI(QWidget* fieldContainer,
     _imp->widgetCreated = true;
     _imp->buildingWidgets = false;
 
+    refreshDrivenLabel();
     for (int i = 0; i < knob->getDimension(); ++i) {
         onExprChanged(i);
 
@@ -616,6 +626,19 @@ KnobGui::createAnimationMenu(QMenu* menu,
 
     bool isAppKnob = knob->getHolder() && knob->getHolder()->getApp();
 
+    int drivenDimension = -1;
+    for (int i = 0; i < nDims; ++i) {
+        if (((dimension == -1) || (dimension == i)) && isDimensionDriven(knob, i)) {
+            drivenDimension = i;
+            break;
+        }
+    }
+    // The engine refuses these edits on a driven dimension; offering them would only fail.
+    const bool knobEnabled = isEnabled;
+    if (drivenDimension != -1) {
+        isEnabled = false;
+    }
+
     if ( (knob->getDimension() > 1) && knob->isAnimationEnabled() && !hasDimensionSlaved && isAppKnob ) {
         ///Multi-dim actions
         if (!hasAllKeyframesAtTime) {
@@ -685,13 +708,25 @@ KnobGui::createAnimationMenu(QMenu* menu,
         menu->addSeparator();
     }
 
-    if (hasAnimation && isAppKnob) {
+    if ((drivenDimension != -1) && isAppKnob && getDimensionDriver(knob, drivenDimension)) {
+        QAction* goToNetworkAction = new QAction(tr("Go To Curve Network"), menu);
+        goToNetworkAction->setObjectName(QString::fromUtf8("goToCurveNetwork"));
+        goToNetworkAction->setData(drivenDimension);
+        goToNetworkAction->setToolTip(tr("Shows the node driving this parameter inside its curve network."));
+        QObject::connect(goToNetworkAction, &QAction::triggered, this, &KnobGui::onGoToCurveNetworkActionTriggered);
+        menu->addAction(goToNetworkAction);
+    }
+
+    if ((hasAnimation || (drivenDimension != -1)) && isAppKnob) {
         QAction* showInCurveEditorAction = new QAction(tr("Show in curve editor"), menu);
         QObject::connect( showInCurveEditorAction, SIGNAL(triggered()), this, SLOT(onShowInCurveEditorActionTriggered()) );
         menu->addAction(showInCurveEditorAction);
-        if (!isEnabled) {
+        if (!knobEnabled) {
             showInCurveEditorAction->setEnabled(false);
         }
+    }
+
+    if (hasAnimation && isAppKnob) {
 
         if ( (knob->getDimension() > 1) && !hasDimensionSlaved ) {
             Menu* interpMenu = createInterpolationMenu(menu, -1, isEnabled);
@@ -704,7 +739,6 @@ KnobGui::createAnimationMenu(QMenu* menu,
             }
         }
     }
-
 
     {
         Menu* copyMenu = new Menu(menu);
@@ -1241,6 +1275,139 @@ KnobGui::createDuplicateOnNode(EffectInstance* effect,
 
     return ret;
 } // KnobGui::createDuplicateOnNode
+
+bool
+KnobGui::isDimensionDriven(const KnobIPtr& knob,
+                           int dimension)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+
+    return helper && helper->hasValueOverrides() && bool(helper->getValueOverride(dimension));
+}
+
+NodePtr
+KnobGui::getDimensionDriver(const KnobIPtr& knob,
+                            int dimension)
+{
+    if (!isDimensionDriven(knob, dimension)) {
+        return NodePtr();
+    }
+    KnobHolder* holder = knob->getHolder();
+    AppInstancePtr app = holder ? holder->getApp() : AppInstancePtr();
+    CurveNetKnobDrivers* drivers = app ? app->getCurveNetKnobDrivers() : 0;
+
+    return drivers ? drivers->getDriver(*knob, dimension) : NodePtr();
+}
+
+QString
+KnobGui::getDriverPath(const NodePtr& driver)
+{
+    if (!driver) {
+        return QString();
+    }
+    NodeGroupPtr network = std::dynamic_pointer_cast<NodeGroup>(driver->getGroup());
+    NodePtr networkNode = network ? network->getNode() : NodePtr();
+    if (!networkNode) {
+        return QString::fromUtf8(driver->getFullyQualifiedName().c_str());
+    }
+
+    return QString::fromUtf8((networkNode->getFullyQualifiedName() + "/" + driver->getScriptName_mt_safe()).c_str());
+}
+
+NodePtr
+KnobGui::goToCurveNetwork(int dimension)
+{
+    KnobIPtr knob = getKnob();
+    NodePtr driver = knob ? getDimensionDriver(knob, dimension) : NodePtr();
+    Gui* gui = getGui();
+    if (!driver || !gui) {
+        return driver;
+    }
+    NodeGroupPtr network = std::dynamic_pointer_cast<NodeGroup>(driver->getGroup());
+    NodeGraph* graph = network ? dynamic_cast<NodeGraph*>(network->getNodeGraph()) : 0;
+    if (graph) {
+        TabWidget* parentTab = dynamic_cast<TabWidget*>(graph->parentWidget());
+        if (parentTab) {
+            parentTab->setCurrentWidget(graph);
+        } else {
+            NodeGraph* lastSelectedGraph = gui->getLastSelectedGraph();
+            if (lastSelectedGraph) {
+                parentTab = dynamic_cast<TabWidget*>(lastSelectedGraph->parentWidget());
+            }
+            if (!parentTab && !gui->getPanes().empty()) {
+                parentTab = gui->getPanes().front();
+            }
+            if (parentTab) {
+                parentTab->appendTab(graph, graph);
+            }
+        }
+    }
+    NodeGuiPtr driverGui = std::dynamic_pointer_cast<NodeGui>(driver->getNodeGui());
+    if (!driverGui) {
+        return driver;
+    }
+    if (graph) {
+        graph->selectNode(driverGui, false);
+        graph->centerOnItem(driverGui.get());
+    }
+    driverGui->setVisibleSettingsPanel(true);
+    if (DockablePanel* panel = driverGui->getSettingPanel()) {
+        gui->putSettingsPanelFirst(panel);
+        if (gui->getPropertiesPaneState() == Gui::eHiddenTab) {
+            gui->revealPropertiesPane();
+        }
+    }
+
+    return driver;
+}
+
+void
+KnobGui::onGoToCurveNetworkActionTriggered()
+{
+    QAction* action = qobject_cast<QAction*>(sender());
+    if (!action) {
+        return;
+    }
+    goToCurveNetwork(action->data().toInt());
+}
+
+void
+KnobGui::refreshDrivenLabel()
+{
+    if (!_imp->descriptionLabel) {
+        return;
+    }
+    KnobIPtr knob = getKnob();
+    bool driven = false;
+    for (int i = 0; knob && (i < knob->getDimension()) && !driven; ++i) {
+        driven = isDimensionDriven(knob, i);
+    }
+    _imp->descriptionLabel->setAnimation(driven ? 4 : 0);
+}
+
+void
+KnobGui::onValueOverrideChanged(int dimension)
+{
+    if (_imp->guiRemoved || _imp->customInteract) {
+        return;
+    }
+    KnobIPtr knob = getKnob();
+    if (!knob || (dimension < 0) || (dimension >= knob->getDimension())) {
+        return;
+    }
+    if (_imp->hasWidgets()) {
+        const bool hasExpr = !knob->getExpression(dimension).empty();
+        reflectExpressionState(dimension, hasExpr);
+        if (!hasExpr) {
+            reflectAnimationLevel(dimension, knob->getAnimationLevel(dimension));
+        }
+        refreshDrivenLabel();
+        onHelpChanged();
+        updateGUI(dimension);
+    }
+    Q_EMIT refreshCurveEditor();
+    Q_EMIT refreshDopeSheet();
+}
 
 NATRON_NAMESPACE_EXIT
 

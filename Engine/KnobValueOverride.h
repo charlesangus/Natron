@@ -28,11 +28,15 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <memory>
+
 #include "Engine/EngineFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
 class ContentHasher;
+class CurveNetSampleSet;
 
 /**
  * @brief A value that replaces a knob dimension's own at every time, while it is set on the
@@ -56,6 +60,16 @@ public:
      * overrides appending the same give the same values. Any thread.
      **/
     virtual void appendContentHash(ContentHasher& h) const = 0;
+
+    /**
+     * @brief For a plot of the values: the set of curves they are read from and the index of the
+     * curve read in it, and true; false when they come from no such set. Main thread.
+     **/
+    virtual bool getSampledCurve(std::shared_ptr<const CurveNetSampleSet>* /*set*/,
+                                 std::size_t* /*index*/) const
+    {
+        return false;
+    }
 };
 
 NATRON_NAMESPACE_EXIT

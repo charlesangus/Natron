@@ -126,7 +126,7 @@ public:
      * @brief Sets the view's properties for scripts: natronGeoPinActive, natronGeoPinNode,
      * natronGeoPinError, natronGeoPinLookThrough, natronGeoPinSelected, natronGeoPinBusy,
      * natronGeoPinSolving, natronGeoPinSolveCount, natronGeoPinSolveStatus, natronGeoPinRms,
-     * natronGeoPinSetupCount and natronGeoPinPins.
+     * natronGeoPinSetupCount, natronGeoPinWireEdges and natronGeoPinPins.
      **/
     void publish();
 
@@ -147,6 +147,7 @@ private:
         unsigned long long generation = 0;
         bool ok = false;
         GeoPinSetup setup;
+        std::shared_ptr<const GeoPinWire> wire;
         std::string error;
     };
 
@@ -202,6 +203,9 @@ private:
     SetupKey _requestedKey;
     bool _keyRequested = false;
     std::optional<GeoPinSetup> _setup;
+    // Camera mode: the Source surface, which the viewer does not show, drawn as the pin target.
+    std::shared_ptr<const GeoPinWire> _wire;
+    int _wireEdgesDrawn = 0;
     std::string _setupError;
     unsigned long long _setupGeneration = 0;
     bool _setupRunning = false;

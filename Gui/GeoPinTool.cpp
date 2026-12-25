@@ -31,6 +31,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QVariantMap>
 #include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtGui/QPen>
 
 #include "Engine/KnobTypes.h"
@@ -252,6 +253,8 @@ GeoPinTool::endSession()
     _setupAgain = false;
     _keyRequested = false;
     _setup.reset();
+    _wire.reset();
+    _wireEdgesDrawn = 0;
     _setupError.clear();
     _lastSolve.reset();
     _selected = -1;
@@ -302,7 +305,9 @@ GeoPinTool::setFrame(double frame)
 bool
 GeoPinTool::isActive() const
 {
-    return _target.lock() && _setup && (_setup->frame == _frame) && effect();
+    GeoPinNode* pin = effect();
+
+    return _target.lock() && _setup && (_setup->frame == _frame) && pin && (_setup->mode == pin->getMode());
 }
 
 bool
@@ -355,6 +360,16 @@ GeoPinTool::checkSetup()
     if (_keyRequested && (key == _requestedKey)) {
         return;
     }
+    // A solve under way works in the old mode's knobs; it ends here rather than keying them.
+    if (_keyRequested && (key.mode != _requestedKey.mode)) {
+        _queued.reset();
+        if (_gesture != eGestureNone) {
+            cancelSolve();
+            commitGesture();
+        }
+        cancelSolve();
+        _lastSolve.reset();
+    }
     _requestedKey = key;
     _keyRequested = true;
     requestSetup();
@@ -385,7 +400,10 @@ GeoPinTool::requestSetup()
     const unsigned long long generation = ++_setupGeneration;
     const NodeWPtr weak = node;
     const double frame = _frame;
-    _setupWatcher->setFuture(QtConcurrent::run([weak, frame, generation]() {
+    GeoPinNode* pin = effect();
+    const GeoPinModeEnum mode = pin ? pin->getMode() : eGeoPinModeGeometry;
+    const GeoPinCameraParams cameraParams = (pin && (mode == eGeoPinModeCamera)) ? pin->getCameraParams(frame, ViewSpec(0)) : GeoPinCameraParams();
+    _setupWatcher->setFuture(QtConcurrent::run([weak, frame, generation, mode, cameraParams]() {
         SetupRead read;
         read.generation = generation;
         const NodePtr locked = weak.lock();
@@ -395,7 +413,10 @@ GeoPinTool::requestSetup()
 
             return read;
         }
-        read.ok = effect->getSetup(frame, ViewIdx(0), &read.setup, &read.error);
+        read.ok = effect->getSetup(frame, ViewIdx(0), mode, cameraParams, &read.setup, &read.error);
+        if (read.ok && (mode == eGeoPinModeCamera) && read.setup.surface) {
+            read.wire = std::make_shared<const GeoPinWire>(GeoPinNode::wireOf(*read.setup.surface));
+        }
 
         return read;
     }));
@@ -412,9 +433,11 @@ GeoPinTool::onSetupRead()
     ++_setupCount;
     if (read.ok) {
         _setup = read.setup;
+        _wire = read.wire;
         _setupError.clear();
     } else {
         _setup.reset();
+        _wire.reset();
         _setupError = read.error;
     }
     if (_setupAgain) {
@@ -783,7 +806,12 @@ void
 GeoPinTool::startSolve()
 {
     GeoPinNode* pinNode = effect();
-    if (!pinNode || !_setup) {
+    if (!pinNode || !_setup || (_setup->mode != pinNode->getMode())) {
+        _solveAgain = false;
+        if (!_solveRunning && (_gesture == eGestureCommitting)) {
+            commitGesture();
+        }
+
         return;
     }
     const GeoPinSetup setup = *_setup;
@@ -820,7 +848,7 @@ GeoPinTool::onSolveDone()
     }
     _solveRunning = false;
     GeoPinNode* pinNode = effect();
-    if (pinNode && (run.frame == _frame)) {
+    if (pinNode && (run.frame == _frame) && (run.mode == pinNode->getMode())) {
         if (solved(run.result.status)) {
             const bool applied = (run.mode == eGeoPinModeCamera) ? pinNode->applyCamera(run.frame, run.toWorld, run.result) : pinNode->applyPose(run.frame, run.params, run.result.pose, run.solveScale);
             if (applied) {
@@ -1020,6 +1048,32 @@ GeoPinTool::draw(QPainter& painter)
     const QColor good(90, 220, 120);
     const QColor ignored(235, 70, 60);
     const QColor anchorColour(240, 200, 60);
+    int wireEdges = 0;
+    if (_setup && _wire && (_setup->mode == eGeoPinModeCamera)) {
+        std::vector<std::optional<QPointF>> points;
+        points.reserve(_wire->points.size());
+        for (const std::array<double, 3>& point : _wire->points) {
+            const std::optional<std::array<double, 2>> pixel = geoPinProject(_setup->camera, point);
+            points.push_back(pixel ? pixelToWidget(*pixel) : std::nullopt);
+        }
+        QPainterPath path;
+        for (const std::array<std::uint32_t, 2>& edge : _wire->edges) {
+            const std::optional<QPointF>& a = points[edge[0]];
+            const std::optional<QPointF>& b = points[edge[1]];
+            if (a && b) {
+                path.moveTo(*a);
+                path.lineTo(*b);
+                ++wireEdges;
+            }
+        }
+        painter.setPen(QPen(QColor(120, 190, 255, 170), 1.));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
+    }
+    if (wireEdges != _wireEdgesDrawn) {
+        _wireEdgesDrawn = wireEdges;
+        _view->setProperty("natronGeoPinWireEdges", _wireEdgesDrawn);
+    }
     if (_setup) {
         const GeoTransformParams params = currentParams();
         for (const GeoPinEntry& pin : shownPins()) {
@@ -1073,6 +1127,7 @@ GeoPinTool::publish()
     _view->setProperty("natronGeoPinSolving", _solveRunning);
     _view->setProperty("natronGeoPinSolveCount", _solveCount);
     _view->setProperty("natronGeoPinSetupCount", _setupCount);
+    _view->setProperty("natronGeoPinWireEdges", _wireEdgesDrawn);
     _view->setProperty("natronGeoPinSolveStatus", _lastSolve ? statusName(_lastSolve->result.status) : QString());
     _view->setProperty("natronGeoPinRms", _lastSolve ? QVariant(_lastSolve->result.rmsError) : QVariant());
     QVariantList list;

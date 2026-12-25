@@ -9,8 +9,9 @@ points on three visible faces of the cube are projected through the start camera
 add pins, then each pin is dragged to where its point projects through a known target camera with
 a shorter focal length. The script checks the solved camera translate, rotate and focal length
 against the target, the solve status and RMS, that the camera knobs are keyed on the frame and the
-object transform is not, and that Export Camera adds a USDCamera whose keyed translate, rotate and
-focal length match the solve.
+object transform is not, that the tool draws the cube's edges as wireframe, which the viewer does
+not show in Camera mode, that Export Camera adds a USDCamera whose keyed translate, rotate and
+focal length match the solve, and that Undo removes it and Redo brings it back with its keys.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m741-geopin-camera-*.png) and
 results.txt go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every
@@ -54,9 +55,10 @@ MIN_PIN_SEPARATION_PX = 24.0
 
 try:
     from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, Qt
+    from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import check, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
 
     def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -161,6 +163,34 @@ try:
         app.clearSelection()
         app.selectNode(node, True)
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+
+    def edit_action(prefix):
+        for win in QApplication.topLevelWidgets():
+            if not isinstance(win, QMainWindow) or win.menuBar() is None:
+                continue
+            for act in win.menuBar().actions():
+                menu = menu_of(act)
+                if menu is None or not act.text().replace("&", "").lower().startswith("edit"):
+                    continue
+                for a in menu.actions():
+                    if a.text().replace("&", "").startswith(prefix):
+                        return hold(a)
+        return None
+
+    def trigger_edit(prefix):
+        action = edit_action(prefix)
+        check(action is not None and action.isEnabled(), "the Edit menu offers an enabled %s (%r)"
+              % (prefix, action.text() if action is not None else None))
+        if action is None or not action.isEnabled():
+            return False
+        report("NOTE %s action %r" % (prefix, action.text()))
+        action.trigger()
+        QApplication.processEvents()
+        return True
+
+    def find_node(name):
+        found = [n for n in app.getChildren() if n.getScriptName() == name]
+        return hold(found[0]) if found else None
 
     def rotation(degrees):
         """Rotate Order XYZ: about X first, then Y, then Z, for column vectors."""
@@ -364,10 +394,39 @@ try:
               "the exported focal length is %g of the start camera's within %g (%g)" % (FOCAL_RATIO, FOCAL_TOLERANCE, ratio))
         check(solved_f > 0.0,
               "the solved Focal Length is positive (%r)" % solved_f)
+        check(abs(f / solved_f - 1.0) < 1e-4,
+              "the exported focal length is GeoPin's Focal Length, both in millimetres (%r, GeoPin %r)" % (f, solved_f))
         check(abs(float(param(exported, "horizontalAperture").getValue()) - lens["aperture"]) < 1e-4,
               "the exported aperture is the Camera input's")
         yield settle()
         shot("m741-geopin-camera-exported.png")
+
+        section("export undo and redo")
+        exported_name = exported.getScriptName()
+        if not trigger_edit("Undo"):
+            return
+        ok = yield ("until", lambda: find_node(exported_name) is None, POLL_TIMEOUT_S)
+        check(ok, "Undo removes the exported %s" % exported_name)
+        check(keyed_at(cam_translate, frame, 3) and keyed_at(cam_rotate, frame, 3),
+              "Undo of the export leaves GeoPin's solved camera keys")
+        if not trigger_edit("Redo"):
+            return
+        ok = yield ("until", lambda: find_node(exported_name) is not None, POLL_TIMEOUT_S)
+        check(ok, "Redo brings the exported %s back" % exported_name)
+        back = find_node(exported_name)
+        if back is None:
+            return
+        b_translate = param(back, "translate")
+        b_rotate = param(back, "rotate")
+        b_focal = param(back, "focalLength")
+        check(keyed_at(b_translate, frame, 3) and keyed_at(b_rotate, frame, 3) and keyed_at(b_focal, frame, 1),
+              "after Redo the exported camera is keyed on frame %r again" % frame)
+        bt = values_at(b_translate, frame, 3)
+        br = values_at(b_rotate, frame, 3)
+        bf = float(b_focal.getValueAtTime(frame, 0))
+        check(all(abs(bt[d] - t[d]) < EXPORT_TOLERANCE for d in range(3))
+              and all(abs(br[d] - r[d]) < EXPORT_TOLERANCE for d in range(3)) and abs(bf - f) < EXPORT_TOLERANCE * f,
+              "after Redo the exported camera holds the exported values (%r %r %r)" % (bt, br, bf))
 
     def steps():
         section("setup")
@@ -390,7 +449,10 @@ try:
         check(not prop("natronGeoPinError", ""), "the tool reads its inputs without error (%r)" % (prop("natronGeoPinError"),))
         ok = yield ("until", lambda: prop("natronPlateSource") == plate.getScriptName(), POLL_TIMEOUT_S)
         check(ok, "the view's plate is GeoPin's Plate input (%r)" % (prop("natronPlateSource"),))
+        ok = yield ("until", lambda: int(prop("natronGeoPinWireEdges", 0) or 0) >= 12, POLL_TIMEOUT_S)
+        check(ok, "the tool draws the cube's edges over the plate (%r edges)" % (prop("natronGeoPinWireEdges"),))
         yield settle()
+        shot("m741-geopin-camera-wire.png")
         read_lens()
         frame = float(app.timelineGetTime())
         report("NOTE frame %r" % frame)

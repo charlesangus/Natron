@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -161,6 +162,12 @@ private:
     bool _firstRedo = true;
 };
 
+// Line segments between points, as indices into points.
+struct GeoPinWire {
+    std::vector<std::array<double, 3>> points;
+    std::vector<std::array<std::uint32_t, 2>> edges;
+};
+
 /**
  * @brief The camera knobs at one frame. Each part is empty while its knobs have no keys, so that
  * the Camera input's camera stands in for it: the transform while neither Camera Translate nor
@@ -169,6 +176,7 @@ private:
 struct GeoPinCameraParams {
     // From the camera's space to world space, rigid.
     std::optional<GeoMatrix4> cameraToWorld;
+    // In camera units, as GeoPinCamera's.
     std::optional<double> focalLength;
 };
 
@@ -310,11 +318,12 @@ public:
     void removeKey(double frame);
 
     /**
-     * @brief Camera mode: makes a USDCamera beside the node whose translate, rotate and focal
-     * length are keyed at every frame the camera knobs are keyed at, with the Camera input's
-     * aperture and clipping, so it carries what the output camera does. Fails, making nothing,
-     * with *errorMessage set when the camera knobs have no keys, or the Camera input's camera
-     * cannot be read. *created gets the new node.
+     * @brief Camera mode: makes a USDCamera beside the node whose translate, rotate and, once
+     * keyed, focal length are keyed at every frame the camera knobs are keyed at. The Camera
+     * input's aperture, clipping and, while Focal Length has no keys, focal length are keyed at
+     * every whole frame of the project range, or set when they do not vary, so it carries what
+     * the output camera does. Fails, making nothing, with *errorMessage set when the camera knobs
+     * have no keys, or the Camera input's camera cannot be read. *created gets the new node.
      **/
     bool exportCamera(NodePtr* created,
                       std::string* errorMessage);
@@ -324,13 +333,35 @@ public:
     void setSolveReport(const std::string& report);
 
     /**
-     * @brief Reads what a session placing pins at frame needs. Fails with *errorMessage set when
-     * there is no camera or no surface to pin. Evaluates the inputs: off the main thread.
+     * @brief Reads what a session placing pins at frame needs, for mode, with cameraParams in
+     * place of the Camera input's camera in Camera mode. Fails with *errorMessage set when there
+     * is no camera or no surface to pin. Evaluates the inputs and reads no knob that a solve
+     * keys: off the main thread, with mode and cameraParams read on it.
      **/
+    bool getSetup(double frame,
+                  ViewIdx view,
+                  GeoPinModeEnum mode,
+                  const GeoPinCameraParams& cameraParams,
+                  GeoPinSetup* setup,
+                  std::string* errorMessage);
+
+    // getSetup() with the mode and camera knobs as they are at frame.
     bool getSetup(double frame,
                   ViewIdx view,
                   GeoPinSetup* setup,
                   std::string* errorMessage);
+
+    /**
+     * @brief The edges of the polygons of surface that pins can sit on, each once, to draw it
+     * as wireframe. Any thread.
+     **/
+    static GeoPinWire wireOf(const GeoDetail& surface);
+
+    /**
+     * @brief Millimetres per camera unit, a tenth of a scene unit: Focal Length is in millimetres,
+     * as USDCamera's is, while solves and the output camera are in camera units.
+     **/
+    double getMillimetresPerCameraUnit() const;
 
     bool getSolveScale() const;
     bool getSolveFocalLength() const;
@@ -447,6 +478,7 @@ private:
     std::vector<GeoPinEditState> getEditStates(const std::vector<double>& frames) const;
     // Reads the inputs and solves: safe off the main thread.
     FrameSolve computeFrame(double frame,
+                            GeoPinModeEnum mode,
                             const GeoTransformParams& params,
                             const GeoPinCameraParams& cameraParams,
                             bool solveScale,

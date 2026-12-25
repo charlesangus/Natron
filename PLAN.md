@@ -869,7 +869,7 @@ future core work has solid ground to build on.
 | M785 | Viewer Surface Snapping | done | - | natron-executor-5 | E30 | F50 | | [M785-viewer-surface-snapping.md](PLAN/MILESTONES/M785-viewer-surface-snapping.md) |
 | M786 | Drop To Surface | todo | M783, M576, M788 |  | E30 | F50 | | [M786-drop-to-surface.md](PLAN/MILESTONES/M786-drop-to-surface.md) |
 | M787 | Align And Distribute | todo | M784, M788 |  | E30 | F50 | | [M787-align-and-distribute.md](PLAN/MILESTONES/M787-align-and-distribute.md) |
-| M788 | Modify Point Instances | doing | M576, M784 | natron-executor-5 | E30 | F50 | | [M788-modify-point-instances.md](PLAN/MILESTONES/M788-modify-point-instances.md) |
+| M788 | Modify Point Instances | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M788-modify-point-instances.md](PLAN/MILESTONES/M788-modify-point-instances.md) |
 | M789 | Paint Instances Brush Set | todo | M584, M788 |  | E30 | F50 | | [M789-paint-instances-brush-set.md](PLAN/MILESTONES/M789-paint-instances-brush-set.md) |
 | M790 | Assign Prototypes | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |
 | M791 | Retime Instances | done | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |

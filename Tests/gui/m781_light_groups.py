@@ -331,8 +331,18 @@ try:
         yield ("sleep", 600)
         if show_tab(settings, "AOVs"):
             yield ("sleep", 400)
-            if not scroll_to_text(settings, "key"):
-                report("NOTE the key tick's label was not found on the AOVs tab to scroll to")
+            for aov_group in settings.getParams():
+                name = str(aov_group.getScriptName())
+                if name.endswith("AOVs") and hasattr(aov_group, "setOpened"):
+                    aov_group.setOpened(name == "cyclesAOVs")
+            param(settings, "cyclesAOVsLightGroups").setOpened(True)
+            QApplication.processEvents()
+            yield ("sleep", 600)
+            check(param(settings, "cyclesAOVs").getIsOpened(), "the Cycles AOVs group is open")
+            check(param(settings, "cyclesAOVsLightGroups").getIsOpened(), "the Cycles Light Groups list is open")
+            for g in GROUPS:
+                check(group_tick(g).get(), "the %s tick is ticked in the panel" % g)
+                check(scroll_to_text(settings, g), "the %s tick's label is on screen in the AOVs tab" % g)
             yield ("sleep", 400)
         else:
             check(False, "the USDRenderSettings panel has an AOVs tab")

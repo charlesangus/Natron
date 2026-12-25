@@ -160,17 +160,17 @@ Acceptance sketch:
 
 Above a size threshold, traced slices gather by FFT. Each lens cell × colour group is convolved with its exact dense kernel (user, 2026-12-25), on the CPU first, then on the GPU with kernels built there from the baked lens table. Everything else stays as it is.
 
-- [ ] M294.P8.T1 — Vendor pocketfft
+- [x] M294.P8.T1 — Vendor pocketfft (8dd155da4d, 8c7417206f)
   - files: `libs/pocketfft/{pocketfft_hdronly.hpp,LICENSE,VERSION}`, `Engine/CMakeLists.txt`, `tools/license/components/README.md`, `tools/license/components/LICENSE-pocketfft.txt`
   - approach: header-only C++ pocketfft (BSD-3) from mreineck/pocketfft `cpp` branch at a pinned commit; VERSION like `libs/xxhash/VERSION`; README entry with licence, path, commit.
   - verify: syntax-check on a TU that includes it; licence entry present.
   - size: M
-- [ ] M294.P8.T2 — Exact dense traced kernels in the cache
+- [x] M294.P8.T2 — Exact dense traced kernels in the cache (8dd155da4d, 8c7417206f)
   - files: `Engine/Nodes/Filter/LensAberration.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.{h,cpp}`, `Tests/Native/BokehKernel_Test.cpp`
   - approach: `BokehRunCache::tracedDense()` returns `fromTracedExact` weights with halo and cell centre; same key as `tracedRuns` minus Kernel Precision; build-once, cancellable, failed builds not kept.
   - verify: dense equals `fromTracedExact`; concurrent requests build once; a cancelled wait returns.
   - size: M
-- [ ] M294.P8.T3 — CPU cell convolution primitive
+- [x] M294.P8.T3 — CPU cell convolution primitive (8dd155da4d, 8c7417206f)
   - files: new `Engine/Nodes/Filter/BokehFft.{h,cpp}`, new `Tests/Native/BokehFft_Test.cpp`, CMake lists
   - approach: convolve a padded block (per EdgeMode) with one dense kernel by real pocketfft; output covers the cell's blend region widened by the kernel's move bounds; one kernel spectrum serves all planes; per-thread reused scratch.
   - verify: matches `bokehGatherRow` over exact runs to 1e-6 relative for every EdgeMode, odd/asymmetric/off-centre kernels, frame-edge blocks; orientation pinned.

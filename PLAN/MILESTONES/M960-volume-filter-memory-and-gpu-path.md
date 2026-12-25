@@ -39,19 +39,19 @@ Acceptance sketch:
 
 ## Phase 1.1: Lean CPU path
 
-- [ ] M960.P1.T1 — Let a SparseTileField be built without the velocity lattice
+- [x] M960.P1.T1 — Let a SparseTileField be built without the velocity lattice
   - files: Engine/Geo/Sparse/SparseTileField.{h,cpp}, Engine/Geo/Sparse/SparseTileFieldGpu.cpp, Engine/Geo/Sparse/SparseTileVDB.cpp, Tests/Native/SparseTileField_Test.cpp
   - approach: Add a constructor flag (e.g. `SparseTileField::Lattices::eScalarOnly`), default = today's behaviour so pyro is unchanged. When set, `setActiveTiles` (SparseTileField.cpp:301) skips `velocityCoordsOf`/`assignVelocityTopology`; `velocityTileCount()`==0, velocity arrays empty; velocity reads return background; `sparseTileImportVelocity` refuses with an error. Confirm `SparseTileFieldGpu::upload` binds empty lattices with 0 velocity tiles. Switch `filterGrid` (VolumeFilterOps.cpp:239) to the flag.
   - verify: new `SparseTileFieldTest.ScalarOnlyFieldHoldsNoVelocity` (velocityTileCount()==0, byteSize() == scalar/vector data + tables); all existing SparseTileField_*, SparseTileVDB_*, SparseTileFilter_*, Pyro*, VolumeFilterNodesTest.* pass.
   - size: M
 
-- [ ] M960.P1.T2 — Filter each grid with a single copy; measure peak memory
+- [x] M960.P1.T2 — Filter each grid with a single copy; measure peak memory
   - files: Engine/Nodes/Geometry/VolumeFilterOps.cpp, Engine/Geo/Sparse/SparseTileVDB.{h,cpp}, Tests/Native/VolumeFilterNodes_Test.cpp
   - approach: Replace `activeValuesOnly` (:183) + import + export (:283) + `withInputTopology` (:208) with: (1) an import reading only `beginValueOn()` voxels, templated over Float/Double/Vec3f/Vec3d grids (no narrowing copy); (2) filter; (3) deep-copy the input once at its own precision, voxelize its active tiles, and for blur activate voxels of field tiles whose value differs from background; (4) set each active voxel from the field, blending by mask against the input value there (replaces `applyMask` and the `before` vector at :268). Keep transform/metadata handling (:289-292). Port `peakResidentBytes`/`resetPeakResident` (Tests/Native/RawLarge_Test.cpp:171-203) into a test helper.
   - verify: new `VolumeFilterNodesTest.BlurPeakMemoryIsAboutOneCopy`: dense float grid ~128 MB, reset peak, blur radius 1, assert peak growth ≤ 2.6 × `grid->memUsage()` and print the ratio (old code ≈7×; record the before figure in the PR from one run on the parent commit). All existing VolumeFilterNodesTest.* pass.
   - size: L
 
-- [ ] M960.P1.T3 — Abort hook in the CPU sparse tile filters
+- [x] M960.P1.T3 — Abort hook in the CPU sparse tile filters
   - files: Engine/Geo/Sparse/SparseTileFilter.{h,cpp}, Engine/Nodes/Geometry/VolumeFilterOps.{h,cpp}, Tests/Native/SparseTileFilter_Test.cpp, Tests/Native/VolumeFilterNodes_Test.cpp
   - approach: Add an optional `std::function<bool()> aborted` to `sparseTileBlur`/`sparseTileSharpen`, checked between passes/iterations and per tile batch inside the parallel loops; on abort return false and leave the field undefined (caller replaces nothing). `volumeFilterApply` takes the node's abort and passes it through; nodes pass `[this]{ return aborted(); }`.
   - verify: new `SparseTileFilter.CpuBlurStopsWhenAborted` and `VolumeFilterNodesTest.CpuAbortReplacesNothing` (aborted() true from the start → false, grids unchanged); all other SparseTileFilter.* pass.
@@ -61,7 +61,7 @@ Acceptance sketch:
 
 - [ ] M960.P2.T1 — Run VolumeBlur and VolumeSharpen on the GPU with CPU fallback
   - files: Engine/Nodes/Geometry/VolumeFilterOps.{h,cpp}, Engine/Nodes/Geometry/VolumeBlur.cpp, Engine/Nodes/Geometry/VolumeSharpen.cpp
-  - approach: `volumeFilterApply` takes `VolumeFilterExec { gpu::GpuRuntime* runtime; std::function<bool()> aborted; }` (null runtime = CPU). Nodes get the runtime like PyroSolver::chooseGpu (PyroSolver.cpp:2871): `appPTR->getGpuContext()`, `isAvailable`, `holdRuntime` for the cook. Per grid ≥ kGpuRegionMinPixels voxels: `SparseTileFieldGpu::upload`, `newRecordContext`, `setAbortCheck`, record blur/sharpen with explicit ping-pong scratch, `submitAndWait(timeout, aborted)`, `download`. Any non-abort failure (incl. `isOutOfDeviceMemory`) re-runs that grid on CPU from the intact host field. Release device buffers on every path; check abort between grids; add a node note when a grid fell back. No slang changes expected; if one is needed, avoid early returns in inlined helpers and push-constant loops with variable-index array fills (lavapipe).
+  - approach: Add a `Use GPU` knob (Auto/On/Off, same labels, default and tooltip pattern as PyroSolver's) to VolumeBlur and VolumeSharpen; Off = CPU, On = GPU whenever available regardless of size (still falling back), Auto = size threshold. `VolumeFilterExec` (added in P1.T3) gains `gpu::GpuRuntime* runtime` (null = CPU). Nodes get the runtime like PyroSolver::chooseGpu (PyroSolver.cpp:2871): `appPTR->getGpuContext()`, `isAvailable`, `holdRuntime` for the cook. Per grid ≥ kGpuRegionMinPixels voxels: `SparseTileFieldGpu::upload`, `newRecordContext`, `setAbortCheck`, record blur/sharpen with explicit ping-pong scratch, `submitAndWait(timeout, aborted)`, `download`. Any non-abort failure (incl. `isOutOfDeviceMemory`) re-runs that grid on CPU from the intact host field. Release device buffers on every path; check abort between grids; add a node note when a grid fell back. No slang changes expected; if one is needed, avoid early returns in inlined helpers and push-constant loops with variable-index array fills (lavapipe).
   - verify: existing VolumeFilterNodesTest.* pass with null runtime; `SparseTileFilter.GpuMatchesCpu` passes.
   - size: L
 
@@ -76,3 +76,5 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-24: CPU abort hook included in this milestone (not a follow-up), per the standing rule that every render path cancels promptly.
+- 2026-12-25: Use GPU knob Auto/On/Off on VolumeBlur and VolumeSharpen, like PyroSolver (user, 2026-12-25).
+- 2026-12-25: Phase 1.1 in 2b29495df9 (milestone/m960-volume-filter-memory-and-gpu-path). Test suite is `SparseTileField`, not `SparseTileFieldTest`; extra test SparseTileVDBTest.ScalarOnlyFieldRefusesVelocity. Sharpen still peaks ~3× (its own blurred copy); only blur is bounded.

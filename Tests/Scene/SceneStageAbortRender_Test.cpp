@@ -282,3 +282,32 @@ TEST_F(LensDistortion_StageAbort, AbortWhileComposingReturnsPromptly)
         << error;
     expectNoError(lens);
 }
+
+// A lens whose camera is missing from the scene passes its Source through. A render aborted while
+// that scene composes cannot tell, and what it answers must not outlive it: once the build is done
+// the lens is an identity of its Source.
+TEST_F(LensDistortion_StageAbort, AbortWhileComposingKeepsNoIdentityAnswer)
+{
+    NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr reader = createSlowReader();
+    NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSDISTORTION), PLUGIN_MAJOR_NATRON_LENSDISTORTION);
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(lens != nullptr);
+    connectNodes(source, lens, kLensDistortionInputSource, true);
+    connectNodes(reader, lens, kLensDistortionInputScene, true);
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModelSource, std::string(kLensDistortionModelSourceScene)));
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamCameraPath, std::string("/World/NoSuchCam")));
+
+    const AbortOutcome outcome = renderAbortedDuringBuild(lens);
+
+    ASSERT_TRUE(outcome.abortedFirst) << "the render returned without waiting on a stage build: " << SlowPayloads::get().describe();
+    ASSERT_TRUE(waitUntil([]() { return SceneQueryPool::instance().getNumBuilding() == 0; })) << "the abandoned build never finished";
+
+    const EffectInstancePtr effect = lens->getEffectInstance();
+    double inputTime = 0.;
+    ViewIdx inputView(0);
+    int inputNb = -1;
+    EXPECT_TRUE(effect->isIdentity_public(true, effect->getRenderHash(), 1., RenderScale::identity, RectI(0, 0, kWidth, kHeight), ViewIdx(0), &inputTime, &inputView, &inputNb));
+    EXPECT_EQ(kLensDistortionInputSource, inputNb);
+}

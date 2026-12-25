@@ -304,16 +304,7 @@ SceneQueryPool::borrow(const ScenePayload& payload,
                 startWorker([this, build]() { runBuild(build); });
             }
             for (;;) {
-                {
-                    std::unique_lock<std::mutex> lock(_mutex);
-                    if (_buildDone.wait_for(lock, kAbortPollInterval, [&build]() { return build->done; })) {
-                        lease._stage = std::move(build->stage);
-                        if (!lease._stage && errorMessage) {
-                            *errorMessage = build->errorMessage;
-                        }
-                        break;
-                    }
-                }
+                // Before the wait: a borrower aborted already must not sit out a poll interval.
                 if (aborted()) {
                     std::lock_guard<std::mutex> lock(_mutex);
                     if (!build->done) {
@@ -321,6 +312,14 @@ SceneQueryPool::borrow(const ScenePayload& payload,
                         lease._aborted = true;
                         break;
                     }
+                }
+                std::unique_lock<std::mutex> lock(_mutex);
+                if (_buildDone.wait_for(lock, kAbortPollInterval, [&build]() { return build->done; })) {
+                    lease._stage = std::move(build->stage);
+                    if (!lease._stage && errorMessage) {
+                        *errorMessage = build->errorMessage;
+                    }
+                    break;
                 }
             }
         }

@@ -6332,7 +6332,9 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
         *inputView = view;
     }
 
-    if (useIdentityCache && clean.allowsStoreUnder(hash)) {
+    // An answer cut short by an abort (a scene the check composes given up on) holds for this
+    // render only, so it is not kept for the hash.
+    if (useIdentityCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setIdentityResult(hash, time, view, scale.toMipmapLevel(), ret ? *inputNb : kIdentityCacheNotIdentity, *inputView, *inputTime);
     }
 
@@ -6524,7 +6526,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
 
             if ( rod->isNull() ) {
                 // RoD is empty, which means output is black and transparent
-                if (clean.allowsStoreUnder(hash)) {
+                if (clean.allowsStoreUnder(hash) && !aborted()) {
                     _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
                 }
 
@@ -6542,7 +6544,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         assert(rod->x1 <= rod->x2 && rod->y1 <= rod->y2);
 
         //if (!isDuringStrokeCreation) {
-        if (clean.allowsStoreUnder(hash)) {
+        if (clean.allowsStoreUnder(hash) && !aborted()) {
             _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
         }
 
@@ -6597,7 +6599,7 @@ EffectInstance::getFramesNeeded_public(U64 hash,
         }
     }
 
-    if (!bypassCache && clean.allowsStoreUnder(hash)) {
+    if (!bypassCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setFramesNeededResult(hash, time, view, mipmapLevel, framesNeeded);
     }
 
@@ -9576,7 +9578,9 @@ EffectInstance::getMetadataAttempt(double time,
         metadata = isOpenFX() ? getOpenFXMetadataAt(hash, time, view) : deriveMetadataAt(hash, time, view);
     }
     *validated = clean.allowsStoreUnder(hash) && (_imp->actionsCache->getMetadataGeneration() == generation);
-    if (*validated) {
+    // Still valid for this render, but an abort during the derivation may have cut short an
+    // identity check, so the answer is derived again next time rather than kept.
+    if (*validated && !aborted()) {
         _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
     }
 
@@ -9620,7 +9624,7 @@ EffectInstance::getTimeInvariantMetadata()
     } else {
         metadata = deriveTimeInvariantMetadata();
     }
-    if (clean.allowsStoreUnder(hash)) {
+    if (clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
     }
 

@@ -3135,7 +3135,7 @@ TEST_F(USDWriteProjectionTest, OutputsSharingAFolderKeepTheirBakesApart)
     }
     EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usda_textures/Box")));
     EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usdc_textures/Box")));
-    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene.usda_textures")));
+    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene_textures")));
 }
 
 TEST_F(USDWriteProjectionTest, ASkinnedMeshBakesOneSetOfUVsFromItsSkinnedPointsAtTheHold)

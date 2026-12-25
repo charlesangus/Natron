@@ -97,6 +97,8 @@ Code facts (`origin/main` 15c739c11a, names before the rename):
 **Verification gate:** remote fast gate with `--gui` for `m1035_edit_mode_readout` and M1034's list of edit mode scripts, both ctest legs green; the mockup approval is recorded.
 
 ## Decisions
+
+- 2026-12-25 — Post-review-fix gate-3 screenshots approved (user).
 - 2026-12-24 — P3/P4 judgment calls (implementer): the ruler is compact whenever feedback is Widget cursor; the gear arc shows only in the reveal, not on the panel colour wheel; the arc widget covers the disc bottom half only (GUI scripts find the disc as the largest square child); the bottom pill moves below the arc; the rotate default flip changed m173 (rotate now -15) and m400 (pill text).
 - 2026-12-24 — P2 judgment calls (implementer): the value line stays at every hint level when no graphic is shown (Crosshair only), else that style would show no value; a folded knob locked to one dimension shows that dimension; collapsed parent groups still open so the knob is visible (only the knob twirl-open was removed).
 - 2026-12-24 — **Mockup round 4 approved (user).** The build follows build/m1035-mockup/render.py round 4 (in the m1035 worktree; scratch, kept until the milestone ships) as the visual reference, including Expert hiding the gear captions (segments stay lit).

@@ -45,6 +45,8 @@ LINKED_TREE_ORIGIN = (9000, -3000)
 LONELY_ORIGIN = (12000, 3000)
 LOCAL_STOP_ORIGIN = (-9000, 6000)
 ANCHOR_STOP_ORIGIN = (-9000, -6000)
+# More than half a zoom-1 view wide, so the Dot is in view only when the jump frames the Dot itself.
+DOT_OFFSET_X = 1200
 
 try:
     import NatronEngine
@@ -152,7 +154,11 @@ try:
         return node_rect(node).center()
 
     def in_view(node):
-        return view_rect().intersects(node_rect(node))
+        rect = node_rect(node)
+        # A Dot reports a 0 x 0 size, and an empty rect intersects nothing.
+        if rect.isEmpty():
+            return view_rect().contains(rect.topLeft())
+        return view_rect().intersects(rect)
 
     def centre_view_on(point):
         """A manual move: the history must not record it."""
@@ -514,7 +520,7 @@ try:
         through.setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1])
         dot = app.createNode("Dot", -1, None, props)
         require(dot is not None, "create a Dot", gt.plugin_problem("Dot"))
-        dot.setPosition(LINKED_TREE_ORIGIN[0], LINKED_TREE_ORIGIN[1] + 200)
+        dot.setPosition(LINKED_TREE_ORIGIN[0] + DOT_OFFSET_X, LINKED_TREE_ORIGIN[1] + 200)
         require(dot.connectInput(0, through), "connect the Dot to Far's link")
         dot_name = dot.getScriptName()
         gt.close_all_panels()
@@ -552,7 +558,7 @@ try:
             stop.setPosition(origin[0] + 3000, origin[1])
             stop_dot = app.createNode("Dot", -1, None, props)
             require(stop_dot is not None, "create a Dot", gt.plugin_problem("Dot"))
-            stop_dot.setPosition(origin[0] + 3000, origin[1] + 200)
+            stop_dot.setPosition(origin[0] + 3000 + DOT_OFFSET_X, origin[1] + 200)
             require(stop_dot.connectInput(0, app.getNode(stop_name)), "connect the Dot to the stop tile")
             stop_dot_name = stop_dot.getScriptName()
             gt.close_all_panels()

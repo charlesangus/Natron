@@ -825,10 +825,8 @@ NodeGraph::centerOnAllNodes()
 QRectF
 NodeGraph::nodeSceneRect(const NodeGui& node)
 {
-    const QSize size = node.getSize();
-    const QPointF pos = node.mapToScene(node.mapFromParent(node.getPos_mt_safe()));
-
-    return QRectF(pos.x(), pos.y(), size.width(), size.height());
+    // getSize() is 0 x 0 for a Dot, whose disk is its body; a null rect would drop out of unions.
+    return node.mapToScene(node.bodyRect()).boundingRect();
 }
 
 void

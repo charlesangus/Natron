@@ -190,7 +190,7 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: Stockham radix-4/2 in groupshared memory, one entry per size via `-DFFT_N` (compile-time loop bounds), row/column passes, two real planes per complex, pointwise multiply; twiddles from `sincos`; no early returns in helpers, no push-constant loop bounds (lavapipe pitfalls).
   - verify: forward/inverse and convolution match pocketfft to 1e-5 on lavapipe (PR CI) and the GPU host.
   - size: L
-- [ ] M294.P8.T7 — Lens table lookup on the GPU
+- [x] M294.P8.T7 — Lens table lookup on the GPU (ae65257680; gate27 pending)
   - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, new `Engine/Gpu/Kernels/zdefocus_traced.{slang,cmake}`, GPU test
   - approach: upload the baked LensTable once per table hash; port `lookup`/`lookupAtAngle` with lobes, stopScale and coverage.
   - verify: GPU lookups equal the CPU's to 1e-6 for dgauss50, petzval colour and a pupil-phase table.

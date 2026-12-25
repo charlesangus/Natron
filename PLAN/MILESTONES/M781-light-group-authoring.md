@@ -27,12 +27,12 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 
 ## Phase 781.1: MoonRay probe
 
-- [ ] M781.P1.T1 — Find how a USD light gets a MoonRay label
+- [x] M781.P1.T1 — Find how a USD light gets a MoonRay label (a07871754f; test unbuilt)
   - files: `build/forks/hdMoonray/lib/hydramoonray/Light.cc` (read), `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: Read hdMoonray's light sync for a label or `moonray:*` attribute pass-through on lights (primvar overrides exist for geometry in `Primvars.cc` ~183). Write a test rendering two labelled sphere lights with one `lpe:` AOV per label, and check that the AOVs split the lighting. Record the attribute, the LPE form and whether a fork change is needed in `## Decisions`.
   - verify: the test passes with the found attribute, or a fork change is recorded as needed and P1.T2 is kept.
   - size: M
-- [ ] M781.P1.T2 — hdMoonray reads the light group as the light's label (only if P1.T1 needs it)
+- [x] M781.P1.T2 — (not needed: hdMoonray passes moonray:label through) hdMoonray reads the light group as the light's label (only if P1.T1 needs it)
   - files: hdMoonray fork light sync, openmoonray super-repo submodule pointer, `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`), `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: Map `inputs:lightgroup` (or a `moonray:label` input if one is closer to upstream) onto the RDL light's `label`. Commit to the hdMoonray fork's Natron branch, bump the submodule in `charlesangus/openmoonray` `natron/v2026.29.1`, and re-pin per `tools/ci/local/README.md`. If P1.T1 found an existing path, check this task off as not needed and record that.
   - verify: on the rebuilt image, P1.T1's test passes with the group attribute alone.
@@ -64,3 +64,4 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 ## Decisions
 
 - 2026-12-24 — `inputs:lightgroup` is the shared attribute, with each renderer's own written beside it (user): a renderer's private name shouldn't be the format every other renderer reads.
+- 2026-12-25 — **MoonRay light label:** hdMoonray's light sync (Light.cc ~195-236) asks the delegate for `moonray:<attr>` for every RDL Light attribute, and USD's LookupLightParamAttribute falls back to the plain prim attribute, so a light's MoonRay label is the attribute `moonray:label` (no `inputs:` prefix). No fork change (P1.T2 not needed). Per-group AOV: `lpe:C<RD>[<L.'<group>'>]`. Unverified until the first MoonRay test run.

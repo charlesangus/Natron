@@ -185,7 +185,7 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: CPU 4K Wide22 Max Size 256 abort test on the FFT path (`abortToEndMs < 2000`); peak FFT scratch ≤ threads × one block set; re-record moved goldens with reasons.
   - verify: remote gate green with `--record-goldens`.
   - size: M
-- [ ] M294.P8.T6 — Slang FFT kernels
+- [x] M294.P8.T6 — Slang FFT kernels (3e949f1953; gate27 pending)
   - files: new `Engine/Gpu/Kernels/zdefocus_fft.{slang,cmake}`, new `Tests/Native/ZDefocusFftGpu_Test.cpp`
   - approach: Stockham radix-4/2 in groupshared memory, one entry per size via `-DFFT_N` (compile-time loop bounds), row/column passes, two real planes per complex, pointwise multiply; twiddles from `sincos`; no early returns in helpers, no push-constant loop bounds (lavapipe pitfalls).
   - verify: forward/inverse and convolution match pocketfft to 1e-5 on lavapipe (PR CI) and the GPU host.

@@ -10,7 +10,8 @@ Graph: a GeoPrimitive into the Viewer, so the display bar's marker toggles are e
   - triggering Normals from the overflow menu changes the checked state of the very action the bar's Normals
     button is driven by, and the button follows; triggering it again restores both;
   - with the viewer pane set to PANE_WIDTH px wide through its horizontal splitter, the viewer tab is at most
-    that wide (screenshot m871_pane_300w);
+    that wide, and each of its horizontal rows (VIEWER_ROWS) shows its "»" button with short plain-text labels on
+    its folded entries (screenshot m871_pane_300w);
   - with the viewer pane set to MIN_PANE_HEIGHT px high, the viewer tab is at most that high.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -31,6 +32,7 @@ MIN_PANE_HEIGHT = 120
 MAX_ENTRY_TEXT = 40
 SPHERE = 3
 NORMALS_TEXT = "Normals"
+VIEWER_ROWS = ("viewerFirstRow", "viewerSecondRow", "viewerPlayerRow")
 
 try:
     from PySide6.QtCore import Qt
@@ -55,6 +57,17 @@ try:
 
     def overflow_menu(bar):
         return bar.findChild(QMenu, "overflowMenu")
+
+    def check_plain_entries(name, bar):
+        bar_menu = overflow_menu(bar)
+        check(bar_menu is not None, "the %s bar has an overflow menu" % name)
+        if bar_menu is None:
+            return
+        bar_menu.aboutToShow.emit()
+        texts = [a.text() for a in bar_menu.actions() if not a.isSeparator()]
+        check(bool(texts), "the %s bar's overflow menu lists entries" % name)
+        raw = [t for t in texts if not t or "<" in t or len(t) > MAX_ENTRY_TEXT]
+        check(not raw, "the %s bar's overflow entries have short plain labels (%s)" % (name, " | ".join(raw)))
 
     def splitter_of(tab, orientation):
         child = tab
@@ -171,6 +184,14 @@ try:
         tab = visible_one("ViewerTab")
         require(tab is not None, "the viewer tab is still shown")
         check(tab.width() <= PANE_WIDTH, "the viewer tab is at most %d px wide (%d)" % (PANE_WIDTH, tab.width()))
+        for name in VIEWER_ROWS:
+            rows = [w for w in tab.findChildren(QWidget) if w.objectName() == name and w.isVisible()]
+            check(bool(rows), "the viewer shows its %s bar" % name)
+            if not rows:
+                continue
+            check(overflow_shown(rows[0]), "the %s bar shows its \u00bb button at %d px wide" % (name, PANE_WIDTH))
+            if overflow_shown(rows[0]):
+                check_plain_entries(name, rows[0])
         shot("m871_pane_300w.png")
 
         section("short pane")

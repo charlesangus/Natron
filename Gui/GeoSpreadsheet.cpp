@@ -71,6 +71,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ScenePrimInspector.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ViewerTab.h"
@@ -787,10 +788,10 @@ GeoSpreadsheetWidget::GeoSpreadsheetWidget(const QString& objectName,
 {
     setObjectName(objectName);
 
-    QWidget* classBar = new QWidget(this);
-    QHBoxLayout* barLayout = new QHBoxLayout(classBar);
-    barLayout->setContentsMargins(0, 0, 0, 0);
-    barLayout->setSpacing(2);
+    OverflowBar* classBar = new OverflowBar(Qt::Horizontal, this);
+    classBar->setObjectName(objectName + QString::fromUtf8("ClassBar"));
+    classBar->setSpacing(2);
+    classBar->setCentresAcross(false);
     QButtonGroup* group = new QButtonGroup(this);
     group->setExclusive(true);
     for (int c = 0; c < kGeoAttribClassCount; ++c) {
@@ -799,10 +800,12 @@ GeoSpreadsheetWidget::GeoSpreadsheetWidget(const QString& objectName,
         button->setCheckable(true);
         button->setAutoRaise(true);
         group->addButton(button, c);
-        barLayout->addWidget(button);
+        classBar->addButton(button);
         _classButtons[(std::size_t)c] = button;
     }
-    barLayout->addStretch(1);
+    classBar->addStretch();
+    const int classButtonHeight = _classButtons[0]->sizeHint().height();
+    classBar->setOverflowButtonSize(QSize(classButtonHeight, classButtonHeight));
     QObject::connect(group, &QButtonGroup::idClicked, this, [this](int id) {
         showClass((GeoAttribClassEnum)id);
         syncFromViewer(false, false);
@@ -865,8 +868,17 @@ GeoSpreadsheetWidget::GeoSpreadsheetWidget(const QString& objectName,
     _selectedOnlyButton->setToolTip(tr("Show only the elements selected in the viewer, within the group filter. "
                                        "While on, selecting rows does not change the viewer's selection."));
     QObject::connect(_selectedOnlyButton, &QToolButton::toggled, this, [this](bool on) { setSelectedOnly(on); });
-    filterLayout->addWidget(_group, 1);
-    filterLayout->addWidget(_selectedOnlyButton);
+    // The note labels come and go, which only the bar may do to its entries, so they sit beside it.
+    OverflowBar* groupBar = new OverflowBar(Qt::Horizontal, filterBar);
+    groupBar->setObjectName(objectName + QString::fromUtf8("FilterBar"));
+    groupBar->setSpacing(4);
+    groupBar->setCentresAcross(false);
+    const int groupHeight = _group->sizeHint().height();
+    groupBar->setOverflowButtonSize(QSize(groupHeight, groupHeight));
+    groupBar->addWidget(_group);
+    groupBar->addButton(_selectedOnlyButton);
+    groupBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    filterLayout->addWidget(groupBar, 1);
     filterLayout->addWidget(_busyLabel);
     filterLayout->addWidget(_selectionNote);
 

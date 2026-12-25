@@ -408,7 +408,7 @@ GeoSpreadsheetPanel::GeoSpreadsheetPanel(Gui* gui)
     , _imp(new Implementation(this, gui))
 {
     setObjectName(QString::fromUtf8("geometrySpreadsheetPanel"));
-    QVBoxLayout* layout = new QVBoxLayout(makeScrollingPanelBody(this));
+    QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
 

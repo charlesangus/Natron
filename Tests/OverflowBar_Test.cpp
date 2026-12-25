@@ -31,9 +31,13 @@
 #include <QtCore/QRect>
 #include <QtCore/QSize>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtGui/QAction>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QFrame>
+#include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QPushButton>
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QWidgetAction>
 
@@ -324,4 +328,283 @@ TEST(OverflowBar, WidgetWithoutStandInKeepsItsPlace)
     EXPECT_TRUE(listed[0] == standIn);
     EXPECT_TRUE(listed[1] == after);
     EXPECT_EQ(2, bar.hiddenEntryCount());
+}
+
+namespace {
+class HintedWidget : public QWidget {
+public:
+    HintedWidget(const QSize& hint,
+                 const QSize& minimum,
+                 QSizePolicy::Policy horizontal)
+        : QWidget()
+        , _hint(hint)
+        , _minimum(minimum)
+    {
+        setSizePolicy(horizontal, QSizePolicy::Fixed);
+    }
+
+    virtual QSize sizeHint() const OVERRIDE FINAL
+    {
+        return _hint;
+    }
+
+    virtual QSize minimumSizeHint() const OVERRIDE FINAL
+    {
+        return _minimum;
+    }
+
+private:
+    QSize _hint;
+    QSize _minimum;
+};
+
+struct RowWidgets {
+    QWidget* fixedStart;
+    HintedWidget* preferred;
+    HintedWidget* expanding;
+    QFrame* line;
+    QWidget* fixedEnd;
+};
+
+const int kRowSpacing = 4;
+const int kRowGap = 10;
+const int kRowHeight = 20;
+
+RowWidgets
+makeRowWidgets()
+{
+    RowWidgets row;
+    row.fixedStart = new QWidget();
+    row.fixedStart->setFixedSize(kRowHeight, kRowHeight);
+    row.preferred = new HintedWidget(QSize(50, 16), QSize(30, 16), QSizePolicy::Preferred);
+    row.expanding = new HintedWidget(QSize(40, kRowHeight), QSize(10, kRowHeight), QSizePolicy::Expanding);
+    row.line = 0;
+    row.fixedEnd = new QWidget();
+    row.fixedEnd->setFixedSize(kRowHeight, kRowHeight);
+
+    return row;
+}
+
+void
+expectSameAlong(const QWidget* placed,
+                const QWidget* reference,
+                const char* what,
+                int width)
+{
+    EXPECT_EQ(reference->geometry().x(), placed->geometry().x()) << what << " at " << width;
+    EXPECT_EQ(reference->geometry().width(), placed->geometry().width()) << what << " at " << width;
+}
+} // namespace
+
+TEST(OverflowBar, HorizontalBarLaysOutAsABoxLayout)
+{
+    OverflowBar bar(Qt::Horizontal);
+    bar.setSpacing(kRowSpacing);
+    bar.setCentresAcross(false);
+    bar.setOverflowButtonSize(QSize(kRowHeight, kRowHeight));
+    RowWidgets ours = makeRowWidgets();
+    bar.addWidget(ours.fixedStart, new QAction(QString::fromUtf8("start"), &bar));
+    bar.addSpacing(kRowGap);
+    bar.addWidget(ours.preferred, new QAction(QString::fromUtf8("preferred"), &bar));
+    ours.line = bar.addSeparator();
+    bar.addStretch();
+    bar.addWidget(ours.expanding, new QAction(QString::fromUtf8("expanding"), &bar));
+    bar.addWidget(ours.fixedEnd, new QAction(QString::fromUtf8("end"), &bar));
+
+    QWidget reference;
+    QHBoxLayout* layout = new QHBoxLayout(&reference);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(kRowSpacing);
+    RowWidgets theirs = makeRowWidgets();
+    layout->addWidget(theirs.fixedStart);
+    layout->addSpacing(kRowGap);
+    layout->addWidget(theirs.preferred);
+    theirs.line = new QFrame();
+    theirs.line->setFrameShape(QFrame::VLine);
+    layout->addWidget(theirs.line);
+    layout->addStretch();
+    layout->addWidget(theirs.expanding);
+    layout->addWidget(theirs.fixedEnd);
+
+    EXPECT_EQ(layout->sizeHint().width(), bar.sizeHint().width());
+    EXPECT_EQ(kRowHeight, bar.sizeHint().height());
+
+    bar.show();
+    reference.show();
+    const int widths[] = { bar.sizeHint().width() - 20, bar.sizeHint().width(), bar.sizeHint().width() + 81, bar.sizeHint().width() + 200 };
+    for (int width : widths) {
+        bar.resize(width, kRowHeight);
+        layout->setGeometry(QRect(0, 0, width, kRowHeight));
+        EXPECT_FALSE(bar.overflowButton()->isVisible()) << width;
+        expectSameAlong(ours.fixedStart, theirs.fixedStart, "fixed start", width);
+        expectSameAlong(ours.preferred, theirs.preferred, "preferred", width);
+        expectSameAlong(ours.line, theirs.line, "separator", width);
+        expectSameAlong(ours.expanding, theirs.expanding, "expanding", width);
+        expectSameAlong(ours.fixedEnd, theirs.fixedEnd, "fixed end", width);
+        // Not centred: a fixed-height widget sits at the top, as in the layout.
+        EXPECT_EQ(theirs.preferred->geometry().y(), ours.preferred->geometry().y()) << width;
+        EXPECT_EQ(theirs.preferred->geometry().height(), ours.preferred->geometry().height()) << width;
+    }
+}
+
+TEST(OverflowBar, EntriesShrinkToTheirMinimumsBeforeFolding)
+{
+    OverflowBar bar(Qt::Horizontal);
+    bar.setOverflowButtonSize(QSize(kRowHeight, kRowHeight));
+    HintedWidget* field = new HintedWidget(QSize(100, kRowHeight), QSize(40, kRowHeight), QSizePolicy::Expanding);
+    bar.addWidget(field);
+    QToolButton* after = new QToolButton();
+    after->setText(QString::fromUtf8("After"));
+    after->setFixedSize(kRowHeight, kRowHeight);
+    bar.addButton(after);
+
+    bar.show();
+    // Squeezed toward its minimum, the field leaves the button room.
+    bar.resize(80, kRowHeight);
+    EXPECT_TRUE(after->isVisible());
+    EXPECT_FALSE(bar.overflowButton()->isVisible());
+    EXPECT_EQ(80 - kRowHeight, field->width());
+
+    // Past its minimum the button folds, and the field keeps that minimum.
+    bar.resize(50, kRowHeight);
+    EXPECT_TRUE(field->isVisible());
+    EXPECT_EQ(40, field->width());
+    EXPECT_FALSE(after->isVisible());
+    EXPECT_TRUE(bar.overflowButton()->isVisible());
+
+    bar.resize(200, kRowHeight);
+    EXPECT_TRUE(after->isVisible());
+    EXPECT_FALSE(bar.overflowButton()->isVisible());
+    EXPECT_EQ(200 - kRowHeight, field->width());
+}
+
+TEST(OverflowBar, SpacingSitsOnlyBetweenEntries)
+{
+    OverflowBar bar(Qt::Horizontal);
+    bar.setSpacing(kRowSpacing);
+    bar.setOverflowButtonSize(QSize(kRowHeight, kRowHeight));
+    QToolButton* first = new QToolButton();
+    first->setFixedSize(kRowHeight, kRowHeight);
+    bar.addButton(first);
+    bar.addSpacing(kRowGap);
+    bar.addStretch();
+    QToolButton* second = new QToolButton();
+    second->setFixedSize(kRowHeight, kRowHeight);
+    bar.addButton(second);
+    bar.addSpacing(kRowGap);
+
+    EXPECT_EQ(2 * kRowHeight + kRowSpacing + 2 * kRowGap, bar.sizeHint().width());
+
+    // Folded, the gaps go with the button after them and the menu lists the button alone.
+    bar.show();
+    bar.resize(2 * kRowHeight + kRowSpacing, kRowHeight);
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_FALSE(second->isVisible());
+    EXPECT_EQ(1, bar.hiddenEntryCount());
+}
+
+TEST(OverflowBar, OverflowButtonTakesTheSizeSet)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize small(15, 15);
+    bar.setOverflowButtonSize(small);
+    EXPECT_EQ(small, bar.overflowButton()->size());
+    QWidget* low = new QWidget();
+    low->setFixedSize(10, 10);
+    bar.addWidget(low, new QAction(QString::fromUtf8("low"), &bar));
+    EXPECT_EQ(small.height(), bar.sizeHint().height());
+    EXPECT_EQ(10, bar.minimumSizeHint().width());
+}
+
+TEST(OverflowBar, PushButtonsAndCheckBoxesFoldWithTheirLabels)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize size = bar.overflowButton()->minimumSize();
+
+    QPushButton* first = new QPushButton(QString::fromUtf8("First"));
+    first->setFixedSize(size);
+    bar.addButton(first);
+
+    QPushButton* withMenu = new QPushButton();
+    withMenu->setFixedSize(size);
+    QMenu* menu = new QMenu(withMenu);
+    menu->addAction(QString::fromUtf8("inner"));
+    withMenu->setMenu(menu);
+    bar.addButton(withMenu, QString::fromUtf8("Choices"));
+
+    QCheckBox* box = new QCheckBox(QString::fromUtf8("Queue Renders"));
+    box->setFixedSize(size);
+    bar.addButton(box, QString::fromUtf8("Queue"));
+
+    QPushButton* icon = new QPushButton();
+    icon->setFixedSize(size);
+    icon->setCheckable(true);
+    icon->setToolTip(QString::fromUtf8("<p><b>Proxy mode:</b></p><p>Renders at a lower resolution.</p>"));
+    bar.addButton(icon);
+
+    bar.show();
+    bar.resize(2 * size.width(), size.height());
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_FALSE(box->isVisible());
+
+    std::vector<QAction*> listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_EQ(QString::fromUtf8("Choices"), listed[0]->text());
+    EXPECT_TRUE(listed[0]->menu() == menu);
+    EXPECT_EQ(QString::fromUtf8("Queue"), listed[1]->text());
+    EXPECT_TRUE(listed[1]->isCheckable());
+    EXPECT_EQ(QString::fromUtf8("Proxy mode"), listed[2]->text());
+
+    EXPECT_FALSE(box->isChecked());
+    listed[1]->trigger();
+    EXPECT_TRUE(box->isChecked());
+    Q_EMIT bar.overflowMenu()->aboutToShow();
+    listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_TRUE(listed[1]->isChecked());
+}
+
+TEST(OverflowBar, ChoiceStandInListsAndChooses)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize size = bar.overflowButton()->minimumSize();
+    QStringList items;
+    items << QString::fromUtf8("RGB") << QString::fromUtf8("Red") << QString::fromUtf8("Alpha");
+    int current = 0;
+    QAction* standIn = makeChoiceStandIn(QString::fromUtf8("Channels"), [&items]() { return items; }, [&current]() { return current; }, [&current](int index) { current = index; }, &bar);
+    ASSERT_TRUE(standIn != 0);
+    ASSERT_TRUE(standIn->menu() != 0);
+    EXPECT_EQ(QString::fromUtf8("Channels"), standIn->text());
+
+    QAction* first = new QAction(QString::fromUtf8("first"), &bar);
+    bar.addActionButton(first);
+    QWidget* combo = new QWidget();
+    combo->setFixedSize(size);
+    bar.addWidget(combo, standIn);
+    QAction* last = new QAction(QString::fromUtf8("last"), &bar);
+    bar.addActionButton(last);
+
+    bar.show();
+    bar.resize(2 * size.width(), size.height());
+    EXPECT_FALSE(combo->isVisible());
+    const std::vector<QAction*> listed = listedActions(bar);
+    ASSERT_EQ(2u, listed.size());
+    EXPECT_TRUE(listed[0] == standIn);
+
+    QMenu* sub = standIn->menu();
+    Q_EMIT sub->aboutToShow();
+    QList<QAction*> entries = sub->actions();
+    ASSERT_EQ(3, entries.size());
+    EXPECT_EQ(QString::fromUtf8("Red"), entries[1]->text());
+    EXPECT_TRUE(entries[0]->isChecked());
+    EXPECT_FALSE(entries[1]->isChecked());
+    entries[2]->trigger();
+    EXPECT_EQ(2, current);
+
+    // The next opening lists the widget's items as they are then.
+    items << QString::fromUtf8("Matte");
+    Q_EMIT sub->aboutToShow();
+    entries = sub->actions();
+    ASSERT_EQ(4, entries.size());
+    EXPECT_TRUE(entries[2]->isChecked());
 }

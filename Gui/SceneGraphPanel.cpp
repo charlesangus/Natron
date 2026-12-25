@@ -2404,8 +2404,9 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     , _imp(new Implementation(this, gui))
 {
     setObjectName(QString::fromUtf8("sceneGraph"));
-    // Its rows, toolbar and both views stack taller than a short pane, so they scroll there.
-    QVBoxLayout* layout = new QVBoxLayout(makeScrollingPanelBody(this));
+    // Each row folds or wraps what does not fit, and the views scroll themselves, so a small pane
+    // squeezes the panel instead of scrolling it.
+    QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
 
@@ -2422,6 +2423,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     _imp->status = new QLabel(this);
     _imp->status->setObjectName(QString::fromUtf8("sceneGraphStatus"));
     _imp->status->setContentsMargins(4, 0, 4, 0);
+    _imp->status->setWordWrap(true);
     layout->addWidget(_imp->status);
 
     _imp->filter = new QLineEdit(this);
@@ -2447,12 +2449,19 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     _imp->changedHereButton->setCheckable(true);
     _imp->changedHereButton->setToolTip(tr("Lists only the prims the shown node's own layer authors something on, and their ancestors. "
                                            "The rows are marked in bold whether or not this is on."));
-    QHBoxLayout* filterLayout = new QHBoxLayout();
-    filterLayout->setContentsMargins(0, 0, 2, 0);
-    filterLayout->setSpacing(4);
-    filterLayout->addWidget(_imp->filter, 1);
-    filterLayout->addWidget(_imp->changedHereButton);
-    layout->addLayout(filterLayout);
+    // Each row's "»" button is no taller than its tool buttons, so the rows keep their heights.
+    const int rowButtonHeight = _imp->changedHereButton->sizeHint().height();
+    const QSize rowButtonSize(rowButtonHeight, rowButtonHeight);
+    OverflowBar* filterBar = new OverflowBar(Qt::Horizontal, this);
+    filterBar->setObjectName(QString::fromUtf8("sceneGraphFilterBar"));
+    filterBar->setContentsMargins(0, 0, 2, 0);
+    filterBar->setSpacing(4);
+    filterBar->setCentresAcross(false);
+    filterBar->setOverflowButtonSize(rowButtonSize);
+    // The menu cannot hold a line edit, so the filter stays and shrinks while the button folds.
+    filterBar->addWidget(_imp->filter);
+    filterBar->addButton(_imp->changedHereButton);
+    layout->addWidget(filterBar);
     layout->addWidget(_imp->filterMessage);
 
     _imp->resetDrawStatesButton = new QToolButton(this);
@@ -2483,14 +2492,14 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     FlowLayout* toolbarLayout = new FlowLayout(toolbar, 12, 2);
     toolbarLayout->setContentsMargins(0, 0, 2, 0);
     const int buttonSpacing = 2;
-    const auto addGroup = [toolbar, toolbarLayout, buttonSpacing]() {
-        QWidget* group = new QWidget(toolbar);
-        QHBoxLayout* groupLayout = new QHBoxLayout(group);
-        groupLayout->setContentsMargins(0, 0, 0, 0);
-        groupLayout->setSpacing(buttonSpacing);
+    // A group wider than the panel folds its trailing buttons into its own "»" menu.
+    const auto addGroup = [toolbar, toolbarLayout, buttonSpacing, rowButtonSize]() {
+        OverflowBar* group = new OverflowBar(Qt::Horizontal, toolbar);
+        group->setSpacing(buttonSpacing);
+        group->setOverflowButtonSize(rowButtonSize);
         toolbarLayout->addWidget(group);
 
-        return groupLayout;
+        return group;
     };
     _imp->bulkScope = new QComboBox(this);
     _imp->bulkScope->setObjectName(QString::fromUtf8("sceneGraphBulkScope"));
@@ -2523,7 +2532,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     addGroup()->addWidget(_imp->bulkScope);
     const int iconGap = 8;
     const auto addSection = [this, &addGroup, iconGap, buttonSpacing](const char* objectName, const char* iconPath, const QString& tip) {
-        QHBoxLayout* groupLayout = addGroup();
+        OverflowBar* group = addGroup();
         QLabel* icon = new QLabel(this);
         icon->setObjectName(QString::fromUtf8(objectName));
         icon->setFrameStyle(QFrame::NoFrame);
@@ -2533,10 +2542,10 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         icon->setFixedSize(16, 16);
         icon->setToolTip(tip);
         ThemedIcon::setLabelIcon(icon, ThemedIcon::icon(QString::fromUtf8(iconPath), 16), 16);
-        groupLayout->addWidget(icon, 0, Qt::AlignVCenter);
-        groupLayout->addSpacing(std::max(0, iconGap - 2 * buttonSpacing));
+        group->addWidget(icon);
+        group->addSpacing(std::max(0, iconGap - 2 * buttonSpacing));
 
-        return groupLayout;
+        return group;
     };
     struct BulkButton {
         const char* action;
@@ -2565,7 +2574,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         Implementation* imp = _imp.get();
         ThemedIcon::connectThemeChanged(button, [imp]() { imp->refreshGeometryButton(); });
     };
-    const auto addBulkButtons = [this, &addGeometryMenu](QHBoxLayout* groupLayout, const std::vector<BulkButton>& buttons) {
+    const auto addBulkButtons = [this, &addGeometryMenu](OverflowBar* group, const std::vector<BulkButton>& buttons) {
         for (const BulkButton& entry : buttons) {
             const QString action = QString::fromUtf8(entry.action);
             QToolButton* button = new QToolButton(this);
@@ -2581,27 +2590,27 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
             QObject::connect(button, &QToolButton::clicked, this, [this, bulkEntry]() {
                 _imp->runBulk(_imp->bulkActionOf(bulkEntry), getSelection(), _imp->bulkScopeName());
             });
-            groupLayout->addWidget(button);
+            group->addButton(button);
         }
     };
-    QHBoxLayout* loadGroup = addSection("sceneGraphBulkLoadIcon", NATRON_ICONS_PATH "lucide/package-open.svg", tr("Load"));
+    OverflowBar* loadGroup = addSection("sceneGraphBulkLoadIcon", NATRON_ICONS_PATH "lucide/package-open.svg", tr("Load"));
     addBulkButtons(loadGroup, {
                                   { "load", QT_TR_NOOP("Load") },
                                   { "unload", QT_TR_NOOP("Unload") },
                               });
-    QHBoxLayout* displayGroup = addSection("sceneGraphBulkDisplayIcon", NATRON_ICONS_PATH "lucide/eye.svg", tr("Display"));
+    OverflowBar* displayGroup = addSection("sceneGraphBulkDisplayIcon", NATRON_ICONS_PATH "lucide/eye.svg", tr("Display"));
     addBulkButtons(displayGroup, {
                                      { "bbox", QT_TR_NOOP("BBox") },
                                      { "passThrough", QT_TR_NOOP("Pass Through") },
                                      { "geometry", QT_TR_NOOP("Geometry") },
                                      { "hide", QT_TR_NOOP("Hide") },
                                  });
-    QHBoxLayout* clearGroup = addGroup();
+    OverflowBar* clearGroup = addGroup();
     addBulkButtons(clearGroup, {
                                    { "clearBelow", QT_TR_NOOP("Clear Below") },
                                });
-    clearGroup->addWidget(_imp->resetDrawStatesButton);
-    QHBoxLayout* unfoldGroup = addGroup();
+    clearGroup->addButton(_imp->resetDrawStatesButton);
+    OverflowBar* unfoldGroup = addGroup();
     // An empty scope is the combo's, read at each click.
     const auto addUnfoldButton = [this, unfoldGroup](const char* objectName, const QString& label, const char* iconPath, bool fold, const QString& scope) {
         QToolButton* button = new QToolButton(this);
@@ -2611,7 +2620,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setEnabled(false);
         QObject::connect(button, &QToolButton::clicked, this, [this, fold, scope]() { _imp->runUnfold(fold, getSelection(), scope.isEmpty() ? _imp->bulkScopeName() : scope); });
-        unfoldGroup->addWidget(button);
+        unfoldGroup->addButton(button);
 
         return button;
     };
@@ -2640,14 +2649,17 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     treePaneLayout->setSpacing(2);
     _imp->stack = new QStackedWidget(treePane);
     treePaneLayout->addWidget(_imp->stack, 1);
-    QHBoxLayout* nodeLayout = new QHBoxLayout();
-    nodeLayout->setContentsMargins(0, 0, 2, 0);
-    nodeLayout->setSpacing(4);
-    nodeLayout->addWidget(_imp->applyButton);
-    nodeLayout->addWidget(_imp->bakeDrawStatesButton);
-    nodeLayout->addStretch(1);
-    nodeLayout->addWidget(_imp->cancelLoadsButton);
-    treePaneLayout->addLayout(nodeLayout);
+    OverflowBar* nodeBar = new OverflowBar(Qt::Horizontal, treePane);
+    nodeBar->setObjectName(QString::fromUtf8("sceneGraphNodeBar"));
+    nodeBar->setContentsMargins(0, 0, 2, 0);
+    nodeBar->setSpacing(4);
+    nodeBar->setCentresAcross(false);
+    nodeBar->setOverflowButtonSize(rowButtonSize);
+    nodeBar->addButton(_imp->applyButton);
+    nodeBar->addButton(_imp->bakeDrawStatesButton);
+    nodeBar->addStretch();
+    nodeBar->addButton(_imp->cancelLoadsButton);
+    treePaneLayout->addWidget(nodeBar);
 
     _imp->model = new SceneGraphModel(this);
     _imp->model->setReadsOnWorker(true);

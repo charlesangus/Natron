@@ -36,12 +36,14 @@
 #include <QtGui/QResizeEvent>
 #include <QtGui/QTextDocument>
 #include <QtGui/QTextDocumentFragment>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QFrame>
+#include <QtWidgets/QLayout>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QPushButton>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QVBoxLayout>
-#include <QtWidgets/QWidgetAction>
 
 #include "Engine/AppManager.h"
 #include "Gui/GuiDefines.h"
@@ -61,8 +63,83 @@ boundedHint(const QWidget* w)
     return hint.expandedTo(w->minimumSize()).boundedTo(w->maximumSize());
 }
 
+int
+alongOf(const QSize& size,
+        Qt::Orientation orientation)
+{
+    return orientation == Qt::Horizontal ? size.width() : size.height();
+}
+
+QSizePolicy::Policy
+policyAlong(const QWidget* w,
+            Qt::Orientation orientation)
+{
+    return orientation == Qt::Horizontal ? w->sizePolicy().horizontalPolicy() : w->sizePolicy().verticalPolicy();
+}
+
+// What a QBoxLayout takes for the minimum of w along orientation (qSmartMinSize).
+int
+smartMinimum(const QWidget* w,
+             Qt::Orientation orientation)
+{
+    const int set = alongOf(w->minimumSize(), orientation);
+    if (set > 0) {
+        return set;
+    }
+    const QSizePolicy::Policy policy = policyAlong(w, orientation);
+    if (policy == QSizePolicy::Ignored) {
+        return 0;
+    }
+    const int minimumHint = std::max(0, alongOf(w->minimumSizeHint(), orientation));
+    const int value = (policy & QSizePolicy::ShrinkFlag) ? minimumHint : std::max(minimumHint, alongOf(w->sizeHint(), orientation));
+
+    return std::max(0, std::min(value, alongOf(w->maximumSize(), orientation)));
+}
+
+// What a QBoxLayout takes for the size hint of w along orientation (QWidgetItem::sizeHint).
+int
+smartHint(const QWidget* w,
+          Qt::Orientation orientation)
+{
+    if (policyAlong(w, orientation) == QSizePolicy::Ignored) {
+        return smartMinimum(w, orientation);
+    }
+    const int raw = std::max(alongOf(w->sizeHint(), orientation), alongOf(w->minimumSizeHint(), orientation));
+    const int bounded = std::min(std::max(0, raw), alongOf(w->maximumSize(), orientation));
+
+    return std::max(bounded, smartMinimum(w, orientation));
+}
+
+// What a QBoxLayout takes for the maximum of w along orientation (qSmartMaxSize).
+int
+smartMaximum(const QWidget* w,
+             Qt::Orientation orientation)
+{
+    const int set = alongOf(w->maximumSize(), orientation);
+    if (set == QWIDGETSIZE_MAX && !(policyAlong(w, orientation) & QSizePolicy::GrowFlag)) {
+        return smartHint(w, orientation);
+    }
+
+    return std::max(set, smartMinimum(w, orientation));
+}
+
+// QLayoutEngine's fixed point, so that shares round as a QBoxLayout rounds them.
+typedef qint64 Fixed64;
+
+Fixed64
+toFixed(int i)
+{
+    return (Fixed64)i * 256;
+}
+
+int
+fixedRound(Fixed64 i)
+{
+    return (i % 256 < 128) ? int(i / 256) : int(1 + i / 256);
+}
+
 QString
-labelOf(const QToolButton* button)
+labelOf(const QAbstractButton* button)
 {
     if (!button->text().isEmpty()) {
         return button->text();
@@ -112,6 +189,7 @@ OverflowBar::OverflowBar(Qt::Orientation orientation,
     , _overflowMenu(0)
     , _hidden()
     , _relayingOut(false)
+    , _centresAcross(true)
 {
     _overflowMenu = new QMenu(this);
     _overflowMenu->setObjectName(QString::fromUtf8("overflowMenu"));
@@ -181,15 +259,18 @@ OverflowBar::addActionButton(QAction* action)
 }
 
 void
-OverflowBar::addButton(QToolButton* button)
+OverflowBar::addButton(QAbstractButton* button,
+                       const QString& label)
 {
     button->setParent(this);
     Entry entry;
     entry.kind = eEntryKindButton;
     entry.widget = button;
-    if (button->defaultAction()) {
-        entry.action = button->defaultAction();
-        watchVisibility(button->defaultAction());
+    entry.label = label;
+    QToolButton* tool = qobject_cast<QToolButton*>(button);
+    if (tool && tool->defaultAction()) {
+        entry.action = tool->defaultAction();
+        watchVisibility(tool->defaultAction());
     }
     appendEntry(entry);
 }
@@ -217,8 +298,17 @@ OverflowBar::addStretch()
 }
 
 void
+OverflowBar::addSpacing(int size)
+{
+    Entry entry;
+    entry.kind = eEntryKindSpacing;
+    entry.gap = std::max(0, size);
+    appendEntry(entry);
+}
+
+void
 OverflowBar::addWidget(QWidget* widget,
-                       QWidgetAction* standIn)
+                       QAction* standIn)
 {
     widget->setParent(this);
     Entry entry;
@@ -230,6 +320,21 @@ OverflowBar::addWidget(QWidget* widget,
         watchVisibility(standIn);
     }
     appendEntry(entry);
+}
+
+void
+OverflowBar::setOverflowButtonSize(const QSize& size)
+{
+    _overflowButton->setFixedSize(size);
+    updateGeometry();
+    relayout();
+}
+
+void
+OverflowBar::setCentresAcross(bool centres)
+{
+    _centresAcross = centres;
+    relayout();
 }
 
 QToolButton*
@@ -347,7 +452,7 @@ OverflowBar::watchVisibility(QAction* action)
 bool
 OverflowBar::isPresent(const Entry& entry) const
 {
-    if (entry.kind == eEntryKindStretch) {
+    if (entry.kind == eEntryKindStretch || entry.kind == eEntryKindSpacing) {
         return true;
     }
     if (!entry.widget) {
@@ -363,23 +468,207 @@ OverflowBar::isPresent(const Entry& entry) const
 int
 OverflowBar::lengthOf(const Entry& entry) const
 {
+    if (entry.kind == eEntryKindSpacing) {
+        return entry.gap;
+    }
     if (entry.kind == eEntryKindStretch || !entry.widget) {
         return 0;
     }
-    const QSize hint = boundedHint(entry.widget);
 
-    return _orientation == Qt::Horizontal ? hint.width() : hint.height();
+    return smartHint(entry.widget, _orientation);
+}
+
+int
+OverflowBar::minimumLengthOf(const Entry& entry) const
+{
+    if (entry.kind == eEntryKindSpacing) {
+        return entry.gap;
+    }
+    if (entry.kind == eEntryKindStretch || !entry.widget) {
+        return 0;
+    }
+
+    return smartMinimum(entry.widget, _orientation);
+}
+
+int
+OverflowBar::maximumLengthOf(const Entry& entry) const
+{
+    if (entry.kind == eEntryKindSpacing) {
+        return entry.gap;
+    }
+    if (entry.kind == eEntryKindStretch) {
+        return QWIDGETSIZE_MAX;
+    }
+    if (!entry.widget) {
+        return 0;
+    }
+
+    return smartMaximum(entry.widget, _orientation);
+}
+
+bool
+OverflowBar::expands(const Entry& entry) const
+{
+    if (entry.kind == eEntryKindStretch) {
+        return true;
+    }
+    if (entry.kind == eEntryKindSpacing || !entry.widget) {
+        return false;
+    }
+    const QSizePolicy::Policy policy = policyAlong(entry.widget, _orientation);
+    if (policy & QSizePolicy::ExpandFlag) {
+        return true;
+    }
+    const QLayout* layout = entry.widget->layout();
+
+    return (policy & QSizePolicy::GrowFlag) && layout && (layout->expandingDirections() & _orientation);
+}
+
+int
+OverflowBar::spacedLength(const std::vector<int>& indices,
+                          std::size_t count,
+                          bool atMinimum) const
+{
+    int length = 0;
+    bool afterItem = false;
+    for (std::size_t k = 0; k < count && k < indices.size(); ++k) {
+        const Entry& entry = _entries[indices[k]];
+        if (!(entry.kind == eEntryKindStretch || entry.kind == eEntryKindSpacing)) {
+            if (afterItem) {
+                length += _spacing;
+            }
+            afterItem = true;
+        }
+        length += atMinimum ? minimumLengthOf(entry) : lengthOf(entry);
+    }
+
+    return length;
+}
+
+std::vector<int>
+OverflowBar::distribute(const std::vector<int>& indices,
+                        std::size_t count,
+                        int space) const
+{
+    // QLayoutEngine's qGeomCalc for a chain of items of stretch 0.
+    std::vector<int> hints(count), minimums(count), maximums(count), sizes(count);
+    std::vector<bool> done(count, false);
+    int sumHint = 0;
+    int sumMinimum = 0;
+    bool anyExpands = false;
+    for (std::size_t k = 0; k < count; ++k) {
+        const Entry& entry = _entries[indices[k]];
+        minimums[k] = minimumLengthOf(entry);
+        hints[k] = std::max(lengthOf(entry), minimums[k]);
+        maximums[k] = std::max(maximumLengthOf(entry), minimums[k]);
+        sumHint += hints[k];
+        sumMinimum += minimums[k];
+        anyExpands = anyExpands || expands(entry);
+    }
+    const int available = space - (spacedLength(indices, count, false) - sumHint);
+
+    if (available >= sumHint) {
+        int left = available;
+        int undone = 0;
+        for (std::size_t k = 0; k < count; ++k) {
+            // Without an expanding entry the bar keeps what is left over at its end.
+            if (!anyExpands || !expands(_entries[indices[k]]) || maximums[k] <= hints[k]) {
+                sizes[k] = hints[k];
+                done[k] = true;
+                left -= hints[k];
+            } else {
+                ++undone;
+            }
+        }
+        bool again = undone > 0;
+        while (again) {
+            again = false;
+            const Fixed64 share = toFixed(left);
+            Fixed64 accumulated = 0;
+            for (std::size_t k = 0; k < count; ++k) {
+                if (done[k]) {
+                    continue;
+                }
+                accumulated += share / undone;
+                const int w = fixedRound(accumulated);
+                accumulated -= toFixed(w);
+                if (w < hints[k] || w > maximums[k]) {
+                    sizes[k] = w < hints[k] ? hints[k] : maximums[k];
+                    done[k] = true;
+                    left -= sizes[k];
+                    --undone;
+                    again = undone > 0;
+                    break;
+                }
+                sizes[k] = w;
+            }
+        }
+    } else if (available <= sumMinimum) {
+        sizes = minimums;
+    } else {
+        int overdraft = sumHint - available;
+        int undone = 0;
+        for (std::size_t k = 0; k < count; ++k) {
+            if (minimums[k] >= hints[k]) {
+                sizes[k] = hints[k];
+                done[k] = true;
+            } else {
+                ++undone;
+            }
+        }
+        bool again = undone > 0;
+        while (again) {
+            again = false;
+            const Fixed64 over = toFixed(overdraft);
+            Fixed64 accumulated = 0;
+            for (std::size_t k = 0; k < count; ++k) {
+                if (done[k]) {
+                    continue;
+                }
+                accumulated += over / undone;
+                const int w = fixedRound(accumulated);
+                accumulated -= toFixed(w);
+                sizes[k] = hints[k] - w;
+                if (sizes[k] < minimums[k]) {
+                    sizes[k] = minimums[k];
+                    done[k] = true;
+                    overdraft -= hints[k] - minimums[k];
+                    --undone;
+                    again = undone > 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    return sizes;
 }
 
 int
 OverflowBar::thicknessOf(const Entry& entry) const
 {
-    if (entry.kind == eEntryKindStretch || entry.kind == eEntryKindSeparator || !entry.widget) {
+    if (entry.kind == eEntryKindStretch || entry.kind == eEntryKindSpacing || entry.kind == eEntryKindSeparator || !entry.widget) {
         return 0;
     }
     const QSize hint = boundedHint(entry.widget);
 
     return _orientation == Qt::Horizontal ? hint.height() : hint.width();
+}
+
+int
+OverflowBar::placedThickness(const Entry& entry,
+                             int barThickness) const
+{
+    if (entry.kind == eEntryKindSeparator) {
+        return barThickness;
+    }
+    if (_centresAcross) {
+        return std::min(thicknessOf(entry), barThickness);
+    }
+    const Qt::Orientation across = _orientation == Qt::Horizontal ? Qt::Vertical : Qt::Horizontal;
+
+    return std::min(smartMaximum(entry.widget, across), barThickness);
 }
 
 int
@@ -393,20 +682,14 @@ OverflowBar::buttonLength() const
 int
 OverflowBar::contentLength() const
 {
-    int length = 0;
-    int count = 0;
+    std::vector<int> present;
     for (std::size_t i = 0; i < _entries.size(); ++i) {
-        if (!isPresent(_entries[i])) {
-            continue;
+        if (isPresent(_entries[i])) {
+            present.push_back((int)i);
         }
-        length += lengthOf(_entries[i]);
-        ++count;
-    }
-    if (count > 1) {
-        length += (count - 1) * _spacing;
     }
 
-    return length;
+    return spacedLength(present, present.size(), false);
 }
 
 int
@@ -438,7 +721,7 @@ OverflowBar::place(QWidget* widget,
                    int thickness,
                    int barThickness)
 {
-    const int offset = across + std::max(0, (barThickness - thickness) / 2);
+    const int offset = across + (_centresAcross ? std::max(0, (barThickness - thickness) / 2) : 0);
     if (_orientation == Qt::Horizontal) {
         widget->setGeometry(QRect(along, offset, length, thickness));
     } else {
@@ -471,18 +754,14 @@ OverflowBar::relayout()
     }
 
     std::size_t shown = present.size();
-    const bool fits = contentLength() <= available;
+    int space = available;
+    // Entries fold only once the shown ones are all at their minimum lengths, so a bar squeezes
+    // the way a box layout would before anything leaves it.
+    const bool fits = spacedLength(present, present.size(), true) <= available;
     if (!fits) {
         const int budget = available - buttonLength() - _spacing;
-        int pos = 0;
         shown = 0;
-        while (shown < present.size()) {
-            const Entry& entry = _entries[present[shown]];
-            const int need = (shown > 0 ? _spacing : 0) + lengthOf(entry);
-            if (pos + need > budget) {
-                break;
-            }
-            pos += need;
+        while (shown < present.size() && spacedLength(present, shown + 1, true) <= budget) {
             ++shown;
         }
         // An entry the menu cannot hold keeps its place, and so does everything before it.
@@ -494,45 +773,32 @@ OverflowBar::relayout()
         // A separator or a gap would only end the bar next to the overflow button.
         while (shown > 0) {
             const EntryKindEnum kind = _entries[present[shown - 1]].kind;
-            if (kind != eEntryKindSeparator && kind != eEntryKindStretch) {
+            if (kind != eEntryKindSeparator && kind != eEntryKindStretch && kind != eEntryKindSpacing) {
                 break;
             }
             --shown;
         }
+        space = std::max(0, budget);
     }
 
-    int stretchCount = 0;
-    for (std::size_t k = 0; k < shown; ++k) {
-        if (_entries[present[k]].kind == eEntryKindStretch) {
-            ++stretchCount;
-        }
-    }
-    int extra = 0;
-    if (fits && stretchCount > 0) {
-        extra = std::max(0, available - contentLength());
-    }
-
+    const std::vector<int> sizes = distribute(present, shown, space);
     int pos = start;
-    int stretchesSeen = 0;
+    bool afterItem = false;
     for (std::size_t k = 0; k < shown; ++k) {
         Entry& entry = _entries[present[k]];
-        if (k > 0) {
-            pos += _spacing;
-        }
-        if (entry.kind == eEntryKindStretch) {
-            ++stretchesSeen;
-            // The last stretch takes the remainder of the division.
-            const int share = stretchesSeen == stretchCount ? extra - (extra / stretchCount) * (stretchCount - 1) : extra / stretchCount;
-            pos += share;
+        if ((entry.kind == eEntryKindStretch || entry.kind == eEntryKindSpacing)) {
+            pos += sizes[k];
             continue;
         }
-        const int length = lengthOf(entry);
-        const int thickness = entry.kind == eEntryKindSeparator ? barThickness : std::min(thicknessOf(entry), barThickness);
-        place(entry.widget, pos, length, across, thickness, barThickness);
+        if (afterItem) {
+            pos += _spacing;
+        }
+        afterItem = true;
+        place(entry.widget, pos, sizes[k], across, placedThickness(entry, barThickness), barThickness);
         if (entry.widget->isHidden()) {
             entry.widget->show();
         }
-        pos += length;
+        pos += sizes[k];
     }
 
     std::vector<int> hidden;
@@ -541,7 +807,7 @@ OverflowBar::relayout()
         if (entry.widget && !entry.widget->isHidden()) {
             entry.widget->hide();
         }
-        if (entry.kind != eEntryKindStretch) {
+        if (entry.kind != eEntryKindStretch && entry.kind != eEntryKindSpacing) {
             hidden.push_back(present[k]);
         }
     }
@@ -594,25 +860,29 @@ OverflowBar::rebuildMenu()
                 _overflowMenu->addAction(entry.action);
                 break;
             }
-            QToolButton* button = qobject_cast<QToolButton*>(entry.widget.data());
+            QAbstractButton* button = qobject_cast<QAbstractButton*>(entry.widget.data());
             if (!button) {
                 break;
             }
-            if (button->defaultAction()) {
-                _overflowMenu->addAction(button->defaultAction());
-            } else if (button->menu()) {
-                QAction* item = new QAction(button->icon(), labelOf(button), _overflowMenu);
+            QToolButton* tool = qobject_cast<QToolButton*>(button);
+            QPushButton* push = qobject_cast<QPushButton*>(button);
+            QMenu* menu = tool ? tool->menu() : (push ? push->menu() : 0);
+            const QString label = entry.label.isEmpty() ? labelOf(button) : entry.label;
+            if (tool && tool->defaultAction()) {
+                _overflowMenu->addAction(tool->defaultAction());
+            } else if (menu) {
+                QAction* item = new QAction(button->icon(), label, _overflowMenu);
                 item->setToolTip(button->toolTip());
                 item->setEnabled(button->isEnabled());
-                item->setMenu(button->menu());
+                item->setMenu(menu);
                 _overflowMenu->addAction(item);
             } else {
-                QAction* item = new QAction(button->icon(), labelOf(button), _overflowMenu);
+                QAction* item = new QAction(button->icon(), label, _overflowMenu);
                 item->setToolTip(button->toolTip());
                 item->setCheckable(button->isCheckable());
                 item->setChecked(button->isChecked());
                 item->setEnabled(button->isEnabled());
-                QPointer<QToolButton> target(button);
+                QPointer<QAbstractButton> target(button);
                 QObject::connect(item, &QAction::triggered, button, [target]() {
                     if (target) {
                         target->click();
@@ -623,6 +893,7 @@ OverflowBar::rebuildMenu()
             break;
         }
         case eEntryKindStretch:
+        case eEntryKindSpacing:
             break;
         }
     }
@@ -631,6 +902,39 @@ OverflowBar::rebuildMenu()
         _overflowMenu->removeAction(listed.back());
         delete listed.back();
     }
+}
+
+QAction*
+makeChoiceStandIn(const QString& label,
+                  const std::function<QStringList()>& items,
+                  const std::function<int()>& current,
+                  const std::function<void(int)>& choose,
+                  QObject* parent)
+{
+    QAction* action = new QAction(label, parent);
+    QMenu* menu = new QMenu(qobject_cast<QWidget*>(parent));
+    action->setMenu(menu);
+    if (!qobject_cast<QWidget*>(parent)) {
+        QObject::connect(action, &QObject::destroyed, menu, &QObject::deleteLater);
+    }
+    // Read when it opens, so the submenu lists what the widget holds then.
+    QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, items, current, choose]() {
+        menu->clear();
+        const QStringList texts = items ? items() : QStringList();
+        const int at = current ? current() : -1;
+        for (int i = 0; i < texts.size(); ++i) {
+            QAction* item = menu->addAction(texts[i]);
+            item->setCheckable(true);
+            item->setChecked(i == at);
+            QObject::connect(item, &QAction::triggered, menu, [choose, i]() {
+                if (choose) {
+                    choose(i);
+                }
+            });
+        }
+    });
+
+    return action;
 }
 
 ClippingRow::ClippingRow(QWidget* parent)

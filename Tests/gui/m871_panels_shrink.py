@@ -12,7 +12,9 @@ The script checks:
     progress panel, asset gallery and a histogram: docked alone into a pane carved out of the viewer's pane and
     grown to GROWN_WIDTH x GROWN_HEIGHT, the panel fills the pane; set to TARGET x TARGET px through the pane's
     splitters, the pane is at most TARGET px high and at most TARGET px wide, the panel's minimum size fits TARGET x TARGET less the header,
-    and the panel's geometry lies inside the pane (screenshot m871_<panel>_150).
+    and the panel's geometry lies inside the pane (screenshot m871_<panel>_150);
+  - the scene graph at SCENE_GRAPH_SIZE keeps its tree viewport visible with a positive height (screenshot
+    m871_sceneGraph_250x300), and at TARGET px wide its tree still shows and a header bar shows its "»" button.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -33,6 +35,8 @@ TOLERANCE = 2
 ROTO_TREE_HEIGHT = 350
 PROPERTIES_RATIO = (0.30, 0.40)
 HALF_RATIO = (0.49, 0.51)
+SCENE_GRAPH_SIZE = (250, 300)
+SCENE_GRAPH_HEADER_BARS = ("sceneGraphSourceBar", "sceneGraphFilterBar")
 
 PANELS = (
     ("properties", "#propertiesBinWrapper"),
@@ -168,6 +172,55 @@ try:
               "%s: the panel's minimum height fits %d px under the header (%d)" % (label, TARGET - header_h, min_h))
         check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
 
+    def check_scene_graph_tree(label, panel):
+        trees = [w for w in panel.findChildren(QWidget) if w.objectName() == "sceneGraphTree"]
+        check(bool(trees), "%s: the scene graph has its tree" % label)
+        if not trees:
+            return
+        viewport = trees[0].viewport()
+        report("NOTE %s tree %dx%d, viewport %dx%d" % (label, trees[0].width(), trees[0].height(),
+                                                       viewport.width(), viewport.height()))
+        check(viewport.isVisible() and viewport.height() > 0,
+              "%s: the tree viewport is visible with a positive height (%d)" % (label, viewport.height()))
+
+    def header_overflow_shown(panel):
+        shown = []
+        for bar in panel.findChildren(QWidget):
+            if bar.objectName() not in SCENE_GRAPH_HEADER_BARS:
+                continue
+            for button in bar.findChildren(QToolButton):
+                if button.objectName() == "overflowButton" and button.parentWidget() is bar and button.isVisibleTo(bar):
+                    shown.append(bar.objectName())
+        return shown
+
+    def scene_graph_squeezed(pane_name):
+        width, height = SCENE_GRAPH_SIZE
+        pane = pane_widget(pane_name)
+        require(set_pane(pane, width, height), "the test pane sits in both splitters")
+        yield ("sleep", SETTLE_MS)
+        pane = pane_widget(pane_name)
+        panel = panel_in(pane, "SceneGraphPanel")
+        require(panel is not None, "the scene graph shows at %dx%d" % (width, height))
+        label = "sceneGraph at %dx%d" % (width, height)
+        report("NOTE %s: pane %dx%d, panel %dx%d" % (label, pane.width(), pane.height(), panel.width(), panel.height()))
+        check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
+        check_scene_graph_tree(label, panel)
+        shot("m871_sceneGraph_%dx%d.png" % (width, height))
+
+        require(set_pane(pane, TARGET, height), "the test pane sits in both splitters")
+        yield ("sleep", SETTLE_MS)
+        pane = pane_widget(pane_name)
+        panel = panel_in(pane, "SceneGraphPanel")
+        require(panel is not None, "the scene graph shows at %d px wide" % TARGET)
+        label = "sceneGraph at %dx%d" % (TARGET, height)
+        report("NOTE %s: pane %dx%d, panel %dx%d" % (label, pane.width(), pane.height(), panel.width(), panel.height()))
+        check(smart_min(panel)[0] <= TARGET, "%s: the panel's minimum width fits (%d)" % (label, smart_min(panel)[0]))
+        check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
+        check_scene_graph_tree(label, panel)
+        shown = header_overflow_shown(panel)
+        check(bool(shown), "%s: a header bar shows its \u00bb button (%s)" % (label, ", ".join(shown) or "none"))
+        shot("m871_sceneGraph_%dw.png" % TARGET)
+
     def steps():
         if app.getNode("Viewer1") is None:
             require(app.createNode("Viewer") is not None, "create a Viewer")
@@ -264,6 +317,9 @@ try:
             report("NOTE %s grown: pane %dx%d, panel %dx%d" % (script_name, pane.width(), pane.height(),
                                                                panel.width(), panel.height()))
             check(fills(panel, pane), "%s fills the grown pane below the header" % script_name)
+            panel = None
+            if script_name == "sceneGraph":
+                yield from scene_graph_squeezed(lower_name)
             require(set_pane(pane, TARGET, TARGET), "the test pane sits in both splitters")
             yield ("sleep", SETTLE_MS)
             pane = pane_widget(lower_name)

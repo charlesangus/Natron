@@ -165,11 +165,8 @@ ViewerTab::updateViewsMenu(const std::vector<std::string>& viewNames)
         _imp->viewsComboBox->addItem( QString::fromUtf8( viewNames[i].c_str() ) );
     }
 
-
-    if (viewNames.size() == 1) {
-        _imp->viewsComboBox->hide();
-    } else {
-        _imp->viewsComboBox->show();
+    if (_imp->viewsComboStandIn) {
+        _imp->viewsComboStandIn->setVisible(viewNames.size() != 1);
     }
     refreshViewsMenuFromKnob();
     getGui()->updateViewsActions( viewNames.size() );

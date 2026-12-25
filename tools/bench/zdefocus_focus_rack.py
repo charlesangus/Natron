@@ -39,7 +39,8 @@
 #       --lens traced --label branch-traced --out-dir build/bench/zd4k-branch-traced
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
-# in <out-dir>/lens-table.log and the renderer's output in <out-dir>/renderer.log. The AppImage
+# in <out-dir>/lens-table.log, ZDefocus's per-render counts and times in <out-dir>/zdefocus-stats.log
+# and the renderer's output in <out-dir>/renderer.log. The AppImage
 # runs with --appimage-extract-and-run (the host has no FUSE) and LD_LIBRARY_PATH removed, since a
 # host Qt on that path shadows the one inside.
 #
@@ -54,6 +55,9 @@
 #   BENCH_RENDER_DIR  absolute existing directory for the EXRs, each removed after its frame
 #   BENCH_OUT         JSON-lines file the results are appended to (default none)
 #   NATRON_LENS_TABLE_LOG  the file LensTableCache appends one line per table bake to
+#   NATRON_ZDEFOCUS_STATS  the file ZDefocus appends one line per render to: "zdefocus device=cpu"
+#                          or "device=gpu" then key=value fields (slices, kernels, runs, build and
+#                          gather times, and on the GPU the reason for any fallback to the CPU)
 
 import argparse
 import json
@@ -127,8 +131,9 @@ def launch():
     render_dir = os.path.join(out, "render")
     os.makedirs(render_dir, exist_ok=True)
     bake_log = os.path.join(out, "lens-table.log")
+    stats_log = os.path.join(out, "zdefocus-stats.log")
     results = os.path.join(out, "results.jsonl")
-    for path in (bake_log, results):
+    for path in (bake_log, stats_log, results):
         open(path, "w").close()
 
     natron = os.path.abspath(args.natron)
@@ -147,6 +152,7 @@ def launch():
         "BENCH_RENDER_DIR": render_dir,
         "BENCH_OUT": results,
         "NATRON_LENS_TABLE_LOG": bake_log,
+        "NATRON_ZDEFOCUS_STATS": stats_log,
         # The disk tier outlives the process, so a CPU run after a GPU run of the same scene would
         # otherwise restore the GPU run's frames instead of rendering them. The RAM cache dies with
         # the process and every frame of a run has its own focal plane, so it never serves one.
@@ -266,6 +272,39 @@ def bake_lines(path, offset):
         return [line for line in text.splitlines() if line.strip()], f.tell()
 
 
+def zdefocus_stats(lines):
+    """The ZDefocus stats lines of one frame summed: counts and times add, maxima take the largest,
+    and the GPU's fallbacks are listed by reason."""
+    total = {"renders": 0, "devices": [], "fallbacks": []}
+    counted = ("kernels", "runs", "sampled")
+    added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms")
+    largest = ("slices", "used", "max_kernel_runs", "max_slice_runs", "estimate_bytes", "limit_bytes", "threads")
+    for line in lines:
+        if not line.startswith("zdefocus "):
+            continue
+        fields = dict(f.split("=", 1) for f in line.split()[1:] if "=" in f)
+        total["renders"] += 1
+        device = fields.get("device", "?")
+        if device not in total["devices"]:
+            total["devices"].append(device)
+        if fields.get("fallback", "none") != "none":
+            total["fallbacks"].append(fields["fallback"])
+        if fields.get("cancelled") == "1":
+            total["fallbacks"].append("cpu-cancelled")
+        if "lens" in fields:
+            total["lens"] = fields["lens"]
+        for key in counted:
+            if key in fields:
+                total[key] = total.get(key, 0) + int(fields[key])
+        for key in added:
+            if key in fields:
+                total[key] = round(total.get(key, 0) + float(fields[key]), 3)
+        for key in largest:
+            if key in fields:
+                total[key] = max(total.get(key, 0), int(fields[key]))
+    return total
+
+
 def bench():
     preset_name = os.environ.get("BENCH_PRESET", "rack")
     preset = PRESETS[preset_name]
@@ -281,10 +320,14 @@ def bench():
     render_dir = os.environ.get("BENCH_RENDER_DIR", "")
     out = os.environ.get("BENCH_OUT", "")
     bake_log = os.environ.get("NATRON_LENS_TABLE_LOG", "")
+    stats_log = os.environ.get("NATRON_ZDEFOCUS_STATS", "")
     if not os.path.isabs(render_dir) or not os.path.isdir(render_dir):
         raise RuntimeError("BENCH_RENDER_DIR must be an absolute existing directory, got %r" % render_dir)
     if not bake_log:
         log("NATRON_LENS_TABLE_LOG is not set: no bake times")
+    if not stats_log or stats_log == "1":
+        log("NATRON_ZDEFOCUS_STATS is not a file: no ZDefocus stats in the results")
+        stats_log = ""
 
     def result(**fields):
         fields.update({"preset": preset_name, "label": label, "frames": frames, "quality": quality,
@@ -327,6 +370,7 @@ def bench():
         compression.set("none")
 
     offset = 0
+    stats_offset = 0
     renders, bakes_total = [], []
     any_gpu = False
     started = time.time()
@@ -350,14 +394,19 @@ def bench():
             bake_ms += float(m.group(1))
             on_gpu = on_gpu or m.group(2) == "1"
             failed += 0 if m.group(3) == "1" else 1
+        stat_lines, stats_offset = bake_lines(stats_log, stats_offset)
+        stats = zdefocus_stats(stat_lines)
         any_gpu = any_gpu or on_gpu
         done += 1
         renders.append(render_ms)
         bakes_total.append(bake_ms)
         log("frame %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, gpu %s)" %
             (frame, focal.getValueAtTime(frame), render_ms, bake_ms, len(lines), on_gpu))
+        if stats["renders"]:
+            log("frame %d zdefocus: %s" % (frame, " ".join("%s=%s" % (k, ",".join(v) if isinstance(v, list) else v)
+                                                           for k, v in sorted(stats.items()))))
         result(frame=frame, focus_m=round(focal.getValueAtTime(frame), 6), render_ms=round(render_ms, 3),
-               bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed)
+               bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed, zdefocus=stats)
     elapsed = time.time() - started
     fps = done / elapsed if elapsed > 0 else 0.0
     ordered = sorted(bakes_total)

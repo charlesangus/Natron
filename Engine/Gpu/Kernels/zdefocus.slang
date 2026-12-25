@@ -83,6 +83,8 @@ struct ZDefocusParams
     uint outHeight;
     // The composite's: the first output row of the band it gathers.
     uint dstOffset;
+    // The composite's: the first output column of the band it gathers, as it writes no output
+    // image and the push constants are at Vulkan's guaranteed 128 bytes.
     uint dstStride;
     uint depthOffset;
     uint depthStride;
@@ -1671,21 +1673,22 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
 // each channel group's on its own, added to its occlusion group; when the group closes, the group
 // laid over what the groups behind it left. With kSharp the layer is its weighted colours, as with
 // kLens is that of each group the slice leaves sharp. A slice no pixel falls in adds nothing. It
-// runs over a band of output rows from dstOffset, so that a wide gather ends a command buffer
-// between bands.
+// runs over a band of output rows from dstOffset and columns from dstStride, so that a wide gather
+// ends a command buffer between bands.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
 {
+    const uint ox = tid.x + params.dstStride;
     const uint oy = tid.y + params.dstOffset;
-    if (tid.x >= params.outWidth || oy >= params.outHeight || !sliceUsed(params.slice))
+    if (ox >= params.outWidth || oy >= params.outHeight || !sliceUsed(params.slice))
         return;
     const uint n = params.channels;
     const uint groups = groupCount();
-    const uint outPixel = (oy * params.outWidth + tid.x) * (n + groups);
+    const uint outPixel = (oy * params.outWidth + ox) * (n + groups);
     const uint acc = params.accOffset + outPixel;
     const uint sum = metaBuf[kMetaGroupAcc] + outPixel;
-    const int x = params.outX1 + int(tid.x) - params.domX1;
+    const int x = params.outX1 + int(ox) - params.domX1;
     const int y = params.outY1 + int(oy) - params.domY1;
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
@@ -1705,7 +1708,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
         } else if ((params.flags & kLens) != 0u) {
             const uint columns = metaBuf[params.runOffset];
             const uint rows = metaBuf[params.runOffset + 1];
-            const uint col = (columns > 1u) ? metaBuf[metaBuf[params.runOffset + 2] + tid.x] : 0u;
+            const uint col = (columns > 1u) ? metaBuf[metaBuf[params.runOffset + 2] + ox] : 0u;
             const uint row = (rows > 1u) ? metaBuf[metaBuf[params.runOffset + 3] + oy] : 0u;
             for (uint g = 0; g < 4; ++g) {
                 uint mask = 0u;
@@ -1722,7 +1725,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 if (blurs)
                     gathers = tileNeeded(g, x, y);
                 if (gathers && (params.flags & kBlend) != 0u) {
-                    blendGatherRuns(g, mask | (1u << n), tid.x, oy, x, y, partColours, partWeights);
+                    blendGatherRuns(g, mask | (1u << n), ox, oy, x, y, partColours, partWeights);
                 } else if (gathers) {
                     const uint entry = params.runOffset + kGridHeaderWords + 2 * ((g * rows + row) * columns + col);
                     gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);

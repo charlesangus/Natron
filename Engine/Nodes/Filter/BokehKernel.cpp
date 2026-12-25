@@ -30,6 +30,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <utility>
 
@@ -1487,18 +1488,35 @@ struct WeightMoments {
     double spread = 0.;
 };
 
+// Weights held as rows of a window at offsets (ox + i, oy + j) from the kernel's centre. The
+// rounding only works inside the box of a kernel's nonzero weights: a weight outside it adds nothing
+// to a sum, and the box's weights are taken in the order of the whole window's, so that every sum
+// below comes out to the same bits as over the whole window.
+struct WeightWindow {
+    const float* data = nullptr;
+    int stride = 0;
+    int columns = 0;
+    int rows = 0;
+    int ox = 0;
+    int oy = 0;
+
+    const float* row(int j) const
+    {
+        return data + (std::size_t)j * stride;
+    }
+};
+
 WeightMoments
-weightMoments(const std::vector<float>& weights,
-              int haloX,
-              int haloY)
+weightMoments(const WeightWindow& weights)
 {
-    const int w = 2 * haloX + 1;
     double sum = 0., mx = 0., my = 0., mrr = 0.;
 
-    for (int dy = -haloY; dy <= haloY; ++dy) {
-        const float* row = &weights[(std::size_t)(dy + haloY) * w];
-        for (int dx = -haloX; dx <= haloX; ++dx) {
-            const double v = row[dx + haloX];
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        const int dy = weights.oy + j;
+        for (int i = 0; i < weights.columns; ++i) {
+            const double v = row[i];
+            const int dx = weights.ox + i;
             sum += v;
             mx += v * dx;
             my += v * dy;
@@ -1516,40 +1534,47 @@ weightMoments(const std::vector<float>& weights,
 }
 
 // The angular harmonics m = 2 .. kTracedHarmonics of weights about (cx, cy), of the weights
-// normalised to sum to 1: h[m] sums w z^m, reach[m] sums w |z|^m.
+// normalised to sum to 1: h[m] sums w z^m, reach[m] sums w |z|^m, when withReach.
 struct WeightHarmonics {
     std::complex<double> h[kTracedHarmonics + 1];
     double reach[kTracedHarmonics + 1] = {};
 };
 
 WeightHarmonics
-weightHarmonics(const std::vector<float>& weights,
-                int haloX,
-                int haloY,
+weightHarmonics(const WeightWindow& weights,
                 double cx,
-                double cy)
+                double cy,
+                bool withReach)
 {
-    const int w = 2 * haloX + 1;
     WeightHarmonics out;
     double sum = 0.;
 
-    for (int dy = -haloY; dy <= haloY; ++dy) {
-        const float* row = &weights[(std::size_t)(dy + haloY) * w];
-        for (int dx = -haloX; dx <= haloX; ++dx) {
-            const double v = row[dx + haloX];
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        const int dy = weights.oy + j;
+        for (int i = 0; i < weights.columns; ++i) {
+            const double v = row[i];
             if (v == 0.) {
                 continue;
             }
+            const int dx = weights.ox + i;
             sum += v;
             const std::complex<double> z((double)dx - cx, (double)dy - cy);
-            const double r = std::abs(z);
             std::complex<double> zm = z;
-            double rm = r;
-            for (int m = 2; m <= kTracedHarmonics; ++m) {
-                zm *= z;
-                rm *= r;
-                out.h[m] += v * zm;
-                out.reach[m] += v * rm;
+            if (withReach) {
+                const double r = std::abs(z);
+                double rm = r;
+                for (int m = 2; m <= kTracedHarmonics; ++m) {
+                    zm *= z;
+                    rm *= r;
+                    out.h[m] += v * zm;
+                    out.reach[m] += v * rm;
+                }
+            } else {
+                for (int m = 2; m <= kTracedHarmonics; ++m) {
+                    zm *= z;
+                    out.h[m] += v * zm;
+                }
             }
         }
     }
@@ -1563,17 +1588,17 @@ weightHarmonics(const std::vector<float>& weights,
     return out;
 }
 
-// The runs BokehKernel::runs() would give for weights in rows of width.
+// The runs BokehKernel::runs() would give for the weights, none of them in the window's margin.
 std::size_t
-runCount(const std::vector<float>& weights,
-         int width)
+runCount(const WeightWindow& weights)
 {
     std::size_t n = 0;
 
-    for (std::size_t start = 0; start + width <= weights.size(); start += width) {
-        for (int k = 0; k < width; ++k) {
-            const float v = weights[start + k];
-            if ((v != 0.f) && ((k == 0) || (v != weights[start + k - 1]))) {
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        for (int k = 0; k < weights.columns; ++k) {
+            const float v = row[k];
+            if ((v != 0.f) && ((k == 0) || (v != row[k - 1]))) {
                 ++n;
             }
         }
@@ -1582,31 +1607,61 @@ runCount(const std::vector<float>& weights,
     return n;
 }
 
+// The octave of weight w under peak, as octaveRounded() steps it before clamping.
+int
+weightOctave(float peak,
+             float w)
+{
+    return std::ilogb((double)peak / (double)w);
+}
+
 // Each weight rounded to steps steps per octave below peak, the octave of weights more than octaves
 // octaves under it taking the steps of the last. No step is coarser than linear's: the moments the
 // choice checks see a spot's shape only to its sixth harmonic, and a few steps across its bright
 // octaves band a lobed or elliptical spot into contours the grid squares off.
 std::vector<float>
-octaveRounded(const std::vector<float>& weights,
+octaveRounded(const WeightWindow& weights,
               float peak,
               int steps,
               int octaves,
               int linear)
 {
-    std::vector<float> out(weights.size(), 0.f);
+    std::vector<float> out((std::size_t)weights.columns * weights.rows, 0.f);
     const double linearStep = (double)peak / linear;
 
-    for (std::size_t i = 0; i < weights.size(); ++i) {
-        const float w = weights[i];
-        if (!(w > 0.f)) {
-            continue;
+    for (int j = 0; j < weights.rows; ++j) {
+        const float* row = weights.row(j);
+        float* dst = &out[(std::size_t)j * weights.columns];
+        for (int i = 0; i < weights.columns; ++i) {
+            const float w = row[i];
+            if (!(w > 0.f)) {
+                continue;
+            }
+            const int octave = std::clamp(weightOctave(peak, w), 0, octaves);
+            const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
+            dst[i] = (float)(std::round(w / step) * step);
         }
-        const int octave = std::clamp(std::ilogb((double)peak / (double)w), 0, octaves);
-        const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
-        out[i] = (float)(std::round(w / step) * step);
     }
 
     return out;
+}
+
+bool
+normaliseWeights(std::vector<float>* weights)
+{
+    double sum = 0.;
+
+    for (float w : *weights) {
+        sum += w;
+    }
+    if (!(sum > 0.) || !std::isfinite(sum)) {
+        return false;
+    }
+    for (float& w : *weights) {
+        w = (float)(w / sum);
+    }
+
+    return true;
 }
 } // anonymous namespace
 
@@ -1616,20 +1671,73 @@ BokehKernel::tracedQuantised() const
     if (isIdentity()) {
         return *this;
     }
+    const int w = width();
+    const int h = 2 * _haloY + 1;
     float peak = 0.f;
-    for (float w : _weights) {
-        peak = std::max(peak, w);
+    int x0 = w;
+    int x1 = -1;
+    int y0 = h;
+    int y1 = -1;
+    for (int y = 0; y < h; ++y) {
+        const float* row = &_weights[(std::size_t)y * w];
+        for (int x = 0; x < w; ++x) {
+            const float v = row[x];
+            peak = std::max(peak, v);
+            if (v != 0.f) {
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+        }
     }
     if (!(peak > 0.f)) {
         return *this;
     }
-    const int w = width();
-    const WeightMoments exact = weightMoments(_weights, _haloX, _haloY);
+    WeightWindow box;
+    box.data = &_weights[(std::size_t)y0 * w + x0];
+    box.stride = w;
+    box.columns = x1 - x0 + 1;
+    box.rows = y1 - y0 + 1;
+    box.ox = x0 - _haloX;
+    box.oy = y0 - _haloY;
+    const auto boxOf = [&box](const std::vector<float>& weights) {
+        WeightWindow out = box;
+        out.data = weights.data();
+        out.stride = box.columns;
+
+        return out;
+    };
+
+    // Past the deepest octave of the weights a longer ladder of octaves rounds them the same way, so
+    // the candidates after the first that reaches it repeat it and cannot change the choice.
+    int deepest = 0;
+    for (int j = 0; j < box.rows; ++j) {
+        const float* row = box.row(j);
+        for (int i = 0; i < box.columns; ++i) {
+            if (row[i] > 0.f) {
+                deepest = std::max(deepest, std::clamp(weightOctave(peak, row[i]), 0, kTracedOctaves[std::size(kTracedOctaves) - 1]));
+            }
+        }
+    }
+    int ladders = 0;
+    while (ladders < (int)std::size(kTracedOctaves)) {
+        if (kTracedOctaves[ladders++] >= deepest) {
+            break;
+        }
+    }
+
+    const WeightMoments exact = weightMoments(box);
     const double shiftTolerance = kTracedShiftKept * std::hypot(exact.x, exact.y) + kTracedShiftFloorPx;
     const double spreadTolerance = kTracedSpreadKept * exact.spread;
-    const WeightHarmonics exactShape = weightHarmonics(_weights, _haloX, _haloY, exact.x, exact.y);
-    const auto keepsShape = [this, &exact, &exactShape](const std::vector<float>& weights) {
-        const WeightHarmonics shape = weightHarmonics(weights, _haloX, _haloY, exact.x, exact.y);
+    const WeightHarmonics exactShape = weightHarmonics(box, exact.x, exact.y, true);
+    const auto keeps = [&](const std::vector<float>& weights) {
+        const WeightWindow window = boxOf(weights);
+        const WeightMoments m = weightMoments(window);
+        if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance)) {
+            return false;
+        }
+        const WeightHarmonics shape = weightHarmonics(window, exact.x, exact.y, false);
         for (int m = 2; m <= kTracedHarmonics; ++m) {
             if (std::abs(shape.h[m] - exactShape.h[m]) > kTracedShapeKept * exactShape.reach[m]) {
                 return false;
@@ -1638,28 +1746,67 @@ BokehKernel::tracedQuantised() const
 
         return true;
     };
-    BokehKernel best = *this;
-    std::size_t bestRuns = runCount(_weights, w);
+
+    struct Candidate {
+        bool made = false;
+        bool normalised = false;
+        std::vector<float> weights;
+        std::size_t runs = 0;
+    };
+    std::vector<float> best;
+    std::size_t bestRuns = runCount(box);
     for (const int steps : kTracedStepsPerOctave) {
-        for (const int octaves : kTracedOctaves) {
-            BokehKernel kernel(_haloX, _haloY, octaveRounded(_weights, peak, steps, octaves, kTextureLevels));
-            if (!kernel.normalise()) {
+        Candidate candidates[std::size(kTracedOctaves)];
+        const auto make = [&](int i) -> const Candidate& {
+            Candidate& c = candidates[i];
+            if (!c.made) {
+                c.made = true;
+                c.weights = octaveRounded(box, peak, steps, kTracedOctaves[i], kTextureLevels);
+                c.normalised = normaliseWeights(&c.weights);
+                if (c.normalised) {
+                    c.runs = runCount(boxOf(c.weights));
+                }
+            }
+
+            return c;
+        };
+        // The first candidate of a ladder that keeps the shape ends it, and is chosen only with fewer
+        // runs than the best so far: one with no fewer matters only as the end of the ladder, which
+        // needs its checks only while a later candidate could still be chosen.
+        for (int i = 0; i < ladders; ++i) {
+            const Candidate& c = make(i);
+            if (!c.normalised) {
                 continue;
             }
-            const WeightMoments m = weightMoments(kernel._weights, _haloX, _haloY);
-            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance) || !keepsShape(kernel._weights)) {
+            if (c.runs >= bestRuns) {
+                bool later = false;
+                for (int j = i + 1; (j < ladders) && !later; ++j) {
+                    const Candidate& next = make(j);
+                    later = next.normalised && (next.runs < bestRuns);
+                }
+                if (!later) {
+                    break;
+                }
+            }
+            if (!keeps(c.weights)) {
                 continue;
             }
-            const std::size_t runs = runCount(kernel._weights, w);
-            if (runs < bestRuns) {
-                best = std::move(kernel);
-                bestRuns = runs;
+            if (c.runs < bestRuns) {
+                best = std::move(candidates[i].weights);
+                bestRuns = c.runs;
             }
             break;
         }
     }
+    if (best.empty()) {
+        return *this;
+    }
+    std::vector<float> out(_weights.size(), 0.f);
+    for (int j = 0; j < box.rows; ++j) {
+        std::copy(&best[(std::size_t)j * box.columns], &best[(std::size_t)j * box.columns] + box.columns, &out[(std::size_t)(y0 + j) * w + x0]);
+    }
 
-    return best;
+    return BokehKernel(_haloX, _haloY, std::move(out));
 }
 
 BokehKernel

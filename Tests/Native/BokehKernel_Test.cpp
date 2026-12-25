@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdio>
 #include <limits>
@@ -1957,4 +1958,265 @@ TEST(BokehKernel, TracedQuantisationKeepsTheCentroidAndSpread)
                     c.spread / e.spread - 1., gatheredRuns, coarseRuns, BokehKernel::kTextureLevels,
                     coarseRuns ? (double)gatheredRuns / (double)coarseRuns : 0., exact.runs().size());
     }
+}
+
+namespace {
+// tracedQuantised() as a plain search over every candidate on the whole window, the choice the
+// faster search must make for every kernel.
+struct ReferenceMoments {
+    double x = 0.;
+    double y = 0.;
+    double spread = 0.;
+};
+
+ReferenceMoments
+referenceMoments(const std::vector<float>& weights,
+                 int haloX,
+                 int haloY)
+{
+    const int w = 2 * haloX + 1;
+    double sum = 0., mx = 0., my = 0., mrr = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            sum += v;
+            mx += v * dx;
+            my += v * dy;
+            mrr += v * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    ReferenceMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mrr / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+constexpr int kReferenceHarmonics = 6;
+
+struct ReferenceHarmonics {
+    std::complex<double> h[kReferenceHarmonics + 1];
+    double reach[kReferenceHarmonics + 1] = {};
+};
+
+ReferenceHarmonics
+referenceHarmonics(const std::vector<float>& weights,
+                   int haloX,
+                   int haloY,
+                   double cx,
+                   double cy)
+{
+    const int w = 2 * haloX + 1;
+    ReferenceHarmonics out;
+    double sum = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            if (v == 0.) {
+                continue;
+            }
+            sum += v;
+            const std::complex<double> z((double)dx - cx, (double)dy - cy);
+            const double r = std::abs(z);
+            std::complex<double> zm = z;
+            double rm = r;
+            for (int m = 2; m <= kReferenceHarmonics; ++m) {
+                zm *= z;
+                rm *= r;
+                out.h[m] += v * zm;
+                out.reach[m] += v * rm;
+            }
+        }
+    }
+    if (sum > 0.) {
+        for (int m = 2; m <= kReferenceHarmonics; ++m) {
+            out.h[m] /= sum;
+            out.reach[m] /= sum;
+        }
+    }
+
+    return out;
+}
+
+std::size_t
+referenceRunCount(const std::vector<float>& weights,
+                  int width)
+{
+    std::size_t n = 0;
+
+    for (std::size_t start = 0; start + width <= weights.size(); start += width) {
+        for (int k = 0; k < width; ++k) {
+            const float v = weights[start + k];
+            if ((v != 0.f) && ((k == 0) || (v != weights[start + k - 1]))) {
+                ++n;
+            }
+        }
+    }
+
+    return n;
+}
+
+std::vector<float>
+referenceOctaveRounded(const std::vector<float>& weights,
+                       float peak,
+                       int steps,
+                       int octaves,
+                       int linear)
+{
+    std::vector<float> out(weights.size(), 0.f);
+    const double linearStep = (double)peak / linear;
+
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const float w = weights[i];
+        if (!(w > 0.f)) {
+            continue;
+        }
+        const int octave = std::clamp(std::ilogb((double)peak / (double)w), 0, octaves);
+        const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
+        out[i] = (float)(std::round(w / step) * step);
+    }
+
+    return out;
+}
+
+bool
+referenceNormalise(std::vector<float>* weights)
+{
+    double sum = 0.;
+
+    for (float w : *weights) {
+        sum += w;
+    }
+    if (!(sum > 0.) || !std::isfinite(sum)) {
+        return false;
+    }
+    for (float& w : *weights) {
+        w = (float)(w / sum);
+    }
+
+    return true;
+}
+
+std::vector<float>
+referenceTracedQuantised(const BokehKernel& kernel)
+{
+    const std::vector<float>& weights = kernel.weights();
+    if (kernel.isIdentity()) {
+        return weights;
+    }
+    float peak = 0.f;
+    for (float w : weights) {
+        peak = std::max(peak, w);
+    }
+    if (!(peak > 0.f)) {
+        return weights;
+    }
+    const int haloX = kernel.haloX();
+    const int haloY = kernel.haloY();
+    const int w = kernel.width();
+    const ReferenceMoments exact = referenceMoments(weights, haloX, haloY);
+    const double shiftTolerance = 0.02 * std::hypot(exact.x, exact.y) + 0.02;
+    const double spreadTolerance = 0.015 * exact.spread;
+    const ReferenceHarmonics exactShape = referenceHarmonics(weights, haloX, haloY, exact.x, exact.y);
+    const auto keepsShape = [&](const std::vector<float>& candidate) {
+        const ReferenceHarmonics shape = referenceHarmonics(candidate, haloX, haloY, exact.x, exact.y);
+        for (int m = 2; m <= kReferenceHarmonics; ++m) {
+            if (std::abs(shape.h[m] - exactShape.h[m]) > 0.01 * exactShape.reach[m]) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    std::vector<float> best = weights;
+    std::size_t bestRuns = referenceRunCount(weights, w);
+    for (const int steps : { 2, 3, 4 }) {
+        for (const int octaves : { 4, 6, 8, 10, 12, 16, 20 }) {
+            std::vector<float> candidate = referenceOctaveRounded(weights, peak, steps, octaves, BokehKernel::kTextureLevels);
+            if (!referenceNormalise(&candidate)) {
+                continue;
+            }
+            const ReferenceMoments m = referenceMoments(candidate, haloX, haloY);
+            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance) || !keepsShape(candidate)) {
+                continue;
+            }
+            const std::size_t runs = referenceRunCount(candidate, w);
+            if (runs < bestRuns) {
+                best = std::move(candidate);
+                bestRuns = runs;
+            }
+            break;
+        }
+    }
+
+    return best;
+}
+} // anonymous namespace
+
+// The rounding of traced kernels searches only the candidates that can change its choice, over the
+// box of their light: across lenses, defocus, field and size it chooses as the whole search does.
+TEST(BokehKernel, TracedQuantisationChoosesAsTheFullSearch)
+{
+    Optics::PupilTerms coma;
+    coma.coma = -0.8;
+    const std::shared_ptr<const LensTrace::LensTable> comaTable = draftDoubleGauss(coma);
+    const std::shared_ptr<const LensTrace::LensTable> phaseTable = draftDoubleGauss(rampPhase(1.));
+    const std::shared_ptr<const LensTrace::LensTable> gaussTable = doubleGauss();
+    ASSERT_TRUE(comaTable != nullptr);
+    ASSERT_TRUE(phaseTable != nullptr);
+    ASSERT_TRUE(gaussTable != nullptr);
+
+    const std::pair<const char*, const LensTrace::LensTable*> tables[] = {
+        { "pupil phase", phaseTable.get() },
+        { "coma", comaTable.get() },
+        { "double gauss", gaussTable.get() },
+    };
+    int compared = 0;
+    int rounded = 0;
+    for (const auto& table : tables) {
+        for (const double u : { -1., -0.5, -0.15, 0.3, 0.9 }) {
+            for (const double rho : { 0., 0.5, 0.8, 1. }) {
+                for (const double rInf : { 6., 20., 48. }) {
+                    for (const bool mesh : { true, false }) {
+                        std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+                        if (mesh) {
+                            table.second->lookupAtAngle(u, rho, 1, 0.3, lookup.get());
+                        } else {
+                            table.second->lookup(u, rho, 1, lookup.get());
+                        }
+                        BokehTracedParams traced;
+                        traced.fieldX = rho * std::cos(0.3);
+                        traced.fieldY = rho * std::sin(0.3);
+                        traced.beyondFocus = u > 0.;
+                        traced.radiusAtInfinityX = rInf;
+                        traced.radiusAtInfinityY = rInf;
+                        const double r = std::abs(u) * rInf;
+                        const BokehKernel exact = BokehKernel::fromTracedExact(*lookup, r, r, BokehShapeParams(), traced);
+                        const std::vector<float> expected = referenceTracedQuantised(exact);
+                        const BokehKernel chosen = exact.tracedQuantised();
+                        EXPECT_EQ(chosen.haloX(), exact.haloX()) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        EXPECT_EQ(chosen.haloY(), exact.haloY()) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        EXPECT_TRUE(chosen.weights() == expected) << table.first << " " << u << " " << rho << " " << rInf << " " << mesh;
+                        ++compared;
+                        rounded += (expected != exact.weights()) ? 1 : 0;
+                    }
+                }
+            }
+        }
+    }
+    for (const double radius : { 3., 11.5, 40. }) {
+        BokehShapeParams disc;
+        const BokehKernel exact = BokehKernel::shaped(disc, radius, radius * 0.7);
+        EXPECT_TRUE(exact.tracedQuantised().weights() == referenceTracedQuantised(exact)) << radius;
+    }
+    // The spread must reach kernels the search rounds, not only ones it keeps exact.
+    EXPECT_GT(rounded, 0);
+    std::printf("%d of %d traced kernels rounded\n", rounded, compared);
 }

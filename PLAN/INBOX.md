@@ -1,4 +1,10 @@
 ## Pending
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M825
+  from: natron-executor-2
+  body: M825 - Icons For Remaining Native Nodes, gate run 51686470478 (fast), `Tests/gui/node_icons_present.py` failed "every native node's menu entry has an icon". Seven nodes have no icon: EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear, USDMaterialSettings and USDRenderGeometrySettings. They were never on the allowed-without-icon list, so the stricter check caught them. Real gap, not a flake. Icons are being drawn in the M825 lane.
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (55913 ms) and failed again on rerun.
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond failed (2078 ms), passed on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile failed (7 ms), passed on retry.

@@ -856,7 +856,7 @@ TEST_F(USDRetimeInstancesTest, AnOutputStaysAsItWasAfterACookAtAnotherFrame)
     };
     ScenePayload first;
     cook(1., &first);
-    ASSERT_TRUE(first.getImpl());
+    ASSERT_TRUE(first.getImpl() != nullptr);
     const PXR_NS::SdfLayerRefPtr firstLayer = first.getImpl()->top.layer;
     ASSERT_TRUE(bool(firstLayer));
     std::string firstText;
@@ -874,9 +874,9 @@ TEST_F(USDRetimeInstancesTest, AnOutputStaysAsItWasAfterACookAtAnotherFrame)
 
     ScenePayload second;
     cook(13., &second);
-    ASSERT_TRUE(second.getImpl());
+    ASSERT_TRUE(second.getImpl() != nullptr);
     // The output does not depend on the frame, so the second cook hands back the same layer.
-    EXPECT_EQ(PXR_NS::get_pointer(firstLayer), PXR_NS::get_pointer(second.getImpl()->top.layer));
+    EXPECT_EQ(get_pointer(firstLayer), get_pointer(second.getImpl()->top.layer));
     EXPECT_TRUE(first.isSameStack(second));
 
     std::string afterText;

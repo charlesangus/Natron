@@ -37,7 +37,7 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
 
 ## Phase 955.2: Completion popup
 
-- [ ] M955.P2.T1 — Completion engine
+- [x] M955.P2.T1 — Completion engine (a0ff0d523b)
   - files: new `Gui/KernelCompletion.h`, `Gui/KernelCompletion.cpp`, `Gui/CMakeLists.txt`
   - approach: a pure function (no widgets) that takes the text, the cursor position, the context's catalogue data, the input attributes and parameter names, and returns the completion prefix span and a ranked candidate list (name, kind, detail). It classifies the cursor site with a small backward scan (identifier, `@`/prefixed attribute, `@opinput1_`, first string argument of a `ch*` call, inside comment/string).
   - verify: gtest table of (text with cursor marker, expected kind of site, expected first candidates): `rem|` → `removepoint`; `v@C|` → `Cd`; `ch("a|` → `amp`; `// rem|` → none; `@opinput1_|` → second-input attributes.

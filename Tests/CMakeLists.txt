@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h Native/PyroMicrosolverTestSupport.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -277,6 +277,10 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/SparseTileFieldGpu_Test.cpp
+    Gpu/PyroAdvectGpu_Test.cpp
+    Gpu/PyroPressureGpu_Test.cpp
+    Gpu/PyroProjectGpu_Test.cpp
     Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
@@ -476,6 +480,10 @@ if(NATRON_GPU)
     # Markesteijn green minima and maxima are held to.
     slang_add_kernel(raw_test_markesteijn_minmax_serial ${CMAKE_SOURCE_DIR}/Engine/Gpu/Kernels/demosaic_markesteijn.slang ENTRY markesteijn_minmax_serial)
     target_link_libraries(Tests PRIVATE raw_test_markesteijn_minmax_serial)
+    # Native/PyroMicrosolverStep_Test registers this at run time as its test microsolvers' kernel.
+    # -fp-mode precise keeps slangc from contracting a * b + c, which the C++ twin never fuses.
+    slang_add_kernel(pyro_microsolver_test_add ${CMAKE_CURRENT_SOURCE_DIR}/Gpu/kernels/pyro_microsolver_test.slang ENTRY pyro_microsolver_test_add FLAGS -fp-mode precise)
+    target_link_libraries(Tests PRIVATE pyro_microsolver_test_add)
 endif()
 # Compiler, build type and the flags that set optimisation and FMA contraction, so fast
 # (Release at -O1), release (RelWithDebInfo) and debug builds stamp distinct goldens.

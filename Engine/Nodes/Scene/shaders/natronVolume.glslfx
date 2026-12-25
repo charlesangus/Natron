@@ -10,7 +10,11 @@
 // the extinction, as the ray-marcher expects. With the emission ramp off it is
 // Emission Strength x the emission grid x Emission Color; with it on, Emission
 // Strength x the ramp's colour at the grid's value, the ramp carrying the
-// brightness as well as the hue.
+// brightness as well as the hue. With the blackbody on, the emission grid is a
+// temperature and the emission Emission Strength x the blackbody's light at it,
+// its luminance relative to a 2000 K blackbody's. The second emission, read
+// from its own grid, coloured flat or by its own ramp, and the scatter
+// emission, a flat colour scaled by its grid, are added to it.
 //
 
 -- configuration
@@ -22,7 +26,11 @@
         },
         "emissionField": {
             "default": 0.0,
-            "documentation": "The emission grid, from a field reader."
+            "documentation": "The emission grid, from a field reader; a colour from a float3 reader with useEmissionColorField on."
+        },
+        "useEmissionColorField": {
+            "default": 0.0,
+            "documentation": "Above 0.5, emissionField is a colour field and the emission is Emission Strength x its colour."
         },
         "density": {
             "default": 1.0,
@@ -59,6 +67,22 @@
         "emissionRangeMax": {
             "default": 1.0,
             "documentation": "The emission grid value at the ramp's last stop."
+        },
+        "useBlackbody": {
+            "default": 0.0,
+            "documentation": "Above 0.5, emissionField is a temperature and the emission is Emission Strength x the blackbody's light at it."
+        },
+        "blackbodyNormalize": {
+            "default": 1.0,
+            "documentation": "Above 0.5, the temperature runs from 0 at kelvinMin to 1 at kelvinMax; else it is in kelvin. Either way it is clamped to kelvinMin..kelvinMax."
+        },
+        "kelvinMin": {
+            "default": 0.0,
+            "documentation": "The kelvin of a normalized temperature of 0, and one end of the range temperatures are clamped to."
+        },
+        "kelvinMax": {
+            "default": 3000.0,
+            "documentation": "The kelvin of a normalized temperature of 1, and the other end of the range temperatures are clamped to."
         },
         "emissionRamp0": {
             "default": [1.0, 1.0, 1.0],
@@ -123,6 +147,106 @@
         "emissionRamp15": {
             "default": [1.0, 1.0, 1.0],
             "documentation": "Emission ramp stop 15 of 16, evenly spaced over the emission range."
+        },
+        "secondEmissionField": {
+            "default": 0.0,
+            "documentation": "The second emission's grid, from a field reader."
+        },
+        "secondEmissionStrength": {
+            "default": 0.0,
+            "documentation": "Multiplies the second emission grid, or with its ramp on the ramp's colour."
+        },
+        "secondEmissionColor": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "The colour of the second emission."
+        },
+        "useSecondEmissionRamp": {
+            "default": 0.0,
+            "documentation": "Above 0.5, the second emission is its ramp's colour at its grid's value."
+        },
+        "secondEmissionRangeMin": {
+            "default": 0.0,
+            "documentation": "The second emission grid value at its ramp's first stop."
+        },
+        "secondEmissionRangeMax": {
+            "default": 1.0,
+            "documentation": "The second emission grid value at its ramp's last stop."
+        },
+        "secondEmissionRamp0": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 0 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp1": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 1 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp2": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 2 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp3": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 3 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp4": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 4 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp5": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 5 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp6": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 6 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp7": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 7 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp8": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 8 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp9": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 9 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp10": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 10 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp11": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 11 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp12": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 12 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp13": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 13 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp14": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 14 of 16, evenly spaced over the second emission range."
+        },
+        "secondEmissionRamp15": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Second emission ramp stop 15 of 16, evenly spaced over the second emission range."
+        },
+        "scatterEmissionField": {
+            "default": 0.0,
+            "documentation": "The scatter emission's grid, from a field reader."
+        },
+        "scatterEmissionStrength": {
+            "default": 0.0,
+            "documentation": "Multiplies the scatter emission grid."
+        },
+        "scatterEmissionColor": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "The colour of the scatter emission."
         }
     },
     "techniques": {
@@ -176,6 +300,17 @@ scatteringFunction(vec3 p)
     return natronVolumeDensity(p) * dot(natronVolumeScattering(), natronVolumeLuma);
 }
 
+// As Cycles' map_range and rgb_ramp, which the path tracers read the ramp through.
+vec3
+natronVolumeRamp(vec3 stops[16], float value, float bottom, float top)
+{
+    float range = top - bottom;
+    float position = ((range != 0.0) ? clamp((value - bottom) / range, 0.0, 1.0) : 0.0) * 15.0;
+    int stop = min(int(position), 14);
+
+    return mix(stops[stop], stops[stop + 1], position - float(stop));
+}
+
 vec3
 natronVolumeRampColor(float value)
 {
@@ -196,22 +331,142 @@ natronVolumeRampColor(float value)
         vec3(HdGet_emissionRamp13()),
         vec3(HdGet_emissionRamp14()),
         vec3(HdGet_emissionRamp15()));
-    float bottom = HdGet_emissionRangeMin();
-    float range = HdGet_emissionRangeMax() - bottom;
-    // As Cycles' map_range and rgb_ramp, which the path tracers read the ramp through.
-    float position = ((range != 0.0) ? clamp((value - bottom) / range, 0.0, 1.0) : 0.0) * 15.0;
-    int stop = min(int(position), 14);
 
-    return mix(stops[stop], stops[stop + 1], position - float(stop));
+    return natronVolumeRamp(stops, value, HdGet_emissionRangeMin(), HdGet_emissionRangeMax());
+}
+
+vec3
+natronVolumeSecondRampColor(float value)
+{
+    vec3 stops[16] = vec3[16](
+        vec3(HdGet_secondEmissionRamp0()),
+        vec3(HdGet_secondEmissionRamp1()),
+        vec3(HdGet_secondEmissionRamp2()),
+        vec3(HdGet_secondEmissionRamp3()),
+        vec3(HdGet_secondEmissionRamp4()),
+        vec3(HdGet_secondEmissionRamp5()),
+        vec3(HdGet_secondEmissionRamp6()),
+        vec3(HdGet_secondEmissionRamp7()),
+        vec3(HdGet_secondEmissionRamp8()),
+        vec3(HdGet_secondEmissionRamp9()),
+        vec3(HdGet_secondEmissionRamp10()),
+        vec3(HdGet_secondEmissionRamp11()),
+        vec3(HdGet_secondEmissionRamp12()),
+        vec3(HdGet_secondEmissionRamp13()),
+        vec3(HdGet_secondEmissionRamp14()),
+        vec3(HdGet_secondEmissionRamp15()));
+
+    return natronVolumeRamp(stops, value, HdGet_secondEmissionRangeMin(), HdGet_secondEmissionRangeMax());
+}
+
+// USDVolumeMaterial::getBlackbodyWeights(): the CIE 1931 colour matching
+// functions from 380 nm to 780 nm in 10 nm steps, over the wavelength in
+// micrometres to the fifth and the sum a 2000 K blackbody gives Y.
+const vec3 natronVolumeBlackbodyWeights[41] = vec3[41](
+    vec3(43.8557643, 54.8536026, 1488.91548),
+    vec3(356.897519, 111.095824, 3985.91943),
+    vec3(1971.87671, 215.71199, 10382.3074),
+    vec3(7394.91137, 401.48033, 30809.0826),
+    vec3(18819.6786, 716.14714, 87269.1032),
+    vec3(32492.4589, 1224.12985, 164900.214),
+    vec3(38024.8768, 2004.86127, 183891.455),
+    vec3(32573.481, 3145.81668, 168837.544),
+    vec3(23862.4559, 4729.90421, 141923.563),
+    vec3(14605.1625, 6826.77989, 98755.8836),
+    vec3(6901.13924, 9534.16313, 55609.945),
+    vec3(1966.36292, 13150.6819, 28872.3732),
+    vec3(126.095838, 18318.8671, 15189.9341),
+    vec3(838.512686, 25334.0171, 7931.06796),
+    vec3(3221.61955, 32495.2656, 3925.84474),
+    vec3(6687.00782, 36323.4045, 1809.22778),
+    vec3(10777.087, 36331.0332, 773.553531),
+    vec3(15083.8408, 34554.2667, 306.713709),
+    vec3(19154.7547, 31476.2583, 112.767523),
+    vec3(22470.9314, 27622.1324, 38.4429828),
+    vec3(24527.6069, 23244.7298, 12.1508928),
+    vec3(24976.0541, 18660.846, 3.56069295),
+    vec3(23746.6939, 14267.7314, 0.967329381),
+    vec3(20712.234, 10365.3522, 0.24361674),
+    vec3(16301.5844, 7138.13411, 0.0568739183),
+    vec3(11577.1783, 4650.14726, 0.0123076112),
+    vec3(7418.74052, 2861.20695, 0.00246871632),
+    vec3(4289.3923, 1660.94876, 0.000458974375),
+    vec3(2237.60492, 909.027821, 7.90877704e-05),
+    vec3(1053.11953, 468.835471, 1.26304379e-05),
+    vec3(447.160853, 227.809655, 1.86939421e-06),
+    vec3(171.288265, 104.271421, 2.56414547e-07),
+    vec3(59.1909973, 44.953124, 3.25934397e-08),
+    vec3(18.45164, 18.2528316, 3.83928681e-09),
+    vec3(5.18863545, 6.98004523, 4.19074607e-10),
+    vec3(1.31612861, 2.51379275, 4.23877808e-11),
+    vec3(0.301133513, 0.85257289, 3.97271267e-12),
+    vec3(0.0621476193, 0.272303388, 3.45000588e-13),
+    vec3(0.0115686862, 0.0818999034, 2.77605593e-14),
+    vec3(0.00194235065, 0.023195963, 2.06967518e-15),
+    vec3(0.000294134232, 0.00618629142, 1.42965772e-16)
+);
+
+// The second radiation constant in micrometre kelvins.
+const float natronVolumePlanckC2 = 14387.769;
+
+// The blackbody's light at kelvin in linear Rec.709, its luminance relative to
+// a 2000 K blackbody's. The Planck term is written with exp(-x) so that it
+// falls to 0 instead of overflowing at low temperatures.
+vec3
+natronVolumeBlackbody(float kelvin)
+{
+    if (!(kelvin > 0.0)) {
+        return vec3(0.0);
+    }
+    vec3 xyz = vec3(0.0);
+    for (int i = 0; i < 41; ++i) {
+        float wavelength = (380.0 + 10.0 * float(i)) * 1.0e-3;
+        float e = exp(-natronVolumePlanckC2 / (wavelength * kelvin));
+        xyz += natronVolumeBlackbodyWeights[i] * (e / (1.0 - e));
+    }
+    const mat3 xyzToRec709 = mat3(
+        3.2404542, -0.9692660, 0.0556434,
+        -1.5371385, 1.8760108, -0.2040259,
+        -0.4985314, 0.0415560, 1.0572252);
+
+    return max(xyzToRec709 * xyz, vec3(0.0));
+}
+
+// Clamped to kelvinMin..kelvinMax, the span of MoonRay's Planck table, so the
+// renderers agree past it. GLSL's clamp is undefined for a minimum above the
+// maximum, hence the ordered bounds.
+float
+natronVolumeKelvin(float temperature)
+{
+    float kelvin = (HdGet_blackbodyNormalize() > 0.5)
+        ? HdGet_kelvinMin() + (HdGet_kelvinMax() - HdGet_kelvinMin()) * temperature
+        : temperature;
+
+    return clamp(kelvin,
+                 min(HdGet_kelvinMin(), HdGet_kelvinMax()),
+                 max(HdGet_kelvinMin(), HdGet_kelvinMax()));
 }
 
 vec3
 emissionFunction(vec3 p)
 {
-    float field = HdGet_emissionField(p);
-    vec3 emission = (HdGet_useEmissionRamp() < 0.5)
+    // emissionField's accessor returns a float from a float reader and a vec3
+    // from a float3 one; vec3() accepts both.
+    vec3 fieldValue = vec3(HdGet_emissionField(p));
+    float field = fieldValue.x;
+    vec3 emission = (HdGet_useBlackbody() > 0.5)
+        ? max(HdGet_emissionStrength(), 0.0) * natronVolumeBlackbody(natronVolumeKelvin(field))
+        : (HdGet_useEmissionColorField() > 0.5)
+        ? max(HdGet_emissionStrength() * fieldValue, vec3(0.0))
+        : (HdGet_useEmissionRamp() < 0.5)
         ? max(HdGet_emissionStrength() * field, 0.0) * vec3(HdGet_emissionColor())
         : max(HdGet_emissionStrength(), 0.0) * max(natronVolumeRampColor(field), vec3(0.0));
+
+    float second = HdGet_secondEmissionField(p);
+    emission += (HdGet_useSecondEmissionRamp() < 0.5)
+        ? max(HdGet_secondEmissionStrength() * second, 0.0) * vec3(HdGet_secondEmissionColor())
+        : max(HdGet_secondEmissionStrength(), 0.0) * max(natronVolumeSecondRampColor(second), vec3(0.0));
+    emission += max(HdGet_scatterEmissionStrength() * HdGet_scatterEmissionField(p), 0.0) * vec3(HdGet_scatterEmissionColor());
 
     return emission + natronVolumeFill * natronVolumeDensity(p) * natronVolumeScattering();
 }

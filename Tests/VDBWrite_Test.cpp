@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "Engine/Geo/GeoOpenVDB.h"
 
 #include "BaseTest.h"
+#include "GeoRenderTestEffect.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -413,4 +415,53 @@ TEST_F(VDBWriteNodeTest, ARangeWithoutAFrameNumberFails)
     int type = 0;
     _writer->getPersistentMessage(&message, &type, false);
     EXPECT_NE(-1, message.indexOf(QString::fromUtf8("no frame number"))) << message.toStdString();
+}
+
+TEST_F(VDBWriteNodeTest, AnInputThatFailsToEvaluateShowsOnTheWriter)
+{
+    KnobFilePtr readerFile = std::dynamic_pointer_cast<KnobFile>(_reader->getKnobByName(kVDBReadParamFile));
+    ASSERT_TRUE(readerFile != NULL);
+    readerFile->setValue(path("missing.vdb"));
+    setFile(path("failed/vol.####.vdb"));
+    render(1, 1);
+    EXPECT_FALSE(QFile::exists(QString::fromStdString(path("failed/vol.0001.vdb"))));
+    QString message;
+    int type = 0;
+    _writer->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
+    EXPECT_EQ((int)eMessageTypeError, type) << message.toStdString();
+}
+
+// A solver walk cancelled from the progress panel aborts the frame being written rather than the
+// render; the writer must take it as the cancel it is, not as a failure of its own.
+TEST_F(VDBWriteNodeTest, AnInputThatAbortsItsFrameLeavesTheWriterQuiet)
+{
+    geoRenderTestTriangleRenderCount() = 0;
+    NodePtr triangle = createNode(QString::fromUtf8(kTestPluginIDGeoRenderTriangle));
+    ASSERT_TRUE(triangle != NULL);
+    disconnectNodes(_reader, _writer, true);
+    connectNodes(triangle, _writer, 0, true);
+    const NodeWPtr weak = triangle;
+    geoRenderTestTriangleHook() = [weak]() {
+        const NodePtr node = weak.lock();
+        bool userInteraction = false;
+        AbortableRenderInfoPtr abortInfo;
+        EffectInstancePtr treeRoot;
+        if (node && node->getEffectInstance()->getAbortState(&userInteraction, &abortInfo, &treeRoot) && abortInfo) {
+            abortInfo->setAborted();
+        }
+    };
+    setFile(path("cancelled/vol.####.vdb"));
+    render(1, 1);
+    geoRenderTestTriangleHook() = std::function<void()>();
+
+    EXPECT_GE(geoRenderTestTriangleRenderCount().load(), 1);
+    EXPECT_FALSE(QFile::exists(QString::fromStdString(path("cancelled/vol.0001.vdb"))));
+    QString message;
+    int type = 0;
+    _writer->getPersistentMessage(&message, &type, false);
+    EXPECT_NE((int)eMessageTypeError, type) << message.toStdString();
+
+    appPTR->removeAllCacheEntriesForHolder(triangle.get(), true);
+    triangle->destroyNode(false, false);
 }

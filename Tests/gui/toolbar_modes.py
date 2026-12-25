@@ -5,7 +5,7 @@ follow the mode, and its menu holds one checkable action per mode with only the 
 checked. In Universal mode the toolbar has one button per plug-in grouping of the nodes menu, in
 its order; in USD or Geometry mode it has one button per submenu of that grouping, popping up that
 submenu and titled with it, then an "Other" button for the nodes directly in the grouping, if any.
-Geometry mode then also has the VDB and Particles groupings' buttons, in that order; USD mode has
+Geometry mode then also has the VDB, Pyro and Particles groupings' buttons, in that order; USD mode has
 neither.
 
 A fresh profile, as the GUI harness's throwaway HOME is, starts in Universal mode.
@@ -32,7 +32,7 @@ PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
-EXTRA_GROUPINGS = {"Geometry": ["VDB", "Particles"]}
+EXTRA_GROUPINGS = {"Geometry": ["VDB", "Pyro", "Particles"]}
 
 MODES = [("universal", "Universal", None), ("usd", "USD", "USD"), ("geometry", "Geometry", "Geometry")]
 
@@ -148,9 +148,9 @@ try:
                 check(not b.icon().isNull(), "%s: the %s button draws an icon" % (area, g))
             buttons = buttons[:-len(extra_menus)]
         else:
-            all_extra = [ptr(top_level(g)) for g in ("VDB", "Particles") if top_level(g) is not None]
+            all_extra = [ptr(top_level(g)) for g in ("VDB", "Pyro", "Particles") if top_level(g) is not None]
             check(not set(ptr(gt.menu_of(b)) for b in buttons) & set(all_extra),
-                  "%s: no VDB or Particles button" % area)
+                  "%s: no VDB, Pyro or Particles button" % area)
         category = top_level(grouping)
         if not check(category is not None, "%s: the nodes menu has a %s grouping" % (area, grouping)):
             return

@@ -7610,7 +7610,7 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_VDB) {
+    if (major == PLUGIN_GROUP_VDB || major == PLUGIN_GROUP_PYRO) {
         *category = eNodeCategoryVDB;
 
         return true;

@@ -150,6 +150,10 @@ struct NetworkAttribute {
     // value as the manifest names it) so that its pixels reach the shader as they are.
     bool image = false;
     std::vector<std::pair<std::string, std::string>> imageSettings;
+    // An image attribute that names a VDB file: its port takes geometry, whose VDB grids reach
+    // the shader through a cache file, the grid read named by the attribute vdbGrid.
+    bool vdb = false;
+    std::string vdbGrid;
 };
 
 /**
@@ -591,6 +595,9 @@ private:
         return &_spec;
     }
 
+    virtual bool refusesInputNode(int inputNb,
+                                  const Node& upstream,
+                                  std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual int getNInputs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool isInputOptional(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;

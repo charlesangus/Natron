@@ -143,6 +143,15 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                                 .arg(conflictingNode ? QString::fromUtf8(conflictingNode->getLabel().c_str()) : QString::fromUtf8(outputNode->getNode()->getLabel().c_str()));
             Notifications::error(QCoreApplication::translate("NodeGraph", "Incompatible data kind").toStdString(),
                                  error.toStdString());
+        } else if (linkRetCode == Node::eCanConnectInput_refusedNode) {
+            std::string reason;
+            (void)outputNode->getNode()->refusesInputNode(inputNode->getNode(), inputNb, &reason);
+            QString error = QCoreApplication::translate("NodeGraph", "You cannot connect %1 to %2: %3.")
+                                .arg(QString::fromUtf8(inputNode->getNode()->getLabel().c_str()))
+                                .arg(QString::fromUtf8(outputNode->getNode()->getLabel().c_str()))
+                                .arg(QString::fromUtf8(reason.c_str()));
+            Notifications::error(QCoreApplication::translate("NodeGraph", "Refused input").toStdString(),
+                                 error.toStdString());
         } else if (linkRetCode == Node::eCanConnectInput_incompatiblePorts) {
             std::string reason;
             (void)NetworkNode::checkInputConnection(inputNode->getNode(), *outputNode->getNode(), inputNb, &reason);

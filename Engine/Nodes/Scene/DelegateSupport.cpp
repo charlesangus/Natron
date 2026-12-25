@@ -489,7 +489,9 @@ planFields(const std::vector<FieldGrid>& fields,
         }
     }
     if (limits.densityFallback && !hasDensity) {
-        plan.density = StormVolumeDefaultMaterial::chooseField(candidates);
+        // A delegate needing the fallback renders nothing of a volume with no density, so even an
+        // emission-named field is better bound than none.
+        plan.density = StormVolumeDefaultMaterial::chooseField(candidates, true);
     }
 
     return plan;

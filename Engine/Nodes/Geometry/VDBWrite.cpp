@@ -114,7 +114,13 @@ VDBWrite::writeFile(const GeoDetail& detail,
         if (!everything && ((std::size_t(prim) >= selected.size()) || !selected[std::size_t(prim)])) {
             return;
         }
-        grids.push_back(GeoVDBNamedGrid { geoVDBGrid(detail, prim).get(), std::string(geoVDBName(detail, prim)) });
+        const std::string name(geoVDBName(detail, prim));
+        // Only a read of a served volume's file brings the grid of ones in, which no file written
+        // for others to read should hold.
+        if (name == kGeoVDBOnesGridName) {
+            return;
+        }
+        grids.push_back(GeoVDBNamedGrid { geoVDBGrid(detail, prim).get(), name });
     });
     if (!anyVDB) {
         return fail(tr("The input has no VDB primitive to write."));

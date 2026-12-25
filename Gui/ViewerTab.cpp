@@ -50,7 +50,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
-#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -1677,6 +1677,28 @@ ViewerTab::createSceneViewport()
         return NodePtr();
     };
     _imp->sceneViewport->setTransformNodeProvider(openEditNode);
+    _imp->sceneViewport->setOpenNodesProvider([this]() -> std::vector<NodePtr> {
+        std::vector<NodePtr> nodes;
+        Gui* gui = getGui();
+        if (!gui) {
+            return nodes;
+        }
+        for (DockablePanel* dockable : gui->getVisiblePanels_mt_safe()) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated()) {
+                nodes.push_back(panelNode);
+            }
+        }
+
+        return nodes;
+    });
+    if (Gui* gui = getGui()) {
+        // The guides are asked for on paint, and a panel opening or closing paints nothing here.
+        SceneViewport* viewport = _imp->sceneViewport;
+        QObject::connect(gui, &Gui::settingsPanelsChanged, viewport, [viewport]() { viewport->update(); });
+    }
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });
@@ -2066,8 +2088,8 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     bool keptFrame = false;
     if (ok) {
-        const std::vector<std::shared_ptr<GeoSolverEnd>> solvers = GeoSolverEnd::upstreamOf(viewedNode);
-        for (const std::shared_ptr<GeoSolverEnd>& solver : solvers) {
+        const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(viewedNode);
+        for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
             keptFrame = keptFrame || solver->outputKeptFrame(frame);
         }
     }

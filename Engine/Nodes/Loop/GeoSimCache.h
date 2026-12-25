@@ -113,6 +113,17 @@ public:
     GeoDetailConstPtr find(const GeoSimSeries& series,
                            int frame) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The frame of series when it is in RAM, null otherwise. Unlike find(), it neither
+     * reads a spilled frame back nor counts as a use, so a reader that only looks leaves what
+     * stays in RAM, and what goes first, as the solver left it. With @p anyContextOrView, a
+     * series of the same hash in another context or view stands in when series has no such
+     * frame in RAM, for readers that know the solver's hash but not the context it ran in.
+     **/
+    GeoDetailConstPtr peek(const GeoSimSeries& series,
+                           int frame,
+                           bool anyContextOrView = false) const WARN_UNUSED_RETURN;
+
     /** @brief The last frame of series kept in [first, last], in RAM or spilled; false for none. */
     bool latest(const GeoSimSeries& series,
                 int first,

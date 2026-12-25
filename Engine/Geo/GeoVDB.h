@@ -203,6 +203,23 @@ GeoBounds geoVDBBounds(const GeoDetail& detail,
 /** @brief World-space bounds of @p grid's active voxels, voxel extents included; zero when empty. */
 GeoBounds geoVDBGridBounds(const openvdb::GridBase& grid);
 
+/**
+ * @brief The name of the helper grid geoVDBOnesGrid() makes, stored last in the files of served
+ * volumes. MoonRay emits only emission grid times emission colour and reads every field of a
+ * volume from one file, so a colour-driven emission needs a grid of ones beside the volume's own.
+ * No field binds it except MoonRay's emission of a Blackbody material, and the name matches none
+ * of the names a default volume material emits from.
+ **/
+inline constexpr const char* kGeoVDBOnesGridName = "__natronMoonRayOnes";
+
+/**
+ * @brief A vec3 grid of (1, 1, 1) active over the union of the active topology of @p grids and 0,
+ * inactive, everywhere else, in the first non-empty grid's transform; a grid in another transform
+ * activates every voxel its active values overlap. Uniform leaves are pruned to tiles. Null when
+ * every grid is empty.
+ **/
+GeoVDBGridConstPtr geoVDBOnesGrid(const std::vector<const openvdb::GridBase*>& grids);
+
 /** @brief The name stored on @p grid, empty when it has none. */
 std::string geoVDBGridName(const openvdb::GridBase& grid);
 
@@ -221,6 +238,11 @@ GeoVDBFieldInfo geoVDBFieldInfo(const openvdb::GridBase& grid);
 bool geoVDBFileGridNames(const std::string& path,
                          std::vector<std::string>* names,
                          std::string* errorMessage);
+
+/** @brief The openvdb::io::COMPRESS_* flags the .vdb file at @p path is stored with. */
+bool geoVDBFileCompression(const std::string& path,
+                           int* compression,
+                           std::string* errorMessage);
 
 /**
  * @brief Reads the grids of the .vdb file at @p path whose names match @p pattern

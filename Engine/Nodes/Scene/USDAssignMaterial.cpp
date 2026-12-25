@@ -178,13 +178,14 @@ isEmissionOff(const PXR_NS::UsdStageRefPtr& materialStage,
 
 // The grid names a USDVolumeMaterial's Storm field readers name, the shaders it authors beside
 // its Cycles and MoonRay ones, leaving out the emission grid while the material gives off no
-// light; empty when the prim holds none.
+// light; empty when the prim holds none. The second and scatter emission readers name the density
+// grid while their fields are empty.
 std::vector<std::string>
 getMaterialGridNames(const PXR_NS::UsdStageRefPtr& materialStage,
                      const PXR_NS::SdfPath& materialPath)
 {
     std::vector<std::string> names;
-    std::vector<const char*> readers { kUSDVolumeMaterialStormDensityField };
+    std::vector<const char*> readers { kUSDVolumeMaterialStormDensityField, kUSDVolumeMaterialStormSecondEmissionGrid, kUSDVolumeMaterialStormScatterEmissionGrid };
     if (!isEmissionOff(materialStage, materialPath)) {
         readers.push_back(kUSDVolumeMaterialStormEmissionField);
     }

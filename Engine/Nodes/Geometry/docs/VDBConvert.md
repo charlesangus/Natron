@@ -25,7 +25,7 @@ VDBConvert converts the VDB primitives on its Source input. It can turn them int
   - **Convert SDF To Fog** turns each SDF into a fog volume, 1 inside and 0 outside, ramping across its interior band.
   Grids of another class are left as they are, and the info names them.
 - **VDB Type** converts the values to **Float**, **Integer**, **Vector** or **Bool**, keeping the active voxels. **Same** keeps the type. A scalar goes into each component of a vector; a vector converted to a scalar keeps only the active voxels. Only float grids stay SDFs or fog volumes. Used only with No Change.
-- **VDB Precision** converts the values to **32-bit** or **64-bit**, or keeps them with **Same**. Used only with No Change.
+- **VDB Precision** converts the values to **16-bit**, **32-bit** or **64-bit**, or keeps them with **Same**. 16-bit rounds float and vector values to half precision and marks the grid to be stored as half floats, so a VDBWrite file, and the files a USD volume reads, hold halves; SDFs may be half too. Integer grids take 32 bits at 16-bit, and bool grids have no precision. Used only with No Change.
 - **Prune Tolerance** makes voxels within this of the background inactive, then collapses regions of values within it of each other into tiles. 0 by default.
 - **Signed Flood Fill** gives the inactive values of an SDF the sign of the side they are on. On by default.
 - **Activate Inside Voxels** makes every voxel inside an SDF's surface active. It needs Signed Flood Fill, without which inactive values inside may still read as outside, and does nothing when that is off. Off by default.

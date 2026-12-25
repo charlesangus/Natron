@@ -21,7 +21,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
 | Vdb Source | `vdb_source` | Int | from texture | knob only | Where to look for the vdb filename.  Choose 'from texture' to specify a .vdb filename directly via the 'texture' attribute.  Choose 'from OpenVdbGeometry' to use the .vdb filename and transform from an OpenVdbGeometry object in the scene using the 'openvdb geometry' attribute Options: from texture, from OpenVdbGeometry. |
-| Texture | `texture` | String |  | knob only |  |
+| Texture | `texture` | String |  | can take a VDB |  |
 | Openvdb Geometry | `openvdb_geometry` | SceneObject* |  | port only | The OpenVdbGeometry object from which to retrieve the .vdb filename and transform when 'vdb source' is set to 'from OpenVdbGeometry' |
 | Grid Name | `grid_name` | String |  | knob only | The name of the grid within the .vdb file from which to sample (hint: use openvdb_print to see contents of .vdb file). If no grid is specified, the first grid found in the .vdb will be used.  In cases where there are multiple grids with the same name, the grid name can be indexed (eg. density[1]) |
 | Texture Coordinates | `texture_coordinates` | Int | position | knob only | Which coordinate source to use for the texture lookup Options: position, reference position, input texture coordinates. |

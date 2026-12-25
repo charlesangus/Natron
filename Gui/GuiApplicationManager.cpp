@@ -494,6 +494,9 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VDB_GROUPING:
         path = NATRON_ICONS_PATH "natron/vdb.svg";
         break;
+    case NATRON_PIXMAP_PYRO_GROUPING:
+        path = NATRON_ICONS_PATH "natron/pyro.svg";
+        break;
     case NATRON_PIXMAP_PARTICLES_GROUPING:
         path = NATRON_ICONS_PATH "natron/particle-group.svg";
         break;
@@ -1425,6 +1428,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
+    PLUGIN_GROUP_PYRO,
     PLUGIN_GROUP_PARTICLES,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
@@ -1471,6 +1475,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PYRO)) {
+        e = NATRON_PIXMAP_PYRO_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
         e = NATRON_PIXMAP_PARTICLES_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {

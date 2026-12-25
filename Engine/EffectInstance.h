@@ -902,6 +902,19 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether input inputNb refuses upstream, the node that would feed it with any Dots
+     * passed through, because of what upstream is rather than the kind it carries, with in
+     * *reason what the user should read about it. Node::canConnectInput() asks it after the port
+     * check, and answers eCanConnectInput_refusedNode when it is true. reason may be null.
+     **/
+    virtual bool refusesInputNode(int /*inputNb*/,
+                                  const Node& /*upstream*/,
+                                  std::string* /*reason*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool getMakeSettingsPanel() const { return true; }
 
     // False for a node that is saved back exactly as it was read, where any change would be lost.

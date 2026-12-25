@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <list>
+#include <vector>
+
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 
@@ -82,11 +85,21 @@ public:
         return eDataKindScene;
     }
 
-    // Each input brings in an image an image file port of a shader reads.
+    // Each input brings in an image an image file port of a shader reads, or geometry whose VDB
+    // grids a VDB file port reads.
     virtual DataKindEnum getInputDataKind(int /*inputNb*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
-        return eDataKindImage;
+        return eDataKindPolymorphic;
     }
+
+    virtual bool canRefuseInputKinds() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool inputRefusesDataKind(int inputNb,
+                                      DataKindEnum kind,
+                                      std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // How many layers the node has authored.
     U64 getSceneLayerAuthorCount() const WARN_UNUSED_RETURN;
@@ -105,6 +118,8 @@ private:
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void onInputConnectionChanged(int inputNo) OVERRIDE FINAL;
 
     KnobStringWPtr _primPath;
     SceneLayerEmitter _sceneLayer;

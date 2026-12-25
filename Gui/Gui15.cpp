@@ -816,6 +816,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
             _imp->openedPanels.push_front(panel);
         }
         notifyPanelForegroundChanged();
+        Q_EMIT settingsPanelsChanged();
     }
 } // Gui::addVisibleDockablePanel
 
@@ -823,15 +824,20 @@ void
 Gui::removeVisibleDockablePanel(DockablePanel* panel)
 {
     notifyLocalPresenceChanged();
+    bool removed = false;
     {
         QMutexLocker k(&_imp->openedPanelsMutex);
         std::list<DockablePanel*>::iterator it = std::find(_imp->openedPanels.begin(), _imp->openedPanels.end(), panel);
 
         if (it != _imp->openedPanels.end()) {
             _imp->openedPanels.erase(it);
+            removed = true;
         }
     }
     notifyPanelForegroundChanged();
+    if (removed) {
+        Q_EMIT settingsPanelsChanged();
+    }
 }
 
 const std::list<DockablePanel*>&

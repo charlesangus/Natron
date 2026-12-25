@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -329,10 +330,12 @@ protected:
     // instead when failure is given. The render runs off the main thread, as renders do outside the
     // tests: LiveTextureStore renders no natron:// texture on the main thread, so a plate would show
     // the missing-texture colour. clearAllCaches() belongs to the main thread, so the caches are
-    // emptied here on both sides of a render through them.
+    // emptied here on both sides of a render through them. That also empties the VDB cache
+    // directory, so what a render wrote there is only seen by afterRender, run before the clear.
     bool render(ShaderRender* out,
                 std::string* failure = nullptr,
-                double frame = 1.)
+                double frame = 1.,
+                const std::function<void()>& afterRender = std::function<void()>())
     {
         DelegateWarnings warnings;
         std::list<ImageLayerDesc> layers;
@@ -345,6 +348,9 @@ protected:
             rendered = renderNodePlanesDirect(_render, frame, ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
         });
         worker.join();
+        if (afterRender) {
+            afterRender();
+        }
         appPTR->clearAllCaches();
         out->delegateWarnings = warnings.messages();
         if (!rendered || (planes.size() != 1) || (planes[0].pixels.size() != (std::size_t)_size * (std::size_t)_size * 4)) {

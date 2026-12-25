@@ -28,6 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <functional>
+#include <string>
+
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/imaging/hd/sceneIndex.h>
@@ -48,17 +52,58 @@ NATRON_NAMESPACE_ENTER
  * BaseVolume whose emission colour is white: hdMoonray's own default has a black one, which
  * multiplies the emission grid away. A volume bound to a material without a volume terminal is
  * treated as bound to none: it renders with hdMoonray's default volume shader, or the emission
- * material when it keeps an emission field. The
- * bindings and the material exist only in MoonRay's render index. Fields whose files cannot be read
- * are left as they are.
+ * material when it keeps an emission field. The bindings and the material exist only in MoonRay's
+ * render index. Fields whose files cannot be read are left as they are.
+ *
+ * An OpenVdbMap whose vdb_source is "from OpenVdbGeometry" (or its value, 1) and whose
+ * openvdb_geometry is neither set nor connected samples the volume its material is bound to.
+ * hdMoonray builds a material's shaders once, for the first geometry that asks, so each volume
+ * bound to a material holding such a map is bound instead to its own copy, at
+ * getBoundVolumeMaterialPath(), whose maps name the volume's prim path in openvdb_geometry;
+ * hdMoonray resolves that path to the volume's VdbGeometry, and so to its file, grids and
+ * transform. The copy's nodes are renamed under the copy, as hdMoonray names its shaders by node
+ * path. MoonRay's OpenVdbMap reloads only when its vdb_source, texture or openvdb_geometry
+ * changes, and never deletes a map, so the copy keeps its path and its maps' texture, which they
+ * do not read from a geometry, is set to a key of the volume's grids and transform and of the
+ * maps' parameters: a change of any of them dirties the copy and reloads its maps in place.
+ *
+ * MoonRay gives off its emission grid times emission_color, and a USDVolumeMaterial in the
+ * Ramp or Blackbody mode or with a second or scatter emission colours the emission from the volume's
+ * grids through maps, so its volumes need an emission grid of ones
+ * (geoVDBOnesGrid()); hdMoonray reads every field of a volume from one file. A volume bound to
+ * such a material has its emission bound to an openvdbAsset child named kGeoVDBOnesGridName.
+ * When all its fields read one file holding that grid, as those of a volume served from
+ * geometry do, the child reads it there. Otherwise each kept field but the emission is rebound
+ * to a child, __natronMoonRayField_<binding>, reading its grid from a combined file of the
+ * volume's grids, each under its binding name (the density picked once, under its own), the
+ * emission and left out ones too since the material's maps read grids by binding name, followed
+ * by their ones grid. That file is written to geoVDBCacheDirectory() when hdMoonray first syncs
+ * one of the children, on the render thread, once per set of source files, grids and file
+ * versions, so each frame of a volume gets one; a cancelled render leaves none. A volume whose
+ * combined file cannot be made, or whose fields cannot be read, keeps its bindings, and the
+ * file is not tried again until a source file changes; warningText() says why.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();
+
+// Where volume's copy of material lives in MoonRay's render index: a child of volume.
+PXR_NS::SdfPath getBoundVolumeMaterialPath(const PXR_NS::SdfPath& material,
+                                           const PXR_NS::SdfPath& volume);
+
+// Whether path is where getBoundVolumeMaterialPath() puts a copy.
+bool isBoundVolumeMaterialPath(const PXR_NS::SdfPath& path);
 
 // Puts the filter on every MoonRay render index made from now on. Once per process; MT-safe.
 void registerForMoonRay();
 
 PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input);
+
+/**
+ * @brief For a render's warning: one line per volume whose combined file could not be made, with
+ * why, or empty. The failures are kept for every MoonRay render index of the process, as the
+ * files are shared, so only the volumes @p shown accepts are told, all without it. MT-safe.
+ **/
+std::string warningText(const std::function<bool(const PXR_NS::SdfPath&)>& shown = std::function<bool(const PXR_NS::SdfPath&)>());
 } // namespace MoonRayVolumeFields
 
 NATRON_NAMESPACE_EXIT

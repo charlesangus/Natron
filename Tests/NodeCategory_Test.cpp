@@ -286,6 +286,16 @@ TEST(NodeCategoryDomain, VDBGroupingIsVDB)
     EXPECT_EQ(eNodeCategoryVDB, category);
 }
 
+TEST(NodeCategoryDomain, PyroGroupingIsVDB)
+{
+    NodeCategoryEnum category = eNodeCategoryOther;
+    std::list<std::string> grouping;
+
+    grouping.push_back(PLUGIN_GROUP_PYRO);
+    ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
+    EXPECT_EQ(eNodeCategoryVDB, category);
+}
+
 TEST(NodeCategoryDomain, NonDomainGroupingIsNotADomainCategory)
 {
     NodeCategoryEnum category = eNodeCategoryOther;

@@ -26,24 +26,20 @@
 #include "ParticleKernelGpuForm.h"
 
 #include <array>
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <exception>
 #include <future>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Geo/GeoKernelGpuCompile.h"
 #include "Engine/Geo/GeoKernelGpuRunner.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/GpuContext.h"
@@ -53,119 +49,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-// What the GPU compiler made of a plan's source.
-struct GpuCompile {
-    bool compiles = false;
-    // Set when the compiler refused the source itself, which it refuses again every time.
-    bool rejected = false;
-    std::string why;
-};
-
-std::atomic<int> gCompileDelayMs { 0 };
-
 #ifdef NATRON_HAVE_GPU
-
-// How long a GPU context going away waits for the compiles still running on its runtime.
-const std::chrono::seconds kCompileTeardownWait(2);
 
 // How often a render waiting for a compile asks whether it was aborted.
 const std::chrono::milliseconds kCompilePoll(10);
-
-// The compile threads still running, by runtime. Never destroyed, as a detached thread may end
-// during static destruction.
-struct CompileThreads {
-    std::mutex mutex;
-    std::condition_variable ended;
-    std::map<const gpu::GpuRuntime*, int> running;
-};
-
-CompileThreads&
-compileThreads()
-{
-    static CompileThreads* threads = new CompileThreads;
-
-    return *threads;
-}
-
-bool
-waitForCompiles(const gpu::GpuRuntime& runtime)
-{
-    CompileThreads& threads = compileThreads();
-    std::unique_lock<std::mutex> lock(threads.mutex);
-
-    return threads.ended.wait_for(lock, kCompileTeardownWait, [&]() { return threads.running[&runtime] == 0; });
-}
-
-/**
- * @brief The compile thread: it keeps the runtime hold itself, as nothing waits for it to end
- * but the runtime's teardown, and lets go of it before it counts itself out.
- **/
-void
-runCompile(gpu::GpuRuntime* runtime,
-           std::shared_ptr<void> hold,
-           std::string source,
-           std::shared_ptr<std::promise<GpuCompile>> promise)
-{
-    GpuCompile outcome;
-    const int delay = gCompileDelayMs.load();
-    if (delay > 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-    }
-    try {
-        outcome.compiles = geoKernelGpuCompiles(source, *runtime, &outcome.why, &outcome.rejected);
-    } catch (const std::exception& e) {
-        outcome.why = std::string("the GPU compiler failed: ") + e.what();
-    } catch (...) {
-        outcome.why = "the GPU compiler failed";
-    }
-    promise->set_value(std::move(outcome));
-    promise.reset();
-    hold.reset();
-
-    CompileThreads& threads = compileThreads();
-    {
-        std::lock_guard<std::mutex> lock(threads.mutex);
-        --threads.running[runtime];
-    }
-    threads.ended.notify_all();
-}
-
-// Fulfils promise with the GPU compile of source, on a thread of its own.
-void
-startCompile(const std::string& source,
-             std::promise<GpuCompile> promise)
-{
-    GpuCompile failed;
-    GpuContext* const gpuContext = appPTR ? appPTR->getGpuContext() : nullptr;
-    std::shared_ptr<void> hold = (gpuContext && gpuContext->isAvailable()) ? gpuContext->holdRuntime() : std::shared_ptr<void>();
-    gpu::GpuRuntime* const runtime = hold ? gpuContext->runtime() : nullptr;
-    if (!runtime) {
-        failed.why = "the GPU is unavailable";
-        promise.set_value(std::move(failed));
-
-        return;
-    }
-    static std::once_flag registered;
-    std::call_once(registered, []() { GpuContext::addTeardownWaiter(waitForCompiles); });
-
-    CompileThreads& threads = compileThreads();
-    {
-        std::lock_guard<std::mutex> lock(threads.mutex);
-        ++threads.running[runtime];
-    }
-    const std::shared_ptr<std::promise<GpuCompile>> shared = std::make_shared<std::promise<GpuCompile>>(std::move(promise));
-    try {
-        std::thread(runCompile, runtime, std::move(hold), source, shared).detach();
-    } catch (const std::exception& e) {
-        {
-            std::lock_guard<std::mutex> lock(threads.mutex);
-            --threads.running[runtime];
-        }
-        threads.ended.notify_all();
-        failed.why = std::string("the GPU compile could not start: ") + e.what();
-        shared->set_value(std::move(failed));
-    }
-}
 
 #endif // NATRON_HAVE_GPU
 
@@ -177,7 +64,7 @@ struct ParticleKernelGpuForm::Resident {
     // Why the plan cannot run on resident particles.
     std::string problem;
     // Under _residentLock: the GPU compile of plan, once started, and how many were started.
-    std::shared_future<GpuCompile> compiled;
+    std::shared_future<GeoKernelGpuCompile> compiled;
     std::uint64_t attempt = 0;
 };
 
@@ -197,7 +84,7 @@ ParticleKernelGpuForm::~ParticleKernelGpuForm()
 void
 ParticleKernelGpuForm::delayCompileForTests(int milliseconds)
 {
-    gCompileDelayMs.store(milliseconds);
+    geoKernelGpuCompileDelayForTests(milliseconds);
 }
 
 std::shared_ptr<ParticleKernelGpuForm::Resident>
@@ -322,8 +209,8 @@ ParticleKernelGpuForm::gpuFormReady(double time,
     if (!plan->problem.empty()) {
         return eParticleGpuDone;
     }
-    std::promise<GpuCompile> promise;
-    std::shared_future<GpuCompile> compiled;
+    std::promise<GeoKernelGpuCompile> promise;
+    std::shared_future<GeoKernelGpuCompile> compiled;
     std::uint64_t attempt = 0;
     bool starts = false;
     {
@@ -337,7 +224,7 @@ ParticleKernelGpuForm::gpuFormReady(double time,
         attempt = plan->attempt;
     }
     if (starts) {
-        startCompile(plan->plan.source, std::move(promise));
+        geoKernelGpuCompileStart(plan->plan.source, std::move(promise));
     }
     // The compile cannot be cancelled: an abort leaves it running for the next render to use.
     while (compiled.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
@@ -346,7 +233,7 @@ ParticleKernelGpuForm::gpuFormReady(double time,
         }
         compiled.wait_for(kCompilePoll);
     }
-    const GpuCompile& outcome = compiled.get();
+    const GeoKernelGpuCompile& outcome = compiled.get();
     if (outcome.compiles) {
         return eParticleGpuDone;
     }
@@ -354,7 +241,7 @@ ParticleKernelGpuForm::gpuFormReady(double time,
         // A device failure may pass: the next render compiles again.
         std::lock_guard<std::mutex> lock(_residentLock);
         if (plan->attempt == attempt) {
-            plan->compiled = std::shared_future<GpuCompile>();
+            plan->compiled = std::shared_future<GeoKernelGpuCompile>();
         }
     }
     if (reason) {

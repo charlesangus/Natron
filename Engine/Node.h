@@ -1165,6 +1165,8 @@ public:
         eCanConnectInput_incompatibleDataKind,
         // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
+        // EffectInstance::refusesInputNode() refuses the node feeding the input.
+        eCanConnectInput_refusedNode,
     };
 
     /**
@@ -1175,6 +1177,12 @@ public:
      * revealed further downstream through a chain of polymorphic pass-through nodes).
      **/
     Node::CanConnectInputReturnValue canConnectInput(const NodePtr& input, int inputNumber, NodePtr* conflictingNode = 0) const;
+
+    /**
+     * @brief EffectInstance::refusesInputNode() for input inputNumber and the node input passes
+     * on through Dots. *reason, if given, receives why when it is refused.
+     **/
+    bool refusesInputNode(const NodePtr& input, int inputNumber, std::string* reason = nullptr) const;
 
     /**
      * @brief The data-kind half of canConnectInput(), factored out so it can also be applied to an

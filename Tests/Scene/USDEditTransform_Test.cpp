@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -542,4 +543,54 @@ TEST_F(USDEditTransformTest, PrimTransformsSurviveSaveAndLoad)
     ASSERT_TRUE(bool(stage));
     EXPECT_NEAR(14., worldTranslation(stage, "/World/A", 1.)[1], 1e-6);
     EXPECT_NEAR(-2.5, worldTranslation(stage, "/World/B", 1.)[2], 1e-6);
+}
+
+// A smooth move and a full turn: keys at the curves' keys alone would ease nothing and turn the
+// prim back the short way.
+TEST_F(USDEditTransformTest, ASeededEntryKeepsTheSharedMotionAtEveryFrame)
+{
+    buildGraph();
+    KnobIntPtr range = std::dynamic_pointer_cast<KnobInt>(getApp()->getProject()->getKnobByName("frameRange"));
+    ASSERT_TRUE(bool(range));
+    range->setValue(1, ViewSpec::all(), 0);
+    range->setValue(11, ViewSpec::all(), 1);
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/A");
+    KnobDouble* translate = getDoubleKnob(_transform, kSceneParamTranslate);
+    KnobDouble* rotate = getDoubleKnob(_transform, kSceneParamRotate);
+    ASSERT_TRUE(translate != NULL);
+    ASSERT_TRUE(rotate != NULL);
+    translate->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    translate->setValueAtTime(6., 2., ViewSpec::all(), 0);
+    translate->setValueAtTime(11., 10., ViewSpec::all(), 0);
+    rotate->setValueAtTime(1., 0., ViewSpec::all(), 1);
+    rotate->setValueAtTime(11., 360., ViewSpec::all(), 1);
+
+    const std::shared_ptr<USDEditTransform> edit = std::dynamic_pointer_cast<USDEditTransform>(_transform->getEffectInstance());
+    ASSERT_TRUE(bool(edit));
+    const USDEditTransform::PrimTransform seed = edit->seedPrimTransform("/World/A", 4.);
+    EXPECT_TRUE(seed.animated);
+    for (int frame = 1; frame <= 11; ++frame) {
+        SCOPED_TRACE(frame);
+        const USDEditTransform::Matrix16 shared = edit->getSharedMatrixAt(frame);
+        const USDEditTransform::Matrix16 seeded = USDEditTransform::evaluatePrimTransform(seed, frame);
+        for (std::size_t i = 0; i < shared.size(); ++i) {
+            EXPECT_NEAR(shared[i], seeded[i], 1e-9) << i;
+        }
+    }
+}
+
+TEST_F(USDEditTransformTest, IndexPrimTransformsFindsEachEntryByPath)
+{
+    std::vector<USDEditTransform::PrimTransform> entries;
+    for (int i = 0; i < 50; ++i) {
+        entries.push_back(staticEntry(("/World/P" + std::to_string(i)).c_str(), translation16(i, 0., 0.)));
+    }
+    const std::unordered_map<std::string, std::size_t> index = USDEditTransform::indexPrimTransforms(entries);
+    ASSERT_EQ(entries.size(), index.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const std::unordered_map<std::string, std::size_t>::const_iterator it = index.find(entries[i].path);
+        ASSERT_TRUE(it != index.end());
+        EXPECT_EQ(i, it->second);
+    }
+    EXPECT_TRUE(index.find("/World/Nowhere") == index.end());
 }

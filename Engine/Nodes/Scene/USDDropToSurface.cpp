@@ -193,10 +193,20 @@ upAxisOf(USDDropToSurface::UpAxisEnum axis)
     return PXR_NS::GfVec3d(0., 1., 0.);
 }
 
-// Finds what may change over the project's frame range: any attribute of a prim but its primvars,
-// in the subtrees asked about and the prototypes of the native instances there.
+// Finds what may change a drop over the project's frame range, in the subtrees asked about and
+// the prototypes of the native instances there: transforms and visibility of what holds geometry,
+// the shape of a mesh, a point instancer's placement of its instances and, for what drops, the
+// shape of any other gprim too. Cameras, lights and shading neither drop nor are landed on,
+// whatever they animate.
 class VariationScan {
 public:
+    enum RoleEnum {
+        // Only meshes are ground.
+        eRoleGround,
+        // Any gprim's bounds measure what drops.
+        eRoleTarget
+    };
+
     explicit VariationScan(const std::function<bool()>& aborted)
         : _aborted(aborted)
     {
@@ -214,12 +224,17 @@ public:
             if (xformable && xformable.TransformMightBeTimeVarying()) {
                 return true;
             }
+            const PXR_NS::UsdGeomImageable imageable(parent);
+            if (imageable && imageable.GetVisibilityAttr().ValueMightBeTimeVarying()) {
+                return true;
+            }
         }
 
         return false;
     }
 
-    bool subtreeMightVary(const PXR_NS::UsdPrim& root)
+    bool subtreeMightVary(const PXR_NS::UsdPrim& root,
+                          RoleEnum role)
     {
         if (!root || _wasAborted) {
             return false;
@@ -230,12 +245,12 @@ public:
 
                 return false;
             }
-            if (mightVary(prim)) {
+            if (mightVary(prim, role)) {
                 return true;
             }
             if (prim.IsInstance()) {
                 const PXR_NS::UsdPrim prototype = prim.GetPrototype();
-                if (prototype && _prototypes.insert(prototype.GetPath()).second && subtreeMightVary(prototype)) {
+                if (prototype && _prototypes.insert(prototype.GetPath()).second && subtreeMightVary(prototype, role)) {
                     return true;
                 }
             }
@@ -245,15 +260,62 @@ public:
     }
 
 private:
-    static bool mightVary(const PXR_NS::UsdPrim& prim)
+    static bool anyMightVary(const PXR_NS::UsdPrim& prim,
+                             const PXR_NS::TfTokenVector& names)
     {
-        static const std::string primvars("primvars:");
-        for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
-            if (attribute.GetName().GetString().compare(0, primvars.size(), primvars) == 0) {
-                continue;
-            }
-            if (attribute.ValueMightBeTimeVarying()) {
+        for (const PXR_NS::TfToken& name : names) {
+            const PXR_NS::UsdAttribute attribute = prim.GetAttribute(name);
+            if (attribute && attribute.ValueMightBeTimeVarying()) {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    static bool mightVary(const PXR_NS::UsdPrim& prim,
+                          RoleEnum role)
+    {
+        const bool instancer = prim.IsA<PXR_NS::UsdGeomPointInstancer>();
+        const bool mesh = prim.IsA<PXR_NS::UsdGeomMesh>();
+        const bool gprim = prim.IsA<PXR_NS::UsdGeomGprim>();
+        // A leaf holding no geometry, such as a camera or a light, moves nothing a drop sees.
+        if (!instancer && !gprim && !prim.IsInstance() && prim.GetChildren().empty()) {
+            return false;
+        }
+        const PXR_NS::UsdGeomXformable xformable(prim);
+        if (xformable && xformable.TransformMightBeTimeVarying()) {
+            return true;
+        }
+        const PXR_NS::UsdGeomImageable imageable(prim);
+        if (imageable && imageable.GetVisibilityAttr().ValueMightBeTimeVarying()) {
+            return true;
+        }
+        if (instancer) {
+            static const PXR_NS::TfTokenVector placement { PXR_NS::UsdGeomTokens->positions, PXR_NS::UsdGeomTokens->orientations,
+                                                           PXR_NS::UsdGeomTokens->orientationsf, PXR_NS::UsdGeomTokens->scales,
+                                                           PXR_NS::UsdGeomTokens->protoIndices, PXR_NS::UsdGeomTokens->ids,
+                                                           PXR_NS::UsdGeomTokens->invisibleIds, PXR_NS::UsdGeomTokens->velocities,
+                                                           PXR_NS::UsdGeomTokens->accelerations, PXR_NS::UsdGeomTokens->angularVelocities,
+                                                           PXR_NS::UsdGeomTokens->extent };
+
+            return anyMightVary(prim, placement);
+        }
+        if (mesh) {
+            static const PXR_NS::TfTokenVector shape { PXR_NS::UsdGeomTokens->points, PXR_NS::UsdGeomTokens->faceVertexCounts, PXR_NS::UsdGeomTokens->faceVertexIndices,
+                                                       PXR_NS::UsdGeomTokens->orientation, PXR_NS::UsdGeomTokens->extent };
+
+            return anyMightVary(prim, shape);
+        }
+        if (gprim && (role == eRoleTarget)) {
+            static const std::string primvars("primvars:");
+            for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
+                if (attribute.GetName().GetString().compare(0, primvars.size(), primvars) == 0) {
+                    continue;
+                }
+                if (attribute.ValueMightBeTimeVarying()) {
+                    return true;
+                }
             }
         }
 
@@ -366,23 +428,34 @@ digestOf(const Solve& solve)
 }
 
 template <typename T>
-bool
-setTimed(const PXR_NS::UsdAttribute& attribute,
-         const TimedValues<T>& values)
+void
+writeTimed(const PXR_NS::SdfLayerHandle& layer,
+           const PXR_NS::SdfAttributeSpecHandle& spec,
+           const TimedValues<T>& values)
 {
-    if (!attribute) {
-        return false;
-    }
     if (values.size() == 1) {
-        return attribute.Set(values.front().second);
+        spec->SetDefaultValue(PXR_NS::VtValue(values.front().second));
+
+        return;
     }
     for (const std::pair<double, T>& sample : values) {
-        if (!attribute.Set(sample.second, PXR_NS::UsdTimeCode(sample.first))) {
-            return false;
-        }
+        layer->SetTimeSample(spec->GetPath(), sample.first, PXR_NS::VtValue(sample.second));
+    }
+}
+
+PXR_NS::SdfAttributeSpecHandle
+attributeSpecOf(const PXR_NS::SdfLayerHandle& layer,
+                const PXR_NS::SdfPrimSpecHandle& prim,
+                const PXR_NS::TfToken& name,
+                const PXR_NS::SdfValueTypeName& typeName,
+                PXR_NS::SdfVariability variability)
+{
+    PXR_NS::SdfAttributeSpecHandle spec = layer->GetAttributeAtPath(prim->GetPath().AppendProperty(name));
+    if (!spec) {
+        spec = PXR_NS::SdfAttributeSpec::New(prim, name.GetString(), typeName, variability, false);
     }
 
-    return true;
+    return spec;
 }
 
 bool
@@ -390,55 +463,53 @@ authorSolve(const SceneLayerEdit& edit,
             const Solve& solve,
             std::string* errorMessage)
 {
-    PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, errorMessage);
-    if (!stage) {
-        if (errorMessage->empty()) {
-            *errorMessage = EffectInstance::tr("USD could not open the node's layer.").toStdString();
-        }
+    if (!edit.layer) {
+        *errorMessage = EffectInstance::tr("USD could not open the node's layer.").toStdString();
 
         return false;
     }
+    SceneNodeAuthoring::authorLayerMetadata(edit);
+    const PXR_NS::SdfLayerHandle layer = edit.layer;
+    // One notice for the whole solve: thousands of dropped prims would otherwise send several each.
+    PXR_NS::SdfChangeBlock changes;
     for (const PrimEdit& primEdit : solve.prims) {
         const QString path = QString::fromStdString(primEdit.path.GetString());
-        PXR_NS::UsdPrim prim = stage->OverridePrim(primEdit.path);
+        const PXR_NS::SdfPrimSpecHandle prim = PXR_NS::SdfCreatePrimInLayer(layer, primEdit.path);
         if (!prim) {
             *errorMessage = EffectInstance::tr("USD could not author over %1.").arg(path).toStdString();
 
             return false;
         }
         if (primEdit.deactivate) {
-            if (!prim.SetActive(false)) {
-                *errorMessage = EffectInstance::tr("USD could not deactivate %1.").arg(path).toStdString();
-
-                return false;
-            }
+            prim->SetActive(false);
             continue;
         }
         if (!primEdit.matrices.empty()) {
-            const PXR_NS::UsdAttribute op = prim.CreateAttribute(primEdit.opName, PXR_NS::SdfValueTypeNames->Matrix4d, false);
-            if (!setTimed(op, primEdit.matrices)) {
+            const PXR_NS::SdfAttributeSpecHandle op = attributeSpecOf(layer, prim, primEdit.opName, PXR_NS::SdfValueTypeNames->Matrix4d, PXR_NS::SdfVariabilityVarying);
+            if (!op) {
                 *errorMessage = EffectInstance::tr("USD could not author the transform of %1.").arg(path).toStdString();
 
                 return false;
             }
-            const PXR_NS::VtTokenArray opOrder { PXR_NS::UsdGeomXformOpTypes->resetXformStack, primEdit.opName };
-            const PXR_NS::UsdAttribute orderAttr = prim.CreateAttribute(PXR_NS::UsdGeomTokens->xformOpOrder, PXR_NS::SdfValueTypeNames->TokenArray, false, PXR_NS::SdfVariabilityUniform);
-            if (!orderAttr || !orderAttr.Set(opOrder)) {
+            writeTimed(layer, op, primEdit.matrices);
+            const PXR_NS::SdfAttributeSpecHandle order = attributeSpecOf(layer, prim, PXR_NS::UsdGeomTokens->xformOpOrder, PXR_NS::SdfValueTypeNames->TokenArray, PXR_NS::SdfVariabilityUniform);
+            if (!order) {
                 *errorMessage = EffectInstance::tr("USD could not author the op order of %1.").arg(path).toStdString();
 
                 return false;
             }
+            order->SetDefaultValue(PXR_NS::VtValue(PXR_NS::VtTokenArray { PXR_NS::UsdGeomXformOpTypes->resetXformStack, primEdit.opName }));
         }
         if (!primEdit.visibility.empty()) {
-            const PXR_NS::UsdAttribute visibility = prim.CreateAttribute(PXR_NS::UsdGeomTokens->visibility, PXR_NS::SdfValueTypeNames->Token, false);
-            if (!setTimed(visibility, primEdit.visibility)) {
+            const PXR_NS::SdfAttributeSpecHandle visibility = attributeSpecOf(layer, prim, PXR_NS::UsdGeomTokens->visibility, PXR_NS::SdfValueTypeNames->Token, PXR_NS::SdfVariabilityVarying);
+            if (!visibility) {
                 *errorMessage = EffectInstance::tr("USD could not author the visibility of %1.").arg(path).toStdString();
 
                 return false;
             }
+            writeTimed(layer, visibility, primEdit.visibility);
         }
     }
-    PXR_NS::SdfChangeBlock changes;
     for (const PIE::InstancerEdit& instancerEdit : solve.instancers) {
         if (!PIE::author(edit.layer, instancerEdit, errorMessage)) {
             return false;
@@ -468,6 +539,7 @@ struct USDDropToSurface::SolveCache {
     U64 key = 0;
     SolvePtr solve;
     U64 solveCount = 0;
+    std::size_t solvedFrames = 0;
 };
 
 USDDropToSurface::USDDropToSurface(NodePtr node)
@@ -486,6 +558,14 @@ USDDropToSurface::getSolveCount() const
     std::lock_guard<std::mutex> lock(_solveCache->mutex);
 
     return _solveCache->solveCount;
+}
+
+std::size_t
+USDDropToSurface::getSolvedFrameCount() const
+{
+    std::lock_guard<std::mutex> lock(_solveCache->mutex);
+
+    return _solveCache->solvedFrames;
 }
 
 std::string
@@ -1026,31 +1106,31 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
         bool targetsVary = false;
         for (const PXR_NS::SdfPath& path : primTargets) {
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
-            if (scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim)) {
+            if (scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim, VariationScan::eRoleTarget)) {
                 targetsVary = true;
                 break;
             }
         }
         for (std::size_t i = 0; !targetsVary && (i < instancerTargets.size()); ++i) {
             const PXR_NS::UsdPrim& prim = instancerTargets[i].first;
-            targetsVary = scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim);
+            targetsVary = scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim, VariationScan::eRoleTarget);
             PXR_NS::SdfPathVector prototypes;
             PXR_NS::UsdGeomPointInstancer(prim).GetPrototypesRel().GetForwardedTargets(&prototypes);
             for (std::size_t p = 0; !targetsVary && (p < prototypes.size()); ++p) {
                 if (!prototypes[p].HasPrefix(prim.GetPath())) {
                     const PXR_NS::UsdPrim prototype = stage->GetPrimAtPath(prototypes[p]);
-                    targetsVary = scan.ancestorsMightMove(prototype) || scan.subtreeMightVary(prototype);
+                    targetsVary = scan.ancestorsMightMove(prototype) || scan.subtreeMightVary(prototype, VariationScan::eRoleTarget);
                 }
             }
         }
         bool collisionVaries = false;
         if (collides) {
             if (collidesWithEverything) {
-                collisionVaries = scan.subtreeMightVary(collisionStage->GetPseudoRoot());
+                collisionVaries = scan.subtreeMightVary(collisionStage->GetPseudoRoot(), VariationScan::eRoleGround);
             } else {
                 for (const PXR_NS::SdfPath& path : filter.include) {
                     const PXR_NS::UsdPrim prim = collisionStage->GetPrimAtPath(path);
-                    if (prim && (scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim))) {
+                    if (prim && (scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim, VariationScan::eRoleGround))) {
                         collisionVaries = true;
                         break;
                     }
@@ -1064,27 +1144,14 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
             frames.resize(1);
         }
         std::vector<double> times;
-        std::vector<std::shared_ptr<const SceneRayCaster>> casters;
         for (double frame : frames) {
             times.push_back(SceneOps::frameToTimeCode(upstream, frame, framesPerSecond));
-            std::shared_ptr<const SceneRayCaster> caster;
-            if (collides && (casters.empty() || collisionVaries)) {
-                const double collisionTime = separateCollision ? SceneOps::frameToTimeCode(collisionUpstream, frame, framesPerSecond) : times.back();
-                caster = SceneRayCaster::get(collisionStage, PXR_NS::UsdTimeCode(collisionTime), casterPurposeOf(choices.purpose));
-            } else if (!casters.empty()) {
-                caster = casters.front();
-            }
-            casters.push_back(caster);
-            if (aborted()) {
-                return abortedFail();
-            }
         }
-        const auto dropAt = [&](std::size_t timeIndex,
-                                const SceneDrop::Target& target) {
-            const std::shared_ptr<const SceneRayCaster>& caster = casters[timeIndex];
-
-            return caster ? SceneDrop::drop(*caster, target, choices.drop) : SceneDrop::Result();
-        };
+        {
+            std::lock_guard<std::mutex> lock(_solveCache->mutex);
+            _solveCache->solvedFrames = times.size();
+        }
+        filter.index();
 
         std::size_t dropCount = 0;
         std::size_t missCount = 0;
@@ -1096,26 +1163,182 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
         std::vector<std::vector<SceneDrop::Result>> primResults(primTargets.size(), std::vector<SceneDrop::Result>(times.size()));
         std::vector<std::vector<PXR_NS::GfMatrix4d>> primWorlds(primTargets.size(), std::vector<PXR_NS::GfMatrix4d>(times.size()));
 
+        struct InstancerDrop {
+            PXR_NS::UsdPrim prim;
+            const InstanceSelector::Entry* entry = nullptr;
+            InstanceSelector::TimedIds ids;
+            PXR_NS::SdfPathVector prototypePaths;
+            PIE::EditCollector collector;
+            std::set<std::int64_t> droppedKeys;
+            std::set<std::int64_t> missedKeys;
+        };
+        std::vector<InstancerDrop> instancerDrops(instancerTargets.size());
+        for (std::size_t n = 0; n < instancerTargets.size(); ++n) {
+            InstancerDrop& job = instancerDrops[n];
+            job.prim = instancerTargets[n].first;
+            job.entry = instancerTargets[n].second;
+            if (!job.entry->all) {
+                std::vector<PXR_NS::UsdTimeCode> codes;
+                for (double time : times) {
+                    codes.push_back(PXR_NS::UsdTimeCode(time));
+                }
+                InstanceSelector::Selection selection;
+                if (!InstanceSelector::resolveOverTime(stage, *job.entry, InstanceSelector::eInstanceSetSelected, codes, true, abortedFunc, &selection, &job.ids, errorMessage)) {
+                    return errorMessage->empty() ? abortedFail() : fail();
+                }
+                for (const std::string& sentence : selection.warnings) {
+                    warn(sentence);
+                }
+            }
+            PXR_NS::UsdGeomPointInstancer(job.prim).GetPrototypesRel().GetForwardedTargets(&job.prototypePaths);
+        }
+
+        // Frame by frame, so that a moving ground keeps one frame's caster, and its meshes, alive
+        // at a time.
+        std::shared_ptr<const SceneRayCaster> caster;
         for (std::size_t t = 0; t < times.size(); ++t) {
+            if (aborted()) {
+                return abortedFail();
+            }
+            if (collides && (!caster || collisionVaries)) {
+                caster.reset();
+                const double collisionTime = separateCollision ? SceneOps::frameToTimeCode(collisionUpstream, frames[t], framesPerSecond) : times[t];
+                caster = SceneRayCaster::get(collisionStage, PXR_NS::UsdTimeCode(collisionTime), casterPurposeOf(choices.purpose));
+            }
             const PXR_NS::UsdTimeCode time(times[t]);
             PXR_NS::UsdGeomXformCache xforms(time);
             PXR_NS::UsdGeomBBoxCache preferredBounds(time, purposesOf(choices.purpose, false), true);
             PXR_NS::UsdGeomBBoxCache fallbackBounds(time, purposesOf(choices.purpose, true), true);
 
+            // The caches are not safe to share between threads: what drops is measured first.
+            std::vector<SceneDrop::Shape> primShapes(primTargets.size());
             for (std::size_t i = 0; i < primTargets.size(); ++i) {
+                if (((i % 256) == 0) && aborted()) {
+                    return abortedFail();
+                }
+                primWorlds[i][t] = xforms.GetLocalToWorldTransform(primTargetPrims[i]);
+                primShapes[i] = SceneDrop::measure(primTargetPrims[i], preferredBounds, fallbackBounds);
+            }
+            if (caster) {
+                const bool done = SceneDrop::dropEach(
+                    *caster,
+                    primTargets.size(),
+                    choices.drop,
+                    [&](std::size_t i, SceneDrop::Target* target) {
+                        target->world = primWorlds[i][t];
+                        target->bounds = primShapes[i].bounds;
+                        target->parts = &primShapes[i].parts;
+                        target->filter = &filter;
+
+                        return true;
+                    },
+                    [&](std::size_t i, const SceneDrop::Result& result) { primResults[i][t] = result; },
+                    abortedFunc);
+                if (!done) {
+                    return abortedFail();
+                }
+            }
+
+            for (InstancerDrop& job : instancerDrops) {
                 if (aborted()) {
                     return abortedFail();
                 }
-                SceneDrop::Target target;
-                target.world = xforms.GetLocalToWorldTransform(primTargetPrims[i]);
-                SceneDrop::Shape shape = SceneDrop::measure(primTargetPrims[i], preferredBounds, fallbackBounds);
-                target.bounds = shape.bounds;
-                target.parts = std::move(shape.parts);
-                target.filter = filter;
-                primWorlds[i][t] = target.world;
-                primResults[i][t] = dropAt(t, target);
+                const PXR_NS::UsdPrim& prim = job.prim;
+                PIE::InstanceArrays arrays;
+                std::vector<std::string> readWarnings;
+                PIE::read(prim, time, &arrays, &readWarnings);
+                for (const std::string& sentence : readWarnings) {
+                    warn(sentence);
+                }
+                const std::vector<std::int64_t> keys = arrays.getKeys();
+                const PXR_NS::GfMatrix4d instancerWorld = xforms.GetLocalToWorldTransform(prim);
+                const PXR_NS::GfMatrix4d toInstancer = instancerWorld.GetInverse();
+
+                // Each prototype's bounds in instance space, its own transform included.
+                std::vector<SceneDrop::Shape> prototypeShapes;
+                for (const PXR_NS::SdfPath& path : job.prototypePaths) {
+                    const PXR_NS::UsdPrim prototype = stage->GetPrimAtPath(path);
+                    bool resets = false;
+                    const PXR_NS::GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : PXR_NS::GfMatrix4d(1.);
+                    prototypeShapes.push_back(SceneDrop::measure(prototype, preferredBounds, fallbackBounds, placement));
+                }
+                PXR_NS::VtIntArray protoIndices;
+                if (const PIE::InstanceArray* indices = arrays.find(PXR_NS::UsdGeomTokens->protoIndices)) {
+                    if (indices->values.IsHolding<PXR_NS::VtIntArray>()) {
+                        protoIndices = indices->values.UncheckedGet<PXR_NS::VtIntArray>();
+                    }
+                }
+
+                const PXR_NS::VtInt64Array* perTime = job.ids.perTime.empty() ? nullptr : &job.ids.perTime[t];
+                std::vector<std::size_t> selected;
+                for (std::size_t i = 0; i < arrays.count; ++i) {
+                    if (!job.entry->all) {
+                        const bool chosen = perTime ? std::binary_search(perTime->cbegin(), perTime->cend(), keys[i])
+                                                    : std::binary_search(job.ids.all.begin(), job.ids.all.end(), keys[i]);
+                        if (!chosen) {
+                            continue;
+                        }
+                    }
+                    selected.push_back(i);
+                }
+                std::vector<char> hits(selected.size(), 0);
+                std::vector<PIE::InstanceTransform> moves(selected.size());
+                if (caster) {
+                    const bool done = SceneDrop::dropEach(
+                        *caster,
+                        selected.size(),
+                        choices.drop,
+                        [&](std::size_t k, SceneDrop::Target* target) {
+                            const std::size_t i = selected[k];
+                            target->world = PIE::getTransform(arrays, i) * instancerWorld;
+                            const int protoIndex = (i < protoIndices.size()) ? protoIndices.cdata()[i] : -1;
+                            if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
+                                target->bounds = prototypeShapes[protoIndex].bounds;
+                                target->parts = &prototypeShapes[protoIndex].parts;
+                            }
+                            target->filter = &filter;
+
+                            return true;
+                        },
+                        [&](std::size_t k, const SceneDrop::Result& result) {
+                            if (!result.hit) {
+                                return;
+                            }
+                            const PXR_NS::GfMatrix4d moved = result.world * toInstancer;
+                            PIE::InstanceTransform& transform = moves[k];
+                            transform.position = moved.ExtractTranslation();
+                            if (turns) {
+                                transform.orientation = orientationOf(moved, arrays, selected[k]);
+                            }
+                            hits[k] = 1;
+                        },
+                        abortedFunc);
+                    if (!done) {
+                        return abortedFail();
+                    }
+                }
+                std::vector<std::size_t> landed;
+                std::vector<PIE::InstanceTransform> transforms;
+                std::vector<std::size_t> missed;
+                for (std::size_t k = 0; k < selected.size(); ++k) {
+                    const std::size_t i = selected[k];
+                    job.droppedKeys.insert(keys[i]);
+                    if (!hits[k]) {
+                        missed.push_back(i);
+                        job.missedKeys.insert(keys[i]);
+                        continue;
+                    }
+                    landed.push_back(i);
+                    transforms.push_back(moves[k]);
+                }
+                PIE::setTransforms(&arrays, landed, transforms);
+                if (!missed.empty() && (choices.missAction != eMissActionLeaveInPlace)) {
+                    PIE::setHidden(&arrays, missed, true);
+                }
+                job.collector.add(times[t], arrays);
             }
         }
+        caster.reset();
 
         for (std::size_t i = 0; i < primTargets.size(); ++i) {
             PrimEdit edit;
@@ -1158,113 +1381,11 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
             }
         }
 
-        for (const std::pair<PXR_NS::UsdPrim, const InstanceSelector::Entry*>& target : instancerTargets) {
-            const PXR_NS::UsdPrim& prim = target.first;
-            const InstanceSelector::Entry& entry = *target.second;
-            const PXR_NS::UsdGeomPointInstancer instancer(prim);
-            InstanceSelector::TimedIds ids;
-            if (!entry.all) {
-                std::vector<PXR_NS::UsdTimeCode> codes;
-                for (double time : times) {
-                    codes.push_back(PXR_NS::UsdTimeCode(time));
-                }
-                InstanceSelector::Selection selection;
-                if (!InstanceSelector::resolveOverTime(stage, entry, InstanceSelector::eInstanceSetSelected, codes, true, abortedFunc, &selection, &ids, errorMessage)) {
-                    return errorMessage->empty() ? abortedFail() : fail();
-                }
-                for (const std::string& sentence : selection.warnings) {
-                    warn(sentence);
-                }
-            }
-            PXR_NS::SdfPathVector prototypePaths;
-            instancer.GetPrototypesRel().GetForwardedTargets(&prototypePaths);
-
-            PIE::EditCollector collector;
-            std::set<std::int64_t> droppedKeys;
-            std::set<std::int64_t> missedKeys;
-            for (std::size_t t = 0; t < times.size(); ++t) {
-                if (aborted()) {
-                    return abortedFail();
-                }
-                const PXR_NS::UsdTimeCode time(times[t]);
-                PXR_NS::UsdGeomXformCache xforms(time);
-                PXR_NS::UsdGeomBBoxCache preferredBounds(time, purposesOf(choices.purpose, false), true);
-                PXR_NS::UsdGeomBBoxCache fallbackBounds(time, purposesOf(choices.purpose, true), true);
-                PIE::InstanceArrays arrays;
-                std::vector<std::string> readWarnings;
-                PIE::read(prim, time, &arrays, &readWarnings);
-                for (const std::string& sentence : readWarnings) {
-                    warn(sentence);
-                }
-                const std::vector<std::int64_t> keys = arrays.getKeys();
-                const PXR_NS::GfMatrix4d instancerWorld = xforms.GetLocalToWorldTransform(prim);
-                const PXR_NS::GfMatrix4d toInstancer = instancerWorld.GetInverse();
-
-                // Each prototype's bounds in instance space, its own transform included.
-                std::vector<SceneDrop::Shape> prototypeShapes;
-                for (const PXR_NS::SdfPath& path : prototypePaths) {
-                    const PXR_NS::UsdPrim prototype = stage->GetPrimAtPath(path);
-                    bool resets = false;
-                    const PXR_NS::GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : PXR_NS::GfMatrix4d(1.);
-                    prototypeShapes.push_back(SceneDrop::measure(prototype, preferredBounds, fallbackBounds, placement));
-                }
-                PXR_NS::VtIntArray protoIndices;
-                if (const PIE::InstanceArray* indices = arrays.find(PXR_NS::UsdGeomTokens->protoIndices)) {
-                    if (indices->values.IsHolding<PXR_NS::VtIntArray>()) {
-                        protoIndices = indices->values.UncheckedGet<PXR_NS::VtIntArray>();
-                    }
-                }
-
-                const PXR_NS::VtInt64Array* perTime = ids.perTime.empty() ? nullptr : &ids.perTime[t];
-                std::vector<std::size_t> landed;
-                std::vector<PIE::InstanceTransform> transforms;
-                std::vector<std::size_t> missed;
-                for (std::size_t i = 0; i < arrays.count; ++i) {
-                    if (((i % 256) == 0) && aborted()) {
-                        return abortedFail();
-                    }
-                    if (!entry.all) {
-                        const bool selected = perTime ? std::binary_search(perTime->cbegin(), perTime->cend(), keys[i])
-                                                      : std::binary_search(ids.all.begin(), ids.all.end(), keys[i]);
-                        if (!selected) {
-                            continue;
-                        }
-                    }
-                    const PXR_NS::GfMatrix4d local = PIE::getTransform(arrays, i);
-                    SceneDrop::Target dropTarget;
-                    dropTarget.world = local * instancerWorld;
-                    const int protoIndex = (i < protoIndices.size()) ? protoIndices.cdata()[i] : -1;
-                    if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
-                        dropTarget.bounds = prototypeShapes[protoIndex].bounds;
-                        dropTarget.parts = prototypeShapes[protoIndex].parts;
-                    }
-                    dropTarget.filter = filter;
-                    const SceneDrop::Result result = dropAt(t, dropTarget);
-                    droppedKeys.insert(keys[i]);
-                    if (!result.hit) {
-                        missed.push_back(i);
-                        missedKeys.insert(keys[i]);
-                        continue;
-                    }
-                    const PXR_NS::GfMatrix4d moved = result.world * toInstancer;
-                    PIE::InstanceTransform transform;
-                    transform.position = moved.ExtractTranslation();
-                    if (turns) {
-                        transform.orientation = orientationOf(moved, arrays, i);
-                    }
-                    landed.push_back(i);
-                    transforms.push_back(transform);
-                }
-                PIE::setTransforms(&arrays, landed, transforms);
-                if (!missed.empty() && (choices.missAction != eMissActionLeaveInPlace)) {
-                    PIE::setHidden(&arrays, missed, true);
-                }
-                collector.add(times[t], arrays);
-            }
-            dropCount += droppedKeys.size();
-            missCount += missedKeys.size();
-            const bool hasExtent = instancer.GetExtentAttr().HasAuthoredValue();
-            PIE::InstancerEdit edit = collector.finish(prim.GetPath(), hasExtent);
+        for (InstancerDrop& job : instancerDrops) {
+            dropCount += job.droppedKeys.size();
+            missCount += job.missedKeys.size();
+            const bool hasExtent = PXR_NS::UsdGeomPointInstancer(job.prim).GetExtentAttr().HasAuthoredValue();
+            PIE::InstancerEdit edit = job.collector.finish(job.prim.GetPath(), hasExtent);
             if (!edit.attributes.empty() || edit.authorsInvisibleIds) {
                 fresh->instancers.push_back(std::move(edit));
             }

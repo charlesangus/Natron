@@ -55,8 +55,9 @@ An entry is either one matrix, authored as a default value, or keys at frames,
 authored as a time sample at every frame of the project range. Between keys the
 rotation is interpolated along the shortest turn and the rest of the matrix
 linearly; before the first key and after the last the nearest key holds. A prim
-gets an entry with keys when the shared values are animated (keyed at their keys
-and the edited frame) or when the viewer's Key Transform keys it.
+gets an entry with keys when the shared values are animated (keyed at every frame
+of the project range, at their keys and at the edited frame, so the prim keeps
+the motion the shared curves gave it) or when the viewer's Key Transform keys it.
 
 Each row of the saved text is the prim path, `-` for a single matrix or the
 key's frame, and the first three columns of the matrix's four rows, as twelve

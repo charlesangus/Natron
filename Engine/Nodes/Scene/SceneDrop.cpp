@@ -26,9 +26,13 @@
 #include "SceneDrop.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 #include <vector>
+
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
 
 #include <pxr/base/gf/quatd.h>
 #include <pxr/usd/usdGeom/gprim.h>
@@ -58,7 +62,8 @@ namespace {
            const Target& target,
            const Options& options,
            const PXR_NS::GfMatrix4d& world,
-           const PXR_NS::GfVec3d& direction)
+           const PXR_NS::GfVec3d& direction,
+           std::size_t* rays)
     {
         const PXR_NS::GfVec3d pivot = world.ExtractTranslation();
         std::vector<PXR_NS::GfVec3d> corners;
@@ -82,7 +87,8 @@ namespace {
         std::vector<PXR_NS::GfVec3d> samples;
         if (usesBounds(target, options)) {
             std::vector<std::pair<PXR_NS::GfRange3d, PXR_NS::GfMatrix4d>> boxes;
-            for (const PXR_NS::GfBBox3d& part : target.parts) {
+            static const std::vector<PXR_NS::GfBBox3d> none;
+            for (const PXR_NS::GfBBox3d& part : target.parts ? *target.parts : none) {
                 if (!part.GetRange().IsEmpty()) {
                     boxes.emplace_back(part.GetRange(), part.GetMatrix() * world);
                 }
@@ -126,14 +132,36 @@ namespace {
         const double level = (options.searchFromAbove ? std::min(top, bottom) : bottom) - scale * 1e-6;
         const double maxDistance = (options.maxDistance > 0.) ? options.maxDistance : std::numeric_limits<double>::infinity();
 
-        Settle best;
+        // Samples one above another along the direction cast the same ray; the lowest travels
+        // least, so only it is cast. A box aligned with the direction has its top corners right
+        // above its bottom ones.
+        struct Line {
+            std::array<double, 3> key;
+            PXR_NS::GfVec3d origin;
+            double lift;
+        };
+        const double quantum = scale * 1e-9;
+        std::vector<Line> lines;
+        lines.reserve(samples.size());
         for (const PXR_NS::GfVec3d& sample : samples) {
             const double lift = PXR_NS::GfDot(sample, direction) - level;
+            const PXR_NS::GfVec3d origin = sample - direction * lift;
+            lines.push_back(Line { { std::round(origin[0] / quantum), std::round(origin[1] / quantum), std::round(origin[2] / quantum) }, origin, lift });
+        }
+        std::sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) {
+            return (a.key != b.key) ? (a.key < b.key) : (a.lift > b.lift);
+        });
+        lines.erase(std::unique(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.key == b.key; }), lines.end());
+
+        Settle best;
+        for (const Line& line : lines) {
+            const double lift = line.lift;
             SceneRayCaster::Ray ray;
-            ray.origin = sample - direction * lift;
+            ray.origin = line.origin;
             ray.direction = direction;
             ray.maxDistance = std::isinf(maxDistance) ? maxDistance : maxDistance + lift;
-            const SceneRayCaster::Hit hit = caster.intersect(ray, target.filter);
+            ++*rays;
+            const SceneRayCaster::Hit hit = target.filter ? caster.intersect(ray, *target.filter) : caster.intersect(ray);
             if (!hit.isHit()) {
                 continue;
             }
@@ -252,7 +280,7 @@ drop(const SceneRayCaster& caster,
     }
 
     PXR_NS::GfMatrix4d world = target.world;
-    Settle found = settle(caster, target, options, world, direction);
+    Settle found = settle(caster, target, options, world, direction, &result.rays);
     if (!found.hit) {
         return result;
     }
@@ -267,7 +295,7 @@ drop(const SceneRayCaster& caster,
             const PXR_NS::GfVec3d about = usesBounds(target, options) ? world.Transform(target.bounds.GetMidpoint()) : world.ExtractTranslation();
             world = world * translation(-about) * rotation * translation(about);
             // Turned, the target's lowest point is another one: it settles again.
-            found = settle(caster, target, options, world, direction);
+            found = settle(caster, target, options, world, direction, &result.rays);
             if (!found.hit) {
                 return result;
             }
@@ -280,6 +308,35 @@ drop(const SceneRayCaster& caster,
     result.normal = found.normal;
 
     return result;
+}
+
+bool
+dropEach(const SceneRayCaster& caster,
+         std::size_t count,
+         const Options& options,
+         const std::function<bool(std::size_t index, Target* target)>& targetAt,
+         const std::function<void(std::size_t index, const Result& result)>& take,
+         const std::function<bool()>& aborted)
+{
+    // aborted() may only answer on the thread the render runs on, so it is asked between batches
+    // small enough to stop soon.
+    const std::size_t batch = 4096;
+    for (std::size_t begin = 0; begin < count; begin += batch) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        const std::size_t end = std::min(count, begin + batch);
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(begin, end, 16), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t i = range.begin(); i != range.end(); ++i) {
+                Target target;
+                if (targetAt(i, &target)) {
+                    take(i, drop(caster, target, options));
+                }
+            }
+        });
+    }
+
+    return true;
 }
 } // namespace SceneDrop
 

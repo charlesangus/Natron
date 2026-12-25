@@ -124,6 +124,9 @@ public:
     // How many times the inputs were read and solved, for tests.
     U64 getSolveCount() const;
 
+    // How many frames the last solve dropped at, for tests: one when nothing it reads may move.
+    std::size_t getSolvedFrameCount() const;
+
     // The xformOp:transform:... name the node authors where the prim has no op of that name yet.
     std::string getBaseOpName() const;
 

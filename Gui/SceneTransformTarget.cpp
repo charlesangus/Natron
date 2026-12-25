@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <QUndoCommand>
@@ -559,15 +561,21 @@ editExistingNode(const NodePtr& node,
     KnobStringPtr tableKnob = edit->getPrimTransformsKnob();
     const std::string tableBefore = tableKnob ? tableKnob->getValue() : std::string();
     std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(tableBefore);
+    std::unordered_map<std::string, std::size_t> tableIndex = USDEditTransform::indexPrimTransforms(table);
+    std::unordered_map<std::string, std::size_t> matchedIndex;
+    matchedIndex.reserve(matched.size());
+    for (std::size_t i = 0; i < matched.size(); ++i) {
+        matchedIndex.emplace(matched[i], i);
+    }
 
     // Each prim's op space and the change of its op the drag makes.
     std::vector<GfMatrix4d> spaces, changes;
     std::vector<char> hasEntry, hasOp;
     std::vector<std::string> missing;
     for (const SceneTransformPrim* prim : prims) {
-        const std::vector<std::string>::const_iterator it = std::find(matched.begin(), matched.end(), prim->path);
-        const SceneTransformOp* op = (it == matched.end()) ? nullptr : findOp(*prim, opNames[it - matched.begin()]);
-        if (it == matched.end()) {
+        const auto it = matchedIndex.find(prim->path);
+        const SceneTransformOp* op = (it == matchedIndex.end()) ? nullptr : findOp(*prim, opNames[it->second]);
+        if (it == matchedIndex.end()) {
             missing.push_back(prim->path);
         }
         // A new op goes last: after the prim's ops, or after a reset that drops them and the
@@ -576,7 +584,7 @@ editExistingNode(const NodePtr& node,
                                                                                             : SceneTransformWidget::loadMatrix(prim->world);
         spaces.push_back(space);
         changes.push_back(getOpChange(space, getPrimDelta(drag, prim)));
-        hasEntry.push_back(USDEditTransform::findPrimTransform(&table, prim->path) ? 1 : 0);
+        hasEntry.push_back(tableIndex.count(prim->path) ? 1 : 0);
         hasOp.push_back(op ? 1 : 0);
     }
     std::vector<GfMatrix4d> sharedChanges;
@@ -595,7 +603,8 @@ editExistingNode(const NodePtr& node,
     for (std::size_t i = 0; i < prims.size(); ++i) {
         if (hasEntry[i] || perPrim) {
             tableChanged = true;
-            USDEditTransform::PrimTransform* entry = USDEditTransform::findPrimTransform(&table, prims[i]->path);
+            const auto known = tableIndex.find(prims[i]->path);
+            USDEditTransform::PrimTransform* entry = (known == tableIndex.end()) ? nullptr : &table[known->second];
             if (!entry) {
                 if (hasOp[i]) {
                     table.push_back(edit->seedPrimTransform(prims[i]->path, frame));
@@ -607,6 +616,7 @@ editExistingNode(const NodePtr& node,
                     USDEditTransform::setPrimTransformKey(&seed, frame, toArray16(replace ? SceneTransformWidget::loadMatrix(prims[i]->world) : GfMatrix4d(1.)));
                     table.push_back(seed);
                 }
+                tableIndex.emplace(prims[i]->path, table.size() - 1);
                 entry = &table.back();
             }
             const GfMatrix4d current = SceneTransformWidget::loadMatrix(USDEditTransform::evaluatePrimTransform(*entry, frame).data());
@@ -1330,12 +1340,17 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
             // The node's entries for the dragged prims are keyed as its knobs are.
             const std::string before = tableKnob->getValue();
             std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(before);
+            const std::unordered_map<std::string, std::size_t> tableIndex = USDEditTransform::indexPrimTransforms(table);
             bool keyed = false;
             for (const Placer& dragged : placed) {
-                USDEditTransform::PrimTransform* entry = (dragged.node == placer.node) ? USDEditTransform::findPrimTransform(&table, dragged.primPath) : nullptr;
-                if (!entry) {
+                if (dragged.node != placer.node) {
                     continue;
                 }
+                const auto known = tableIndex.find(dragged.primPath);
+                if (known == tableIndex.end()) {
+                    continue;
+                }
+                USDEditTransform::PrimTransform* entry = &table[known->second];
                 const USDEditTransform::Matrix16 matrix = USDEditTransform::evaluatePrimTransform(*entry, drag.frame);
                 if (!entry->animated) {
                     entry->animated = true;

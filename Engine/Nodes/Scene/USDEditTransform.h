@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -199,9 +200,8 @@ public:
                                     double frame,
                                     const Matrix16& matrix);
 
-    // The entry for path in entries, or null.
-    static PrimTransform* findPrimTransform(std::vector<PrimTransform>* entries,
-                                            const std::string& path);
+    // Each entry's index in entries by its path, for looking up many prims in a large table.
+    static std::unordered_map<std::string, std::size_t> indexPrimTransforms(const std::vector<PrimTransform>& entries);
 
     KnobStringPtr getPrimTransformsKnob() const;
 
@@ -211,8 +211,10 @@ public:
     Matrix16 getSharedMatrixAt(double frame) const;
 
     /**
-     * @brief A new entry for path holding what the shared knobs make: keyed at frame and at every
-     * key of the shared knobs when they are animated, else static at frame's value.
+     * @brief A new entry for path holding what the shared knobs make: when they are animated,
+     * keyed at frame, at every key of the shared knobs and at every whole frame of the project's
+     * range, the frames the op is authored at, so that the entry moves as the curves did between
+     * their keys; else static at frame's value.
      **/
     PrimTransform seedPrimTransform(const std::string& path,
                                     double frame) const;

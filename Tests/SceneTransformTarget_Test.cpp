@@ -333,6 +333,37 @@ TEST_F(SceneTransformTargetTest, ADragOfOneAmountKeepsTheTableEmpty)
     expectAt("/World/C", 100., 1., 0.);
 }
 
+TEST_F(SceneTransformTargetTest, KeyTransformKeysAStaticEntryWhereItIs)
+{
+    buildGraph();
+    USDEditTransform::PrimTransform entry;
+    entry.path = "/World/A";
+    USDEditTransform::setPrimTransformKey(&entry, 1., worldMove(0., 7., 0.));
+    const std::string before = USDEditTransform::encodePrimTransforms(std::vector<USDEditTransform::PrimTransform>(1, entry));
+    setString(_transform, kUSDEditTransformParamPrimTransforms, before);
+    expectAt("/World/A", 100., 7., 0.);
+
+    ASSERT_TRUE(_policy->keyTransforms(makeDrag({ "/World/A" }, worldMove(0., 0., 0.), std::vector<std::array<double, 16>>())));
+    EXPECT_EQ(1, _history.count());
+    const std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(getString(_transform, kUSDEditTransformParamPrimTransforms));
+    ASSERT_EQ((std::size_t)1, table.size());
+    EXPECT_EQ(std::string("/World/A"), table[0].path);
+    EXPECT_TRUE(table[0].animated);
+    ASSERT_EQ((std::size_t)1, table[0].keys.size());
+    EXPECT_EQ(1., table[0].keys[0].frame);
+    const std::array<double, 16> expected = worldMove(0., 7., 0.);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(expected[i], table[0].keys[0].matrix[i], 1e-12) << i;
+    }
+    expectAt("/World/A", 100., 7., 0.);
+    EXPECT_TRUE(getDoubleKnob(_transform, kSceneParamTranslate)->isAnimated(0));
+
+    _history.undo();
+    EXPECT_EQ(before, getString(_transform, kUSDEditTransformParamPrimTransforms));
+    EXPECT_FALSE(getDoubleKnob(_transform, kSceneParamTranslate)->isAnimated(0));
+    expectAt("/World/A", 100., 7., 0.);
+}
+
 namespace {
 PXR_NS::GfMatrix4d
 placed(double angle,

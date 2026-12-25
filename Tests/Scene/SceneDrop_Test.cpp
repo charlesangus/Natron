@@ -32,12 +32,16 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/usd/usdGeom/bboxCache.h>
+#include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/xform.h>
 
 #include "BaseTest.h"
 
@@ -119,6 +123,36 @@ std::shared_ptr<const SceneRayCaster>
 casterOf(const UsdStageRefPtr& stage)
 {
     return SceneRayCaster::get(stage, UsdTimeCode::Default(), eSceneCollisionPurposeDefault);
+}
+
+// A flat square of half-width half at height y, centred on (x, z).
+void
+definePad(const UsdStageRefPtr& stage,
+          const std::string& path,
+          float x,
+          float y,
+          float half)
+{
+    defineMesh(stage, path,
+               VtVec3fArray { GfVec3f(x - half, y, -half), GfVec3f(x - half, y, half), GfVec3f(x + half, y, half), GfVec3f(x + half, y, -half) });
+}
+
+// A group at height 5 holding a unit cube at x = -5 and one at x = 5.
+UsdPrim
+defineTwoPieceGroup(const UsdStageRefPtr& stage)
+{
+    UsdGeomXform group = UsdGeomXform::Define(stage, SdfPath("/World/Group"));
+    group.AddTranslateOp().Set(GfVec3d(0., 5., 0.));
+    const double xs[2] = { -5., 5. };
+    const char* names[2] = { "/World/Group/Left", "/World/Group/Right" };
+    for (int i = 0; i < 2; ++i) {
+        UsdGeomCube cube = UsdGeomCube::Define(stage, SdfPath(names[i]));
+        cube.CreateSizeAttr().Set(1.);
+        cube.CreateExtentAttr().Set(VtVec3fArray { GfVec3f(-0.5f), GfVec3f(0.5f) });
+        cube.AddTranslateOp().Set(GfVec3d(xs[i], 0., 0.));
+    }
+
+    return group.GetPrim();
 }
 
 } // anonymous namespace
@@ -260,4 +294,109 @@ TEST(SceneDrop, DirectionsFollowTheOptions)
     EXPECT_TRUE(GfIsClose(SceneDrop::getDirection(options, world), GfVec3d(0., 0., 1.), kTolerance));
     options.customDirection = GfVec3d(0.);
     EXPECT_TRUE(GfIsClose(SceneDrop::getDirection(options, world), GfVec3d(0.), kTolerance));
+}
+
+TEST(SceneDrop, MeasureGivesTheWholeBoundsAndOnePartPerGprim)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    const UsdPrim group = defineTwoPieceGroup(stage);
+    UsdGeomBBoxCache cache(UsdTimeCode::Default(), { UsdGeomTokens->default_ });
+
+    const SceneDrop::Shape shape = SceneDrop::measure(group, cache, cache);
+    EXPECT_TRUE(GfIsClose(shape.bounds.GetMin(), GfVec3d(-5.5, -0.5, -0.5), kTolerance));
+    EXPECT_TRUE(GfIsClose(shape.bounds.GetMax(), GfVec3d(5.5, 0.5, 0.5), kTolerance));
+    ASSERT_EQ(2u, shape.parts.size());
+    std::vector<double> middles;
+    for (const GfBBox3d& part : shape.parts) {
+        middles.push_back(part.ComputeCentroid()[0]);
+    }
+    std::sort(middles.begin(), middles.end());
+    EXPECT_NEAR(-5., middles[0], kTolerance);
+    EXPECT_NEAR(5., middles[1], kTolerance);
+}
+
+// Only the rays under each piece's middle reach the narrow pads; every ray of the group's overall
+// box passes them by.
+TEST(SceneDrop, AGroupDropsByItsPiecesOntoSteppedGround)
+{
+    SceneRayCaster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    definePad(stage, "/World/LowPad", -5.f, 0.f, 0.2f);
+    definePad(stage, "/World/HighPad", 5.f, 1.f, 0.2f);
+    const UsdPrim group = defineTwoPieceGroup(stage);
+    const std::shared_ptr<const SceneRayCaster> caster = casterOf(stage);
+    ASSERT_TRUE(bool(caster));
+
+    UsdGeomBBoxCache cache(UsdTimeCode::Default(), { UsdGeomTokens->default_ });
+    const SceneDrop::Shape shape = SceneDrop::measure(group, cache, cache);
+    SceneDrop::Target target;
+    target.world = UsdGeomXformable(group).ComputeLocalToWorldTransform(UsdTimeCode::Default());
+    target.bounds = shape.bounds;
+    EXPECT_FALSE(SceneDrop::drop(*caster, target, SceneDrop::Options()).hit);
+
+    target.parts = &shape.parts;
+    const SceneDrop::Result result = SceneDrop::drop(*caster, target, SceneDrop::Options());
+    ASSERT_TRUE(result.hit);
+    EXPECT_NEAR(1.5, result.world.ExtractTranslation()[1], kTolerance);
+    EXPECT_NEAR(0., result.world.ExtractTranslation()[0], kTolerance);
+    EXPECT_NEAR(1., result.point[1], kTolerance);
+}
+
+TEST(SceneDrop, AnAlignedBoxCastsOneRayPerColumn)
+{
+    SceneRayCaster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineSlope(stage, 0.);
+    const std::shared_ptr<const SceneRayCaster> caster = casterOf(stage);
+    ASSERT_TRUE(bool(caster));
+
+    const SceneDrop::Result result = SceneDrop::drop(*caster, unitCubeAt(GfVec3d(0., 5., 0.)), SceneDrop::Options());
+    ASSERT_TRUE(result.hit);
+    EXPECT_NEAR(0.5, result.world.ExtractTranslation()[1], kTolerance);
+    EXPECT_EQ(5u, result.rays);
+}
+
+TEST(SceneDrop, DropEachMatchesDropAndStopsWhenAborted)
+{
+    SceneRayCaster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineSlope(stage, kTilt);
+    const std::shared_ptr<const SceneRayCaster> caster = casterOf(stage);
+    ASSERT_TRUE(bool(caster));
+
+    const std::size_t count = 5000;
+    std::vector<SceneDrop::Target> targets;
+    for (std::size_t i = 0; i < count; ++i) {
+        targets.push_back(unitCubeAt(GfVec3d(-9. + 18. * double(i) / double(count), 5., -9. + double(i % 19))));
+    }
+    std::vector<SceneDrop::Result> results(count);
+    std::vector<char> taken(count, 0);
+    const bool complete = SceneDrop::dropEach(*caster, count, SceneDrop::Options(), [&](std::size_t i, SceneDrop::Target* target) {
+                                                  if (i % 7 == 3) {
+                                                      return false;
+                                                  }
+                                                  *target = targets[i];
+
+                                                  return true; }, [&](std::size_t i, const SceneDrop::Result& result) {
+                                                  results[i] = result;
+                                                  taken[i] = 1; }, []() { return false; });
+    EXPECT_TRUE(complete);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i % 7 == 3) {
+            EXPECT_EQ(0, taken[i]);
+            continue;
+        }
+        ASSERT_EQ(1, taken[i]);
+        const SceneDrop::Result alone = SceneDrop::drop(*caster, targets[i], SceneDrop::Options());
+        EXPECT_EQ(alone.hit, results[i].hit);
+        EXPECT_TRUE(GfIsClose(alone.world, results[i].world, kTolerance));
+    }
+
+    std::size_t calls = 0;
+    const bool stopped = !SceneDrop::dropEach(*caster, count, SceneDrop::Options(), [&](std::size_t i, SceneDrop::Target* target) {
+                                                  *target = targets[i];
+
+                                                  return true; }, [&](std::size_t, const SceneDrop::Result&) { ++calls; }, []() { return true; });
+    EXPECT_TRUE(stopped);
+    EXPECT_EQ(0u, calls);
 }

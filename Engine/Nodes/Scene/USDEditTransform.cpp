@@ -964,17 +964,16 @@ USDEditTransform::setPrimTransformKey(PrimTransform* entry,
     }
 }
 
-USDEditTransform::PrimTransform*
-USDEditTransform::findPrimTransform(std::vector<PrimTransform>* entries,
-                                    const std::string& path)
+std::unordered_map<std::string, std::size_t>
+USDEditTransform::indexPrimTransforms(const std::vector<PrimTransform>& entries)
 {
-    for (PrimTransform& entry : *entries) {
-        if (entry.path == path) {
-            return &entry;
-        }
+    std::unordered_map<std::string, std::size_t> index;
+    index.reserve(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        index.emplace(entries[i].path, i);
     }
 
-    return nullptr;
+    return index;
 }
 
 KnobStringPtr
@@ -1011,6 +1010,15 @@ USDEditTransform::seedPrimTransform(const std::string& path,
     }
     entry.animated = true;
     std::set<double> frames { frame };
+    // Keys at the shared curves' keys alone would interpolate linearly between them, losing
+    // their ease and any turn of half a revolution or more.
+    if (AppInstancePtr app = getApp()) {
+        SceneLayerEdit range;
+        app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
+        for (double at : SceneNodeAuthoring::getSampleFrames(range)) {
+            frames.insert(at);
+        }
+    }
     for (const KnobDoublePtr& knob : { _transform.translate.lock(), _transform.rotate.lock(), _transform.scale.lock(), _transform.uniformScale.lock(), pivot }) {
         if (!knob) {
             continue;
@@ -1146,11 +1154,13 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     const ModeEnum mode = getMode();
     // Read here with the other knobs: the layer memo keys on every knob, the table's included.
     std::vector<PrimTransform> table = getPrimTransforms();
+    const std::unordered_map<std::string, std::size_t> tableIndex = indexPrimTransforms(table);
     std::vector<PrimTransform> primTransforms(matches.size());
     std::vector<char> hasPrimTransform(matches.size(), 0);
     for (std::size_t i = 0; i < matches.size(); ++i) {
-        if (PrimTransform* entry = findPrimTransform(&table, matches[i].GetString())) {
-            primTransforms[i] = *entry;
+        const auto found = tableIndex.find(matches[i].GetString());
+        if (found != tableIndex.end()) {
+            primTransforms[i] = table[found->second];
             hasPrimTransform[i] = 1;
         }
     }

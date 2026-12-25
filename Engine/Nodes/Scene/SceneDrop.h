@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -88,9 +90,11 @@ struct Target {
     // The boxes of the target's own pieces in its local space, which Bounds Bottom touches the
     // surface with when there are any: a group's bounds also cover the gaps between its pieces,
     // where ground rising under one piece slips between the rays cast from the group's corners.
-    std::vector<PXR_NS::GfBBox3d> parts;
-    // Should leave out the target itself, so that it never lands on its own geometry.
-    SceneRayCaster::Filter filter;
+    // Borrowed, as every instance of a prototype shares its pieces; null for none.
+    const std::vector<PXR_NS::GfBBox3d>* parts = nullptr;
+    // Should leave out the target itself, so that it never lands on its own geometry. Borrowed,
+    // as every target of a drop shares it; null hits everything.
+    const SceneRayCaster::Filter* filter = nullptr;
 };
 
 struct Result {
@@ -100,6 +104,8 @@ struct Result {
     PXR_NS::GfVec3d point { 0., 0., 0. };
     // Facing against the direction of travel.
     PXR_NS::GfVec3d normal { 0., 0., 0. };
+    // How many rays the drop cast.
+    std::size_t rays = 0;
 };
 
 struct Shape {
@@ -124,6 +130,20 @@ PXR_NS::GfVec3d getDirection(const Options& options,
 Result drop(const SceneRayCaster& caster,
             const Target& target,
             const Options& options);
+
+/**
+ * @brief Drops targets 0 to count - 1 on the machine's threads. targetAt(i, &target) fills target
+ * i, or returns false to skip it; take(i, result) receives each dropped one. Both are called on
+ * any thread, at most once per index and concurrently for different indices, so each writes only
+ * what index i owns. aborted is called on the calling thread only, between batches; returns false
+ * when it stopped the drop, some targets left undropped.
+ **/
+bool dropEach(const SceneRayCaster& caster,
+              std::size_t count,
+              const Options& options,
+              const std::function<bool(std::size_t index, Target* target)>& targetAt,
+              const std::function<void(std::size_t index, const Result& result)>& take,
+              const std::function<bool()>& aborted);
 } // namespace SceneDrop
 
 NATRON_NAMESPACE_EXIT

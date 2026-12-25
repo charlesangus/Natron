@@ -52,6 +52,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneDrop.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -198,6 +199,58 @@ instancerScene(int outside = 0,
         + "    }\n"
           "    def Scope \"Protos\"\n    {\n"
         + unitCube("Box", PXR_NS::GfVec3d(0., 0., 0.), "        ") + "    }\n}\n";
+}
+
+// A one-quad mesh through four corners, as a prim of a World child list.
+std::string
+quadMesh(const std::string& name,
+         const PXR_NS::GfVec3d (&corners)[4])
+{
+    std::ostringstream text;
+    text.precision(9);
+    text << "    def Mesh \"" << name << "\"\n    {\n"
+         << "        int[] faceVertexCounts = [4]\n"
+         << "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+         << "        point3f[] points = [";
+    for (int i = 0; i < 4; ++i) {
+        text << ((i == 0) ? "" : ", ") << "(" << corners[i][0] << ", " << corners[i][1] << ", " << corners[i][2] << ")";
+    }
+    text << "]\n        uniform token subdivisionScheme = \"none\"\n    }\n";
+
+    return text.str();
+}
+
+// A flat square at height y covering [-half, half] in x and z.
+std::string
+flatMesh(const std::string& name,
+         double y,
+         double half)
+{
+    const PXR_NS::GfVec3d corners[4] = {
+        PXR_NS::GfVec3d(-half, y, -half),
+        PXR_NS::GfVec3d(-half, y, half),
+        PXR_NS::GfVec3d(half, y, half),
+        PXR_NS::GfVec3d(half, y, -half),
+    };
+
+    return quadMesh(name, corners);
+}
+
+// The ground mesh, raised by 2 between frames 1 and 3.
+std::string
+risingGroundMesh()
+{
+    std::string ground = groundMesh();
+    const std::string last = "        uniform token subdivisionScheme = \"none\"\n";
+    const std::size_t at = ground.find(last);
+    EXPECT_NE(std::string::npos, at);
+    if (at != std::string::npos) {
+        ground.insert(at,
+                      "        double3 xformOp:translate.timeSamples = {\n            1: (0, 0, 0),\n            3: (0, 2, 0),\n        }\n"
+                      "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+    }
+
+    return ground;
 }
 
 // The ground's height under (x, z), cast on the composed mesh itself.
@@ -698,4 +751,164 @@ TEST_F(USDDropToSurfaceTest, MissActionDeactivateDeactivatesAPrimThatAlwaysMisse
     ASSERT_TRUE(bool(outside));
     EXPECT_FALSE(outside.IsActive());
     expectCubesLanded(stage);
+}
+
+TEST_F(USDDropToSurfaceTest, AnAnimatedCameraAndLightLeaveAStaticDropSolvedOnce)
+{
+    setProjectRange(1, 5);
+    const std::string scene = cubesScene();
+    const std::string animated = "    def Camera \"Cam\"\n    {\n"
+                                 "        float focalLength.timeSamples = {\n            1: 35,\n            5: 50,\n        }\n"
+                                 "        double3 xformOp:translate.timeSamples = {\n            1: (0, 0, 10),\n            5: (0, 0, 20),\n        }\n"
+                                 "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                                 "    def DistantLight \"Sun\"\n    {\n"
+                                 "        float inputs:intensity.timeSamples = {\n            1: 1,\n            5: 4,\n        }\n    }\n";
+    const NodePtr node = dropNode(readUsda("def Xform \"World\"\n{\n" + animated + scene.substr(scene.find("{\n") + 2)), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    const std::shared_ptr<USDDropToSurface> drop = std::dynamic_pointer_cast<USDDropToSurface>(node->getEffectInstance());
+    ASSERT_TRUE(bool(drop));
+    EXPECT_EQ((std::size_t)1, drop->getSolvedFrameCount());
+    EXPECT_TRUE(layer->ListAllTimeSamples().empty());
+    expectCubesLanded(stage);
+}
+
+TEST_F(USDDropToSurfaceTest, TheCollisionSceneInputIsTheGround)
+{
+    const NodePtr node = dropNode(readUsda(cubesScene()), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    const NodePtr collision = readUsda("def Xform \"World\"\n{\n" + flatMesh("Floor", 3., 20.) + "}\n");
+    ASSERT_TRUE(bool(collision));
+    ASSERT_TRUE(node->connectInput(collision, 1));
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    for (std::size_t i = 0; i < kCubeCount; ++i) {
+        EXPECT_NEAR(3.5, worldOf(stage, "/World/Props/Cube_" + std::to_string(i)).ExtractTranslation()[1], 1e-6) << i;
+    }
+}
+
+TEST_F(USDDropToSurfaceTest, TheCollisionPatternNarrowsTheGround)
+{
+    const std::string scene = cubesScene();
+    const std::string body = "def Xform \"World\"\n{\n" + flatMesh("Shelf", 2., 20.) + scene.substr(scene.find("{\n") + 2);
+    const NodePtr everything = dropNode(readUsda(body), "/World/Props/*");
+    ASSERT_TRUE(bool(everything));
+    const PXR_NS::UsdStageRefPtr onShelf = composed(everything);
+    ASSERT_TRUE(bool(onShelf));
+    EXPECT_NEAR(2.5, worldOf(onShelf, "/World/Props/Cube_0").ExtractTranslation()[1], 1e-6);
+
+    const NodePtr narrowed = dropNode(readUsda(body), "/World/Props/*");
+    ASSERT_TRUE(bool(narrowed));
+    setString(narrowed, kUSDDropToSurfaceParamCollisionPattern, "/World/Ground");
+    const PXR_NS::UsdStageRefPtr onGround = composed(narrowed);
+    ASSERT_TRUE(bool(onGround));
+    expectCubesLanded(onGround);
+
+    setString(narrowed, kUSDDropToSurfaceParamCollisionPattern, "");
+    const PXR_NS::UsdStageRefPtr onNothing = composed(narrowed);
+    ASSERT_TRUE(bool(onNothing));
+    EXPECT_NEAR(cubePosition(0)[1], worldOf(onNothing, "/World/Props/Cube_0").ExtractTranslation()[1], 1e-9);
+    EXPECT_TRUE(narrowed->hasPersistentMessage());
+}
+
+TEST_F(USDDropToSurfaceTest, PivotContactRestsTheOriginOnTheGround)
+{
+    const NodePtr node = dropNode(readUsda(cubesScene()), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDDropToSurfaceParamContact, (int)SceneDrop::eContactPivot);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const std::shared_ptr<const SceneRayCaster> caster = SceneRayCaster::get(stage, PXR_NS::UsdTimeCode(1.), eSceneCollisionPurposeDefault);
+    ASSERT_TRUE(bool(caster));
+    for (std::size_t i = 0; i < kCubeCount; ++i) {
+        const PXR_NS::GfVec3d at = worldOf(stage, "/World/Props/Cube_" + std::to_string(i)).ExtractTranslation();
+        EXPECT_NEAR(castGround(*caster, at[0], at[2]), at[1], 1e-4) << i;
+    }
+}
+
+// The cube is turned a quarter about Z, so its own up is world -X and it drops along +X into
+// the wall.
+TEST_F(USDDropToSurfaceTest, DownLocalAxisDropsAlongEachPrimsOwnUp)
+{
+    const PXR_NS::GfVec3d wall[4] = {
+        PXR_NS::GfVec3d(3., 0., -5.),
+        PXR_NS::GfVec3d(3., 10., -5.),
+        PXR_NS::GfVec3d(3., 10., 5.),
+        PXR_NS::GfVec3d(3., 0., 5.),
+    };
+    const std::string body = "def Xform \"World\"\n{\n" + groundMesh() + quadMesh("Wall", wall)
+        + "    def Xform \"Props\"\n    {\n"
+          "        def Cube \"Tilted\"\n        {\n"
+          "            double size = 1\n"
+          "            float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]\n"
+          "            double3 xformOp:translate = (0, 5, 0)\n"
+          "            float xformOp:rotateZ = 90\n"
+          "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateZ\"]\n"
+          "        }\n    }\n}\n";
+    const NodePtr node = dropNode(readUsda(body), "/World/Props/Tilted");
+    ASSERT_TRUE(bool(node));
+    setChoice(node, kUSDDropToSurfaceParamDirection, (int)SceneDrop::eDirectionDownLocalAxis);
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::GfVec3d at = worldOf(stage, "/World/Props/Tilted").ExtractTranslation();
+    EXPECT_NEAR(2.5, at[0], 1e-6);
+    EXPECT_NEAR(5., at[1], 1e-6);
+    EXPECT_NEAR(0., at[2], 1e-6);
+}
+
+TEST_F(USDDropToSurfaceTest, AnAnimatedGroundAuthorsSamplesAtEveryFrame)
+{
+    setProjectRange(1, 3);
+    std::string props;
+    for (std::size_t i = 0; i < kCubeCount; ++i) {
+        props += unitCube("Cube_" + std::to_string(i), cubePosition(i), "        ");
+    }
+    const NodePtr node = dropNode(readUsda("def Xform \"World\"\n{\n" + risingGroundMesh() + "    def Xform \"Props\"\n    {\n" + props + "    }\n}\n"),
+                                  "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    const std::vector<std::string> ops = authoredOps(layer, "/World/Props/Cube_0");
+    ASSERT_EQ((std::size_t)1, ops.size());
+    EXPECT_EQ((std::set<double> { 1., 2., 3. }), layer->ListTimeSamplesForPath(PXR_NS::SdfPath("/World/Props/Cube_0." + ops[0])));
+    const double low = worldOf(stage, "/World/Props/Cube_0", 1.).ExtractTranslation()[1];
+    EXPECT_NEAR(low + 1., worldOf(stage, "/World/Props/Cube_0", 2.).ExtractTranslation()[1], 1e-6);
+    EXPECT_NEAR(low + 2., worldOf(stage, "/World/Props/Cube_0", 3.).ExtractTranslation()[1], 1e-6);
+    for (double time : { 1., 2., 3. }) {
+        expectCubesLanded(stage, time);
+    }
+}
+
+TEST_F(USDDropToSurfaceTest, AnAnimatedPrimDropsAtEveryFrame)
+{
+    setProjectRange(1, 3);
+    const std::string body = "def Xform \"World\"\n{\n" + groundMesh()
+        + "    def Xform \"Props\"\n    {\n"
+          "        def Cube \"Cube_0\"\n        {\n"
+          "            double size = 1\n"
+          "            float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]\n"
+          "            double3 xformOp:translate.timeSamples = {\n                1: (-6, 5, 1),\n                3: (6, 5, -2),\n            }\n"
+          "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+          "        }\n    }\n}\n";
+    const NodePtr node = dropNode(readUsda(body), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    const std::vector<std::string> ops = authoredOps(layer, "/World/Props/Cube_0");
+    ASSERT_EQ((std::size_t)1, ops.size());
+    EXPECT_EQ((std::set<double> { 1., 2., 3. }), layer->ListTimeSamplesForPath(PXR_NS::SdfPath("/World/Props/Cube_0." + ops[0])));
+    for (double time : { 1., 2., 3. }) {
+        const std::shared_ptr<const SceneRayCaster> caster = SceneRayCaster::get(stage, PXR_NS::UsdTimeCode(time), eSceneCollisionPurposeDefault);
+        ASSERT_TRUE(bool(caster));
+        const PXR_NS::GfMatrix4d world = worldOf(stage, "/World/Props/Cube_0", time);
+        EXPECT_NEAR(0., clearance(*caster, world), 1e-3) << time;
+        EXPECT_NEAR(-6. + 6. * (time - 1.), world.ExtractTranslation()[0], 1e-6) << time;
+    }
 }

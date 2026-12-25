@@ -11,7 +11,7 @@ USDDropToSurface moves prims and point instances along a direction until they re
 - An instancer entry drops some instances: `/World/trees<0 2-5>` drops instances 0, 2, 3, 4 and 5 (by position in `protoIndices`), `/World/trees<*>` drops them all. Entries and patterns combine with spaces, like `/World/Props/* /World/trees<0-9>`.
 - Instancers nested in another instancer's prototypes or inside a native instance are left unchanged, with a warning.
 
-A prim is tested as its bounding box at the **Collision Purpose**, in its own space and turned with it. An instance is tested as the bounding box of its prototype, prototype transform included, placed with the instance.
+A prim is tested by its pieces: each mesh, other gprim and point instancer at or under it is tested as its own bounding box at the **Collision Purpose**, in the prim's space and turned with it, so ground rising between two pieces does not hold the prim up. An instance is tested the same way by the pieces of its prototype, prototype transform included, placed with the instance. The bounding box of the whole prim or prototype only sets the height rays start from and the point Align To Normal turns about.
 
 ## What it lands on
 
@@ -33,7 +33,7 @@ Only meshes are hit, those of loaded, active and visible prims at the Collision 
   - Custom: along **Custom Direction**, in world space.
 - **Custom Direction** (Custom): the drop direction in world space, default (0, -1, 0). It need not be of unit length but must not be zero.
 - **Contact**: which point rests on the surface.
-  - Bounds Bottom (default): the bounding box. Rays are cast from its eight corners and from the middle of the face it drops toward, and the box moves by the shortest of them, so no part of the box sinks into the surface. A prim or prototype without bounds at the Collision Purpose uses its Pivot.
+  - Bounds Bottom (default): the bounding boxes of the pieces. Rays are cast from each box's eight corners and from the middle of the face it drops toward, and the prim or instance moves by the shortest of them, so no piece sinks into the surface. A prim or prototype without bounds at the Collision Purpose uses its Pivot.
   - Pivot: the prim's or instance's origin.
 - **Align To Normal**: also turns each prim or instance so that its **Up Axis** follows the surface normal where it lands, about the middle of its bounds (its pivot when it has none), then drops it again. Steep surfaces turn it as far as they are steep; Align Amount tempers it.
 - **Up Axis** (Align To Normal or Down Local Axis): +X, +Y (default), +Z, -X, -Y or -Z, in each prim's or instance's own space.
@@ -48,7 +48,7 @@ Only meshes are hit, those of loaded, active and visible prims at the Collision 
 
 ## Animation
 
-When neither what drops nor what it lands on may vary over time, the drop is solved once and authored as single values. Otherwise it is solved at every frame of the project's frame range and authored as time samples there, such as for a prop dropped onto animated ground, or an instancer whose input `positions` are time-sampled.
+When neither what drops nor what it lands on may vary over time, the drop is solved once and authored as single values. Only what moves a drop counts: transforms and visibility of what holds geometry, mesh points and topology, point instancer arrays and, for what drops, the shape of any gprim. An animated camera, light or shader leaves a static drop static. Otherwise it is solved at every frame of the project's frame range and authored as time samples there, such as for a prop dropped onto animated ground, or an instancer whose input `positions` are time-sampled.
 
 ## What is authored
 
@@ -62,4 +62,4 @@ A warning lists how many of the dropped prims and instances found no surface, an
 
 **Drop Selection To Surface** (End, also in the 3D view's right-click menu and the transform handle's menu) drops the prims and instances selected in the 3D view once, at the current frame, as this node does with its default values: down the world's −Y, the bounds bottom touching the shown scene, searching from above, without turning and without a maximum distance. The ground is the shown scene apart from what is dropped.
 
-The result is one undo step, with no USDDropToSurface node added. Selected prims are moved like a drag of the transform handle, so each one's move is stored in a USDEditTransform. Selected instances are moved in the Recorded Edits of the USDModifyPointInstances node whose settings are open; with none open, nothing is dropped and the view says that one is needed. Whatever finds no surface stays in place, and the view says how many missed.
+The result is one undo step, with no USDDropToSurface node added. Selected prims are moved like a drag of the transform handle, so each one's move is stored in a USDEditTransform. Selected instances are moved in the Recorded Edits of the USDModifyPointInstances node whose settings are open; with none open, nothing is dropped and the view says that one is needed. Whatever finds no surface stays in place, and the view says how many missed. The view keeps drawing while the drop is solved; Escape, a frame change or a new scene cancels it, and nothing moves.

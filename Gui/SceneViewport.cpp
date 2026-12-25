@@ -140,6 +140,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/SceneRayCaster.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -20496,6 +20497,8 @@ SceneViewport::setScene(const ScenePayload& payload,
 
         return;
     }
+    // A drop under way measured the scene it was asked on.
+    _imp->dropCancel = true;
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
@@ -20518,6 +20521,9 @@ SceneViewport::setFrame(double frame,
         // A written move holds at its own frame only; an animated camera is elsewhere at others.
         _imp->lockedMoveAwaitsSync = false;
         _imp->renderer.clearLookThroughTransform();
+    }
+    if (frame != _imp->frame) {
+        _imp->dropCancel = true;
     }
     if ((frame != _imp->frame) && (_imp->handle == SceneGizmo::kNoHandle)) {
         _imp->previewAwaitsSync = false;
@@ -20577,6 +20583,7 @@ SceneViewport::setError(const QString& message)
     // Shown at once; the stage lets go of the scene's layers once the worker syncs it empty. The
     // engine stays.
     _imp->error = message;
+    _imp->dropCancel = true;
     requestSync(ScenePayload(), message);
     update();
 }
@@ -20608,6 +20615,7 @@ SceneViewport::clearScene()
     _imp->lastFullFrameMs = -1.;
     _imp->overBudget = false;
     _imp->standInLatched = false;
+    _imp->dropCancel = true;
     requestSync(ScenePayload(), QString());
     update();
 }
@@ -22390,7 +22398,7 @@ dropInstanceIndexAt(const UsdGeomPointInstancer& instancer,
 /**
  * @brief Drops request's prims and instances on stage with USDDropToSurface's defaults. The
  * ground is the shown stage less what drops: the dropped prims and every instance of a dropped
- * instance's instancer. Needs the viewer lock.
+ * instance's instancer. Nothing else may use stage meanwhile.
  **/
 void
 solveDrop(const UsdStageRefPtr& stage,
@@ -22400,6 +22408,9 @@ solveDrop(const UsdStageRefPtr& stage,
 {
     const UsdTimeCode time(request.timeCode);
     const UsdTimeCode indexTime(request.indexTimeCode);
+    const std::function<bool()> cancelled = [&cancel]() {
+        return cancel.load();
+    };
     const std::vector<UsdPrim> prims = SceneTransformWidget::getTransformablePrims(stage, request.prims);
     SceneRayCaster::Filter filter;
     for (const UsdPrim& prim : prims) {
@@ -22412,31 +22423,57 @@ solveDrop(const UsdStageRefPtr& stage,
     for (const std::pair<const std::string, std::vector<const DropInstance*>>& named : byInstancer) {
         filter.skipInstancesOf.push_back(SdfPath(named.first));
     }
+    filter.index();
     const std::shared_ptr<const SceneRayCaster> caster = SceneRayCaster::get(stage, time, eSceneCollisionPurposeDefault);
+    if (cancel) {
+        outcome->cancelled = true;
+
+        return;
+    }
     const SceneDrop::Options options = SceneDrop::Options();
     UsdGeomXformCache xforms(time);
     UsdGeomBBoxCache preferred(time, TfTokenVector { UsdGeomTokens->default_, UsdGeomTokens->render }, true);
     UsdGeomBBoxCache fallback(time, TfTokenVector { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
 
-    for (const UsdPrim& prim : prims) {
+    // The caches are not safe to share between threads: what drops is measured first.
+    std::vector<GfMatrix4d> primWorlds(prims.size());
+    std::vector<SceneDrop::Shape> primShapes(prims.size());
+    for (std::size_t i = 0; i < prims.size(); ++i) {
         if (cancel) {
             outcome->cancelled = true;
 
             return;
         }
-        SceneDrop::Target target;
-        target.world = xforms.GetLocalToWorldTransform(prim);
-        SceneDrop::Shape shape = SceneDrop::measure(prim, preferred, fallback);
-        target.bounds = shape.bounds;
-        target.parts = std::move(shape.parts);
-        target.filter = filter;
-        const SceneDrop::Result result = SceneDrop::drop(*caster, target, options);
+        primWorlds[i] = xforms.GetLocalToWorldTransform(prims[i]);
+        primShapes[i] = SceneDrop::measure(prims[i], preferred, fallback);
+    }
+    std::vector<SceneDrop::Result> primResults(prims.size());
+    const bool primsDone = SceneDrop::dropEach(
+        *caster,
+        prims.size(),
+        options,
+        [&](std::size_t i, SceneDrop::Target* target) {
+            target->world = primWorlds[i];
+            target->bounds = primShapes[i].bounds;
+            target->parts = &primShapes[i].parts;
+            target->filter = &filter;
+
+            return true;
+        },
+        [&](std::size_t i, const SceneDrop::Result& result) { primResults[i] = result; },
+        cancelled);
+    if (!primsDone) {
+        outcome->cancelled = true;
+
+        return;
+    }
+    for (std::size_t i = 0; i < prims.size(); ++i) {
         SceneTransformPrim described;
-        SceneTransformWidget::describePrim(prim, &xforms, request.timeCode, &described);
+        SceneTransformWidget::describePrim(prims[i], &xforms, request.timeCode, &described);
         double world[16];
-        SceneTransformWidget::storeMatrix(result.world, world);
+        SceneTransformWidget::storeMatrix(primResults[i].world, world);
         std::array<double, 16> delta;
-        if (!result.hit || !computeSceneWorldDelta(described.world, world, delta.data())) {
+        if (!primResults[i].hit || !computeSceneWorldDelta(described.world, world, delta.data())) {
             ++outcome->missed;
             continue;
         }
@@ -22445,6 +22482,11 @@ solveDrop(const UsdStageRefPtr& stage,
     }
 
     for (const std::pair<const std::string, std::vector<const DropInstance*>>& named : byInstancer) {
+        if (cancel) {
+            outcome->cancelled = true;
+
+            return;
+        }
         const UsdPrim prim = stage->GetPrimAtPath(SdfPath(named.first));
         const UsdGeomPointInstancer instancer(prim);
         VtMatrix4dArray locals;
@@ -22467,37 +22509,58 @@ solveDrop(const UsdStageRefPtr& stage,
         }
         VtIntArray protoIndices;
         instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
-        for (const DropInstance* instance : named.second) {
-            if (cancel) {
-                outcome->cancelled = true;
+        const std::vector<const DropInstance*>& instances = named.second;
+        std::vector<std::int64_t> indices(instances.size());
+        for (std::size_t k = 0; k < instances.size(); ++k) {
+            indices[k] = dropInstanceIndexAt(instancer, instances[k]->index, indexTime, time, locals.size());
+        }
+        std::vector<SceneDrop::Result> results(instances.size());
+        std::vector<char> tried(instances.size(), 0);
+        const bool done = SceneDrop::dropEach(
+            *caster,
+            instances.size(),
+            options,
+            [&](std::size_t k, SceneDrop::Target* target) {
+                const std::int64_t index = indices[k];
+                if ((index < 0) || ((std::size_t)index >= locals.size())) {
+                    return false;
+                }
+                target->world = locals[(std::size_t)index] * instancerWorld;
+                const int protoIndex = ((std::size_t)index < protoIndices.size()) ? protoIndices[(std::size_t)index] : -1;
+                if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
+                    target->bounds = prototypeShapes[(std::size_t)protoIndex].bounds;
+                    target->parts = &prototypeShapes[(std::size_t)protoIndex].parts;
+                }
+                target->filter = &filter;
 
-                return;
-            }
-            const std::int64_t index = dropInstanceIndexAt(instancer, instance->index, indexTime, time, locals.size());
-            if ((index < 0) || ((std::size_t)index >= locals.size())) {
+                return true;
+            },
+            [&](std::size_t k, const SceneDrop::Result& result) {
+                results[k] = result;
+                tried[k] = 1;
+            },
+            cancelled);
+        if (!done) {
+            outcome->cancelled = true;
+
+            return;
+        }
+        for (std::size_t k = 0; k < instances.size(); ++k) {
+            if (!tried[k]) {
                 ++outcome->missed;
                 continue;
             }
-            SceneDrop::Target target;
-            target.world = locals[(std::size_t)index] * instancerWorld;
-            const int protoIndex = ((std::size_t)index < protoIndices.size()) ? protoIndices[(std::size_t)index] : -1;
-            if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
-                target.bounds = prototypeShapes[(std::size_t)protoIndex].bounds;
-                target.parts = prototypeShapes[(std::size_t)protoIndex].parts;
-            }
-            target.filter = filter;
-            const SceneDrop::Result result = SceneDrop::drop(*caster, target, options);
             double from[16];
             double to[16];
-            SceneTransformWidget::storeMatrix(target.world, from);
-            SceneTransformWidget::storeMatrix(result.world, to);
+            SceneTransformWidget::storeMatrix(locals[(std::size_t)indices[k]] * instancerWorld, from);
+            SceneTransformWidget::storeMatrix(results[k].world, to);
             double worldDelta[16];
             std::array<double, 16> local;
-            if (!result.hit || !computeSceneWorldDelta(from, to, worldDelta) || !computeSceneInstanceDelta(instancerStored, worldDelta, local.data())) {
+            if (!results[k].hit || !computeSceneWorldDelta(from, to, worldDelta) || !computeSceneInstanceDelta(instancerStored, worldDelta, local.data())) {
                 ++outcome->missed;
                 continue;
             }
-            outcome->instances.push_back(*instance);
+            outcome->instances.push_back(*instances[k]);
             outcome->instanceDeltas.push_back(local);
         }
     }
@@ -22558,19 +22621,38 @@ SceneViewport::dropSelectionToSurface()
     if (_imp->dropThread.joinable()) {
         _imp->dropThread.join();
     }
+    // Only what the shown stage composes is read under the viewer lock: the solve runs on a stage
+    // of its own, so the viewer keeps painting and syncing meanwhile.
+    ScenePayload payload;
+    SceneLoadSetPtr loadSet;
+    bool shown = false;
+    _imp->renderer.readStage([&](const SceneStage* sceneStage) {
+        if (sceneStage && sceneStage->getStage()) {
+            shown = true;
+            payload = sceneStage->getPayload();
+            loadSet = sceneStage->getLoadSet();
+        }
+    });
+    if (!shown || payload.isEmpty()) {
+        showTransformMessage(tr("Nothing to drop: no scene is shown"));
+
+        return false;
+    }
     _imp->dropRunning = true;
     _imp->dropCancel = false;
     setProperty("natronSceneDropRunning", true);
     Implementation* imp = _imp.get();
-    _imp->dropThread = std::thread([this, imp, request]() {
+    _imp->dropThread = std::thread([this, imp, request, payload, loadSet]() {
         std::shared_ptr<DropOutcome> outcome = std::make_shared<DropOutcome>();
-        imp->renderer.readStage([&](const SceneStage* sceneStage) {
-            const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+        {
+            std::string error;
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &error);
+            const UsdStageRefPtr stage = lease.getStage();
             if (stage) {
                 outcome->shown = true;
                 solveDrop(stage, request, imp->dropCancel, outcome.get());
             }
-        });
+        }
         imp->postToView([this, imp, request, outcome]() {
             if (imp->dropThread.joinable()) {
                 imp->dropThread.join();
@@ -27332,7 +27414,7 @@ SceneViewport::event(QEvent* e)
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || _imp->dropRunning))
             || (isInstancePruneKey(k->modifiers(), k->key()) && _imp->instanceEditor(this, nullptr) && !_imp->pickedInstances().empty())
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
             || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
@@ -27486,6 +27568,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if ((e->key() == Qt::Key_Escape) && (_imp->throughHandle != PaintThroughHandles::eHandleNone)) {
         endPaintThroughDrag(false);
+        e->accept();
+
+        return;
+    }
+    if ((e->key() == Qt::Key_Escape) && _imp->dropRunning && (_imp->handle == SceneGizmo::kNoHandle)) {
+        _imp->dropCancel = true;
         e->accept();
 
         return;

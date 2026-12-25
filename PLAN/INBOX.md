@@ -1,5 +1,6 @@
 ## Pending
 
+- **2026-12-25 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR CI (run 51679707947, 0aab21746b, debug): `LiveTextureUdimTest` and `Filters/NativeTransformGpuFilterTest` failed and passed on retry.
 - type: test-failure
   date: 2026-12-24
   refs: M902, M916

@@ -466,7 +466,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | done | M292, M474 | | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | done | M292 | | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | done | M292, M473, M474, M476 | natron-executor-4 | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | doing | M291, M292, M293, M473, M474, M475, M476 | natron-executor-6 | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -1240,6 +1240,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M478 - Cinema And Vintage Lens Prescriptions** (natron-executor-networked-1, 2026-12-25): run the lens GPU tests on the RX 7900 XTX machine and report the last lines. From the Natron checkout, with a worktree of 0aab21746b at `.worktrees/m478-gpu` (submodules initialised): build `fast --tests` through `tools/ci/local/devshell.sh --gpu`, then run `build/fast/Tests/Tests --gtest_filter='LensTableGpu.*'` with `NATRON_GPU_DEVICE=RADV NATRON_TEST_REQUIRE_GPU=1`. The full command was sent in chat. It is the last check before the merge into F13 - ZDefocus Rework.
 - **M737 - UV Pins And Interactive Flatten** (natron-executor-1, 2026-12-24): three UV pin screenshots from gate 2 (pins before the drag, after the drag, the 3D view) were sent in chat. Do you approve them? Fresh screenshots of M736 - GeoUVEdit Select And Transform after its review fixes went out with them; M736 is already approved, so these are for information.
 - **M741 - GeoPin Camera Solve And Export** (natron-executor-1, 2026-12-24): three Camera-mode screenshots from the green gate (pins, solved, after Export Camera) were sent in chat. Do you approve them?
 - **M825 - Icons For Remaining Native Nodes** (natron-executor-2, 2026-12-24): the 24 px and 64 px montages of the 37 new node icons were sent in chat, one file per family. Do you approve them? Known weak spots: Shuffle and ShuffleCopy differ only by three or four channel bars. Cryptomatte is in the stroked style, while the existing keyer icons are filled colour eyedroppers, which M949 - Keyer Node Icons redraws.

@@ -144,7 +144,7 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 
 ## Phase 478.3: Docs
 
-- [ ] M478.P3.T1 — Lens list docs and browser screenshots
+- [x] M478.P3.T1 — Lens list docs and browser screenshots
   - files: `Gui/Resources/Optics/README.md`, `Engine/Nodes/Filter/docs/ZDefocus.md` (the lens section), `Tests/gui/m478_patent_lenses.py` (new)
   - approach: Document every patent lens with its citation, confidence and character, and how to add one. Never name other products. The GUI script filters the browser to patent designs, opens a vintage, a Zeiss and an anamorphic lens, and screenshots each.
   - verify: the GUI script passes, and its screenshots are collected for F13 - ZDefocus Rework's UAT; `ctest -R Optics` passes.
@@ -153,7 +153,7 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 **Verification gate:** the full build and `ctest -R Optics` pass, with biconic/toroidal GPU parity on RADV; every approved lens is in the archive and passes the EFL, f-number and focus checks, except reconstructions dropped after round 3 (see `## Decisions`); the user approved the candidate list (recorded in `## Decisions`); the GUI screenshots are collected at F13 - ZDefocus Rework's UAT.
 - **2026-12-24** — The full gate (run 51618405183, 52ddf5a20a) passed all three GUI scripts and failed three goldens. The two dgauss50Stages goldens moved by up to 2e-4 because chief rays are now solved to 1e-6 mm; checked against an independent long-double tracer, the new chief rays are the accurate ones. The anamorphic golden moved by up to 0.014 because of an older defect (M292): `aimAtStop` accepted a rim crossing within 1e-3 stop radii of its inside neighbour, which collapsed mesh vertices just outside the rim. The recorded golden had the same error at other entries. The tolerance is fixed in d8f4fadba9.
 - **2026-12-24** — Correction: that collapse did not cause the 0.014. A replica that reproduces both the old and new images exactly shows a weight-rounding flip moving one kernel by a whole pixel; the renderer has worked this way since M292. Old and new are equally rough (rms 0.0243 and 0.0242 against a finer reference). The Petzval blue change (0.0097) has the same cause. All 15 traced and anamorphic references were re-recorded; the 8e-4 change in the half-size dgauss50 image and the other small ones were not traced individually. Follow-up: M1064 - Sub-Pixel Traced Lens Kernel Placement.
-- **2026-12-24** — Instead of a third full remote gate, the PR's own CI runs the full suite on the final code, beside a remote GUI run of the two lens browser scripts.
+- **2026-12-24** — Instead of a third full remote gate, the PR's own CI runs the full suite on the final code, beside a remote GUI run of the two lens browser scripts. Both passed on 0aab21746b (PR CI 51679707947, GUI 51679748837). Only the RADV parity run is left of the gate; it needs the GPU host.
 - **2026-12-24** — The lens browser's alternate rows were unreadable (dark text on dark grey); fixed here because the new lenses fill that table.
 
 ## Decisions

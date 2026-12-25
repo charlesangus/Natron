@@ -258,7 +258,10 @@ try:
         S.viewer.setPosition(0, 200)
         S.transform.setPosition(0, 0)
         QApplication.processEvents()
-        QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+        yield ("sleep", SETTLE_MS)
+        graph.resetTransform()
+        graph.fitInView(graph.scene().itemsBoundingRect().adjusted(-80, -80, 80, 80), Qt.KeepAspectRatio)
+        QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         gt.shot("curve_export_driven_graph.png")
 

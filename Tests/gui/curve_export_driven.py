@@ -45,6 +45,7 @@ HANDLE_PX = 4
 CLEAR_PX = 60 + HANDLE_PX + 6
 DRAG_PX = 40
 BRIGHT = 150
+MAX_GRAPH_ZOOM = 1.5
 
 try:
     import NatronEngine
@@ -53,6 +54,7 @@ try:
     from PySide6.QtWidgets import QApplication, QTreeWidget, QWidget
 
     import guitest as gt
+    import port_graph_util as pg
     import shader_graph_util as sgu
     import curve_plot_util as cp
     import knob_edit_common as ke
@@ -75,6 +77,7 @@ try:
         noise = None
         export = None
         transform = None
+        ramp = None
         viewer = None
         stored = {}
         keys = ()
@@ -218,10 +221,10 @@ try:
             translate().setValueAtTime(value, frame, 0)
         S.keys = key_times()
         S.stored = values()
-        ramp = sgu.create(app, "Ramp", 0, -200)
+        S.ramp = sgu.create(app, "Ramp", 0, -200)
         for name in ("color0", "color1"):
-            ramp.getParam(name).set(0.0, 0.0, 0.0, 1.0)
-        check(S.transform.connectInput(0, ramp), "the Transform reads a black Ramp")
+            S.ramp.getParam(name).set(0.0, 0.0, 0.0, 1.0)
+        check(S.transform.connectInput(0, S.ramp), "the Transform reads a black Ramp")
         S.viewer = app.getNode("Viewer1") or app.createNode("Viewer")
         require(S.viewer is not None, "a Viewer node exists")
         if S.viewer.getInput(0) is not None:
@@ -259,10 +262,32 @@ try:
         S.transform.setPosition(0, 0)
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
+        nodes = (S.ramp, S.transform, S.viewer, S.network)
+        bodies = {}
+        for node in nodes:
+            found = pg.items(graph, "body", node.getScriptName(), visible_only=False)
+            check(len(found) > 0, "%s has a drawn body" % node.getScriptName())
+            bodies[node.getScriptName()] = found
+        rect = None
+        for found in bodies.values():
+            for item in found:
+                r = item.sceneBoundingRect()
+                rect = r if rect is None else rect.united(r)
+        require(rect is not None, "the four nodes are drawn")
         graph.resetTransform()
-        graph.fitInView(graph.scene().itemsBoundingRect().adjusted(-80, -80, 80, 80), Qt.KeepAspectRatio)
+        graph.fitInView(rect.adjusted(-80, -80, 80, 80), Qt.KeepAspectRatio)
+        # fitInView zooms in without bound on a small rect, so the cap keeps the nodes a sane size.
+        if graph.transform().m11() > MAX_GRAPH_ZOOM:
+            graph.resetTransform()
+            graph.scale(MAX_GRAPH_ZOOM, MAX_GRAPH_ZOOM)
+            graph.centerOn(rect.center())
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
+        view = graph.viewport().rect()
+        for name, found in bodies.items():
+            drawn = [graph.mapFromScene(item.sceneBoundingRect()).boundingRect() for item in found]
+            check(len(drawn) > 0 and all(view.contains(d) for d in drawn),
+                  "the graph view frames %s (%r in %r)" % (name, drawn, view))
         gt.shot("curve_export_driven_graph.png")
 
     def state_panel():

@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <chrono>
+#include <string>
 #include <thread>
 
 #include <QByteArray>
@@ -154,4 +155,28 @@ TEST(StallMonitor, RecordsOneBlockedWindow)
     // heartbeat interval plus scheduling slack.
     EXPECT_GE(startMs, blockStart - 3 * StallMonitor::kHeartbeatIntervalMs);
     EXPECT_LE(startMs, blockEnd);
+}
+
+TEST(StallMonitor, SamplesTheBlockedMainThread)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("stalls.jsonl"));
+
+    std::unique_ptr<StallMonitor> monitor = StallMonitor::create(path, StallMonitor::kDefaultThresholdMs, StallMonitor::eStacksAll, 20);
+    ASSERT_TRUE(monitor != nullptr);
+    testing::internal::CaptureStderr();
+    spinEventLoop(60);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    spinEventLoop(100);
+    monitor.reset();
+    const std::string output = testing::internal::GetCapturedStderr();
+
+    EXPECT_EQ(1, readLines(path).size());
+    EXPECT_NE(std::string::npos, output.find("StallMonitor: stall from")) << output;
+    EXPECT_NE(std::string::npos, output.find("main state")) << output;
+    EXPECT_NE(std::string::npos, output.find(": stack #")) << output;
+    EXPECT_NE(std::string::npos, output.find("threads answered")) << output;
+    EXPECT_NE(std::string::npos, output.find("StallMonitor: stall over after")) << output;
+    EXPECT_EQ(std::string::npos, output.find("no stack within")) << output;
 }

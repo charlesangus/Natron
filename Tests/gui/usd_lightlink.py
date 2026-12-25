@@ -390,6 +390,21 @@ try:
         root = light.GetAttribute(prefix + "includeRoot")
         return bool(root) and root.HasAuthoredValue()
 
+    def stage_when(holds):
+        """Steps that re-read the stage until holds(stage) is true or POLL_TIMEOUT_S passes; returns the last stage."""
+        seen = {"stage": None}
+
+        def shown():
+            QApplication.processEvents()
+            seen["stage"] = read_stage()
+            return seen["stage"] is not None and bool(holds(seen["stage"]))
+
+        yield ("until", shown, POLL_TIMEOUT_S)
+        return seen["stage"]
+
+    def membership_is(kind, expected):
+        return lambda stage: dict((p, membership(stage, kind, p)) for p in expected) == expected
+
     def viewer_widget(class_name):
         views = [w for w in gt.widgets_of(class_name) if w.isVisible()]
         return hold(views[0]) if views else None
@@ -584,7 +599,7 @@ try:
                     continue
                 settle_patches(context, delegate, ref, img, lit, dark)
 
-        stage = read_stage()
+        stage = yield from stage_when(membership_is(LIGHT_LINK, {SPHERE_A: True, SPHERE_B: False}))
         check_membership("3 first row", stage, LIGHT_LINK, {SPHERE_A: True, SPHERE_B: False})
 
         if press("addAfter1"):
@@ -597,13 +612,13 @@ try:
                       "the first row keeps its values and the new row has defaults (%r)" % (rows,))
                 link.getParam("light2").setValue(KEY)
                 link.getParam("includes2").setValue(SPHERE_B)
-        stage = read_stage()
+        stage = yield from stage_when(membership_is(LIGHT_LINK, {SPHERE_A: True, SPHERE_B: True, GROUND: False}))
         check_membership("3 second row", stage, LIGHT_LINK, {SPHERE_A: True, SPHERE_B: True, GROUND: False})
         pixels("two-rows", ("A", "B"), ())
 
         if link.getParam("excludes2") is not None:
             link.getParam("excludes2").setValue(SPHERE_A)
-        stage = read_stage()
+        stage = yield from stage_when(membership_is(LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True}))
         check_membership("3 excludes edited", stage, LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True})
         pixels("excludes", ("B",), ("A",))
 
@@ -613,14 +628,14 @@ try:
             count, rows = rows_of_link()
             check(count == 1 and rows == [(KEY, SPHERE_B, SPHERE_A)],
                   "the second row moved up into the first (%r)" % (rows,))
-        stage = read_stage()
+        stage = yield from stage_when(membership_is(LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True}))
         check_membership("3 first row removed", stage, LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True})
         pixels("removed-first", ("B",), ("A",))
 
         if press("remove1"):
             ok = yield ("until", lambda: link.getParam("light1") is None, POLL_TIMEOUT_S)
             check(ok, "Remove on the last row leaves no rows within %g s" % POLL_TIMEOUT_S)
-        stage = read_stage()
+        stage = yield from stage_when(lambda st: not link_authored(st, LIGHT_LINK))
         if stage is not None:
             check(not link_authored(stage, LIGHT_LINK), "with every row removed, no light link is authored")
         pixels("removed-all", ("A", "B", "ground"), ())

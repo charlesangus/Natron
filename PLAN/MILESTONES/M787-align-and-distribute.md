@@ -28,7 +28,7 @@ Code (origin/main, 2026-12-05):
 
 ## Phase 787.1: Arrange commands
 
-- [ ] M787.P1.T1 — Arrange maths
+- [x] M787.P1.T1 — Arrange maths
   - files: `Gui/SceneArrange.{h,cpp}` (new; picked up by the glob at `Gui/CMakeLists.txt:22`, add to the `-UPy_LIMITED_API` list at `:25` only if it includes pxr), `Tests/SceneArrange_Test.cpp` (new; `GuiTests_SOURCES` at `Tests/CMakeLists.txt:533`, plus the pxr property list at `:627` if it includes pxr)
   - approach: Pure functions over items `{key, world bounds min/max, world matrix (row-vector double[16], the SceneTransformDrag convention)}` returning a world delta per item (W -> W*delta), the form `SceneTransformDrag::primDeltas` and the instance writer take. Align (min/centre/max on an axis, to the combined bounds or to the last item); distribute (by centres or by gaps, the two end items fixed); randomize (`std::mt19937_64` seeded by Seed mixed with an FNV-1a hash of the item key, so results match across builds; instance keys are instancer + id/copy, never the renumbering `<index>` path).
   - verify: gtests. Three boxes aligned Min X share bounds-min X. Distribute by gaps gives equal gaps. Randomize with seed 1 is identical on two runs and stays within the ranges.

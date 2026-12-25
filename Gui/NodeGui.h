@@ -47,6 +47,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QMutex>
 #include <QPainterPath>
 #include <QPen>
+#include <QPointer>
 #include <QRectF>
 #include <QSize>
 GCC_ONLY_DIAG_OFF(class-memaccess)
@@ -1176,6 +1177,7 @@ private:
     void buildPanel(bool reselect);
     void connectSettingsPanel();
     void runPanelViewerStep();
+    void setPanelViewerStepPending(bool pending, QObject* gui);
     void showViewerInterfaceIfPanelShown();
 
 protected:
@@ -1429,6 +1431,9 @@ private:
     bool _floatPanelOnBuild;
     // Set from the panel's build until its viewer interface, installed after the panel's first frame, is.
     bool _panelViewerStepPending = false;
+    // Where the pending step is published for GUI test scripts, and under which node name.
+    QPointer<QObject> _panelViewerPendingGui;
+    QString _panelViewerPendingName;
     mutable QMutex _currentColorMutex; //< protects _currentColor, _hasUserColor and _userColor
     QColor _currentColor; //< accessed by the serialization thread
     bool _hasUserColor;

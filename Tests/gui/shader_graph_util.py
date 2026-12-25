@@ -168,7 +168,7 @@ def open_graph(app, group):
     root.centerOn(centre)
     QApplication.processEvents()
     pos = QPointF(root.mapFromScene(centre))
-    event = QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
+    event = QMouseEvent(QEvent.MouseButtonDblClick, pos, root.viewport().mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
     QApplication.sendEvent(root.viewport(), event)
     QApplication.processEvents()
     return any(show_graph_tab(app, name) for name in names)

@@ -57,7 +57,7 @@ def ancestor_of_class(widget, name):
 # ---- events ------------------------------------------------------------------------------------
 
 def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-    QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, modifiers))
+    QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers))
     QApplication.processEvents()
 
 

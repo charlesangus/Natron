@@ -284,8 +284,8 @@ try:
     import faulthandler
 
     import NatronGui
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QImage
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QFocusEvent, QImage, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -723,6 +723,28 @@ try:
         graph.setFocus(Qt.OtherFocusReason)
         QApplication.processEvents()
 
+    def open_group_graph(group):
+        """Dives into group from the root graph with a Shift+double-click, as a user does: a group
+        created while no graph has had focus gets its graph without a tab."""
+        if show_graph_tab(group.getLabel()):
+            return
+        yield from focus_graph()
+        root = graph_of()
+        # The dive-in appends the tab to the pane of the last focused graph.
+        QApplication.sendEvent(root, QFocusEvent(QEvent.FocusIn, Qt.OtherFocusReason))
+        x, y = group.getPosition()[0:2]
+        w, h = group.getSize()[0:2]
+        centre = QPointF(x + w / 2.0, y + h / 2.0)
+        root.centerOn(centre)
+        QApplication.processEvents()
+        pos = QPointF(root.mapFromScene(centre))
+        QApplication.sendEvent(root.viewport(),
+                               QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier))
+        QApplication.processEvents()
+        gt.close_all_panels()
+        require(show_graph_tab(group.getLabel()), "a Shift+double-click on %s in the root graph opens its graph in a tab"
+                % group.getLabel())
+
     def group_names(group):
         return set(n.getScriptName() for n in group.getChildren())
 
@@ -752,6 +774,7 @@ try:
         root_reader = make("GeoFileCache", 1400, 600)
         require(root_reader.connectInput(0, root_solver), "the root GeoFileCache reads the root PyroSolver")
 
+        yield from open_group_graph(group)
         yield from focus_graph(group)
         gui_app.clearSelection(group)
         gui_app.selectNode(inner_solver, True)

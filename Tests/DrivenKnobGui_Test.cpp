@@ -100,6 +100,20 @@ makeOverride(double value,
     return std::make_shared<const TestOverride>(value, slope);
 }
 
+// getSpinBox() is protected: naming it through a derived class is what allows taking its address.
+class SpinBoxAccess
+    : public KnobGuiValue {
+public:
+    static SpinBox* spinBox(const KnobGuiValue& gui,
+                            int dimension)
+    {
+        SpinBox* box = 0;
+        (gui.*(&SpinBoxAccess::getSpinBox))(dimension, &box, 0);
+
+        return box;
+    }
+};
+
 class DrivenKnobGui
     : public GlobalModeNodeTest {
 protected:
@@ -151,13 +165,9 @@ protected:
 
     SpinBox* box(int dimension) const
     {
-        SpinBox* spinBox = 0;
         KnobGuiDouble* value = dynamic_cast<KnobGuiDouble*>(_gui.get());
-        if (value) {
-            value->getSpinBox(dimension, &spinBox);
-        }
 
-        return spinBox;
+        return value ? SpinBoxAccess::spinBox(*value, dimension) : 0;
     }
 
     // Registers another node as the driver of a dimension, as an export does.

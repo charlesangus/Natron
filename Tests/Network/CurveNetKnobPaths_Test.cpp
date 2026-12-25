@@ -189,7 +189,7 @@ TEST_F(CurveNetKnobPaths, NearestScopeWins)
     EXPECT_TRUE(Paths::findNode(reader, "Shared", false) == outer);
     EXPECT_EQ(2u, Paths::scopes(inner, false).size());
     EXPECT_TRUE(Paths::enclosingNetwork(inner) == container);
-    EXPECT_FALSE(Paths::enclosingNetwork(reader));
+    EXPECT_FALSE(bool(Paths::enclosingNetwork(reader)));
 
     const std::vector<CurveNetKnobPath> paths = resolve(inner, "Shared.start");
     ASSERT_EQ(1u, paths.size());

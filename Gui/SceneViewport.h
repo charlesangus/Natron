@@ -78,6 +78,7 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class MtlxColour;
+struct GeoUVSnapSettings;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -2233,16 +2234,36 @@ public:
     QAction* getShowGridAction() const;
     // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
     const QList<QAction*>& getSnapActions() const;
+    // The UV view's snap targets Grid, Pixel, Tile Edge and UV Point, named snapUVGrid, snapUVPixel, snapUVTileEdge and snapUVPoint.
+    const QList<QAction*>& getUVSnapActions() const;
+    // UV Align U Min, U Max, U Centre, V Min, V Max and V Centre, named after their shortcut ids.
+    const QList<QAction*>& getUVAlignActions() const;
+    // UV Straighten, keeping the spacing, and UV Straighten Evenly.
+    const QList<QAction*>& getUVStraightenActions() const;
 
     /**
      * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
      * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
      * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
      **/
-    void setSnap(bool snap);
+    Q_INVOKABLE void setSnap(bool snap);
     void setSnapMode(int mode);
     bool isSnapping() const;
     void setSnapHeld(bool held);
+
+    /**
+     * @brief What drags in UV mode snap to while snapping is on, as the Viewer UV Snap
+     * preferences. A move snaps the handle's pivot; a turn or scale snaps the selected uv that
+     * lies farthest from the pivot, and the whole selection follows it. @p target is "grid",
+     * "pixel", "tileEdge" or "point"; setUVSnapTarget() is false, changing nothing, for any other.
+     * A pixel resolution of 0 by 0 takes the UV view's texture. natronSceneUVSnapTargets,
+     * natronSceneUVSnapGridSpacing and natronSceneUVSnapPixelResolution, the resolution pixel
+     * snapping uses or empty when it falls back to the grid, hold the state; natronSceneUVSnapped
+     * says what the latest drag move landed on.
+     **/
+    Q_INVOKABLE bool setUVSnapTarget(const QString& target, bool on);
+    Q_INVOKABLE void setUVSnapGridSpacing(double spacing);
+    Q_INVOKABLE void setUVSnapPixelResolution(int width, int height);
 
     // Gives the shared actions the keys bound to them now, for a menu about to show them.
     void refreshActionShortcuts();
@@ -2263,6 +2284,9 @@ public:
 
     // Whether the view shows the uv layout of the geometry shown in place of the scene.
     bool isUVMode() const;
+
+    // Whether the view is in UV mode with a GeoUVEdit's settings panel open, whose selection the align and straighten actions edit.
+    bool isUVEditOpen() const;
 
     // The uv attribute or texcoord primvar asked for, empty for the default one.
     QString getUVAttribute() const;
@@ -2528,6 +2552,19 @@ public Q_SLOTS:
     Q_INVOKABLE QVariantList uvEditUVs();
 
     /**
+     * @brief Moves the selection of the edited GeoUVEdit, as one undoable edit stored in the node.
+     * uvAlign() sets the selected uvs' coordinate to the smallest, largest or middle of their
+     * range on one axis: @p mode is "uMin", "uMax", "uCentre", "vMin", "vMax" or "vCentre".
+     * uvStraighten() moves the points of the selected chain of edges, or of the edges between
+     * the selected points or vertices, onto the line fitted through them, spaced evenly with
+     * @p even, else each at its place along the line. False, changing nothing and with
+     * natronSceneTransformMessage saying why, when no GeoUVEdit is edited or the selection does
+     * not suit: nothing selected, a chain that branches, falls apart or closes, or fewer than three points.
+     **/
+    Q_INVOKABLE bool uvAlign(const QString& mode);
+    Q_INVOKABLE bool uvStraighten(bool even);
+
+    /**
      * @brief Pins of the GeoUVFlatten whose settings panel is open, in UV mode. uvPinAt() pins
      * the vertex nearest (u, v), within the click tolerance, at its current uv, or picks the pin
      * already there; uvMovePin() moves row @p row's pin to (u, v) and uvDeletePinAt() removes the
@@ -2746,6 +2783,9 @@ private:
     void dragUVHandle(const QPointF& pos);
     void endUVHandleDrag(bool cancel);
     bool writeUVDrag(bool commit);
+    // Adds @p deltas to the edited GeoUVEdit's offsets of @p elements, numbers in the edited class, as one undo step named @p label.
+    bool writeUVOperation(const std::vector<GeoIndex>& elements, const std::vector<std::array<double, 2>>& deltas, const QString& label);
+    bool refuseUVOperation(const QString& message);
     void writeUVLiveDrag();
     void paintUVEditOverlay(QPainter& painter);
     void publishUVEditState();
@@ -2920,8 +2960,12 @@ private:
      **/
     void publishTransformState();
 
-    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();
+    // The UV snap preferences, with the pixel resolution in effect and the tolerance at the current zoom.
+    GeoUVSnapSettings uvSnapSettings() const;
+    // Rounds the UV handle drag's change so its reference point lands on a snap target.
+    void snapUVHandleChange(double* change, double* second);
 
     // Forgets the mouse gesture under way.
     void clearGesture();

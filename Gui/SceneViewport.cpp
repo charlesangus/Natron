@@ -109,6 +109,7 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoUVEditOps.h"
 #include "Engine/Geo/GeoUVIslands.h"
 #include "Engine/Geo/GeoUVView.h"
 #include "Engine/GpuContext.h"
@@ -12028,6 +12029,14 @@ matchesSnapHoldKey(Qt::KeyboardModifiers modifiers,
         || (lenient && matchesKeyBinding(kShortcutIDActionViewer3DSnapHold, modifiers & ~(Qt::ControlModifier | Qt::ShiftModifier), key));
 }
 
+// A snapped scale factor kept off zero, where the selection would collapse, but not off negative,
+// as an unsnapped drag past the pivot mirrors it.
+double
+awayFromZeroScale(double factor)
+{
+    return (std::abs(factor) < 0.001) ? std::copysign(0.001, factor) : factor;
+}
+
 // The transform widget's tools, their key actions, script names and menu labels.
 struct TransformToolEntry {
     SceneTransform::ToolEnum tool;
@@ -12329,6 +12338,47 @@ geoPickModeName(GeoComponentEnum mode)
     }
 
     return "objects";
+}
+
+// The UV align actions, by the mode uvAlign() takes.
+struct UVAlignEntry {
+    const char* actionID;
+    const char* description;
+    const char* mode;
+    GeoUVAxisEnum axis;
+    GeoUVAlignEnum align;
+};
+
+const UVAlignEntry kUVAlignEntries[] = {
+    { kShortcutIDActionViewer3DUVAlignUMin, kShortcutDescActionViewer3DUVAlignUMin, "uMin", eGeoUVAxisU, eGeoUVAlignMin },
+    { kShortcutIDActionViewer3DUVAlignUMax, kShortcutDescActionViewer3DUVAlignUMax, "uMax", eGeoUVAxisU, eGeoUVAlignMax },
+    { kShortcutIDActionViewer3DUVAlignUCentre, kShortcutDescActionViewer3DUVAlignUCentre, "uCentre", eGeoUVAxisU, eGeoUVAlignCentre },
+    { kShortcutIDActionViewer3DUVAlignVMin, kShortcutDescActionViewer3DUVAlignVMin, "vMin", eGeoUVAxisV, eGeoUVAlignMin },
+    { kShortcutIDActionViewer3DUVAlignVMax, kShortcutDescActionViewer3DUVAlignVMax, "vMax", eGeoUVAxisV, eGeoUVAlignMax },
+    { kShortcutIDActionViewer3DUVAlignVCentre, kShortcutDescActionViewer3DUVAlignVCentre, "vCentre", eGeoUVAxisV, eGeoUVAlignCentre },
+};
+
+/**
+ * The UV operation a key press asks for, or -1: an index into kUVAlignEntries, then one past
+ * them for Straighten and two past them for Straighten Evenly.
+ **/
+int
+uvOperationForKey(Qt::KeyboardModifiers modifiers,
+                  int key)
+{
+    for (std::size_t i = 0; i < std::size(kUVAlignEntries); ++i) {
+        if (matchesKeyBinding(kUVAlignEntries[i].actionID, modifiers, key)) {
+            return int(i);
+        }
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVStraighten, modifiers, key)) {
+        return int(std::size(kUVAlignEntries));
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVStraightenEvenly, modifiers, key)) {
+        return int(std::size(kUVAlignEntries)) + 1;
+    }
+
+    return -1;
 }
 
 namespace {
@@ -13596,6 +13646,35 @@ struct UVEditMesh {
     }
 };
 
+std::shared_ptr<const GeoUVSnapPoints>
+uvSnapPointsOf(const UVEditMesh& mesh,
+               const std::vector<GeoIndex>& moved,
+               bool takeMoved,
+               double cellSize)
+{
+    // One flag per element, so a uv shared by many corners is a target once.
+    std::vector<char> taken(std::size_t(std::max<GeoIndex>(0, mesh.detail->indexMap(mesh.attributeClass).size())), 0);
+    if (!takeMoved) {
+        for (GeoIndex element : moved) {
+            if ((element >= 0) && (std::size_t(element) < taken.size())) {
+                taken[std::size_t(element)] = 1;
+            }
+        }
+    }
+    std::vector<std::array<double, 2>> targets;
+    targets.reserve(mesh.corners().size());
+    for (const UVEditMesh::Corner& corner : mesh.corners()) {
+        const GeoIndex element = mesh.element(corner);
+        if ((element < 0) || (std::size_t(element) >= taken.size()) || taken[std::size_t(element)]) {
+            continue;
+        }
+        taken[std::size_t(element)] = 1;
+        targets.push_back({ corner.u, corner.v });
+    }
+
+    return std::make_shared<const GeoUVSnapPoints>(std::move(targets), cellSize);
+}
+
 GeoUVIslandOptions
 uvEditIslandOptions(const std::string& attribute)
 {
@@ -14131,6 +14210,42 @@ uvHandleName(int handle)
         if (entry.handle == handle) {
             return QString::fromLatin1(entry.name);
         }
+    }
+
+    return QString();
+}
+
+// How near, in screen pixels, a drag comes to a tile edge or another uv before it snaps onto it.
+const double kUVSnapTolerancePixels = 8.;
+
+struct UVSnapTargetName {
+    Settings::ViewerUVSnapTargetEnum target;
+    const char* name;
+    const char* actionName;
+    const char* label;
+};
+
+const UVSnapTargetName kUVSnapTargets[] = {
+    { Settings::eViewerUVSnapTargetGrid, "grid", "snapUVGrid", QT_TRANSLATE_NOOP("SceneViewport", "Grid") },
+    { Settings::eViewerUVSnapTargetPixel, "pixel", "snapUVPixel", QT_TRANSLATE_NOOP("SceneViewport", "Pixel") },
+    { Settings::eViewerUVSnapTargetTileEdge, "tileEdge", "snapUVTileEdge", QT_TRANSLATE_NOOP("SceneViewport", "Tile Edge") },
+    { Settings::eViewerUVSnapTargetPoint, "point", "snapUVPoint", QT_TRANSLATE_NOOP("SceneViewport", "UV Point") },
+};
+
+QString
+uvSnapTargetName(GeoUVSnapTargetEnum target)
+{
+    switch (target) {
+    case eGeoUVSnapNone:
+        break;
+    case eGeoUVSnapGrid:
+        return QString::fromLatin1("grid");
+    case eGeoUVSnapPixel:
+        return QString::fromLatin1("pixel");
+    case eGeoUVSnapTileEdge:
+        return QString::fromLatin1("tileEdge");
+    case eGeoUVSnapPoint:
+        return QString::fromLatin1("point");
     }
 
     return QString();
@@ -15758,6 +15873,16 @@ struct SceneViewport::Implementation {
     std::vector<std::array<double, 2>> uvHandleStart;
     std::array<double, 2> uvHandlePivot { 0., 0. };
     bool uvHandlePivotWasSet = false;
+    // The selected uvs farthest from the pivot at the press along u, along v and in all, which a
+    // snapped scale along u, along v, or a turn or uniform scale lands.
+    std::array<std::array<double, 2>, 3> uvHandleLeading {};
+    // The uvs the drag does not move, gathered at the drag's first snapped move while point
+    // snapping is on, as most drags never snap and the gathering costs a pass over every corner.
+    std::shared_ptr<const GeoUVSnapPoints> uvSnapPoints;
+    bool uvSnapPointsOwed = false;
+    // In pivot mode the selection stays put, so its own uvs are targets too.
+    bool uvSnapPointsTakeMoved = false;
+    QPointF uvHandleLastPos;
     // The shown detail checked against the edited one, and whether their topologies agree.
     // The last check that a view below the edit shows its last cook unchanged, and what it saw.
     GeoDetailConstPtr uvEditShownDetail;
@@ -15788,6 +15913,12 @@ struct SceneViewport::Implementation {
     std::string uvPinStartText;
     bool uvPinAdded = false;
     QPointF uvPinPressPos;
+    QPointF uvPinLastPos;
+
+    bool handleDragging() const
+    {
+        return (handle != SceneGizmo::kNoHandle) || (uvHandle != SceneGizmo::kNoHandle) || (uvPinDrag >= 0);
+    }
     std::array<double, 2> uvPinStart { 0., 0. };
     std::array<double, 2> uvPinTarget { 0., 0. };
     QVariantList uvPinMarkers3D;
@@ -15806,8 +15937,13 @@ struct SceneViewport::Implementation {
     QAction* showGridAction = nullptr;
     // Snapping, then its Grid and Increments modes.
     QList<QAction*> snapActions;
+    QList<QAction*> uvSnapActions;
+    QList<QAction*> uvAlignActions;
+    QList<QAction*> uvStraightenActions;
     // The display state displayStateChanged() last announced.
     QString displaySnapshot;
+    // isUVEditOpen() as displaySnapshot holds it; opening or closing a panel only repaints the view.
+    bool uvEditOpenSynced = false;
     std::function<void(QMenu*)> contextMenuExtender;
     int displayHighlightCount = 0;
     GeoComponentSelection componentSelection;
@@ -17200,6 +17336,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 _imp->uvView.setTexture(std::move(fetch.texture));
             }
             publishUVState();
+            publishSnapState();
             update();
         }
         if (_imp->uvTextureAgain) {
@@ -23671,6 +23808,10 @@ SceneViewport::paintOverlayImage()
             imp->uvView.paintOverlay(painter, width(), height());
             paintUVEditOverlay(painter);
             paintUVPinOverlay(painter);
+            if (!imp->transformMessage.isEmpty()) {
+                painter.setPen(QColor(240, 170, 80));
+                painter.drawText(rect().adjusted(8, 6, -8, -48), Qt::AlignHCenter | Qt::AlignBottom, imp->transformMessage);
+            }
             break;
         }
         imp->staleCue.paint(painter);
@@ -26639,9 +26780,10 @@ SceneViewport::event(QEvent* e)
                 && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0)
                     || matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, k->modifiers(), k->key())
                     || matchesKeyBinding(kShortcutIDActionViewer3DUVSelectAll, k->modifiers(), k->key())
-                    || matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, k->modifiers(), k->key())))
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, k->modifiers(), k->key())
+                    || (uvOperationForKey(k->modifiers(), k->key()) >= 0)))
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
-            || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
+            || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || _imp->handleDragging())) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
 
             return true;
@@ -26792,7 +26934,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+    if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || _imp->handleDragging()))) {
         if (!e->isAutoRepeat()) {
             _imp->snapTapViewMode = viewModeForKey(e->modifiers(), e->key());
             _imp->snapHoldUsed = (_imp->handle != SceneGizmo::kNoHandle);
@@ -27010,7 +27152,7 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
 
         return;
     }
-    if (_imp->snapHeld && matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
+    if (_imp->snapHeld && matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || _imp->handleDragging()))) {
         if (!e->isAutoRepeat()) {
             setSnapHeld(false);
             if (!_imp->snapHoldUsed && (_imp->snapTapViewMode >= 0)) {
@@ -27243,6 +27385,30 @@ SceneViewport::createDisplayActions()
         });
         _imp->snapActions.push_back(action);
     }
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        QAction* action = new QAction(tr(entry.label), this);
+        action->setObjectName(QString::fromUtf8(entry.actionName));
+        action->setCheckable(true);
+        const QString name = QString::fromLatin1(entry.name);
+        QObject::connect(action, &QAction::triggered, this, [this, name](bool on) { setUVSnapTarget(name, on); });
+        _imp->uvSnapActions.push_back(action);
+    }
+
+    for (const UVAlignEntry& entry : kUVAlignEntries) {
+        QAction* action = new QAction(shortcutText(entry.description), this);
+        action->setObjectName(QString::fromUtf8(entry.actionID));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        const QString mode = QString::fromUtf8(entry.mode);
+        QObject::connect(action, &QAction::triggered, this, [this, mode]() { uvAlign(mode); });
+        _imp->uvAlignActions.push_back(action);
+    }
+    for (const bool even : { false, true }) {
+        QAction* action = new QAction(shortcutText(even ? kShortcutDescActionViewer3DUVStraightenEvenly : kShortcutDescActionViewer3DUVStraighten), this);
+        action->setObjectName(QString::fromUtf8(even ? kShortcutIDActionViewer3DUVStraightenEvenly : kShortcutIDActionViewer3DUVStraighten));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        QObject::connect(action, &QAction::triggered, this, [this, even]() { uvStraighten(even); });
+        _imp->uvStraightenActions.push_back(action);
+    }
     refreshActionShortcuts();
 } // createDisplayActions
 
@@ -27263,6 +27429,12 @@ SceneViewport::refreshActionShortcuts()
     }
     if (!_imp->snapActions.isEmpty()) {
         _imp->snapActions[0]->setShortcut(keySequenceOf(kShortcutIDActionViewer3DToggleSnap));
+    }
+    for (QAction* action : _imp->uvAlignActions) {
+        action->setShortcut(keySequenceOf(action->objectName().toUtf8().constData()));
+    }
+    for (QAction* action : _imp->uvStraightenActions) {
+        action->setShortcut(keySequenceOf(action->objectName().toUtf8().constData()));
     }
 }
 
@@ -27353,7 +27525,11 @@ SceneViewport::syncDisplayActions()
         check(_imp->snapActions[1], snapMode == (int)Settings::eViewer3DSnapModeGrid);
         check(_imp->snapActions[2], snapMode == (int)Settings::eViewer3DSnapModeIncrements);
     }
+    for (int i = 0; (i < _imp->uvSnapActions.size()) && (i < int(std::size(kUVSnapTargets))); ++i) {
+        check(_imp->uvSnapActions[i], settings && settings->getViewerUVSnapTarget(kUVSnapTargets[i].target));
+    }
 
+    _imp->uvEditOpenSynced = isUVEditOpen();
     const QString snapshot = QStringList {
         QString::number(renderer.getDrawMode()),
         QString::number(renderer.getShowGrid()),
@@ -27381,6 +27557,7 @@ SceneViewport::syncDisplayActions()
         QString::number(_imp->uvView.getShowPoints()),
         QString::number(_imp->uvChecker),
         QString::number(_imp->uvStretch),
+        QString::number(_imp->uvEditOpenSynced),
     }
                                  .join(QLatin1Char('\n'));
     if (snapshot == _imp->displaySnapshot) {
@@ -27419,6 +27596,187 @@ SceneViewport::getSnapActions() const
 {
     return _imp->snapActions;
 }
+
+const QList<QAction*>&
+SceneViewport::getUVAlignActions() const
+{
+    return _imp->uvAlignActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getUVStraightenActions() const
+{
+    return _imp->uvStraightenActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getUVSnapActions() const
+{
+    return _imp->uvSnapActions;
+}
+
+bool
+SceneViewport::setUVSnapTarget(const QString& target,
+                               bool on)
+{
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        if (target != QLatin1String(entry.name)) {
+            continue;
+        }
+        if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+            if (settings->getViewerUVSnapTarget(entry.target) != on) {
+                settings->setViewerUVSnapTarget(entry.target, on);
+            }
+        }
+        publishSnapState();
+        syncDisplayActions();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+SceneViewport::setUVSnapGridSpacing(double spacing)
+{
+    // A spacing that is not positive would turn the grid off, and Pixel's fallback with it.
+    if (!(spacing >= 1e-6)) {
+        spacing = 1e-6;
+    }
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        if (settings->getViewerUVSnapGridSpacing() != spacing) {
+            settings->setViewerUVSnapGridSpacing(spacing);
+        }
+    }
+    publishSnapState();
+}
+
+void
+SceneViewport::setUVSnapPixelResolution(int width,
+                                        int height)
+{
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        if ((settings->getViewerUVSnapPixelWidth() != width) || (settings->getViewerUVSnapPixelHeight() != height)) {
+            settings->setViewerUVSnapPixelResolution(std::max(0, width), std::max(0, height));
+        }
+    }
+    publishSnapState();
+}
+
+GeoUVSnapSettings
+SceneViewport::uvSnapSettings() const
+{
+    GeoUVSnapSettings snap;
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    if (!settings) {
+        return snap;
+    }
+    snap.grid = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetGrid);
+    snap.gridSpacing = settings->getViewerUVSnapGridSpacing();
+    snap.pixel = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPixel);
+    snap.pixelWidth = settings->getViewerUVSnapPixelWidth();
+    snap.pixelHeight = settings->getViewerUVSnapPixelHeight();
+    if ((snap.pixelWidth > 0) && (snap.pixelHeight <= 0)) {
+        snap.pixelHeight = snap.pixelWidth;
+    } else if ((snap.pixelHeight > 0) && (snap.pixelWidth <= 0)) {
+        snap.pixelWidth = snap.pixelHeight;
+    } else if ((snap.pixelWidth <= 0) && (snap.pixelHeight <= 0)) {
+        const SceneUVTexture& texture = _imp->uvView.getTexture();
+        const bool shown = (_imp->uvTextureInput > 0) && texture.pixels && (texture.width > 0) && (texture.height > 0);
+        snap.pixelWidth = shown ? texture.width : 0;
+        snap.pixelHeight = shown ? texture.height : 0;
+    }
+    snap.tileEdge = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetTileEdge);
+    snap.point = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPoint);
+    snap.tolerance = kUVSnapTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
+
+    return snap;
+}
+
+void
+SceneViewport::snapUVHandleChange(double* change,
+                                  double* second)
+{
+    setProperty("natronSceneUVSnapped", QStringList());
+    const GeoUVSnapSettings settings = uvSnapSettings();
+    if (_imp->uvSnapPointsOwed && _imp->uvHandleMesh) {
+        _imp->uvSnapPointsOwed = false;
+        if (settings.point) {
+            _imp->uvSnapPoints = uvSnapPointsOf(*_imp->uvHandleMesh, _imp->uvHandleElements, _imp->uvSnapPointsTakeMoved, settings.tolerance);
+        }
+    }
+    const GeoUVSnapPoints* points = _imp->uvSnapPoints.get();
+    const int handle = _imp->uvHandle;
+    const int axis = SceneGizmo::getHandleAxis(handle);
+    const std::array<double, 2>& pivot = _imp->uvHandlePivot;
+    GeoUVSnapResult result;
+    switch (SceneGizmo::getHandleKind(handle)) {
+    case SceneGizmo::eHandleKindTranslate:
+        if (axis > 1) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, pivot), settings, points, axis == 0, axis == 1);
+        *change = result.uv[axis] - pivot[axis];
+        break;
+    case SceneGizmo::eHandleKindPlane:
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, pivot), settings, points);
+        *change = result.uv[0] - pivot[0];
+        *second = result.uv[1] - pivot[1];
+        break;
+    case SceneGizmo::eHandleKindRotate: {
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[2];
+        const double u0 = leading[0] - pivot[0];
+        const double v0 = leading[1] - pivot[1];
+        if ((u0 == 0.) && (v0 == 0.)) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points);
+        const double u1 = result.uv[0] - pivot[0];
+        const double v1 = result.uv[1] - pivot[1];
+        if ((u1 == 0.) && (v1 == 0.)) {
+            return;
+        }
+        // A turn cannot reach every target, so the leading uv turns to face it from the pivot.
+        const double degrees = (std::atan2(v1, u1) - std::atan2(v0, u0)) * 180. / M_PI;
+        *change = degrees + 360. * std::round((*change - degrees) / 360.);
+        break;
+    }
+    case SceneGizmo::eHandleKindScale: {
+        if (axis > 1) {
+            return;
+        }
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[axis];
+        const double start = leading[axis] - pivot[axis];
+        if (std::abs(start) < 1e-12) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points, axis == 0, axis == 1);
+        *change = awayFromZeroScale((result.uv[axis] - pivot[axis]) / start);
+        break;
+    }
+    case SceneGizmo::eHandleKindUniformScale: {
+        const std::array<double, 2>& leading = _imp->uvHandleLeading[2];
+        const double u0 = leading[0] - pivot[0];
+        const double v0 = leading[1] - pivot[1];
+        const double length2 = u0 * u0 + v0 * v0;
+        if (length2 < 1e-24) {
+            return;
+        }
+        result = geoSnapUV(uvHandleTransform(handle, *change, *second, pivot, leading), settings, points);
+        *change = awayFromZeroScale(((result.uv[0] - pivot[0]) * u0 + (result.uv[1] - pivot[1]) * v0) / length2);
+        break;
+    }
+    }
+    QStringList landed;
+    for (GeoUVSnapTargetEnum target : result.targets) {
+        const QString name = uvSnapTargetName(target);
+        if (!name.isEmpty() && !landed.contains(name)) {
+            landed.push_back(name);
+        }
+    }
+    setProperty("natronSceneUVSnapped", landed);
+} // SceneViewport::snapUVHandleChange
 
 void
 SceneViewport::setSnap(bool snap)
@@ -27467,6 +27825,14 @@ SceneViewport::setSnapHeld(bool held)
             dragHandle(_imp->handleLastPos);
         }
     }
+    if (_imp->uvHandle != SceneGizmo::kNoHandle) {
+        _imp->snapHoldUsed = true;
+        dragUVHandle(_imp->uvHandleLastPos);
+    }
+    if (_imp->uvPinDrag >= 0) {
+        _imp->snapHoldUsed = true;
+        dragUVPin(_imp->uvPinLastPos);
+    }
     publishSnapState();
 }
 
@@ -27479,6 +27845,17 @@ SceneViewport::publishSnapState()
     setProperty("natronSceneSnap", isSnapping());
     setProperty("natronSceneSnapHeld", _imp->snapHeld);
     setProperty("natronSceneSnapMode", QString::fromUtf8(increments ? "increments" : "grid"));
+    QStringList targets;
+    for (const UVSnapTargetName& entry : kUVSnapTargets) {
+        if (settings && settings->getViewerUVSnapTarget(entry.target)) {
+            targets.push_back(QString::fromLatin1(entry.name));
+        }
+    }
+    setProperty("natronSceneUVSnapTargets", targets);
+    const GeoUVSnapSettings uv = uvSnapSettings();
+    setProperty("natronSceneUVSnapGridSpacing", uv.gridSpacing);
+    const bool pixels = (uv.pixelWidth > 0) && (uv.pixelHeight > 0);
+    setProperty("natronSceneUVSnapPixelResolution", pixels ? QVariantList { uv.pixelWidth, uv.pixelHeight } : QVariantList());
 }
 
 const QList<QAction*>&
@@ -27723,6 +28100,7 @@ SceneViewport::setUVTextureInput(int input)
     _imp->uvTextureInput = input;
     refreshUVTexture();
     publishUVState();
+    publishSnapState();
     update();
 }
 
@@ -28109,6 +28487,9 @@ SceneViewport::paintUV()
     _imp->uvView.setSelection(_imp->renderer.getSelectedPrims(), _imp->renderer.getSelectedPrimsIn(_imp->uvNativeRead.convert));
     refreshUVEdit();
     refreshUVPins();
+    if (isUVEditOpen() != _imp->uvEditOpenSynced) {
+        QTimer::singleShot(0, this, [this]() { syncDisplayActions(); });
+    }
     if (_imp->uvTextureInput > 0) {
         const NodePtr viewerNode = _imp->uvTextureViewer.lock();
         const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
@@ -28481,6 +28862,17 @@ SceneViewport::uvKeyPress(QKeyEvent* e)
 
         return true;
     }
+    const int operation = uvOperationForKey(e->modifiers(), e->key());
+    if (operation >= 0) {
+        if (operation < int(std::size(kUVAlignEntries))) {
+            uvAlign(QString::fromUtf8(kUVAlignEntries[operation].mode));
+        } else {
+            uvStraighten(operation > int(std::size(kUVAlignEntries)));
+        }
+        e->accept();
+
+        return true;
+    }
 
     return false;
 }
@@ -28795,6 +29187,175 @@ SceneViewport::uvEditUVs()
     return out;
 }
 
+bool
+SceneViewport::isUVEditOpen() const
+{
+    const NodePtr node = (_imp->uvMode && !_imp->closing) ? openUVToolNode(this) : NodePtr();
+
+    return node && dynamic_cast<const GeoUVEdit*>(node->getEffectInstance().get());
+}
+
+bool
+SceneViewport::refuseUVOperation(const QString& message)
+{
+    showTransformMessage(message);
+
+    return false;
+}
+
+bool
+SceneViewport::writeUVOperation(const std::vector<GeoIndex>& elements,
+                                const std::vector<std::array<double, 2>>& deltas,
+                                const QString& label)
+{
+    const NodePtr node = _imp->uvEditNode.lock();
+    GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
+    const KnobStringPtr knob = effect ? effect->getEditsKnob() : KnobStringPtr();
+    if (!knob || !_imp->uvEditMesh) {
+        return false;
+    }
+    const std::string before = knob->getValue();
+    GeoUVEditData data;
+    std::string error;
+    if (!GeoUVEditData::decode(before, &data, &error) || !GeoUVEdit::addOffsets(&data, *_imp->uvEditMesh->detail, _imp->uvEditMesh->attributeClass, elements, deltas)) {
+        return false;
+    }
+    const std::string after = data.encode();
+    if (after == before) {
+        return true;
+    }
+    applySceneStringEdit(node, knob, before, after, _imp->undoHistory.data(), label.arg(QString::fromUtf8(node->getLabel().c_str())));
+
+    return true;
+}
+
+bool
+SceneViewport::uvAlign(const QString& mode)
+{
+    const UVAlignEntry* entry = nullptr;
+    for (const UVAlignEntry& candidate : kUVAlignEntries) {
+        if (mode == QLatin1String(candidate.mode)) {
+            entry = &candidate;
+        }
+    }
+    if (!entry) {
+        return false;
+    }
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    if (!refreshUVEdit()) {
+        return refuseUVOperation(tr("Align: open the settings panel of a GeoUVEdit whose geometry the UV view shows"));
+    }
+    if (_imp->uvMovedElements.empty()) {
+        return refuseUVOperation(tr("Align: nothing is selected"));
+    }
+    std::vector<GeoUVCornerValue> corners;
+    corners.reserve(_imp->uvMovedElements.size());
+    for (std::size_t i = 0; i < _imp->uvMovedElements.size(); ++i) {
+        corners.push_back({ _imp->uvMovedElements[i], _imp->uvMovedUVs[i][0], _imp->uvMovedUVs[i][1] });
+    }
+    const std::vector<GeoUVCornerValue> aligned = geoAlignUV(corners, entry->axis, entry->align);
+    std::vector<std::array<double, 2>> deltas;
+    deltas.reserve(aligned.size());
+    for (std::size_t i = 0; i < aligned.size(); ++i) {
+        deltas.push_back({ aligned[i].u - corners[i].u, aligned[i].v - corners[i].v });
+    }
+
+    return writeUVOperation(_imp->uvMovedElements, deltas, tr("Align UVs of %1"));
+}
+
+bool
+SceneViewport::uvStraighten(bool even)
+{
+    if ((_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0)) {
+        return false;
+    }
+    if (!refreshUVEdit()) {
+        return refuseUVOperation(tr("Straighten: open the settings panel of a GeoUVEdit whose geometry the UV view shows"));
+    }
+    UVEditMesh& mesh = *_imp->uvEditMesh;
+    const UVEditSelection& selection = _imp->uvEditSelection;
+    std::vector<GeoEdge> edges;
+    // The corners to move, which decide the side of a seam the chain is straightened on.
+    std::vector<GeoIndex> vertices;
+    switch (selection.type) {
+    case eGeoUVComponentEdges:
+        for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
+            const UVEditMesh::Corner* a = mesh.cornerOf(edge.first);
+            const UVEditMesh::Corner* b = mesh.cornerOf(edge.second);
+            if (a && b) {
+                edges.push_back(GeoEdge(a->point, b->point));
+                vertices.push_back(edge.first);
+                vertices.push_back(edge.second);
+            }
+        }
+        break;
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices: {
+        const bool points = (selection.type == eGeoUVComponentPoints);
+        for (const UVEditMesh::VertexEdge& edge : mesh.edges) {
+            const UVEditMesh::Corner& a = mesh.corners()[edge.a];
+            const UVEditMesh::Corner& b = mesh.corners()[edge.b];
+            if (points ? (selection.elements.count(a.point) && selection.elements.count(b.point))
+                       : (selection.elements.count(a.vertex) && selection.elements.count(b.vertex))) {
+                edges.push_back(GeoEdge(a.point, b.point));
+            }
+        }
+        if (!points) {
+            vertices.assign(selection.elements.begin(), selection.elements.end());
+        }
+        break;
+    }
+    case eGeoUVComponentFaces:
+    case eGeoUVComponentIslands:
+        return refuseUVOperation(tr("Straighten: select edges, points or vertices along a chain of edges"));
+    }
+    if (edges.empty()) {
+        return refuseUVOperation(tr("Straighten: the selection holds no edge; select at least three points along a chain of edges"));
+    }
+    GeoUVEdgeChain chain;
+    if (!geoOrderEdgeChain(edges, chain)) {
+        return refuseUVOperation(tr("Straighten: the selected edges branch or fall apart; select one chain of edges"));
+    }
+    if (chain.closed) {
+        return refuseUVOperation(tr("Straighten: the selected edges close into a loop; select an open chain of edges"));
+    }
+    if (chain.points.size() < 3) {
+        return refuseUVOperation(tr("Straighten: select at least three points along a chain of edges"));
+    }
+    if (selection.type == eGeoUVComponentPoints) {
+        vertices = geoUVChainEdgeVertices(*mesh.picker, chain);
+    }
+    // So that the corners taken along with the chain's stay within their island.
+    mesh.readIslands();
+    const std::vector<std::vector<GeoUVCornerValue>> chainCorners = geoUVChainCorners(*mesh.picker, chain, vertices);
+    if (geoUVChainCornersSplit(chainCorners)) {
+        return refuseUVOperation(tr("Straighten: the chain runs along a UV seam; select the edges or vertices on one side of it"));
+    }
+    const std::vector<GeoUVCornerValue> moved = geoStraightenUV(chainCorners, even);
+    if (moved.empty()) {
+        return refuseUVOperation(tr("Straighten: the selected points sit at one spot, so no line runs through them"));
+    }
+    std::map<GeoIndex, std::array<double, 2>> byElement;
+    for (const GeoUVCornerValue& value : moved) {
+        const UVEditMesh::Corner* corner = mesh.cornerOf(value.vertex);
+        if (corner) {
+            byElement.emplace(mesh.element(*corner), std::array<double, 2> { value.u - corner->u, value.v - corner->v });
+        }
+    }
+    std::vector<GeoIndex> elements;
+    std::vector<std::array<double, 2>> deltas;
+    elements.reserve(byElement.size());
+    deltas.reserve(byElement.size());
+    for (const auto& item : byElement) {
+        elements.push_back(item.first);
+        deltas.push_back(item.second);
+    }
+
+    return writeUVOperation(elements, deltas, tr("Straighten UVs of %1"));
+} // SceneViewport::uvStraighten
+
 QVariantList
 SceneViewport::uvHandlePixel(const QString& handle)
 {
@@ -28863,6 +29424,23 @@ SceneViewport::beginUVHandleDrag(const QPointF& pos)
     _imp->uvHandleStart = _imp->uvMovedUVs;
     _imp->uvHandlePivot = pivot;
     _imp->uvHandlePivotWasSet = _imp->uvPivotSet;
+    _imp->uvHandleLastPos = pos;
+    double farthest[3] = { -1., -1., -1. };
+    for (const std::array<double, 2>& uv : _imp->uvHandleStart) {
+        const double du = uv[0] - pivot[0];
+        const double dv = uv[1] - pivot[1];
+        const double distances[3] = { std::abs(du), std::abs(dv), du * du + dv * dv };
+        for (int i = 0; i < 3; ++i) {
+            if (distances[i] > farthest[i]) {
+                farthest[i] = distances[i];
+                _imp->uvHandleLeading[std::size_t(i)] = uv;
+            }
+        }
+    }
+    _imp->uvSnapPoints.reset();
+    _imp->uvSnapPointsOwed = true;
+    _imp->uvSnapPointsTakeMoved = pivotMode;
+    setProperty("natronSceneUVSnapped", QStringList());
     _imp->dragWritePacer.reset();
     publishUVEditState();
     update();
@@ -28876,10 +29454,16 @@ SceneViewport::dragUVHandle(const QPointF& pos)
     if (_imp->uvHandle == SceneGizmo::kNoHandle) {
         return;
     }
+    _imp->uvHandleLastPos = pos;
     double change = 0.;
     double second = 0.;
     if (!SceneGizmo::computeDragChange(_imp->uvHandleView, _imp->uvHandleFrame, _imp->uvHandle, _imp->uvHandlePress, GfVec2d(pos.x(), pos.y()), &change, &second, SceneGizmo::SnapSettings(), &_imp->uvHandleTrack)) {
         return;
+    }
+    if (isSnapping()) {
+        snapUVHandleChange(&change, &second);
+    } else {
+        setProperty("natronSceneUVSnapped", QStringList());
     }
     _imp->uvHandleChange = change;
     _imp->uvHandleSecond = second;
@@ -28926,6 +29510,7 @@ SceneViewport::endUVHandleDrag(bool cancel)
     _imp->uvHandleMesh.reset();
     _imp->uvHandleElements.clear();
     _imp->uvHandleStart.clear();
+    _imp->uvSnapPoints.reset();
     _imp->uvHandleBase = GeoUVEditData();
     _imp->uvHandleBaseText.clear();
     publishUVEditState();
@@ -29290,6 +29875,7 @@ SceneViewport::beginUVPinDrag(const QPointF& pos,
     _imp->uvPinBaseText = before ? *before : _imp->uvPinStartText;
     _imp->uvPinAdded = (_imp->uvPinBaseText != _imp->uvPinStartText);
     _imp->uvPinPressPos = pos;
+    _imp->uvPinLastPos = pos;
     _imp->uvPinStart = { pins[std::size_t(row)].uv[0], pins[std::size_t(row)].uv[1] };
     _imp->uvPinTarget = _imp->uvPinStart;
     _imp->dragWritePacer.reset();
@@ -29305,9 +29891,13 @@ SceneViewport::dragUVPin(const QPointF& pos)
     if (_imp->uvPinDrag < 0) {
         return;
     }
+    _imp->uvPinLastPos = pos;
     const double scale = std::max(1e-12, _imp->uvView.getPixelsPerUnit());
     const QPointF delta = pos - _imp->uvPinPressPos;
-    const std::array<double, 2> target { _imp->uvPinStart[0] + delta.x() / scale, _imp->uvPinStart[1] - delta.y() / scale };
+    std::array<double, 2> target { _imp->uvPinStart[0] + delta.x() / scale, _imp->uvPinStart[1] - delta.y() / scale };
+    if (isSnapping()) {
+        target = geoSnapUV(target, uvSnapSettings()).uv;
+    }
     if (target == _imp->uvPinTarget) {
         return;
     }

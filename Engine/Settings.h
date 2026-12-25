@@ -111,6 +111,15 @@ public:
         eViewer3DSnapModeIncrements
     };
 
+    // What drags in the viewer's UV view snap to while snapping is on; any number may be on at once.
+    enum ViewerUVSnapTargetEnum {
+        eViewerUVSnapTargetGrid = 0,
+        eViewerUVSnapTargetPixel,
+        eViewerUVSnapTargetTileEdge,
+        eViewerUVSnapTargetPoint,
+        eViewerUVSnapTargetCount
+    };
+
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -488,6 +497,15 @@ public:
     void setViewer3DSnapRotateStep(double step);
     double getViewer3DSnapScaleStep() const;
     void setViewer3DSnapScaleStep(double step);
+    // The UV view's snap targets, the grid spacing in uv units and the texture resolution pixel
+    // snapping uses, 0 by 0 to take the UV view's texture. Snapping on or off is getViewer3DSnap(). The setters save.
+    bool getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const;
+    void setViewerUVSnapTarget(ViewerUVSnapTargetEnum target, bool on);
+    double getViewerUVSnapGridSpacing() const;
+    void setViewerUVSnapGridSpacing(double spacing);
+    int getViewerUVSnapPixelWidth() const;
+    int getViewerUVSnapPixelHeight() const;
+    void setViewerUVSnapPixelResolution(int width, int height);
     // A new Viewer node's polygon budget knobs start from these.
     bool getViewer3DPolygonBudget() const;
     double getViewer3DPolygonLimit() const;
@@ -842,6 +860,13 @@ private:
     KnobDoublePtr _viewer3DSnapTranslateStep;
     KnobDoublePtr _viewer3DSnapRotateStep;
     KnobDoublePtr _viewer3DSnapScaleStep;
+    KnobBoolPtr _viewerUVSnapGrid;
+    KnobBoolPtr _viewerUVSnapPixel;
+    KnobBoolPtr _viewerUVSnapTileEdge;
+    KnobBoolPtr _viewerUVSnapPoint;
+    KnobDoublePtr _viewerUVSnapGridSpacing;
+    KnobIntPtr _viewerUVSnapPixelWidth;
+    KnobIntPtr _viewerUVSnapPixelHeight;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;
     KnobBoolPtr _viewer3DLoadBudget;

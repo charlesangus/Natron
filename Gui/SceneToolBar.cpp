@@ -34,6 +34,7 @@
 #include <QFrame>
 #include <QMenu>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -202,6 +203,52 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
+    const struct
+    {
+        QToolButton** button;
+        const char* name;
+        const char* icon;
+        QString tip;
+        bool straighten;
+    } uvOperations[] = {
+        { &_uvAlign, "sceneUVAlign", "natron/uv-align.svg",
+          tr("UV Align: moves the selected uvs to the smallest, the largest or the middle u or v of the selection, "
+             "as one undoable edit of the GeoUVEdit whose settings panel is open. Acts in the UV view."),
+          false },
+        { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
+          tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
+             "points or vertices, onto the line fitted through them. UV Straighten keeps the length of each edge of the chain, "
+             "UV Straighten Evenly spaces the points equally between the ends. A chain along a UV seam is refused. One undoable edit of the GeoUVEdit whose settings "
+             "panel is open; a chain that branches or closes is refused. Acts in the UV view."),
+          true },
+    };
+    for (const auto& entry : uvOperations) {
+        QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, false);
+        button->setToolTip(entry.tip);
+        QMenu* menu = new QMenu(button);
+        menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        const bool straighten = entry.straighten;
+        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, straighten]() {
+            menu->clear();
+            if (_viewport) {
+                _viewport->refreshActionShortcuts();
+                const QList<QAction*>& actions = straighten ? _viewport->getUVStraightenActions() : _viewport->getUVAlignActions();
+                if (straighten) {
+                    menu->addActions(actions);
+                } else {
+                    menu->addActions(actions.mid(0, 3));
+                    menu->addSeparator();
+                    menu->addActions(actions.mid(3));
+                }
+            }
+        });
+        *entry.button = button;
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+    }
+
+    layout->addWidget(SceneBar::makeSeparator(this, true));
     _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
     _uvAttribute->setToolTip(tr("UV Attribute: the uv attribute or texcoord primvar the UV view draws, "
                                 "and whether it shows the points. Acts in the UV view."));
@@ -325,7 +372,8 @@ SceneToolBar::makeSnapButton()
     SceneBar::setShortcutTip(_snap, kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold, SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
                                                                                                                             "increments, as its menu says. Ctrl snaps a drag to increments; "
                                                                                                                             "holding the key below snaps the other way while it is down. "
-                                                                                                                            "Right-click or hold for the mode and the increments.")));
+                                                                                                                            "In the UV view, drags snap to the uv grid, texture pixels, tile edges or other uvs instead. "
+                                                                                                                            "Right-click or hold for the mode and the increments, or in the UV view the targets.")));
     QObject::connect(_snap, &QToolButton::clicked, this, [this](bool on) {
         if (_viewport) {
             _viewport->setSnap(on);
@@ -384,8 +432,70 @@ SceneToolBar::makeSnapButton()
     QWidgetAction* stepsAction = new QWidgetAction(_snap);
     stepsAction->setDefaultWidget(steps);
 
-    QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, stepsAction]() {
+    QWidget* uvFields = new QWidget(_snap);
+    QFormLayout* uvForm = new QFormLayout(uvFields);
+    _snapUVGridSpacing = new QDoubleSpinBox(uvFields);
+    _snapUVGridSpacing->setObjectName(QString::fromUtf8("snapUVGridSpacing"));
+    // Before the range, which QDoubleSpinBox rounds to the decimals.
+    _snapUVGridSpacing->setDecimals(6);
+    _snapUVGridSpacing->setRange(0.000001, 1e3);
+    _snapUVGridSpacing->setSingleStep(0.0625);
+    _snapUVGridSpacing->setKeyboardTracking(false);
+    _snapUVGridSpacing->setToolTip(tr("Grid Spacing: the spacing, in uv units, of the grid drags snap to."));
+    uvForm->addRow(tr("Grid Spacing"), _snapUVGridSpacing);
+    QObject::connect(_snapUVGridSpacing, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (_viewport) {
+            _viewport->setUVSnapGridSpacing(value);
+        }
+    });
+    const struct
+    {
+        QSpinBox** box;
+        const char* name;
+        QString label;
+    } pixelFields[] = {
+        { &_snapUVPixelWidth, "snapUVPixelWidth", tr("Pixel Width") },
+        { &_snapUVPixelHeight, "snapUVPixelHeight", tr("Pixel Height") },
+    };
+    for (const auto& field : pixelFields) {
+        QSpinBox* box = new QSpinBox(uvFields);
+        box->setObjectName(QString::fromUtf8(field.name));
+        box->setRange(0, 1 << 20);
+        box->setKeyboardTracking(false);
+        box->setToolTip(tr("Pixel Width and Pixel Height: the texture resolution Pixel snapping lands on the pixel corners of. "
+                           "0 by 0 takes the image the UV view shows; with no image either, Pixel snaps to the grid. "
+                           "One side 0 takes the other, for a square texture."));
+        *field.box = box;
+        uvForm->addRow(field.label, box);
+        QObject::connect(box, &QSpinBox::valueChanged, this, [this]() {
+            if (_viewport) {
+                _viewport->setUVSnapPixelResolution(_snapUVPixelWidth->value(), _snapUVPixelHeight->value());
+            }
+        });
+    }
+    QWidgetAction* uvFieldsAction = new QWidgetAction(_snap);
+    uvFieldsAction->setDefaultWidget(uvFields);
+
+    QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, stepsAction, uvFieldsAction]() {
         menu->clear();
+        if (_viewport && _viewport->isUVMode()) {
+            const QList<QAction*>& actions = _viewport->getSnapActions();
+            menu->addActions(actions.mid(0, 1));
+            menu->addSeparator();
+            menu->addActions(_viewport->getUVSnapActions());
+            menu->addSeparator();
+            if (SettingsPtr settings = appPTR->getCurrentSettings()) {
+                const QSignalBlocker spacingBlocker(_snapUVGridSpacing);
+                _snapUVGridSpacing->setValue(settings->getViewerUVSnapGridSpacing());
+                const QSignalBlocker widthBlocker(_snapUVPixelWidth);
+                _snapUVPixelWidth->setValue(settings->getViewerUVSnapPixelWidth());
+                const QSignalBlocker heightBlocker(_snapUVPixelHeight);
+                _snapUVPixelHeight->setValue(settings->getViewerUVSnapPixelHeight());
+            }
+            menu->addAction(uvFieldsAction);
+
+            return;
+        }
         if (_viewport) {
             const QList<QAction*>& actions = _viewport->getSnapActions();
             menu->addActions(actions.mid(0, 1));
@@ -486,6 +596,8 @@ SceneToolBar::refreshTools()
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvStretch->setEnabled(_shown && _viewport);
     _uvChecker->setEnabled(_shown && _viewport && !_viewport->isUVMode());
+    _uvAlign->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
+    _uvStraighten->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
     {
         const QSignalBlocker blocker(_uvChecker);
         _uvChecker->setChecked(_viewport && _viewport->getUVChecker());

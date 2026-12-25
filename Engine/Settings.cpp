@@ -1487,6 +1487,48 @@ Settings::initializeKnobsViewers()
     _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
     _viewer3DSnapScaleStep->setDisplayMaximum(1.);
     _viewersTab->addKnob(_viewer3DSnapScaleStep);
+    _viewerUVSnapGrid = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Grid"));
+    _viewerUVSnapGrid->setName("viewerUVSnapGrid");
+    _viewerUVSnapGrid->setHintToolTip(tr("Whether handle drags in the viewer's UV view, while snapping is on, land on the uv grid "
+                                         "spaced as the Viewer UV Snap Grid Spacing says."));
+    _viewersTab->addKnob(_viewerUVSnapGrid);
+    _viewerUVSnapPixel = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Pixel"));
+    _viewerUVSnapPixel->setName("viewerUVSnapPixel");
+    _viewerUVSnapPixel->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on the pixel corners of the texture: "
+                                          "the Viewer UV Snap Pixel Width and Height when set, else the image the UV view shows. "
+                                          "With neither, drags land on the grid instead."));
+    _viewersTab->addKnob(_viewerUVSnapPixel);
+    _viewerUVSnapTileEdge = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Tile Edge"));
+    _viewerUVSnapTileEdge->setName("viewerUVSnapTileEdge");
+    _viewerUVSnapTileEdge->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on a UDIM tile edge "
+                                             "they come within a few screen pixels of."));
+    _viewersTab->addKnob(_viewerUVSnapTileEdge);
+    _viewerUVSnapPoint = AppManager::createKnob<KnobBool>(this, tr("Viewer UV Snap Point"));
+    _viewerUVSnapPoint->setName("viewerUVSnapPoint");
+    _viewerUVSnapPoint->setHintToolTip(tr("Whether handle drags in the UV view, while snapping is on, land on a uv the drag does not move "
+                                          "when they come within a few screen pixels of it. It wins over the other targets."));
+    _viewersTab->addKnob(_viewerUVSnapPoint);
+    _viewerUVSnapGridSpacing = AppManager::createKnob<KnobDouble>(this, tr("Viewer UV Snap Grid Spacing"));
+    _viewerUVSnapGridSpacing->setName("viewerUVSnapGridSpacing");
+    _viewerUVSnapGridSpacing->setHintToolTip(tr("The spacing, in uv units, of the grid UV view drags snap to."));
+    _viewerUVSnapGridSpacing->setMinimum(1e-6);
+    _viewerUVSnapGridSpacing->setDisplayMinimum(0.001);
+    _viewerUVSnapGridSpacing->setDisplayMaximum(1.);
+    _viewersTab->addKnob(_viewerUVSnapGridSpacing);
+    _viewerUVSnapPixelWidth = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Width"));
+    _viewerUVSnapPixelWidth->setName("viewerUVSnapPixelWidth");
+    _viewerUVSnapPixelWidth->setHintToolTip(tr("The texture width in pixels that UV view drags snap to the pixels of. "
+                                               "0, with Viewer UV Snap Pixel Height 0, takes the image the UV view shows; 0 with the height set takes the height."));
+    _viewerUVSnapPixelWidth->setMinimum(0);
+    _viewerUVSnapPixelWidth->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelWidth);
+    _viewerUVSnapPixelHeight = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Height"));
+    _viewerUVSnapPixelHeight->setName("viewerUVSnapPixelHeight");
+    _viewerUVSnapPixelHeight->setHintToolTip(tr("The texture height in pixels that UV view drags snap to the pixels of. "
+                                                "0, with Viewer UV Snap Pixel Width 0, takes the image the UV view shows; 0 with the width set takes the width."));
+    _viewerUVSnapPixelHeight->setMinimum(0);
+    _viewerUVSnapPixelHeight->setDisplayMaximum(8192);
+    _viewersTab->addKnob(_viewerUVSnapPixelHeight);
 
     _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
@@ -2230,6 +2272,13 @@ Settings::setDefaultValues()
     _viewer3DSnapTranslateStep->setDefaultValue(0.1);
     _viewer3DSnapRotateStep->setDefaultValue(15.);
     _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewerUVSnapGrid->setDefaultValue(true);
+    _viewerUVSnapPixel->setDefaultValue(false);
+    _viewerUVSnapTileEdge->setDefaultValue(false);
+    _viewerUVSnapPoint->setDefaultValue(false);
+    _viewerUVSnapGridSpacing->setDefaultValue(0.125);
+    _viewerUVSnapPixelWidth->setDefaultValue(0);
+    _viewerUVSnapPixelHeight->setDefaultValue(0);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
     _viewer3DLoadBudget->setDefaultValue(false);
@@ -3253,6 +3302,85 @@ Settings::setViewer3DSnapScaleStep(double step)
 {
     _viewer3DSnapScaleStep->setValue(step);
     saveSetting(_viewer3DSnapScaleStep.get());
+}
+
+bool
+Settings::getViewerUVSnapTarget(ViewerUVSnapTargetEnum target) const
+{
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        return _viewerUVSnapGrid->getValue();
+    case eViewerUVSnapTargetPixel:
+        return _viewerUVSnapPixel->getValue();
+    case eViewerUVSnapTargetTileEdge:
+        return _viewerUVSnapTileEdge->getValue();
+    case eViewerUVSnapTargetPoint:
+        return _viewerUVSnapPoint->getValue();
+    case eViewerUVSnapTargetCount:
+        break;
+    }
+
+    return false;
+}
+
+void
+Settings::setViewerUVSnapTarget(ViewerUVSnapTargetEnum target,
+                                bool on)
+{
+    KnobBoolPtr knob;
+    switch (target) {
+    case eViewerUVSnapTargetGrid:
+        knob = _viewerUVSnapGrid;
+        break;
+    case eViewerUVSnapTargetPixel:
+        knob = _viewerUVSnapPixel;
+        break;
+    case eViewerUVSnapTargetTileEdge:
+        knob = _viewerUVSnapTileEdge;
+        break;
+    case eViewerUVSnapTargetPoint:
+        knob = _viewerUVSnapPoint;
+        break;
+    case eViewerUVSnapTargetCount:
+        return;
+    }
+    knob->setValue(on);
+    saveSetting(knob.get());
+}
+
+double
+Settings::getViewerUVSnapGridSpacing() const
+{
+    return _viewerUVSnapGridSpacing->getValue();
+}
+
+void
+Settings::setViewerUVSnapGridSpacing(double spacing)
+{
+    _viewerUVSnapGridSpacing->setValue(spacing);
+    saveSetting(_viewerUVSnapGridSpacing.get());
+}
+
+int
+Settings::getViewerUVSnapPixelWidth() const
+{
+    return _viewerUVSnapPixelWidth->getValue();
+}
+
+int
+Settings::getViewerUVSnapPixelHeight() const
+{
+    return _viewerUVSnapPixelHeight->getValue();
+}
+
+void
+Settings::setViewerUVSnapPixelResolution(int width,
+                                         int height)
+{
+    _viewerUVSnapPixelWidth->setValue(width);
+    saveSetting(_viewerUVSnapPixelWidth.get());
+    _viewerUVSnapPixelHeight->setValue(height);
+    saveSetting(_viewerUVSnapPixelHeight.get());
 }
 
 bool

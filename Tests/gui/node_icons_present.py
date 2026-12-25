@@ -6,7 +6,10 @@ assignments of the specs built in code, each PLUGINID_* macro resolved through t
 Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
 NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
-hidden nodes) are reported. A native node whose menu entry has no icon fails. The
+hidden nodes) are reported. A native node whose menu entry has no icon fails, and so does one with no
+menu entry whose spec names no icon or an icon file that is not under Gui/Resources, since Python
+exposes no plug-in icon for a node the menu does not list (LoopEnd, whose menu entry is the merged
+loop pair, is covered this way). The
 Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png;
 too tall for one column on the 1920x1080 screen, it must lie inside the screen's available area with
 every entry in view and its entries flowed into more than one column, rather than scrolling.
@@ -46,6 +49,11 @@ SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
 SPEC_ID = re.compile(r"\.id\s*=\s*([A-Z_0-9]+|\"[^\"]+\")")
 SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
+SPEC_ICON = re.compile(r"\bicon\s*=\s*([^;,]+?)\s*[;,\n]")
+ICON_ROOTS = {"NATRON_IMAGES_PATH": Path("Gui") / "Resources" / "Images",
+              "NATRON_ICONS_PATH": Path("Gui") / "Resources" / "Icons"}
+ICON_EXPR = re.compile(r'^(NATRON_IMAGES_PATH|NATRON_ICONS_PATH)\s*((?:"[^"]*"|PLUGINID_\w+|\s)+)$')
+ICON_PART = re.compile(r'"([^"]*)"|(PLUGINID_\w+)')
 PLUGINID_DEFINE = re.compile(r'#define\s+(PLUGINID_\w+)\s+"([^"]+)"')
 
 
@@ -59,13 +67,16 @@ def native_plugin_ids():
             if (ROOT / "Engine" / "Nodes") in f.parents:
                 node_defines.add(m.group(1))
     ids, unresolved, named = set(), [], set()
+    icons = {}
 
-    def add(fname, token):
+    def add(fname, token, icon_text):
         pid = token.strip('"') if token.startswith('"') else defines.get(token)
         if pid is None:
             unresolved.append((fname, token))
         else:
             ids.add(pid)
+            im = SPEC_ICON.search(icon_text + "\n")
+            icons.setdefault(pid, im.group(1) if im else None)
 
     for f in sorted((ROOT / "Engine" / "Nodes").rglob("*")):
         if f.suffix not in (".h", ".cpp"):
@@ -78,12 +89,30 @@ def native_plugin_ids():
                 continue
             named.add(idm.group(1))
             if not SPEC_INTERNAL.search(body):
-                add(f.name, idm.group(1))
-        for m in SPEC_ASSIGN.finditer(text):
+                add(f.name, idm.group(1), body)
+        assigns = list(SPEC_ASSIGN.finditer(text))
+        for i, m in enumerate(assigns):
             named.add(m.group(1))
-            add(f.name, m.group(1))
+            end = assigns[i + 1].start() if i + 1 < len(assigns) else len(text)
+            add(f.name, m.group(1), text[m.end():end])
     uncovered = sorted(node_defines - named - NOT_NODESPEC)
-    return ids, unresolved, uncovered
+    return ids, unresolved, uncovered, icons, defines
+
+
+def icon_problem(token, defines):
+    """Why a spec's icon expression does not name an existing image, or None."""
+    if token is None or token in ('""', "nullptr"):
+        return "no icon"
+    m = ICON_EXPR.match(token)
+    if m is None:
+        return "unrecognised icon expression %s" % token
+    rel = ""
+    for lit, macro in ICON_PART.findall(m.group(2)):
+        rel += lit or defines.get(macro, "?")
+    if not (ROOT / ICON_ROOTS[m.group(1)] / rel).is_file():
+        return "missing file %s" % rel
+    return None
+
 
 try:
     import NatronGui
@@ -113,7 +142,7 @@ try:
         yield ("sleep", SETTLE_MS)
 
         gt.section("native plug-ins")
-        native, unresolved, uncovered = native_plugin_ids()
+        native, unresolved, uncovered, spec_icons, defines = native_plugin_ids()
         require(len(native) > 100, "the NodeSpec scan finds the native nodes (%d)" % len(native))
         check(not unresolved, "every NodeSpec id resolves to a plug-in ID (unresolved %r)" % unresolved)
         check(not uncovered, "every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id (missed %r)" % uncovered)
@@ -131,6 +160,13 @@ try:
         require(len(absent) < len(expected), "the nodes menu lists native nodes")
         iconless = sorted(pid for pid in expected if pid in actions and any(a.icon().isNull() for a in actions[pid]))
         check(not iconless, "every native node's menu entry has an icon (iconless %r)" % iconless)
+
+        gt.section("spec icons")
+        bad = {pid: icon_problem(spec_icons.get(pid), defines) for pid in expected}
+        bad = {pid: why for pid, why in bad.items() if why}
+        check(not bad, "every registered native node's spec names an existing icon (%r)" % bad)
+        check(icon_problem(spec_icons.get("LoopEnd"), defines) is None and "LoopEnd" in expected,
+              "LoopEnd is registered and has an icon")
 
         gt.section("shot")
         geo_menu, modify_action = None, None

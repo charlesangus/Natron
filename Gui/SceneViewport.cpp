@@ -7525,7 +7525,7 @@ SceneViewportRenderer::setScene(const ScenePayload& payload,
         return false;
     }
     if (!_imp->framedOnce) {
-        frameScene();
+        applyFirstFraming(computeFrameBounds(std::vector<std::string>(), _imp->timeCode()));
     }
 
     return true;
@@ -9560,15 +9560,29 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
 void
 SceneViewportRenderer::applyFrameBounds(const FrameBounds& bounds)
 {
-    if (!bounds.selection) {
+    if (!bounds.selection || !bounds.empty) {
         _imp->lookThrough.clear();
         _imp->externalActive = false;
     }
+    frameFreeCamera(bounds);
+}
+
+void
+SceneViewportRenderer::applyFirstFraming(const FrameBounds& bounds)
+{
+    if (_imp->looksThroughExternal()) {
+        frameFreeCamera(bounds);
+    } else {
+        applyFrameBounds(bounds);
+    }
+}
+
+void
+SceneViewportRenderer::frameFreeCamera(const FrameBounds& bounds)
+{
     if (bounds.empty) {
         return;
     }
-    _imp->lookThrough.clear();
-    _imp->externalActive = false;
     const GfRange3d range(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2]));
     const GfVec3d centre = range.GetMidpoint();
     double radius = range.GetSize().GetLength() * 0.5;
@@ -17565,8 +17579,7 @@ SceneViewport::onSynced(U64 serial,
         fallBackToFreeView();
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
     setProperty("natronSceneSyncedAtMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
@@ -18037,8 +18050,7 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
         fallBackToFreeView();
     }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     onFrameHoldCleared();
     Q_EMIT stageLoadsChanged();
@@ -21792,6 +21804,18 @@ SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds
     if (std::find(paths.begin(), paths.end(), through) == paths.end()) {
         fallBackToFreeView();
     }
+}
+
+void
+SceneViewport::applyFirstFraming(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    if (_imp->renderer.looksThroughExternal(_imp->renderer.getLookThroughCamera())) {
+        _imp->renderer.applyFirstFraming(bounds);
+
+        return;
+    }
+    applyFrameBounds(bounds);
+    endLockOutsideLookThrough();
 }
 
 void

@@ -1051,6 +1051,10 @@ public:
     // Frames the free camera on bounds, and looks through it. Main thread.
     void applyFrameBounds(const FrameBounds& bounds);
 
+    // The framing a view gets when its scene first has bounds: as applyFrameBounds, except that a
+    // camera from outside the stage, picked before then, stays looked through. Main thread.
+    void applyFirstFraming(const FrameBounds& bounds);
+
     // Frames the free camera on the bounds of the scene at the shown time, and looks through it.
     void frameScene();
 
@@ -1792,6 +1796,9 @@ private:
     RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene, bool waitForSections);
 
     RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height, bool waitForSections);
+
+    // Frames the free camera on bounds, leaving what is looked through as it is.
+    void frameFreeCamera(const FrameBounds& bounds);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
@@ -2929,6 +2936,10 @@ private:
     // Applies the framing bounds; a look-through the framing ends on a camera the stage no longer
     // has falls back to the free view.
     void applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds);
+
+    // The framing the view gets when its scene first has bounds. A tool's own camera, looked
+    // through before then, is no choice the framing may undo.
+    void applyFirstFraming(const SceneViewportRenderer::FrameBounds& bounds);
 
     // Starts moving the locked camera's node. False, with the HUD saying why, when it has none.
     bool beginCameraLock();

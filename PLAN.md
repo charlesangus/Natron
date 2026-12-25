@@ -1127,6 +1127,7 @@ future core work has solid ground to build on.
 | M1063 | Pipe Hint Colour Check After Drag Preview | todo |  |  |  |  |  | [M1063-pipe-hint-colour-check-after-drag-preview.md](PLAN/MILESTONES/M1063-pipe-hint-colour-check-after-drag-preview.md) |
 | M1064 | Sub-Pixel Traced Lens Kernel Placement | todo |  |  |  |  |  | [M1064-sub-pixel-traced-lens-kernel-placement.md](PLAN/MILESTONES/M1064-sub-pixel-traced-lens-kernel-placement.md) |
 | M1065 | Persistent Messages On Cached Results | todo |  |  |  |  |  | [M1065-persistent-messages-on-cached-results.md](PLAN/MILESTONES/M1065-persistent-messages-on-cached-results.md) |
+| M1066 | Scene Lens Consumer Helpers | todo |  |  |  |  |  | [M1066-scene-lens-consumer-helpers.md](PLAN/MILESTONES/M1066-scene-lens-consumer-helpers.md) |
 
 # Epics
 

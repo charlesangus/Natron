@@ -44,3 +44,4 @@ References (2026-12-05):
 - 2026-12-05 — Reopens M576's "Assign Prototypes: not chosen" (user, grill).
 - 2026-12-24 — Implementation: an added New Prototype Index knob (By Prototype needs the index to replace and the one to switch to); Prototype Name empty = source prim's name; one Instances knob for By Instance and Native Instances; instance selector syntax `/inst<2 4>`; Second Input prototypes are never reused (anonymous stack layer); Hide Source Primitive keeps the new prototype visible.
 - 2026-12-24 — Screenshot (instances 3 and 7 switched to the sphere prototype in the viewer) approved by the user.
+- 2026-12-24 — Shipped: PR #801 squash-merged into feature/f50-set-dressing-tools as b1ed09f359 (gate 6 green, PR CI 51660989673 green).

@@ -72,37 +72,37 @@ Applies on top of each task's approach; implementers read this section.
 
 ## Phase 487.2: Exports
 
-- [ ] M487.P2.T1 — Move Fetch's knob-path parsing and resolution into a shared helper
+- [x] M487.P2.T1 — Move Fetch's knob-path parsing and resolution into a shared helper
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.{h,cpp}`, `Engine/Nodes/Network/CurveNet/CurveNetFetch.{h,cpp}`, new `Tests/Network/CurveNetKnobPaths_Test.cpp`
   - approach: This is a pure refactor. Move into free functions, or a small class taking the reading node: path parsing (`Node.knob[.dim]`, `Group.Node...`, `app.`), the scope walk (`CurveNetFetch::scopes`/`findNode`/`locate`), `*`/`?` expansion over animatable numeric knobs in node order, dimension naming (`translate_x`), and the rename rewrite. Fetch's behaviour, errors and docs stay byte-identical. The cycle search stays in Fetch.
   - verify: all `CurveNetFetch*` tests pass unchanged; `CurveNetKnobPaths.ParsesAndResolvesLikeFetch`, `.WildcardsInParameterOnly`, `.NearestScopeWins`, `.RenameRewritesText`.
   - size: L
 
-- [ ] M487.P2.T2 — Add the project export registry
+- [x] M487.P2.T2 — Add the project export registry
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetExports.{h,cpp}`, `Engine/AppInstance.{h,cpp}`, `Engine/Project.cpp` (load end and close, beside the scheduler calls ~3781-3851), new `Tests/Network/CurveNetExports_Test.cpp`
   - approach: Main-thread registry. An exporting node registers a binding: its node, a list of (curve name, target knob, dimension), and whether it is active. Recompute is batched through the event loop. It (1) orders bindings by project order and resolves conflicts by the board-order rule, posting a persistent warning on both nodes (`Node::setPersistentMessage`, warning type) that names the other. (2) It refuses a target whose node is inside the exporting network, or whose dimension already depends on that network: an expression or link that reads any of its nodes, a `curveNet` read once P3 exists, found via `Node::hashDependsOn` and the dimension's expression dependencies. The refusal is a persistent error naming the knob. (3) It calls `CurveNetKnobDrivers::setDriven(node, dims)` before installing overrides, per that class's contract. (4) It installs a `KnobValueOverride` whose `valueAt` reads `CurveNetReadPins::pin(node)->set->sample(curve, time)`, falling back to false while the pin is empty, and whose hash folds (driver node script path, curve name, pin cookHash, pin serial). It holds a `CurveNetReadPins` handle whose callback re-sets the override and so invalidates the hash. Deactivating or deleting the network clears its overrides, and posts one status message plus an error-log line: "Deleting <net> stopped driving N parameters". Undoing the deletion restores them through the `CurveNetKnobDrivers` restore path. Nothing is saved: the bindings come from the exporting nodes' knobs.
   - verify: with a test-only exporting node: `CurveNetExports.OverridesAndRestores`, `.LaterInBoardOrderWinsWarnsBoth`, `.ExpressionReadingNetworkRefused`, `.TargetInsideNetworkRefused`, `.DeleteNetworkUndrivesWarnsOnceUndoRestores`, `.HashFollowsPublish`, `.FetchOfDrivenKnobStillRefused` (the M486 path sees `setDriven`).
   - size: L
 
-- [ ] M487.P2.T3 — Add the Export node `curve_Export`
+- [x] M487.P2.T3 — Add the Export node `curve_Export`
   - files: new `Engine/Nodes/Network/CurveNet/CurveNetExport.{h,cpp}`, `Engine/AppManager.cpp` (~2358-2363 registration), new `Tests/Network/CurveNetExport_Test.cpp`
   - approach: A `CurveNetNode` with one input, passing that input's set through (`passesFirstInputThrough()` true; its cook copies nothing). Knobs, with labels in the readable form of the script names: `active` (Active, default on), `targets` (Targets, a list of paths in Fetch syntax via P2.T1, with wildcards in the parameter part; it takes no expression, as Fetch's knobs does), `curves` (Curves, a name pattern over the input's curves, default `*`), and `match` (Match: By Name, the default, pairs a curve with the target dimension of the same Fetch-style name such as `translate_x`; In Order pairs them positionally, and a count mismatch is an error stating both counts). Registers its binding with `CurveNetExports` on knob change, load and publish. Follows renames and deletions through `setReadDependencies()` and `onReadDependenciesChanged()`, as `CurveNetFetch` does.
   - verify: `CurveNetExport.ByNameMapsTranslateX`, `.InOrderCountMismatchErrors`, `.InactiveRestoresKeys`, `.RenameTargetRewritesTargets`, `.PassesInputThrough`, `.SaveLoadKeepsExport` (project round trip through the existing Tests/Network load helper; driven again after load, keys untouched).
   - size: L
 
-- [ ] M487.P2.T4 — Docs, icon and menus for `curve_Export`
+- [x] M487.P2.T4 — Docs, icon and menus for `curve_Export`
   - files: new `Engine/Nodes/Network/CurveNet/docs/CurveNetExport.md`, `Engine/CMakeLists.txt` (~230 and ~297-300 doc resource alias `curve_Export.md`), new `tools/icons/src/CurveNetExport.svg`, `Gui/Resources/Images/NativeNodes/CurveNetExport.png`, `Gui/Resources/TabTabTab/tabtabtab_natron.py`, `Tests/Network/CurveNetDocs_Test.cpp` if it lists nodes
   - approach: Mirror `CurveNetFetch.md` sections: what it does, Knobs, Matching, Conflicts, Cycles, Errors, quoting each error string verbatim from P2.T2/T3. Never mention other applications. Icon drawn in the style of the five M486 icons. Node in the network's tab menu.
   - verify: `CurveNetDocs*` passes; `Tests/gui/node_icons_present.py` and `curve_network_toolbar.py` pass with the new node.
   - size: M
 
-- [ ] M487.P2.T5 — Export flag on every curve node
+- [x] M487.P2.T5 — Export flag on every curve node
   - files: `Engine/Nodes/Network/CurveNet/CurveNetNode.{h,cpp}` (`addCurvePage` ~300-330, `knobChanged`, `onKnobsLoaded`), `Engine/Nodes/Network/CurveNet/docs/*.md` (one shared paragraph each), `Tests/Network/CurveNetNode_Test.cpp`
   - approach: The Curve page gains `export` (Export, bool, default off, not animatable) and `exportPrefix` (Export Prefix, a node path resolved like a Fetch path's node part). While on, the node registers a By Name binding: every curve of its published set goes to `<prefix>.<knob dimension of that name>`, and names with no match are listed in a warning. Neither knob counts towards the cook hash. Hide both on `curve_Output` and `curve_Export`, which has its own.
   - verify: `CurveNetNode.ExportFlagDrivesByName`, `.ExportFlagOffRestores`, `.UnmatchedNamesWarn`, `.ExportKnobsDoNotRecook`.
   - size: M
 
-- [ ] M487.P2.T6 — Every render waits for driven values
+- [x] M487.P2.T6 — Every render waits for driven values
   - files: `Engine/AppInstance.cpp` (`startWritersRendering` ~2373, `startWritersRenderingFromNames` ~2293), the render entry that reads knob values for a frame (find where a render pins its knob state; the read-pin acquire point), `Engine/Nodes/Network/CurveNet/CurveNetReadPins.{h,cpp}`, `Tests/Network/CurveNetExports_Test.cpp`
   - approach: A render, interactive or command-line, never sees a driven knob's own keys: before it reads a driven value it waits until that pin is published for its node's current hash, or has failed. A failure aborts the render with the node's error. The wait happens on the render's thread, never the main thread (the cook itself runs on the scheduler's thread, so nothing waits on the GIL or the event loop of the waiter). The wait is abort-aware: a cancelled or superseded render returns promptly (poll the abort flag with a short timed wait, like the cancel-aware GPU fence wait). Command-line renders wait on the main thread before starting, running the event loop and releasing the GIL as `quitCooksOf` does. The viewer shows its usual rendering state while it waits; the UI stays responsive.
   - verify: `CurveNetExports.BackgroundRenderSeesDrivenValueOnFirstFrame` (load, then render one frame immediately; the pixel equals the exported value), `CurveNetExports.InteractiveRenderWaitsForFirstCookAndCancelsPromptly` (a render started before the first publish returns the exported value; aborting it mid-wait returns within 100 ms).
@@ -156,3 +156,4 @@ Applies on top of each task's approach; implementers read this section.
 
 **Verification gate:** One build per phase, with the full ctest. At the end, PR CI must be green, including debug asserts. In the `Tests` executable, `CurveNet*:KnobValueOverride*:KnobContentHash*:LazyHash*:HashInvariants*:HashPluginSweep*` must pass. In `GuiTests`, `DrivenKnobGui*:CurveNetCurveGui*:CurveNetworkUndo*` must pass. GUI scripts run with explicit `--gui`: `Tests/gui/curve_export_driven.py`, `Tests/gui/curve_network_workflow.py`, `Tests/gui/curve_editor_rows.py`, `Tests/gui/curve_net_view.py`, `Tests/gui/node_icons_present.py`, `Tests/gui/m424_python_set_expression.py`. `tools/bench/hash_bench.py` and `tools/bench/gui/run.sh --xvfb` are compared A/B against a fresh main AppImage. Both are required because `Engine/Knob*` changes, and the result goes in `## Decisions`. P4.T5's screenshots go one file each into F32's collected UAT.
 - 2026-12-24 — Phase 487.1 landed in 76d075a828 (unbuilt). Tests run as KnobValueOverrideTest.* (the fixture name KnobValueOverride clashes with the engine class). Plug-in overlay writes are refused on driven dims only during an overlay drag.
+- 2026-12-25 — Phase 487.2 landed (unbuilt). curve_Output gets no Export knobs (it has no Curve page; the task text wins over the freshness note). A flag export's targets are known only after the node first publishes, so a render before that doesn't wait for it.

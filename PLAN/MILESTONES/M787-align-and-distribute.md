@@ -50,3 +50,4 @@ Code (origin/main, 2026-12-05):
 - 2026-12-05 — Commands bake into USDEditTransform. There are no live arrangement nodes (user, grill).
 - 2026-12-05 — The commands also work on point instances, through Modify Point Instances (user, grill).
 - 2026-12-25 — Freshness check against F50: prim writes go through SceneTransformTarget::commit (not getTransformNode/GeoNodeHandle); instance writes through mergeInstanceDeltas + commitRecordedEdits (not applySelectionAction); T2 split into T2 (arrange the selection) and T3 (menu and popup).
+- 2026-12-25 — Different moves per prim are stored in one USDEditTransform through a per-prim transform table (user), built in M786 - Drop To Surface's T5; T2 and T3 wait for M786 to merge into F50.

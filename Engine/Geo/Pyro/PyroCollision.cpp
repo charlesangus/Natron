@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -577,6 +578,10 @@ disjoint(const SparseTileVec3d& lo,
     return false;
 }
 
+// Velocity voxels a plane leaves less fluid than this fraction of are closed whole, so a plane on
+// a face closes that face despite the rounding of its index.
+constexpr double kPlaneSliver = 1e-6;
+
 } // anonymous namespace
 
 void
@@ -912,17 +917,24 @@ pyroGroundPlaneWalls(const SparseTileField& field,
         }
         const double c = plane.coordinate;
         const double index = std::clamp(field.worldToVelocityIndex({ c, c, c })[a], -(double)kUnbounded, (double)kUnbounded);
+        // Only the cells wholly past the plane close; the solid distance cuts the cell the plane
+        // crosses, as the walls hold whole cells only. Where the solve holds the cell beside the
+        // cut one but not the cut one, the face between them would border vacuum and leak, so the
+        // solve closes that face per cell: the walls depend on the plane alone, never on which
+        // tiles are active, and do not move as the active tiles change.
         if (plane.mode == PyroGroundPlaneMode::eClosedBelow) {
-            const int lo = (int)std::floor(index) + 1;
+            const int lo = (int)std::floor(index + 0.5 + kPlaneSliver);
             if (lo > walls.min[a]) {
                 walls.min[a] = lo;
                 walls.closed[2 * a] = true;
+                walls.cut[2 * a] = lo < (int)std::floor(index) + 1;
             }
         } else {
-            const int hi = (int)std::ceil(index);
+            const int hi = (int)std::ceil(index + 0.5 - kPlaneSliver);
             if (hi < walls.max[a]) {
                 walls.max[a] = hi;
                 walls.closed[2 * a + 1] = true;
+                walls.cut[2 * a + 1] = hi > (int)std::ceil(index);
             }
         }
     }

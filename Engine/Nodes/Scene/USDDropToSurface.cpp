@@ -193,23 +193,6 @@ upAxisOf(USDDropToSurface::UpAxisEnum axis)
     return PXR_NS::GfVec3d(0., 1., 0.);
 }
 
-// Bounds in prim's own space, at the preferred purposes or else the fallback ones.
-PXR_NS::GfRange3d
-boundsOf(const PXR_NS::UsdPrim& prim,
-         PXR_NS::UsdGeomBBoxCache& preferred,
-         PXR_NS::UsdGeomBBoxCache& fallback)
-{
-    if (!prim) {
-        return PXR_NS::GfRange3d();
-    }
-    PXR_NS::GfRange3d range = preferred.ComputeUntransformedBound(prim).ComputeAlignedRange();
-    if (range.IsEmpty()) {
-        range = fallback.ComputeUntransformedBound(prim).ComputeAlignedRange();
-    }
-
-    return range;
-}
-
 // Finds what may change over the project's frame range: any attribute of a prim but its primvars,
 // in the subtrees asked about and the prototypes of the native instances there.
 class VariationScan {
@@ -1125,7 +1108,9 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
                 }
                 SceneDrop::Target target;
                 target.world = xforms.GetLocalToWorldTransform(primTargetPrims[i]);
-                target.bounds = boundsOf(primTargetPrims[i], preferredBounds, fallbackBounds);
+                SceneDrop::Shape shape = SceneDrop::measure(primTargetPrims[i], preferredBounds, fallbackBounds);
+                target.bounds = shape.bounds;
+                target.parts = std::move(shape.parts);
                 target.filter = filter;
                 primWorlds[i][t] = target.world;
                 primResults[i][t] = dropAt(t, target);
@@ -1216,15 +1201,12 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d toInstancer = instancerWorld.GetInverse();
 
                 // Each prototype's bounds in instance space, its own transform included.
-                std::vector<PXR_NS::GfRange3d> prototypeBounds;
+                std::vector<SceneDrop::Shape> prototypeShapes;
                 for (const PXR_NS::SdfPath& path : prototypePaths) {
                     const PXR_NS::UsdPrim prototype = stage->GetPrimAtPath(path);
-                    PXR_NS::GfRange3d bounds = boundsOf(prototype, preferredBounds, fallbackBounds);
-                    if (prototype && !bounds.IsEmpty()) {
-                        bool resets = false;
-                        bounds = PXR_NS::GfBBox3d(bounds, xforms.GetLocalTransformation(prototype, &resets)).ComputeAlignedRange();
-                    }
-                    prototypeBounds.push_back(bounds);
+                    bool resets = false;
+                    const PXR_NS::GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : PXR_NS::GfMatrix4d(1.);
+                    prototypeShapes.push_back(SceneDrop::measure(prototype, preferredBounds, fallbackBounds, placement));
                 }
                 PXR_NS::VtIntArray protoIndices;
                 if (const PIE::InstanceArray* indices = arrays.find(PXR_NS::UsdGeomTokens->protoIndices)) {
@@ -1252,8 +1234,9 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
                     SceneDrop::Target dropTarget;
                     dropTarget.world = local * instancerWorld;
                     const int protoIndex = (i < protoIndices.size()) ? protoIndices.cdata()[i] : -1;
-                    if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeBounds.size())) {
-                        dropTarget.bounds = prototypeBounds[protoIndex];
+                    if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
+                        dropTarget.bounds = prototypeShapes[protoIndex].bounds;
+                        dropTarget.parts = prototypeShapes[protoIndex].parts;
                     }
                     dropTarget.filter = filter;
                     const SceneDrop::Result result = dropAt(t, dropTarget);

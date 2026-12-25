@@ -22359,24 +22359,6 @@ struct DropOutcome {
     std::size_t missed = 0;
 };
 
-// Bounds in prim's own space at the default and render purposes, else at the default and proxy
-// ones, as USDDropToSurface measures them with its default Collision Purpose.
-GfRange3d
-dropBoundsOf(const UsdPrim& prim,
-             UsdGeomBBoxCache& preferred,
-             UsdGeomBBoxCache& fallback)
-{
-    if (!prim) {
-        return GfRange3d();
-    }
-    GfRange3d range = preferred.ComputeUntransformedBound(prim).ComputeAlignedRange();
-    if (range.IsEmpty()) {
-        range = fallback.ComputeUntransformedBound(prim).ComputeAlignedRange();
-    }
-
-    return range;
-}
-
 // The index at time of the instance with index at indexTime: the one with the same id when the
 // instancer authors ids, else the same index. -1 when time has no such instance.
 std::int64_t
@@ -22444,7 +22426,9 @@ solveDrop(const UsdStageRefPtr& stage,
         }
         SceneDrop::Target target;
         target.world = xforms.GetLocalToWorldTransform(prim);
-        target.bounds = dropBoundsOf(prim, preferred, fallback);
+        SceneDrop::Shape shape = SceneDrop::measure(prim, preferred, fallback);
+        target.bounds = shape.bounds;
+        target.parts = std::move(shape.parts);
         target.filter = filter;
         const SceneDrop::Result result = SceneDrop::drop(*caster, target, options);
         SceneTransformPrim described;
@@ -22474,15 +22458,12 @@ solveDrop(const UsdStageRefPtr& stage,
         // Each prototype's bounds in instance space, its own transform included.
         SdfPathVector prototypePaths;
         instancer.GetPrototypesRel().GetForwardedTargets(&prototypePaths);
-        std::vector<GfRange3d> prototypeBounds;
+        std::vector<SceneDrop::Shape> prototypeShapes;
         for (const SdfPath& path : prototypePaths) {
             const UsdPrim prototype = stage->GetPrimAtPath(path);
-            GfRange3d bounds = dropBoundsOf(prototype, preferred, fallback);
-            if (prototype && !bounds.IsEmpty()) {
-                bool resets = false;
-                bounds = GfBBox3d(bounds, xforms.GetLocalTransformation(prototype, &resets)).ComputeAlignedRange();
-            }
-            prototypeBounds.push_back(bounds);
+            bool resets = false;
+            const GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : GfMatrix4d(1.);
+            prototypeShapes.push_back(SceneDrop::measure(prototype, preferred, fallback, placement));
         }
         VtIntArray protoIndices;
         instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
@@ -22500,8 +22481,9 @@ solveDrop(const UsdStageRefPtr& stage,
             SceneDrop::Target target;
             target.world = locals[(std::size_t)index] * instancerWorld;
             const int protoIndex = ((std::size_t)index < protoIndices.size()) ? protoIndices[(std::size_t)index] : -1;
-            if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeBounds.size())) {
-                target.bounds = prototypeBounds[(std::size_t)protoIndex];
+            if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
+                target.bounds = prototypeShapes[(std::size_t)protoIndex].bounds;
+                target.parts = prototypeShapes[(std::size_t)protoIndex].parts;
             }
             target.filter = filter;
             const SceneDrop::Result result = SceneDrop::drop(*caster, target, options);

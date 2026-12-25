@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <limits>
+#include <vector>
 
 #include "Engine/Nodes/Scene/SceneRayCaster.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -84,6 +85,10 @@ struct Target {
     PXR_NS::GfMatrix4d world { 1. };
     // In the target's local space.
     PXR_NS::GfRange3d bounds;
+    // The boxes of the target's own pieces in its local space, which Bounds Bottom touches the
+    // surface with when there are any: a group's bounds also cover the gaps between its pieces,
+    // where ground rising under one piece slips between the rays cast from the group's corners.
+    std::vector<PXR_NS::GfBBox3d> parts;
     // Should leave out the target itself, so that it never lands on its own geometry.
     SceneRayCaster::Filter filter;
 };
@@ -96,6 +101,21 @@ struct Result {
     // Facing against the direction of travel.
     PXR_NS::GfVec3d normal { 0., 0., 0. };
 };
+
+struct Shape {
+    PXR_NS::GfRange3d bounds;
+    std::vector<PXR_NS::GfBBox3d> parts;
+};
+
+/**
+ * @brief The bounds and parts of a target for prim: its geometry in its own space, then placed by
+ * placement, measured at the preferred purposes or, when those find none, at the fallback ones.
+ * Each gprim and point instancer at or under prim is one part.
+ **/
+Shape measure(const PXR_NS::UsdPrim& prim,
+              PXR_NS::UsdGeomBBoxCache& preferred,
+              PXR_NS::UsdGeomBBoxCache& fallback,
+              const PXR_NS::GfMatrix4d& placement = PXR_NS::GfMatrix4d(1.));
 
 // The normalized world direction target travels in; zero when the options give none.
 PXR_NS::GfVec3d getDirection(const Options& options,

@@ -27,9 +27,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/gf/quatd.h>
+#include <pxr/usd/usdGeom/gprim.h>
 
 NATRON_NAMESPACE_ENTER
 
@@ -79,20 +81,38 @@ namespace {
 
         std::vector<PXR_NS::GfVec3d> samples;
         if (usesBounds(target, options)) {
-            samples = corners;
-            // Where the line down through the middle leaves the box: it catches a spike under a
-            // large target that every corner ray passes by.
-            const PXR_NS::GfVec3d middle = target.bounds.GetMidpoint();
-            const PXR_NS::GfVec3d half = target.bounds.GetSize() / 2.;
-            const PXR_NS::GfVec3d local = world.GetInverse().TransformDir(direction);
-            double exit = std::numeric_limits<double>::infinity();
-            for (int axis = 0; axis < 3; ++axis) {
-                if (std::fabs(local[axis]) > 1e-12) {
-                    exit = std::min(exit, half[axis] / std::fabs(local[axis]));
+            std::vector<std::pair<PXR_NS::GfRange3d, PXR_NS::GfMatrix4d>> boxes;
+            for (const PXR_NS::GfBBox3d& part : target.parts) {
+                if (!part.GetRange().IsEmpty()) {
+                    boxes.emplace_back(part.GetRange(), part.GetMatrix() * world);
                 }
             }
-            if (std::isfinite(exit)) {
-                samples.push_back(world.Transform(middle + local * exit));
+            if (boxes.empty()) {
+                boxes.emplace_back(target.bounds, world);
+            }
+            for (const std::pair<PXR_NS::GfRange3d, PXR_NS::GfMatrix4d>& box : boxes) {
+                for (std::size_t i = 0; i < 8; ++i) {
+                    samples.push_back(box.second.Transform(box.first.GetCorner(i)));
+                }
+                // Where the line down through the middle leaves the box: it catches a spike under a
+                // large target that every corner ray passes by.
+                double determinant = 0.;
+                const PXR_NS::GfMatrix4d inverse = box.second.GetInverse(&determinant);
+                if (!(std::fabs(determinant) > 0.)) {
+                    continue;
+                }
+                const PXR_NS::GfVec3d middle = box.first.GetMidpoint();
+                const PXR_NS::GfVec3d half = box.first.GetSize() / 2.;
+                const PXR_NS::GfVec3d local = inverse.TransformDir(direction);
+                double exit = std::numeric_limits<double>::infinity();
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (std::fabs(local[axis]) > 1e-12) {
+                        exit = std::min(exit, half[axis] / std::fabs(local[axis]));
+                    }
+                }
+                if (std::isfinite(exit)) {
+                    samples.push_back(box.second.Transform(middle + local * exit));
+                }
             }
         } else {
             samples.push_back(pivot);
@@ -146,6 +166,49 @@ namespace {
         return m;
     }
 } // anonymous namespace
+
+Shape
+measure(const PXR_NS::UsdPrim& prim,
+        PXR_NS::UsdGeomBBoxCache& preferred,
+        PXR_NS::UsdGeomBBoxCache& fallback,
+        const PXR_NS::GfMatrix4d& placement)
+{
+    Shape shape;
+    if (!prim) {
+        return shape;
+    }
+    PXR_NS::UsdGeomBBoxCache* cache = &preferred;
+    PXR_NS::GfBBox3d whole = preferred.ComputeUntransformedBound(prim);
+    if (whole.GetRange().IsEmpty()) {
+        cache = &fallback;
+        whole = fallback.ComputeUntransformedBound(prim);
+    }
+    if (whole.GetRange().IsEmpty()) {
+        return shape;
+    }
+    whole.Transform(placement);
+    shape.bounds = whole.ComputeAlignedRange();
+
+    PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const bool instancer = it->IsA<PXR_NS::UsdGeomPointInstancer>();
+        if (!instancer && !it->IsA<PXR_NS::UsdGeomGprim>()) {
+            continue;
+        }
+        // An instancer's bounds already hold its prototypes, which are not pieces of their own.
+        if (instancer) {
+            it.PruneChildren();
+        }
+        PXR_NS::GfBBox3d part = cache->ComputeRelativeBound(*it, prim);
+        if (part.GetRange().IsEmpty()) {
+            continue;
+        }
+        part.Transform(placement);
+        shape.parts.push_back(part);
+    }
+
+    return shape;
+}
 
 PXR_NS::GfVec3d
 getDirection(const Options& options,

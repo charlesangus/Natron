@@ -29,7 +29,7 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
 
 ## Phase 955.1: Data sources
 
-- [ ] M955.P1.T1 — Input attribute and parameter queries on kernel nodes
+- [x] M955.P1.T1 — Input attribute and parameter queries on kernel nodes (32c3a6bc3b)
   - files: the interface added in M954.P2.T1 (`Engine/Kernel/KernelDiagnostics.h` or `EffectInstance.h`), GeoWrangle, VolumeWrangle, ParticleWrangle and KernelCodeNode effect classes
   - approach: add `std::vector<KernelInputAttribute> kernelInputAttributes(int input) const` (name, kernel type, class) filled from a small table each node records under a mutex at the end of its cook (record names/types only, not the detail), and `std::vector<std::string> kernelParameterNames() const` listing user-parameter script names. The Code node returns its declared inputs/outputs as `variable` entries instead.
   - verify: gtest: cook a GeoWrangle on a detail with a point `Cd`, prim `name` and detail `count` attribute, then check the query returns all three with types and classes; before any cook it returns empty; after Create Parameters on `ch("amp")` the parameter list contains `amp`.
@@ -56,3 +56,4 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
 ## Decisions
 
 - 2026-12-24 — Claim-time overlap: P1.T1 takes the `Engine/Kernel/KernelDiagnostics.h` option, not `Engine/EffectInstance.h`, because M492 - Image-Driven Warp Providers is editing `EffectInstance.h`. `Gui/CMakeLists.txt` globs its sources, so it needs no edit. The VolumeWrangle overlap with M825 - Icons For Remaining Native Nodes is a single `.icon` line.
+- 2026-12-24 — P1.T1: both queries are virtuals on `KernelSourceDiagnoser`, the pointer `KernelCodeEdit` already holds. GeoWrangle and ParticleWrangle record inputs 0 and 1 across all four classes, even when the compile fails. VolumeWrangle input 0 is the union of the last cook's grids, and input 1 the default selection's grids. The Code node reports its declared inputs then outputs on input 0.

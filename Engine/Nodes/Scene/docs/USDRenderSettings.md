@@ -129,20 +129,28 @@ takes this node's source, data type and layer.
 
   | Renderer | Groups read from | A ticked group's RenderVar |
   |---|---|---|
-  | Cycles | lights' `inputs:cycles:lightgroup`, any prim's `primvars:cycles:lightgroup` | `cycles:lightgroup:<group>` |
-  | Utility | lights' `inputs:lightgroup` and `inputs:cycles:lightgroup` | `lightgroup:<group>` |
-  | MoonRay | lights' `moonray:label` | the light path expression `C<RD>[<L.'<group>'>]` (source type `lpe`), on the layer `lightgroup_<group>` |
+  | Cycles | lights' `inputs:cycles:lightgroup`, any prim's `primvars:cycles:lightgroup` | `cycles:lightgroup:<group>`, asked for as it is |
+  | Utility | lights' `inputs:lightgroup`, `inputs:cycles:lightgroup`, `lightgroup` and `cycles:lightgroup` | `natronUtility:lightgroup:<group>`, asked for as `lightgroup:<group>` |
+  | MoonRay | lights' `moonray:label` | `moonray:lpe:C<RD>[<L.'<group>'>]`, asked for as the light path expression `lpe:C<RD>[<L.'<group>'>]`, on the layer `lightgroup_<group>` |
 
+  Like a ticked AOV, each RenderVar is in its renderer's namespace, so a group
+  ticked for several renderers gives each render only its own, on the layer
+  `lightgroup_<group>`. A Custom AOVs row that already asks a renderer for a
+  ticked group's AOV is kept instead of the group's RenderVar.
   USDLight's Light Group knob writes all three light attributes. The list is
   searched on a worker whenever the input changes, through the load set of the
   viewer showing the node: lights inside unloaded payloads are not listed. A
   switch is labelled with the group's name; its script name is the renderer's
-  prefix, `AOVsLightGroup` and the name in camel case (`cyclesAOVsLightGroupKey`).
+  prefix, `AOVsLightGroup_` and the group's name, its letters and digits as they
+  are, each underscore doubled and any other character as `_` and two hex
+  digits (`cyclesAOVsLightGroup_key`, `cyclesAOVsLightGroup_Key`,
+  `cyclesAOVsLightGroup_key__left` for `key_left`), so a switch keeps its name
+  whatever other groups the stage has.
   A ticked group the stage no longer has stays listed as `<group> (missing)`
   and keeps its RenderVar, so a group renamed or unloaded upstream does not
-  lose its pick; untick it to drop it. The ticked groups are saved in a hidden
-  knob per renderer (`cyclesAOVsLightGroupsTicked`, one group a line), so a
-  project keeps them while the stage lacks them. A group whose layer name would
+  lose its pick; untick it to drop it, and it leaves the list. The ticked
+  groups are saved in a hidden knob per renderer (`cyclesAOVsLightGroupsTicked`,
+  one group a line), so a project keeps them while the stage lacks them. A group whose layer name would
   hold a dot or a space, or, for MoonRay, a quote, gets a warning on the node.
 - Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an

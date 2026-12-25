@@ -395,6 +395,9 @@ USDRenderSettings::initializeKnobs()
         } else if (form == eLightGroupAovUtility) {
             list.lightAttributes.push_back(kUSDLightGroupAttribute);
             list.lightAttributes.push_back(kUSDLightCyclesGroupAttribute);
+            // The Utility renderer also takes a light's group from these, as the light's own attributes.
+            list.lightAttributes.push_back("lightgroup");
+            list.lightAttributes.push_back("cycles:lightgroup");
         } else {
             list.lightAttributes.push_back(kUSDLightMoonRayGroupAttribute);
         }
@@ -512,6 +515,10 @@ USDRenderSettings::knobChanged(KnobI* k,
                 KnobBoolPtr knob = tick.knob.lock();
                 if (knob && (k == knob.get())) {
                     storeTickedLightGroups(&list);
+                    // Nothing keeps an unticked missing group listed; the rebuild waits since it deletes k.
+                    if (tick.missing && !knob->getValue()) {
+                        scheduleLightGroupRebuild((std::size_t)(&list - &_lightGroupLists[0]));
+                    }
 
                     return true;
                 }
@@ -570,11 +577,7 @@ USDRenderSettings::rebuildLightGroupTicks(LightGroupList* list)
         return QString::fromStdString(RenderDelegates::find(list->rendererId, &delegate) ? delegate.displayName : list->rendererId);
     }();
     for (LightGroupTick& tick : ticks) {
-        const std::string base = list->prefix + "AOVs" + kUSDRenderSettingsLightGroupTickSuffix + RenderSettingsKnobs::scriptWord(RenderSettingsKnobs::camelCaseFromKey(tick.group, true));
-        std::string scriptName = base;
-        for (int n = 2; getKnobByName(scriptName); ++n) {
-            scriptName = base + std::to_string(n);
-        }
+        const std::string scriptName = lightGroupTickName(list->rendererId, tick.group);
         // The label is the group's own name: two groups differing only in case or punctuation must stay told apart.
         const QString label = QString::fromStdString(tick.group);
         KnobBoolPtr knob = AppManager::createKnob<KnobBool>(this, tick.missing ? tr("%1 (missing)").arg(label) : label);
@@ -622,6 +625,47 @@ USDRenderSettings::storeTickedLightGroups(LightGroupList* list)
         ticked->setValue(text);
         _rebuildingLightGroupTicks = false;
     }
+}
+
+void
+USDRenderSettings::scheduleLightGroupRebuild(std::size_t index)
+{
+    if (!qApp) {
+        return;
+    }
+    NodeWPtr weakNode = getNode();
+    QMetaObject::invokeMethod(qApp, [weakNode, index]() {
+        NodePtr node = weakNode.lock();
+        USDRenderSettings* effect = node ? dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get()) : NULL;
+        if (effect && (index < effect->_lightGroupLists.size())) {
+            effect->rebuildLightGroupTicks(&effect->_lightGroupLists[index]);
+        } }, Qt::QueuedConnection);
+}
+
+std::string
+USDRenderSettings::lightGroupTickName(const std::string& rendererId,
+                                      const std::string& group)
+{
+    // Letters and digits stay as they are, so that groups differing only in case keep apart; an
+    // underscore doubles and any other byte becomes _ and two hex digits, so that no two groups share
+    // a name and a group's name does not hang on which other groups the stage has.
+    static const char hex[] = "0123456789abcdef";
+    std::string word;
+
+    for (char c : group) {
+        const unsigned char byte = (unsigned char)c;
+        if ((byte < 0x80) && std::isalnum(byte)) {
+            word += c;
+        } else if (c == '_') {
+            word += "__";
+        } else {
+            word += '_';
+            word += hex[byte >> 4];
+            word += hex[byte & 0xf];
+        }
+    }
+
+    return RenderSettingsKnobs::scriptPrefix(rendererId) + "AOVs" + kUSDRenderSettingsLightGroupTickSuffix + word;
 }
 
 void
@@ -859,6 +903,8 @@ struct RenderVarPick {
     std::string layer;
 };
 
+// Each renderer's form is in its own namespace, as a checklist tick's is, so that no other renderer
+// is asked for it: the forms share the layer lightgroup_<group>, which one render gives only once.
 RenderVarPick
 lightGroupPick(const std::string& rendererId,
                const std::string& group)
@@ -866,16 +912,16 @@ lightGroupPick(const std::string& rendererId,
     RenderVarPick pick;
 
     pick.sourceType = PXR_NS::UsdRenderTokens->raw;
+    const std::string ns = RenderSettingsPrim::namespaces(rendererId).front();
     switch (lightGroupAovForm(rendererId)) {
     case eLightGroupAovCycles:
         pick.sourceName = "cycles:lightgroup:" + group;
         break;
     case eLightGroupAovUtility:
-        pick.sourceName = "lightgroup:" + group;
+        pick.sourceName = ns + ":lightgroup:" + group;
         break;
     case eLightGroupAovMoonRay:
-        pick.sourceName = "C<RD>[<L.'" + group + "'>]";
-        pick.sourceType = PXR_NS::UsdRenderTokens->lpe;
+        pick.sourceName = ns + ":lpe:C<RD>[<L.'" + group + "'>]";
         // The layer an expression names by default is the expression, whose dot would split it into layer and channel.
         pick.layer = "lightgroup_" + group;
         break;
@@ -886,14 +932,33 @@ lightGroupPick(const std::string& rendererId,
     return pick;
 }
 
+// The AOV a render by rendererId asks its delegate for when the settings prim authors pick, as
+// RenderSettingsPrim::aovRequests and USDRender name it; empty when the render leaves pick out.
+std::string
+deliveredAovName(const RenderVarPick& pick,
+                 const std::string& rendererId)
+{
+    std::string name = pick.sourceName;
+
+    if ((pick.sourceType == PXR_NS::UsdRenderTokens->primvar) && (name.compare(0, 9, "primvars:") != 0)) {
+        name = "primvars:" + name;
+    } else if ((pick.sourceType == PXR_NS::UsdRenderTokens->lpe) && (name.compare(0, 4, "lpe:") != 0)) {
+        name = "lpe:" + name;
+    }
+    if (RenderSettingsPrim::isForAnotherDelegate(name, rendererId)) {
+        return std::string();
+    }
+
+    return RenderSettingsPrim::delegateAovName(name, rendererId);
+}
+
 // Why the renderer cannot render group to a layer of its own; empty when it can.
 std::string
 lightGroupProblem(const std::string& rendererId,
                   const std::string& group)
 {
     const RenderVarPick pick = lightGroupPick(rendererId, group);
-    const std::string aovName = (pick.sourceType == PXR_NS::UsdRenderTokens->lpe) ? "lpe:" + pick.sourceName : pick.sourceName;
-    const std::string layer = AovLayers::layerName(aovName, pick.layer);
+    const std::string layer = AovLayers::layerName(deliveredAovName(pick, rendererId), pick.layer);
 
     if ((lightGroupAovForm(rendererId) == eLightGroupAovMoonRay) && (group.find('\'') != std::string::npos)) {
         return QCoreApplication::translate("USDRenderSettings", "a light path expression cannot quote a name holding '").toStdString();
@@ -1088,11 +1153,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
             picks.push_back({ tick.sourceName, PXR_NS::UsdRenderTokens->raw, PXR_NS::TfToken(), std::string() });
         }
     }
-    for (const LightGroupList& list : _lightGroupLists) {
-        for (const std::string& group : tickedLightGroups(list.ticked.lock())) {
-            picks.push_back(lightGroupPick(list.rendererId, group));
-        }
-    }
+    std::vector<RenderVarPick> custom;
     if (KnobRenderVarsPtr customAovs = _customAovs.lock()) {
         std::list<std::vector<std::string>> rows;
         customAovs->getTable(&rows);
@@ -1119,9 +1180,25 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
             }
             pick.dataType = PXR_NS::TfToken(trimmed(row[KnobRenderVars::eColumnDataType]));
             pick.layer = trimmed(row[KnobRenderVars::eColumnLayer]);
-            picks.push_back(pick);
+            custom.push_back(pick);
         }
     }
+    // A Custom AOVs row that already asks the renderer for a ticked group's AOV keeps it, rather
+    // than the render refusing one of two vars for the same AOV.
+    for (const LightGroupList& list : _lightGroupLists) {
+        for (const std::string& group : tickedLightGroups(list.ticked.lock())) {
+            const RenderVarPick pick = lightGroupPick(list.rendererId, group);
+            const std::string aov = deliveredAovName(pick, list.rendererId);
+            bool asked = false;
+            for (const RenderVarPick& row : custom) {
+                asked = asked || (deliveredAovName(row, list.rendererId) == aov);
+            }
+            if (!asked) {
+                picks.push_back(pick);
+            }
+        }
+    }
+    picks.insert(picks.end(), custom.begin(), custom.end());
     if (!authorRenderVars(stage, settings, picks, errorMessage)) {
         return false;
     }

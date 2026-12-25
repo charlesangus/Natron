@@ -223,13 +223,15 @@ resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
     return true;
 }
 /**
- * @brief Writes group as the light group of the light prim, under the shared input and each
- * renderer's own; an empty group writes nothing.
+ * @brief Writes group, without its line breaks, as the light group of the light prim, under the
+ * shared input and each renderer's own; an empty group writes nothing.
  **/
 bool
 authorLightGroup(const PXR_NS::UsdPrim& prim,
-                 const std::string& group)
+                 std::string group)
 {
+    // USDRenderSettings keeps its ticked groups one a line, so it could never offer a group holding a break.
+    group.erase(std::remove_if(group.begin(), group.end(), [](char c) { return (c == '\n') || (c == '\r'); }), group.end());
     if (group.empty()) {
         return true;
     }
@@ -329,7 +331,7 @@ USDLight::initializeKnobs()
     lightGroup->setName(kUSDLightParamLightGroup);
     lightGroup->setHintToolTip(tr("The light group the light belongs to. Renderers that split lighting by group render this "
                                   "light's contribution into the group's own AOV, which USDRenderSettings lists for every group "
-                                  "on its input stage. Empty, the light is in no group and nothing is authored."));
+                                  "on its input stage. Line breaks are dropped. Empty, the light is in no group and nothing is authored."));
     lightGroup->setAnimationEnabled(false);
     page->addKnob(lightGroup);
     _lightGroup = lightGroup;

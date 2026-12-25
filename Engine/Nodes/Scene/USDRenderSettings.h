@@ -59,10 +59,11 @@
 #define kUSDRenderSettingsParamDefaultRenderer "defaultRenderer"
 #define kUSDRenderSettingsParamCustomAovs "customAOVs"
 // Appended to a renderer's AOV group name: the Light Groups sub-list, the hidden knob holding its
-// ticked groups one per line, and the prefix of each group's tick.
+// ticked groups one per line, and the prefix of each group's tick, whose underscore keeps every
+// tick's name apart from the other two.
 #define kUSDRenderSettingsLightGroupsSuffix "LightGroups"
 #define kUSDRenderSettingsLightGroupsTickedSuffix "LightGroupsTicked"
-#define kUSDRenderSettingsLightGroupTickSuffix "LightGroup"
+#define kUSDRenderSettingsLightGroupTickSuffix "LightGroup_"
 // The AOV checklist authors its RenderProduct under the first and its RenderVars in a scope under
 // the second, both named after the settings prim.
 #define kUSDRenderSettingsProductsPath "/Render/Products"
@@ -149,6 +150,13 @@ public:
     };
     std::vector<LightGroupTickInfo> lightGroupTicks(const std::string& rendererId) const;
 
+    /**
+     * @brief The script name of the tick of the renderer's light group group, which the group's
+     * name alone sets: cyclesAOVsLightGroup_key for Cycles' key, cyclesAOVsLightGroup_Key for its Key.
+     **/
+    static std::string lightGroupTickName(const std::string& rendererId,
+                                          const std::string& group);
+
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
 
@@ -181,6 +189,8 @@ private:
 
     void scheduleCameraMenuRefresh();
     void scheduleGuiRefresh();
+    // Rebuilds the ticks of the list at index in _lightGroupLists once the main thread is idle.
+    void scheduleLightGroupRebuild(std::size_t index);
     struct LightGroupList;
     // Remakes list's ticks, unless they already show its listed and ticked groups, and sets each from the ticked knob.
     void rebuildLightGroupTicks(LightGroupList* list);

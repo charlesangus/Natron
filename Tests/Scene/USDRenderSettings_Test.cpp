@@ -61,6 +61,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
@@ -1771,7 +1772,7 @@ TEST_F(USDRenderSettingsTest, TheLightGroupsListsHoldTheInputStagesGroupsPerRend
             EXPECT_FALSE(tick.knob->getValue());
             EXPECT_FALSE(tick.knob->getIsPersistent()) << "a tick is saved, though its group comes and goes with the stage";
         }
-        const KnobIPtr key = node->getKnobByName(prefix + "AOVs" + kUSDRenderSettingsLightGroupTickSuffix + "Key");
+        const KnobIPtr key = node->getKnobByName(prefix + "AOVs" + kUSDRenderSettingsLightGroupTickSuffix + "key");
         ASSERT_TRUE(key != nullptr) << renderer.first;
         const USDRenderSettings::LightGroupTickInfo* keyTick = findTick(ticks, "key");
         ASSERT_TRUE(keyTick != nullptr);
@@ -1817,8 +1818,8 @@ TEST_F(USDRenderSettingsTest, TickingALightGroupAuthorsEachRenderersRenderVar)
     };
     const Expected expected[] = {
         { kRenderDelegateCyclesId, "cycles:lightgroup:key", "raw", "" },
-        { kRenderDelegateUtilityId, "lightgroup:key", "raw", "" },
-        { kMoonRayRendererId, "C<RD>[<L.'key'>]", "lpe", "lightgroup_key" },
+        { kRenderDelegateUtilityId, RenderSettingsPrim::namespaces(kRenderDelegateUtilityId).front() + ":lightgroup:key", "raw", "" },
+        { kMoonRayRendererId, "moonray:lpe:C<RD>[<L.'key'>]", "raw", "lightgroup_key" },
     };
     for (const Expected& renderer : expected) {
         const std::vector<USDRenderSettings::LightGroupTickInfo> ticks = effect->lightGroupTicks(renderer.rendererId);
@@ -1902,6 +1903,8 @@ TEST_F(USDRenderSettingsTest, ARemovedLightGroupStaysTickedAndIsMarkedMissing)
     }
 
     tick->knob->setValue(false);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(std::vector<std::string>({ "rim" }), listedGroups(effect->lightGroupTicks(kRenderDelegateCyclesId))) << "an unticked missing group stayed listed until the next listing";
     {
         SceneQueryPool::Lease lease;
         const UsdStageRefPtr stage = stageOf(node, &lease);
@@ -1913,6 +1916,90 @@ TEST_F(USDRenderSettingsTest, ARemovedLightGroupStaysTickedAndIsMarkedMissing)
     }
     listLightGroups(effect);
     EXPECT_EQ(std::vector<std::string>({ "rim" }), listedGroups(effect->lightGroupTicks(kRenderDelegateCyclesId)));
+}
+
+// One group ticked for every renderer gives each render only its own renderer's RenderVar, so the
+// forms, which share the layer lightgroup_<group>, never meet in one render; a Custom AOVs row
+// asking a renderer for the same AOV replaces that renderer's tick.
+TEST_F(USDRenderSettingsTest, ALightGroupTickedForSeveralRenderersReachesOnlyItsOwnRenderer)
+{
+    const ChecklistRenderers renderers;
+    NodePtr cam = camera("/Cam");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(bool(node));
+    const std::string utilityName = RenderSettingsPrim::namespaces(kRenderDelegateUtilityId).front() + ":lightgroup:key";
+    struct Expected {
+        const char* rendererId;
+        std::string sourceName;
+        std::string aov;
+    };
+    const Expected expected[] = {
+        { kRenderDelegateCyclesId, "cycles:lightgroup:key", "cycles:lightgroup:key" },
+        { kRenderDelegateUtilityId, utilityName, "lightgroup:key" },
+        { kMoonRayRendererId, "moonray:lpe:C<RD>[<L.'key'>]", "lpe:C<RD>[<L.'key'>]" },
+    };
+    for (const Expected& renderer : expected) {
+        const std::string prefix = RenderSettingsKnobs::scriptPrefix(renderer.rendererId);
+        KnobString* ticked = knob<KnobString>(node, (prefix + "AOVs" + kUSDRenderSettingsLightGroupsTickedSuffix).c_str());
+        ASSERT_TRUE(ticked != nullptr) << renderer.rendererId;
+        ticked->setValue(std::string("key"));
+    }
+    {
+        SceneQueryPool::Lease lease;
+        const UsdStageRefPtr stage = stageOf(node, &lease);
+        const PXR_NS::UsdRenderSettings prim(stage ? stage->GetPrimAtPath(PXR_NS::SdfPath(kUSDRenderSettingsDefaultPrimPath)) : PXR_NS::UsdPrim());
+        ASSERT_TRUE(bool(prim));
+        for (const Expected& renderer : expected) {
+            RenderSettingsPrim::AovRequests requests;
+            std::string error;
+            ASSERT_TRUE(RenderSettingsPrim::aovRequests(prim, renderer.rendererId, UsdTimeCode::Default(), &requests, &error)) << error;
+            EXPECT_TRUE(requests.rejected.empty()) << renderer.rendererId;
+            ASSERT_EQ(1u, requests.requests.size()) << renderer.rendererId << " was asked for another renderer's light group";
+            const RenderSettingsPrim::AovRequest& request = requests.requests.front();
+            EXPECT_EQ(renderer.sourceName, request.sourceName) << renderer.rendererId;
+            const std::string aov = RenderSettingsPrim::delegateAovName(request.name.GetString(), renderer.rendererId);
+            EXPECT_EQ(renderer.aov, aov) << renderer.rendererId;
+            EXPECT_EQ(std::string("lightgroup_key"), AovLayers::layerName(aov, request.layer)) << renderer.rendererId;
+        }
+    }
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    KnobRenderVars* custom = knob<KnobRenderVars>(node, kUSDRenderSettingsParamCustomAovs);
+    ASSERT_TRUE(custom != nullptr);
+    custom->setTable({ { "lightgroup:key", "", "", "" } });
+    SceneQueryPool::Lease lease;
+    const std::vector<AuthoredVar> vars = productVars(stageOf(node, &lease));
+    EXPECT_TRUE(findVar(vars, "lightgroup:key") != nullptr);
+    EXPECT_TRUE(findVar(vars, utilityName) == nullptr) << "Utility's tick asks for the AOV a Custom AOVs row already asks for";
+    EXPECT_TRUE(findVar(vars, "cycles:lightgroup:key") != nullptr);
+    EXPECT_TRUE(findVar(vars, "moonray:lpe:C<RD>[<L.'key'>]") != nullptr);
+}
+
+// A tick's script name follows from its group's name alone, and groups differing only in case keep
+// apart.
+TEST_F(USDRenderSettingsTest, ALightGroupTicksScriptNameFollowsFromItsGroupAlone)
+{
+    EXPECT_EQ(std::string("cyclesAOVsLightGroup_key"), USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "key"));
+    EXPECT_EQ(std::string("cyclesAOVsLightGroup_Key"), USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "Key"));
+    EXPECT_EQ(std::string("cyclesAOVsLightGroup_key__left"), USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "key_left"));
+    EXPECT_EQ(std::string("cyclesAOVsLightGroup_key_2eleft"), USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "key.left"));
+    EXPECT_NE(USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "a_2e"), USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "a."));
+
+    const ChecklistRenderers renderers;
+    NodePtr cam = camera("/Cam");
+    NodePtr node = settings(cam);
+    ASSERT_TRUE(bool(node));
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    KnobString* ticked = knob<KnobString>(node, (RenderSettingsKnobs::scriptPrefix(kRenderDelegateCyclesId) + "AOVs" + kUSDRenderSettingsLightGroupsTickedSuffix).c_str());
+    ASSERT_TRUE(ticked != nullptr);
+    ticked->setValue(std::string("key"));
+    const KnobIPtr key = node->getKnobByName(USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "key"));
+    ASSERT_TRUE(key != nullptr);
+    ticked->setValue(std::string("Key\nkey"));
+    EXPECT_EQ(std::vector<std::string>({ "Key", "key" }), listedGroups(effect->lightGroupTicks(kRenderDelegateCyclesId)));
+    EXPECT_TRUE(node->getKnobByName(USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "key")) != nullptr) << "a new group renamed key's tick";
+    EXPECT_TRUE(node->getKnobByName(USDRenderSettings::lightGroupTickName(kRenderDelegateCyclesId, "Key")) != nullptr);
 }
 
 // A group whose layer name would hold a dot is warned about, and still authored.

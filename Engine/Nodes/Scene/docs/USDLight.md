@@ -47,7 +47,7 @@ The Shaping And Shadow tab holds Filters, then the Shaping and Shadow groups, bo
   Groups list. A non-empty name is written to three string attributes, one for each reader:
   `inputs:lightgroup`, the shared one, `inputs:cycles:lightgroup`, which Cycles reads, and
   `moonray:label`, which MoonRay reads as the label the light's contribution is separated
-  by. Empty writes none of them. Lights that share a name share a group. The name is not
+  by. Line breaks in the name are dropped. Empty writes none of them. Lights that share a name share a group. The name is not
   animated.
 - Diffuse and Specular (default 1) are `inputs:diffuse` and `inputs:specular`, multipliers
   on the light's effect on diffuse and specular reflection.

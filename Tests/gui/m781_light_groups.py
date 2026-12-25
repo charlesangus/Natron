@@ -187,12 +187,11 @@ try:
         return False
 
     def group_tick(group):
-        return settings.getParam("cyclesAOVsLightGroup" + group[:1].upper() + group[1:])
+        return settings.getParam("cyclesAOVsLightGroup_" + group)
 
     def listed_ticks():
         return sorted(str(p.getScriptName()) for p in settings.getParams()
-                      if str(p.getScriptName()).startswith("cyclesAOVsLightGroup")
-                      and str(p.getScriptName()) not in ("cyclesAOVsLightGroups", "cyclesAOVsLightGroupsTicked"))
+                      if str(p.getScriptName()).startswith("cyclesAOVsLightGroup_"))
 
     def layer_combo():
         for c in widgets_of("ComboBox"):
@@ -305,7 +304,7 @@ try:
             finish()
             return
         names = listed_ticks()
-        check(names == ["cyclesAOVsLightGroupFill", "cyclesAOVsLightGroupKey"],
+        check(names == ["cyclesAOVsLightGroup_fill", "cyclesAOVsLightGroup_key"],
               "the Cycles Light Groups list holds exactly those two groups (%r)" % names)
         for g in GROUPS:
             check(not group_tick(g).get(), "the %s tick starts off" % g)

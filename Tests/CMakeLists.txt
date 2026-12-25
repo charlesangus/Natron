@@ -150,6 +150,7 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVEditOps_Test.cpp
     GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp
     GeoUVFlattenSolver_Test.cpp

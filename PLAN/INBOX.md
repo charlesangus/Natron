@@ -387,3 +387,11 @@ M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_flu
 - **from:** natron-executor-6
 
 M294 - ZDefocus Engine Revisit gate29 (run 51784154992, 857e8c7d10, lavapipe): LensLookupGpu 10 GPU traced-kernel build tests fail (TracedKernels, PetzvalColour, FieldGrid, Shaped, FrontFilter, ApertureTexture, SpotMesh, SpotMeshFootprint, CharacterZero, UnmarkedTracedKernelsAreLeftAlone); NativeZDefocusGpuTest AnAbortWhileTheTracedKernelsBuildStopsTheBuild, ApertureMapMatchesTheCpu, FrontFilterImageMatchesTheCpu, TracedDoubleGaussMatchesTheCpu, TracedPupilPhaseAtADepthStepMatchesTheCpu; NativeZDefocusGpuTileSkipTest.UploadedDepthSkippingIsBitIdentical. Under diagnosis. Also LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile passed only on retry.
+
+### 2026-12-25 — change-request: F52 UAT follow-ups (filed and picked up as M1067)
+
+- **type:** change-request
+- **refs:** F52, M1067
+- **from:** natron-executor-6
+
+User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes are created unconnected to the selected node; geo nodes created from the node graph get the viewer's group selection (should only happen from the viewer); rename all wrangle nodes to kernel with hidden aliases (geowrangle → geokernel, geovop → geokernelgraph). Picked up directly as M1067 - Kernel Node Naming And Creation Fixes (row and file added by natron-executor-6 at the user's request). Nothing to draft.

@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 POLL_TIMEOUT_S = 30.0
 STARTUP_TIMEOUT_S = 60.0
-SETTLE_MS = 600
 GRID_COLUMNS = 32
 GRID_ROWS = 20
 VIEWER_NAVIGATION_PRESET = 0
@@ -129,6 +128,13 @@ try:
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
+
+    def swapped():
+        return int(prop("natronSceneSwappedFrames", 0) or 0)
+
+    def drawn_since(frames):
+        """The view shows its scene in a frame swapped after the count frames was read."""
+        return scene_drawn() and swapped() > frames
 
     def tool_bar():
         for w in QApplication.allWidgets():
@@ -284,10 +290,10 @@ try:
         key(v, Qt.Key_Z)
         ok = yield ("until", lambda: prop("natronSceneViewMode") == "front", POLL_TIMEOUT_S)
         require(ok, "Z shows the front view (%r)" % (prop("natronSceneViewMode"),))
+        frames = swapped()
         key(v, Qt.Key_A)
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
         require(ok, "Frame All is applied")
-        yield ("sleep", SETTLE_MS)
 
         section("instance positions")
         bar = tool_bar()
@@ -326,11 +332,11 @@ try:
         require(all(k is not None for k in (recorded, add_duplicates, prune_method)),
                 "USDModifyPointInstances has the recordedEdits, addDuplicates and pruneMethod parameters")
         require(modify.connectInput(0, usd), "connect the USDModifyPointInstances to the USDRead")
+        frames = swapped()
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, modify), "connect the Viewer to the USDModifyPointInstances")
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
         require(ok, "the view shows the node's output")
-        yield ("sleep", SETTLE_MS)
         v = view()
         key(v, Qt.Key_T)
         ok = yield ("until", lambda: prop("natronSceneTransformTool") == "translate", POLL_TIMEOUT_S)
@@ -366,11 +372,12 @@ try:
         trigger("undo")
         ok = yield ("until", lambda: recorded.getValue() == "", POLL_TIMEOUT_S)
         check(ok, "one Undo takes the whole drag back (%r)" % (recorded.getValue(),))
+        frames = swapped()
         trigger("redo")
         ok = yield ("until", lambda: recorded.getValue() == after_move, POLL_TIMEOUT_S)
         check(ok, "Redo puts the move back (%r)" % (recorded.getValue(),))
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
+        check(ok, "the view redraws after Redo")
 
         section("copy")
         check((yield from click(v, empty)) == [], "a click on empty space clears the selection")
@@ -395,14 +402,15 @@ try:
         check((yield from click(v, empty)) == [], "a click on empty space clears the selection")
         picked = yield from click(v, centres[HIDDEN])
         check(picked == ["%s<%d>" % (INSTANCER, HIDDEN)], "a click picks instance %d (%r)" % (HIDDEN, picked))
+        frames = swapped()
         key(v, Qt.Key_Delete)
         ok = yield ("until", lambda: prune_method.getValue() == PRUNE_RECORDED_EDITS, POLL_TIMEOUT_S)
         check(ok, "Delete sets Prune Method to Recorded Edits (%r)" % (prune_method.getValue(),))
         positions, invisible = read_output(app, probe, modify)
         check(invisible == [FIRST_ID + HIDDEN], "Delete hides instance %d (invisibleIds %r)" % (HIDDEN, invisible))
         check(len(positions) == 10, "hiding keeps every instance (%d)" % len(positions))
-        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
-        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
+        check(ok, "the view redraws after the prune")
         save_view("m788-viewer-modified-instances.png")
 
         section("save and reopen")
@@ -413,15 +421,16 @@ try:
             os.remove(path)
         require(app.saveProjectAs(path), "save the project to " + path)
         require(app.resetProject(), "reset the project")
-        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: app.getNode(modify_name) is None and app.getNode(probe_name) is None, POLL_TIMEOUT_S)
+        require(ok, "resetting the project removes its nodes")
         reloaded = app.loadProject(path)
         require(reloaded is not None, "reopen " + path)
         ok = yield ("until", lambda: reloaded.getNode(modify_name) is not None and reloaded.getNode(probe_name) is not None,
                     POLL_TIMEOUT_S)
         require(ok, "the nodes are back after reopening")
-        yield ("sleep", SETTLE_MS)
         back = reloaded.getNode(modify_name)
-        check(back.getParam("recordedEdits").getValue() != "", "the Recorded Edits are saved")
+        ok = yield ("until", lambda: back.getParam("recordedEdits").getValue() != "", POLL_TIMEOUT_S)
+        check(ok, "the Recorded Edits are saved")
         reloaded_gui = NatronGui.natron.getGuiInstance(reloaded.getAppID())
         positions, invisible = read_output(reloaded_gui, reloaded.getNode(probe_name), back)
         check(len(positions) == 10 and moved_as_expected(positions, MOVE_X),

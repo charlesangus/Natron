@@ -439,6 +439,23 @@ namespace {
         }
         samples->swap(kept);
     }
+
+    // Adds a sample, dropping the last one when it equals both the one before it and value, as
+    // dropRepeats() would: an unchanging run then holds two samples, however many frames it spans.
+    template <class V>
+    void
+    appendSample(std::vector<std::pair<double, V>>* samples,
+                 double time,
+                 const V& value)
+    {
+        const std::size_t n = samples->size();
+        if ((n >= 2) && ((*samples)[n - 1].second == value) && ((*samples)[n - 2].second == (*samples)[n - 1].second)) {
+            samples->back() = std::make_pair(time, value);
+
+            return;
+        }
+        samples->emplace_back(time, value);
+    }
 } // anon namespace
 
 InstanceArray*
@@ -705,6 +722,29 @@ getComponents(const InstanceArray& array)
         out.resize(values.size() * n);
         for (std::size_t i = 0; i < values.size(); ++i) {
             getElement(values[i], out.data() + i * n);
+        }
+    });
+
+    return out;
+}
+
+std::vector<double>
+getComponents(const InstanceArray& array,
+              std::size_t instance)
+{
+    std::vector<double> out;
+    dispatchNumeric(array.values, [&](auto tag) {
+        using T = typename decltype(tag)::type;
+        constexpr int n = componentCount<T>();
+        const PXR_NS::VtArray<T>& values = array.values.UncheckedGet<PXR_NS::VtArray<T>>();
+        const std::size_t perInstance = (std::size_t)std::max(array.elementSize, 1);
+        const std::size_t first = instance * perInstance;
+        if (first + perInstance > values.size()) {
+            return;
+        }
+        out.resize(perInstance * n);
+        for (std::size_t k = 0; k < perInstance; ++k) {
+            getElement(values[first + k], out.data() + k * n);
         }
     });
 
@@ -1178,7 +1218,7 @@ EditCollector::add(double time,
             _entries.push_back(std::move(entry));
         }
         Entry& entry = _entries[found->second];
-        entry.attribute.samples.emplace_back(time, array.values);
+        appendSample(&entry.attribute.samples, time, array.values);
         if (array.modified) {
             entry.modified = true;
             if ((array.name == PXR_NS::UsdGeomTokens->positions) || (array.name == PXR_NS::UsdGeomTokens->orientations)
@@ -1188,7 +1228,7 @@ EditCollector::add(double time,
             }
         }
     }
-    _invisibleIds.emplace_back(time, arrays.invisibleIds);
+    appendSample(&_invisibleIds, time, arrays.invisibleIds);
     _invisibleIdsModified = _invisibleIdsModified || arrays.invisibleIdsModified;
 }
 

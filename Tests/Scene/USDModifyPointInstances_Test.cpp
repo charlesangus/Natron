@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <list>
@@ -37,7 +38,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QString>
+#include <QThread>
 
 #include "BaseTest.h"
 
@@ -48,6 +51,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDModifyPointInstances.h"
@@ -263,6 +267,7 @@ TEST_F(USDModifyPointInstancesTest, KnobsHaveTheirDefaults)
         { kUSDModifyPointInstancesParamTransformOrder, "Transform Order", "srt" },
         { kUSDModifyPointInstancesParamRotateOrder, "Rotate Order", "XYZ" },
         { kUSDModifyPointInstancesParamPruneMethod, "Prune Method", "doNothing" },
+        { kUSDModifyPointInstancesParamDeleteKeyPrune, "Delete Key Prune", "hide" },
     };
     for (const auto& choice : choices) {
         const std::shared_ptr<KnobChoice> knob = knobOf<KnobChoice>(node, choice.name);
@@ -799,4 +804,178 @@ TEST_F(USDModifyPointInstancesTest, RecordedEditsOnMissingIndicesWarnAndAreKept)
     const KnobStringPtr knob = editor->getRecordedEditsKnob();
     ASSERT_TRUE(knob != nullptr);
     EXPECT_NE(std::string::npos, knob->getValue().find("/World/many 42 m")) << knob->getValue();
+}
+
+TEST_F(USDModifyPointInstancesTest, SnippetWritesThatAreNotWrittenBackWarn)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/inst");
+    setChoice(node, kUSDModifyPointInstancesParamModifyUsing, "snippet");
+    setString(node, kUSDModifyPointInstancesParamSnippet, "i@id = 99;\n@P.y += 1;\n");
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const std::pair<int, std::string> message = messageOf(node);
+    EXPECT_EQ((int)eMessageTypeWarning, message.first) << message.second;
+    EXPECT_NE(std::string::npos, message.second.find("@id")) << message.second;
+    EXPECT_EQ(std::string::npos, message.second.find("@P")) << message.second;
+    PXR_NS::VtInt64Array ids;
+    instancerOf(stage, "/World/inst").GetIdsAttr().Get(&ids, PXR_NS::UsdTimeCode(1.));
+    EXPECT_EQ((std::vector<std::int64_t> { 5, 6, 7, 8, 9 }), std::vector<std::int64_t>(ids.cbegin(), ids.cend()));
+    const PXR_NS::VtVec3fArray positions = positionsOf(stage, "/World/inst");
+    ASSERT_EQ(5u, positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        EXPECT_NEAR(1., positions[i][1], 1e-5) << i;
+    }
+}
+
+TEST_F(USDModifyPointInstancesTest, DeleteKeyPrunesKeepDeletingOnceTheMethodIsRecordedEdits)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    setChoice(node, kUSDModifyPointInstancesParamPruneMethod, "delete");
+    EXPECT_EQ((int)USDModifyPointInstances::eRecordedPruneDelete, (int)editor->getDeleteKeyPrune());
+
+    for (std::int64_t key : { 5, 6 }) {
+        USDModifyPointInstances::InstanceDelta prune;
+        prune.key = key;
+        prune.kind = USDModifyPointInstances::eInstanceDeltaPrune;
+        prune.prune = editor->getDeleteKeyPrune();
+        EXPECT_TRUE(editor->applyInstanceDeltas("/World/inst", std::vector<USDModifyPointInstances::InstanceDelta> { prune })) << key;
+        EXPECT_EQ((int)USDModifyPointInstances::ePruneMethodRecordedEdits, (int)editor->getPruneMethod()) << key;
+        EXPECT_EQ((int)USDModifyPointInstances::eRecordedPruneDelete, (int)editor->getDeleteKeyPrune()) << key;
+    }
+    const KnobStringPtr knob = editor->getRecordedEditsKnob();
+    ASSERT_TRUE(knob != nullptr);
+    const std::vector<USDModifyPointInstances::RecordedEdit> edits = USDModifyPointInstances::decodeRecordedEdits(knob->getValue());
+    ASSERT_EQ(2u, edits.size()) << knob->getValue();
+    for (const USDModifyPointInstances::RecordedEdit& edit : edits) {
+        EXPECT_EQ((int)USDModifyPointInstances::eRecordedPruneDelete, (int)edit.prune) << edit.key;
+    }
+    EXPECT_EQ(3u, positionsOf(composed(node), "/World/inst").size());
+}
+
+TEST_F(USDModifyPointInstancesTest, DeleteKeyPrunesKeepHidingOnceTheMethodIsRecordedEdits)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    EXPECT_EQ((int)USDModifyPointInstances::eRecordedPruneHide, (int)editor->getDeleteKeyPrune());
+    USDModifyPointInstances::InstanceDelta prune;
+    prune.key = 5;
+    prune.kind = USDModifyPointInstances::eInstanceDeltaPrune;
+    prune.prune = editor->getDeleteKeyPrune();
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/inst", std::vector<USDModifyPointInstances::InstanceDelta> { prune }));
+    EXPECT_EQ((int)USDModifyPointInstances::ePruneMethodRecordedEdits, (int)editor->getPruneMethod());
+    EXPECT_EQ((int)USDModifyPointInstances::eRecordedPruneHide, (int)editor->getDeleteKeyPrune());
+}
+
+TEST_F(USDModifyPointInstancesTest, CentroidButtonsSetThePivotFromABackgroundRead)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/inst");
+
+    const std::shared_ptr<SceneMenuJob> job = editor->startSelectionAction(USDModifyPointInstances::eSelectionActionMoveCentroidToOrigin);
+    ASSERT_TRUE(job != nullptr);
+    job->wait();
+    EXPECT_TRUE(editor->applySelectionAction(USDModifyPointInstances::eSelectionActionMoveCentroidToOrigin, job));
+    EXPECT_FALSE(editor->applySelectionAction(USDModifyPointInstances::eSelectionActionMoveCentroidToOrigin, job));
+    const KnobDoublePtr pivot = knobOf<KnobDouble>(node, kUSDModifyPointInstancesParamPivotTranslate);
+    const KnobDoublePtr translate = knobOf<KnobDouble>(node, kUSDModifyPointInstancesParamTranslate);
+    ASSERT_TRUE(pivot != nullptr);
+    ASSERT_TRUE(translate != nullptr);
+    EXPECT_NEAR(2., pivot->getValue(0), 1e-9);
+    EXPECT_NEAR(0., pivot->getValue(1), 1e-9);
+    EXPECT_NEAR(-2., translate->getValue(0), 1e-9);
+    EXPECT_NEAR(0., translate->getValue(1), 1e-9);
+
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/nothing");
+    const std::shared_ptr<SceneMenuJob> empty = editor->startSelectionAction(USDModifyPointInstances::eSelectionActionMovePivotToCentroid);
+    ASSERT_TRUE(empty != nullptr);
+    empty->wait();
+    EXPECT_TRUE(editor->applySelectionAction(USDModifyPointInstances::eSelectionActionMovePivotToCentroid, empty));
+    EXPECT_EQ((int)eMessageTypeWarning, messageOf(node).first) << messageOf(node).second;
+    EXPECT_NEAR(2., pivot->getValue(0), 1e-9);
+}
+
+TEST_F(USDModifyPointInstancesTest, GetPropertiesTakesTheFirstSelectedInstancesValues)
+{
+    std::string scene = kScene;
+    const std::string velocities = "vector3f[] velocities = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)]\n";
+    scene.insert(scene.find(velocities) + velocities.size(),
+                 "        float[] primvars:weight = [7, 8, 9, 10, 11] (\n            interpolation = \"vertex\"\n        )\n");
+    NodePtr node = modify(readUsda(scene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/inst");
+
+    const std::shared_ptr<SceneMenuJob> job = editor->startSelectionAction(USDModifyPointInstances::eSelectionActionGetProperties);
+    ASSERT_TRUE(job != nullptr);
+    job->wait();
+    EXPECT_TRUE(editor->applySelectionAction(USDModifyPointInstances::eSelectionActionGetProperties, job));
+    const std::shared_ptr<KnobTable> properties = knobOf<KnobTable>(node, kUSDModifyPointInstancesParamProperties);
+    ASSERT_TRUE(properties != nullptr);
+    std::list<std::vector<std::string>> table;
+    properties->getTable(&table);
+    bool found = false;
+    for (const std::vector<std::string>& row : table) {
+        if ((row.size() > 6) && (row[1] == "weight")) {
+            found = true;
+            EXPECT_EQ("float", row[2]);
+            EXPECT_EQ("7", row[6]);
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST_F(USDModifyPointInstancesTest, OnlyARenamedRowTakesTheTypeOfItsName)
+{
+    std::string scene = kScene;
+    const std::string velocities = "vector3f[] velocities = [(1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0), (1, 0, 0)]\n";
+    scene.insert(scene.find(velocities) + velocities.size(),
+                 "        float[] primvars:weight = [7, 8, 9, 10, 11] (\n            interpolation = \"vertex\"\n        )\n");
+    NodePtr node = modify(readUsda(scene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/inst");
+    const std::shared_ptr<KnobTable> properties = knobOf<KnobTable>(node, kUSDModifyPointInstancesParamProperties);
+    ASSERT_TRUE(properties != nullptr);
+
+    const std::shared_ptr<SceneMenuJob> job = editor->refreshPropertyMenu();
+    ASSERT_TRUE(job != nullptr);
+    job->wait();
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (properties->getColumnSuggestions(1).empty() && (std::chrono::steady_clock::now() < deadline)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    ASSERT_FALSE(properties->getColumnSuggestions(1).empty());
+
+    const auto typeOf = [&properties](std::size_t at) {
+        std::list<std::vector<std::string>> table;
+        properties->getTable(&table);
+        std::list<std::vector<std::string>>::const_iterator row = table.begin();
+        for (std::size_t i = 0; (i < at) && (row != table.end()); ++i) {
+            ++row;
+        }
+
+        return ((row != table.end()) && (row->size() > 2)) ? (*row)[2] : std::string();
+    };
+    properties->setTable({ { "on", "weight", "int", "global", "off", "", "1" } });
+    EXPECT_EQ("int", typeOf(0));
+    properties->setTable({ { "on", "other", "int", "global", "off", "", "1" } });
+    properties->setTable({ { "on", "weight", "int", "global", "off", "", "1" } });
+    EXPECT_EQ("float", typeOf(0));
+    properties->setTable({ { "on", "weight", "float", "global", "off", "", "1" }, { "on", "weight", "int", "global", "off", "", "1" } });
+    EXPECT_EQ("float", typeOf(0));
+    EXPECT_EQ("int", typeOf(1));
 }

@@ -154,6 +154,10 @@ InstanceArray* findOrAdd(InstanceArrays* arrays,
 // Every element of array as doubles, getComponentCount() of them per element.
 std::vector<double> getComponents(const InstanceArray& array);
 
+// The elementSize elements of instance as doubles; empty when array has no such instance.
+std::vector<double> getComponents(const InstanceArray& array,
+                                  std::size_t instance);
+
 /**
  * @brief Writes the elements of instances from values, getComponentCount() doubles per element
  * and elementSize elements per instance, or the same element to every slot when broadcast holds

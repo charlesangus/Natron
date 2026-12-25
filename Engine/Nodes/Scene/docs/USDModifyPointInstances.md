@@ -75,7 +75,8 @@ stands at the centre of the picked instances:
   the drag, and turns Add Duplicates on; the instances themselves stay.
 - Delete or Backspace prunes the picked instances, as one undo step: deletes them
   when Prune Method is Delete, else hides them, and sets Prune Method to Recorded
-  Edits. Pruning a recorded copy removes it.
+  Edits. Later prunes keep deleting or hiding as Prune Method did before it became
+  Recorded Edits. Pruning a recorded copy removes it.
 
 Each edit is kept by instance: by its id when the instancer authors `ids`, so it
 follows the instance when the input reorders its instances, else by its index. A
@@ -87,8 +88,15 @@ and counted in a warning.
 
 Each selected instance is a point carrying `@P`, `@orient`, `@scale`, `@protoIndex`,
 `@id`, `@v`, `@w`, `@accel` and its numeric primvars by name (`@Cd` for
-`primvars:Cd`). What the snippet writes to them is written back; it must neither add
-nor remove points. For example, `@P.y += @id * 0.1;` raises each instance by a tenth
+`primvars:Cd`), all of which it can read. Only some of what it writes is written
+back:
+
+- with the transform modified using Snippet, `@P`, `@orient` and `@scale`, and
+  `@protoIndex`, `@v`, `@w` and `@accel` when the instancer has those arrays;
+- the attribute of each Properties row whose Modify Using is Snippet.
+
+Any other write, `@id` among them, is ignored and named in a warning. The snippet
+must neither add nor remove points. For example, `@P.y += @id * 0.1;` raises each instance by a tenth
 of its id. `@Frame` and `@Time` make the result change over time.
 
 ## Properties
@@ -114,7 +122,8 @@ frame4d, and string, token and asset. A matrix takes its numbers row by row.
 
 Get Properties adds a row for each per-instance attribute of the first selected
 instancer; Get Properties From Geometry adds one for each point attribute of the
-External Geometry input.
+External Geometry input whose type a Type can hold. Both, like the pivot buttons,
+read their input in the background and change the node when the read ends.
 
 ## Pruning
 

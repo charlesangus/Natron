@@ -29,6 +29,7 @@
 #include <atomic>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <list>
 #include <locale>
 #include <map>
@@ -40,12 +41,14 @@
 #include <vector>
 
 #include <QMetaObject>
+#include <QStringList>
 
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Kernel/KernelTypes.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoKernelCook.h"
@@ -658,62 +661,68 @@ struct USDModifyPointInstances::Implementation {
     // The Names of the Properties rows as syncPickedPropertyTypes() last saw them.
     std::vector<std::string> rowNames;
 
-    // The instances Instances and Instancer select on the Scene input at frame, for the buttons.
+    // One per button, so that a press supersedes only the same button's run still going.
+    SceneMenuRefresh actionRefreshes[eSelectionActionCount];
+
+    // The instances Instances and Instancer select on the Scene input, for the buttons.
     struct SelectedInstancer {
         std::string path;
         PIE::InstanceArrays arrays;
         std::vector<std::size_t> instances;
     };
 
-    static bool collectSelection(USDModifyPointInstances* node,
+    /**
+     * @brief The instances the expressions select on input's scene evaluated at frame, with their
+     * arrays read at readFrame. For a button's worker.
+     **/
+    static bool collectSelection(const SceneMenuJob& job,
+                                 const EffectInstanceWPtr& input,
+                                 const std::string& instancesExpression,
+                                 const std::string& instancerExpression,
                                  double frame,
+                                 double readFrame,
+                                 double framesPerSecond,
                                  std::vector<SelectedInstancer>* out,
                                  std::string* errorMessage);
 };
 
 bool
-USDModifyPointInstances::Implementation::collectSelection(USDModifyPointInstances* node,
+USDModifyPointInstances::Implementation::collectSelection(const SceneMenuJob& job,
+                                                          const EffectInstanceWPtr& input,
+                                                          const std::string& instancesExpression,
+                                                          const std::string& instancerExpression,
                                                           double frame,
+                                                          double readFrame,
+                                                          double framesPerSecond,
                                                           std::vector<SelectedInstancer>* out,
                                                           std::string* errorMessage)
 {
-    EffectInstancePtr input = node->getInput(0);
     ScenePayload scene;
-    if (!input || (input->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0)), &scene, errorMessage) != EffectInstance::eRenderRoIRetCodeOk)
-        || scene.isEmpty()) {
-        if (errorMessage->empty()) {
-            *errorMessage = USDModifyPointInstances::tr("The Scene input has no scene.").toStdString();
-        }
+    SceneQueryPool::Lease lease;
+    // The buttons read what the cook reads, which is every payload, whatever a viewer loads.
+    if (!SceneNodeAuthoring::borrowMenuScene(input, frame, SceneEvaluationContext(), job, &scene, &lease)) {
+        *errorMessage = USDModifyPointInstances::tr("The Scene input has no scene.").toStdString();
 
         return false;
     }
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), errorMessage);
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
-        if (errorMessage->empty()) {
-            *errorMessage = USDModifyPointInstances::tr("USD could not compose the input scene.").toStdString();
-        }
+        *errorMessage = USDModifyPointInstances::tr("USD could not compose the input scene.").toStdString();
 
         return false;
     }
-    double at = frame;
-    KnobBoolPtr useImportFrame = node->_useImportFrame.lock();
-    KnobDoublePtr importFrame = node->_importFrame.lock();
-    if (useImportFrame && importFrame && useImportFrame->getValue()) {
-        at = importFrame->getValue();
-    }
-    const PXR_NS::UsdTimeCode code(SceneOps::frameToTimeCode(scene, at, node->getApp()->getProjectFrameRate()));
+    const PXR_NS::UsdTimeCode code(SceneOps::frameToTimeCode(scene, readFrame, framesPerSecond));
 
     std::string pattern;
     std::vector<InstanceSelector::Entry> bracketed;
-    if (!InstanceSelector::split(node->_instances.getExpression(), &pattern, &bracketed, errorMessage)) {
+    if (!InstanceSelector::split(instancesExpression, &pattern, &bracketed, errorMessage)) {
         return false;
     }
     std::map<std::string, InstanceSelector::Entry> entries;
     for (const InstanceSelector::Entry& entry : bracketed) {
         entries[entry.path] = entry;
     }
-    for (const std::string& expression : { pattern, node->_instancer.getExpression() }) {
+    for (const std::string& expression : { pattern, instancerExpression }) {
         if (PrimSelector::isBlank(expression)) {
             continue;
         }
@@ -731,6 +740,9 @@ USDModifyPointInstances::Implementation::collectSelection(USDModifyPointInstance
         }
     }
     for (const std::pair<const std::string, InstanceSelector::Entry>& named : entries) {
+        if (job.isCancelled()) {
+            return false;
+        }
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(named.first));
         if (!prim || !prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
             continue;
@@ -749,7 +761,7 @@ USDModifyPointInstances::Implementation::collectSelection(USDModifyPointInstance
                 return false;
             }
             for (const InstanceSelector::IndexRange& range : selection.indices) {
-                for (std::int64_t i = range.first; (i <= range.last) && (i < (std::int64_t)selected.arrays.count); ++i) {
+                for (std::int64_t i = std::max<std::int64_t>(range.first, 0); (i <= range.last) && (i < (std::int64_t)selected.arrays.count); ++i) {
                     selected.instances.push_back((std::size_t)i);
                 }
             }
@@ -1076,7 +1088,8 @@ USDModifyPointInstances::commitRecordedEdits(const std::string& before,
     KnobStringPtr knob = _recordedEdits.lock();
     KnobBoolPtr addDuplicates = _addDuplicates.lock();
     KnobChoicePtr pruneMethod = _pruneMethod.lock();
-    if (!knob || !addDuplicates || !pruneMethod) {
+    KnobChoicePtr deleteKeyPrune = _deleteKeyPrune.lock();
+    if (!knob || !addDuplicates || !pruneMethod || !deleteKeyPrune) {
         return;
     }
     const auto count = [](const std::string& text,
@@ -1092,22 +1105,35 @@ USDModifyPointInstances::commitRecordedEdits(const std::string& before,
     std::size_t copiesBefore = 0, prunesBefore = 0, copiesAfter = 0, prunesAfter = 0;
     count(before, &copiesBefore, &prunesBefore);
     count(after, &copiesAfter, &prunesAfter);
-    // Outside the step, so that its undo goes back to before rather than to what a drag wrote.
-    if (knob->getValue() != before) {
-        knob->setValue(before);
+    // One evaluation for the restore below and the step's edits, not one per value set.
+    beginChanges();
+    {
+        // Outside the step, so that its undo goes back to before rather than to what a drag wrote.
+        if (knob->getValue() != before) {
+            knob->setValue(before);
+        }
+        const std::string text = undoText.empty() ? tr("Edit instances of %1").arg(QString::fromStdString(getNode()->getLabel())).toStdString() : undoText;
+        UndoStepGuard step(getApp(), text, true);
+        recordKnobEdit(knob);
+        knob->setValue(after);
+        if ((copiesAfter > copiesBefore) && !addDuplicates->getValue()) {
+            recordKnobEdit(addDuplicates);
+            addDuplicates->setValue(true);
+        }
+        const int method = pruneMethod->getValue();
+        if ((prunesAfter > prunesBefore) && (method != (int)ePruneMethodRecordedEdits)) {
+            // Recorded Edits no longer says whether the user hides or deletes; the Delete key's
+            // later prunes still follow the method chosen before.
+            const int kind = (method == (int)ePruneMethodDelete) ? 1 : 0;
+            if (deleteKeyPrune->getValue() != kind) {
+                recordKnobEdit(deleteKeyPrune);
+                deleteKeyPrune->setValue(kind);
+            }
+            recordKnobEdit(pruneMethod);
+            pruneMethod->setValue((int)ePruneMethodRecordedEdits);
+        }
     }
-    const std::string text = undoText.empty() ? tr("Edit instances of %1").arg(QString::fromStdString(getNode()->getLabel())).toStdString() : undoText;
-    UndoStepGuard step(getApp(), text, true);
-    recordKnobEdit(knob);
-    knob->setValue(after);
-    if ((copiesAfter > copiesBefore) && !addDuplicates->getValue()) {
-        recordKnobEdit(addDuplicates);
-        addDuplicates->setValue(true);
-    }
-    if ((prunesAfter > prunesBefore) && (pruneMethod->getValue() != (int)ePruneMethodRecordedEdits)) {
-        recordKnobEdit(pruneMethod);
-        pruneMethod->setValue((int)ePruneMethodRecordedEdits);
-    }
+    endChanges();
 } // USDModifyPointInstances::commitRecordedEdits
 
 KnobStringPtr
@@ -1171,6 +1197,22 @@ USDModifyPointInstances::getPruneMethod() const
     KnobChoicePtr knob = _pruneMethod.lock();
 
     return knob ? (PruneMethodEnum)knob->getValue() : ePruneMethodDoNothing;
+}
+
+USDModifyPointInstances::RecordedPruneEnum
+USDModifyPointInstances::getDeleteKeyPrune() const
+{
+    switch (getPruneMethod()) {
+    case ePruneMethodDelete:
+        return eRecordedPruneDelete;
+    case ePruneMethodRecordedEdits: {
+        KnobChoicePtr kind = _deleteKeyPrune.lock();
+
+        return (kind && (kind->getValue() == 1)) ? eRecordedPruneDelete : eRecordedPruneHide;
+    }
+    default:
+        return eRecordedPruneHide;
+    }
 }
 
 void
@@ -1280,8 +1322,11 @@ USDModifyPointInstances::initializeKnobs()
         KnobStringPtr snippet = addString(tr("Snippet"), kUSDModifyPointInstancesParamSnippet,
                                           tr("With Snippet, a wrangle snippet run once per selected instance. Each instance is a point with "
                                              "@P, @orient, @scale, @protoIndex, @id, @v, @w, @accel and its primvars by name (Cd for "
-                                             "primvars:Cd); what the snippet writes to them is written back. @Frame and @Time make it "
-                                             "change over time. It must neither add nor remove points."));
+                                             "primvars:Cd), all of which it can read. What it writes is written back only to @P, @orient "
+                                             "and @scale, and to @protoIndex, @v, @w and @accel where the instancer has them, when the "
+                                             "transform's Modify Using is Snippet, and to the attributes of Properties rows whose Modify "
+                                             "Using is Snippet; other writes, @id among them, are ignored with a warning. @Frame and @Time make it change over "
+                                             "time. It must neither add nor remove points."));
         snippet->setAsMultiLine();
         _snippet = snippet;
     }
@@ -1399,6 +1444,15 @@ USDModifyPointInstances::initializeKnobs()
         page->addKnob(knob);
         _recordedEdits = knob;
     }
+    {
+        KnobChoicePtr knob = addChoice(tr("Delete Key Prune"), kUSDModifyPointInstancesParamDeleteKeyPrune,
+                                       { ChoiceOption("hide", tr("Hide").toStdString(), ""),
+                                         ChoiceOption("delete", tr("Delete").toStdString(), "") },
+                                       0, tr("Whether the viewer's Delete key hides or deletes picked instances once Prune Method is "
+                                             "Recorded Edits: what Prune Method was when it was switched there."));
+        knob->setSecret(true);
+        _deleteKeyPrune = knob;
+    }
 
     refreshEnabledKnobs();
 } // USDModifyPointInstances::initializeKnobs
@@ -1463,6 +1517,9 @@ void
 USDModifyPointInstances::quitBackgroundWork(bool blocking)
 {
     _imp->propertyMenuRefresh.quit(blocking);
+    for (SceneMenuRefresh& refresh : _imp->actionRefreshes) {
+        refresh.quit(blocking);
+    }
 }
 
 void
@@ -1623,26 +1680,32 @@ USDModifyPointInstances::syncPickedPropertyTypes()
     std::list<std::vector<std::string>> table;
     properties->getTable(&table);
     std::vector<std::string> names;
-    bool retyped = false;
-    for (std::vector<std::string>& row : table) {
-        const std::size_t index = names.size();
+    for (const std::vector<std::string>& row : table) {
         names.push_back((row.size() > (std::size_t)ePropertyColumnName) ? trimmed(row[ePropertyColumnName]) : std::string());
-        const std::string& name = names.back();
-        if (name.empty() || ((index < _imp->rowNames.size()) && (_imp->rowNames[index] == name))) {
-            continue;
-        }
-        const std::map<std::string, std::string>::const_iterator found = _imp->menuTypes.find(getArrayName(name).GetString());
-        if (found == _imp->menuTypes.end()) {
-            continue;
-        }
-        row.resize(std::max(row.size(), (std::size_t)ePropertyColumnCount));
-        if (row[ePropertyColumnType] != found->second) {
-            row[ePropertyColumnType] = found->second;
-            retyped = true;
+    }
+    // Rows carry no identity, so only one differing Name among the same number of rows counts as
+    // a rename; any other difference leaves every Type as it is.
+    std::size_t renamed = names.size();
+    if (names.size() == _imp->rowNames.size()) {
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (names[i] != _imp->rowNames[i]) {
+                renamed = (renamed == names.size()) ? i : names.size() + 1;
+            }
         }
     }
     _imp->rowNames = names;
-    if (retyped) {
+    if ((renamed >= names.size()) || names[renamed].empty()) {
+        return;
+    }
+    const std::map<std::string, std::string>::const_iterator found = _imp->menuTypes.find(getArrayName(names[renamed]).GetString());
+    if (found == _imp->menuTypes.end()) {
+        return;
+    }
+    std::list<std::vector<std::string>>::iterator row = table.begin();
+    std::advance(row, renamed);
+    row->resize(std::max(row->size(), (std::size_t)ePropertyColumnCount));
+    if ((*row)[ePropertyColumnType] != found->second) {
+        (*row)[ePropertyColumnType] = found->second;
         properties->setTable(table);
     }
 } // USDModifyPointInstances::syncPickedPropertyTypes
@@ -1663,202 +1726,295 @@ USDModifyPointInstances::knobChanged(KnobI* k,
 
         return true;
     }
-    if (k == _moveCentroidToOrigin.lock().get()) {
-        runPivotAction(ePivotActionMoveCentroidToOrigin);
+    const std::pair<KnobButtonPtr, SelectionActionEnum> buttons[] = {
+        { _moveCentroidToOrigin.lock(), eSelectionActionMoveCentroidToOrigin },
+        { _movePivotToCentroid.lock(), eSelectionActionMovePivotToCentroid },
+        { _matchPivotToInstance.lock(), eSelectionActionMatchPivotToInstance },
+        { _getProperties.lock(), eSelectionActionGetProperties },
+        { _getPropertiesFromGeometry.lock(), eSelectionActionGetPropertiesFromGeometry },
+    };
+    for (const std::pair<KnobButtonPtr, SelectionActionEnum>& button : buttons) {
+        if (button.first && (k == button.first.get())) {
+            startSelectionAction(button.second);
 
-        return true;
-    }
-    if (k == _movePivotToCentroid.lock().get()) {
-        runPivotAction(ePivotActionMovePivotToCentroid);
-
-        return true;
-    }
-    if (k == _matchPivotToInstance.lock().get()) {
-        runPivotAction(ePivotActionMatchPivotToInstance);
-
-        return true;
-    }
-    if (k == _getProperties.lock().get()) {
-        fillPropertiesFromInstancer();
-
-        return true;
-    }
-    if (k == _getPropertiesFromGeometry.lock().get()) {
-        fillPropertiesFromGeometry();
-
-        return true;
+            return true;
+        }
     }
 
     return false;
 }
 
-void
-USDModifyPointInstances::runPivotAction(PivotActionEnum action)
+namespace {
+std::string
+formatNumber(double value)
 {
-    std::vector<Implementation::SelectedInstancer> selection;
-    std::string error;
-    if (!Implementation::collectSelection(this, getCurrentTime(), &selection, &error) || selection.empty()) {
-        setPersistentMessage(eMessageTypeWarning, error.empty() ? tr("Instances and Instancer select no instance.").toStdString() : error);
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text.precision(17);
+    text << value;
 
-        return;
+    return text.str();
+}
+
+// The Properties Type of a point attribute, or empty when no Type holds it.
+std::string
+getGeometryPropertyType(const GeoAttribute& attribute)
+{
+    const int n = attribute.tupleSize();
+    switch (attribute.storage()) {
+    case eGeoStorageInt32:
+        if ((n < 1) || (n > 4)) {
+            return std::string();
+        }
+
+        return (n == 1) ? "int" : ("int" + std::to_string(n));
+    case eGeoStorageInt64:
+        return (n == 1) ? "int64" : std::string();
+    case eGeoStorageFloat32:
+    case eGeoStorageFloat64:
+        switch (n) {
+        case 1:
+            return "float";
+        case 2:
+            return "float2";
+        case 3:
+            switch (attribute.typeInfo()) {
+            case eGeoTypeInfoColour:
+                return "color3f";
+            case eGeoTypeInfoNormal:
+                return "normal3f";
+            case eGeoTypeInfoPoint:
+                return "point3f";
+            case eGeoTypeInfoVector:
+                return "vector3f";
+            default:
+                return "float3";
+            }
+        case 4:
+            return (attribute.typeInfo() == eGeoTypeInfoQuaternion) ? "quatf" : "float4";
+        default:
+            return std::string();
+        }
+    default:
+        return std::string();
+    }
+}
+
+/*
+ * A button's result: lists[0] holds the warning when there is nothing to apply. Otherwise the
+ * centroid actions put the centroid in lists[1], Match Pivot To Instance the position and the
+ * rotation quaternion (real part first), and the property buttons the names, types and values.
+ */
+enum SelectionResultListEnum {
+    eSelectionResultWarning = 0,
+    eSelectionResultNumbers,
+    eSelectionResultNames = eSelectionResultNumbers,
+    eSelectionResultTypes,
+    eSelectionResultValues,
+    eSelectionResultCount
+};
+} // anonymous namespace
+
+std::shared_ptr<SceneMenuJob>
+USDModifyPointInstances::startSelectionAction(SelectionActionEnum action)
+{
+    if ((action < 0) || (action >= eSelectionActionCount)) {
+        return std::shared_ptr<SceneMenuJob>();
+    }
+    const double frame = getCurrentTime();
+    double readFrame = frame;
+    KnobBoolPtr useImportFrame = _useImportFrame.lock();
+    KnobDoublePtr importFrame = _importFrame.lock();
+    if (useImportFrame && importFrame && useImportFrame->getValue()) {
+        readFrame = importFrame->getValue();
+    }
+    const double framesPerSecond = getApp() ? getApp()->getProjectFrameRate() : 24.;
+    SceneMenuRefresh::WorkFunc work;
+    if (action == eSelectionActionGetPropertiesFromGeometry) {
+        work = [weakGeometry = EffectInstanceWPtr(getInput(1)), frame](const SceneMenuJob& job,
+                                                                       SceneMenuJob::Result* result) {
+            result->lists.resize(eSelectionResultCount);
+            GeoDetailConstPtr detail;
+            std::string error;
+            {
+                SceneNodeAuthoring::EffectReleasedOnMainThread held(weakGeometry.lock());
+                if (held.get() && held.get()->producesGeometryData() && !job.isCancelled()) {
+                    if (held.get()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(frame, ViewIdx(0)), &detail, &error) != EffectInstance::eRenderRoIRetCodeOk) {
+                        detail.reset();
+                    }
+                }
+            }
+            if (!detail) {
+                result->lists[eSelectionResultWarning].push_back(error.empty() ? USDModifyPointInstances::tr("The External Geometry input has no geometry.").toStdString() : error);
+
+                return;
+            }
+            static const std::set<std::string> transformNames = { "P", "orient", "N", "up", "scale", "pscale", "id" };
+            for (std::size_t i = 0; i < detail->attributeCount(eGeoAttribClassPoint); ++i) {
+                const GeoAttribute& attribute = detail->attribute(eGeoAttribClassPoint, i);
+                if (transformNames.count(attribute.name()) || attribute.isArray()) {
+                    continue;
+                }
+                const std::string type = getGeometryPropertyType(attribute);
+                if (type.empty()) {
+                    continue;
+                }
+                result->lists[eSelectionResultNames].push_back(getPropertyNameForPointAttribute(attribute.name()));
+                result->lists[eSelectionResultTypes].push_back(type);
+                result->lists[eSelectionResultValues].push_back("0");
+            }
+        };
+    } else {
+        work = [weakInput = EffectInstanceWPtr(getInput(0)), instances = _instances.getExpression(), instancer = _instancer.getExpression(),
+                frame, readFrame, framesPerSecond, action](const SceneMenuJob& job,
+                                                           SceneMenuJob::Result* result) {
+            result->lists.resize(eSelectionResultCount);
+            std::vector<Implementation::SelectedInstancer> selection;
+            std::string error;
+            if (!Implementation::collectSelection(job, weakInput, instances, instancer, frame, readFrame, framesPerSecond, &selection, &error) || selection.empty()) {
+                result->lists[eSelectionResultWarning].push_back(error.empty() ? USDModifyPointInstances::tr("Instances and Instancer select no instance.").toStdString() : error);
+
+                return;
+            }
+            const Implementation::SelectedInstancer& first = selection.front();
+            std::vector<std::string>& numbers = result->lists[eSelectionResultNumbers];
+            if (action == eSelectionActionMatchPivotToInstance) {
+                const PXR_NS::GfMatrix4d transform = PIE::getTransform(first.arrays, first.instances.front());
+                const PXR_NS::GfVec3d position = transform.ExtractTranslation();
+                const PXR_NS::GfQuatd rotation = transform.RemoveScaleShear().ExtractRotationQuat();
+                for (double value : { position[0], position[1], position[2], rotation.GetReal(), rotation.GetImaginary()[0], rotation.GetImaginary()[1], rotation.GetImaginary()[2] }) {
+                    numbers.push_back(formatNumber(value));
+                }
+
+                return;
+            }
+            if (action == eSelectionActionGetProperties) {
+                for (const PIE::InstanceArray& array : first.arrays.arrays) {
+                    if (isTransformArray(array.name) || (array.name == PXR_NS::UsdGeomTokens->ids)) {
+                        continue;
+                    }
+                    std::string value;
+                    if (!PIE::isTextType(array.typeName)) {
+                        const std::vector<double> components = PIE::getComponents(array, first.instances.front());
+                        for (std::size_t c = 0; c < components.size(); ++c) {
+                            value += (c ? " " : "") + formatNumber(components[c]);
+                        }
+                    }
+                    result->lists[eSelectionResultNames].push_back(getDisplayName(array.name));
+                    result->lists[eSelectionResultTypes].push_back(array.typeName.GetScalarType().GetAsToken().GetString());
+                    result->lists[eSelectionResultValues].push_back(value);
+                }
+
+                return;
+            }
+            PXR_NS::GfVec3d sum(0.);
+            std::size_t count = 0;
+            for (const Implementation::SelectedInstancer& selected : selection) {
+                const PIE::InstanceArray* positions = selected.arrays.find(PXR_NS::UsdGeomTokens->positions);
+                for (std::size_t index : selected.instances) {
+                    if (job.isCancelled()) {
+                        return;
+                    }
+                    // An instance's transform ends in its position, which is all a centroid needs.
+                    const std::vector<double> p = positions ? PIE::getComponents(*positions, index) : std::vector<double>();
+                    if (p.size() >= 3) {
+                        sum += PXR_NS::GfVec3d(p[0], p[1], p[2]);
+                    }
+                    ++count;
+                }
+            }
+            const PXR_NS::GfVec3d centroid = sum / (double)std::max<std::size_t>(count, 1);
+            for (int c = 0; c < 3; ++c) {
+                numbers.push_back(formatNumber(centroid[c]));
+            }
+        };
+    }
+
+    return _imp->actionRefreshes[action].start(this, SceneEvaluationContext(), false, work, [this, action](const std::shared_ptr<SceneMenuJob>& job) {
+        (void)applySelectionAction(action, job);
+    });
+} // USDModifyPointInstances::startSelectionAction
+
+bool
+USDModifyPointInstances::applySelectionAction(SelectionActionEnum action,
+                                              const std::shared_ptr<SceneMenuJob>& job)
+{
+    if ((action < 0) || (action >= eSelectionActionCount) || !_imp->actionRefreshes[action].take(job)) {
+        return false;
+    }
+    const SceneMenuJob::Result result = job->getResult();
+    if (result.lists.size() != (std::size_t)eSelectionResultCount) {
+        return false;
+    }
+    if (!result.lists[eSelectionResultWarning].empty()) {
+        setPersistentMessage(eMessageTypeWarning, result.lists[eSelectionResultWarning].front());
+
+        return true;
+    }
+    if ((action == eSelectionActionGetProperties) || (action == eSelectionActionGetPropertiesFromGeometry)) {
+        KnobRowTablePtr properties = _properties.lock();
+        if (!properties) {
+            return false;
+        }
+        std::list<std::vector<std::string>> table;
+        properties->getTable(&table);
+        std::set<std::string> present;
+        for (const std::vector<std::string>& row : table) {
+            if (row.size() > (std::size_t)ePropertyColumnName) {
+                present.insert(getArrayName(trimmed(row[ePropertyColumnName])).GetString());
+            }
+        }
+        const std::vector<std::string>& names = result.lists[eSelectionResultNames];
+        const std::vector<std::string>& types = result.lists[eSelectionResultTypes];
+        const std::vector<std::string>& values = result.lists[eSelectionResultValues];
+        const std::string mode = (action == eSelectionActionGetProperties) ? "global" : kModifyUsingIds[eModifyUsingExternalGeometry];
+        for (std::size_t i = 0; (i < names.size()) && (i < types.size()) && (i < values.size()); ++i) {
+            if (present.insert(getArrayName(names[i]).GetString()).second) {
+                table.push_back({ "on", names[i], types[i], mode, "off", "", values[i] });
+            }
+        }
+        properties->setTable(table);
+
+        return true;
+    }
+    std::vector<double> numbers;
+    for (const std::string& text : result.lists[eSelectionResultNumbers]) {
+        std::vector<double> parsed;
+        if (!parseNumbers(text, &parsed) || (parsed.size() != 1)) {
+            return false;
+        }
+        numbers.push_back(parsed.front());
     }
     KnobDoublePtr translate = _translate.lock();
     KnobDoublePtr pivotTranslate = _pivotTranslate.lock();
     KnobDoublePtr pivotRotate = _pivotRotate.lock();
     KnobChoicePtr rotateOrder = _rotateOrder.lock();
     if (!translate || !pivotTranslate || !pivotRotate || !rotateOrder) {
-        return;
+        return false;
     }
-    if (action == ePivotActionMatchPivotToInstance) {
-        const Implementation::SelectedInstancer& first = selection.front();
-        const PXR_NS::GfMatrix4d transform = PIE::getTransform(first.arrays, first.instances.front());
-        const PXR_NS::GfVec3d position = transform.ExtractTranslation();
+    if (action == eSelectionActionMatchPivotToInstance) {
+        if (numbers.size() != 7) {
+            return false;
+        }
         PXR_NS::GfMatrix4d rotation(1.);
-        rotation.SetRotate(transform.RemoveScaleShear().ExtractRotationQuat());
+        rotation.SetRotate(PXR_NS::GfQuatd(numbers[3], numbers[4], numbers[5], numbers[6]));
         const PXR_NS::GfVec3d hint(pivotRotate->getValue(0), pivotRotate->getValue(1), pivotRotate->getValue(2));
         const PXR_NS::GfVec3d angles = SceneNodeAuthoring::decomposeRotationMatrix(rotation, (SceneRotateOrderEnum)rotateOrder->getValue(), hint);
-        pivotTranslate->setValues(position[0], position[1], position[2], ViewSpec::all(), eValueChangedReasonUserEdited);
+        pivotTranslate->setValues(numbers[0], numbers[1], numbers[2], ViewSpec::all(), eValueChangedReasonUserEdited);
         pivotRotate->setValues(angles[0], angles[1], angles[2], ViewSpec::all(), eValueChangedReasonUserEdited);
 
-        return;
+        return true;
     }
-    PXR_NS::GfVec3d sum(0.);
-    std::size_t count = 0;
-    for (const Implementation::SelectedInstancer& instancer : selection) {
-        for (std::size_t index : instancer.instances) {
-            sum += PIE::getTransform(instancer.arrays, index).ExtractTranslation();
-            ++count;
-        }
+    if (numbers.size() != 3) {
+        return false;
     }
-    const PXR_NS::GfVec3d centroid = sum / (double)count;
-    pivotTranslate->setValues(centroid[0], centroid[1], centroid[2], ViewSpec::all(), eValueChangedReasonUserEdited);
-    if (action == ePivotActionMoveCentroidToOrigin) {
-        translate->setValues(-centroid[0], -centroid[1], -centroid[2], ViewSpec::all(), eValueChangedReasonUserEdited);
+    pivotTranslate->setValues(numbers[0], numbers[1], numbers[2], ViewSpec::all(), eValueChangedReasonUserEdited);
+    if (action == eSelectionActionMoveCentroidToOrigin) {
+        translate->setValues(-numbers[0], -numbers[1], -numbers[2], ViewSpec::all(), eValueChangedReasonUserEdited);
     }
-} // USDModifyPointInstances::runPivotAction
 
-void
-USDModifyPointInstances::fillPropertiesFromInstancer()
-{
-    KnobRowTablePtr properties = _properties.lock();
-    if (!properties) {
-        return;
-    }
-    std::vector<Implementation::SelectedInstancer> selection;
-    std::string error;
-    if (!Implementation::collectSelection(this, getCurrentTime(), &selection, &error) || selection.empty()) {
-        setPersistentMessage(eMessageTypeWarning, error.empty() ? tr("Instances and Instancer select no instance.").toStdString() : error);
-
-        return;
-    }
-    std::list<std::vector<std::string>> table;
-    properties->getTable(&table);
-    std::set<std::string> present;
-    for (const std::vector<std::string>& row : table) {
-        if (row.size() > (std::size_t)ePropertyColumnName) {
-            present.insert(getArrayName(trimmed(row[ePropertyColumnName])).GetString());
-        }
-    }
-    const Implementation::SelectedInstancer& first = selection.front();
-    for (const PIE::InstanceArray& array : first.arrays.arrays) {
-        if (isTransformArray(array.name) || (array.name == PXR_NS::UsdGeomTokens->ids) || !present.insert(array.name.GetString()).second) {
-            continue;
-        }
-        std::string value;
-        if (!PIE::isTextType(array.typeName)) {
-            const int components = PIE::getComponentCount(array.typeName) * array.elementSize;
-            const std::vector<double> all = PIE::getComponents(array);
-            const std::size_t at = first.instances.front() * components;
-            std::ostringstream text;
-            text.imbue(std::locale::classic());
-            for (int c = 0; (c < components) && (at + c < all.size()); ++c) {
-                text << (c ? " " : "") << all[at + c];
-            }
-            value = text.str();
-        }
-        table.push_back({ "on", getDisplayName(array.name), array.typeName.GetScalarType().GetAsToken().GetString(), "global", "off", "", value });
-    }
-    properties->setTable(table);
-} // USDModifyPointInstances::fillPropertiesFromInstancer
-
-void
-USDModifyPointInstances::fillPropertiesFromGeometry()
-{
-    KnobRowTablePtr properties = _properties.lock();
-    EffectInstancePtr input = getInput(1);
-    if (!properties) {
-        return;
-    }
-    GeoDetailConstPtr detail;
-    std::string error;
-    if (!input || !input->producesGeometryData()
-        || (input->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(getCurrentTime(), ViewIdx(0)), &detail, &error) != EffectInstance::eRenderRoIRetCodeOk) || !detail) {
-        setPersistentMessage(eMessageTypeWarning, error.empty() ? tr("The External Geometry input has no geometry.").toStdString() : error);
-
-        return;
-    }
-    std::list<std::vector<std::string>> table;
-    properties->getTable(&table);
-    std::set<std::string> present;
-    for (const std::vector<std::string>& row : table) {
-        if (row.size() > (std::size_t)ePropertyColumnName) {
-            present.insert(getArrayName(trimmed(row[ePropertyColumnName])).GetString());
-        }
-    }
-    static const std::set<std::string> transformNames = { "P", "orient", "N", "up", "scale", "pscale", "id" };
-    for (std::size_t i = 0; i < detail->attributeCount(eGeoAttribClassPoint); ++i) {
-        const GeoAttribute& attribute = detail->attribute(eGeoAttribClassPoint, i);
-        if (transformNames.count(attribute.name()) || attribute.isArray()) {
-            continue;
-        }
-        const std::string name = getPropertyNameForPointAttribute(attribute.name());
-        if (!present.insert(getArrayName(name).GetString()).second) {
-            continue;
-        }
-        std::string type;
-        const int n = attribute.tupleSize();
-        switch (attribute.storage()) {
-        case eGeoStorageInt32:
-            type = (n == 1) ? "int" : ("int" + std::to_string(n));
-            break;
-        case eGeoStorageInt64:
-            type = "int64";
-            break;
-        case eGeoStorageFloat32:
-        case eGeoStorageFloat64:
-            if (n == 1) {
-                type = "float";
-            } else if (n == 3) {
-                switch (attribute.typeInfo()) {
-                case eGeoTypeInfoColour:
-                    type = "color3f";
-                    break;
-                case eGeoTypeInfoNormal:
-                    type = "normal3f";
-                    break;
-                case eGeoTypeInfoPoint:
-                    type = "point3f";
-                    break;
-                case eGeoTypeInfoVector:
-                    type = "vector3f";
-                    break;
-                default:
-                    type = "float3";
-                    break;
-                }
-            } else if (n == 4) {
-                type = (attribute.typeInfo() == eGeoTypeInfoQuaternion) ? "quatf" : "float4";
-            } else {
-                type = "float" + std::to_string(n);
-            }
-            break;
-        default:
-            continue;
-        }
-        table.push_back({ "on", name, type, kModifyUsingIds[eModifyUsingExternalGeometry], "off", "", "0" });
-    }
-    properties->setTable(table);
-} // USDModifyPointInstances::fillPropertiesFromGeometry
+    return true;
+} // USDModifyPointInstances::applySelectionAction
 
 StatusEnum
 USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
@@ -2033,6 +2189,8 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
     const double firstFrame = frames.empty() ? layerKey.firstFrame : frames.front();
     bool snippetReadsTime = false;
     std::shared_ptr<const GeoKernelCook::Compiled> program;
+    // The point attributes the snippet writes, which are written back only where they are taken.
+    std::set<std::string> snippetWrites;
     {
         const GeoKernelParameters parameters = geoWrangleReadParameters(*this, firstFrame, args.view);
         if (usesSnippet) {
@@ -2041,6 +2199,11 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                 return failWith(tr("The snippet does not compile: %1").arg(QString::fromStdString(program ? GeoKernelCook::compileErrorText(program->error) : std::string())));
             }
             snippetReadsTime = geoKernelReadsTime(*program->program);
+            for (const KernelProgramBinding& binding : program->program->bindings) {
+                if (binding.written && (binding.input == 0) && (binding.variable.kind == KernelVariableKind::eAttribute)) {
+                    snippetWrites.insert(binding.name);
+                }
+            }
         }
         for (PropertyRow& row : rows) {
             if ((row.mode != eModifyUsingUniformValues) || !row.useSnippet) {
@@ -2346,6 +2509,13 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                     }
                 }
                 const PIE::KeyIndex keyIndex(arrays);
+                {
+                    std::size_t missing = 0;
+                    for (const RecordedEdit* edit : recordedHere) {
+                        missing += (keyIndex.find(edit->key) == PIE::KeyIndex::npos) ? 1 : 0;
+                    }
+                    missingRecorded = std::max(missingRecorded, missing);
+                }
 
                 GeoDetailConstPtr detail;
                 if (usesGeometry && !getGeometry(frame, &detail)) {
@@ -2530,14 +2700,12 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                 if (transforms && (transformMode == eModifyUsingRecordedEdits)) {
                     std::vector<std::size_t> targets;
                     std::vector<PXR_NS::GfMatrix4d> deltas;
-                    std::size_t missing = 0;
                     for (const RecordedEdit* edit : recordedHere) {
                         if (edit->duplicate) {
                             continue;
                         }
                         const std::size_t index = keyIndex.find(edit->key);
                         if (index == PIE::KeyIndex::npos) {
-                            ++missing;
                             continue;
                         }
                         PXR_NS::GfMatrix4d delta;
@@ -2549,7 +2717,6 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                         targets.push_back(index);
                         deltas.push_back(delta);
                     }
-                    missingRecorded = std::max(missingRecorded, missing);
                     PIE::transformInstances(&arrays, targets, deltas);
                 } else if (geometryTransforms) {
                     if (!applyGeometryTransforms(transformMatch.instances, transformMatch.points)) {
@@ -2624,15 +2791,33 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                         }
                         PIE::setTransforms(&arrays, changed, placed);
                     }
+                    std::set<std::string> taken;
+                    if (snippetTransforms) {
+                        taken = { "P", "orient", "scale" };
+                    }
                     for (const PXR_NS::TfToken& name : written) {
                         PIE::InstanceArray* array = arrays.find(name);
                         if (!array || PIE::isTextType(array->typeName) || (array->elementSize != 1)) {
                             continue;
                         }
+                        taken.insert(getPointAttributeName(name));
                         std::vector<double> values;
                         if (readAllPoints(out, getPointAttributeName(name), PIE::getComponentCount(array->typeName), &values)) {
                             PIE::setComponents(array, instances, values, false);
                         }
+                    }
+                    QStringList ignored;
+                    for (const std::string& name : snippetWrites) {
+                        if (!taken.count(name)) {
+                            ignored.push_back(QString::fromUtf8("@") + QString::fromStdString(name));
+                        }
+                    }
+                    if (!ignored.isEmpty()) {
+                        warn(tr("The snippet writes %1 on %2, which is not written back: only the transform with the "
+                                "transform's Modify Using at Snippet, and Properties rows whose Modify Using is Snippet, are.")
+                                 .arg(ignored.join(QString::fromUtf8(", ")))
+                                 .arg(QString::fromStdString(entry.path))
+                                 .toStdString());
                     }
                 }
 

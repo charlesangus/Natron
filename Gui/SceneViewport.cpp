@@ -15364,6 +15364,8 @@ struct SceneViewport::Implementation {
     // again in its undo step.
     bool instanceDragAddedDuplicates = false;
     std::string instanceBaseText;
+    // instanceBaseText decoded once, rather than on every move of the drag.
+    std::vector<USDModifyPointInstances::RecordedEdit> instanceBaseEdits;
     std::vector<InstancePick> instancePicks;
     // The centre last found, worked out again only when the selection, the stage or the time
     // change, as each paint asks for it and an instancer may hold millions of instances.
@@ -15671,15 +15673,17 @@ struct SceneViewport::Implementation {
                 if (atShown.empty()) {
                     continue;
                 }
-                VtArray<GfMatrix4d> xforms;
-                // The mask is ignored so that indices stay those the selection counts.
-                if (!instancer.ComputeInstanceTransformsAtTime(&xforms, UsdTimeCode(shownTime), UsdTimeCode(shownTime), UsdGeomPointInstancer::ExcludeProtoXform, UsdGeomPointInstancer::IgnoreMask)) {
+                // An instance's transform without its prototype's ends in its position, so the
+                // positions alone place the centre; composing every instance's transform would
+                // cost each paint and frame of playback as much as the instancer is large.
+                VtVec3fArray positions;
+                if (!instancer.GetPositionsAttr().Get(&positions, UsdTimeCode(shownTime))) {
                     continue;
                 }
                 const GfMatrix4d world = instancer.ComputeLocalToWorldTransform(UsdTimeCode(shownTime));
                 for (const InstanceSelector::IndexRange& range : atShown.front().ranges) {
-                    for (std::int64_t index = std::max<std::int64_t>(range.first, 0); (index <= range.last) && ((std::size_t)index < xforms.size()); ++index) {
-                        sum += world.Transform(xforms[(std::size_t)index].ExtractTranslation());
+                    for (std::int64_t index = std::max<std::int64_t>(range.first, 0); (index <= range.last) && ((std::size_t)index < positions.size()); ++index) {
+                        sum += world.Transform(GfVec3d(positions.cdata()[(std::size_t)index]));
                         ++count;
                     }
                 }
@@ -15734,7 +15738,7 @@ struct SceneViewport::Implementation {
                 }
                 byInstancer[pick.instancer].push_back(step);
             }
-            std::vector<USDModifyPointInstances::RecordedEdit> edits = USDModifyPointInstances::decodeRecordedEdits(instanceBaseText);
+            std::vector<USDModifyPointInstances::RecordedEdit> edits = instanceBaseEdits;
             for (const std::pair<const std::string, std::vector<USDModifyPointInstances::InstanceDelta>>& named : byInstancer) {
                 edits = USDModifyPointInstances::mergeInstanceDeltas(edits, named.first, named.second);
             }
@@ -15769,8 +15773,8 @@ struct SceneViewport::Implementation {
         return true;
     } // writeInstanceDrag
 
-    // Records the picked instances as pruned, hidden or, when the Prune Method is Delete, deleted,
-    // in one undo step. False when the open node is no instance editor or nothing is picked.
+    // Records the picked instances as pruned, hidden or deleted as getDeleteKeyPrune() says, in
+    // one undo step. False when the open node is no instance editor or nothing is picked.
     bool prunePickedInstances(const SceneViewport* q)
     {
         NodePtr node;
@@ -15780,8 +15784,7 @@ struct SceneViewport::Implementation {
         if (!knob || !readInstancePicks(editor, &picks)) {
             return false;
         }
-        const USDModifyPointInstances::RecordedPruneEnum prune = (editor->getPruneMethod() == USDModifyPointInstances::ePruneMethodDelete) ? USDModifyPointInstances::eRecordedPruneDelete
-                                                                                                                                           : USDModifyPointInstances::eRecordedPruneHide;
+        const USDModifyPointInstances::RecordedPruneEnum prune = editor->getDeleteKeyPrune();
         std::map<std::string, std::vector<USDModifyPointInstances::InstanceDelta>> byInstancer;
         for (const InstancePick& pick : picks) {
             USDModifyPointInstances::InstanceDelta change;
@@ -26219,6 +26222,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
         }
         _imp->componentHandleFrame = Implementation::toGizmoFrame(frame);
         _imp->instanceBaseText = knob->getValue();
+        _imp->instanceBaseEdits = USDModifyPointInstances::decodeRecordedEdits(_imp->instanceBaseText);
         _imp->instanceDrag = true;
     } else if (_imp->renderer.hasComponentHandles()) {
         KnobStringPtr knob;

@@ -74,6 +74,7 @@
 #define kUSDModifyPointInstancesParamPruneMethod "pruneMethod"
 #define kUSDModifyPointInstancesParamPrune "prune"
 #define kUSDModifyPointInstancesParamRecordedEdits "recordedEdits"
+#define kUSDModifyPointInstancesParamDeleteKeyPrune "deleteKeyPrune"
 
 // The columns of the Properties table, by tag.
 #define kUSDModifyPointInstancesPropertyEnable "enable"
@@ -261,6 +262,37 @@ public:
 
     PruneMethodEnum getPruneMethod() const;
 
+    /**
+     * @brief The prune the 3D view's Delete key records: Hide or Delete as Prune Method names, and
+     * with Recorded Edits, the one Prune Method named when a recorded prune switched it there.
+     **/
+    RecordedPruneEnum getDeleteKeyPrune() const;
+
+    // The buttons that read the selected instances or the External Geometry.
+    enum SelectionActionEnum {
+        eSelectionActionMoveCentroidToOrigin = 0,
+        eSelectionActionMovePivotToCentroid,
+        eSelectionActionMatchPivotToInstance,
+        eSelectionActionGetProperties,
+        eSelectionActionGetPropertiesFromGeometry,
+        eSelectionActionCount
+    };
+
+    /**
+     * @brief Evaluates what action reads on a worker, which a press of the same button again
+     * supersedes; when it ends, applySelectionAction() is queued to the main thread with the job.
+     * Main thread.
+     **/
+    std::shared_ptr<SceneMenuJob> startSelectionAction(SelectionActionEnum action);
+
+    /**
+     * @brief Sets the knobs action changes from job's result, or warns when it found nothing.
+     * False, changing nothing, unless job is the latest of action, done and not applied yet.
+     * Main thread.
+     **/
+    bool applySelectionAction(SelectionActionEnum action,
+                              const std::shared_ptr<SceneMenuJob>& job);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -278,16 +310,6 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void refreshEnabledKnobs();
-
-    enum PivotActionEnum {
-        ePivotActionMoveCentroidToOrigin = 0,
-        ePivotActionMovePivotToCentroid,
-        ePivotActionMatchPivotToInstance
-    };
-
-    void runPivotAction(PivotActionEnum action);
-    void fillPropertiesFromInstancer();
-    void fillPropertiesFromGeometry();
 
     // Queues refreshPropertyMenu() to the main thread, once for any number of calls before it runs.
     void schedulePropertyMenuRefresh();
@@ -339,6 +361,7 @@ private:
     KnobChoiceWPtr _pruneMethod;
     KnobIntWPtr _prune;
     KnobStringWPtr _recordedEdits;
+    KnobChoiceWPtr _deleteKeyPrune;
     PrimPatternCache _instanceMatches;
     PrimPatternCache _instancerMatches;
     std::unique_ptr<Implementation> _imp;

@@ -10,12 +10,15 @@ manifests in the same format.
 | --- | --- | --- |
 | `Engine/Nodes/Scene/Shaders/manifest/cycles.json` | `tools/shaders/dump_cycles_manifest.cpp` | Cycles' `NodeType` registry, read from the bundled `hdCycles.so` |
 | `Engine/Nodes/Scene/Shaders/manifest/moonray.json` | `tools/shaders/generate_moonray_manifest.py` | MoonRay's rdl2 class JSON (`<moonray>/coredata/`, or exported from `rdl2dso/` with `--from-dsos`) |
+| `Engine/Nodes/Scene/Shaders/manifest/moonray_lightfilters.json` | `tools/shaders/generate_moonray_manifest.py --light-filters` | The same rdl2 class JSON: the classes of type `LightFilter` |
 | `Engine/Nodes/Scene/Shaders/manifest/preview.json` | `tools/shaders/generate_preview_manifest.py` | USD's shader registry (Sdr): `UsdPreviewSurface`, `UsdUVTexture` and `UsdPrimvarReader_float2` |
 
 Hand-written layout tables sit next to them (`cycles_layout.json`, `moonray_layout.json`,
 `preview_layout.json`; see
 [Layout tables](#layout-tables)), and `tools/shaders/check_manifest.py` checks them against the
-manifests.
+manifests. The light-filter manifest has no layout table: its groups are MoonRay's own.
+`check_manifest.py` checks its structure as for the shader manifests, and that every binding in it
+has a `binding`.
 
 ## Regenerating
 
@@ -23,6 +26,7 @@ Both generators run inside the dev image, which carries the bundled renderers:
 
 ```
 python3 tools/shaders/generate_moonray_manifest.py
+python3 tools/shaders/generate_moonray_manifest.py --light-filters
 python3 tools/shaders/generate_preview_manifest.py
 cmake -S tools/shaders -B build/shader-tools -DCYCLES_SOURCE_DIR=/usr/local/share/cycles-src
 cmake --build build/shader-tools
@@ -37,6 +41,11 @@ table, and reads the registry through the headers of the same Cycles commit. Out
 deterministic: regenerating from the same renderers gives the same bytes.
 The image keeps the headers of hdCycles' Cycles commit in `/usr/local/share/cycles-src`
 (`tools/ci/local/build-cycles.sh`), which is all the dump tool compiles against.
+
+The MoonRay generator reads only `<moonray>/coredata/` and `<moonray>/SOURCE`. A Natron AppImage
+bundles the same MoonRay install under `moonray/`, so without the dev image
+`--moonray-root squashfs-root/moonray` on an extracted AppImage (`--appimage-extract`) gives the
+manifests of the MoonRay that AppImage was built with; `source` then names that build's commits.
 
 `tools/shaders/check_manifest_drift.sh` regenerates both manifests in the image and compares them
 with the committed files, naming every node, attribute and output that changed, so a renderer
@@ -58,7 +67,7 @@ Python's `json.dumps(indent=2)`.
 | Key | Meaning |
 | --- | --- |
 | `schema` | Format version, `1`. |
-| `renderer` | `cycles`, `moonray` or `preview`. |
+| `renderer` | `cycles`, `moonray` or `preview`. The light-filter manifest is `moonray`. |
 | `source` | Where the data came from: repository, commit (and MoonRay's shader submodules), generator. |
 | `nodes` | The nodes, sorted by `id`. |
 
@@ -69,7 +78,7 @@ Python's `json.dumps(indent=2)`.
 | `id` | The node's identifier, written to USD as `info:id`. Cycles: `cycles_<type>`, the form hdCycles resolves (`src/hydra/material.cpp`). MoonRay: the rdl2 class name. |
 | `plugin_id` | Optional. The node's plug-in ID when it cannot be `id` because another manifest has a node of that ID: the preview nodes share theirs with MoonRay's, so they are `preview_<id>`. Plug-in IDs are unique across manifests. |
 | `name` | The renderer's own name for the node: the Cycles node type or the rdl2 class. |
-| `kind` | Cycles: `shader` (has a closure output), `texture`, `displacement` or `utility`. MoonRay: `material`, `map`, `normal_map`, `displacement` or `volume`. Preview: `surface`, `texture` or `primvar_reader`. |
+| `kind` | Cycles: `shader` (has a closure output), `texture`, `displacement` or `utility`. MoonRay: `material`, `map`, `normal_map`, `displacement` or `volume`, and `light_filter` in the light-filter manifest. Preview: `surface`, `texture` or `primvar_reader`. |
 | `targets` | The network targets the node supports: `cycles`, `moonray` or `preview` here. Kernel nodes will declare `kernel`, channel nodes `channels`. |
 | `groups` | Optional. The order of the attribute groups (MoonRay's `grouping` metadata). Cycles groups come from `cycles_layout.json`. |
 | `attributes` | The inputs, in the renderer's declaration order. |
@@ -105,6 +114,7 @@ Optional renderer metadata, kept so later milestones need not regenerate:
 | `aliases` | MoonRay | Other names the attribute answers to. |
 | `enable_if`, `disable_when` | MoonRay | MoonRay's UI conditions: a `{attribute: value}` object, or the raw text when it is not one. |
 | `structure` | MoonRay | `{type, name, path}` for attributes that together form a ramp (`ramp_color`, `ramp_float`). |
+| `binding` | MoonRay light filters | How a node authors a `SceneObject` binding (every `port_only` attribute has one): `relationship`, a relationship naming prims (Cookie's `projector` camera, Combine's `light_filters`), or `shader`, a connected shader (Cookie's `texture_map`, a `Map`). |
 
 ### Output
 
@@ -112,7 +122,7 @@ Optional renderer metadata, kept so later milestones need not regenerate:
 | --- | --- |
 | `name` | The output's name. A MoonRay shader has one output, `out`, since rdl2 binds whole objects, except `UsdUVTexture`: the render delegate sets its `output_mode` from the name of the connected output, so it has one output per channel (`rgb`, `r`, `g`, `b`, `a`) and no `output_mode` control. |
 | `type` | The renderer's type name, as for attributes. MoonRay outputs are `SceneObject*`. |
-| `interface` | MoonRay only: the rdl2 base type the object binds as (`Map`, `NormalMap`, `Material`, `DwaBaseLayerable`, ...). |
+| `interface` | MoonRay only: the rdl2 base type the object binds as (`Map`, `NormalMap`, `Material`, `DwaBaseLayerable`, `LightFilter`, ...). |
 | `array` | The output is a list. |
 | `ui_name` | Cycles only, as for attributes. |
 
@@ -123,9 +133,10 @@ Optional renderer metadata, kept so later milestones need not regenerate:
   `mix_closure_weight`. Internal sockets (`SocketType::INTERNAL`, such as Principled BSDF's
   `surface_mix_weight`) are not attributes.
 - MoonRay: display filters, and every class that is not a material, map, normal map, displacement
-  or volume shader (lights, light filters, cameras, geometry, sets, render outputs). The `Test*`
-  classes MoonRay builds for its own unit tests (`TestInputsMap`, `TestColorOutputMap`, ...) are
-  not user shaders and are left out too.
+  or volume shader (lights, cameras, geometry, sets, render outputs). Light filters are not shaders
+  either: they are in `moonray_lightfilters.json`, which holds only them (not `LightFilterSet`).
+  The `Test*` classes MoonRay builds for its own unit tests (`TestInputsMap`, `TestColorOutputMap`,
+  ...) are not user shaders and are left out of both manifests.
 - MoonRay `ND_*` classes (materialx_shaders) are MaterialX translation backends, reached through
   the MaterialX translation rather than as shader nodes.
 - Cycles `mx_*` nodes are MaterialX translation backends, reached through the MaterialX

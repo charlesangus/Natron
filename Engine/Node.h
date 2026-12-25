@@ -991,14 +991,20 @@ public:
     int getDeclaredDisabledInput() const;
 
     /**
-     * @brief The input a disabled node passes through: getDeclaredDisabledInput() when it names
-     * one, otherwise getPreferredInput().
+     * @brief Whether a native node's NodeSpec sets disabledOutputsNothing: disabled, it passes no
+     * input through.
+     **/
+    bool outputsNothingWhenDisabled() const;
+
+    /**
+     * @brief The input a disabled node passes through: -1 when outputsNothingWhenDisabled(), else
+     * getDeclaredDisabledInput() when it names one, otherwise getPreferredInput().
      **/
     int getDisabledInput() const;
 
     /**
      * @brief The node connected to getDisabledInput(), resolved as getPreferredInputNode() does
-     * when the NodeSpec names no disabledInput.
+     * when the NodeSpec names no disabledInput; null when outputsNothingWhenDisabled().
      **/
     NodePtr getDisabledInputNode() const;
 

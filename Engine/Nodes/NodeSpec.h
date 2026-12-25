@@ -149,6 +149,10 @@ struct NodeSpec {
     // whose preferred input carries a different kind than its output sets it, or disabling the
     // node would drop what flows through it.
     int disabledInput = -1;
+    // Whether a disabled node outputs nothing rather than passing an input through: for a node
+    // whose inputs only feed what it authors itself, so that disabled it outputs what it would
+    // with none connected. disabledInput is then -1.
+    bool disabledOutputsNothing = false;
 
     /**
      * @brief The InputSpec an input number falls in, and for a Variadic one the input's index
@@ -297,6 +301,10 @@ nodeSpecMainInputIsValid(const NodeSpec& spec)
 constexpr bool
 nodeSpecDisabledInputIsValid(const NodeSpec& spec)
 {
+    if (spec.disabledOutputsNothing) {
+        return spec.disabledInput == -1;
+    }
+
     return (spec.disabledInput == -1) || ((spec.disabledInput >= 0) && (spec.disabledInput < spec.inputCount()));
 }
 

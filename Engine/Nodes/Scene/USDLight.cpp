@@ -25,6 +25,7 @@
 
 #include "USDLight.h"
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
@@ -35,15 +36,19 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/USDLightFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/domeLight_1.h>
+#include <pxr/usd/usdLux/lightAPI.h>
+#include <pxr/usd/usdLux/lightFilter.h>
 #include <pxr/usd/usdLux/portalLight.h>
 #include <pxr/usd/usdLux/shadowAPI.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
@@ -126,11 +131,43 @@ colorAt(const KnobColorPtr& knob)
 }
 
 /**
- * @brief The portal lights expression names, for the dome light on stage, the node's own layer. A
- * union of plain paths is taken as given, since the portals usually come from other nodes merged
- * downstream; a path that is on stage but is no PortalLight is skipped. Any other pattern is matched
- * on stage. *skipped names the first prim left out and how many were. Returns false with
- * *errorMessage set when expression does not parse.
+ * @brief SceneNodeAuthoring::resolveRelationshipTargets() with each path that is on stage but fails
+ * accepts skipped. *skippedCount and *firstSkipped report what was left out.
+ **/
+bool
+resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
+                  const std::string& expression,
+                  const std::function<bool(const PXR_NS::UsdPrim&)>& accepts,
+                  std::vector<PXR_NS::SdfPath>* targets,
+                  std::size_t* skippedCount,
+                  std::string* firstSkipped,
+                  bool* matchedOnStage,
+                  std::string* errorMessage)
+{
+    *skippedCount = 0;
+    std::vector<PXR_NS::SdfPath> candidates;
+    if (!SceneNodeAuthoring::resolveRelationshipTargets(stage, expression, &candidates, matchedOnStage, errorMessage)) {
+        return false;
+    }
+
+    for (const PXR_NS::SdfPath& candidate : candidates) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(candidate);
+        if (prim && !accepts(prim)) {
+            if (*skippedCount == 0) {
+                *firstSkipped = candidate.GetString();
+            }
+            ++*skippedCount;
+            continue;
+        }
+        targets->push_back(candidate);
+    }
+
+    return true;
+}
+
+/**
+ * @brief The portal lights expression names, for the dome light on stage; *skipped names the first
+ * prim that is no PortalLight and how many were left out.
  **/
 bool
 resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
@@ -139,38 +176,47 @@ resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
                std::string* skipped,
                std::string* errorMessage)
 {
-    if (PrimSelector::isBlank(expression)) {
-        return true;
-    }
-    PrimSelector::Reach reach;
-    if (!PrimSelector::getReach(expression, &reach, errorMessage)) {
-        return false;
-    }
-    std::vector<PXR_NS::SdfPath> candidates;
-    if (reach.literalOnly) {
-        for (const std::string& literal : reach.literals) {
-            candidates.push_back(PXR_NS::SdfPath(literal));
-        }
-    } else if (!SceneOps::selectPrims(stage, expression, &candidates, errorMessage)) {
-        return false;
-    }
-
     std::size_t skippedCount = 0;
     std::string firstSkipped;
-    for (const PXR_NS::SdfPath& candidate : candidates) {
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(candidate);
-        if (prim && !prim.IsA<PXR_NS::UsdLuxPortalLight>()) {
-            if (skippedCount == 0) {
-                firstSkipped = candidate.GetString();
-            }
-            ++skippedCount;
-            continue;
-        }
-        targets->push_back(candidate);
+    bool matchedOnStage = false;
+    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
+        return false;
     }
     if (skippedCount > 0) {
         *skipped = EffectInstance::tr("Portals matches %n prim(s) that are not portal lights, starting with %1; the dome leaves them out of its portals.", "", (int)skippedCount)
                        .arg(QString::fromStdString(firstSkipped))
+                       .toStdString();
+    }
+
+    return true;
+}
+
+/**
+ * @brief The light filters expression names; *skipped names the first prim that is no
+ * LightFilter and how many were left out. inputsHoldFilters: whether the Filter inputs give the
+ * light filters of their own, so that matching none here does not leave it without any.
+ **/
+bool
+resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
+               const std::string& expression,
+               bool inputsHoldFilters,
+               std::vector<PXR_NS::SdfPath>* targets,
+               std::string* skipped,
+               std::string* errorMessage)
+{
+    std::size_t skippedCount = 0;
+    std::string firstSkipped;
+    bool matchedOnStage = false;
+    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
+        return false;
+    }
+    if (skippedCount > 0) {
+        *skipped = EffectInstance::tr("Filters matches %n prim(s) that are not light filters, starting with %1; the light leaves them out of its filters.", "", (int)skippedCount)
+                       .arg(QString::fromStdString(firstSkipped))
+                       .toStdString();
+    } else if (targets->empty() && matchedOnStage) {
+        *skipped = (inputsHoldFilters ? EffectInstance::tr("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")
+                                      : EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters."))
                        .toStdString();
     }
 
@@ -408,6 +454,13 @@ USDLight::initializeKnobs()
 
     _transform.create(this, transformGroup);
 
+    shapingAndShadowPage->addKnob(_filters.createDetached(this, kUSDLightParamFilters, tr("Filters"),
+                                                          tr("The light filters that modify this light (the light:filters relationship). "
+                                                             "Plain paths are authored as given, for filters other nodes author; a "
+                                                             "pattern is matched against this node's own light. A match that is not a "
+                                                             "light filter is left out, with a warning. The filters connected to the "
+                                                             "Filter inputs follow these, each listed once.")));
+
     KnobGroupPtr shaping = makeGroup(shapingAndShadowPage, tr("Shaping"), kUSDLightParamShapingGroup, true);
     shaping->setHintToolTip(tr("Narrows the light into a spotlight or an IES profile (ShapingAPI). Area lights only."));
     _shapingGroup = shaping;
@@ -620,11 +673,16 @@ USDLight::getIESPath() const
 
 bool
 USDLight::authorLayer(const SceneLayerEdit& edit,
+                      const std::vector<std::string>& inputFilters,
                       std::string* errorMessage) const
 {
     {
         std::lock_guard<std::mutex> guard(_portalWarningLock);
         _portalWarning.clear();
+    }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        _filterWarning.clear();
     }
 
     PXR_NS::SdfPath path;
@@ -679,6 +737,8 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     const std::string texturePath = getTexturePath();
     std::string portalWarning;
     std::string portalError;
+    std::string filterWarning;
+    std::string filterError;
     PXR_NS::UsdPrim prim;
     bool authored = true;
     const auto authorDome = [&](auto light) {
@@ -797,6 +857,22 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         authored = authorValue(light.CreateColorTemperatureAttr(), edit, isAnimated(colorTemperature), floatAt(colorTemperature));
     }
 
+    if (authored) {
+        std::vector<PXR_NS::SdfPath> filters;
+        if (!resolveFilters(stage, _filters.getExpression(), !inputFilters.empty(), &filters, &filterWarning, &filterError)) {
+            *errorMessage = tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
+
+            return false;
+        }
+        for (const std::string& inputFilter : inputFilters) {
+            const PXR_NS::SdfPath filter(inputFilter);
+            if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
+                filters.push_back(filter);
+            }
+        }
+        authored = filters.empty() || light.CreateFiltersRel().SetTargets(filters);
+    }
+
     if (authored && isShapeable(type) && enableShaping->getValue()) {
         const PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(prim);
         const std::string iesPath = getIESPath();
@@ -842,18 +918,87 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         std::lock_guard<std::mutex> guard(_portalWarningLock);
         _portalWarning = portalWarning;
     }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        _filterWarning = filterWarning;
+    }
 
     return SceneNodeAuthoring::authorTransform(_transform, PXR_NS::UsdGeomXformable(prim), edit, errorMessage);
 } // USDLight::authorLayer
 
+SceneEvaluationContext
+USDLight::getSceneInputContext(int inputNb,
+                               const SceneEvaluationContext& ctx,
+                               double /*time*/,
+                               ViewIdx /*view*/) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        return ctx;
+    }
+
+    return SceneNodeAuthoring::getLightFilterInputContext(&_graftMemo, (std::size_t)inputNb, ctx, primPath->getValue());
+}
+
+void
+USDLight::mapSceneInputReach(int inputNb,
+                             double /*time*/,
+                             ViewIdx /*view*/,
+                             const std::vector<std::string>& in,
+                             std::vector<std::string>* out) const
+{
+    KnobStringPtr primPath = _primPath.lock();
+
+    if (!primPath || (inputNb < 0) || (inputNb >= kUSDLightFilterInputCount)) {
+        *out = in;
+
+        return;
+    }
+    SceneNodeAuthoring::mapLightFilterInputReach(&_graftMemo, (std::size_t)inputNb, primPath->getValue(), in, out);
+}
+
+bool
+USDLight::acceptsAutoConnectWith(const NodePtr& selected) const
+{
+    return selected && (selected->getPluginID() == PLUGINID_NATRON_USDLIGHTFILTER);
+}
+
 StatusEnum
-USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
+USDLight::renderScene(const SceneRenderActionArgs& args,
                       ScenePayload* outputScene,
                       std::string* errorMessage)
 {
+    KnobStringPtr primPath = _primPath.lock();
+    if (!primPath) {
+        *errorMessage = tr("The node is being destroyed").toStdString();
+
+        return eStatusFailed;
+    }
+
+    std::vector<ScenePayload> inputs;
+    std::vector<SceneEvaluationContext> inputContexts;
+    bool anyInput = false;
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        inputs.push_back(args.getInputScene(i));
+        inputContexts.push_back(args.getInputContext(i));
+        anyInput = anyInput || !inputs.back().isEmpty();
+    }
+    SceneLightFilterGraft graft;
+    if (!anyInput) {
+        _graftMemo.forgetGrafts(SceneEvaluationContext::current().id);
+    } else if (!SceneNodeAuthoring::graftLightFilterInputs(inputs, inputContexts, primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
     SceneLayerReads reads;
-    reads.upstream = SceneLayerMemo::Key::eUpstreamReadNothing;
-    if (!emitSceneLayer(ScenePayload(), reads, [this](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, error); }, outputScene, errorMessage)) {
+    // With no filter grafted the layer reads nothing upstream, as a light without inputs.
+    reads.upstream = graft.filterPaths.empty() ? SceneLayerMemo::Key::eUpstreamReadNothing : SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = graft.filterPaths.empty() ? 0 : graft.factsDigest;
+    const std::vector<std::string> inputFilters = graft.filterPaths;
+    if (!emitSceneLayer(graft.payload, reads, [this, inputFilters](const SceneLayerEdit& edit, std::string* error) { return authorLayer(edit, inputFilters, error); }, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
@@ -882,6 +1027,25 @@ USDLight::renderScene(const SceneRenderActionArgs& /*args*/,
         std::lock_guard<std::mutex> guard(_portalWarningLock);
         if (!_portalWarning.empty()) {
             warnings += QString::fromStdString(_portalWarning);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(_filterWarningLock);
+        if (!_filterWarning.empty()) {
+            warnings += QString::fromStdString(_filterWarning);
+        }
+    }
+    for (int i = 0; i < kUSDLightFilterInputCount; ++i) {
+        // The graft skips empty scenes without listing them, though one connected (a disabled
+        // filter, say) holds no light filter all the same.
+        const bool leftOut = inputs[i].isEmpty() ? (bool)getInput(i) : (std::find(graft.leftOutInputs.begin(), graft.leftOutInputs.end(), (std::size_t)i) != graft.leftOutInputs.end());
+        if (leftOut) {
+            warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(i + 1);
+        }
+    }
+    if (!PrimSelector::isBlank(_filters.getExpression()) || anyInput) {
+        for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
+            warnings += QString::fromStdString(line);
         }
     }
     if (!warnings.isEmpty()) {

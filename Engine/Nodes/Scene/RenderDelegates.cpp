@@ -28,6 +28,7 @@
 #include <atomic>
 #include <functional>
 #include <mutex>
+#include <utility>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -220,6 +221,39 @@ honoursShadowLinks(const std::string& id)
     const std::string delegate = resolveSceneDefault(id);
 
     return (delegate == kRenderDelegateUtilityId) || (delegate == kRenderDelegateCyclesId) || (delegate == kMoonRayRendererId);
+}
+
+// Storm, Cycles and Natron Utility make no lightFilter prims; MoonRay makes the rdl2 filter its
+// `moonray:class` names and links it by lightFilterLink.
+bool
+honoursLightFilters(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+bool
+honoursFilterLinks(const std::string& id)
+{
+    return resolveSceneDefault(id) == kMoonRayRendererId;
+}
+
+std::vector<std::string>
+bundledWithout(bool (*honours)(const std::string& id))
+{
+    static const std::pair<const char*, const char*> kBundled[] = {
+        { kRenderDelegateStormId, "Storm" },
+        { kRenderDelegateUtilityId, "Natron Utility" },
+        { kRenderDelegateCyclesId, "Cycles" },
+        { kMoonRayRendererId, "MoonRay" },
+    };
+    std::vector<std::string> names;
+    for (const std::pair<const char*, const char*>& renderer : kBundled) {
+        if (!honours(renderer.first)) {
+            names.push_back(renderer.second);
+        }
+    }
+
+    return names;
 }
 
 std::string

@@ -845,6 +845,8 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
         if ( selectedNodes.empty() || serialization) {
             autoConnect = false;
         }
+        // A node declining the selected one is still placed beside it.
+        const bool connectToSelected = !autoConnect || (selectedNodes.size() != 1) || node->getEffectInstance()->acceptsAutoConnectWith(selectedNodes.front()->getNode());
         double xPosHint = serialization ? std::numeric_limits<int>::min() : args.getProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 0);
         double yPosHint = serialization ? std::numeric_limits<int>::min() : args.getProperty<double>(kCreateNodeArgsPropNodeInitialPosition, 1);
         if ( (xPosHint != std::numeric_limits<int>::min()) && (yPosHint != std::numeric_limits<int>::min()) && (!autoConnect) ) {
@@ -861,7 +863,7 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
                         selectedNode.reset();
                     }
                 }
-                nodegui->getDagGui()->moveNodesForIdealPosition(nodegui, selectedNode, autoConnect);
+                nodegui->getDagGui()->moveNodesForIdealPosition(nodegui, selectedNode, autoConnect, connectToSelected);
             }
         }
     }

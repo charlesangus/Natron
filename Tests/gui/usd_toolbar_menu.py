@@ -24,7 +24,7 @@ PROP_GROUPING = "natronGrouping"
 
 SUBMENUS = [
     ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
-    ("Lights", ["USDLight", "USDLightLink", "USDLightMixer"]),
+    ("Lights", ["USDLight", "USDLightFilter", "USDLightLink", "USDLightMixer"]),
     ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
     ("Materials", ["USDApplyLook", "USDAssignMaterial", "USDBakeLook", "USDEmissiveMaterial", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR", "USDPreviewSurface", "USDShaderTweak", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",

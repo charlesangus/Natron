@@ -452,21 +452,16 @@ std::vector<std::string>
 describeRenderers(bool lightLinks,
                   bool shadowLinks)
 {
-    // By name rather than from RenderDelegates::list(), which loads every renderer's plug-in.
-    static const std::pair<const char*, const char*> kBundled[] = {
-        { kRenderDelegateStormId, "Storm" },
-        { kRenderDelegateUtilityId, "Natron Utility" },
-        { kRenderDelegateCyclesId, "Cycles" },
-        { kMoonRayRendererId, "MoonRay" },
-    };
     QStringList noLight;
     QStringList noShadow;
-    for (const std::pair<const char*, const char*>& renderer : kBundled) {
-        if (lightLinks && !RenderDelegates::honoursLightLinks(renderer.first)) {
-            noLight.push_back(QString::fromUtf8(renderer.second));
+    if (lightLinks) {
+        for (const std::string& name : RenderDelegates::bundledWithout(&RenderDelegates::honoursLightLinks)) {
+            noLight.push_back(QString::fromStdString(name));
         }
-        if (shadowLinks && !RenderDelegates::honoursShadowLinks(renderer.first)) {
-            noShadow.push_back(QString::fromUtf8(renderer.second));
+    }
+    if (shadowLinks) {
+        for (const std::string& name : RenderDelegates::bundledWithout(&RenderDelegates::honoursShadowLinks)) {
+            noShadow.push_back(QString::fromStdString(name));
         }
     }
     std::vector<std::string> lines;

@@ -7,6 +7,8 @@ list or a wrong image input. Reports every Cycles attribute no group names: Natr
 Also fails when preview_map.json, the table that translates surface shaders to UsdPreviewSurface,
 names a node, attribute or output the manifests do not have, or maps a value onto an input of
 another type.
+moonray_lightfilters.json, MoonRay's light filters, is checked the same way as a manifest; it has no
+layout table, and every SceneObject binding in it must say how it is authored.
 
 With --diff COMMITTED REGENERATED it compares two manifests instead and names every node,
 attribute and output that differs (tools/shaders/check_manifest_drift.sh uses this).
@@ -32,6 +34,10 @@ KINDS = {
     "preview": {"surface", "texture", "primvar_reader"},
 }
 
+
+LIGHT_FILTERS = "moonray_lightfilters.json"
+LIGHT_FILTER_KINDS = {"light_filter"}
+BINDINGS = {"relationship", "shader"}
 
 PREVIEW_MAP = "preview_map.json"
 SURFACE_KINDS = {"cycles": "shader", "moonray": "material"}
@@ -87,8 +93,10 @@ def ports(node):
     return [a for a in node["attributes"] if a["linkable"]]
 
 
-def validate_manifest(manifest, renderer):
+def validate_manifest(manifest, renderer, kinds=None):
     """Errors in the manifest's own structure."""
+    if kinds is None:
+        kinds = KINDS[renderer]
     errors = []
     if manifest.get("schema") != SCHEMA:
         errors.append("%s: schema is %r, expected %d" % (renderer, manifest.get("schema"), SCHEMA))
@@ -114,7 +122,7 @@ def validate_manifest(manifest, renderer):
                 errors.append("%s: no %s" % (where, key))
         if "plugin_id" in node and (not isinstance(node["plugin_id"], str) or not node["plugin_id"]):
             errors.append("%s: plugin_id must be a non-empty string" % where)
-        if node.get("kind") not in KINDS[renderer]:
+        if node.get("kind") not in kinds:
             errors.append("%s: kind %r" % (where, node.get("kind")))
         if renderer not in node.get("targets", []):
             errors.append("%s: targets do not include %s" % (where, renderer))
@@ -146,6 +154,18 @@ def validate_manifest(manifest, renderer):
         errors += validate_settings(manifest.get("settings"))
     elif "settings" in manifest:
         errors.append("%s: only the Cycles manifest has material settings" % renderer)
+    return errors
+
+
+def validate_light_filters(manifest):
+    errors = validate_manifest(manifest, "moonray", LIGHT_FILTER_KINDS)
+    for node in manifest.get("nodes") or []:
+        for attr in node.get("attributes", []):
+            aw = "moonray light filter %s.%s" % (node.get("id"), attr.get("name"))
+            if attr.get("port_only") and attr.get("binding") not in BINDINGS:
+                errors.append("%s: binding %r, expected one of %s" % (aw, attr.get("binding"), sorted(BINDINGS)))
+            elif not attr.get("port_only") and "binding" in attr:
+                errors.append("%s: binding on an attribute with a value" % aw)
     return errors
 
 
@@ -377,7 +397,7 @@ def check_preview_map(preview, manifests, layouts):
 
 
 def check(directory):
-    """Returns (errors, other, summary) for both renderers' files and the preview map in directory."""
+    """Returns (errors, other, summary) for the renderers' files, the light filters and the preview map in directory."""
     errors = []
     other = []
     summary = []
@@ -400,6 +420,16 @@ def check(directory):
         other.extend((renderer,) + pair for pair in layout_other)
         summary.append("%s %d nodes, %d attributes" % (
             renderer, len(manifest["nodes"]), sum(len(n["attributes"]) for n in manifest["nodes"])))
+    try:
+        light_filters = load_json(os.path.join(directory, LIGHT_FILTERS))
+    except (OSError, ValueError) as e:
+        errors.append("light filters: %s" % e)
+    else:
+        light_filter_errors = validate_light_filters(light_filters)
+        errors.extend(light_filter_errors)
+        if not light_filter_errors:
+            summary.append("moonray light filters %d nodes, %d attributes" % (
+                len(light_filters["nodes"]), sum(len(n["attributes"]) for n in light_filters["nodes"])))
     plugins = {}
     for renderer, manifest in sorted(manifests.items()):
         for node in manifest["nodes"]:

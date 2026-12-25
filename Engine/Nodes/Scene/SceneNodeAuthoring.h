@@ -116,6 +116,24 @@ struct SceneMaterialGraft {
 };
 
 /**
+ * @brief What a light's Filter inputs add to its scene: see
+ * SceneNodeAuthoring::graftLightFilterInputs().
+ **/
+struct SceneLightFilterGraft {
+    // The inputs' light filters grafted under the light prim, for the light to stack its own
+    // layer on. Empty when no input holds a light filter.
+    ScenePayload payload;
+    // Where each input's UsdLuxLightFilter prims landed: inputs in order, each depth first, a
+    // filter nested in another one where that one landed.
+    std::vector<std::string> filterPaths;
+    // The connected inputs that hold no light filter and were left out, by input index.
+    std::vector<std::size_t> leftOutInputs;
+    // A hash of what the light's layer reads of payload: its metadata and filterPaths. A light
+    // keys its layer on it (SceneLayerMemo::Key::eUpstreamReadFacts).
+    U64 factsDigest = 0;
+};
+
+/**
  * @brief What the scene nodes that author prims from knobs share: a stage to author their layer
  * through with the Usd API, and the time policy for knob values. A knob that is not animated
  * authors the attribute's default; an animated one (keyframes or an expression in any dimension)
@@ -292,6 +310,18 @@ bool getPrimPath(const KnobStringPtr& knob,
                  PXR_NS::SdfPath* path,
                  std::string* errorMessage);
 
+/**
+ * @brief The prims expression names, for a relationship's targets. A union of plain paths is taken as
+ * given, since the targets usually come from nodes merged downstream; any other pattern is matched
+ * against stage, the node's own, and sets *matchedOnStage. Blank names nothing. Returns false with
+ * *errorMessage set when expression does not parse.
+ **/
+bool resolveRelationshipTargets(const PXR_NS::UsdStageRefPtr& stage,
+                                const std::string& expression,
+                                std::vector<PXR_NS::SdfPath>* targets,
+                                bool* matchedOnStage,
+                                std::string* errorMessage);
+
 // Whether any dimension of knob has keyframes or an expression.
 bool isAnimated(const KnobIPtr& knob);
 
@@ -360,6 +390,47 @@ void mapMaterialInputReach(SceneGraftMemo* memo,
                            const std::string& primPath,
                            const std::vector<std::string>& in,
                            std::vector<std::string>* out);
+
+/**
+ * @brief For a light's Filter inputs: grafts each UsdLuxLightFilter prim of the inputs, and
+ * nothing else of them, as a child of the light prim at primPath keeping its name, through
+ * SceneOps::graftPrims, memoized in memo, so each filter lives and moves with the light and each
+ * light holds its own copy. A filter nested in another one comes with it. A name an earlier
+ * filter took gets the first free "_<n>" suffix. A relationship target or connection of a filter
+ * under another filter grafted from the same input moves to where that one landed; any other one
+ * leaving the filter (its filterLink includes and excludes, a projector) is authored as the input
+ * names it. A filter an earlier input holds at the same path on the same stack, one node
+ * connected to two inputs say, is neither grafted nor listed again. An input holding no light
+ * filter is listed in graft->leftOutInputs; an empty input is skipped without being listed. graft->filterPaths
+ * are the grafted paths of the light filters found, as the light's light:filters relationship
+ * lists them. inputContexts are the contexts the inputs were evaluated on
+ * (getLightFilterInputContext()), index for index with inputs. Every graft entry records author as
+ * its author. Returns false with *errorMessage set when primPath is not an absolute prim path, or
+ * an input cannot be composed or authoring fails.
+ **/
+bool graftLightFilterInputs(const std::vector<ScenePayload>& inputs,
+                            const std::vector<SceneEvaluationContext>& inputContexts,
+                            const std::string& primPath,
+                            const std::string& layerTag,
+                            const NodePtr& author,
+                            SceneGraftMemo* memo,
+                            SceneLightFilterGraft* graft,
+                            std::string* errorMessage);
+
+/**
+ * @brief The context Filter input inputIndex of graftLightFilterInputs() is evaluated on, for an
+ * output evaluated on ctx, and the reach it gathers as output paths, for the light at primPath,
+ * both following where the last graft of memo put that input's filters.
+ **/
+SceneEvaluationContext getLightFilterInputContext(SceneGraftMemo* memo,
+                                                  std::size_t inputIndex,
+                                                  const SceneEvaluationContext& ctx,
+                                                  const std::string& primPath);
+void mapLightFilterInputReach(SceneGraftMemo* memo,
+                              std::size_t inputIndex,
+                              const std::string& primPath,
+                              const std::vector<std::string>& in,
+                              std::vector<std::string>* out);
 
 /**
  * @brief Whether shader is a USDProject3D projection: its glslfx source is the projection shader.

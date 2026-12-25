@@ -325,6 +325,13 @@ if(NATRON_MOONRAY_BUNDLED)
 endif()
 set_tests_properties(USDLightLinkDelegates PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
 
+# The light-filter suite measures every bundled delegate too, for the same reason.
+if(NOT "USDLightFilterDelegates" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDLightFilterDelegates' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDLightFilterDelegates PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
+
 # ONNX Runtime never starts its telemetry client when it sees one of these variables, which is how
 # CI runners and the natron-dev container (CI=True) are detected. Left set, AiOrtTelemetry would
 # pass without testing anything. They have to be gone before the process starts: unsetting one

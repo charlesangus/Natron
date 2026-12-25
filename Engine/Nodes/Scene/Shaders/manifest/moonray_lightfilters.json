@@ -1,0 +1,1700 @@
+{
+  "schema": 1,
+  "renderer": "moonray",
+  "source": {
+    "description": "rdl2 class JSON exported from each rdl2 DSO by rdl2_json_exporter",
+    "repository": "https://github.com/charlesangus/openmoonray.git",
+    "commit": "2a77213e0eb93d9f2ec1102399a53470ec96de3a",
+    "submodules": {
+      "moonray/moonray": {
+        "repository": "https://github.com/charlesangus/moonray",
+        "commit": "d9dd91a4e340d3331615f14f53ae8fa2c23837be"
+      },
+      "moonray/moonshine": {
+        "repository": "https://github.com/dreamworksanimation/moonshine.git",
+        "commit": "a3c8667298a23df7d6efed128cb475484de66c8e"
+      },
+      "moonray/scene_rdl2": {
+        "repository": "https://github.com/dreamworksanimation/scene_rdl2.git",
+        "commit": "d3da03498c261993b50dc2a084f5931b7bfc17dd"
+      }
+    },
+    "moonray_version": "unspecified",
+    "generator": "tools/shaders/generate_moonray_manifest.py"
+  },
+  "nodes": [
+    {
+      "id": "BarnDoorLightFilter",
+      "name": "BarnDoorLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The transform of the filter."
+        },
+        {
+          "name": "projector_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "perspective",
+              "value": 0
+            },
+            {
+              "name": "orthographic",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The projection type used to map points to the flap opening. Perspective has a focal point, while orthographic does not."
+        },
+        {
+          "name": "projector_focal_distance",
+          "type": "Float",
+          "default": 30.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The distance of the flap opening from the projector origin. Ignored for orthographic projection.",
+          "min": 0.0,
+          "max": 100.0,
+          "disable_when": "{ mode == 'analytical' }"
+        },
+        {
+          "name": "projector_width",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The width of the frustum at distance 1.0."
+        },
+        {
+          "name": "projector_height",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The height of the frustum at distance 1.0."
+        },
+        {
+          "name": "pre_barn_mode",
+          "type": "Int",
+          "default": 2,
+          "enum": [
+            {
+              "name": "black",
+              "value": 0
+            },
+            {
+              "name": "white",
+              "value": 1
+            },
+            {
+              "name": "default",
+              "value": 2
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Force the region before the pre_barn_distance to be fully filtered (black), not filtered at all (white), or treated the same as elsewhere (default)."
+        },
+        {
+          "name": "pre_barn_distance",
+          "type": "Float",
+          "default": 0.5,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The distance from the BarnDoorLightFilter that the pre_barn_mode control takes effect.",
+          "min": 0.0
+        },
+        {
+          "name": "edge_scale_top",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The scale factor for the top edge."
+        },
+        {
+          "name": "edge_scale_bottom",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The scale factor for the bottom edge."
+        },
+        {
+          "name": "edge_scale_left",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The scale factor for the left edge."
+        },
+        {
+          "name": "edge_scale_right",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The scale factor for the right edge."
+        },
+        {
+          "name": "density",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Fades the filter effect. 0 means no effect (like having no filter), and 1 means full effect.",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "invert",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Swap application of the filter from inside the Barn Door to outside."
+        },
+        {
+          "name": "radius",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The radius by which to convert the base box shape into a rounded box, as a proportion of half the width (or height, whichever is smaller).",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "edge",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The size of the transition zone from the rounded box to the outside, as a proportion of width (or height, whichever is smaller).",
+          "min": 0.0
+        },
+        {
+          "name": "mode",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "analytical",
+              "value": 0
+            },
+            {
+              "name": "physical",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Analytical mode allows light to shading points that project to the flap opening. Physical mode allows light whose direction goes through the flap opening.",
+          "disable_when": "{ use_light_xform == 0 }"
+        },
+        {
+          "name": "size_top",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Additional size on the top edge."
+        },
+        {
+          "name": "size_bottom",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Additional size on the bottom edge."
+        },
+        {
+          "name": "size_left",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Additional size on the left edge."
+        },
+        {
+          "name": "size_right",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Additional size on the right edge."
+        },
+        {
+          "name": "use_light_xform",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Attach the filter to the light (in the -Z direction) and ignore node_xform."
+        },
+        {
+          "name": "rotation",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The angle to rotate the Barn Door counter-clockwise as seen from the light, in degrees.",
+          "min": -180.0,
+          "max": 180.0
+        },
+        {
+          "name": "color",
+          "type": "Rgb",
+          "default": [1.0, 1.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Color within the Barn Door lit region. For each color channel 0 is full shadow and 1 is no shadow."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "ColorRampLightFilter",
+      "name": "ColorRampLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Orientation of the light filter"
+        },
+        {
+          "name": "use_xform",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "The filter can be bound to a light or lights position or when this toggle is set, can have its own transform"
+        },
+        {
+          "name": "begin_distance",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Where the ramp starts relative to the light or the ramp's independent transform",
+          "min": 0.0,
+          "max": 100.0
+        },
+        {
+          "name": "end_distance",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Where the ramp ends relative to the light or the ramp's independent transform",
+          "min": 0.0,
+          "max": 100.0
+        },
+        {
+          "name": "colors",
+          "type": "RgbVector",
+          "default": [
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Vector of colors specified at different distances",
+          "structure": {
+            "type": "ramp_color",
+            "name": "ramp",
+            "path": "values"
+          }
+        },
+        {
+          "name": "distances",
+          "type": "FloatVector",
+          "default": [0.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Distances between which colors are interpolated",
+          "structure": {
+            "type": "ramp_color",
+            "name": "ramp",
+            "path": "positions"
+          }
+        },
+        {
+          "name": "interpolation_types",
+          "type": "IntVector",
+          "default": [1, 1],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Interpolation types between the specified distances.  0: None 1: linear 2: exponential_up 3: exponential_down 4: smooth 5: catmull_rom",
+          "structure": {
+            "type": "ramp_color",
+            "name": "ramp",
+            "path": "interpolation_types"
+          }
+        },
+        {
+          "name": "intensity",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The intensity of the filter",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "density",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The density of the filter",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "mode",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "radial",
+              "value": 0
+            },
+            {
+              "name": "directional",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Ramp: Radiates out from the center of the light or ramp location.  Directional: Linear starting at the location of the light or ramp location along negative z"
+        },
+        {
+          "name": "wrap_mode",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "extend",
+              "value": 0
+            },
+            {
+              "name": "mirror",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "For directional filter mode where filter uses distance along -Z axis.  Extend: f(z) = f(0) for z > 0.  Mirror: f(z) = f(-z)."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "CombineLightFilter",
+      "name": "CombineLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "light_filters",
+          "type": "SceneObjectVector",
+          "linkable": true,
+          "port_only": true,
+          "array": true,
+          "comment": "List of light filters to combine together",
+          "binding": "relationship"
+        },
+        {
+          "name": "mode",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "multiply",
+              "value": 0
+            },
+            {
+              "name": "min",
+              "value": 1
+            },
+            {
+              "name": "max",
+              "value": 2
+            },
+            {
+              "name": "add",
+              "value": 3
+            },
+            {
+              "name": "subtract",
+              "value": 4
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "How the light filters are combined"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "CookieLightFilter",
+      "name": "CookieLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "projector",
+          "type": "SceneObject*",
+          "linkable": true,
+          "port_only": true,
+          "array": false,
+          "group": "Properties",
+          "comment": "If a projector is specified, it overrides the node_xform and projector_* attributes",
+          "interface": "Camera",
+          "binding": "relationship"
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Filter orientation"
+        },
+        {
+          "name": "projector_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "perspective",
+              "value": 0
+            },
+            {
+              "name": "orthographic",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Perspective or orthographic projection"
+        },
+        {
+          "name": "projector_focal",
+          "type": "Float",
+          "default": 30.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Focal length of the lens when using perspective projection"
+        },
+        {
+          "name": "projector_film_width_aperture",
+          "type": "Float",
+          "default": 24.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Size of the camera image plane"
+        },
+        {
+          "name": "projector_pixel_aspect_ratio",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Aspect ratio of the projection"
+        },
+        {
+          "name": "texture_map",
+          "type": "SceneObject*",
+          "linkable": true,
+          "port_only": true,
+          "array": false,
+          "group": "Properties",
+          "comment": "Moonray map. Any Moonray map generator, checkerboard, noise, image map.  You may also add any of the map modifiers, color correct for example.  The default is an image map.",
+          "interface": "Map",
+          "binding": "shader"
+        },
+        {
+          "name": "blur_near_distance",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_midpoint",
+          "type": "Float",
+          "default": 0.5,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_far_distance",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_near_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the near distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_mid_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the mid distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_far_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the far distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "gaussian",
+              "value": 0
+            },
+            {
+              "name": "circular",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Gaussian or circular blur"
+        },
+        {
+          "name": "outside_projection",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "black",
+              "value": 0
+            },
+            {
+              "name": "white",
+              "value": 1
+            },
+            {
+              "name": "default",
+              "value": 2
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "What happens outside the frustum of the projection camera.  Black (default), White, or Default (This uses the mode set on the Moonray map shader)"
+        },
+        {
+          "name": "density",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Controls how much of the cookie is added to the light",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "invert",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Inverts the map"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "CookieLightFilter_v2",
+      "name": "CookieLightFilter_v2",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "projector",
+          "type": "SceneObject*",
+          "linkable": true,
+          "port_only": true,
+          "array": false,
+          "group": "Properties",
+          "comment": "If a projector is specified, it overrides the node_xform and projector_* attributes",
+          "interface": "Camera",
+          "binding": "relationship"
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Filter orientation"
+        },
+        {
+          "name": "projector_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "perspective",
+              "value": 0
+            },
+            {
+              "name": "orthographic",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Perspective or orthographic projection"
+        },
+        {
+          "name": "projector_focal",
+          "type": "Float",
+          "default": 30.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Focal length of the lens when using perspective projection"
+        },
+        {
+          "name": "projector_film_width_aperture",
+          "type": "Float",
+          "default": 24.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Size of the camera image plane"
+        },
+        {
+          "name": "projector_pixel_aspect_ratio",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Aspect ratio of the projection"
+        },
+        {
+          "name": "blur_near_distance",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_midpoint",
+          "type": "Float",
+          "default": 0.5,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_far_distance",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Distance from cookie filter"
+        },
+        {
+          "name": "blur_near_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the near distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_mid_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the mid distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_far_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Blur filter radius (in texture UV space) at the far distance",
+          "min": 0.0,
+          "max": 0.1
+        },
+        {
+          "name": "blur_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "gaussian",
+              "value": 0
+            },
+            {
+              "name": "circular",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Gaussian or circular blur"
+        },
+        {
+          "name": "outside_projection",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "black",
+              "value": 0
+            },
+            {
+              "name": "white",
+              "value": 1
+            },
+            {
+              "name": "default",
+              "value": 2
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "What happens outside the frustum of the projection camera.  Black (default), White, or Default (This uses the mode set on the Moonray map shader)"
+        },
+        {
+          "name": "density",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Controls how much of the cookie is added to the light",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "invert",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Inverts the map"
+        },
+        {
+          "name": "texture",
+          "type": "String",
+          "default": "",
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "File name of the texture applied to the light filter.  Any file format supported by OpenImageIO can be used.  ",
+          "asset": true
+        },
+        {
+          "name": "gamma",
+          "type": "Rgb",
+          "default": [1.0, 1.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Per-channel gamma used in color-correcting the light filter's texture, if one is present. This is achieved by applying the following formula for each channel:\n  For input >  0, output = pow(input, gamma)\n  For input <= 0, output = input"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "DecayLightFilter",
+      "name": "DecayLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "falloff_near",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "does the light fade in?",
+          "aliases": ["falloff near"]
+        },
+        {
+          "name": "falloff_far",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "does the light fade out?",
+          "aliases": ["falloff far"]
+        },
+        {
+          "name": "near_start",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "distance from light to start of fade in",
+          "aliases": ["near start"],
+          "disable_when": "{ falloff_near == 0 }"
+        },
+        {
+          "name": "near_end",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "distance from light to end of fade in",
+          "aliases": ["near end"],
+          "disable_when": "{ falloff_near == 0 }"
+        },
+        {
+          "name": "far_start",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "distance from light to start of fade out",
+          "aliases": ["far start"],
+          "disable_when": "{ falloff_far == 0 }"
+        },
+        {
+          "name": "far_end",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "distance from light to end of fade out",
+          "aliases": ["far end"],
+          "disable_when": "{ falloff_far == 0 }"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "IntensityLightFilter",
+      "name": "IntensityLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "intensity",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Multiply the light radiance by this intensity value"
+        },
+        {
+          "name": "exposure",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Multiply the light radiance by exposure = pow(2, exposure)"
+        },
+        {
+          "name": "color",
+          "type": "Rgb",
+          "default": [1.0, 1.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Multiply the light radiance by this RGB color value"
+        },
+        {
+          "name": "invert",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Invert the light radiance by 1/radiance"
+        },
+        {
+          "name": "light_path_selection",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "all light paths",
+              "value": 0
+            },
+            {
+              "name": "all indirect",
+              "value": 1
+            },
+            {
+              "name": "all indirect first bounce",
+              "value": 2
+            },
+            {
+              "name": "indirect diffuse",
+              "value": 3
+            },
+            {
+              "name": "indirect diffuse first bounce",
+              "value": 4
+            },
+            {
+              "name": "indirect specular",
+              "value": 5
+            },
+            {
+              "name": "indirect specular first bounce",
+              "value": 6
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Controls which light paths the filter is applied to."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "RodLightFilter",
+      "name": "RodLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Transform of the filter.",
+          "aliases": ["node xform"]
+        },
+        {
+          "name": "width",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Width of the base box (before radius and edge)."
+        },
+        {
+          "name": "depth",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Depth of the base box (before radius and edge)."
+        },
+        {
+          "name": "height",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Height of the base box (before radius and edge)."
+        },
+        {
+          "name": "radius",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Radius by which to expand the base box into a rounded box."
+        },
+        {
+          "name": "edge",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Size of transition zone from the rounded box to the outside."
+        },
+        {
+          "name": "color",
+          "type": "Rgb",
+          "default": [0.0, 0.0, 0.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Filter color. Scales the light within the volume. For each color channel: 0 means full shadow, 1 means no shadow."
+        },
+        {
+          "name": "intensity",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Scalar for multiplying the color. 0 means black, 1 means no change."
+        },
+        {
+          "name": "density",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Fades the filter effect. 0 means no effect (like having no filter). 1 means full effect."
+        },
+        {
+          "name": "invert",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Swap application of filter from inside the volume to outside."
+        },
+        {
+          "name": "ramp_in_distances",
+          "type": "FloatVector",
+          "default": [0.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Input distance for ramp control.",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "positions"
+          }
+        },
+        {
+          "name": "ramp_out_distances",
+          "type": "FloatVector",
+          "default": [0.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Remapped distances for ramp control.",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "values"
+          }
+        },
+        {
+          "name": "ramp_interpolation_types",
+          "type": "IntVector",
+          "default": [6, 6],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "Interpolation types for ramp control.",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "interpolation_types"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    },
+    {
+      "id": "VdbLightFilter",
+      "name": "VdbLightFilter",
+      "kind": "light_filter",
+      "targets": ["moonray"],
+      "groups": ["Properties"],
+      "attributes": [
+        {
+          "name": "on",
+          "type": "Bool",
+          "default": true,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "Turns the light filter on/off."
+        },
+        {
+          "name": "node_xform",
+          "type": "Mat4d",
+          "default": [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0]
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "comment": "The filter's orientation"
+        },
+        {
+          "name": "vdb_map",
+          "type": "String",
+          "default": "",
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The path to the vdb",
+          "asset": true,
+          "aliases": ["Vdb map"]
+        },
+        {
+          "name": "density_grid_name",
+          "type": "String",
+          "default": "",
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The name of the grid within the .vdb file from which to sample for density(hint: use openvdb_print to see contents of .vdb file). If no grid is specified, it will use 'density' as the defaultIn cases where there are multiple grids with the same name, the grid name can be indexed (eg. density[1])",
+          "aliases": ["Density Grid Name"]
+        },
+        {
+          "name": "density_remap_input_min",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Clamp the remapped input to this min value",
+          "min": -100.0,
+          "max": 100.0,
+          "disable_when": "{ density_rescale_enable == 0 }"
+        },
+        {
+          "name": "density_remap_input_max",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Clamp the remapped input to this max value",
+          "min": -100.0,
+          "max": 100.0,
+          "disable_when": "{ density_rescale_enable == 0 }"
+        },
+        {
+          "name": "density_remap_output_min",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Clamp the remapped output to this min value",
+          "min": -100.0,
+          "max": 100.0,
+          "disable_when": "{ density_rescale_enable == 0 }"
+        },
+        {
+          "name": "density_remap_output_max",
+          "type": "Float",
+          "default": 1.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Clamp the remapped output to this max value",
+          "min": -100.0,
+          "max": 100.0,
+          "disable_when": "{ density_rescale_enable == 0 }"
+        },
+        {
+          "name": "density_rescale_enable",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Enable density rescaling"
+        },
+        {
+          "name": "density_remap_inputs",
+          "type": "FloatVector",
+          "default": [0.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "List of input remap curve values",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "positions"
+          }
+        },
+        {
+          "name": "density_remap_outputs",
+          "type": "FloatVector",
+          "default": [0.0, 1.0],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "List of output remap curve values",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "values"
+          }
+        },
+        {
+          "name": "density_remap_interpolation_types",
+          "type": "IntVector",
+          "default": [1, 1],
+          "linkable": false,
+          "port_only": false,
+          "array": true,
+          "group": "Properties",
+          "comment": "List of density remap interpolation types",
+          "structure": {
+            "type": "ramp_float",
+            "name": "ramp",
+            "path": "interpolation_types"
+          }
+        },
+        {
+          "name": "vdb_interpolation_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "point",
+              "value": 0
+            },
+            {
+              "name": "box",
+              "value": 1
+            },
+            {
+              "name": "quadratic",
+              "value": 2
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The type of interpolation to use when sampling the filter"
+        },
+        {
+          "name": "blur_value",
+          "type": "Float",
+          "default": 0.0,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The blur radius",
+          "min": 0.0,
+          "max": 1000.0
+        },
+        {
+          "name": "blur_type",
+          "type": "Int",
+          "default": 0,
+          "enum": [
+            {
+              "name": "gaussian",
+              "value": 0
+            },
+            {
+              "name": "circular",
+              "value": 1
+            }
+          ],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "The type of blur to apply"
+        },
+        {
+          "name": "color_tint",
+          "type": "Rgb",
+          "default": [0.0, 0.0, 0.0],
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Tints the light filter.  Lower density increases the shift toward the tint color."
+        },
+        {
+          "name": "invert_density",
+          "type": "Bool",
+          "default": false,
+          "linkable": false,
+          "port_only": false,
+          "array": false,
+          "group": "Properties",
+          "comment": "Invert the density with density = 1 - density"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "type": "SceneObject*",
+          "interface": "LightFilter",
+          "array": false
+        }
+      ]
+    }
+  ]
+}

@@ -744,6 +744,14 @@ bool setNetworkGroupCollapsed(const NodePtr& node,
                               const std::string& page,
                               bool collapsed);
 
+/**
+ * @brief The knob a network node holds for attribute, created on holder with the attribute's
+ * label, defaults and range and named after the attribute (or its ramp), on no page yet. Null for
+ * an attribute that is a port only.
+ **/
+KnobIPtr createNetworkAttributeKnob(EffectInstance* holder,
+                                    const NetworkAttribute& attribute);
+
 std::string networkJoinPorts(const std::vector<std::string>& ports);
 
 std::vector<std::string> networkSplitPorts(const std::string& text);

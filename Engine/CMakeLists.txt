@@ -199,7 +199,8 @@ qt_add_resources(NatronEngine AiModelManifest
 )
 # The renderers' shader manifests and page layouts Nodes/Scene/Shaders/ShaderManifest reads, as
 # :/Shaders/<renderer>.json and :/Shaders/<renderer>_layout.json, and the table
-# Nodes/Scene/Shaders/PreviewTranslation reads, as :/Shaders/preview_map.json.
+# Nodes/Scene/Shaders/PreviewTranslation reads, as :/Shaders/preview_map.json, and the MoonRay light
+# filters Nodes/Scene/USDLightFilter reads, as :/Shaders/moonray_lightfilters.json.
 set(NatronEngine_SHADER_MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/Shaders/manifest")
 qt_add_resources(NatronEngine ShaderManifest
     PREFIX "/Shaders"
@@ -209,6 +210,7 @@ qt_add_resources(NatronEngine ShaderManifest
         "${NatronEngine_SHADER_MANIFEST_DIR}/cycles_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/moonray.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/moonray_layout.json"
+        "${NatronEngine_SHADER_MANIFEST_DIR}/moonray_lightfilters.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_layout.json"
         "${NatronEngine_SHADER_MANIFEST_DIR}/preview_map.json"

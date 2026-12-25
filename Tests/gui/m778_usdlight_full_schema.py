@@ -79,7 +79,7 @@ TYPE_KNOBS = {
 }
 EVERY_TYPE_KNOBS = ["color", "intensity", "exposure", "normalize", "diffuse", "specular", "enableColorTemperature",
                     "visibleInRender", "caustics", "shapeGroup", "colorTemperatureGroup", "contributionGroup", "transformGroup",
-                    "shadow"]
+                    "shadow", "filters"]
 TABS = ("Controls", "Shaping And Shadow")
 OPEN_GROUPS = ("shapeGroup", "colorTemperatureGroup", "transformGroup", "shaping", "shadow")
 CLOSED_GROUPS = ("contributionGroup",)

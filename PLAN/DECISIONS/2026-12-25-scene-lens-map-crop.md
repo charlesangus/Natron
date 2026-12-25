@@ -1,0 +1,3 @@
+# Scene lens maps follow the Crop knob (user, 2026-12-25)
+
+F34 - Scene Lens Distortion review, PR #819, finding 7. When a projection goes through a camera lens, the baked lens map used to crop to the plate's format whatever Crop was set to. The user chose to have the Crop knob decide instead. With Crop off, the bake covers the plate's full region of definition, so overscan shows through the lens, and Crop means the same thing with and without a lens. Lens-map edge alpha changes in Storm, Cycles, MoonRay, USDWrite and USDProjectUV. Their goldens are re-recorded, and the fix ships on the Feature branch before UAT.

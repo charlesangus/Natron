@@ -37,7 +37,7 @@ Solves key **Translate** and **Rotate**, and **Uniform Scale** when **Solve Scal
 
 ## In the viewer
 
-While the node's settings panel is open and the viewer shows the 3D view, the view looks through the node's camera, in Geometry mode the Camera input's camera and in Camera mode the solved one, draws the scene as wireframe and shows the Plate input behind it. The pins draw over the plate: a filled marker where a pin is keyed at the current frame, a cross where its point projects, and a line between the two. A pin the solve cannot use is red.
+While the node's settings panel is open and the viewer shows the 3D view, the view looks through the node's camera, in Geometry mode the Camera input's camera and in Camera mode the solved one, draws the scene as wireframe and shows the Plate input behind it. The plate's alpha is respected, so its transparent areas show the view's background; a plate with no alpha channel, such as an RGB image, is drawn fully opaque. The pins draw over the plate: a filled marker where a pin is keyed at the current frame, a cross where its point projects, and a line between the two. A pin the solve cannot use is red.
 
 - A click on the surface adds a pin keyed where it was clicked.
 - A drag of a pin keys it where it is dropped, and solves the frame as it goes.

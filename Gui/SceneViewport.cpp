@@ -620,8 +620,10 @@ const char* const kPlateVertexShader = "#version 400 compatibility\n"
 
 /**
  * @brief The pass that draws the plate behind what is rendered: its unpremultiplied colour graded
- * as gradeFragmentShader() grades a rendered pixel, so that the plate shows as the 2D viewer shows
- * it, and premultiplied by its alpha at the opacity for the blend over the background.
+ * as gradeFragmentShader() grades a rendered pixel, so that the plate's colour shows as the 2D viewer
+ * shows it, and premultiplied by its alpha at the opacity for the blend over the background. The
+ * texture of an image without an alpha channel has one the upload made up, so useAlpha 0 covers
+ * fully at the opacity instead.
  **/
 std::string
 plateFragmentShader(const std::string& displayFunction)
@@ -631,13 +633,14 @@ plateFragmentShader(const std::string& displayFunction)
                          "uniform float gain;\n"
                          "uniform float gamma;\n"
                          "uniform float opacity;\n"
+                         "uniform int useAlpha;\n"
                          "in vec2 uv;\n"
                          "\n";
     source += gradeFunctions(displayFunction);
     source += "\n"
               "void main() {\n"
               "    vec4 c = finiteOnly(texture(plate, uv));\n"
-              "    float a = clamp(c.a, 0.0, 1.0) * opacity;\n"
+              "    float a = ((useAlpha != 0) ? clamp(c.a, 0.0, 1.0) : 1.0) * opacity;\n"
               "    if (a <= 0.0) {\n"
               "        discard;\n"
               "    }\n"
@@ -1968,6 +1971,7 @@ struct SceneViewportRenderer::Implementation {
         std::array<float, 4> texture {};
         float opacity = 0.f;
         float gain = 1.f;
+        bool hasAlpha = true;
 
         bool operator==(const PlateDraw& other) const = default;
     };
@@ -3017,6 +3021,7 @@ struct SceneViewportRenderer::Implementation {
                          float(double(shown.y2 - image.window.y1) / double(image.window.height())) };
         draw.opacity = float(std::min(image.opacity, 1.));
         draw.gain = float(displayTransform.gain);
+        draw.hasAlpha = image.hasAlpha;
         draw.buffer = image.buffer;
 
         return draw;
@@ -4387,6 +4392,7 @@ struct SceneViewportRenderer::Implementation {
         glUniform1f(glGetUniformLocation(plateProgram, "gain"), draw.gain);
         glUniform1f(glGetUniformLocation(plateProgram, "gamma"), (GLfloat)gamma);
         glUniform1f(glGetUniformLocation(plateProgram, "opacity"), draw.opacity);
+        glUniform1i(glGetUniformLocation(plateProgram, "useAlpha"), draw.hasAlpha ? 1 : 0);
         bindDisplayTransform(plateProgram);
 
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -14386,6 +14392,7 @@ struct SceneViewport::Implementation {
         RectI format;
         RectI window;
         double pixelAspect = 1.;
+        bool hasAlpha = true;
         double frame = 0.;
     };
     static PlateFetch fetchPlate(const NodeWPtr& weakSource,
@@ -14399,13 +14406,14 @@ struct SceneViewport::Implementation {
      * The plate's image as last fetched. buffer is empty when there is no plate: no source, not
      * looking through a camera, or no image at the frame. The buffer holds window, in the source's
      * full-scale pixels, and format is the part the film window fits: the source's format, whose
-     * pixels are pixelAspect wide.
+     * pixels are pixelAspect wide. hasAlpha is false when the source's image has no alpha channel.
      **/
     struct Plate {
         LiveTextureBufferConstPtr buffer;
         RectI format;
         RectI window;
         double pixelAspect = 1.;
+        bool hasAlpha = true;
         double opacity = 1.;
         // The source's fully qualified name and the live texture URI buffer is stored under.
         std::string sourceName;
@@ -16416,6 +16424,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 plate.format = fetch.format;
                 plate.window = fetch.window;
                 plate.pixelAspect = fetch.pixelAspect;
+                plate.hasAlpha = fetch.hasAlpha;
                 plate.sourceName = fetch.sourceName;
                 plate.uri = fetch.uri;
                 ++_imp->plateFetchCount;
@@ -27590,6 +27599,12 @@ SceneViewport::Implementation::fetchPlate(const NodeWPtr& weakSource,
         if (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) {
             fetch.pixelAspect = metadata->getPixelAspectRatio(-1);
         }
+        if (metadata && (metadata->getComponentsType(-1) == eImageComponentsTypeColor)) {
+            // The buffer is RGBA whatever the image held, so its channels are read from what the
+            // source stores: the storage count when it renders wider than its clip advertises.
+            const int nComps = (metadata->getOutputStorageNComps() > 0) ? metadata->getOutputStorageNComps() : metadata->getNComps(-1);
+            fetch.hasAlpha = (nComps <= 0) || (nComps >= 4);
+        }
     }
 
     return fetch;
@@ -27605,6 +27620,7 @@ SceneViewport::publishPlate()
     image.window = plate.window;
     image.pixelAspect = plate.pixelAspect;
     image.opacity = plate.opacity;
+    image.hasAlpha = plate.hasAlpha;
     _imp->renderer.setPlate(image);
     setProperty("natronPlateSource", QString::fromStdString(plate.buffer ? plate.sourceName : std::string()));
     setProperty("natronPlateWidth", plate.buffer ? plate.buffer->getWidth() : 0);
@@ -27612,6 +27628,7 @@ SceneViewport::publishPlate()
     setProperty("natronPlateFormat", QVariantList { plate.format.x1, plate.format.y1, plate.format.x2, plate.format.y2 });
     setProperty("natronPlatePixelAspect", plate.pixelAspect);
     setProperty("natronPlateOpacity", plate.opacity);
+    setProperty("natronPlateHasAlpha", plate.buffer && plate.hasAlpha);
     setProperty("natronPlateFrame", plate.frame);
     setProperty("natronPlateFetches", QVariant::fromValue<qulonglong>(_imp->plateFetchCount));
 }

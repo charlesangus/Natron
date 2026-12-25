@@ -6,7 +6,9 @@ the camera by a USDXformPrim) into a USDMerge into Viewer1 input 2. The script c
 plate button, input choice and opacity slider, the plate's pixels in a screen grab, the knob-to-button
 binding, the film offset moving the scene and not the plate, the top bar's width, and the plate
 following the frame while an animated Constant, through a wide Blur, is stepped through frames
-faster than a plate fetch finishes, as playback does.
+faster than a plate fetch finishes, as playback does. Last, the plate's alpha: the Constant with its
+colour's alpha at 0 draws no plate, and the same Constant through a RemoveLayers that drops alpha, an
+RGB image, draws a fully red plate.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m739-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -412,6 +414,51 @@ try:
         color.removeAnimation(1)
         pyviewer.seek(1)
         yield settle()
+
+        color.set(1.0, 0.0, 0.0, 1.0)
+        yield settle()
+        check(prop("natronPlateHasAlpha") is True,
+              "the RGBA Constant plate is drawn by its alpha (%r)" % (prop("natronPlateHasAlpha"),))
+        fetches_before = int(prop("natronPlateFetches") or 0)
+        color.set(1.0, 0.0, 0.0, 0.0)
+        ok = yield ("until", lambda: int(prop("natronPlateFetches") or 0) > fetches_before, POLL_TIMEOUT_S)
+        check(ok, "the plate is fetched again after the Constant's alpha goes to 0")
+        yield settle()
+        yield settle()
+        image = crop()
+        box = red_box(image) if image is not None else None
+        check(image is not None and box is None,
+              "a Constant plate with alpha 0 draws no plate pixels (red region %r)" % (box,))
+        shot("m739-plate-alpha-zero.png")
+
+        remove = make("RemoveLayers", 0, 240)
+        _held.append(remove)
+        layers = param(remove, "layers")
+        layers.setLayer("alpha")
+        require(remove.connectInput(0, constant), "connect the alpha 0 Constant into a RemoveLayers")
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, remove), "connect the RemoveLayers (RGB) to Viewer input 1")
+        key(Qt.Key_2)
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the scene is shown with the RGB plate")
+        yield from look_through_again("with the RGB plate")
+        ok = yield ("until", lambda: prop("natronPlateSource") == remove.getScriptName()
+                    and (prop("natronPlateWidth") or 0) > 0, POLL_TIMEOUT_S)
+        check(ok, "the plate is fetched from the RemoveLayers (%r)" % (prop("natronPlateSource"),))
+        check(prop("natronPlateHasAlpha") is False,
+              "a plate without an alpha channel is drawn opaque (%r)" % (prop("natronPlateHasAlpha"),))
+        yield settle()
+        yield settle()
+        image = crop()
+        box = red_box(image) if image is not None else None
+        check(box is not None, "an RGB plate draws red although its source's alpha was 0")
+        if box is not None:
+            x1, y1, _, _ = box
+            corner = image.pixelColor(x1 + CORNER_INSET, y1 + CORNER_INSET)
+            check(is_red(corner) and (not full_red or corner.red() >= 0.85 * full_red),
+                  "the RGB plate's corner is fully red (%d, %d, %d; full %r)"
+                  % (corner.red(), corner.green(), corner.blue(), full_red))
+        shot("m739-plate-rgb.png")
 
         pick("Free Camera")
         ok = yield ("until", lambda: not prop("natronSceneLookThrough"), POLL_TIMEOUT_S)

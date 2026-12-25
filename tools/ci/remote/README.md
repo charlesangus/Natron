@@ -134,8 +134,10 @@ download. The script prints the run URL, the `AppImage:` path and, with
 succeeded and, if requested, the AppImage was downloaded; otherwise it exits
 with the run's failure status (or 1).
 
-A push to `main` also triggers the workflow as a `fast` build with no tests
-and no AppImage. It only keeps the ccache warm for branch runs.
+The workflow also runs once a day on `main` as a `fast` build with no tests
+and no AppImage. It only keeps the ccache warm for branch runs. Only runs on
+`main` save an `actions/cache` ccache entry; branch runs restore it and share
+their own objects through the remote ccache below.
 
 ## Polling and the shared run watcher
 

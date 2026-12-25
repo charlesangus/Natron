@@ -2,9 +2,6 @@ name: Lint
 
 on:
   workflow_dispatch: {}
-  push:
-    branches:
-    - main
   pull_request:
     branches:
     - main
@@ -59,20 +56,8 @@ jobs:
                 base_rev="$base_sha"
               fi
               ;;
-            push)
-              before_sha="${{ github.event.before }}"
-              if [ -n "$before_sha" ] && [ "$before_sha" != "0000000000000000000000000000000000000000" ] \
-                 && git cat-file -e "${before_sha}^{commit}" 2>/dev/null; then
-                base_rev="$before_sha"
-              elif git rev-parse --verify --quiet "${{ github.sha }}~1" >/dev/null 2>&1; then
-                base_rev="${{ github.sha }}~1"
-              else
-                # Root commit with no parent: diff against the empty tree.
-                base_rev="$(git hash-object -t tree /dev/null)"
-              fi
-              ;;
             workflow_dispatch)
-              # Manual runs have no PR/push base to key off of; diff against
+              # Manual runs have no PR base to key off of; diff against
               # the merge-base with main so the gate is exercisable by hand
               # from a branch that isn't targeting main yet.
               git fetch --no-tags --quiet origin main

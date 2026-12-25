@@ -1,4 +1,10 @@
 ## Pending
+- type: test-failure
+  date: 2026-12-25
+  refs: M737
+  from: natron-executor-1
+  body: M737 - UV Pins And Interactive Flatten gate 4 (run 51726849790, 9cc52f5d0c, release): Tests/gui/m737_uv_pins.py failed 1 of 130, in the new Escape section: "the press on an unpinned vertex wrote a pin". ctest 1710/0 and m736_uv_edit 85/0 passed. Being fixed in the lane.
+
 
 - type: test-failure
   date: 2026-12-25

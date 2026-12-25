@@ -1,4 +1,10 @@
 ## Pending
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M902, M916
+  from: natron-executor-2
+  body: Gate run 51694669734 (M902 - Anchor Navigation And History, fast). `Tests/gui/m902_anchor_navigation.py` scored 159/162. The three section 8 "jump frames the anchor, its Dot and the stop tile" checks fail. A fixer is diagnosing whether the code or the test is wrong, in the M902 lane. Separately, LiveTextureUdimTest passed only on retry, ctest shard 1 (flake, M916).
 - type: test-failure
   date: 2026-12-24
   refs: M737

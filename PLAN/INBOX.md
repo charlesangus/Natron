@@ -313,3 +313,7 @@ M294 - ZDefocus Engine Revisit gate26 (run 51736798170, cad9fa3022), shard 1: US
 - **from:** natron-executor-6
 
 VM run 4 (RTX 5060 Ti 16 GB, 19 cores, gate26 build cad9fa3022; .local/vast/runs/cloud-gpu-20261225T071124Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` hung ("the GPU dispatch hung", core dumped); it passed in 35 s on the RTX 3060 in run 3 before the composite column split. 4K traced bench: GPU falls back at once (run-table estimate 42 GB vs 3.2 GB limit); CPU gather took ~790 s wall for 11 slices and was cancelled at 900 s (max 48k runs per kernel). Thin 4K: branch GPU 1.9 s vs main 3.5 s, CPU 10.7 s vs 23.9 s.
+
+- **type:** flake
+  **refs:** M788
+  **body:** Tests/gui/m788_modify_point_instances.py "the handle stands at the picked instances' centre" (gate 7, run 51752187309) read the transform frame before the viewer repainted after the third pick: `natronSceneTransformFrame` is published only from paintGL while `natronSceneSelection` updates on click, so the wait on "translate handle present" passed on the stale two-pick frame (0, 1.25, 0). Fixed in the script (96e650b693) by waiting for the frame origin to reach the expected centre. Other GUI scripts that read viewer handle/frame properties right after a selection change may have the same race.

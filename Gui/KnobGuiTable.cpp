@@ -189,7 +189,27 @@ KnobTableItemDelegate::createEditor(QWidget* parent,
     const KnobTablePtr knob = _knob.lock();
     const std::vector<ChoiceOption> choices = knob ? knob->getColumnChoices(index.column()) : std::vector<ChoiceOption>();
     if (choices.empty()) {
-        return QStyledItemDelegate::createEditor(parent, option, index);
+        const std::vector<ChoiceOption> suggestions = knob ? knob->getColumnSuggestions(index.column()) : std::vector<ChoiceOption>();
+        if (suggestions.empty()) {
+            return QStyledItemDelegate::createEditor(parent, option, index);
+        }
+        QComboBox* combo = new QComboBox(parent);
+        combo->setFrame(false);
+        combo->setEditable(true);
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        for (const ChoiceOption& suggestion : suggestions) {
+            combo->addItem(QString::fromUtf8(suggestion.id.c_str()), QString::fromUtf8(suggestion.id.c_str()));
+            if (!suggestion.tooltip.empty()) {
+                combo->setItemData(combo->count() - 1, QString::fromUtf8(suggestion.tooltip.c_str()), Qt::ToolTipRole);
+            }
+        }
+        KnobTableItemDelegate* self = const_cast<KnobTableItemDelegate*>(this);
+        QObject::connect(combo, &QComboBox::activated, self, [self, combo](int) {
+            Q_EMIT self->commitData(combo);
+            Q_EMIT self->closeEditor(combo);
+        });
+
+        return combo;
     }
     QComboBox* combo = new QComboBox(parent);
     combo->setFrame(false);
@@ -219,6 +239,11 @@ KnobTableItemDelegate::setEditorData(QWidget* editor,
 
         return;
     }
+    if (combo->isEditable()) {
+        combo->setEditText(index.data(Qt::EditRole).toString());
+
+        return;
+    }
     const int current = combo->findData(index.data(Qt::EditRole).toString());
     if (current >= 0) {
         combo->setCurrentIndex(current);
@@ -233,6 +258,11 @@ KnobTableItemDelegate::setModelData(QWidget* editor,
     QComboBox* combo = qobject_cast<QComboBox*>(editor);
     if (!combo) {
         QStyledItemDelegate::setModelData(editor, model, index);
+
+        return;
+    }
+    if (combo->isEditable()) {
+        model->setData(index, combo->currentText(), Qt::EditRole);
 
         return;
     }

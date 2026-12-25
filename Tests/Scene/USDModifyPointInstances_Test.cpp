@@ -349,6 +349,18 @@ TEST_F(USDModifyPointInstancesTest, KnobsHaveTheirDefaults)
     const std::shared_ptr<KnobRowTable> properties = knobOf<KnobRowTable>(node, kUSDModifyPointInstancesParamProperties);
     ASSERT_TRUE(properties != nullptr);
     EXPECT_EQ("Properties", properties->getLabel());
+    const std::vector<std::string> tags = { "enable", "name", "type", "modifyUsing", "useSnippet", "snippet", "value" };
+    ASSERT_EQ((int)tags.size(), properties->getColumnsCount());
+    for (int col = 0; col < (int)tags.size(); ++col) {
+        EXPECT_EQ(tags[col], properties->getColumnTag(col)) << col;
+    }
+    std::vector<std::string> types;
+    for (const ChoiceOption& option : properties->getColumnChoices(2)) {
+        types.push_back(option.id);
+    }
+    for (const char* type : { "half", "uint", "uint64", "uchar", "matrix2d", "matrix3d", "matrix4d", "quatd", "asset" }) {
+        EXPECT_TRUE(std::find(types.begin(), types.end(), type) != types.end()) << type;
+    }
 
     // Recorded Edits uses none of the uniform transform controls; Prune waits for Hide or Delete.
     EXPECT_FALSE(isEnabled(node, kUSDModifyPointInstancesParamTranslate));
@@ -443,7 +455,7 @@ TEST_F(USDModifyPointInstancesTest, PropertyRowSetsAPrimvarOnTheSelection)
     const std::shared_ptr<KnobRowTable> properties = knobOf<KnobRowTable>(node, kUSDModifyPointInstancesParamProperties);
     ASSERT_TRUE(properties != nullptr);
     std::list<std::vector<std::string>> table;
-    table.push_back({ "on", "Cd", "color3f", "global", "off", "1 0 0" });
+    table.push_back({ "on", "Cd", "color3f", "global", "off", "", "1 0 0" });
     properties->setTable(table);
 
     const PXR_NS::UsdStageRefPtr stage = composed(node);
@@ -458,6 +470,84 @@ TEST_F(USDModifyPointInstancesTest, PropertyRowSetsAPrimvarOnTheSelection)
         const float expected = ((i == 2) || (i == 7)) ? 1.f : 0.f;
         EXPECT_FLOAT_EQ(expected, colours[i][0]) << i;
         EXPECT_FLOAT_EQ(0.f, colours[i][1]) << i;
+    }
+}
+
+TEST_F(USDModifyPointInstancesTest, HalfAndMatrixPropertyRowsAuthorTheirTypes)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/many<2 7>");
+    setChoice(node, kUSDModifyPointInstancesParamModifyUsing, "uniformValues");
+    const std::shared_ptr<KnobRowTable> properties = knobOf<KnobRowTable>(node, kUSDModifyPointInstancesParamProperties);
+    ASSERT_TRUE(properties != nullptr);
+    std::list<std::vector<std::string>> table;
+    table.push_back({ "on", "weight", "half", "global", "off", "", "0.5" });
+    table.push_back({ "on", "frame", "matrix4d", "global", "off", "", "1 0 0 0 0 1 0 0 0 0 1 0 3 4 5 1" });
+    properties->setTable(table);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NE((int)eMessageTypeError, messageOf(node).first) << messageOf(node).second;
+    const PXR_NS::UsdGeomPrimvarsAPI primvars(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/many")));
+
+    const PXR_NS::UsdGeomPrimvar weight = primvars.GetPrimvar(PXR_NS::TfToken("weight"));
+    ASSERT_TRUE(bool(weight));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->HalfArray, weight.GetTypeName());
+    PXR_NS::VtHalfArray weights;
+    ASSERT_TRUE(weight.Get(&weights, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(10u, weights.size());
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const float expected = ((i == 2) || (i == 7)) ? 0.5f : 0.f;
+        EXPECT_FLOAT_EQ(expected, static_cast<float>(weights[i])) << i;
+    }
+
+    const PXR_NS::UsdGeomPrimvar frame = primvars.GetPrimvar(PXR_NS::TfToken("frame"));
+    ASSERT_TRUE(bool(frame));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Matrix4dArray, frame.GetTypeName());
+    PXR_NS::VtMatrix4dArray frames;
+    ASSERT_TRUE(frame.Get(&frames, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(10u, frames.size());
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const bool selected = (i == 2) || (i == 7);
+        EXPECT_DOUBLE_EQ(selected ? 3. : 0., frames[i][3][0]) << i;
+        EXPECT_DOUBLE_EQ(selected ? 4. : 0., frames[i][3][1]) << i;
+        EXPECT_DOUBLE_EQ(selected ? 5. : 0., frames[i][3][2]) << i;
+        EXPECT_DOUBLE_EQ(1., frames[i][0][0]) << i;
+        EXPECT_DOUBLE_EQ(1., frames[i][3][3]) << i;
+    }
+}
+
+TEST_F(USDModifyPointInstancesTest, EachPropertyRowRunsItsOwnSnippet)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDModifyPointInstancesParamInstances, "/World/inst");
+    setChoice(node, kUSDModifyPointInstancesParamModifyUsing, "uniformValues");
+    const std::shared_ptr<KnobRowTable> properties = knobOf<KnobRowTable>(node, kUSDModifyPointInstancesParamProperties);
+    ASSERT_TRUE(properties != nullptr);
+    std::list<std::vector<std::string>> table;
+    table.push_back({ "on", "doubled", "float", "global", "on", "@value = @id * 2;", "0" });
+    table.push_back({ "on", "fixed", "float", "global", "off", "@value = 99;", "3" });
+    properties->setTable(table);
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NE((int)eMessageTypeError, messageOf(node).first) << messageOf(node).second;
+    const PXR_NS::UsdGeomPrimvarsAPI primvars(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst")));
+    PXR_NS::VtFloatArray doubled;
+    PXR_NS::VtFloatArray fixed;
+    const PXR_NS::UsdGeomPrimvar doubledPrimvar = primvars.GetPrimvar(PXR_NS::TfToken("doubled"));
+    const PXR_NS::UsdGeomPrimvar fixedPrimvar = primvars.GetPrimvar(PXR_NS::TfToken("fixed"));
+    ASSERT_TRUE(bool(doubledPrimvar));
+    ASSERT_TRUE(bool(fixedPrimvar));
+    ASSERT_TRUE(doubledPrimvar.Get(&doubled, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(fixedPrimvar.Get(&fixed, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(5u, doubled.size());
+    ASSERT_EQ(5u, fixed.size());
+    for (std::size_t i = 0; i < 5; ++i) {
+        EXPECT_FLOAT_EQ(2.f * (float)(5 + i), doubled[i]) << i;
+        EXPECT_FLOAT_EQ(3.f, fixed[i]) << i;
     }
 }
 

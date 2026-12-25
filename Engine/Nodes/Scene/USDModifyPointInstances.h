@@ -81,9 +81,12 @@
 #define kUSDModifyPointInstancesPropertyType "type"
 #define kUSDModifyPointInstancesPropertyModifyUsing "modifyUsing"
 #define kUSDModifyPointInstancesPropertyUseSnippet "useSnippet"
+#define kUSDModifyPointInstancesPropertySnippet "snippet"
 #define kUSDModifyPointInstancesPropertyValue "value"
 
 NATRON_NAMESPACE_ENTER
+
+class SceneMenuJob;
 
 /**
  * @brief Changes the transforms and per-instance properties of chosen instances of point
@@ -261,7 +264,10 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -282,6 +288,22 @@ private:
     void runPivotAction(PivotActionEnum action);
     void fillPropertiesFromInstancer();
     void fillPropertiesFromGeometry();
+
+    // Queues refreshPropertyMenu() to the main thread, once for any number of calls before it runs.
+    void schedulePropertyMenuRefresh();
+
+    /**
+     * @brief Lists, on a worker, the per-instance attributes of the instancers Instances and
+     * Instancer select on the Scene input, for the menu of the Properties table's Name cells.
+     * Main thread.
+     **/
+    std::shared_ptr<SceneMenuJob> refreshPropertyMenu();
+
+    /**
+     * @brief Sets the Type of each Properties row whose Name changed since the last call to the
+     * type of the attribute the menu lists under that name. Main thread.
+     **/
+    void syncPickedPropertyTypes();
 
     // Everything the node keeps between cooks; defined in USDModifyPointInstances.cpp.
     struct Implementation;

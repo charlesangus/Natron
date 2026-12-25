@@ -26,6 +26,7 @@
 #include "USDModifyPointInstances.h"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <list>
@@ -37,6 +38,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <QMetaObject>
 
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
@@ -74,12 +77,24 @@ enum PropertyColumnEnum {
     ePropertyColumnType,
     ePropertyColumnModifyUsing,
     ePropertyColumnUseSnippet,
+    ePropertyColumnSnippet,
     ePropertyColumnValue,
     ePropertyColumnCount
 };
 
 const char* const kModifyUsingIds[] = { "recordedEdits", "externalGeometry", "uniformValues", "snippet" };
 const char* const kTransformOrderIds[] = { "srt", "str", "rst", "rts", "tsr", "trs" };
+
+// The Sdf value types the Properties table's Type column offers: every one a per-instance array can hold.
+const char* const kPropertyTypes[] = {
+    "bool", "uchar", "int", "uint", "int64", "uint64", "half", "float", "double",
+    "int2", "int3", "int4", "half2", "half3", "half4", "float2", "float3", "float4", "double2", "double3", "double4",
+    "point3h", "point3f", "point3d", "vector3h", "vector3f", "vector3d", "normal3h", "normal3f", "normal3d",
+    "color3h", "color3f", "color3d", "color4h", "color4f", "color4d",
+    "texCoord2h", "texCoord2f", "texCoord2d", "texCoord3h", "texCoord3f", "texCoord3d",
+    "quath", "quatf", "quatd", "matrix2d", "matrix3d", "matrix4d", "frame4d",
+    "string", "token", "asset"
+};
 
 bool
 shouldCheckAbort(std::size_t i)
@@ -570,6 +585,7 @@ struct PropertyRow {
     PXR_NS::SdfValueTypeName typeName;
     USDModifyPointInstances::ModifyUsingEnum mode = USDModifyPointInstances::eModifyUsingUniformValues;
     bool useSnippet = false;
+    std::string snippet;
     std::string value;
     std::shared_ptr<GeoKernelCook> cook;
     std::shared_ptr<const GeoKernelCook::Compiled> program;
@@ -634,6 +650,13 @@ struct USDModifyPointInstances::Implementation {
 
     mutable std::mutex planMutex;
     ModifyPlanPtr lastPlan;
+
+    std::atomic<bool> propertyMenuRefreshPending { false };
+    SceneMenuRefresh propertyMenuRefresh;
+    // The Sdf type of each attribute the Name menu lists, by attribute name (primvars:Cd).
+    std::map<std::string, std::string> menuTypes;
+    // The Names of the Properties rows as syncPickedPropertyTypes() last saw them.
+    std::vector<std::string> rowNames;
 
     // The instances Instances and Instancer select on the Scene input at frame, for the buttons.
     struct SelectedInstancer {
@@ -743,6 +766,7 @@ USDModifyPointInstances::USDModifyPointInstances(NodePtr node)
     : NativeEffectBase(node)
     , _imp(new Implementation)
 {
+    _imp->propertyMenuRefresh.setRerun([this]() { return refreshPropertyMenu(); });
 }
 
 USDModifyPointInstances::~USDModifyPointInstances()
@@ -1327,8 +1351,7 @@ USDModifyPointInstances::initializeKnobs()
         KnobRowTablePtr knob = createKnob<KnobRowTable>(tr("Properties").toStdString());
         const std::vector<ChoiceOption> onOff = { ChoiceOption("on", tr("On").toStdString(), ""), ChoiceOption("off", tr("Off").toStdString(), "") };
         std::vector<ChoiceOption> types;
-        for (const char* type : { "float", "double", "int", "int64", "bool", "float2", "float3", "float4", "double3", "color3f", "color4f",
-                                  "vector3f", "normal3f", "point3f", "quatf", "string", "token" }) {
+        for (const char* type : kPropertyTypes) {
             types.push_back(ChoiceOption(type, type, ""));
         }
         knob->setColumns({ KnobRowTable::Column("Enable", kUSDModifyPointInstancesPropertyEnable, "on", onOff),
@@ -1336,14 +1359,16 @@ USDModifyPointInstances::initializeKnobs()
                            KnobRowTable::Column("Type", kUSDModifyPointInstancesPropertyType, "float", types),
                            KnobRowTable::Column("Modify Using", kUSDModifyPointInstancesPropertyModifyUsing, "global", tabModes),
                            KnobRowTable::Column("Use Snippet", kUSDModifyPointInstancesPropertyUseSnippet, "off", onOff),
+                           KnobRowTable::Column("Snippet", kUSDModifyPointInstancesPropertySnippet, ""),
                            KnobRowTable::Column("Value", kUSDModifyPointInstancesPropertyValue, "0") });
         knob->setName(kUSDModifyPointInstancesParamProperties);
         knob->setHintToolTip(tr("Per-instance attributes to set. Name is the attribute: a bare name such as Cd is the primvar "
-                                "primvars:Cd. Type is used when the attribute is new. With Uniform Values, Value is the value, "
-                                "numbers separated by spaces (one number fills every component), or with Use Snippet a snippet "
-                                "that writes @value (v@value for three components). With External Geometry the point attribute "
-                                "of the same name is used (Cd for primvars:Cd, v for velocities). With Snippet the Snippet's "
-                                "value of the attribute is used."));
+                                "primvars:Cd. Its menu lists the per-instance attributes of the selected instancers; picking "
+                                "one sets Type to that attribute's type. Type is used when the attribute is new. With Uniform "
+                                "Values, Value is the value, numbers separated by spaces (one number fills every component), or "
+                                "with Use Snippet the row's Snippet, run once per instance, writes @value (v@value for three "
+                                "components). With External Geometry the point attribute of the same name is used (Cd for "
+                                "primvars:Cd, v for velocities). With Snippet the Snippet's value of the attribute is used."));
         page->addKnob(knob);
         _properties = knob;
     }
@@ -1435,10 +1460,192 @@ USDModifyPointInstances::refreshEnabledKnobs()
 } // USDModifyPointInstances::refreshEnabledKnobs
 
 void
+USDModifyPointInstances::quitBackgroundWork(bool blocking)
+{
+    _imp->propertyMenuRefresh.quit(blocking);
+}
+
+void
 USDModifyPointInstances::onKnobsLoaded()
 {
+    NativeEffectBase::onKnobsLoaded();
+    _imp->rowNames.clear();
+    if (KnobRowTablePtr properties = _properties.lock()) {
+        std::list<std::vector<std::string>> table;
+        properties->getTable(&table);
+        for (const std::vector<std::string>& row : table) {
+            _imp->rowNames.push_back((row.size() > (std::size_t)ePropertyColumnName) ? trimmed(row[ePropertyColumnName]) : std::string());
+        }
+    }
     refreshEnabledKnobs();
+    schedulePropertyMenuRefresh();
 }
+
+void
+USDModifyPointInstances::onInputChanged(int inputNo)
+{
+    NativeEffectBase::onInputChanged(inputNo);
+    schedulePropertyMenuRefresh();
+}
+
+void
+USDModifyPointInstances::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    schedulePropertyMenuRefresh();
+}
+
+void
+USDModifyPointInstances::schedulePropertyMenuRefresh()
+{
+    if (_imp->propertyMenuRefreshPending.exchange(true)) {
+        return;
+    }
+    // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
+    QMetaObject::invokeMethod(this, [this]() {
+        _imp->propertyMenuRefreshPending = false;
+        refreshPropertyMenu(); }, Qt::QueuedConnection);
+}
+
+std::shared_ptr<SceneMenuJob>
+USDModifyPointInstances::refreshPropertyMenu()
+{
+    bool noViewer = false;
+    const SceneEvaluationContext context = _imp->propertyMenuRefresh.getContext(this, &noViewer);
+    std::string pattern;
+    std::vector<InstanceSelector::Entry> bracketed;
+    std::string ignored;
+    std::vector<std::string> expressions;
+    std::vector<std::string> literals;
+    if (InstanceSelector::split(_instances.getExpression(), &pattern, &bracketed, &ignored)) {
+        expressions.push_back(pattern);
+        for (const InstanceSelector::Entry& entry : bracketed) {
+            literals.push_back(entry.path);
+        }
+    }
+    expressions.push_back(_instancer.getExpression());
+    double frame = getCurrentTime();
+    KnobBoolPtr useImportFrame = _useImportFrame.lock();
+    KnobDoublePtr importFrame = _importFrame.lock();
+    if (useImportFrame && importFrame && useImportFrame->getValue()) {
+        frame = importFrame->getValue();
+    }
+    const double framesPerSecond = getApp() ? getApp()->getProjectFrameRate() : 24.;
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(getInput(0)), expressions, literals, frame, framesPerSecond, context](const SceneMenuJob& job,
+                                                                                                                                            SceneMenuJob::Result* result) {
+        result->lists.resize(2);
+        ScenePayload scene;
+        SceneQueryPool::Lease lease;
+        if (!SceneNodeAuthoring::borrowMenuScene(weakInput, frame, context, job, &scene, &lease)) {
+            return;
+        }
+        std::vector<PXR_NS::SdfPath> paths;
+        for (const std::string& literal : literals) {
+            if (PXR_NS::SdfPath::IsValidPathString(literal)) {
+                paths.push_back(PXR_NS::SdfPath(literal));
+            }
+        }
+        if (context.reach && !literals.empty()) {
+            context.reach->add(literals);
+        }
+        // Not the node's caches: a menu's search must not evict what an evaluation remembers.
+        PrimPatternCache cache;
+        const SceneNodeAuthoring::PatternFilter filter = [](const PXR_NS::UsdPrim& prim) {
+            return prim.IsA<PXR_NS::UsdGeomPointInstancer>();
+        };
+        for (const std::string& expression : expressions) {
+            std::string error;
+            if (PrimSelector::isBlank(expression) || !PrimSelector::validate(expression, &error)) {
+                continue;
+            }
+            SceneNodeAuthoring::PatternMatches found;
+            if (!SceneNodeAuthoring::matchPattern(&cache, scene, expression, context, 0, filter, &lease, &found, &error)) {
+                continue;
+            }
+            result->unsearched += found.unsearched;
+            paths.insert(paths.end(), found.paths.begin(), found.paths.end());
+        }
+        if (paths.empty() || job.isCancelled() || !lease.isValid()) {
+            return;
+        }
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        const PXR_NS::UsdTimeCode code(SceneOps::frameToTimeCode(scene, frame, framesPerSecond));
+        std::set<std::string> listed;
+        for (const PXR_NS::SdfPath& path : paths) {
+            if (job.isCancelled()) {
+                return;
+            }
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+            if (!prim || !prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
+                continue;
+            }
+            PIE::InstanceArrays arrays;
+            std::vector<std::string> warnings;
+            PIE::read(prim, code, &arrays, &warnings);
+            for (const PIE::InstanceArray& array : arrays.arrays) {
+                if (isTransformArray(array.name) || (array.name == PXR_NS::UsdGeomTokens->ids) || !listed.insert(array.name.GetString()).second) {
+                    continue;
+                }
+                result->lists[0].push_back(getDisplayName(array.name));
+                result->lists[1].push_back(array.typeName.GetScalarType().GetAsToken().GetString());
+            }
+        }
+    };
+
+    return _imp->propertyMenuRefresh.start(this, context, noViewer, work, [this](const std::shared_ptr<SceneMenuJob>& job) {
+        if (!_imp->propertyMenuRefresh.take(job)) {
+            return;
+        }
+        KnobRowTablePtr properties = _properties.lock();
+        if (!properties) {
+            return;
+        }
+        const SceneMenuJob::Result result = job->getResult();
+        std::vector<ChoiceOption> options;
+        _imp->menuTypes.clear();
+        if (result.lists.size() == 2) {
+            for (std::size_t i = 0; (i < result.lists[0].size()) && (i < result.lists[1].size()); ++i) {
+                options.push_back(ChoiceOption(result.lists[0][i], result.lists[0][i], result.lists[1][i]));
+                _imp->menuTypes[getArrayName(result.lists[0][i]).GetString()] = result.lists[1][i];
+            }
+        }
+        properties->setColumnSuggestions(ePropertyColumnName, options);
+    });
+} // USDModifyPointInstances::refreshPropertyMenu
+
+void
+USDModifyPointInstances::syncPickedPropertyTypes()
+{
+    KnobRowTablePtr properties = _properties.lock();
+    if (!properties) {
+        return;
+    }
+    std::list<std::vector<std::string>> table;
+    properties->getTable(&table);
+    std::vector<std::string> names;
+    bool retyped = false;
+    for (std::vector<std::string>& row : table) {
+        const std::size_t index = names.size();
+        names.push_back((row.size() > (std::size_t)ePropertyColumnName) ? trimmed(row[ePropertyColumnName]) : std::string());
+        const std::string& name = names.back();
+        if (name.empty() || ((index < _imp->rowNames.size()) && (_imp->rowNames[index] == name))) {
+            continue;
+        }
+        const std::map<std::string, std::string>::const_iterator found = _imp->menuTypes.find(getArrayName(name).GetString());
+        if (found == _imp->menuTypes.end()) {
+            continue;
+        }
+        row.resize(std::max(row.size(), (std::size_t)ePropertyColumnCount));
+        if (row[ePropertyColumnType] != found->second) {
+            row[ePropertyColumnType] = found->second;
+            retyped = true;
+        }
+    }
+    _imp->rowNames = names;
+    if (retyped) {
+        properties->setTable(table);
+    }
+} // USDModifyPointInstances::syncPickedPropertyTypes
 
 bool
 USDModifyPointInstances::knobChanged(KnobI* k,
@@ -1449,6 +1656,9 @@ USDModifyPointInstances::knobChanged(KnobI* k,
 {
     if ((k == _modifyUsing.lock().get()) || (k == _transformModifyUsing.lock().get()) || (k == _enableTransform.lock().get())
         || (k == _useImportFrame.lock().get()) || (k == _pruneMethod.lock().get()) || (k == _properties.lock().get())) {
+        if (k == _properties.lock().get()) {
+            syncPickedPropertyTypes();
+        }
         refreshEnabledKnobs();
 
         return true;
@@ -1566,7 +1776,7 @@ USDModifyPointInstances::fillPropertiesFromInstancer()
             }
             value = text.str();
         }
-        table.push_back({ "on", getDisplayName(array.name), array.typeName.GetScalarType().GetAsToken().GetString(), "global", "off", value });
+        table.push_back({ "on", getDisplayName(array.name), array.typeName.GetScalarType().GetAsToken().GetString(), "global", "off", "", value });
     }
     properties->setTable(table);
 } // USDModifyPointInstances::fillPropertiesFromInstancer
@@ -1645,7 +1855,7 @@ USDModifyPointInstances::fillPropertiesFromGeometry()
         default:
             continue;
         }
-        table.push_back({ "on", name, type, kModifyUsingIds[eModifyUsingExternalGeometry], "off", "0" });
+        table.push_back({ "on", name, type, kModifyUsingIds[eModifyUsingExternalGeometry], "off", "", "0" });
     }
     properties->setTable(table);
 } // USDModifyPointInstances::fillPropertiesFromGeometry
@@ -1775,6 +1985,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
             }
             row.mode = effectiveMode(getModifyUsingFromId(cells[ePropertyColumnModifyUsing]) + 1);
             row.useSnippet = cells[ePropertyColumnUseSnippet] == "on";
+            row.snippet = cells[ePropertyColumnSnippet];
             row.value = cells[ePropertyColumnValue];
             rows.push_back(row);
         }
@@ -1836,7 +2047,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                 continue;
             }
             row.cook = std::make_shared<GeoKernelCook>();
-            row.program = row.cook->compile(this, row.value, eGeoAttribClassPoint, parameters);
+            row.program = row.cook->compile(this, row.snippet, eGeoAttribClassPoint, parameters);
             if (!row.program || !row.program->program) {
                 return failWith(tr("The snippet of the property %1 does not compile: %2")
                                     .arg(QString::fromStdString(row.name))

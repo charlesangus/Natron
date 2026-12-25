@@ -94,11 +94,20 @@ of its id. `@Frame` and `@Time` make the result change over time.
 ## Properties
 
 Each row of Properties sets one per-instance attribute. Name is the attribute; a bare
-name such as `Cd` is the primvar `primvars:Cd`. Type is used when the instancer does
-not have the attribute yet, which is then added with vertex interpolation.
+name such as `Cd` is the primvar `primvars:Cd`. The menu of the Name cell lists the
+per-instance attributes of the instancers Instances and Instancer select (every array
+whose length is the instance count), and picking one sets Type to its type. Type is
+used when the instancer does not have the attribute yet, which is then added with
+vertex interpolation. It can be any type a per-instance array holds: bool, the
+integer types (uchar, int, uint, int64, uint64 and int2 to int4), half, float and
+double scalars and vectors, points, vectors, normals, colours and texture
+coordinates in half, float or double, quaternions, matrix2d, matrix3d, matrix4d and
+frame4d, and string, token and asset. A matrix takes its numbers row by row.
 
 - Uniform Values: Value is the value, numbers separated by spaces; a single number
-  fills every component. With Use Snippet, Value is a snippet that writes `@value`.
+  fills every component. With Use Snippet, the row's own Snippet runs once per
+  selected instance and sets the attribute to what it writes to `@value`
+  (`v@value` for three components); Value is then unused.
 - External Geometry: the point attribute of the same name (`Cd` for `primvars:Cd`,
   `v` for velocities), with the same number of components.
 - Snippet: the value the Snippet leaves in the attribute.

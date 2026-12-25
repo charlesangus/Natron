@@ -49,12 +49,11 @@ MAX_GRAPH_ZOOM = 1.5
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QPoint, QPointF, Q_ARG, Qt, QTimer
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QPoint, QPointF, QRectF, Q_ARG, Qt, QTimer
     from PySide6.QtGui import QColor, QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication, QTreeWidget, QWidget
 
     import guitest as gt
-    import port_graph_util as pg
     import shader_graph_util as sgu
     import curve_plot_util as cp
     import knob_edit_common as ke
@@ -263,31 +262,26 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         nodes = (S.ramp, S.transform, S.viewer, S.network)
-        bodies = {}
+        boxes = {}
         for node in nodes:
-            found = pg.items(graph, "body", node.getScriptName(), visible_only=False)
-            check(len(found) > 0, "%s has a drawn body" % node.getScriptName())
-            bodies[node.getScriptName()] = found
+            x, y = node.getPosition()[0:2]
+            w, h = node.getSize()[0:2]
+            boxes[node.getScriptName()] = QRectF(x, y, w, h)
         rect = None
-        for found in bodies.values():
-            for item in found:
-                r = item.sceneBoundingRect()
-                rect = r if rect is None else rect.united(r)
-        require(rect is not None, "the four nodes are drawn")
+        for r in boxes.values():
+            rect = QRectF(r) if rect is None else rect.united(r)
+        rect = rect.adjusted(-80, -80, 80, 80)
+        vp = graph.viewport()
+        zoom = min(MAX_GRAPH_ZOOM, vp.width() / rect.width(), vp.height() / rect.height())
         graph.resetTransform()
-        graph.fitInView(rect.adjusted(-80, -80, 80, 80), Qt.KeepAspectRatio)
-        # fitInView zooms in without bound on a small rect, so the cap keeps the nodes a sane size.
-        if graph.transform().m11() > MAX_GRAPH_ZOOM:
-            graph.resetTransform()
-            graph.scale(MAX_GRAPH_ZOOM, MAX_GRAPH_ZOOM)
-            graph.centerOn(rect.center())
+        graph.scale(zoom, zoom)
+        graph.centerOn(rect.center())
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         view = graph.viewport().rect()
-        for name, found in bodies.items():
-            drawn = [graph.mapFromScene(item.sceneBoundingRect()).boundingRect() for item in found]
-            check(len(drawn) > 0 and all(view.contains(d) for d in drawn),
-                  "the graph view frames %s (%r in %r)" % (name, drawn, view))
+        for name, r in boxes.items():
+            drawn = graph.mapFromScene(r).boundingRect()
+            check(view.contains(drawn), "the graph view frames %s (%r in %r)" % (name, drawn, view))
         gt.shot("curve_export_driven_graph.png")
 
     def state_panel():

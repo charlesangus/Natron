@@ -350,8 +350,11 @@ try:
         ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
         require(ok, "the picked instances get the translate handle (%r)" % sorted(handles()))
         centre = [sum(ORIGINAL[i][c] for i in MOVED) / len(MOVED) for c in range(3)]
-        check(frame_origin() is not None and near(frame_origin(), centre, 1e-3),
-              "the handle stands at the picked instances' centre %r (%r)" % (centre, frame_origin()))
+        # The handles are published by a paint, so until the paint after the last click they
+        # still stand where the first picks put them.
+        ok = yield ("until", lambda: TRANSLATE_X in handles() and frame_origin() is not None
+                    and near(frame_origin(), centre, 1e-3), POLL_TIMEOUT_S)
+        check(ok, "the handle stands at the picked instances' centre %r (%r)" % (centre, frame_origin()))
 
         section("move")
         start = handles()[TRANSLATE_X]

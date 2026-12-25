@@ -26,6 +26,9 @@ SETTLE_MS = 500
 RENDER_MS = 1500
 FPS = 24.0
 FIRST, LAST = 1, 25
+# The driven plot is steep (tens of pixels per frame), so a small error in the predicted x
+# column moves the expected y a long way; the horizontal search covers it.
+HORIZONTAL_SLACK_PX = 3
 CURVE = "translate_x"
 AMPLITUDE = 600.0
 KEYS = ((FIRST, 10.0), (LAST, -10.0))
@@ -336,9 +339,9 @@ try:
 
         def plotted():
             cp.press_frame_selected()
-            return not cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f])
+            return not cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f], dx_px=HORIZONTAL_SLACK_PX)
         ok = yield ("until", plotted, cp.WAIT_S)
-        missed = cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f])
+        missed = cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f], dx_px=HORIZONTAL_SLACK_PX)
         check(ok, "the curve editor plots the driven values in the driven colour (frames missed %r)" % (missed,))
         cp.check_fits("curve editor")
         gt.shot("curve_export_driven_curve_editor.png")

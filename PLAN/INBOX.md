@@ -338,3 +338,11 @@ VM run 4 (RTX 5060 Ti 16 GB, 19 cores, gate26 build cad9fa3022; .local/vast/runs
 - **from:** natron-executor-6
 
 Name: Defocus Traced FFT Gather. Goal: give the Defocus node (Engine/Nodes/Filter/Defocus.cpp:299,340, which uses the same traced blend `lensBlendGatherRow` as ZDefocus) the exact FFT gather for big traced kernels that M294 - ZDefocus Engine Revisit adds in Phase 294.8 (BokehFft primitive, BokehRunCache::tracedDense, cost threshold; user chose to keep it out of M294 on 2026-12-25). Deps: M294. Include CPU and GPU paths, re-record moved goldens, abort responsiveness, and a 4K traced bench.
+
+### 2026-12-25 — test-failure: F38 post-sync gate (Cycles light linking, navigation preset)
+
+- **type:** test-failure
+- **refs:** M779, M567
+- **from:** natron-executor-6
+
+F38 - Scene Authoring And Lighting gate after the main merge (run 51727667484, eebac53295): ctest 1747/1749, with USDLightLinkDelegates and Viewer3DNavigationPresetTest failing (USDTexturePaintTest passed on retry). usd_lightlink.py 261/267: every Cycles "goes dark" / shadow-link check fails. Cause found: the merge 2f643246c4 silently took main's Cycles pin (9d7eccb) over F38's (40694da), dropping F38's Cycles light-linking change; combined re-pin in progress. Navigation preset failure under diagnosis.

@@ -1178,9 +1178,11 @@ TEST_F(ThumbnailRendererFixture, ABusyViewerStopsABackgroundRenderAndClearingEnd
         return;
     }
 
-    bool viewerBusy = false;
+    // Dispatch asks once before it starts the child; every later ask, from the viewer poll, finds the
+    // viewer busy. The first poll then stops the child before it can connect, let alone finish a take.
+    int busyChecks = 0;
     PhotoThumbnailRenderer renderer;
-    renderer.setBusyCheck([&]() { return viewerBusy; });
+    renderer.setBusyCheck([&]() { return ++busyChecks > 1; });
     renderer.setCatalog(library.catalog.get());
 
     Outcome outcome;
@@ -1191,13 +1193,11 @@ TEST_F(ThumbnailRendererFixture, ABusyViewerStopsABackgroundRenderAndClearingEnd
     });
 
     renderer.requestBackground(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
-    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
-    ASSERT_FALSE(outcome.ready) << "the take rendered before the viewer could turn busy";
+    ASSERT_TRUE(waitUntil([&]() { return renderer.workerPid() > 0 || outcome.ready || outcome.failed; }, 120000));
     ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
     const qint64 pid = renderer.workerPid();
     ASSERT_GT(pid, 0);
 
-    viewerBusy = true;
     EXPECT_TRUE(waitUntil([&]() { return procStatField(pid, 3) == "T" || outcome.ready; }, 10000));
     ASSERT_FALSE(outcome.ready) << "the take rendered before the child was stopped";
     EXPECT_EQ("T", procStatField(pid, 3)) << "state of the child " << pid;

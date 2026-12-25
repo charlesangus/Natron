@@ -160,6 +160,16 @@ public:
     virtual double evaluate(bool useExpr, double x) const = 0;
 
     /**
+     * @brief What the curve's own keyframes or expression give at x. It differs from evaluate()
+     * only while something else gives the value; drawCurve() joins the keyframes with it.
+     **/
+    virtual double evaluateOwn(bool useExpr,
+                               double x) const
+    {
+        return evaluate(useExpr, x);
+    }
+
+    /**
      * @brief The curve holding the keyframes, or null for a read-only plot.
      **/
     virtual CurvePtr  getInternalCurve() const;
@@ -288,7 +298,9 @@ public:
         return _knob.lock();
     }
 
+    /// For a driven dimension, the value its override gives.
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual double evaluateOwn(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     RotoCurveContextPtr getRotoContext() const { return _roto; }
 
     KnobIPtr getInternalKnob() const;

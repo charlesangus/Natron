@@ -174,6 +174,14 @@ double curveNetPlotValue(const CurveNetSampleSet::SampledCurve& sampled,
                          double frame) WARN_UNUSED_RETURN;
 
 /**
+ * @brief The extent of sampled's samples; for an unbounded curve, of those over widget's project
+ * range only. False when sampled holds no finite sample.
+ **/
+bool curveNetPlotBounds(const CurveNetSampleSet::SampledCurve& sampled,
+                        const CurveWidget* widget,
+                        RectD* bounds) WARN_UNUSED_RETURN;
+
+/**
  * @brief The read-only plot of one curve. It shares the set the curve is in, so showing a newer
  * one copies no samples.
  **/

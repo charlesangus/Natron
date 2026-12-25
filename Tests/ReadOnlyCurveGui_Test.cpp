@@ -43,8 +43,11 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Curve.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/ViewIdx.h"
@@ -206,6 +209,41 @@ private:
 };
 
 typedef std::shared_ptr<SampledPlot> SampledPlotPtr;
+
+// Drives a dimension from the first curve of a set, as an exported curve does.
+class SampledOverride
+    : public KnobValueOverride {
+public:
+    explicit SampledOverride(const CurveNetSampleSetConstPtr& set)
+        : _set(set)
+    {
+    }
+
+    virtual bool valueAt(double time,
+                         double* out) const OVERRIDE FINAL
+    {
+        *out = _set->curve(0).sample(time);
+
+        return true;
+    }
+
+    virtual void appendContentHash(ContentHasher& h) const OVERRIDE FINAL
+    {
+        h.appendDouble(_set->curve(0).startFrame());
+    }
+
+    virtual bool getSampledCurve(CurveNetSampleSetConstPtr* set,
+                                 std::size_t* index) const OVERRIDE FINAL
+    {
+        *set = _set;
+        *index = 0;
+
+        return true;
+    }
+
+private:
+    CurveNetSampleSetConstPtr _set;
+};
 
 class ReadOnlyCurveGui
     : public ::testing::Test {
@@ -382,6 +420,58 @@ TEST_F(ReadOnlyCurveGui, CenterOnUsesPlotBounds)
     expectFramed(RectD(0., 0., 20., 5.), _widget->getViewportRect());
     _widget->centerOn({ knobCurve, flat }, false);
     expectFramed(RectD(0., 0., 20., 7.), _widget->getViewportRect());
+}
+
+TEST_F(ReadOnlyCurveGui, CenterOnDrivenCurveFitsTheDrivenPlotAndKeys)
+{
+    CurveGuiPtr knobCurve = addKnobCurve();
+    ASSERT_TRUE(knobCurve != nullptr);
+    std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
+    CurveNetDescription description;
+    description.name = "driver";
+    description.startFrame = 4.;
+    description.samples = { -600., 0., 600., 0., -300. };
+    std::string error;
+    ASSERT_TRUE(set->addCurve(std::move(description), &error));
+    ASSERT_TRUE(_knob->setValueOverride(0, std::make_shared<const SampledOverride>(set)));
+
+    _widget->centerOn({ knobCurve }, false);
+    expectFramed(RectD(0., -600., 20., 600.), _widget->getViewportRect());
+
+    _widget->frameAll();
+    expectFramed(RectD(0., -600., 20., 600.), _widget->getViewportRect());
+
+    ASSERT_TRUE(_knob->setValueOverride(0, KnobValueOverridePtr()));
+    _widget->centerOn({ knobCurve }, false);
+    expectFramed(RectD(0., 0., 20., 5.), _widget->getViewportRect());
+}
+
+TEST_F(ReadOnlyCurveGui, DrivenCurveJoinsItsKeysWithItsOwnValues)
+{
+    CurveGuiPtr knobCurve = addKnobCurve();
+    ASSERT_TRUE(knobCurve != nullptr);
+    std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
+    CurveNetDescription description;
+    description.name = "driver";
+    description.startFrame = 4.;
+    description.samples = { -600., 0., 600., 0., -300. };
+    std::string error;
+    ASSERT_TRUE(set->addCurve(std::move(description), &error));
+    ASSERT_TRUE(_knob->setValueOverride(0, std::make_shared<const SampledOverride>(set)));
+
+    EXPECT_FALSE(knobCurve->isEditable());
+    EXPECT_TRUE(knobCurve->isKeysDimmed());
+    EXPECT_DOUBLE_EQ(600., knobCurve->evaluate(false, 6.));
+    EXPECT_DOUBLE_EQ(3., knobCurve->evaluateOwn(false, 6.));
+    EXPECT_DOUBLE_EQ(3., knobCurve->evaluateOwn(true, 6.));
+    EXPECT_DOUBLE_EQ(-300., knobCurve->evaluate(false, 8.));
+    EXPECT_DOUBLE_EQ(4., knobCurve->evaluateOwn(false, 8.));
+
+    ASSERT_TRUE(_knob->setValueOverride(0, KnobValueOverridePtr()));
+    EXPECT_TRUE(knobCurve->isEditable());
+    EXPECT_FALSE(knobCurve->isKeysDimmed());
+    EXPECT_DOUBLE_EQ(3., knobCurve->evaluate(false, 6.));
+    EXPECT_DOUBLE_EQ(3., knobCurve->evaluateOwn(false, 6.));
 }
 
 TEST_F(ReadOnlyCurveGui, MixedSelectionMovesOnlyEditableKeys)

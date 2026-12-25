@@ -436,7 +436,7 @@ CurveGui::drawCurve(int curveIndex,
                 double x, y;
                 if (!isX1AKey) {
                     x = _curveWidget->toZoomCoordinates(x1, 0).x();
-                    y = evaluate(false, x);
+                    y = evaluateOwn(false, x);
                 } else {
                     x = x1Key.getTime();
                     y = x1Key.getValue();
@@ -450,7 +450,7 @@ CurveGui::drawCurve(int curveIndex,
             //also add the last point
             {
                 double x = _curveWidget->toZoomCoordinates(x1, 0).x();
-                double y = evaluate(false, x);
+                double y = evaluateOwn(false, x);
                 vertices.push_back( (float)x );
                 vertices.push_back( (float)y );
             }
@@ -861,25 +861,26 @@ KnobCurveGui::getPlotBounds(RectD* bounds) const
 {
     CurveNetSampleSetConstPtr set;
     const CurveNetSampleSet::SampledCurve* const sampled = drivingCurve(getInternalKnob(), _dimension, &set);
-    double low, high;
-    if (!sampled || !sampled->minMax(0, sampled->sampleCount(), &low, &high)) {
-        return false;
-    }
-    *bounds = RectD(sampled->startFrame(), low, sampled->endFrame(), high);
-
-    return true;
+    return sampled && curveNetPlotBounds(*sampled, _curveWidget, bounds);
 }
 
 double
 KnobCurveGui::evaluate(bool useExpr,
                        double x) const
 {
-    KnobIPtr knob = getInternalKnob();
     double driven;
-    if (drivenValueAt(knob, _dimension, x, &driven)) {
+    if (drivenValueAt(getInternalKnob(), _dimension, x, &driven)) {
         return driven;
     }
 
+    return evaluateOwn(useExpr, x);
+}
+
+double
+KnobCurveGui::evaluateOwn(bool useExpr,
+                          double x) const
+{
+    KnobIPtr knob = getInternalKnob();
     KnobParametric* isParametric = dynamic_cast<KnobParametric*>( knob.get() );
     if (isParametric) {
         return isParametric->getParametricCurve(_dimension)->getValueAt(x, false);

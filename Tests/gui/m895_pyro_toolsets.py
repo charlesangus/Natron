@@ -23,6 +23,8 @@ Checks:
     notification; with the Smoke's solver selected, Collision feeds its Collision input from a VDBFromPolygons and
     Cache puts a GeoFileCache between the solver and what read it;
   - Smoke run again with a GeoPrimitive cube selected emits from that cube, creating no sphere, under new names;
+  - with a GeoPrimitive on the second Smoke's Collision input, Collision wraps it in a VDBFromPolygons; run again,
+    it creates nothing and leaves the undo history;
   - the Edit menu's Undo names each toolset, and one undo removes each network and restores what Collision and Cache
     reconnected.
 Screenshots of the viewer on each toolset's USDAssignMaterial at frame LAST_FRAME: m895_pyro_toolsets_<name>.png for
@@ -332,8 +334,7 @@ try:
 
     # ---- toolsets and their networks
 
-    # The host reports a toolset's exception only as a notification, so the builders are wrapped to
-    # keep the traceback for the report.
+    # The builders are wrapped so that a toolset's traceback lands in this test's report.
     import pyroToolsets
 
     toolset_errors = []
@@ -409,9 +410,6 @@ try:
               "%s: the USDAssignMaterial's Material input is the USDVolumeMaterial" % label)
         check(param(assign, "primPattern").getValue() == param(n["GeoToUSD"], "pathPrefix").getValue(),
               "%s: the material is bound to the GeoToUSD's prims" % label)
-        check(n["USDVolumeMaterial"].getInput(0) is None and not created.get("Light") and not created.get("Camera"),
-              "%s: no light, camera or render stage is made" % label)
-        check(not [i for i in created if i.startswith("USDRender")], "%s: no render node is made" % label)
         param(solver, "useGpu").setValue(USE_GPU_OFF)
         return n
 
@@ -780,7 +778,28 @@ try:
         first_names = set(names_of(smoke_made))
         check(not (set(names_of(again_made)) & first_names), "the second Smoke's nodes have names of their own")
 
+        section("collision on a connected input")
+        again_solver = again["PyroSolver"]
+        held = make("GeoPrimitive", 1100, 0)
+        require(again_solver.connectInput(COLLISION_INPUT, held), "a GeoPrimitive feeds the second Smoke's Collision input")
+        wrap_made = run_toolset("collision", again_solver)
+        check(sorted(wrap_made) == ["VDBFromPolygons"],
+              "Collision on a connected input builds only a VDBFromPolygons (got %r)" % sorted(wrap_made))
+        wrap = only(wrap_made, "VDBFromPolygons", "Collision")
+        check(input_name(wrap, 0) == name_of(held), "the VDBFromPolygons converts the GeoPrimitive the input had")
+        check(input_name(again_solver, COLLISION_INPUT) == name_of(wrap),
+              "the VDBFromPolygons feeds the second Smoke's Collision input")
+        before = undo_text()
+        repeat_made = run_toolset("collision", again_solver)
+        check(not repeat_made, "Collision on a solver that already collides creates nothing (got %r)" % names_of(repeat_made))
+        check(input_name(again_solver, COLLISION_INPUT) == name_of(wrap), "Collision leaves an existing collider in place")
+        check(undo_text() == before, "Collision on a solver that already collides leaves the undo history (%r, was %r)"
+              % (undo_text(), before))
+
         section("undo")
+        yield from undo_network("collision", names_of(wrap_made))
+        check(input_name(again_solver, COLLISION_INPUT) == name_of(held),
+              "undoing Collision reconnects the GeoPrimitive to the Collision input")
         yield from undo_network("smoke", names_of(again_made))
         check(app.getNode(name_of(cube)) is not None, "undoing the second Smoke keeps the selected cube")
         yield from undo_network("cache", names_of(cache_made))

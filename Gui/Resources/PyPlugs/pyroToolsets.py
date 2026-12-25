@@ -213,7 +213,7 @@ def build_plume(app, spec):
             emitter = _create(app, "GeoPrimitive")
             _assign(emitter, [("type", SHAPE_SPHERE), ("sphereRadius", EMITTER_RADIUS)])
             if source is not None:
-                emitter.setPosition(*selected[0].getPosition())
+                _Grid(selected[0]).put(emitter, 1, 0)
         grid = _Grid(emitter)
         if source is None:
             source = _create(app, "PyroSource")
@@ -281,17 +281,30 @@ def _selected_solver(app, label):
     return solvers[0]
 
 
+def _converts_to_sdf(app, collider):
+    # Only a node can say what it takes, so a throwaway one is asked before the network is touched.
+    with app.noUndoStep():
+        probe = _create(app, "VDBFromPolygons")
+        ok = probe.canConnectInput(0, collider)
+        probe.destroy(False)
+    return ok
+
+
 def add_collision(app):
     """Feeds the selected PyroSolver's Collision input from a VDBFromPolygons, as one undo step.
 
     The VDBFromPolygons takes what the input had; with nothing there, it converts a cube placed
-    above the source."""
+    above the source. An input it cannot take, such as a distance volume, is left as it is."""
     solver = _selected_solver(app, "Collision")
     if solver is None:
         return
     collider = solver.getInput(COLLISION_INPUT)
     if collider is not None and collider.getPluginID() == "VDBFromPolygons":
         app.notify("info", "Collision", "%s already collides with %s." % (solver.getScriptName(), collider.getScriptName()))
+        return
+    if collider is not None and not _converts_to_sdf(app, collider):
+        app.notify("warning", "Collision", "%s gives no polygons to turn into a solid, so %s keeps it as its collider."
+                   % (collider.getScriptName(), solver.getScriptName()))
         return
     with app.newUndoStep("Collision"):
         grid = _Grid(solver)

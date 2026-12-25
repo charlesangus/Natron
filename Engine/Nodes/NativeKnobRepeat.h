@@ -195,13 +195,6 @@ public:
      **/
     bool onKnobChanged(KnobI* k);
 
-    /**
-     * @brief Whether knob is the count knob of a live repeat. The host lets a count change reach
-     * knobChanged() even while it holds a PyPlug's other changes back, so a script that raises a
-     * count finds the new blocks' knobs.
-     **/
-    static bool isCountKnob(const KnobI* knob);
-
     struct State {
         int count = 0;
         std::vector<Serialization::KnobSerialization> knobs;
@@ -246,7 +239,6 @@ private:
     KnobPageWPtr _page;
     KnobGroupWPtr _parentGroup;
     KnobIntWPtr _count;
-    const KnobI* _countKey;
     mutable std::mutex _lock;
     std::vector<Block> _blocks;
     std::atomic<bool> _guiRefreshPending;

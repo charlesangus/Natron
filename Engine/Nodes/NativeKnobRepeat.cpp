@@ -29,7 +29,6 @@
 #include <cctype>
 #include <cmath>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <variant>
@@ -51,22 +50,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-
-std::mutex&
-countKnobsLock()
-{
-    static std::mutex lock;
-
-    return lock;
-}
-
-std::set<const KnobI*>&
-countKnobs()
-{
-    static std::set<const KnobI*> knobs;
-
-    return knobs;
-}
 
 bool
 onMainThread()
@@ -323,7 +306,6 @@ NativeKnobRepeat::NativeKnobRepeat(const RepeatedBlockSpec& spec)
     , _page()
     , _parentGroup()
     , _count()
-    , _countKey(NULL)
     , _lock()
     , _blocks()
     , _guiRefreshPending(false)
@@ -335,21 +317,6 @@ NativeKnobRepeat::NativeKnobRepeat(const RepeatedBlockSpec& spec)
 NativeKnobRepeat::~NativeKnobRepeat()
 {
     *_self = NULL;
-    if (_countKey) {
-        std::lock_guard<std::mutex> l(countKnobsLock());
-        countKnobs().erase(_countKey);
-    }
-}
-
-bool
-NativeKnobRepeat::isCountKnob(const KnobI* knob)
-{
-    if (!knob) {
-        return false;
-    }
-    std::lock_guard<std::mutex> l(countKnobsLock());
-
-    return countKnobs().count(knob) > 0;
 }
 
 KnobIntPtr
@@ -366,14 +333,6 @@ NativeKnobRepeat::createCount(KnobHolder* holder)
     count->setMaximum(_spec.countMaximum);
     count->setDefaultValue(std::clamp(_spec.countDefault, _spec.countMinimum, _spec.countMaximum));
     _count = count;
-    {
-        std::lock_guard<std::mutex> l(countKnobsLock());
-        if (_countKey) {
-            countKnobs().erase(_countKey);
-        }
-        _countKey = count.get();
-        countKnobs().insert(_countKey);
-    }
 
     return count;
 }

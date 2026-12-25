@@ -2986,6 +2986,14 @@ AppInstance::isCreatingPythonGroup() const
     return _imp->_creatingGroup;
 }
 
+bool
+AppInstance::isCreatingPythonGroupContents() const
+{
+    QMutexLocker k(&_imp->creatingGroupMutex);
+
+    return _imp->_creatingGroup > _imp->_runningToolsets;
+}
+
 void
 AppInstance::appendToScriptEditor(const std::string& str)
 {

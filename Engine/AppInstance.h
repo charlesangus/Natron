@@ -537,6 +537,12 @@ public:
 
     bool isCreatingPythonGroup() const;
 
+    /**
+     * @brief Whether a PyPlug's contents are being built, as opposed to only a toolset's network.
+     * A PyPlug created from within a toolset counts.
+     **/
+    bool isCreatingPythonGroupContents() const;
+
     bool isCreatingNodeTree() const;
 
     void setIsCreatingNodeTree(bool b);

@@ -811,7 +811,7 @@ multiply(const Matrix16& a,
 }
 
 bool
-isIdentity(const Matrix16& m)
+isIdentityMatrix(const Matrix16& m)
 {
     for (int i = 0; i < 16; ++i) {
         if (std::fabs(m[i] - kIdentity16[i]) > 1e-12) {
@@ -1023,7 +1023,7 @@ USDModifyPointInstances::mergeInstanceDeltas(const std::vector<RecordedEdit>& ed
     std::vector<RecordedEdit> kept;
     kept.reserve(out.size());
     for (std::size_t i = 0; i < out.size(); ++i) {
-        if (dropped[i] || ((out[i].instancer == instancer) && !out[i].duplicate && (out[i].prune == eRecordedPruneNone) && isIdentity(out[i].delta))) {
+        if (dropped[i] || ((out[i].instancer == instancer) && !out[i].duplicate && (out[i].prune == eRecordedPruneNone) && isIdentityMatrix(out[i].delta))) {
             continue;
         }
         kept.push_back(std::move(out[i]));

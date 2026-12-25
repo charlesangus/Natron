@@ -1,9 +1,9 @@
 """A failed cook of viewed geometry blanks the 3D view and shows only the error; a good cook clears it.
 
-Graph: GeoPrimitive (sphere) -> GeoWrangle -> Viewer1.
+Graph: GeoPrimitive (sphere) -> GeoKernel -> Viewer1.
 
 Checks:
-  - the 3D view shows the geometry while the wrangle's snippet compiles;
+  - the 3D view shows the geometry while the kernel's snippet compiles;
   - each of two broken snippets in a row blanks the view (natronSceneShown false once synced) with
     the error up (natronSceneError), and the view stays blank while the error is up;
   - restoring the snippet the view showed before the failures, whose geometry the cook may serve
@@ -35,19 +35,19 @@ try:
     primitive = app.createNode("GeoPrimitive")
     require(primitive is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
     primitive.getParam("type").setValue(3)
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
-    snippet = wrangle.getParam("snippet")
-    require(snippet is not None, "GeoWrangle has a snippet parameter")
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create GeoKernel", plugin_problem("GeoKernel"))
+    snippet = kernel.getParam("snippet")
+    require(snippet is not None, "GeoKernel has a snippet parameter")
     snippet.setValue(GOOD_SNIPPET)
-    require(wrangle.connectInput(0, primitive), "connect the GeoWrangle to the GeoPrimitive")
+    require(kernel.connectInput(0, primitive), "connect the GeoKernel to the GeoPrimitive")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     primitive.setPosition(0, 0)
-    wrangle.setPosition(0, 100)
+    kernel.setPosition(0, 100)
     viewer.setPosition(0, 220)
 
     def view():
@@ -97,7 +97,7 @@ try:
               % (label, stale, WATCH_STEPS))
 
     def steps():
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)

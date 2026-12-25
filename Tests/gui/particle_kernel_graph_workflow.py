@@ -173,8 +173,8 @@ try:
     # The solver block: an empty stream in, createLoopPair's begin and end, the body between them.
     empty = make("GeoPrimitive", 0, 0)
     empty.getParam("type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
-    require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+    clear = make("GeoKernel", 0, 100)
+    require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
     clear.getParam("runOver").setValue(RUN_OVER_POINTS)
     clear.getParam("snippet").setValue(EMPTY_STREAM)
 

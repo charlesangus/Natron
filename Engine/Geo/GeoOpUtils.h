@@ -125,7 +125,7 @@ bool geoEvalAttribCompare(const GeoAttribute& attribute, std::size_t offset, con
 
 /**
  * @brief The group an attribute name of the form group_<name> stands for when no attribute of that name exists:
- * <name>, or empty for any other name. Wrangles and "@attr op value" terms read such a name as membership, 0 or 1.
+ * <name>, or empty for any other name. Kernels and "@attr op value" terms read such a name as membership, 0 or 1.
  **/
 std::string_view geoGroupAttributeName(std::string_view attributeName);
 

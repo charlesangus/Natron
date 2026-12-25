@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ImageWrangle.h"
+#include "ImageKernel.h"
 
 #include <algorithm>
 #include <array>
@@ -50,7 +50,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
@@ -105,7 +105,7 @@ gpuTargetLayer(const GpuQuery& query)
 
 } // namespace
 
-struct ImageWrangle::RenderImages {
+struct ImageKernel::RenderImages {
     // One of the planes asked for, in the layout the kernel fills it in.
     struct Output {
         std::pair<ImageLayerDesc, ImagePtr> plane;
@@ -115,42 +115,42 @@ struct ImageWrangle::RenderImages {
 
     std::vector<Output> outputs;
     // Per image input, one per layer of its layout, null for a layer not fetched.
-    std::array<std::vector<ImagePtr>, kImageWrangleImageInputs> inputs;
+    std::array<std::vector<ImagePtr>, kImageKernelImageInputs> inputs;
 };
 
-ImageWrangle::ImageWrangle(NodePtr node)
+ImageKernel::ImageKernel(NodePtr node)
     : StagedImageEffect(node)
 {
 }
 
-ImageWrangle::~ImageWrangle()
+ImageKernel::~ImageKernel()
 {
 }
 
 const NodeSpec*
-ImageWrangle::nodeSpec() const
+ImageKernel::nodeSpec() const
 {
-    return staticNodeSpec<kImageWrangleNodeSpec>();
+    return staticNodeSpec<kImageKernelNodeSpec>();
 }
 
 const ImagePipelineSpec&
-ImageWrangle::imagePipelineSpec() const
+ImageKernel::imagePipelineSpec() const
 {
-    return staticImagePipelineSpec<kImageWranglePipeline, kImageWrangleNodeSpec>();
+    return staticImagePipelineSpec<kImageKernelPipeline, kImageKernelNodeSpec>();
 }
 
 std::string
-ImageWrangle::getInputHint(int inputNb) const
+ImageKernel::getInputHint(int inputNb) const
 {
     switch (inputNb) {
-    case kImageWrangleInputSource:
+    case kImageKernelInputSource:
         return tr("The image the snippet reads and changes. In the snippet, input 0.").toStdString();
-    case kImageWrangleInputMask:
+    case kImageKernelInputMask:
         return tr("The mask limiting where the snippet's result applies.").toStdString();
     default:
         break;
     }
-    if ((inputNb > kImageWrangleInputSource) && (inputNb < kImageWrangleImageInputs)) {
+    if ((inputNb > kImageKernelInputSource) && (inputNb < kImageKernelImageInputs)) {
         return tr("Another image the snippet can read but not change, with @opinput%1_name or sample(%1, ...).")
             .arg(inputNb)
             .toStdString();
@@ -160,12 +160,12 @@ ImageWrangle::getInputHint(int inputNb) const
 }
 
 void
-ImageWrangle::initializeKnobs()
+ImageKernel::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
-    snippet->setName(kImageWrangleParamSnippet);
+    snippet->setName(kImageKernelParamSnippet);
     snippet->setAsMultiLine();
     snippet->setHintToolTip(tr("The kernel language code to run once per pixel, such as @rgba *= ch(\"gain\"); to scale "
                                "every channel by a parameter. An empty snippet passes the Source through.")
@@ -177,7 +177,7 @@ ImageWrangle::initializeKnobs()
     _snippet = snippet;
 
     KnobButtonPtr createParameters = createKnob<KnobButton>(tr("Create Parameters").toStdString());
-    createParameters->setName(kImageWrangleParamCreateParameters);
+    createParameters->setName(kImageKernelParamCreateParameters);
     createParameters->setHintToolTip(tr("Add a user parameter for each name the snippet reads with ch, chf, chi, chv, chs "
                                         "or chramp that the node does not have yet: a float for ch and chf, an integer "
                                         "for chi, a 3D float for chv, a string for chs and a curve for chramp.")
@@ -186,7 +186,7 @@ ImageWrangle::initializeKnobs()
     _createParameters = createParameters;
 
     KnobDoublePtr sampleRadius = createKnob<KnobDouble>(tr("Sample Radius").toStdString(), 1);
-    sampleRadius->setName(kImageWrangleParamSampleRadius);
+    sampleRadius->setName(kImageKernelParamSampleRadius);
     sampleRadius->setDefaultValue(0.);
     sampleRadius->setMinimum(0.);
     sampleRadius->setDisplayMinimum(0.);
@@ -224,20 +224,20 @@ ImageWrangle::initializeKnobs()
     addStageKnobs(page);
 
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
-} // ImageWrangle::initializeKnobs
+} // ImageKernel::initializeKnobs
 
 void
-ImageWrangle::onKnobsLoaded()
+ImageKernel::onKnobsLoaded()
 {
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
 }
 
 bool
-ImageWrangle::knobChanged(KnobI* k,
-                          ValueChangedReasonEnum /*reason*/,
-                          ViewSpec view,
-                          double time,
-                          bool /*originatedFromMainThread*/)
+ImageKernel::knobChanged(KnobI* k,
+                         ValueChangedReasonEnum /*reason*/,
+                         ViewSpec view,
+                         double time,
+                         bool /*originatedFromMainThread*/)
 {
     if (k && (k == _createParameters.lock().get())) {
         createParameters();
@@ -254,13 +254,13 @@ ImageWrangle::knobChanged(KnobI* k,
 }
 
 std::vector<std::string>
-ImageWrangle::createParameters()
+ImageKernel::createParameters()
 {
-    return geoWrangleCreateParameters(*this, snippetText());
+    return geoKernelCreateParameters(*this, snippetText());
 }
 
 std::string
-ImageWrangle::snippetText() const
+ImageKernel::snippetText() const
 {
     KnobStringPtr snippet = _snippet.lock();
 
@@ -268,8 +268,8 @@ ImageWrangle::snippetText() const
 }
 
 double
-ImageWrangle::sampleRadiusAt(double time,
-                             ViewIdx view) const
+ImageKernel::sampleRadiusAt(double time,
+                            ViewIdx view) const
 {
     KnobDoublePtr radius = _sampleRadius.lock();
 
@@ -277,18 +277,18 @@ ImageWrangle::sampleRadiusAt(double time,
 }
 
 void
-ImageWrangle::setupKernel(double time,
-                          ViewIdx view,
-                          KernelSetup* setup)
+ImageKernel::setupKernel(double time,
+                         ViewIdx view,
+                         KernelSetup* setup)
 {
     const std::string snippet = snippetText();
     setup->blank = isBlank(snippet);
     if (setup->blank) {
         return;
     }
-    setup->parameters = geoWrangleReadParameters(*this, time, view);
-    std::vector<ImageKernelLayout> layouts(kImageWrangleImageInputs);
-    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
+    setup->parameters = geoKernelReadParameters(*this, time, view);
+    std::vector<ImageKernelLayout> layouts(kImageKernelImageInputs);
+    for (int i = 0; i < kImageKernelImageInputs; ++i) {
         if (!getInput(i)) {
             continue;
         }
@@ -300,44 +300,44 @@ ImageWrangle::setupKernel(double time,
 }
 
 Route
-ImageWrangle::route(double time,
-                    ViewIdx /*view*/)
+ImageKernel::route(double time,
+                   ViewIdx /*view*/)
 {
-    if (!getInput(kImageWrangleInputSource)) {
+    if (!getInput(kImageKernelInputSource)) {
         return Route::black();
     }
     if (!isBlank(snippetText())) {
         return Route::none();
     }
 
-    return Route::input(kImageWrangleInputSource, time);
+    return Route::input(kImageKernelInputSource, time);
 }
 
 bool
-ImageWrangle::isOpIdentity(double /*time*/,
-                           const RenderScale& /*scale*/,
-                           const RectI& /*roi*/,
-                           ViewIdx /*view*/)
+ImageKernel::isOpIdentity(double /*time*/,
+                          const RenderScale& /*scale*/,
+                          const RectI& /*roi*/,
+                          ViewIdx /*view*/)
 {
     return false;
 }
 
 StatusEnum
-ImageWrangle::getPreferredMetadataAt(double time,
-                                     ViewIdx view,
-                                     NodeMetadata& metadata)
+ImageKernel::getPreferredMetadataAt(double time,
+                                    ViewIdx view,
+                                    NodeMetadata& metadata)
 {
     const StatusEnum status = StagedImageEffect::getPreferredMetadataAt(time, view, metadata);
-    if ((status != eStatusOK) || !getInput(kImageWrangleInputSource)) {
+    if ((status != eStatusOK) || !getInput(kImageKernelInputSource)) {
         return status;
     }
     // The default takes the widest colour of every input; only the Source's is passed on.
-    int nComps = metadata.getNComps(kImageWrangleInputSource);
+    int nComps = metadata.getNComps(kImageKernelInputSource);
     KernelSetup setup;
     setupKernel(time, view, &setup);
     if (!setup.blank && setup.compiled->program) {
         std::bitset<4> bits = setup.compiled->writtenColor;
-        for (const ImageLayerDesc& layer : setup.compiled->layouts[kImageWrangleInputSource].layers) {
+        for (const ImageLayerDesc& layer : setup.compiled->layouts[kImageKernelInputSource].layers) {
             if (layer.isColorLayer()) {
                 nComps = layer.getNumComponents();
                 bits |= ImageLayerDesc::colorStorageBits(layer);
@@ -359,13 +359,13 @@ ImageWrangle::getPreferredMetadataAt(double time,
 }
 
 StatusEnum
-ImageWrangle::getRegionOfDefinition(U64 /*hash*/,
-                                    double time,
-                                    const RenderScale& scale,
-                                    ViewIdx view,
-                                    RectD* rod)
+ImageKernel::getRegionOfDefinition(U64 /*hash*/,
+                                   double time,
+                                   const RenderScale& scale,
+                                   ViewIdx view,
+                                   RectD* rod)
 {
-    EffectInstancePtr source = getInput(kImageWrangleInputSource);
+    EffectInstancePtr source = getInput(kImageKernelInputSource);
     if (!source) {
         rod->clear();
 
@@ -378,12 +378,12 @@ ImageWrangle::getRegionOfDefinition(U64 /*hash*/,
 }
 
 void
-ImageWrangle::getRegionsOfInterest(double time,
-                                   const RenderScale& scale,
-                                   const RectD& outputRoD,
-                                   const RectD& renderWindow,
-                                   ViewIdx view,
-                                   RoIMap* ret)
+ImageKernel::getRegionsOfInterest(double time,
+                                  const RenderScale& scale,
+                                  const RectD& outputRoD,
+                                  const RectD& renderWindow,
+                                  ViewIdx view,
+                                  RoIMap* ret)
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
@@ -399,7 +399,7 @@ ImageWrangle::getRegionsOfInterest(double time,
     const Resampler::FilterSpec filter = _filterKnobs.read(time, view);
     const double par = getRenderMetadata(time, view)->getPixelAspectRatio(-1);
     const OfxPointD s = scale.toOfxPointD();
-    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
+    for (int i = 0; i < kImageKernelImageInputs; ++i) {
         EffectInstancePtr input = getInput(i);
         const double dx = input ? ImageKernelCook::windowGrowth(*setup.compiled, i, radius, filter, s.x) * par / s.x : 0.;
         const double dy = input ? ImageKernelCook::windowGrowth(*setup.compiled, i, radius, filter, s.y) / s.y : 0.;
@@ -413,14 +413,14 @@ ImageWrangle::getRegionsOfInterest(double time,
             added.first->second.merge(grown);
         }
     }
-} // ImageWrangle::getRegionsOfInterest
+} // ImageKernel::getRegionsOfInterest
 
 void
-ImageWrangle::addProducedPlanes(double time,
-                                ViewIdx view,
-                                std::list<ImageLayerDesc>* planes)
+ImageKernel::addProducedPlanes(double time,
+                               ViewIdx view,
+                               std::list<ImageLayerDesc>* planes)
 {
-    if (!getInput(kImageWrangleInputSource)) {
+    if (!getInput(kImageKernelInputSource)) {
         return;
     }
     KernelSetup setup;
@@ -432,18 +432,18 @@ ImageWrangle::addProducedPlanes(double time,
 }
 
 bool
-ImageWrangle::getInputLayersRead(int inputNb,
-                                 double time,
-                                 ViewIdx view,
-                                 std::list<ImageLayerDesc>* layers)
+ImageKernel::getInputLayersRead(int inputNb,
+                                double time,
+                                ViewIdx view,
+                                std::list<ImageLayerDesc>* layers)
 {
-    if ((inputNb < 0) || (inputNb >= kImageWrangleImageInputs)) {
+    if ((inputNb < 0) || (inputNb >= kImageKernelImageInputs)) {
         return false;
     }
     KernelSetup setup;
     setupKernel(time, view, &setup);
     const bool runs = !setup.blank && setup.compiled->program;
-    if (inputNb != kImageWrangleInputSource) {
+    if (inputNb != kImageKernelInputSource) {
         if (runs) {
             *layers = setup.compiled->inputs[(std::size_t)inputNb].layers;
         }
@@ -454,9 +454,9 @@ ImageWrangle::getInputLayersRead(int inputNb,
     if (!runs) {
         return false;
     }
-    *layers = setup.compiled->inputs[kImageWrangleInputSource].layers;
+    *layers = setup.compiled->inputs[kImageKernelInputSource].layers;
     // The colour is always an output plane, which starts as the Source's.
-    for (const ImageLayerDesc& layer : setup.compiled->layouts[kImageWrangleInputSource].layers) {
+    for (const ImageLayerDesc& layer : setup.compiled->layouts[kImageKernelInputSource].layers) {
         if (layer.isColorLayer() && !contains(*layers, layer)) {
             layers->push_front(layer);
         }
@@ -466,15 +466,15 @@ ImageWrangle::getInputLayersRead(int inputNb,
 }
 
 void
-ImageWrangle::addInputLayersNeeded(double time,
-                                   ViewIdx view,
-                                   const std::list<ImageLayerDesc>& producedPlanes,
-                                   EffectInstance::ComponentsNeededMap* comps)
+ImageKernel::addInputLayersNeeded(double time,
+                                  ViewIdx view,
+                                  const std::list<ImageLayerDesc>& producedPlanes,
+                                  EffectInstance::ComponentsNeededMap* comps)
 {
     if (producedPlanes.empty()) {
         return;
     }
-    for (int i = kImageWrangleInputSource + 1; i < kImageWrangleImageInputs; ++i) {
+    for (int i = kImageKernelInputSource + 1; i < kImageKernelImageInputs; ++i) {
         std::list<ImageLayerDesc> layers;
         if (getInputLayersRead(i, time, view, &layers)) {
             (*comps)[i] = layers;
@@ -488,8 +488,8 @@ ImageWrangle::addInputLayersNeeded(double time,
     if (setup.blank) {
         return;
     }
-    const std::vector<ImageLayerDesc>& sourceLayers = setup.compiled->layouts[kImageWrangleInputSource].layers;
-    std::list<ImageLayerDesc>& planned = (*comps)[kImageWrangleInputSource];
+    const std::vector<ImageLayerDesc>& sourceLayers = setup.compiled->layouts[kImageKernelInputSource].layers;
+    std::list<ImageLayerDesc>& planned = (*comps)[kImageKernelInputSource];
     for (const ImageLayerDesc& plane : producedPlanes) {
         if (std::find(sourceLayers.begin(), sourceLayers.end(), plane) == sourceLayers.end()) {
             planned.remove(plane);
@@ -498,18 +498,18 @@ ImageWrangle::addInputLayersNeeded(double time,
 }
 
 StatusEnum
-ImageWrangle::copyLayers(const RenderActionArgs& args,
-                         const KernelSetup& setup,
-                         RenderImages* images)
+ImageKernel::copyLayers(const RenderActionArgs& args,
+                        const KernelSetup& setup,
+                        RenderImages* images)
 {
     const RectI& window = args.roi;
     const EdgeMode edgeMode = resolvedEdgeMode(args.time, args.view);
-    const std::vector<ImageLayerDesc>& layers = setup.compiled->layouts[kImageWrangleInputSource].layers;
+    const std::vector<ImageLayerDesc>& layers = setup.compiled->layouts[kImageKernelInputSource].layers;
     for (RenderImages::Output& output : images->outputs) {
         const int nComps = output.layer.getNumComponents();
         const std::size_t rowSize = (std::size_t)window.width() * nComps;
         for (std::size_t k = 0; k < layers.size(); ++k) {
-            const Image* image = images->inputs[kImageWrangleInputSource][k].get();
+            const Image* image = images->inputs[kImageKernelInputSource][k].get();
             if (!image || !isSameLayer(layers[k], output.layer)) {
                 continue;
             }
@@ -528,19 +528,19 @@ ImageWrangle::copyLayers(const RenderActionArgs& args,
 }
 
 StatusEnum
-ImageWrangle::runKernel(const RenderActionArgs& args,
-                        const KernelSetup& setup,
-                        RenderImages* images)
+ImageKernel::runKernel(const RenderActionArgs& args,
+                       const KernelSetup& setup,
+                       RenderImages* images)
 {
     const ImageKernelCook::Compiled& compiled = *setup.compiled;
     std::vector<std::shared_ptr<Image::ReadAccess>> accesses;
     // Copies of the images stored in another channel layout than their layer's.
     std::list<std::vector<float>> converted;
-    std::vector<ImageKernelSource> sources(kImageWrangleImageInputs);
-    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
+    std::vector<ImageKernelSource> sources(kImageKernelImageInputs);
+    for (int i = 0; i < kImageKernelImageInputs; ++i) {
         const std::vector<ImageLayerDesc>& layers = compiled.layouts[(std::size_t)i].layers;
         ImageKernelSource& source = sources[(std::size_t)i];
-        source.edgeMode = (i == kImageWrangleInputSource) ? resolvedEdgeMode(args.time, args.view) : stageInputEdgeMode(*this, i, args.time, args.view);
+        source.edgeMode = (i == kImageKernelInputSource) ? resolvedEdgeMode(args.time, args.view) : stageInputEdgeMode(*this, i, args.time, args.view);
         source.images.resize(layers.size());
         for (std::size_t k = 0; k < layers.size(); ++k) {
             const Image* image = images->inputs[(std::size_t)i][k].get();
@@ -598,11 +598,11 @@ ImageWrangle::runKernel(const RenderActionArgs& args,
     }
 
     return eStatusOK;
-} // ImageWrangle::runKernel
+} // ImageKernel::runKernel
 
 StatusEnum
-ImageWrangle::renderOp(const RenderActionArgs& args,
-                       const StagePlan& plan)
+ImageKernel::renderOp(const RenderActionArgs& args,
+                      const StagePlan& plan)
 {
     KernelSetup setup;
     setupKernel(args.time, args.view, &setup);
@@ -636,14 +636,14 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
 
     // Every image is fetched before any is locked: fetching renders upstream, which may write
     // into a cached image this render would otherwise already hold a read lock on.
-    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
+    for (int i = 0; i < kImageKernelImageInputs; ++i) {
         const std::vector<ImageLayerDesc>& layers = compiled.layouts[(std::size_t)i].layers;
         std::vector<ImagePtr>& input = images.inputs[(std::size_t)i];
         input.resize(layers.size());
         for (std::size_t k = 0; k < layers.size(); ++k) {
             const ImageLayerDesc& layer = layers[k];
             // A channel the snippet leaves alone copies the Source's.
-            const bool copied = (i == kImageWrangleInputSource) && std::any_of(images.outputs.begin(), images.outputs.end(), [&layer](const RenderImages::Output& output) {
+            const bool copied = (i == kImageKernelInputSource) && std::any_of(images.outputs.begin(), images.outputs.end(), [&layer](const RenderImages::Output& output) {
                                     return isSameLayer(layer, output.layer);
                                 });
             if (!copied && (!kernelNeeded || !contains(compiled.inputs[(std::size_t)i].layers, layer))) {
@@ -687,24 +687,24 @@ ImageWrangle::renderOp(const RenderActionArgs& args,
     }
 
     return eStatusOK;
-} // ImageWrangle::renderOp
+} // ImageKernel::renderOp
 
 bool
-ImageWrangle::compiledSetup(double time,
-                            ViewIdx view,
-                            KernelSetup* setup) const
+ImageKernel::compiledSetup(double time,
+                           ViewIdx view,
+                           KernelSetup* setup) const
 {
     // Setting up only reads knobs and the layers of the inputs.
-    const_cast<ImageWrangle*>(this)->setupKernel(time, view, setup);
+    const_cast<ImageKernel*>(this)->setupKernel(time, view, setup);
 
     return !setup->blank && setup->compiled->program;
 }
 
 std::vector<ImageLayerDesc>
-ImageWrangle::gpuInputLayers(int inputNb,
-                             const ImageLayerDesc& plane,
-                             double time,
-                             ViewIdx view) const
+ImageKernel::gpuInputLayers(int inputNb,
+                            const ImageLayerDesc& plane,
+                            double time,
+                            ViewIdx view) const
 {
     KernelSetup setup;
     if (!compiledSetup(time, view, &setup)) {
@@ -715,9 +715,9 @@ ImageWrangle::gpuInputLayers(int inputNb,
 }
 
 GpuWeight
-ImageWrangle::gpuWeight(double time,
-                        ViewIdx view,
-                        unsigned int /*mipmapLevel*/) const
+ImageKernel::gpuWeight(double time,
+                       ViewIdx view,
+                       unsigned int /*mipmapLevel*/) const
 {
     KernelSetup setup;
     if (!compiledSetup(time, view, &setup)) {
@@ -732,7 +732,7 @@ ImageWrangle::gpuWeight(double time,
 }
 
 bool
-ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
+ImageKernel::canRenderOpOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
     const StagePlan stages = resolveGpuPlan(query);
@@ -760,7 +760,7 @@ ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
         return true;
     }
     // The finish blends with the Source as it is handed over, in the channels of its own layer.
-    const std::vector<ImageLayerDesc>& present = setup.compiled->layouts[kImageWrangleInputSource].layers;
+    const std::vector<ImageLayerDesc>& present = setup.compiled->layouts[kImageKernelInputSource].layers;
 
     return std::none_of(present.begin(), present.end(), [&](const ImageLayerDesc& layer) {
         return isSameLayer(layer, target) && (layer.getNumComponents() != query.nComps);
@@ -773,12 +773,12 @@ ImageWrangle::canRenderOpOnGpu(const GpuQuery& query) const
 }
 
 bool
-ImageWrangle::readsGpuInput(int inputNb,
-                            const ImageLayerDesc& plane,
-                            double time,
-                            ViewIdx view) const
+ImageKernel::readsGpuInput(int inputNb,
+                           const ImageLayerDesc& plane,
+                           double time,
+                           ViewIdx view) const
 {
-    if ((inputNb < 0) || (inputNb >= kImageWrangleImageInputs)) {
+    if ((inputNb < 0) || (inputNb >= kImageKernelImageInputs)) {
         return StagedImageEffect::readsGpuInput(inputNb, plane, time, view);
     }
 
@@ -786,11 +786,11 @@ ImageWrangle::readsGpuInput(int inputNb,
 }
 
 bool
-ImageWrangle::getOpGpuInputLayer(int inputNb,
-                                 const ImageLayerDesc& plane,
-                                 double time,
-                                 ViewIdx view,
-                                 ImageLayerDesc* layer) const
+ImageKernel::getOpGpuInputLayer(int inputNb,
+                                const ImageLayerDesc& plane,
+                                double time,
+                                ViewIdx view,
+                                ImageLayerDesc* layer) const
 {
     stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
     const std::vector<ImageLayerDesc> layers = gpuInputLayers(inputNb, plane, time, view);
@@ -802,11 +802,11 @@ ImageWrangle::getOpGpuInputLayer(int inputNb,
 }
 
 bool
-ImageWrangle::getGpuExtraInputLayers(int inputNb,
-                                     const ImageLayerDesc& plane,
-                                     double time,
-                                     ViewIdx view,
-                                     std::vector<ImageLayerDesc>* layers) const
+ImageKernel::getGpuExtraInputLayers(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    std::vector<ImageLayerDesc>* layers) const
 {
     const std::vector<ImageLayerDesc> read = gpuInputLayers(inputNb, plane, time, view);
     if (read.size() > 1) {
@@ -817,16 +817,16 @@ ImageWrangle::getGpuExtraInputLayers(int inputNb,
 }
 
 RectI
-ImageWrangle::getOpGpuInputRoI(int inputNb,
-                               double time,
-                               ViewIdx view,
-                               const RectI& outputRect,
-                               const RenderScale& scale) const
+ImageKernel::getOpGpuInputRoI(int inputNb,
+                              double time,
+                              ViewIdx view,
+                              const RectI& outputRect,
+                              const RenderScale& scale) const
 {
     const RectI window = StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
     const double radius = sampleRadiusAt(time, view);
     KernelSetup setup;
-    if ((inputNb < 0) || (inputNb >= kImageWrangleImageInputs) || !(radius > 0.) || !compiledSetup(time, view, &setup)) {
+    if ((inputNb < 0) || (inputNb >= kImageKernelImageInputs) || !(radius > 0.) || !compiledSetup(time, view, &setup)) {
         return window;
     }
     const OfxPointD s = scale.toOfxPointD();
@@ -840,9 +840,9 @@ ImageWrangle::getOpGpuInputRoI(int inputNb,
 }
 
 std::string
-ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
-                        double time,
-                        ViewIdx view) const
+ImageKernel::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                       double time,
+                       ViewIdx view) const
 {
 #ifdef NATRON_HAVE_GPU
     GpuContext* const gpu = appPTR ? appPTR->getGpuContext() : nullptr;
@@ -883,9 +883,9 @@ ImageWrangle::cpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& 
 }
 
 void
-ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
-                            double time,
-                            ViewIdx view)
+ImageKernel::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compiled>& compiled,
+                           double time,
+                           ViewIdx view)
 {
     const std::string reason = cpuReason(compiled, time, view);
     if (reason.empty()) {
@@ -896,7 +896,7 @@ ImageWrangle::showCpuReason(const std::shared_ptr<const ImageKernelCook::Compile
 }
 
 bool
-ImageWrangle::isRenderOfCurrentState() const
+ImageKernel::isRenderOfCurrentState() const
 {
     const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     if (!frameArgs) {
@@ -913,10 +913,10 @@ ImageWrangle::isRenderOfCurrentState() const
 }
 
 void
-ImageWrangle::showRenderMessage(MessageKind kind,
-                                const std::string& text,
-                                double time,
-                                ViewIdx view)
+ImageKernel::showRenderMessage(MessageKind kind,
+                               const std::string& text,
+                               double time,
+                               ViewIdx view)
 {
     std::lock_guard<std::recursive_mutex> lock(_messageLock);
 
@@ -933,13 +933,13 @@ ImageWrangle::showRenderMessage(MessageKind kind,
 }
 
 MessageTypeEnum
-ImageWrangle::messageType(MessageKind kind)
+ImageKernel::messageType(MessageKind kind)
 {
     return (kind == MessageKind::eCpuReason) ? eMessageTypeInfo : eMessageTypeError;
 }
 
 void
-ImageWrangle::postMessage(const StateMessage& message)
+ImageKernel::postMessage(const StateMessage& message)
 {
     const NodePtr node = getNode();
     if (!node) {
@@ -966,7 +966,7 @@ ImageWrangle::postMessage(const StateMessage& message)
 }
 
 void
-ImageWrangle::takeBackMessage()
+ImageKernel::takeBackMessage()
 {
     if (_message.kind == MessageKind::eNone) {
         return;
@@ -986,7 +986,7 @@ ImageWrangle::takeBackMessage()
 }
 
 void
-ImageWrangle::onNodeHashChanged(U64 hash)
+ImageKernel::onNodeHashChanged(U64 hash)
 {
     StagedImageEffect::onNodeHashChanged(hash);
 
@@ -1014,19 +1014,19 @@ ImageWrangle::onNodeHashChanged(U64 hash)
     const NodeWPtr weakNode = node;
     QMetaObject::invokeMethod(QCoreApplication::instance(), [weakNode]() {
         const NodePtr owner = weakNode.lock();
-        ImageWrangle* const wrangle = owner ? dynamic_cast<ImageWrangle*>(owner->getEffectInstance().get()) : NULL;
-        if (!wrangle) {
+        ImageKernel* const kernel = owner ? dynamic_cast<ImageKernel*>(owner->getEffectInstance().get()) : NULL;
+        if (!kernel) {
             return;
         }
-        wrangle->_messageRefreshPending.store(false);
-        const AppInstancePtr app = wrangle->getApp();
+        kernel->_messageRefreshPending.store(false);
+        const AppInstancePtr app = kernel->getApp();
         if (owner->isActivated() && !owner->isBeingDestroyed() && app && !app->isQuitRequested()) {
-            wrangle->refreshStateMessage(app->getTimeLine()->currentFrame());
+            kernel->refreshStateMessage(app->getTimeLine()->currentFrame());
         } }, Qt::QueuedConnection);
 }
 
 void
-ImageWrangle::onUserKnobsChanged()
+ImageKernel::onUserKnobsChanged()
 {
     const NodePtr node = getNode();
     if (node && node->isNodeCreated() && getApp()) {
@@ -1035,7 +1035,7 @@ ImageWrangle::onUserKnobsChanged()
 }
 
 void
-ImageWrangle::refreshStateMessage(double time)
+ImageKernel::refreshStateMessage(double time)
 {
     const NodePtr node = getNode();
     if (!node) {
@@ -1044,7 +1044,7 @@ ImageWrangle::refreshStateMessage(double time)
     const ViewIdx view(0);
     // Without a Source the snippet never runs, and none of its layers can be resolved.
     KernelSetup setup;
-    if (getInput(kImageWrangleInputSource)) {
+    if (getInput(kImageKernelInputSource)) {
         setupKernel(time, view, &setup);
     }
     // Before the lock: a recompute takes the hash locks of the whole tree upstream.
@@ -1076,8 +1076,8 @@ ImageWrangle::refreshStateMessage(double time)
 }
 
 StatusEnum
-ImageWrangle::prepareOpGpu(const GpuPrepareArgs& args,
-                           std::shared_ptr<const void>* /*prepared*/)
+ImageKernel::prepareOpGpu(const GpuPrepareArgs& args,
+                          std::shared_ptr<const void>* /*prepared*/)
 {
 #ifdef NATRON_HAVE_GPU
     KernelSetup setup;
@@ -1117,7 +1117,7 @@ ImageWrangle::prepareOpGpu(const GpuPrepareArgs& args,
 }
 
 StatusEnum
-ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
+ImageKernel::renderOpGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
     const GpuQuery& query = args.query;
@@ -1135,13 +1135,13 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
     options.filter = query.draftMode ? Resampler::FilterSpec(Resampler::eFilterImpulse) : _filterKnobs.read(query.time, query.view);
 
     ImageKernelGpuInputs inputs;
-    for (int i = 0; i < kImageWrangleImageInputs; ++i) {
-        inputs.edgeModes.push_back((i == kImageWrangleInputSource) ? resolvedEdgeMode(query.time, query.view) : stageInputEdgeMode(*this, i, query.time, query.view));
+    for (int i = 0; i < kImageKernelImageInputs; ++i) {
+        inputs.edgeModes.push_back((i == kImageKernelInputSource) ? resolvedEdgeMode(query.time, query.view) : stageInputEdgeMode(*this, i, query.time, query.view));
     }
     GpuRenderArgs finishArgs = args;
     // Unset, the blend reads the Source as zero, as for a layer it does not have.
-    if (kImageWrangleInputSource < (int)finishArgs.inputs.size()) {
-        finishArgs.inputs[kImageWrangleInputSource] = GpuImageView();
+    if (kImageKernelInputSource < (int)finishArgs.inputs.size()) {
+        finishArgs.inputs[kImageKernelInputSource] = GpuImageView();
     }
     for (std::size_t k = 0; k < plan->views.size(); ++k) {
         const ImageKernelGpuPlan::View& read = plan->views[k];
@@ -1160,8 +1160,8 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
         if (!stageGpuInputView(*this, one, read.input, &view)) {
             return eStatusFailed;
         }
-        if (handedOver && (read.input == kImageWrangleInputSource) && isSameLayer(read.layer, plan->target)) {
-            finishArgs.inputs[kImageWrangleInputSource] = view;
+        if (handedOver && (read.input == kImageKernelInputSource) && isSameLayer(read.layer, plan->target)) {
+            finishArgs.inputs[kImageKernelInputSource] = view;
         }
         inputs.views.push_back(view);
     }
@@ -1198,6 +1198,6 @@ ImageWrangle::renderOpGpu(const GpuRenderArgs& args)
 
     return eStatusFailed;
 #endif
-} // ImageWrangle::renderOpGpu
+} // ImageKernel::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

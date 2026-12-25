@@ -27,7 +27,7 @@ All are point attributes.
 - `P`: the position.
 - `v` (vector): the velocity, in units per second. Added at zero when absent.
 - `force` (vector): the force the body adds up, cleared after each substep. Added at zero when
-  absent. A body adds to it, for example a ParticleWrangle with
+  absent. A body adds to it, for example a ParticleKernel with
   `v@force += {0, -9.8, 0};`, which is gravity for particles of mass 1.
 - `mass` (float): divides force. A particle without it has a mass of 1, and one with a mass of
   0 or less is not moved by force.
@@ -47,7 +47,7 @@ and `hitv` (vector). ParticleCollide describes them.
 
 - **Start Frame**, **Substeps**, **Reset Simulation**, **Cache Simulation**, **Cache Memory**,
   **Spill To Disk** and **Loop Name** work as on GeoSolverEnd. The substep's time in seconds is
-  `loop.dt` divided by the project frame rate, which a ParticleWrangle reads as `@TimeInc`.
+  `loop.dt` divided by the project frame rate, which a ParticleKernel reads as `@TimeInc`.
 - **Integrator** chooses how a substep of dt seconds moves a particle, with a = force / mass:
   - **Euler**: `P += v * dt`, then `v += a * dt`.
   - **Symplectic Euler**, the default: `v += a * dt`, then `P += v * dt`. As cheap as Euler,
@@ -79,7 +79,7 @@ each following frame continues from them, so only the frame asked for is read ba
 uploaded again when the solve cannot continue from them: scrubbing back to an earlier frame,
 **Reset Simulation**, an edit upstream of the loop, an aborted solve, or the GPU needing the memory
 for something else. Substeps are queued one after the other without waiting for the CPU, except
-before a ParticleCollide, ParticleAttract or ParticleWrangle that reads a side input, which needs that
+before a ParticleCollide, ParticleAttract or ParticleKernel that reads a side input, which needs that
 input ready on the GPU first.
 
 **Reset Simulation** releases the GPU memory the particles held at once. After an edit upstream of
@@ -87,9 +87,9 @@ the loop, the memory is released at the next solve, or sooner when the GPU needs
 
 Otherwise the frame solves on the CPU, with the same result. When a node of the body is the
 reason, the node shows a message naming it, starting with "Ran on the CPU: ", for example a node
-with no GPU form, a ParticleWrangle with a loop, or a body that branches or merges the particles.
-A GeoWrangle has no GPU form, so a GeoWrangle in the body keeps the simulation on the CPU; use a
-ParticleWrangle instead.
+with no GPU form, a ParticleKernel with a loop, or a body that branches or merges the particles.
+A GeoKernel has no GPU form, so a GeoKernel in the body keeps the simulation on the CPU; use a
+ParticleKernel instead.
 
 When the GPU runs out of memory or fails during a frame, that frame solves again on the CPU, the
 node shows the reason as a warning starting with "Ran on the CPU: ", and the simulation stays on
@@ -108,7 +108,7 @@ To drop the points of a grid under gravity:
 
 1. A GeoPrimitive makes a grid.
 2. A ParticleSolverBegin takes it on Initial Particles.
-3. A ParticleWrangle adds gravity: `v@force += {0, -9.8, 0};`
+3. A ParticleKernel adds gravity: `v@force += {0, -9.8, 0};`
 4. A ParticleSolverEnd closes the loop.
 
 At frame 25 at 24 frames per second, the points have fallen about 5 units: 4.9 exactly with Constant

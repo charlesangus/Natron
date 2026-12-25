@@ -60,8 +60,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
@@ -237,10 +237,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -248,8 +248,8 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
@@ -259,7 +259,7 @@ protected:
     NodePtr birthSolver(NodePtr* emitter,
                         NodePtr grid = NodePtr())
     {
-        NodePtr empty = wrangle(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
+        NodePtr empty = kernel(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
         if (!grid) {
             grid = primitive(eGeoShapeGrid);
         }
@@ -672,7 +672,7 @@ TEST_F(ParticleEmitTest, InterpolatedSourceTakesItsFloatAttributesFromTheSameBle
 TEST_F(ParticleEmitTest, SubstepBirthsFromAMovingSourceLandBetweenItsFramePositions)
 {
     // One point at x = the frame: births between frames fall between whole x.
-    NodePtr mover = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = @Frame; @P.y = 0.0; @P.z = 0.0;");
+    NodePtr mover = kernel(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = @Frame; @P.y = 0.0; @P.z = 0.0;");
     ASSERT_TRUE(mover != NULL);
     NodePtr emitter;
     NodePtr sim = birthSolver(&emitter, mover);
@@ -775,7 +775,7 @@ TEST_F(ParticleEmitTest, ParticlesAlreadyInTheSolverSurviveAParticleEmitAndKeepF
     connectNodes(cubeNode, begin, 0, true);
     connectNodes(begin, emitter, 0, true);
     connectNodes(grid, emitter, 1, true);
-    NodePtr gravity = wrangle(emitter, "v@force += {0, -9.8, 0};");
+    NodePtr gravity = kernel(emitter, "v@force += {0, -9.8, 0};");
     NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(gravity != NULL);
     ASSERT_TRUE(end != NULL);
@@ -913,9 +913,9 @@ TEST_F(ParticleEmitTest, BirthsInATwoDimensionalSolverLieInThePlane)
     setDouble(emitter, kParticleEmitParamBirthRate, 200.);
     // The solver's step flattens every particle after the body, so the z the body sees is
     // recorded right after the births.
-    NodePtr seen = wrangle(emitter, "f@bornz = abs(@P.z);");
+    NodePtr seen = kernel(emitter, "f@bornz = abs(@P.z);");
     ASSERT_TRUE(seen != NULL);
-    // birthSolver already wired the end to the ParticleEmit; the slot must be free to take the wrangle.
+    // birthSolver already wired the end to the ParticleEmit; the slot must be free to take the kernel.
     disconnectNodes(emitter, sim, true);
     connectNodes(seen, sim, 0, true);
     const auto largestZ = [&]() {
@@ -1085,7 +1085,7 @@ TEST_F(ParticleEmitTest, SourceThroughABeginWarns)
     ASSERT_TRUE(sim != NULL);
     NodePtr begin = emitter->getInput(0);
     ASSERT_TRUE(begin != NULL);
-    NodePtr lifted = wrangle(begin, "@P.y += 1.0;");
+    NodePtr lifted = kernel(begin, "@P.y += 1.0;");
     ASSERT_TRUE(lifted != NULL);
     disconnectNodes(emitter->getInput(1), emitter, true);
     connectNodes(lifted, emitter, 1, true);
@@ -1144,10 +1144,10 @@ TEST_F(ParticleEmitTest, SourceThroughABeginInsideAGroupWarns)
         return getApp()->createNode(args);
     };
     NodePtr groupInput = inside(PLUGINID_NATRON_INPUT);
-    NodePtr lift = inside(PLUGINID_NATRON_GEOWRANGLE);
+    NodePtr lift = inside(PLUGINID_NATRON_GEOKERNEL);
     NodePtr groupOutput = inside(PLUGINID_NATRON_OUTPUT);
     ASSERT_TRUE(groupInput && lift && groupOutput);
-    setString(lift, kGeoWrangleParamSnippet, "@P.y += 1.0;");
+    setString(lift, kGeoKernelParamSnippet, "@P.y += 1.0;");
     ASSERT_TRUE(lift->connectInput(groupInput, 0));
     ASSERT_TRUE(groupOutput->connectInput(lift, 0));
     ASSERT_TRUE(group->connectInput(begin, 0));

@@ -55,10 +55,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoCopyToPoints.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoForEachBegin.h"
 #include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/Loop/GeoForEachPieces.h"
@@ -196,19 +196,19 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet,
-                    int runOver)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet,
+                   int runOver)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
         if (!node) {
             return node;
         }
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, runOver);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, runOver);
 
         return node;
     }
@@ -221,7 +221,7 @@ protected:
         for (int k = 0; k < 3; ++k) {
             NodePtr moved = transform(_cube);
             setDouble(moved, kGeoTransformParamTranslate, 10. * k, 0);
-            NodePtr named = wrangle(moved, std::string("s@name = \"") + names[k] + "\";", 1);
+            NodePtr named = kernel(moved, std::string("s@name = \"") + names[k] + "\";", 1);
             connectNodes(named, merge, k, true);
         }
 
@@ -588,12 +588,12 @@ TEST_F(GeoForEachTest, OneThreadAndAllThreadsGiveIdenticalPieces)
     ASSERT_TRUE(copies != NULL);
     connectNodes(_cube, copies, 0, true);
     connectNodes(grid, copies, 1, true);
-    NodePtr marked = wrangle(copies, "f@mark = @primnum * 0.5;", 1);
-    NodePtr field = wrangle(marked, "i@pid = @ptnum;", 0);
+    NodePtr marked = kernel(copies, "f@mark = @primnum * 0.5;", 1);
+    NodePtr field = kernel(marked, "i@pid = @ptnum;", 0);
 
     NodePtr piece = begin(field, eGeoForEachBeginExtractPiece);
-    NodePtr grouping = wrangle(piece, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
-    NodePtr named = wrangle(grouping, "s@side = \"s\"; i@local = @primnum;", 1);
+    NodePtr grouping = kernel(piece, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
+    NodePtr named = kernel(grouping, "s@side = \"s\"; i@local = @primnum;", 1);
     NodePtr move = transform(named);
     drive(move, kGeoTransformParamTranslate, 1, "loop.t", 0., 10.);
     drive(move, kGeoTransformParamRotate, 1, "loop.t", 0., 360.);
@@ -828,7 +828,7 @@ TEST_F(GeoForEachTest, AttributePiecesAreInAscendingValueOrder)
     for (int k = 0; k < 3; ++k) {
         NodePtr moved = transform(_cube);
         setDouble(moved, kGeoTransformParamTranslate, 10. * k, 0);
-        NodePtr named = wrangle(moved, std::string("s@name = \"") + names[k] + "\"; i@id = " + std::to_string(ids[k]) + ";", 1);
+        NodePtr named = kernel(moved, std::string("s@name = \"") + names[k] + "\"; i@id = " + std::to_string(ids[k]) + ";", 1);
         connectNodes(named, merge, k, true);
     }
     GeoDetailConstPtr boxes;
@@ -935,7 +935,7 @@ TEST_F(GeoForEachTest, PieceValuesReachTheBodyAsVariablesAndMetadata)
     for (int k = 0; k < 3; ++k) {
         NodePtr moved = transform(_cube);
         setDouble(moved, kGeoTransformParamTranslate, 10. * k, 0);
-        NodePtr named = wrangle(moved, std::string("s@name = \"") + names[k] + "\"; i@id = " + std::to_string(ids[k]) + ";", 1);
+        NodePtr named = kernel(moved, std::string("s@name = \"") + names[k] + "\"; i@id = " + std::to_string(ids[k]) + ";", 1);
         connectNodes(named, merge, k, true);
     }
     const std::vector<float> cube = cubePositions();
@@ -948,10 +948,10 @@ TEST_F(GeoForEachTest, PieceValuesReachTheBodyAsVariablesAndMetadata)
         SCOPED_TRACE(byId ? "id" : "name");
         NodePtr piece = begin(merge, eGeoForEachBeginExtractPiece);
         NodePtr metadata = begin(merge, eGeoForEachBeginFetchMetadata);
-        NodePtr read = wrangle(piece,
-                               "int it = detail(1, \"iteration\"); int iv = detail(1, \"ivalue\"); string sv = detail(1, \"svalue\"); "
-                               "i@gotIteration = it; i@gotIvalue = iv; s@gotSvalue = sv;",
-                               1);
+        NodePtr read = kernel(piece,
+                              "int it = detail(1, \"iteration\"); int iv = detail(1, \"ivalue\"); string sv = detail(1, \"svalue\"); "
+                              "i@gotIteration = it; i@gotIvalue = iv; s@gotSvalue = sv;",
+                              1);
         connectNodes(metadata, read, 1, true);
         NodePtr move = transform(read);
         drive(move, kGeoTransformParamTranslate, 1, "loop.iteration", 0., 100.);
@@ -1023,7 +1023,7 @@ TEST_F(GeoForEachTest, AMissingPieceAttributeIsAnErrorNamingIt)
 
 TEST_F(GeoForEachTest, ZeroPiecesGiveEmptyGeometryAndAnInfoMessage)
 {
-    NodePtr nothing = wrangle(NodePtr(), "int unused = 0;", 3);
+    NodePtr nothing = kernel(NodePtr(), "int unused = 0;", 3);
     NodePtr piece = begin(nothing, eGeoForEachBeginExtractPiece);
     NodePtr loop = end(piece, eGeoForEachIteratePieces, eGeoForEachGatherMerge);
 
@@ -1044,7 +1044,7 @@ TEST_F(GeoForEachTest, MetadataDetailMatchesTheLoopVariables)
 {
     NodePtr input = begin(_cube, eGeoForEachBeginFetchInput);
     NodePtr metadata = begin(_cube, eGeoForEachBeginFetchMetadata);
-    NodePtr read = wrangle(input, "int it = detail(1, \"iteration\"); @P.x += 10 * it;", 0);
+    NodePtr read = kernel(input, "int it = detail(1, \"iteration\"); @P.x += 10 * it;", 0);
     connectNodes(metadata, read, 1, true);
     NodePtr loop = end(read, eGeoForEachIterateCount, eGeoForEachGatherMerge);
     setInt(loop, kGeoForEachEndParamIterations, 4);

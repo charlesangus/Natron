@@ -36,7 +36,7 @@ GEOMETRY_IDS = [
     "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
     "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
     "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTexturePaint", "GeoToUSD", "GeoTrail",
-    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoWrangle",
+    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoKernel",
     "USDToGeo",
 ]
 

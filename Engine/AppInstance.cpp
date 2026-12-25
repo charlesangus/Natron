@@ -1616,6 +1616,14 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
     int versionMajor = args.getProperty<int>(kCreateNodeArgsPropPluginVersion, 0);
     int versionMinor = args.getProperty<int>(kCreateNodeArgsPropPluginVersion, 1);
 
+    if (!serialization) {
+        const std::string aliased = appPTR->getPluginIDForAlias(argsPluginID.toStdString());
+        if (!aliased.empty()) {
+            args.setProperty<std::string>(kCreateNodeArgsPropPluginID, aliased);
+            argsPluginID = QString::fromStdString(aliased);
+        }
+    }
+
     //Roto has moved to a built-in plugin
     if ((!trustPluginID || serialization) && (argsPluginID == QString::fromUtf8(PLUGINID_OFX_ROTO))) {
         findId = QString::fromUtf8(PLUGINID_NATRON_ROTO);
@@ -1922,6 +1930,9 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
             if (builder) {
                 builder->populateNewGraph();
+                // The builder has no inputs until populateNewGraph() adds its input nodes, so the
+                // connection to the selected node waits until now, as for a Group.
+                onGroupCreationFinished(node, serialization, autoConnect);
             }
         }
     }

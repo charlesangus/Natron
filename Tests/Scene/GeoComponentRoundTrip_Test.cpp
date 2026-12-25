@@ -32,6 +32,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoDelete.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
@@ -40,7 +41,6 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -484,21 +484,21 @@ protected:
         return PXR_NS::UsdStage::Open(root);
     }
 
-    // GeoWrangle(geometry) running @p snippet over primitives.
-    NodePtr wrangled(const NodePtr& geometry,
-                     const std::string& snippet)
+    // GeoKernel(geometry) running @p snippet over primitives.
+    NodePtr processed(const NodePtr& geometry,
+                      const std::string& snippet)
     {
-        NodePtr wrangle = add(PLUGINID_NATRON_GEOWRANGLE);
-        if (!wrangle) {
+        NodePtr kernel = add(PLUGINID_NATRON_GEOKERNEL);
+        if (!kernel) {
             return NodePtr();
         }
-        if (KnobString* k = knob<KnobString>(wrangle, kGeoWrangleParamSnippet)) {
+        if (KnobString* k = knob<KnobString>(kernel, kGeoKernelParamSnippet)) {
             k->setValue(snippet);
         }
-        setChoice(wrangle, kGeoWrangleParamRunOver, 1);
-        connectNodes(geometry, wrangle, 0, true);
+        setChoice(kernel, kGeoKernelParamRunOver, 1);
+        connectNodes(geometry, kernel, 0, true);
 
-        return wrangle;
+        return kernel;
     }
 
     // GeoMerge(first, second).
@@ -947,7 +947,7 @@ TEST_F(GeoComponentRoundTripTest, AMergedSphereLandsUnderTheRootInItsFrame)
     if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
         type->setValueFromID("sphere", 0);
     }
-    const NodePtr sphere = wrangled(shape, "s@path = \"sphere\";");
+    const NodePtr sphere = processed(shape, "s@path = \"sphere\";");
     ASSERT_TRUE(sphere != nullptr);
     const NodePtr merge = merged(toGeo, sphere);
     ASSERT_TRUE(merge != nullptr);
@@ -978,7 +978,7 @@ TEST_F(GeoComponentRoundTripTest, RenamingThePathDefinesTheGeometryAtTheNewPath)
     NodePtr reader;
     const NodePtr toGeo = chain("/set/chair", &reader);
     ASSERT_TRUE(toGeo != nullptr);
-    const NodePtr renamed = wrangled(toGeo, "s@path = \"/set/chair/seat2\";");
+    const NodePtr renamed = processed(toGeo, "s@path = \"/set/chair/seat2\";");
     ASSERT_TRUE(renamed != nullptr);
     const NodePtr toUSD = toUsd(renamed, reader);
     ASSERT_TRUE(toUSD != nullptr);
@@ -1204,7 +1204,7 @@ protected:
         if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
             type->setValueFromID("sphere", 0);
         }
-        const NodePtr sphere = wrangled(shape, std::string("s@path = \"") + kNewMesh + "\";");
+        const NodePtr sphere = processed(shape, std::string("s@path = \"") + kNewMesh + "\";");
         const NodePtr merge = sphere ? merged(lifted, sphere) : NodePtr();
         if (!merge) {
             return NodePtr();

@@ -19,7 +19,9 @@ Checks:
     with Group holding the 4 faces' pattern: points promote to the primitives they entirely cover;
   - one Undo removes the GeoSubdivide and puts the Viewer back on the GeoPrimitive.
   - with the 9 points still picked, GeoTransform chosen from the nodes menu (the toolbar's and the
-    node graph's) gets them in its Group, with Group Type set to Points, and one Undo removes it.
+    node graph's) leaves its Group empty, and one Undo removes it;
+  - with the 9 points still picked, Tab on the node graph and GeoTransform leaves its Group empty:
+    only the tab menu opened over the viewer fills Group from the viewer's selection.
 
 Shots: m361-tab-menu.png (the menu over the view), m361-tab-transform.png,
 m361-tab-transform-undone.png, m361-tab-subdivide.png and m361-tab-subdivide-undone.png.
@@ -42,8 +44,7 @@ DEFAULT_NAVIGATION_PRESET = 0
 MODES = ("objects", "points", "edges", "primitives")
 TRANSFORM_ID = "GeoTransform"
 SUBDIVIDE_ID = "GeoSubdivide"
-# The indices of the Points and Edges options of GeoTransform's Group Type.
-TRANSFORM_POINTS = 0
+# The index of the Edges option of GeoTransform's Group Type.
 TRANSFORM_EDGES = 2
 
 try:
@@ -222,6 +223,37 @@ try:
             return None
         return next(n for n in app.getChildren() if n.getScriptName() not in names)
 
+    def create_from_graph_menu(plugin_id):
+        """Presses Tab on the root node graph and chooses plugin_id; the node created, or None."""
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        if not check(len(graphs) > 0, "the node graph is visible"):
+            return None
+        graph = graphs[0]
+        names = script_names()
+        app.clearSelection()
+        graph.activateWindow()
+        graph.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(graph, Qt.Key_Tab)
+        ok = yield ("until", lambda: any(d.isVisible() for d in widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
+        if not check(ok, "Tab on the node graph opens the tab menu"):
+            return None
+        popup = next(d for d in widgets_of("TabTabTabWidget") if d.isVisible())
+        line_edit = popup.findChildren(QLineEdit)[0]
+        list_view = popup.findChildren(QListView)[0]
+        entries = listed(line_edit, list_view, plugin_id)
+        row = next((r for r, e in enumerate(entries) if row_name(e) == plugin_id), -1)
+        if not check(row >= 0, "the node graph's menu offers %s (got %r)" % (plugin_id, entries)):
+            QTest.keyClick(popup, Qt.Key_Escape)
+            QApplication.processEvents()
+            return None
+        list_view.setCurrentIndex(list_view.model().index(row, 0))
+        QTest.keyClick(line_edit, Qt.Key_Return)
+        ok = yield ("until", lambda: len(script_names() - names) > 0, POLL_TIMEOUT_S)
+        if not ok:
+            return None
+        return next(n for n in app.getChildren() if n.getScriptName() not in names)
+
     def nodes_menu_action(plugin_id):
         seen = set()
 
@@ -339,15 +371,27 @@ try:
         made = next(n for n in app.getChildren() if n.getScriptName() not in names)
         made_name = made.getScriptName()
         group = made.getParam("group").getValue()
-        check(group == points, "a GeoTransform made from the nodes menu has the picked points in Group (%r, selection %r)" % (group, points))
-        group_type = made.getParam("groupType").getValue()
-        check(group_type == TRANSFORM_POINTS, "and its Group Type is Points (option %d)" % (group_type,))
+        check(group == "", "a GeoTransform made from the nodes menu has an empty Group (%r, selection %r)" % (group, points))
         action = edit_menu_action("undo")
         require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
         action.trigger()
         QApplication.processEvents()
         ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
         check(ok, "one Undo removes the GeoTransform made from the nodes menu")
+
+        ok = yield ("until", lambda: count() == 9 and prop("natronGeoPickMode") == "points", PICK_TIMEOUT_S)
+        require(ok, "the 9 points are still picked after the Undo (%d)" % count())
+        made = yield from create_from_graph_menu(TRANSFORM_ID)
+        require(made is not None and made.getPluginID().endswith(TRANSFORM_ID), "Tab on the node graph and GeoTransform create a GeoTransform")
+        made_name = made.getScriptName()
+        group = made.getParam("group").getValue()
+        check(group == "", "a GeoTransform made from the node graph's tab menu has an empty Group (%r, selection %r)" % (group, points))
+        action = edit_menu_action("undo")
+        require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
+        check(ok, "one Undo removes the GeoTransform made from the node graph's tab menu")
 
         navigation.setValue(original_navigation)
 

@@ -240,9 +240,9 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFuse.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoBoolean.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoWrangle.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageWrangle.md
-    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeWrangle.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Filter/docs/ImageKernel.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VolumeKernel.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBSmoothSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBReshapeSDF.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/VDBCombine.md

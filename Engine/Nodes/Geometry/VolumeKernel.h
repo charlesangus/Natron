@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Geometry_VolumeWrangle_h
-#define Engine_Nodes_Geometry_VolumeWrangle_h
+#ifndef Engine_Nodes_Geometry_VolumeKernel_h
+#define Engine_Nodes_Geometry_VolumeKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -43,31 +43,31 @@
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
-#define PLUGINID_NATRON_VOLUMEWRANGLE "VolumeWrangle"
+#define PLUGINID_NATRON_VOLUMEKERNEL "VolumeKernel"
 
-#define kVolumeWrangleParamGroup "group"
-#define kVolumeWrangleParamBindEachToDensity "bindEachToDensity"
-#define kVolumeWrangleParamSnippet "snippet"
-#define kVolumeWrangleParamGridsToWrite "gridsToWrite"
-#define kVolumeWrangleParamCreateMissingGrids "createMissingGrids"
-#define kVolumeWrangleParamIterateOver "iterateOver"
-#define kVolumeWrangleParamActivate "activate"
-#define kVolumeWrangleParamSignedFloodFill "signedFloodFill"
-#define kVolumeWrangleParamCreateParameters "createParameters"
+#define kVolumeKernelParamGroup "group"
+#define kVolumeKernelParamBindEachToDensity "bindEachToDensity"
+#define kVolumeKernelParamSnippet "snippet"
+#define kVolumeKernelParamGridsToWrite "gridsToWrite"
+#define kVolumeKernelParamCreateMissingGrids "createMissingGrids"
+#define kVolumeKernelParamIterateOver "iterateOver"
+#define kVolumeKernelParamActivate "activate"
+#define kVolumeKernelParamSignedFloodFill "signedFloodFill"
+#define kVolumeKernelParamCreateParameters "createParameters"
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kVolumeWrangleInputs[] = {
+inline constexpr InputSpec kVolumeKernelInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
 };
 
-class VolumeWrangle
+class VolumeKernel
     : public NativeEffectBase {
 public:
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_VOLUMEWRANGLE,
-        .label = "VolumeWrangle",
+        .id = PLUGINID_NATRON_VOLUMEKERNEL,
+        .label = "VolumeKernel",
         .description = "Run a snippet of the geometry kernel language once per active voxel of the input's VDB "
                        "primitives, reading and writing their grids by name as @density, @vel and so on. Second "
                        "is read by volumesample() and @opinput1_name. The ch functions read the node's user "
@@ -78,19 +78,19 @@ public:
         .minorVersion = 0,
         .isWriter = false,
         .outputKind = eDataKindGeometry,
-        .inputs = kVolumeWrangleInputs,
+        .inputs = kVolumeKernelInputs,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new VolumeWrangle(node);
+        return new VolumeKernel(node);
     }
 
-    explicit VolumeWrangle(NodePtr node);
+    explicit VolumeKernel(NodePtr node);
 
-    virtual ~VolumeWrangle();
+    virtual ~VolumeKernel();
 
-    /** @brief As geoWrangleCreateParameters() for the node's snippet. Main thread only. */
+    /** @brief As geoKernelCreateParameters() for the node's snippet. Main thread only. */
     std::vector<std::string> createParameters();
 
 private:
@@ -142,4 +142,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Geometry_VolumeWrangle_h
+#endif // Engine_Nodes_Geometry_VolumeKernel_h

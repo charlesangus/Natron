@@ -51,8 +51,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
@@ -183,10 +183,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -194,8 +194,8 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
@@ -210,10 +210,10 @@ protected:
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
 
-        return wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+        return kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     }
 
-    // source -> ParticleSolverBegin -> a GeoWrangle running body -> ParticleSolverEnd.
+    // source -> ParticleSolverBegin -> a GeoKernel running body -> ParticleSolverEnd.
     NodePtr particleSolver(const NodePtr& source,
                            const std::string& body)
     {
@@ -223,7 +223,7 @@ protected:
             return previous;
         }
         connectNodes(source, previous, 0, true);
-        NodePtr forces = wrangle(previous, body);
+        NodePtr forces = kernel(previous, body);
         NodePtr node = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (node && forces) {
             connectNodes(forces, node, 0, true);
@@ -402,7 +402,7 @@ TEST_F(ParticleSolver2DTest, DefaultMotionIsVisibleIn2D)
 {
     EXPECT_DOUBLE_EQ(300., ParticleEmitImageParams().initialVelocity[1]);
 
-    NodePtr empty = wrangle(add(PLUGINID_NATRON_GEOPRIMITIVE), "int r = removepoint(0, @ptnum);");
+    NodePtr empty = kernel(add(PLUGINID_NATRON_GEOPRIMITIVE), "int r = removepoint(0, @ptnum);");
     NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
     NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);

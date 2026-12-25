@@ -71,7 +71,7 @@
 #include "Engine/Nodes/Filter/IBlur.h"
 #include "Engine/Nodes/Filter/IDefocus.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
-#include "Engine/Nodes/Filter/ImageWrangle.h"
+#include "Engine/Nodes/Filter/ImageKernel.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
@@ -601,12 +601,12 @@ buildMatrixRows()
         return t.withInputs(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP, { { kSTMapInputSource, b }, { kSTMapInputUV, t.source(3, 5) } });
     }));
     {
-        MatrixRow wrangle = sourceRow("ImageWrangle", PLUGINID_NATRON_IMAGEWRANGLE, PLUGIN_MAJOR_NATRON_IMAGEWRANGLE, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
-            NodePtr n = t.on(PLUGINID_NATRON_IMAGEWRANGLE, PLUGIN_MAJOR_NATRON_IMAGEWRANGLE, b);
-            return orNull(n, n && setKnobValue(n, kImageWrangleParamSnippet, std::string("@rgba = sample(0, @P + set(3.25, -2.5, 0));")) && setKnobValues(n, kImageWrangleParamSampleRadius, { 4. }));
+        MatrixRow kernel = sourceRow("ImageKernel", PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, ParityTolerance::resampling(), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+            NodePtr n = t.on(PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, b);
+            return orNull(n, n && setKnobValue(n, kImageKernelParamSnippet, std::string("@rgba = sample(0, @P + set(3.25, -2.5, 0));")) && setKnobValues(n, kImageKernelParamSampleRadius, { 4. }));
         });
-        wrangle.gpu = false;
-        rows.push_back(wrangle);
+        kernel.gpu = false;
+        rows.push_back(kernel);
     }
     // The card fills the camera's frame and is turned about its normal, so taps past the box are
     // read through a real homography.

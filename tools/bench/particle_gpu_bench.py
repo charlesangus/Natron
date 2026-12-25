@@ -75,7 +75,7 @@ PROFILE = os.environ.get("NATRON_PARTICLE_PROFILE", "")
 if EMISSION not in ("points", "surface", "volume"):
     raise SystemExit("BENCH_EMISSION must be points, surface or volume, not %r" % EMISSION)
 
-# GeoPrimitive's Type, GeoWrangle's Run Over, GeoDelete's Group Type, ParticleEmit's Emission Type.
+# GeoPrimitive's Type, GeoKernel's Run Over, GeoDelete's Group Type, ParticleEmit's Emission Type.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
@@ -177,7 +177,7 @@ def build():
     else:
         empty = make("GeoPrimitive")
         param(empty, "type").setValue(SHAPE_CUBE)
-        initial = make("GeoWrangle")
+        initial = make("GeoKernel")
         connect(initial, 0, empty)
         param(initial, "runOver").setValue(RUN_OVER_POINTS)
         param(initial, "snippet").setValue(EMPTY_STREAM)

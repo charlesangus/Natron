@@ -113,6 +113,13 @@ void triggerAction(QAction* action);
 QWidget* creationFocusOrigin();
 
 /**
+ * @brief While triggerAction() runs the choice of a tab menu that launch() opened over a viewer,
+ * that viewer; null at any other time, for a menu opened over anything else, or when the viewer is
+ * gone.
+ **/
+ViewerTab* creationViewerOrigin();
+
+/**
  * @brief Triggers action with a node creation context on graph at scenePos, as triggerAction() does
  * for the tab menu's graph, so that a shortcut bound to a nodes menu action creates its node where a
  * plug-in's own shortcut would. Without a graph the action is triggered as is. A filtered launch's
@@ -127,9 +134,11 @@ void triggerActionInGraph(QAction* action, NodeGraph* graph, const QPointF& scen
  * the nodes menu with no plug-in behind it.
  * Inside a network builder's graph the menu lists instead the network node types supporting the
  * builder's current target, and Backdrop; see NetworkFilter.
+ * viewer is the viewer the menu is opened over, null when it is opened over anything else; see
+ * creationViewerOrigin().
  * A Python failure is reported in the Script Editor and on stderr.
  **/
-void launch(NodeGraph* graph);
+void launch(NodeGraph* graph, ViewerTab* viewer = nullptr);
 
 /**
  * @brief Opens the tab menu filtered by context over graph. The action chosen is triggered as one

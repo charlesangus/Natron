@@ -2,8 +2,8 @@
 
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/m363_visualisers.py
 
-Graph: a GeoPrimitive 10 x 10 point grid, a point GeoWrangle ramping f@ramp from 0 at point 0 to 1
-at the last point, and a primitive GeoWrangle binding a red UsdPreviewSurface Material referenced
+Graph: a GeoPrimitive 10 x 10 point grid, a point GeoKernel ramping f@ramp from 0 at point 0 to 1
+at the last point, and a primitive GeoKernel binding a red UsdPreviewSurface Material referenced
 from a file written beside the shots, viewed in Viewer1. The visualiser is set through the
 viewer's visualisers JSON knob: a Colour visualiser of the point attribute ramp on the Grey ramp
 over the range 0 to 1.
@@ -146,12 +146,12 @@ try:
         grid.getParam("type").setValue(GRID)
         grid.getParam("gridRows").setValue(GRID_SEGMENTS)
         grid.getParam("gridColumns").setValue(GRID_SEGMENTS)
-        ramp = create("GeoWrangle", 0, NODE_GAP)
-        require(ramp.connectInput(0, grid), "connect the ramp GeoWrangle to the grid")
+        ramp = create("GeoKernel", 0, NODE_GAP)
+        require(ramp.connectInput(0, grid), "connect the ramp GeoKernel to the grid")
         ramp.getParam("runOver").setValue(RUN_OVER_POINTS)
         ramp.getParam("snippet").setValue("f@ramp = @ptnum / (@numpt - 1.0); v@v = {0, 1, 0};")
-        bound = create("GeoWrangle", 0, 2 * NODE_GAP)
-        require(bound.connectInput(0, ramp), "connect the material GeoWrangle to the ramp")
+        bound = create("GeoKernel", 0, 2 * NODE_GAP)
+        require(bound.connectInput(0, ramp), "connect the material GeoKernel to the ramp")
         bound.getParam("runOver").setValue(RUN_OVER_PRIMITIVES)
         bound.getParam("snippet").setValue('s@usdmaterialreffile = "%s"; s@usdmaterialrefprim = "/m";' % material_file)
 
@@ -168,7 +168,7 @@ try:
 
         set_knob("showVisualisers", False)
         set_knob("visualisers", visualisers_json(1.0))
-        require(viewer.connectInput(0, bound), "connect the Viewer to the material GeoWrangle")
+        require(viewer.connectInput(0, bound), "connect the Viewer to the material GeoKernel")
 
         def scene_view():
             views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]

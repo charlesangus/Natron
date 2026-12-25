@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Geometry_GeoWrangle_h
-#define Engine_Nodes_Geometry_GeoWrangle_h
+#ifndef Engine_Nodes_Geometry_GeoKernel_h
+#define Engine_Nodes_Geometry_GeoKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -43,17 +43,17 @@
 #include "Engine/Nodes/Geometry/GeoKernelCook.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
-#define PLUGINID_NATRON_GEOWRANGLE "GeoWrangle"
+#define PLUGINID_NATRON_GEOKERNEL "GeoKernel"
 
-#define kGeoWrangleParamSnippet "snippet"
-#define kGeoWrangleParamRunOver "runOver"
-#define kGeoWrangleParamGroup "group"
-#define kGeoWrangleParamCreateParameters "createParameters"
+#define kGeoKernelParamSnippet "snippet"
+#define kGeoKernelParamRunOver "runOver"
+#define kGeoKernelParamGroup "group"
+#define kGeoKernelParamCreateParameters "createParameters"
 
 NATRON_NAMESPACE_ENTER
 
 /** @brief A parameter a snippet reads with a ch function, in the order the snippet first names it. */
-struct GeoWrangleParameterCall {
+struct GeoKernelParameterCall {
     std::string name;
     // The function that first names it: "ch", "chf", "chi", "chv", "chs" or "chramp".
     std::string function;
@@ -63,45 +63,45 @@ struct GeoWrangleParameterCall {
 };
 
 /** @brief The parameters source reads through ch functions with a literal name. */
-std::vector<GeoWrangleParameterCall> geoWrangleParameterCalls(const std::string& source);
+std::vector<GeoKernelParameterCall> geoKernelParameterCalls(const std::string& source);
 
 /** @brief Why name cannot be a user parameter of holder, empty when it can. */
-std::string geoWrangleParameterNameProblem(const KnobHolder& holder,
-                                           const std::string& name);
+std::string geoKernelParameterNameProblem(const KnobHolder& holder,
+                                          const std::string& name);
 
 /**
  * @brief False, with error at the name, when snippet reads a parameter that parameters lacks and
  * that cannot be a user parameter of holder.
  **/
-bool geoWrangleCheckParameterNames(const KnobHolder& holder,
-                                   const std::string& snippet,
-                                   const GeoKernelParameters& parameters,
-                                   KernelCompileError* error);
+bool geoKernelCheckParameterNames(const KnobHolder& holder,
+                                  const std::string& snippet,
+                                  const GeoKernelParameters& parameters,
+                                  KernelCompileError* error);
 
 /** @brief The user parameters of holder at time, as the ch functions read them. */
-GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
-                                             double time,
-                                             ViewIdx view);
+GeoKernelParameters geoKernelReadParameters(const KnobHolder& holder,
+                                            double time,
+                                            ViewIdx view);
 
 /**
  * @brief Adds a user parameter to effect for each name snippet reads with a ch function that the
  * effect lacks, as one undo step. Returns the names added. A name that is not already a valid
  * parameter name, or that a built-in control holds, is skipped. Main thread only.
  **/
-std::vector<std::string> geoWrangleCreateParameters(EffectInstance& effect,
-                                                    const std::string& snippet);
+std::vector<std::string> geoKernelCreateParameters(EffectInstance& effect,
+                                                   const std::string& snippet);
 
-inline constexpr InputSpec kGeoWrangleInputs[] = {
+inline constexpr InputSpec kGeoKernelInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
 };
 
-class GeoWrangle
+class GeoKernel
     : public NativeEffectBase {
 public:
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_GEOWRANGLE,
-        .label = "GeoWrangle",
+        .id = PLUGINID_NATRON_GEOKERNEL,
+        .label = "GeoKernel",
         .description = "Run a snippet of the geometry kernel language over every point, primitive "
                        "or vertex of the input geometry, or once over the whole geometry, to read "
                        "and write its attributes and groups and edit its topology. Second reads "
@@ -110,23 +110,23 @@ public:
         .grouping = PLUGIN_GROUP_GEOMETRY_SCRIPT,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png",
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoKernel.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
-        .inputs = kGeoWrangleInputs,
-        .geoGroupKnob = kGeoWrangleParamGroup,
+        .inputs = kGeoKernelInputs,
+        .geoGroupKnob = kGeoKernelParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
-        .geoGroupTypeKnob = kGeoWrangleParamRunOver,
+        .geoGroupTypeKnob = kGeoKernelParamRunOver,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new GeoWrangle(node);
+        return new GeoKernel(node);
     }
 
-    explicit GeoWrangle(NodePtr node);
+    explicit GeoKernel(NodePtr node);
 
-    virtual ~GeoWrangle();
+    virtual ~GeoKernel();
 
     /**
      * @brief Adds a user parameter for each name the snippet reads with a ch function that the
@@ -194,4 +194,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Geometry_GeoWrangle_h
+#endif // Engine_Nodes_Geometry_GeoKernel_h

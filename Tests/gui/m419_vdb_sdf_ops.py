@@ -1,26 +1,26 @@
-"""SDF operations and the VolumeWrangle cook in the graph and reach the 3D viewer and a Storm render.
+"""SDF operations and the VolumeKernel cook in the graph and reach the 3D viewer and a Storm render.
 
 Graph, SDF chain: two GeoPrimitive spheres, the second moved along X, each into a VDBFromPolygons,
 into a VDBCombine (SDF Union), VDBSmoothSDF, VDBReshapeSDF (Dilate) and VDBConvert to polygons, then
 a GeoToUSD merged with a USDCamera and a distant USDLight into Viewer1. The viewer's default
 Scene Lights lighting draws every lit surface black on a stage without a light.
-Graph, wrangle: a third sphere into a VDBFromPolygons that builds a fog grid, into a VolumeWrangle
-that multiplies the density by noise; a GeoToUSD of the wrangled volume goes through the merge into a
-USDRender (Storm). Two VDBConvert nodes turn the fog before and after the wrangle into polygons.
+Graph, kernel: a third sphere into a VDBFromPolygons that builds a fog grid, into a VolumeKernel
+that multiplies the density by noise; a GeoToUSD of the processed volume goes through the merge into a
+USDRender (Storm). Two VDBConvert nodes turn the fog before and after the kernel into polygons.
 The script checks:
   - every node of both graphs cooks without an error message and the scene view draws without error;
   - the light shades the SDF chain's mesh: next to no pixel of the scene view is black;
   - VDBFromPolygons reports its grid's active voxels;
   - the stage written for the SDF chain holds a mesh with points, and the union is wider along X than
     one sphere;
-  - the wrangled fog still has active voxels, shown by the mesh made from it having points, and its
-    values differ from the input's, shown by that mesh differing from the mesh of the unwrangled fog;
-  - Storm draws the wrangled volume: the alpha of the render differs between its centre and its corner,
+  - the processed fog still has active voxels, shown by the mesh made from it having points, and its
+    values differ from the input's, shown by that mesh differing from the mesh of the unprocessed fog;
+  - Storm draws the processed volume: the alpha of the render differs between its centre and its corner,
     and the noise shows: the alpha varies across the middle of the volume.
 There is no Python reader for a VDB, so a grid's voxels and values are checked through the polygons
 made from it.
 
-Screenshots for sign-off: m419-sdf-chain, m419-volume-wrangle.
+Screenshots for sign-off: m419-sdf-chain, m419-volume-kernel.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -47,7 +47,7 @@ DILATE_VOXELS = 2.0
 FOG_ISOVALUE = 0.1
 # noise() stays within about 0.5 +- 0.1 for most points, and a render sums the density along each ray,
 # so a soft multiplier evens out to a plain ball. Thresholding a low frequency carves holes through it.
-WRANGLE_SNIPPET = "@density *= fit(noise(@P*2), 0.45, 0.55, 0, 1);"
+KERNEL_SNIPPET = "@density *= fit(noise(@P*2), 0.45, 0.55, 0, 1);"
 STORM_ID = "HdStormRendererPlugin"
 # The Viewer's displayChannels entry that shows the alpha channel.
 DISPLAY_ALPHA = 5
@@ -138,21 +138,21 @@ try:
     param(fog, "distanceVDB").set(False)
     param(fog, "fogVDB").set(True)
     chain([sphere_c, fog])
-    wrangle = make("VolumeWrangle", 600, 320)
-    param(wrangle, "snippet").setValue(WRANGLE_SNIPPET)
-    require(wrangle.connectInput(0, fog), "connect the fog into the VolumeWrangle")
+    kernel = make("VolumeKernel", 600, 320)
+    param(kernel, "snippet").setValue(KERNEL_SNIPPET)
+    require(kernel.connectInput(0, fog), "connect the fog into the VolumeKernel")
     raw_mesh = make("VDBConvert", 800, 320)
     param(raw_mesh, "fogIsovalue").set(FOG_ISOVALUE)
     require(raw_mesh.connectInput(0, fog), "connect the fog into its VDBConvert")
-    wrangled_mesh = make("VDBConvert", 600, 420)
-    param(wrangled_mesh, "fogIsovalue").set(FOG_ISOVALUE)
-    require(wrangled_mesh.connectInput(0, wrangle), "connect the VolumeWrangle into its VDBConvert")
+    kerneld_mesh = make("VDBConvert", 600, 420)
+    param(kerneld_mesh, "fogIsovalue").set(FOG_ISOVALUE)
+    require(kerneld_mesh.connectInput(0, kernel), "connect the VolumeKernel into its VDBConvert")
     raw_usd = make("GeoToUSD", 800, 420)
-    require(raw_usd.connectInput(0, raw_mesh), "connect the unwrangled mesh into a GeoToUSD")
-    wrangled_usd = make("GeoToUSD", 600, 520)
-    require(wrangled_usd.connectInput(0, wrangled_mesh), "connect the wrangled mesh into a GeoToUSD")
+    require(raw_usd.connectInput(0, raw_mesh), "connect the unprocessed mesh into a GeoToUSD")
+    kerneld_usd = make("GeoToUSD", 600, 520)
+    require(kerneld_usd.connectInput(0, kerneld_mesh), "connect the processed mesh into a GeoToUSD")
     volume_usd = make("GeoToUSD", 400, 420)
-    require(volume_usd.connectInput(0, wrangle), "connect the wrangled volume into a GeoToUSD")
+    require(volume_usd.connectInput(0, kernel), "connect the processed volume into a GeoToUSD")
 
     cam = make("USDCamera", 400, 620)
     param(cam, "translate").set(0.0, 0.0, 7.0)
@@ -164,7 +164,7 @@ try:
     require(sdf_merge.connectInput(1, cam), "connect the camera into the SDF merge")
     require(sdf_merge.connectInput(2, light), "connect the light into the SDF merge")
     volume_merge = make("USDMerge", 400, 720)
-    require(volume_merge.connectInput(0, volume_usd), "connect the wrangled volume's GeoToUSD into its merge")
+    require(volume_merge.connectInput(0, volume_usd), "connect the processed volume's GeoToUSD into its merge")
     require(volume_merge.connectInput(1, cam), "connect the camera into the volume merge")
     render = make("USDRender", 400, 820)
     require(render.connectInput(0, volume_merge), "connect the USDRender to the volume merge")
@@ -290,20 +290,20 @@ try:
         report("NOTE SDF chain view black share %.4f" % share)
         check(share < MAX_BLACK_SHARE, "the light shades the converted mesh: %.2f%% of the view is black" % (100 * share))
 
-        section("VolumeWrangle")
+        section("VolumeKernel")
         ok = yield ("until", lambda: voxels_reported(fog) > 0, POLL_TIMEOUT_S)
         report("NOTE fog VDBFromPolygons info %r" % (message(fog),))
         check(ok, "the fog VDBFromPolygons reports active voxels")
         raw_points = mesh_points(read_stage(raw_usd))
-        wrangled_points = mesh_points(read_stage(wrangled_usd))
-        report("NOTE fog mesh points: unwrangled %d, wrangled %d" % (len(raw_points), len(wrangled_points)))
-        for node in (fog, wrangle, raw_mesh, wrangled_mesh):
+        kerneld_points = mesh_points(read_stage(kerneld_usd))
+        report("NOTE fog mesh points: unprocessed %d, processed %d" % (len(raw_points), len(kerneld_points)))
+        for node in (fog, kernel, raw_mesh, kerneld_mesh):
             check(cooks_clean(node), "%s cooks without an error (%r)" % (node.getPluginID(), message(node)))
-        check(len(raw_points) > 0, "the unwrangled fog makes a mesh with points (%d)" % len(raw_points))
-        check(len(wrangled_points) > 0, "the wrangled fog still has active voxels: its mesh has points (%d)"
-              % len(wrangled_points))
-        check(sorted(map(tuple, wrangled_points)) != sorted(map(tuple, raw_points)),
-              "the wrangled values differ from the input's: the meshes differ")
+        check(len(raw_points) > 0, "the unprocessed fog makes a mesh with points (%d)" % len(raw_points))
+        check(len(kerneld_points) > 0, "the processed fog still has active voxels: its mesh has points (%d)"
+              % len(kerneld_points))
+        check(sorted(map(tuple, kerneld_points)) != sorted(map(tuple, raw_points)),
+              "the processed values differ from the input's: the meshes differ")
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, render), "connect the Viewer to the USDRender")
@@ -322,11 +322,11 @@ try:
         report("NOTE the render %s the viewer within %.0f s" % ("reached" if ok else "did not reach", RENDER_TIMEOUT_S))
         yield ("sleep", SETTLE_MS)
         check(cooks_clean(render), "USDRender cooks without an error (%r)" % (message(render),))
-        image = save(gl, "m419-volume-wrangle")
+        image = save(gl, "m419-volume-kernel")
         mid = rgb(image, image.width() // 2, image.height() // 2)
         corner = rgb(image, image.width() // 2 + image.width() // 4, image.height() // 2 + image.height() // 3)
         report("NOTE render centre %r, off the volume %r" % (mid, corner))
-        check(differs(mid, corner), "Storm draws the wrangled volume at the centre of the render")
+        check(differs(mid, corner), "Storm draws the processed volume at the centre of the render")
         darkest, brightest = middle_range(image)
         report("NOTE render middle darkest %r, brightest %r" % (darkest, brightest))
         check(differs(darkest, brightest), "the noise shows: the alpha varies across the middle of the volume")

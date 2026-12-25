@@ -30,7 +30,7 @@ SUBMENUS = [
                 "GeoResample", "GeoRevolve", "GeoSmooth", "GeoSort", "GeoTrail", "GeoTriangulate",
                 "GeoAttribPaint", "GeoTexturePaint", "GeoUVFlatten", "GeoUVLayout"]),
     ("Combine", ["GeoMerge", "GeoGroup", "GeoCopyToPoints", "GeoBoolean", "GeoSweep"]),
-    ("Script", ["GeoPython", "GeoWrangle", "GeoKernelGraph"]),
+    ("Script", ["GeoPython", "GeoKernel", "GeoKernelGraph"]),
     ("IO", ["GeoFile", "GeoFileCache", "GeoImportOBJ"]),
     ("USD", ["GeoToUSD", "USDToGeo"]),
 ]

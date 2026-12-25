@@ -75,10 +75,10 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
@@ -1926,7 +1926,7 @@ const ParticleMenuEntry particleMenuOrdered[] = {
     { PLUGINID_NATRON_PARTICLEINTERACT, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
-    { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKERNEL, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEKERNELGRAPH, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
 };
@@ -2279,7 +2279,7 @@ GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
     }
     NodePtr node = app->createNode(args);
     if (node) {
-        SceneSelectionActions::setGroupFromViewerSelection(gui, node);
+        SceneSelectionActions::setGroupFromViewerSelection(gui, TabMenuBridge::creationViewerOrigin(), node);
     }
     if (history) {
         history->closeStep();

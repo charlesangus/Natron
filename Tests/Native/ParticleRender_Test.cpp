@@ -56,8 +56,8 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -342,17 +342,17 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
         }
         connectNodes(input, node, 0, true);
-        KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoWrangleParamSnippet));
-        KnobChoicePtr runOver = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoWrangleParamRunOver));
+        KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoKernelParamSnippet));
+        KnobChoicePtr runOver = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoKernelParamRunOver));
         EXPECT_TRUE(code != NULL);
         EXPECT_TRUE(runOver != NULL);
         if (code && runOver) {
@@ -825,9 +825,9 @@ TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)
     KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
     ASSERT_TRUE(type != NULL);
     type->setValue((int)eGeoShapeCube);
-    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr one = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(one != NULL);
-    NodePtr styled = wrangle(one, "@P = set(20.5, 12.5, 0); f@pscale = 4; v@Cd = set(1, 0.5, 0.25); f@Alpha = 0.5;");
+    NodePtr styled = kernel(one, "@P = set(20.5, 12.5, 0); f@pscale = 4; v@Cd = set(1, 0.5, 0.25); f@Alpha = 0.5;");
     ASSERT_TRUE(styled != NULL);
     NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
     ASSERT_TRUE(render != NULL);
@@ -871,9 +871,9 @@ TEST_F(ParticleRenderTest, TheNodeSeesItsParticlesThroughTheCameraIn3D)
     KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
     ASSERT_TRUE(type != NULL);
     type->setValue((int)eGeoShapeCube);
-    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr one = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(one != NULL);
-    NodePtr styled = wrangle(one, "@P = set(0, 0, 0); f@pscale = 1;");
+    NodePtr styled = kernel(one, "@P = set(0, 0, 0); f@pscale = 1;");
     ASSERT_TRUE(styled != NULL);
     NodePtr camera = add(PLUGINID_NATRON_USDCAMERA);
     ASSERT_TRUE(camera != NULL);
@@ -1322,9 +1322,9 @@ TEST_F(ParticleRenderTest, CardIn2DIsScreenFacingWithInfo)
     KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
     ASSERT_TRUE(type != NULL);
     type->setValue((int)eGeoShapeCube);
-    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr one = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(one != NULL);
-    NodePtr styled = wrangle(one, "@P = set(20.5, 12.5, 0); f@pscale = 4; v@N = set(1, 0, 0);");
+    NodePtr styled = kernel(one, "@P = set(20.5, 12.5, 0); f@pscale = 4; v@N = set(1, 0, 0);");
     ASSERT_TRUE(styled != NULL);
     NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
     ASSERT_TRUE(render != NULL);
@@ -1389,7 +1389,7 @@ TEST_F(ParticleRenderTest, CardAttributesAreReadOnlyWhereCardsAreDrawn)
 namespace {
 NodePtr
 movingParticleRender(const std::function<NodePtr(const char*)>& add,
-                     const std::function<NodePtr(const NodePtr&, const std::string&)>& wrangle,
+                     const std::function<NodePtr(const NodePtr&, const std::string&)>& kernel,
                      const std::function<void(const NodePtr&, const NodePtr&)>& connect,
                      const std::string& velocity,
                      int motionBlurSamples)
@@ -1403,8 +1403,8 @@ movingParticleRender(const std::function<NodePtr(const char*)>& add,
     if (type) {
         type->setValue((int)eGeoShapeCube);
     }
-    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
-    NodePtr styled = one ? wrangle(one, "@P = set(20.5, 12.5, 0); v@v = set(" + velocity + ");") : NodePtr();
+    NodePtr one = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr styled = one ? kernel(one, "@P = set(20.5, 12.5, 0); v@v = set(" + velocity + ");") : NodePtr();
     NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
     if (!styled || !render) {
         return NodePtr();
@@ -1476,7 +1476,7 @@ TEST_F(ParticleRenderTest, SubPixelBlurShowsInfo)
     EXPECT_NEAR(0.25, particleRenderLongestStreak({ slow }, wide), 1e-9);
 
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
-                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& in, const std::string& code) { return kernel(in, code); },
                                           [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 4);
     ASSERT_TRUE(render != NULL);
@@ -1500,7 +1500,7 @@ TEST_F(ParticleRenderTest, VisibleBlurClearsInfo)
     EXPECT_NEAR(10., particleRenderLongestStreak({ fast }, params), 1e-9);
 
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
-                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& in, const std::string& code) { return kernel(in, code); },
                                           [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 4);
     ASSERT_TRUE(render != NULL);
@@ -1517,7 +1517,7 @@ TEST_F(ParticleRenderTest, VisibleBlurClearsInfo)
     close->setValue(0.5);
     NodePtr styled = render->getInput(ParticleRender::kInputParticles);
     ASSERT_TRUE(styled != NULL);
-    KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(styled->getKnobByName(kGeoWrangleParamSnippet));
+    KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(styled->getKnobByName(kGeoKernelParamSnippet));
     ASSERT_TRUE(code != NULL);
     code->setValue("@P = set(20.5, 12.5, 0); v@v = set(480, 0, 0);");
     ASSERT_TRUE(renderOnce(render, &failure)) << failure;
@@ -1529,7 +1529,7 @@ TEST_F(ParticleRenderTest, VisibleBlurClearsInfo)
 TEST_F(ParticleRenderTest, OneSampleNeverShowsInfo)
 {
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
-                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& in, const std::string& code) { return kernel(in, code); },
                                           [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 1);
     ASSERT_TRUE(render != NULL);
@@ -1540,7 +1540,7 @@ TEST_F(ParticleRenderTest, OneSampleNeverShowsInfo)
     EXPECT_FALSE(render->hasPersistentMessage()) << message.toStdString();
 
     NodePtr still = movingParticleRender([this](const char* id) { return add(id); },
-                                         [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                         [this](const NodePtr& in, const std::string& code) { return kernel(in, code); },
                                          [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                          "0, 0, 0", 1);
     ASSERT_TRUE(still != NULL);

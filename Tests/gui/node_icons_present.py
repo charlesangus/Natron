@@ -38,7 +38,7 @@ KNOWN_MISSING = frozenset({
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
     "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
     "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
-    "VDBWrite", "VolumeWrangle",
+    "VDBWrite", "VolumeKernel",
 })
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.

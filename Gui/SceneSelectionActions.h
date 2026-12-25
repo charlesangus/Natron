@@ -204,12 +204,12 @@ bool bakeToNode(Gui* gui, ViewerTab* viewer);
 void createFromComponents(Gui* gui, const NodePtr& viewed, const GeoDetailConstPtr& detail, const GeoComponentSelection& selection);
 
 /**
- * @brief Writes the component selection of a 3D view into created's group knob and group type,
- * as createFromComponents() does, for a node created from a nodes menu, the tab menu or the
- * toolbar. The active viewer's selection is used, else the first viewer's that has one; a node
- * with no group knob, or no viewer with components picked, is left as it is.
+ * @brief Writes the component selection of viewer's 3D view into created's group knob and group
+ * type, as createFromComponents() does, for a node created from the tab menu opened over viewer.
+ * A null viewer, a node with no group knob, or a viewer with no components picked leaves the node
+ * as it is.
  **/
-void setGroupFromViewerSelection(Gui* gui, const NodePtr& created);
+void setGroupFromViewerSelection(Gui* gui, ViewerTab* viewer, const NodePtr& created);
 
 /**
  * @brief Connects created after viewed through its first input taking kind, and gives it viewed's

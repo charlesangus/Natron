@@ -1,4 +1,4 @@
-"""A geometry solver in the GUI: GeoPrimitive -> GeoWrangle (velocity) -> GeoSolverBegin -> GeoWrangle
+"""A geometry solver in the GUI: GeoPrimitive -> GeoKernel (velocity) -> GeoSolverBegin -> GeoKernel
 (@P += @v * @TimeInc) -> GeoSolverEnd -> GeoToUSD -> Viewer1.
 
 Graph: a GeoPrimitive cube whose points get v = (0, SPEED, 0) units per second, then a solver whose
@@ -20,7 +20,7 @@ Sections:
     gap between ticks), the timeline jumps to JUMP_FRAME with SLOW_SUBSTEPS substeps, then back to
     frame 10 after LONG_COOK_MS. The scene view must show frame 10 within CANCEL_TIMEOUT_S, and the
     longest heartbeat gap must stay under MAX_GAP_MS;
-  - cut: a second body GeoWrangle moving by the velocity again goes between the body and the
+  - cut: a second body GeoKernel moving by the velocity again goes between the body and the
     GeoSolverEnd; with CUT_SUBSTEPS substeps the timeline goes to CUT_FRAME and, while that solves,
     the second body node is cut through the node graph's Edit > Cut. The GeoSolverEnd must then
     solve again: the scene view syncs after the cut within RESOLVE_TIMEOUT_S with no edit made, the
@@ -58,7 +58,7 @@ CUT_FRAME = 40
 CUT_SUBSTEPS = int(os.environ.get("NATRON_TEST_CUT_SUBSTEPS", "400"))
 CUT_AFTER_MS = 1000
 RESOLVE_TIMEOUT_S = float(os.environ.get("NATRON_TEST_RESOLVE_TIMEOUT_S", "120"))
-# GeoPrimitive's Type, GeoWrangle's Run Over, GeoSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, GeoSolverBegin's Method.
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
 METHOD_PREV_FRAME = 0
@@ -93,19 +93,19 @@ try:
 
     cube = make("GeoPrimitive", 0, 0)
     param(cube, "type").setValue(SHAPE_CUBE)
-    velocity = make("GeoWrangle", 0, 100)
-    require(velocity.connectInput(0, cube), "connect the GeoPrimitive into the velocity GeoWrangle")
+    velocity = make("GeoKernel", 0, 100)
+    require(velocity.connectInput(0, cube), "connect the GeoPrimitive into the velocity GeoKernel")
     param(velocity, "runOver").setValue(RUN_OVER_POINTS)
     param(velocity, "snippet").setValue("v@v = {0, %r, 0};" % SPEED)
     begin = make("GeoSolverBegin", 0, 200)
-    require(begin.connectInput(0, velocity), "connect the velocity GeoWrangle into the GeoSolverBegin")
+    require(begin.connectInput(0, velocity), "connect the velocity GeoKernel into the GeoSolverBegin")
     param(begin, "method").setValue(METHOD_PREV_FRAME)
-    body = make("GeoWrangle", 0, 300)
-    require(body.connectInput(0, begin), "connect the GeoSolverBegin into the body GeoWrangle")
+    body = make("GeoKernel", 0, 300)
+    require(body.connectInput(0, begin), "connect the GeoSolverBegin into the body GeoKernel")
     param(body, "runOver").setValue(RUN_OVER_POINTS)
     param(body, "snippet").setValue(BODY)
     end = make("GeoSolverEnd", 0, 400)
-    require(end.connectInput(0, body), "connect the body GeoWrangle into the GeoSolverEnd")
+    require(end.connectInput(0, body), "connect the body GeoKernel into the GeoSolverEnd")
     to_usd = make("GeoToUSD", 0, 500)
     require(to_usd.connectInput(0, end), "connect the GeoSolverEnd into the GeoToUSD")
 
@@ -311,12 +311,12 @@ try:
         risen(SCRUB_FRAME, 2.0)
 
         section("cut")
-        extra = make("GeoWrangle", 200, 350)
+        extra = make("GeoKernel", 200, 350)
         param(extra, "runOver").setValue(RUN_OVER_POINTS)
         param(extra, "snippet").setValue(BODY)
-        require(extra.connectInput(0, body), "connect the body GeoWrangle into the second body GeoWrangle")
+        require(extra.connectInput(0, body), "connect the body GeoKernel into the second body GeoKernel")
         end.disconnectInput(0)
-        require(end.connectInput(0, extra), "connect the second body GeoWrangle into the GeoSolverEnd")
+        require(end.connectInput(0, extra), "connect the second body GeoKernel into the GeoSolverEnd")
         risen(SCRUB_FRAME, 3.0)
         param(end, "substeps").setValue(CUT_SUBSTEPS)
         solve_ms = now_ms()
@@ -339,7 +339,7 @@ try:
         yield ("sleep", 0)
         source = end.getInput(0)
         require(source is not None and source.getScriptName() == body.getScriptName(),
-                "the cut reconnects the GeoSolverEnd to the body GeoWrangle (%r)"
+                "the cut reconnects the GeoSolverEnd to the body GeoKernel (%r)"
                 % (source.getScriptName() if source is not None else None))
         ok = yield ("until", lambda: synced_at_ms() >= cut_ms and scene_drawn(), RESOLVE_TIMEOUT_S)
         report("NOTE frame %d synced %.2f s after the cut (%s); the GeoSolverEnd shows %r"

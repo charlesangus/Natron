@@ -10,9 +10,9 @@ Sections:
   - pieces: the stage holds every piece, 6 faces of 4 points each, spread along x by the driver,
     and the scene view shows it with no error;
   - cancel: with a heartbeat running (a 5 ms Qt timer on the main thread, recording the wall-clock
-    gap between ticks), a GeoWrangle running HEAVY_STEPS steps per point is put between the
+    gap between ticks), a GeoKernel running HEAVY_STEPS steps per point is put between the
     GeoTransform and the End, and the End is switched to Iteration Method Count with LONG_ITERATIONS
-    iterations and Max Iterations set to match. After LONG_COOK_MS the End and the GeoWrangle must
+    iterations and Max Iterations set to match. After LONG_COOK_MS the End and the GeoKernel must
     report no error and no scene may have synced, so the long loop is still cooking. Iterations is
     then set to SHORT_ITERATIONS. The scene view must
     show the short loop within CANCEL_TIMEOUT_S, and the longest heartbeat gap must stay under
@@ -209,11 +209,11 @@ try:
         heartbeat.start()
         param(end, "maxIterations").setValue(LONG_ITERATIONS)
         param(end, "iterations").setValue(LONG_ITERATIONS)
-        heavy = make("GeoWrangle", 150, 250)
+        heavy = make("GeoKernel", 150, 250)
         param(heavy, "snippet").setValue("for (int k = 0; k < %d; k++) f@heavy += k * 0.5;\n" % HEAVY_STEPS)
-        require(heavy.connectInput(0, move), "connect the GeoTransform into the GeoWrangle")
+        require(heavy.connectInput(0, move), "connect the GeoTransform into the GeoKernel")
         end.disconnectInput(0)
-        require(end.connectInput(0, heavy), "connect the GeoWrangle into the GeoForEachEnd")
+        require(end.connectInput(0, heavy), "connect the GeoKernel into the GeoForEachEnd")
         param(end, "iterationMethod").setValue(ITERATE_COUNT)
         # Each edit above can sync a quick intermediate scene (the pieces loop, or the old iteration count)
         # before the long loop starts cooking, so the baseline is taken once those have landed.

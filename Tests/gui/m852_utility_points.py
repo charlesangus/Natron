@@ -40,7 +40,7 @@ BLENDS = ("Opaque", "Additive")
 EVERY_CELL = tuple((shape, blend) for blend in BLENDS for shape in SHAPES)
 RASTER_CELLS = (("Disc", "Opaque"), ("Sphere", "Opaque"), ("Pixel", "Opaque"), ("Disc", "Additive"))
 SCATTER_CELLS = (("Disc", "Opaque"), ("Pixel", "Opaque"))
-# GeoPrimitive's Type, GeoWrangle's Run Over.
+# GeoPrimitive's Type, GeoKernel's Run Over.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
@@ -135,7 +135,7 @@ try:
     param(grid, "type").setValue(SHAPE_GRID)
     empty = make("GeoPrimitive", 0, 0)
     param(empty, "type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
+    clear = make("GeoKernel", 0, 100)
     connect(clear, 0, empty)
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
@@ -151,7 +151,7 @@ try:
     param(emitter, "lifeVariance").setValue(0.0)
     param(emitter, "initialVelocity").set(0.0, 6.0, 0.0)
     param(emitter, "velocityVariance").set(2.0, 1.0, 1.0)
-    gravity = make("GeoWrangle", 0, 400)
+    gravity = make("GeoKernel", 0, 400)
     connect(gravity, 0, emitter)
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
@@ -167,7 +167,7 @@ try:
     connect(scatter, 0, lifted)
     param(scatter, "generateBy").setValue(0)
     param(scatter, "count").setValue(SCATTER_COUNT)
-    look = make("GeoWrangle", 800, 300)
+    look = make("GeoKernel", 800, 300)
     connect(look, 0, scatter)
     param(look, "runOver").setValue(RUN_OVER_POINTS)
     param(look, "snippet").setValue(SCATTER_LOOK)

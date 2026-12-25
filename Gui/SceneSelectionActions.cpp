@@ -2000,31 +2000,19 @@ createFromComponents(Gui* gui,
 
 void
 setGroupFromViewerSelection(Gui* gui,
+                            ViewerTab* viewer,
                             const NodePtr& created)
 {
-    if (!gui || !created) {
+    if (!gui || !viewer || !created) {
         return;
     }
-    const auto selectionOf = [](ViewerTab* tab, GeoDetailConstPtr* detail) -> const GeoComponentSelection* {
-        SceneViewport* view = tab ? tab->getSceneViewport() : nullptr;
-        if (!view || (view->getGeoPickMode() == eGeoComponentObjects) || view->getComponentSelection().empty()) {
-            return nullptr;
-        }
-        *detail = view->shownDetail();
-
-        return *detail ? &view->getComponentSelection() : nullptr;
-    };
-    GeoDetailConstPtr detail;
-    const GeoComponentSelection* selection = selectionOf(gui->getActiveViewer(), &detail);
-    if (!selection) {
-        for (ViewerTab* tab : gui->getViewersList()) {
-            if ((selection = selectionOf(tab, &detail))) {
-                break;
-            }
-        }
+    SceneViewport* view = viewer->getSceneViewport();
+    if (!view || (view->getGeoPickMode() == eGeoComponentObjects) || view->getComponentSelection().empty()) {
+        return;
     }
-    if (selection) {
-        setGroupFromComponents(gui, created, detail, *selection);
+    const GeoDetailConstPtr detail = view->shownDetail();
+    if (detail) {
+        setGroupFromComponents(gui, created, detail, view->getComponentSelection());
     }
 }
 

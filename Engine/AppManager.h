@@ -232,6 +232,19 @@ public:
                             int minorVersion,
                             bool convertToLowerCase) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Makes creating a node by alias, in any case, create one of pluginId. An alias is no
+     * plug-in: it is listed in no menu and in getPluginsList(), and a project's saved node is never
+     * looked up by it.
+     **/
+    void registerPluginAlias(const std::string& alias, const std::string& pluginId);
+
+    /**
+     * @brief The plug-in ID registered for name as an alias, matched regardless of case; empty when
+     * name is no alias.
+     **/
+    std::string getPluginIDForAlias(const std::string& name) const WARN_UNUSED_RETURN;
+
     /*Find a builtin format with the same resolution and aspect ratio*/
     Format findExistingFormat(int w, int h, double par = 1.0) const WARN_UNUSED_RETURN;
     const std::vector<Format> & getFormats() const WARN_UNUSED_RETURN;

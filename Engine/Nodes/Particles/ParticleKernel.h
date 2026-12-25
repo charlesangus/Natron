@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Particles_ParticleWrangle_h
-#define Engine_Nodes_Particles_ParticleWrangle_h
+#ifndef Engine_Nodes_Particles_ParticleKernel_h
+#define Engine_Nodes_Particles_ParticleKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -34,23 +34,23 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Kernel/KernelGpuCodegen.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleKernelGpuForm.h"
 
-#define PLUGINID_NATRON_PARTICLEWRANGLE "ParticleWrangle"
+#define PLUGINID_NATRON_PARTICLEKERNEL "ParticleKernel"
 
-#define kParticleWrangleDefaultSnippet "v@force += {0, -9.8, 0};"
+#define kParticleKernelDefaultSnippet "v@force += {0, -9.8, 0};"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A GeoWrangle for the body of a particle solver: it always runs over points, has the
+ * @brief A GeoKernel for the body of a particle solver: it always runs over points, has the
  * Second input, and starts with a snippet adding gravity to force. Everything else, @TimeInc
- * included, is GeoWrangle's.
+ * included, is GeoKernel's.
  **/
-class ParticleWrangle
-    : public GeoWrangle,
+class ParticleKernel
+    : public GeoKernel,
       public ParticleGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
@@ -59,8 +59,8 @@ public:
     };
 
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_PARTICLEWRANGLE,
-        .label = "ParticleWrangle",
+        .id = PLUGINID_NATRON_PARTICLEKERNEL,
+        .label = "ParticleKernel",
         .description = "Runs a snippet of the geometry kernel language over every particle inside a particle "
                        "loop, to add to force, edit v or any other attribute, or set dead to remove a particle. "
                        "@TimeInc is the substep's length in seconds. Second reads a second geometry. The ch "
@@ -69,21 +69,21 @@ public:
         .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_ICONS_PATH "natron/particle-wrangle.svg",
+        .icon = NATRON_ICONS_PATH "natron/particle-kernel.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
-        .geoGroupKnob = kGeoWrangleParamGroup,
+        .geoGroupKnob = kGeoKernelParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new ParticleWrangle(node);
+        return new ParticleKernel(node);
     }
 
-    explicit ParticleWrangle(NodePtr node);
-    virtual ~ParticleWrangle();
+    explicit ParticleKernel(NodePtr node);
+    virtual ~ParticleKernel();
 
     /** @brief Holds every GPU compile of a snippet back by @p milliseconds before it starts. For tests. */
     static void delayGpuCompileForTests(int milliseconds);
@@ -117,4 +117,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Particles_ParticleWrangle_h
+#endif // Engine_Nodes_Particles_ParticleKernel_h

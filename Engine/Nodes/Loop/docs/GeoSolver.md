@@ -25,7 +25,7 @@ or that several do, outputs its input and shows a warning.
     as a collider that moves or an emitter whose shape is animated.
 
 Several GeoSolverBegins may open one solver, each with its own Method. For example, one fetches
-the frame before and another the current shape of a collision object, which a GeoWrangle reads
+the frame before and another the current shape of a collision object, which a GeoKernel reads
 on its second input. When several are set to Prev Frame, they all output the same result, and
 the simulation starts from the Source of the first by script name. A solver with no
 GeoSolverBegin set to Prev Frame is an error.
@@ -100,7 +100,7 @@ Each cook of the body sets these, also as `loops.<name>.*`:
 The body cooks at the time the substep ends: at frame f with 4 substeps, at f - 0.75, f - 0.5,
 f - 0.25 and f. Animated parameters in the body read their value at that time.
 
-In a GeoWrangle, `@TimeInc` is the time one substep covers in seconds, `loop.dt` divided by the
+In a GeoKernel, `@TimeInc` is the time one substep covers in seconds, `loop.dt` divided by the
 project frame rate, so `@P += @v * @TimeInc` moves points by a velocity in units per second
 whatever the number of substeps.
 
@@ -109,9 +109,9 @@ whatever the number of substeps.
 To make a cube rise at 2 units per second:
 
 1. A GeoPrimitive makes a cube.
-2. A GeoWrangle over Points gives it a velocity: `v@v = {0, 2, 0};`
-3. A GeoSolverBegin set to Prev Frame takes the GeoWrangle.
-4. A GeoWrangle over Points moves the points: `@P += @v * @TimeInc;`
+2. A GeoKernel over Points gives it a velocity: `v@v = {0, 2, 0};`
+3. A GeoSolverBegin set to Prev Frame takes the GeoKernel.
+4. A GeoKernel over Points moves the points: `@P += @v * @TimeInc;`
 5. A GeoSolverEnd closes the solver.
 
 At frame 25 at 24 frames per second, the cube has risen 2 units.

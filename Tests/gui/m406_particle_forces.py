@@ -1,8 +1,8 @@
 """A particle fountain pushed by the force nodes: ParticleForce, ParticleWind, ParticleNoise and ParticleInteract in a
-particle solver block, with a ParticleWrangle setting the particles' size.
+particle solver block, with a ParticleKernel setting the particles' size.
 
 Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a raised grid)
--> ParticleWrangle (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleNoise -> ParticleInteract
+-> ParticleKernel (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleNoise -> ParticleInteract
 -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two ends and its ParticleEmit are made by
 app.createLoopPair("ParticleSolver", None, grid). The stage is read by flattening the GeoToUSD to a .usda
 through a probe USDWrite and opening it with pxr.
@@ -12,7 +12,7 @@ Checks:
     and a ParticleEmit;
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error;
-  - frame 48: the Points prim holds particles, with widths authored by the ParticleWrangle's pscale;
+  - frame 48: the Points prim holds particles, with widths authored by the ParticleKernel's pscale;
   - ParticleWind, ParticleNoise and ParticleInteract: switching a node's Enable knob off changes the particles'
     positions at frame 48 (a digest of the positions differs), and back on restores them;
   - ParticleForce: switched off, the particles do not fall (their mean height is higher).
@@ -42,7 +42,7 @@ PSCALE = "f@pscale = 0.04;"
 INTERACT_RADIUS = 0.3
 MIN_DIGEST_CHANGE = 1e-4
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -113,8 +113,8 @@ try:
     # The solver block: an empty stream in, createLoopPair's begin and end, the body between them.
     empty = make("GeoPrimitive", 0, 0)
     param(empty, "type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
-    require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+    clear = make("GeoKernel", 0, 100)
+    require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
@@ -131,11 +131,11 @@ try:
     param(source, "initialVelocity").set(*INITIAL_VELOCITY)
     param(source, "velocityVariance").set(*VELOCITY_VARIANCE)
 
-    size = make("ParticleWrangle", 0, 400)
-    require(size.connectInput(0, source), "connect the ParticleEmit into the ParticleWrangle")
+    size = make("ParticleKernel", 0, 400)
+    require(size.connectInput(0, source), "connect the ParticleEmit into the ParticleKernel")
     param(size, "snippet").setValue(PSCALE)
     force = make("ParticleForce", 0, 450)
-    require(force.connectInput(0, size), "connect the ParticleWrangle into the ParticleForce")
+    require(force.connectInput(0, size), "connect the ParticleKernel into the ParticleForce")
     wind = make("ParticleWind", 0, 500)
     require(wind.connectInput(0, force), "connect the ParticleForce into the ParticleWind")
     curl = make("ParticleNoise", 0, 550)
@@ -286,7 +286,7 @@ try:
         report("NOTE frame %d: %d points, mean height %.4f" % (LAST_FRAME, base[0], base_y))
         widths = list(points.GetWidthsAttr().Get() or [])
         check(bool(points.GetWidthsAttr().HasAuthoredValue()) and len(widths) > 0 and all(w > 0.0 for w in widths),
-              "frame 48: the particles have positive widths from the ParticleWrangle's pscale (%s)" % (widths[:3],))
+              "frame 48: the particles have positive widths from the ParticleKernel's pscale (%s)" % (widths[:3],))
 
         section("enable knobs")
         for label, node in (("ParticleWind", wind), ("ParticleNoise", curl), ("ParticleInteract", interact)):

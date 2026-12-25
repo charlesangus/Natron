@@ -37,6 +37,11 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -48,17 +53,22 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "CyclesTestUtils.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDCard.h"
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDLightFilter.h"
@@ -534,7 +544,7 @@ TEST_F(USDLightTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
     const std::vector<PageSpec> pages = {
         { "",
           { kSceneParamPrimPath, kUSDLightParamType, kUSDLightParamColor, kUSDLightParamIntensity, kUSDLightParamExposure, kUSDLightParamNormalize,
-            kUSDLightGroupShape, kUSDLightGroupColorTemperature, kUSDLightGroupContribution, kUSDLightGroupTransform },
+            kUSDLightParamLightGroup, kUSDLightGroupShape, kUSDLightGroupColorTemperature, kUSDLightGroupContribution, kUSDLightGroupTransform },
           { { kUSDLightGroupShape, "Shape", true, { kUSDLightParamAngle, kUSDLightParamRadius, kUSDLightParamLength, kUSDLightParamTreatAsPoint, kUSDLightParamTreatAsLine, kUSDLightParamWidth, kUSDLightParamHeight, kUSDLightParamTextureFile, kUSDLightParamTextureFormat, kUSDLightParamGuideRadius, kUSDLightParamPoleAxis, kUSDLightParamPortals } },
             { kUSDLightGroupColorTemperature, "Color Temperature", true, { kUSDLightParamEnableColorTemperature, kUSDLightParamColorTemperature } },
             { kUSDLightGroupContribution, "Contribution", false, { kUSDLightParamDiffuse, kUSDLightParamSpecular, kUSDLightParamVisibleInRender, kUSDLightParamCaustics } },
@@ -1480,4 +1490,211 @@ TEST_F(USDLightTest, CreatingALightAutoConnectsOnlyALightFilter)
     EXPECT_FALSE(light->getEffectInstance()->acceptsAutoConnectWith(cube));
     EXPECT_FALSE(light->getEffectInstance()->acceptsAutoConnectWith(NodePtr()));
     EXPECT_TRUE(cube->getEffectInstance()->acceptsAutoConnectWith(light));
+}
+
+TEST_F(USDLightTest, AnEmptyLightGroupAuthorsNothing)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+    KnobStringPtr lightGroup = knobOf<KnobString>(light, kUSDLightParamLightGroup);
+    ASSERT_TRUE(lightGroup != nullptr);
+    EXPECT_EQ("Light Group", lightGroup->getLabel());
+    EXPECT_EQ(std::string(), lightGroup->getValue());
+    EXPECT_FALSE(lightGroup->isAnimationEnabled());
+
+    for (const char* id : { "distant", "sphere", "rect", "disk", "cylinder", "dome", "portal" }) {
+        SCOPED_TRACE(id);
+        setType(light, id);
+        EXPECT_FALSE(lightGroup->getIsSecret());
+        PXR_NS::UsdStageRefPtr stage;
+        const PXR_NS::UsdPrim prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        for (const char* name : { kUSDLightGroupAttribute, kUSDLightCyclesGroupAttribute, kUSDLightMoonRayGroupAttribute }) {
+            EXPECT_FALSE(prim.GetAttribute(PXR_NS::TfToken(name)).IsValid()) << name;
+        }
+    }
+}
+
+TEST_F(USDLightTest, ALightGroupAuthorsTheSharedAndEachRenderersAttribute)
+{
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    ASSERT_TRUE(bool(light));
+    KnobStringPtr lightGroup = knobOf<KnobString>(light, kUSDLightParamLightGroup);
+    ASSERT_TRUE(lightGroup != nullptr);
+    lightGroup->setValue(std::string("key"));
+
+    for (const char* id : { "distant", "sphere", "rect", "disk", "cylinder", "dome", "portal" }) {
+        SCOPED_TRACE(id);
+        setType(light, id);
+        PXR_NS::UsdStageRefPtr stage;
+        const PXR_NS::UsdPrim prim = composeLight(light, &stage);
+        ASSERT_TRUE(prim.IsValid());
+        for (const char* name : { kUSDLightGroupAttribute, kUSDLightCyclesGroupAttribute, kUSDLightMoonRayGroupAttribute }) {
+            const PXR_NS::UsdAttribute attr = prim.GetAttribute(PXR_NS::TfToken(name));
+            ASSERT_TRUE(attr.HasAuthoredValue()) << name;
+            EXPECT_EQ(PXR_NS::SdfValueTypeNames->String, attr.GetTypeName()) << name;
+            std::string value;
+            EXPECT_TRUE(attr.Get(&value)) << name;
+            EXPECT_EQ("key", value) << name;
+        }
+        EXPECT_FALSE(light->hasPersistentMessage());
+    }
+}
+
+// Each light's group holds its light alone, and the groups add up to the direct lighting of a
+// card with no other light.
+TEST_F(USDLightTest, TwoGroupedLightsRenderTwoCyclesLightGroupsThatSumToTheDirectLighting)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::vector<std::string>& published = CyclesAovs::support().publishedAovs;
+    if (std::find(published.begin(), published.end(), "cycles:diffuse_direct") == published.end()) {
+        const char* reason = "hdCycles publishes no Cycles passes; this build image predates them (tools/ci/local/Dockerfile)";
+        const char* require = std::getenv("NATRON_TEST_REQUIRE_CYCLES");
+        if (require && (std::strcmp(require, "1") == 0)) {
+            ADD_FAILURE() << "NATRON_TEST_REQUIRE_CYCLES=1 but " << reason;
+        } else {
+            std::printf("[  SKIPPED ] %s\n", reason);
+        }
+
+        return;
+    }
+    const int size = 64;
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr key = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr fill = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(card && camera && key && fill && merge);
+    KnobStringPtr cardPath = knobOf<KnobString>(card, kSceneParamPrimPath);
+    KnobStringPtr cameraPath = knobOf<KnobString>(camera, kSceneParamPrimPath);
+    KnobDoublePtr cameraTranslate = knobOf<KnobDouble>(camera, kSceneParamTranslate);
+    ASSERT_TRUE(cardPath && cameraPath && cameraTranslate);
+    cardPath->setValue(std::string("/Card"));
+    cameraPath->setValue(std::string("/Cam"));
+    cameraTranslate->setValue(10., ViewSpec::all(), 2);
+
+    struct Lamp {
+        NodePtr node;
+        const char* path;
+        const char* group;
+        double x;
+        double intensity;
+    };
+    const Lamp lamps[] = {
+        { key, "/Key", "key", -4., 40. },
+        { fill, "/Fill", "fill", 4., 15. },
+    };
+    for (const Lamp& lamp : lamps) {
+        setType(lamp.node, "sphere");
+        KnobStringPtr path = knobOf<KnobString>(lamp.node, kSceneParamPrimPath);
+        KnobStringPtr group = knobOf<KnobString>(lamp.node, kUSDLightParamLightGroup);
+        KnobDoublePtr intensity = knobOf<KnobDouble>(lamp.node, kUSDLightParamIntensity);
+        KnobDoublePtr translate = knobOf<KnobDouble>(lamp.node, kSceneParamTranslate);
+        ASSERT_TRUE(path && group && intensity && translate);
+        path->setValue(std::string(lamp.path));
+        group->setValue(std::string(lamp.group));
+        intensity->setValue(lamp.intensity);
+        translate->setValue(lamp.x, ViewSpec::all(), 0);
+        translate->setValue(4., ViewSpec::all(), 2);
+    }
+    connectNodes(card, merge, 0, true);
+    connectNodes(camera, merge, 1, true);
+    connectNodes(key, merge, 2, true);
+    connectNodes(fill, merge, 3, true);
+
+    std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(16);
+    settings["cycles:integrator:use_denoise"] = PXR_NS::VtValue(false);
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, settings);
+    struct CyclesReset {
+        ~CyclesReset()
+        {
+            HydraRender::setRendererSettings(kRenderDelegateCyclesId, std::map<std::string, PXR_NS::VtValue>());
+            HydraRender::releaseAllCpuEngines();
+        }
+    } reset;
+
+    static const int owner = 0;
+    HydraRender::Request request;
+    request.owner = &owner;
+    request.width = size;
+    request.height = size;
+    request.renderer = kRenderDelegateCyclesId;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request.scene, &error))
+        << error;
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(request.scene, SceneLoadSet::everything(), &error);
+        ASSERT_TRUE(bool(lease.getStage())) << error;
+        request.time = PXR_NS::UsdTimeCode(1.);
+        ASSERT_TRUE(HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath("/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) << error;
+    }
+    const std::vector<std::string> groupNames = { "cycles:lightgroup:key", "cycles:lightgroup:fill" };
+    const std::vector<std::pair<std::string, std::string>> directTerms = {
+        { "cycles:diffuse_color", "cycles:diffuse_direct" },
+        { "cycles:glossy_color", "cycles:glossy_direct" },
+        { "cycles:transmission_color", "cycles:transmission_direct" },
+    };
+    std::vector<std::string> names = groupNames;
+    for (const std::pair<std::string, std::string>& term : directTerms) {
+        names.push_back(term.first);
+        names.push_back(term.second);
+    }
+    for (const std::string& name : names) {
+        HydraRender::Aov aov;
+        aov.name = PXR_NS::TfToken(name);
+        request.aovs.push_back(aov);
+    }
+    HydraRender::Result result;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered) << error;
+
+    const std::size_t floats = (std::size_t)size * size * 3;
+    const auto plane = [&result, floats](const std::string& name) -> const std::vector<float>* {
+        for (const HydraRender::AovPlane& aov : result.aovs) {
+            if (aov.name.GetString() == name) {
+                EXPECT_EQ(3, aov.channels) << name;
+                EXPECT_EQ(floats, aov.pixels.size()) << name;
+
+                return ((aov.channels == 3) && (aov.pixels.size() == floats)) ? &aov.pixels : nullptr;
+            }
+        }
+        ADD_FAILURE() << "Cycles rendered no " << name;
+
+        return nullptr;
+    };
+    std::vector<float> groups(floats, 0.f);
+    for (const std::string& name : groupNames) {
+        const std::vector<float>* pixels = plane(name);
+        ASSERT_TRUE(pixels != nullptr);
+        float brightest = 0.f;
+        for (std::size_t i = 0; i < floats; ++i) {
+            groups[i] += (*pixels)[i];
+            brightest = std::max(brightest, (*pixels)[i]);
+        }
+        EXPECT_GT(brightest, 0.f) << name;
+    }
+    std::vector<float> direct(floats, 0.f);
+    for (const std::pair<std::string, std::string>& term : directTerms) {
+        const std::vector<float>* colour = plane(term.first);
+        const std::vector<float>* light = plane(term.second);
+        ASSERT_TRUE(colour && light);
+        for (std::size_t i = 0; i < floats; ++i) {
+            direct[i] += (*colour)[i] * (*light)[i];
+        }
+    }
+    std::size_t mismatches = 0;
+    std::string first;
+    for (std::size_t i = 0; i < floats; ++i) {
+        if (std::fabs(groups[i] - direct[i]) > 1e-3f + 1e-3f * std::fabs(groups[i])) {
+            if (mismatches == 0) {
+                first = "float " + std::to_string(i) + ": " + std::to_string(groups[i]) + " against " + std::to_string(direct[i]);
+            }
+            ++mismatches;
+        }
+    }
+    EXPECT_EQ(0u, mismatches) << first;
 }

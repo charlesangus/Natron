@@ -222,6 +222,25 @@ resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 }
+/**
+ * @brief Writes group as the light group of the light prim, under the shared input and each
+ * renderer's own; an empty group writes nothing.
+ **/
+bool
+authorLightGroup(const PXR_NS::UsdPrim& prim,
+                 const std::string& group)
+{
+    if (group.empty()) {
+        return true;
+    }
+    for (const char* name : { kUSDLightGroupAttribute, kUSDLightCyclesGroupAttribute, kUSDLightMoonRayGroupAttribute }) {
+        if (!prim.CreateAttribute(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->String).Set(group)) {
+            return false;
+        }
+    }
+
+    return true;
+}
 } // anonymous namespace
 
 USDLight::USDLight(NodePtr node)
@@ -305,6 +324,15 @@ USDLight::initializeKnobs()
                                          true);
     page->addKnob(normalize);
     _normalize = normalize;
+
+    KnobStringPtr lightGroup = createKnob<KnobString>(tr("Light Group"));
+    lightGroup->setName(kUSDLightParamLightGroup);
+    lightGroup->setHintToolTip(tr("The light group the light belongs to. Renderers that split lighting by group render this "
+                                  "light's contribution into the group's own AOV, which USDRenderSettings lists for every group "
+                                  "on its input stage. Empty, the light is in no group and nothing is authored."));
+    lightGroup->setAnimationEnabled(false);
+    page->addKnob(lightGroup);
+    _lightGroup = lightGroup;
 
     KnobGroupPtr shapeGroup = makeGroup(page, tr("Shape"), kUSDLightGroupShape, true);
     shapeGroup->setHintToolTip(tr("The size and form of the light, and for a dome its environment and portals. Only the "
@@ -841,6 +869,11 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     KnobBoolPtr caustics = _caustics.lock();
     if (authored && caustics && caustics->getValue()) {
         authored = prim.CreateAttribute(PXR_NS::TfToken(kUSDLightCyclesUseCausticsAttribute), PXR_NS::SdfValueTypeNames->Bool).Set(true);
+    }
+
+    KnobStringPtr lightGroup = _lightGroup.lock();
+    if (authored && lightGroup) {
+        authored = authorLightGroup(prim, lightGroup->getValue());
     }
 
     const PXR_NS::UsdLuxLightAPI light(prim);

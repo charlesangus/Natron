@@ -58,6 +58,11 @@
 #define kUSDRenderSettingsParamMakeActive "makeActive"
 #define kUSDRenderSettingsParamDefaultRenderer "defaultRenderer"
 #define kUSDRenderSettingsParamCustomAovs "customAOVs"
+// Appended to a renderer's AOV group name: the Light Groups sub-list, the hidden knob holding its
+// ticked groups one per line, and the prefix of each group's tick.
+#define kUSDRenderSettingsLightGroupsSuffix "LightGroups"
+#define kUSDRenderSettingsLightGroupsTickedSuffix "LightGroupsTicked"
+#define kUSDRenderSettingsLightGroupTickSuffix "LightGroup"
 // The AOV checklist authors its RenderProduct under the first and its RenderVars in a scope under
 // the second, both named after the settings prim.
 #define kUSDRenderSettingsProductsPath "/Render/Products"
@@ -81,8 +86,8 @@ struct SceneLayerEdit;
  * through: the Camera knob's; with none chosen and Make Active off, the input's first camera, the
  * one USDRender falls back to; with none chosen and Make Active on, no camera, since USDRender then
  * fails on the prim's missing camera.
- * The AOVs page lists each renderer's AOVs and a table of custom ones; the picks are authored as
- * RenderVars of a RenderProduct under the prim.
+ * The AOVs page lists each renderer's AOVs, the light groups the input stage gives the renderer,
+ * and a table of custom ones; the picks are authored as RenderVars of a RenderProduct under the prim.
  **/
 class USDRenderSettings
     : public NativeEffectBase {
@@ -119,7 +124,8 @@ public:
 
     /**
      * @brief Starts listing every camera of the input scene at the current frame for the camera
-     * menu, which keeps the chosen one even when the scene no longer has it.
+     * menu, which keeps the chosen one even when the scene no longer has it, and the light groups
+     * of its lights and geometry for each renderer's Light Groups list, which keeps the ticked ones.
      * The menu keeps its entries until applyCameraMenu() fills it with the job's result, which
      * the job queues to the main thread when it ends; a later refresh supersedes it. The search
      * runs on a worker, on the load set of the viewer showing the node (nothing loaded when none
@@ -130,10 +136,18 @@ public:
     std::shared_ptr<SceneMenuJob> refreshCameraMenu();
 
     /**
-     * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
-     * done. Returns whether it did. Main thread.
+     * @brief Fills the camera menu and the Light Groups lists from job, unless a later refresh
+     * superseded it or it is not done. Returns whether it did. Main thread.
      **/
     bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
+
+    // The renderer's light group ticks, in list order, with whether the last listing lacked the group.
+    struct LightGroupTickInfo {
+        std::string group;
+        bool missing = false;
+        KnobBoolPtr knob;
+    };
+    std::vector<LightGroupTickInfo> lightGroupTicks(const std::string& rendererId) const;
 
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
@@ -166,6 +180,14 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void scheduleCameraMenuRefresh();
+    void scheduleGuiRefresh();
+    struct LightGroupList;
+    // Remakes list's ticks, unless they already show its listed and ticked groups, and sets each from the ticked knob.
+    void rebuildLightGroupTicks(LightGroupList* list);
+    // The ticked knob's groups, after a tick of list changed.
+    void storeTickedLightGroups(LightGroupList* list);
+    // A warning naming every ticked light group whose layer or AOV name its group cannot be part of; empty when none.
+    std::string lightGroupWarning() const;
     // The Camera knob's path, empty when it names none.
     std::string getChosenCameraPath() const;
     // Whether the node authors a shutter onto the render camera.
@@ -201,6 +223,28 @@ private:
     };
     std::vector<AovTick> _aovTicks;
     KnobRenderVarsWPtr _customAovs;
+    // A renderer's Light Groups list. The ticked knob, hidden, is what is saved, hashed and authored;
+    // the ticks only show it, since the groups they name come and go with the input stage.
+    struct LightGroupTick {
+        KnobBoolWPtr knob;
+        std::string group;
+        bool missing = false;
+    };
+    struct LightGroupList {
+        std::string rendererId;
+        std::string prefix;
+        // What the renderer reads a group from: light attributes, and primvars on any prim.
+        std::vector<std::string> lightAttributes;
+        std::vector<std::string> primvars;
+        KnobGroupWPtr group;
+        KnobStringWPtr ticked;
+        std::vector<LightGroupTick> ticks;
+        std::vector<std::string> listed;
+        bool everListed = false;
+    };
+    std::vector<LightGroupList> _lightGroupLists;
+    bool _rebuildingLightGroupTicks = false;
+    std::atomic<bool> _guiRefreshPending;
     std::atomic<bool> _cameraMenuRefreshPending;
     SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;

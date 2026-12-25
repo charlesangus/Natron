@@ -123,6 +123,27 @@ takes this node's source, data type and layer.
 - A ticked AOV is authored in the renderer's namespace (`cycles:normal`,
   `moonray:P`), so other renderers leave it out: ticks for several renderers
   can sit on one node, and each render takes only its own.
+- Light Groups (`cyclesAOVsLightGroups`, ...): inside the Cycles, Utility and
+  MoonRay groups, a switch per light group the loaded part of the input stage
+  gives that renderer, read from the attributes it renders groups from:
+
+  | Renderer | Groups read from | A ticked group's RenderVar |
+  |---|---|---|
+  | Cycles | lights' `inputs:cycles:lightgroup`, any prim's `primvars:cycles:lightgroup` | `cycles:lightgroup:<group>` |
+  | Utility | lights' `inputs:lightgroup` and `inputs:cycles:lightgroup` | `lightgroup:<group>` |
+  | MoonRay | lights' `moonray:label` | the light path expression `C<RD>[<L.'<group>'>]` (source type `lpe`), on the layer `lightgroup_<group>` |
+
+  USDLight's Light Group knob writes all three light attributes. The list is
+  searched on a worker whenever the input changes, through the load set of the
+  viewer showing the node: lights inside unloaded payloads are not listed. A
+  switch is labelled with the group's name; its script name is the renderer's
+  prefix, `AOVsLightGroup` and the name in camel case (`cyclesAOVsLightGroupKey`).
+  A ticked group the stage no longer has stays listed as `<group> (missing)`
+  and keeps its RenderVar, so a group renamed or unloaded upstream does not
+  lose its pick; untick it to drop it. The ticked groups are saved in a hidden
+  knob per renderer (`cyclesAOVsLightGroupsTicked`, one group a line), so a
+  project keeps them while the stage lacks them. A group whose layer name would
+  hold a dot or a space, or, for MoonRay, a quote, gets a warning on the node.
 - Custom AOVs (`customAOVs`): a table of RenderVars the groups do not list, one
   per row. Name is the `sourceName`: a primvar, a light path expression, or an
   AOV in a renderer's namespace (`moonray:albedo`), which only that renderer

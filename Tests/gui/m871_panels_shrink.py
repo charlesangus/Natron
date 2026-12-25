@@ -4,13 +4,13 @@ The script checks:
   - at the default layout the properties pane takes about 35% of the window width and the viewer and node graph
     panes about half of their column each; the properties bin, node graph and viewer each fill their pane below
     its header; the exact sizes are reported as NOTE lines (screenshot m871_panels_default);
+  - no pane header shows tab scroll buttons at the default layout;
   - a Roto node's settings, opened in the properties bin, show the layer tree at least ROTO_TREE_HEIGHT px high and
     as tall as its preferred height;
   - for each of the properties bin, scene graph, geometry spreadsheet, curve editor, dope sheet, script editor,
     progress panel, asset gallery and a histogram: docked alone into a pane carved out of the viewer's pane and
     grown to GROWN_WIDTH x GROWN_HEIGHT, the panel fills the pane; set to TARGET x TARGET px through the pane's
-    splitters, the pane is at most TARGET px high and at most TARGET px wide (or the pane header's own minimum
-    width, reported as a NOTE, when that is wider), the panel's minimum size fits TARGET x TARGET less the header,
+    splitters, the pane is at most TARGET px high and at most TARGET px wide, the panel's minimum size fits TARGET x TARGET less the header,
     and the panel's geometry lies inside the pane (screenshot m871_<panel>_150).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -46,7 +46,7 @@ PANELS = (
 
 try:
     from PySide6.QtCore import QMetaObject, QPoint, Qt
-    from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QTreeWidget, QWidget
+    from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QToolButton, QTreeWidget, QWidget
 
     import NatronEngine
     from guitest import check, class_name, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
@@ -150,16 +150,11 @@ try:
 
     def check_shrunk(label, pane, panel):
         header = header_of(pane)
-        header_w = header.minimumSizeHint().width() if header is not None else 0
         header_h = header.height() if header is not None else 0
-        width_limit = max(TARGET, header_w)
-        if header_w > TARGET:
-            report("NOTE %s: the pane header alone needs %d px of width" % (label, header_w))
         report("NOTE %s at %dx%d: pane %dx%d, panel %dx%d" % (label, TARGET, TARGET, pane.width(), pane.height(),
                                                              panel.width(), panel.height()))
         check(pane.height() <= TARGET + TOLERANCE, "%s: the pane is at most %d px high (%d)" % (label, TARGET, pane.height()))
-        check(pane.width() <= width_limit + TOLERANCE,
-              "%s: the pane is at most %d px wide (%d)" % (label, width_limit, pane.width()))
+        check(pane.width() <= TARGET + TOLERANCE, "%s: the pane is at most %d px wide (%d)" % (label, TARGET, pane.width()))
         min_w, min_h = smart_min(panel)
         check(min_w <= TARGET, "%s: the panel's minimum width fits %d px (%d)" % (label, TARGET, min_w))
         check(min_h <= TARGET - header_h,
@@ -172,6 +167,13 @@ try:
         yield ("sleep", SETTLE_MS)
 
         section("default layout")
+        for pane in widgets_of("TabWidget"):
+            header = header_of(pane)
+            if header is None or not header.isVisible():
+                continue
+            shown = [b for b in header.findChildren(QToolButton) if b.isVisible() and b.parentWidget() is not None
+                     and class_name(b.parentWidget()) == "TabBar"]
+            check(not shown, "the header of pane %s shows no tab scroll buttons" % pane.objectName())
         window = QApplication.activeWindow() or visible_one("ViewerTab").window()
         report("NOTE window %dx%d" % (window.width(), window.height()))
         props = visible_one("PropertiesBinWrapper")

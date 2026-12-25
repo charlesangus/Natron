@@ -27,6 +27,7 @@
 
 #include <cstdlib>
 #include <memory>
+#include <vector>
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -44,10 +45,52 @@
 #include "Engine/ColorWheelMath.h"
 
 #include "Gui/ColorTrackballHud.h"
+#include "Gui/ColorTrackballReveal.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
+ColorTrackballHudValue
+hudValue(const char* name,
+         const char* text,
+         bool dimmed = false)
+{
+    ColorTrackballHudValue value;
+
+    value.name = QString::fromUtf8(name);
+    value.text = QString::fromUtf8(text);
+    value.dimmed = dimmed;
+
+    return value;
+}
+
+// A Translate-like value target: one row of key chips and a rate line.
+ColorTrackballHudState
+valueStateFor(ColorTrackballHudLevelEnum level)
+{
+    ColorTrackballHudState state;
+    std::vector<ColorTrackballHudChip> row;
+    const char* keys[3] = { "Q", "W", "A" };
+    const char* captions[3] = { "X", "Y", "All" };
+
+    for (int i = 0; i < 3; ++i) {
+        ColorTrackballHudChip chip;
+
+        chip.key = QString::fromUtf8(keys[i]);
+        chip.caption = QString::fromUtf8(captions[i]);
+        chip.lit = (i == 2);
+        row.push_back(chip);
+    }
+    state.knobLabel = QString::fromUtf8("Transform1: translate");
+    state.chipRows.push_back(row);
+    state.rateLine = QString::fromUtf8("Translate: 1 image px per px");
+    state.level = level;
+    state.values.push_back(hudValue("X", "640.00"));
+    state.values.push_back(hudValue("Y", "361.50"));
+
+    return state;
+}
+
 ColorTrackballHudState
 stateFor(ColorEditModeEnum mode)
 {
@@ -98,7 +141,8 @@ TEST(ColorTrackballHud, BlockAddsTheChromaHintInCAndTheEndOfListMessage)
     const int plainHeight = block.height();
 
     ASSERT_EQ(5, block.lines().size());
-    EXPECT_EQ(QString::fromUtf8("Drag toward a hue to push the colour that way"), block.lines()[4]);
+    EXPECT_EQ(QString::fromUtf8("Drag toward a hue to push the colour that way"), block.lines()[3]);
+    EXPECT_EQ(QString::fromUtf8("Esc/Enter: accept   Ctrl+up/down: switch knob"), block.lines()[4]);
 
     state.endOfListMessage = QString::fromUtf8("Last colour knob.");
     block.setState(state);
@@ -126,6 +170,225 @@ TEST(ColorTrackballHud, BlockLightsTheHeldGear)
     state.gear = gear(true, false);
     block.setState(state);
     EXPECT_EQ(0, block.litGear());
+}
+
+TEST(ColorTrackballHud, ValueDecimalsFollowTheKnobAndTheGear)
+{
+    EXPECT_EQ(2, colorTrackballHudValueDecimals(2, false, gear(false, false)));
+    EXPECT_EQ(2, colorTrackballHudValueDecimals(2, false, gear(false, true)));
+    EXPECT_EQ(3, colorTrackballHudValueDecimals(2, false, gear(true, false)));
+    EXPECT_EQ(4, colorTrackballHudValueDecimals(2, false, gear(true, true)));
+    EXPECT_EQ(0, colorTrackballHudValueDecimals(2, true, gear(true, true)));
+    EXPECT_EQ(0, colorTrackballHudValueDecimals(-1, false, 1.0));
+}
+
+TEST(ColorTrackballHud, ValuesFormatWithATrueMinusAndNoNegativeZero)
+{
+    EXPECT_EQ(QString::fromUtf8("1.250"), colorTrackballHudFormatValue(1.25, 3));
+    EXPECT_EQ(QString::fromUtf8("64"), colorTrackballHudFormatValue(64., 0));
+    EXPECT_EQ(QString(QChar(0x2212)) + QString::fromUtf8("1.50"), colorTrackballHudFormatValue(-1.5, 2));
+    EXPECT_EQ(QString::fromUtf8("0.00"), colorTrackballHudFormatValue(-0.001, 2));
+
+    std::vector<ColorTrackballHudValue> values;
+
+    values.push_back(hudValue("", "1.250"));
+    EXPECT_EQ(QString::fromUtf8("1.250"), colorTrackballHudValueText(values));
+    values.clear();
+    values.push_back(hudValue("X", "640.00", true));
+    values.push_back(hudValue("Y", "361.50"));
+    EXPECT_EQ(QString::fromUtf8("X 640.00   Y 361.50"), colorTrackballHudValueText(values));
+}
+
+TEST(ColorTrackballHud, BlockShowsTheValueUnderTheTitleUnlessTheBoxDoes)
+{
+    ColorTrackballHudBlock block;
+    ColorTrackballHudState state = stateFor(eColorEditModeS);
+
+    state.values.push_back(hudValue("R", "1.000"));
+    state.values.push_back(hudValue("G", "0.842"));
+    state.values.push_back(hudValue("B", "0.660"));
+    state.values.push_back(hudValue("A", "1.000"));
+    block.setState(state);
+
+    const QString text = QString::fromUtf8("R 1.000   G 0.842   B 0.660   A 1.000");
+    const int withValue = block.height();
+
+    ASSERT_EQ(5, block.lines().size());
+    EXPECT_EQ(QString::fromUtf8("Gain"), block.lines()[0]);
+    EXPECT_EQ(text, block.lines()[1]);
+    EXPECT_EQ(QString::fromUtf8("C S T V"), block.lines()[2]);
+    EXPECT_EQ(text, block.property("trackballHudValue").toString());
+
+    block.setValueLineShown(false);
+    EXPECT_EQ(4, block.lines().size());
+    EXPECT_TRUE(block.property("trackballHudValue").toString().isEmpty());
+    EXPECT_LT(block.height(), withValue);
+}
+
+TEST(ColorTrackballHud, BlockWidthOnlyGrowsDuringAStroke)
+{
+    ColorTrackballHudBlock block;
+    ColorTrackballHudState state = stateFor(eColorEditModeS);
+
+    state.knobLabel = QString::fromUtf8("G");
+    state.level = eColorTrackballHudLevelExpert;
+    state.strokeActive = true;
+    state.values.push_back(hudValue("", "1.00"));
+    block.setState(state);
+
+    const int narrow = block.width();
+
+    state.values[0].text = QString::fromUtf8("123456789.00");
+    block.setState(state);
+
+    const int wide = block.width();
+
+    EXPECT_GT(wide, narrow);
+    state.values[0].text = QString::fromUtf8("2.00");
+    block.setState(state);
+    EXPECT_EQ(wide, block.width());
+
+    state.strokeActive = false;
+    block.setState(state);
+    EXPECT_EQ(narrow, block.width());
+}
+
+TEST(ColorTrackballHud, ReadoutBoxOnlyGrowsDuringAStrokeAndKeepsItsMinimum)
+{
+    ColorTrackballReadoutBox box;
+    std::vector<ColorTrackballHudValue> values;
+
+    values.push_back(hudValue("", "1.00"));
+    box.setValues(values, true);
+
+    const int narrow = box.width();
+
+    EXPECT_EQ(QString::fromUtf8("1.00"), box.property("trackballHudValue").toString());
+    values[0].text = QString::fromUtf8("123456789012345.00");
+    box.setValues(values, true);
+
+    const int wide = box.width();
+
+    EXPECT_GT(wide, narrow);
+    values[0].text = QString::fromUtf8("3.00");
+    box.setValues(values, true);
+    EXPECT_EQ(wide, box.width());
+    box.setValues(values, false);
+    EXPECT_EQ(narrow, box.width());
+
+    box.setMinimumBoxWidth(4000.);
+    EXPECT_GE(box.width(), 4000);
+}
+
+TEST(ColorTrackballHud, ReadoutBoxKeepsItsStrokeWidthWhenItsFontShrinksMidStroke)
+{
+    ColorTrackballReadoutBox box;
+    std::vector<ColorTrackballHudValue> values;
+
+    values.push_back(hudValue("", "123456789012345.00"));
+    box.setValues(values, true);
+
+    const int wide = box.width();
+
+    box.setValueFontPx(0.5 * box.getValueFontPx());
+    EXPECT_EQ(wide, box.width());
+    box.setValues(values, false);
+    EXPECT_LT(box.width(), wide);
+}
+
+TEST(ColorTrackballHud, HintLevelsDropLinesFromTheValueLayout)
+{
+    ColorTrackballHudBlock block;
+
+    block.setState(valueStateFor(eColorTrackballHudLevelBasic));
+
+    QStringList lines = block.lines();
+    const int basicHeight = block.height();
+
+    ASSERT_EQ(6, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Transform1: translate"), lines[0]);
+    EXPECT_EQ(QString::fromUtf8("X 640.00   Y 361.50"), lines[1]);
+    EXPECT_EQ(QString::fromUtf8("Q X   W Y   A All"), lines[2]);
+    EXPECT_EQ(QString::fromUtf8("Translate: 1 image px per px"), lines[3]);
+    EXPECT_EQ(QString::fromUtf8("Ctrl 10x slower   Shift 4x faster   Ctrl+Shift 100x slower"), lines[4]);
+    EXPECT_EQ(QString::fromUtf8("Esc/Enter: accept   Ctrl+up/down: switch knob"), lines[5]);
+
+    block.setState(valueStateFor(eColorTrackballHudLevelAdvanced));
+    lines = block.lines();
+
+    const int advancedHeight = block.height();
+
+    ASSERT_EQ(4, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Transform1: translate"), lines[0]);
+    EXPECT_EQ(QString::fromUtf8("X 640.00   Y 361.50"), lines[1]);
+    EXPECT_EQ(QString::fromUtf8("Q X   W Y   A All"), lines[2]);
+    EXPECT_EQ(QString::fromUtf8("Translate: 1 image px per px"), lines[3]);
+    EXPECT_LT(advancedHeight, basicHeight);
+
+    ColorTrackballHudState expert = valueStateFor(eColorTrackballHudLevelExpert);
+
+    block.setState(expert);
+    lines = block.lines();
+    ASSERT_EQ(2, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Transform1: translate"), lines[0]);
+    EXPECT_EQ(QString::fromUtf8("X 640.00   Y 361.50"), lines[1]);
+    EXPECT_LT(block.height(), advancedHeight);
+
+    expert.endOfListMessage = QString::fromUtf8("Last knob.");
+    block.setState(expert);
+    ASSERT_EQ(3, block.lines().size());
+    EXPECT_EQ(expert.endOfListMessage, block.lines()[2]);
+}
+
+TEST(ColorTrackballHud, HintLevelsDropLinesFromTheColourLayout)
+{
+    ColorTrackballHudBlock block;
+    ColorTrackballHudState state = stateFor(eColorEditModeC);
+
+    state.level = eColorTrackballHudLevelAdvanced;
+    block.setState(state);
+
+    QStringList lines = block.lines();
+
+    ASSERT_EQ(3, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Gain"), lines[0]);
+    EXPECT_EQ(QString::fromUtf8("C S T V"), lines[1]);
+    EXPECT_EQ(QString::fromUtf8("Drag toward a hue to push the colour that way"), lines[2]);
+
+    state.mode = eColorEditModeV;
+    block.setState(state);
+    EXPECT_EQ(2, block.lines().size());
+
+    state.level = eColorTrackballHudLevelExpert;
+    state.mode = eColorEditModeC;
+    block.setState(state);
+    lines = block.lines();
+    ASSERT_EQ(1, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Gain"), lines[0]);
+}
+
+TEST(ColorTrackballHud, ExpertHidesThePointerPills)
+{
+    ColorTrackballPointerHud hud;
+    ColorTrackballRevealLabels labels;
+    ColorTrackballHudState state = valueStateFor(eColorTrackballHudLevelBasic);
+
+    labels.right = QString::fromUtf8("+X");
+    labels.left = QString::fromUtf8("-X");
+    labels.top = QString::fromUtf8("+Y");
+    labels.bottom = QString::fromUtf8("-Y");
+    hud.setContent(labels, state);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FALSE(hud.getPill(i)->isHidden()) << i;
+    }
+
+    state.level = eColorTrackballHudLevelExpert;
+    hud.setContent(labels, state);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_TRUE(hud.getPill(i)->isHidden()) << i;
+    }
+    EXPECT_TRUE(colorTrackballHudShowsPills(eColorTrackballHudLevelAdvanced));
+    EXPECT_FALSE(colorTrackballHudShowsPills(eColorTrackballHudLevelExpert));
 }
 
 TEST(ColorTrackballHud, PillIsSizedToItsText)

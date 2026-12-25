@@ -63,7 +63,7 @@ COLOUR_LABELS = {
 }
 KIND_LABELS = {
     "translate": ("+X", MINUS + "X", "+Y", MINUS + "Y"),
-    "rotate": ("CCW", "CW", "CCW", "CW"),
+    "rotate": (u"Clockwise \u21bb", u"\u21ba Counter-clockwise", u"Clockwise \u21bb", u"\u21ba Counter-clockwise"),
     "scale": ("Scale up", "Scale down", "Scale up", "Scale down"),
     "size": ("Larger", "Smaller", "Larger", "Smaller"),
     "skew": ("+Skew X", MINUS + "Skew X", "+Skew Y", MINUS + "Skew Y"),

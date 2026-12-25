@@ -49,6 +49,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 struct ColorTrackballHudChip;
+struct ColorTrackballHudState;
 class EditModeRowHighlight;
 
 /**
@@ -128,6 +129,15 @@ protected:
      **/
     void refreshHighlight();
 
+    /**
+     * @brief Puts the stroke knobs' live value in state, formatted for state's gear: the
+     * stroke's latest values while one runs and the knobs' own otherwise. A knob with one
+     * dimension, or folded, shows one number, named from knobNames when the stroke edits more
+     * than one knob; an unfolded one shows each dimension by its name, and a lock dims every
+     * slot but its own.
+     **/
+    void fillHudValues(ColorTrackballHudState* state, const std::vector<QString>& knobNames) const;
+
 private:
     EditModeValueStrokeSpec fullSpec() const;
 
@@ -136,6 +146,9 @@ private:
     EditModeValueStroke _stroke;
     std::vector<QPointer<EditModeRowHighlight>> _highlights;
     bool _attached;
+    // The rotate direction a stroke began with: the travel is re-evaluated from the start on
+    // every move, so a preference change mid-stroke would mirror the value about the start.
+    bool _strokeTurnClockwise;
 };
 
 /**

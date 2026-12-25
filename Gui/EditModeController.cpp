@@ -83,6 +83,8 @@ const double kNeutralSaturation = 1e-9;
 const int kWheelNotch = 120;
 const int kEdgeWarpMargin = 8;
 const int kMaxWarpSkips = 8;
+// Colour values read in thousandths whatever the gear, the precision the wheel can be aimed at.
+const int kColorHudDecimals = 3;
 
 double
 wrapDegrees(double d)
@@ -535,11 +537,16 @@ EditModeController::hudState() const
 {
     ColorTrackballHudState state;
 
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
     state.mode = _colorMode;
+    // Set before the target fills in, which formats its value for the gear.
+    state.gear = _gear;
+    state.strokeActive = _strokeActive;
+    state.level = settings ? (ColorTrackballHudLevelEnum)settings->getEditModeHintDisplay() : eColorTrackballHudLevelBasic;
     if (_target) {
         _target->fillHudState(&state);
     }
-    state.gear = _gear;
     state.endOfListMessage = _endOfListMessage;
 
     return state;
@@ -675,6 +682,10 @@ EditModeController::EditModeController(Gui* gui)
         QObject::connect(settings.get(), &Settings::settingChanged, this, [this](KnobI*) {
             if (offerFeedbackSetting()) {
                 applyFeedback();
+            } else if (_engaged) {
+                // The hint display level or the rotate direction may have changed; either
+                // reshapes the block, the pills and the ruler.
+                syncReveal();
             }
         });
     }
@@ -873,8 +884,7 @@ EditModeController::onTargetGone()
 void
 EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
 {
-    // The outgoing knob is left exactly as the switch leaves it, open and unfolded, with
-    // nothing restored.
+    // The outgoing knob is left exactly as it is, with nothing restored.
     clearTarget();
     // A successful switch reaches a real knob, so whatever end-of-list message the previous
     // step may have left standing no longer describes the HUD's new target.
@@ -921,9 +931,8 @@ EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
         }));
     }
 
-    // Opens and unfolds the knob; switching to another one, or leaving the mode, never folds
-    // or closes it back up, so working across several knobs in one session leaves every one of
-    // them open afterwards instead of needing to be reopened.
+    // Brings the knob into view without unfolding it or opening its adjust panel, which
+    // reshuffles the panel under the user; dimension locks work on a folded knob too.
     target->attach();
 }
 
@@ -996,8 +1005,7 @@ EditModeController::tearDown()
     _heldButtons = Qt::NoButton;
     releaseStrokeGrab();
 
-    // The touched knob is left open and unfolded, exactly as the user left it; only the hints
-    // go away.
+    // The touched knob is left exactly as the user left it; only the hints go away.
     if (_pointerHud) {
         _pointerHud->hide();
     }
@@ -1291,6 +1299,8 @@ EditModeController::syncReveal()
 
     ColorTrackballReveal* reveal = ensureReveal();
 
+    reveal->setGear(_gear);
+    reveal->setRulerCompact(colorEditModeFeedbackGraphicIsCursor(_feedback.getFeedback()));
     target->syncReveal(reveal, _strokeActive);
     reveal->getValueDisc()->setCompact(state.graphicFollowsPointer);
     reveal->setHudState(hudState());
@@ -1780,10 +1790,9 @@ public:
         }
         revealKnobInPanel(dynamic_cast<DockablePanel*>(knob->getContainer()), knob->getKnob());
         knob->setEditModeHighlighted(true);
-        knob->setAdjustPanelExpanded(true);
         knob->touchColorKnob();
-        // The whole column, not just the row: with the panel open and the HUD attached, the column
-        // has grown well past the row alone, and every part of it should land in view together.
+        // The whole column, not just the row, so an adjust panel the user has open lands in view
+        // together with it.
         scrollWidgetIntoView(knob->getEditModeColumnWidget());
     }
 
@@ -2048,6 +2057,20 @@ ColorEditModeTarget::fillHudState(ColorTrackballHudState* state) const
 
     state->knobLabel = hook ? hook->getLabel() : QString();
     state->mode = _mode;
+    if (!hook) {
+        return;
+    }
+
+    const KnobColorValue live = getLiveValue();
+    const char* names[4] = { "R", "G", "B", "A" };
+
+    for (int c = 0; c < (live.hasAlpha ? 4 : 3); ++c) {
+        ColorTrackballHudValue value;
+
+        value.name = QString::fromUtf8(names[c]);
+        value.text = colorTrackballHudFormatValue((c < 3) ? live.rgb[c] : live.a, kColorHudDecimals);
+        state->values.push_back(value);
+    }
 }
 
 void

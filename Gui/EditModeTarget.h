@@ -81,8 +81,9 @@ public:
     virtual DockablePanel* getPanel() const = 0;
 
     /**
-     * @brief Shows the target as the one being edited (highlighted, opened, scrolled into view)
-     * when the controller moves onto it; detach() takes the highlight away again.
+     * @brief Shows the target as the one being edited (highlighted, its group opened, scrolled
+     * into view, never unfolded) when the controller moves onto it; detach() takes the highlight
+     * away again.
      **/
     virtual void attach() = 0;
     virtual void detach() = 0;
@@ -121,8 +122,9 @@ public:
     virtual bool handleKey(int key, Qt::KeyboardModifiers modifiers, bool strokeActive) = 0;
 
     /**
-     * @brief Fills the hint block's title and legend; the controller adds the gear and the end
-     * of list message.
+     * @brief Fills the hint block's title, legend and live value, the value formatted for the
+     * state's gear, which the controller sets beforehand; the controller adds the end of list
+     * message.
      **/
     virtual void fillHudState(ColorTrackballHudState* state) const = 0;
 

@@ -454,10 +454,20 @@ public:
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL
     {
         ColorWarpPinData pin;
-        const QString name = readPin(&pin) ? QString::fromStdString(pin.name) : QString();
+        const bool found = readPin(&pin);
+        const QString name = found ? QString::fromStdString(pin.name) : QString();
 
         state->knobLabel = (_part == ePinPartStrength) ? QObject::tr("%1 Strength").arg(name) : QObject::tr("%1 Falloff").arg(name);
         state->rateLine = QObject::tr("Value: %1 per px   (right/up +, left/down -)").arg(increment());
+        if (found && _owner) {
+            ColorTrackballHudValue value;
+            const double time = _stroking ? _time : _owner->getEditTime();
+            // As many decimals as the per-pixel increment has.
+            const int decimals = (_part == ePinPartStrength) ? 3 : 2;
+
+            value.text = colorTrackballHudFormatValue(channel(&pin)->valueAt(time), colorTrackballHudValueDecimals(decimals, false, state->gear));
+            state->values.push_back(value);
+        }
     }
 
     virtual void syncReveal(ColorTrackballReveal* reveal,
@@ -472,6 +482,25 @@ public:
         reveal->setValueKind(eEditModeKindGeneric);
         reveal->setPillTexts(directionLabels());
         reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+
+        const EditModeValueStrokeSpec spec = strokeSpec();
+        ColorWarpPinData pin;
+        double start = 0.;
+        double travel = 0.;
+
+        if (stroking && !_stroke.getStart().empty()) {
+            start = _stroke.getStart().front();
+
+            const std::vector<double> values = _stroke.evaluate(spec, EditModeValueRates());
+
+            // The pin stops at its limit, so the needle is placed on the clamped value.
+            if (!values.empty()) {
+                travel = (clampValue(values.front()) - start) / increment();
+            }
+        } else if (_owner && readPin(&pin)) {
+            start = channel(&pin)->valueAt(_owner->getEditTime());
+        }
+        reveal->setRulerSource(spec, EditModeValueRates(), 0, start, travel, stroking, start);
     }
 
     virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL
@@ -488,6 +517,21 @@ private:
     double increment() const
     {
         return (_part == ePinPartStrength) ? 0.005 : 0.01;
+    }
+
+    EditModeValueStrokeSpec strokeSpec() const
+    {
+        EditModeValueStrokeSpec spec;
+
+        spec.kind = eEditModeKindGeneric;
+        spec.increments.assign(1, increment());
+
+        return spec;
+    }
+
+    double clampValue(double value) const
+    {
+        return (_part == ePinPartStrength) ? colorWarpClampPinStrength(value) : colorWarpClampPinFalloff(value);
     }
 
     QString getUndoLabel() const
@@ -532,20 +576,13 @@ private:
             return false;
         }
 
-        EditModeValueStrokeSpec spec;
-
-        spec.kind = eEditModeKindGeneric;
-        spec.increments.assign(1, increment());
-
-        const std::vector<double> values = _stroke.evaluate(spec, EditModeValueRates());
+        const std::vector<double> values = _stroke.evaluate(strokeSpec(), EditModeValueRates());
 
         if (values.empty()) {
             return false;
         }
 
-        const double value = (_part == ePinPartStrength) ? colorWarpClampPinStrength(values.front()) : colorWarpClampPinFalloff(values.front());
-
-        channel(&pins->pins[index])->set(_time, value);
+        channel(&pins->pins[index])->set(_time, clampValue(values.front()));
 
         return true;
     }

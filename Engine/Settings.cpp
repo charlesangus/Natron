@@ -793,6 +793,38 @@ Settings::initializeKnobsUserInterface()
                                          "mode's graphic, on engage, on press or during a stroke."));
     _uiPage->addKnob(_editModeFeedback);
 
+    _editModeHintDisplay = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Hint Display"));
+    _editModeHintDisplay->setName("editModeHintDisplay");
+    {
+        std::vector<ChoiceOption> entries;
+        assert(entries.size() == (int)eEditModeHintDisplayBasic);
+        entries.push_back(ChoiceOption("basic",
+                                       tr("Basic").toStdString(),
+                                       tr("Show the knob's name, its keys, the rate, the gear keys and the accept and knob-switch keys.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayAdvanced);
+        entries.push_back(ChoiceOption("advanced",
+                                       tr("Advanced").toStdString(),
+                                       tr("Show the knob's name, its keys and the rate.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayExpert);
+        entries.push_back(ChoiceOption("expert",
+                                       tr("Expert").toStdString(),
+                                       tr("Show only the knob's name, with no direction labels round the graphic.").toStdString()));
+        _editModeHintDisplay->populateChoices(entries);
+    }
+    _editModeHintDisplay->setHintToolTip(tr("How much the Edit Mode's hint block explains. The live value always shows. \n"
+                                            "Basic shows the knob's name, its keys, the rate, the gear keys and the accept and "
+                                            "knob-switch keys. \n"
+                                            "Advanced shows the knob's name, its keys and the rate. \n"
+                                            "Expert shows only the knob's name, and drops the direction labels round the "
+                                            "graphic."));
+    _uiPage->addKnob(_editModeHintDisplay);
+
+    _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
+    _editModeRotateClockwise->setName("editModeRotateClockwise");
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns the image clockwise. \n"
+                                                "When unchecked, dragging right or up turns it counter-clockwise."));
+    _uiPage->addKnob(_editModeRotateClockwise);
+
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
     {
@@ -2183,6 +2215,8 @@ Settings::setDefaultValues()
     _maxPanelsOpened->setDefaultValue(10, 0);
     _useCursorPositionIncrements->setDefaultValue(true);
     _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
+    _editModeHintDisplay->setDefaultValue((int)eEditModeHintDisplayBasic);
+    _editModeRotateClockwise->setDefaultValue(true);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -4323,6 +4357,18 @@ Settings::EditModeFeedbackEnum
 Settings::getEditModeFeedback() const
 {
     return (EditModeFeedbackEnum)_editModeFeedback->getValue();
+}
+
+Settings::EditModeHintDisplayEnum
+Settings::getEditModeHintDisplay() const
+{
+    return (EditModeHintDisplayEnum)_editModeHintDisplay->getValue();
+}
+
+bool
+Settings::getEditModeRotateClockwise() const
+{
+    return _editModeRotateClockwise->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum

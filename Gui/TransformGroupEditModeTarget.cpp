@@ -31,9 +31,11 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/AppManager.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Settings.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/KnobGui.h"
@@ -333,7 +335,11 @@ TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
         state->rateLine = groupText("Translate: 1 image px per px");
         break;
     case eEditModeGroupMemberRotate:
-        state->rateLine = groupText("Rotate: 0.25\u00B0 per px  (right/up CCW)");
+        if (!appPTR || !appPTR->getCurrentSettings() || appPTR->getCurrentSettings()->getEditModeRotateClockwise()) {
+            state->rateLine = groupText("Rotate: 0.25\u00B0 per px  (up/right = clockwise)");
+        } else {
+            state->rateLine = groupText("Rotate: 0.25\u00B0 per px  (up/right = counter-clockwise)");
+        }
         break;
     case eEditModeGroupMemberScale:
         state->rateLine = groupText("Scale: 0.5% per px, uniform");
@@ -345,6 +351,12 @@ TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
         state->rateLine = groupText("Center: 1 image px per px");
         break;
     }
+
+    std::vector<QString> names;
+
+    names.push_back(groupText("Skew X"));
+    names.push_back(groupText("Skew Y"));
+    fillHudValues(state, names);
 } // TransformGroupEditModeTarget::fillHudState
 
 NATRON_NAMESPACE_EXIT

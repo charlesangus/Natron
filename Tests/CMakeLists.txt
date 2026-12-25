@@ -172,6 +172,7 @@ set(Tests_SOURCES
     KnobChangeGLContext_Test.cpp
     EditModeKind_Test.cpp
     EditModeStroke_Test.cpp
+    EditModeRuler_Test.cpp
     GpuContext_Test.cpp
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp

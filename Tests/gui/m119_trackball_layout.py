@@ -20,7 +20,7 @@ What it covers, one section each:
   the panel is folded and unfolded (a paint logger).
 - undo: a slider drag is one undo step, including a drag that starts on the marker.
 - fresh-engage: Edit Mode starts in C on every fresh engage, and keeps its mode across a knob
-  switch while engaged.
+  switch while engaged; entering and leaving it leaves gain folded with its adjust panel closed.
 - engaged-highlight: the sunken block keeps the panel margin inside its frame and the row gap
   outside it (both measured on screen), and the knob label and channel slider inside it show the
   block's fill instead of their own background. While engaged, the target knob's block keeps the
@@ -1007,9 +1007,22 @@ try:
         gt.section("fresh-engage")
         require(trackball_action() is not None, "found the Ctrl+E Edit Mode action")
         globe = child_named(knob_row(gp, GAIN), "ColorEditModeButton")
+        gain_selector = child_named(knob_row(gp, GAIN), "ColorSelectorButton")
+        require(gain_selector is not None, "found gain's ▾ button")
+        if gain_selector.isChecked():
+            gain_selector.click()
+            yield ("sleep", PANEL_MS)
+
+        def gain_fold_state():
+            return (gain_selector.isChecked(), active_adjust_panel(gp) is not None)
+
+        fold_before = gain_fold_state()
+        check(fold_before == (False, False), "gain starts folded with its adjust panel closed (%r)" % (fold_before,))
         globe.click()
         yield ("sleep", SETTLE_MS)
         check(engaged(), "the Edit Mode button engages the mode on gain")
+        fold_engaged = gain_fold_state()
+        check(fold_engaged == fold_before, "engaging Edit Mode leaves gain folded and its panel closed (%r)" % (fold_engaged,))
         check(hud_mode() == "C", "a fresh engage starts in C (HUD %r)" % hud_mode_text())
         send_key(Qt.Key_S)
         yield ("sleep", 200)
@@ -1024,6 +1037,8 @@ try:
         send_key(Qt.Key_Escape)
         yield ("sleep", SETTLE_MS)
         check(not engaged(), "Esc leaves Edit Mode")
+        fold_after = gain_fold_state()
+        check(fold_after == fold_before, "leaving Edit Mode leaves gain folded and its panel closed (%r)" % (fold_after,))
         cc = create(CC_ID, 600, 0)
         ok = yield ("until", lambda: panel_of(cc) is not None, 20.0)
         yield ("sleep", PANEL_MS)
@@ -1423,9 +1438,9 @@ try:
                 send_key(Qt.Key_Escape)
                 continue
             rect = r.frameGeometry()
-            w = rect.width()
-            probes = [QPoint(rect.center().x() + dx, rect.center().y() + dy)
-                      for dx, dy in ((int(-0.18 * w), int(-0.18 * w)), (int(0.18 * w), int(0.18 * w)))]
+            c = disc_centre(r)
+            reach = int(0.26 * px(REVEAL_DIAMETER))
+            probes = [QPoint(c.x() + dx, c.y() + dy) for dx, dy in ((-reach, -reach), (reach, reach))]
             before = grab_screen(rect)
             crop(rect, "reveal-S-%s-drag-start" % axis, 10)
             for k in range(1, 9):

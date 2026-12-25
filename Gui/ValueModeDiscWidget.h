@@ -45,10 +45,12 @@ NATRON_NAMESPACE_ENTER
 struct ColorTrackballRevealLabels;
 
 /**
- * @brief The reveal's pill texts for a value kind: +X/−X/+Y/−Y for positions, CCW/CW for
- * rotation, Scale up/down, Larger/Smaller for size, ±Skew X/Y for skew and +/− otherwise.
+ * @brief The reveal's pill texts for a value kind: +X/−X/+Y/−Y for positions, Clockwise and
+ * Counter-clockwise for rotation (right and top name the way right-or-up travel turns, from the
+ * Edit Mode Rotate Clockwise preference), Scale up/down, Larger/Smaller for size, ±Skew X/Y for
+ * skew and +/− otherwise.
  **/
-ColorTrackballRevealLabels valueModeRevealDirectionLabels(EditModeKindEnum kind);
+ColorTrackballRevealLabels valueModeRevealDirectionLabels(EditModeKindEnum kind, bool turnClockwise = true);
 
 /**
  * @brief Draws kind's glyph inside a ring of the colour wheel's proportions centred on centre.

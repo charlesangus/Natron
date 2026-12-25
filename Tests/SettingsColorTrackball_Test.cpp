@@ -175,3 +175,68 @@ TEST_F(BaseTest, ColorTrackballCrosshairOnlyIsOffByDefaultAndPersists)
     settings->saveSettings(knobs, false, false);
     saveEnabled->setValue(savedEnabled);
 }
+
+TEST_F(BaseTest, EditModeHintDisplayDefaultsToBasicAndPersists)
+{
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    KnobChoicePtr hints = settings->getKnobByNameAndType<KnobChoice>("editModeHintDisplay");
+    KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
+    ASSERT_TRUE(bool(hints));
+    ASSERT_TRUE(bool(saveEnabled));
+
+    EXPECT_EQ(std::string("Edit Mode Hint Display"), hints->getLabel());
+    const std::vector<ChoiceOption> entries = hints->getEntries_mt_safe();
+    ASSERT_EQ(3u, entries.size());
+    EXPECT_EQ(std::string("basic"), entries[Settings::eEditModeHintDisplayBasic].id);
+    EXPECT_EQ(std::string("advanced"), entries[Settings::eEditModeHintDisplayAdvanced].id);
+    EXPECT_EQ(std::string("expert"), entries[Settings::eEditModeHintDisplayExpert].id);
+    EXPECT_EQ((int)Settings::eEditModeHintDisplayBasic, hints->getDefaultValue(0));
+    EXPECT_EQ(Settings::eEditModeHintDisplayBasic, settings->getEditModeHintDisplay());
+
+    const bool savedEnabled = saveEnabled->getValue();
+    saveEnabled->setValue(true);
+
+    std::vector<KnobI*> knobs;
+    knobs.push_back(hints.get());
+    for (Settings::EditModeHintDisplayEnum level : { Settings::eEditModeHintDisplayAdvanced, Settings::eEditModeHintDisplayExpert }) {
+        hints->setValue(level);
+        settings->saveSettings(knobs, false, false);
+        hints->setValue(Settings::eEditModeHintDisplayBasic);
+        settings->restoreKnobsFromSettings(knobs);
+        EXPECT_EQ(level, settings->getEditModeHintDisplay());
+    }
+
+    hints->setValue(Settings::eEditModeHintDisplayBasic);
+    settings->saveSettings(knobs, false, false);
+    saveEnabled->setValue(savedEnabled);
+}
+
+TEST_F(BaseTest, EditModeRotateClockwiseDefaultsOnAndPersists)
+{
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    KnobBoolPtr clockwise = settings->getKnobByNameAndType<KnobBool>("editModeRotateClockwise");
+    KnobBoolPtr saveEnabled = settings->getKnobByNameAndType<KnobBool>("saveSettings");
+    ASSERT_TRUE(bool(clockwise));
+    ASSERT_TRUE(bool(saveEnabled));
+
+    EXPECT_EQ(std::string("Edit Mode Rotate Clockwise"), clockwise->getLabel());
+    EXPECT_TRUE(clockwise->getDefaultValue(0));
+    EXPECT_TRUE(settings->getEditModeRotateClockwise());
+
+    const bool savedEnabled = saveEnabled->getValue();
+    saveEnabled->setValue(true);
+
+    std::vector<KnobI*> knobs;
+    knobs.push_back(clockwise.get());
+    for (bool value : { false, true }) {
+        clockwise->setValue(value);
+        settings->saveSettings(knobs, false, false);
+        clockwise->setValue(!value);
+        settings->restoreKnobsFromSettings(knobs);
+        EXPECT_EQ(value, settings->getEditModeRotateClockwise());
+    }
+
+    clockwise->setValue(true);
+    settings->saveSettings(knobs, false, false);
+    saveEnabled->setValue(savedEnabled);
+}

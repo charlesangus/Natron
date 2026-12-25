@@ -36,6 +36,8 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QImage>
+#include <QKeyEvent>
 #include <QPointF>
 #include <QRect>
 #include <QScreen>
@@ -45,11 +47,17 @@
 
 #include "Engine/ColorWheelMath.h"
 #include "Engine/EditModeKind.h"
+#include "Engine/EditModeRuler.h"
+#include "Engine/Nodes/Filter/Blur.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModeRulerWidget.h"
 #include "Gui/ValueModeDiscWidget.h"
+
+#include "EditModeTestSupport.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -74,6 +82,41 @@ public:
     static QPoint pointerPos(const EditModeController& mode)
     {
         return mode._pointerPos;
+    }
+
+    static void pressAt(EditModeController& mode,
+                        const QPoint& globalPos)
+    {
+        mode._lastPos = QPointF(globalPos);
+        mode._pointerPos = globalPos;
+        mode._strokeStartPos = globalPos;
+        mode.beginStroke();
+    }
+
+    static void moveTo(EditModeController& mode,
+                       const QPoint& globalPos,
+                       bool spontaneous)
+    {
+        mode.moveStroke(QPointF(globalPos), Qt::NoModifier, spontaneous);
+    }
+
+    static void key(EditModeController& mode,
+                    int key,
+                    bool press,
+                    Qt::KeyboardModifiers modifiers)
+    {
+        QKeyEvent e(press ? QEvent::KeyPress : QEvent::KeyRelease, key, modifiers);
+
+        if (press) {
+            mode.handleKeyPress(&e);
+        } else {
+            mode.handleKeyRelease(&e);
+        }
+    }
+
+    static ColorTrackballReveal* reveal(EditModeController& mode)
+    {
+        return mode._reveal.data();
     }
 };
 
@@ -906,4 +949,168 @@ TEST(EditModeControllerPointerHud, AnEdgeWarpTakesThePointerWindowToTheScreenCen
     EXPECT_EQ(centre, EditModeControllerTestAccess::pointerPos(*mode));
     EXPECT_EQ(centre, layoutPointer(hud));
     hud.hide();
+}
+
+namespace {
+
+struct WarpStrokeResult {
+    bool warped = false;
+    bool rulerShown = false;
+    double value = 0.;
+    EditModeRulerInput input;
+    std::vector<double> tickX;
+};
+
+class EditModeControllerValueTest
+    : public EditModeNodeTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        EditModeNodeTest::SetUp();
+        _blur = create(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR);
+        ASSERT_TRUE(bool(_blur));
+        _size = doubleKnob(_blur, kBlurParamSize);
+        ASSERT_TRUE(bool(_size));
+        _sizeGui = container().guiFor(_size);
+        ASSERT_TRUE(bool(_sizeGui));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        _sizeGui.reset();
+        _size.reset();
+        _blur.reset();
+        EditModeNodeTest::TearDown();
+    }
+
+    /**
+     * Presses at press, drags to edge and then by afterward. With warp, the drag to edge is a
+     * real pointer move that sends the pointer to the screen centre, a stale move queued
+     * before the warp follows, then the warp's own move, and afterward is measured from the
+     * centre; without, the pointer stays put and afterward is measured from edge.
+     **/
+    WarpStrokeResult stroke(const QPoint& press,
+                            const QPoint& edge,
+                            const QPoint& afterward,
+                            bool warp)
+    {
+        WarpStrokeResult r;
+
+        _size->setValue(10., ViewSpec::all(), 0);
+        _size->setValue(10., ViewSpec::all(), 1);
+
+        std::unique_ptr<EditModeController> mode = EditModeControllerTestAccess::make();
+
+        if (!mode->engage(makeEditModeTarget(_sizeGui.get()))) {
+            return r;
+        }
+        QCursor::setPos(press);
+        EditModeControllerTestAccess::pressAt(*mode, press);
+        if (warp) {
+            QCursor::setPos(edge);
+            EditModeControllerTestAccess::moveTo(*mode, edge, true);
+            const QPoint centre = QCursor::pos();
+
+            r.warped = (centre != edge);
+            EditModeControllerTestAccess::moveTo(*mode, edge + QPoint(1, 0), true);
+            EditModeControllerTestAccess::moveTo(*mode, centre, true);
+            EditModeControllerTestAccess::moveTo(*mode, centre + afterward, true);
+        } else {
+            EditModeControllerTestAccess::moveTo(*mode, edge, false);
+            EditModeControllerTestAccess::moveTo(*mode, edge + afterward, false);
+        }
+
+        r.value = _size->getValue(0);
+
+        ColorTrackballReveal* reveal = EditModeControllerTestAccess::reveal(*mode);
+
+        if (reveal && reveal->isShowingRuler()) {
+            r.rulerShown = true;
+            r.input = reveal->getRuler()->getInput();
+            for (const EditModeRulerTick& t : reveal->getRuler()->getLayout().ticks) {
+                r.tickX.push_back(t.x);
+            }
+        }
+        mode->exit();
+
+        return r;
+    }
+
+    NodePtr _blur;
+    KnobDoublePtr _size;
+    KnobGuiPtr _sizeGui;
+};
+
+} // namespace
+
+TEST_F(EditModeControllerValueTest, AnEdgeWarpMidStrokeMovesNeitherTheValueNorTheTape)
+{
+    const QRect screen = primaryScreenRect();
+
+    ASSERT_FALSE(screen.isEmpty());
+
+    const QPoint press = screen.center() + QPoint(40, 30);
+    const QPoint edge(screen.left() + screen.width() - 3, press.y() - 5);
+    const QPoint afterward(7, -2);
+
+    const WarpStrokeResult plain = stroke(press, edge, afterward, false);
+    const WarpStrokeResult warped = stroke(press, edge, afterward, true);
+
+    ASSERT_TRUE(warped.warped);
+    ASSERT_TRUE(plain.rulerShown);
+    ASSERT_TRUE(warped.rulerShown);
+    EXPECT_NE(10., plain.value);
+    EXPECT_DOUBLE_EQ(plain.value, warped.value);
+    EXPECT_DOUBLE_EQ(plain.input.start, warped.input.start);
+    EXPECT_DOUBLE_EQ(plain.input.current, warped.input.current);
+    EXPECT_NEAR(plain.value, warped.input.current, 1e-9);
+    ASSERT_EQ(plain.tickX.size(), warped.tickX.size());
+    for (std::size_t i = 0; i < plain.tickX.size(); ++i) {
+        EXPECT_DOUBLE_EQ(plain.tickX[i], warped.tickX[i]) << i;
+    }
+}
+
+TEST_F(EditModeControllerValueTest, ABareCtrlPressMidStrokeRegearsTheRulerWithoutAPointerMove)
+{
+    const QRect screen = primaryScreenRect();
+
+    ASSERT_FALSE(screen.isEmpty());
+
+    _size->setValue(10., ViewSpec::all(), 0);
+    _size->setValue(10., ViewSpec::all(), 1);
+
+    std::unique_ptr<EditModeController> mode = EditModeControllerTestAccess::make();
+
+    ASSERT_TRUE(mode->engage(makeEditModeTarget(_sizeGui.get())));
+
+    const QPoint press = screen.center();
+
+    QCursor::setPos(press);
+    EditModeControllerTestAccess::pressAt(*mode, press);
+    EditModeControllerTestAccess::moveTo(*mode, press + QPoint(10, 0), false);
+
+    ColorTrackballReveal* reveal = EditModeControllerTestAccess::reveal(*mode);
+
+    ASSERT_TRUE(reveal != nullptr);
+    ASSERT_TRUE(reveal->isShowingRuler());
+
+    EditModeRulerWidget* ruler = reveal->getRuler();
+    const double value = _size->getValue(0);
+    const QImage atOne = ruler->grab().toImage();
+
+    EXPECT_EQ(2, ruler->getLitGearSegment());
+
+    EditModeControllerTestAccess::key(*mode, Qt::Key_Control, true, Qt::ControlModifier);
+    EXPECT_DOUBLE_EQ(0.1, mode->getGear());
+    EXPECT_EQ(1, ruler->getLitGearSegment());
+    EXPECT_DOUBLE_EQ(0.1, ruler->getInput().gear);
+    EXPECT_DOUBLE_EQ(value, _size->getValue(0));
+    EXPECT_NEAR(value, ruler->getInput().current, 1e-9);
+    EXPECT_TRUE(ruler->grab().toImage() != atOne);
+
+    EditModeControllerTestAccess::key(*mode, Qt::Key_Control, false, Qt::NoModifier);
+    EXPECT_DOUBLE_EQ(1., mode->getGear());
+    EXPECT_EQ(2, ruler->getLitGearSegment());
+    EXPECT_TRUE(ruler->grab().toImage() == atOne);
+    mode->exit();
 }

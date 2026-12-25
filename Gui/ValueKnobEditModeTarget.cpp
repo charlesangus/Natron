@@ -36,10 +36,13 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/AppManager.h"
+#include "Engine/EditModeRuler.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Settings.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
@@ -73,6 +76,12 @@ arrowSign()
     return QString(QChar(0x2192));
 }
 
+bool
+clockwiseRotate()
+{
+    return !appPTR || !appPTR->getCurrentSettings() || appPTR->getCurrentSettings()->getEditModeRotateClockwise();
+}
+
 std::vector<double>
 knobIncrements(const KnobIPtr& knob)
 {
@@ -104,6 +113,15 @@ QString
 formatIncrement(double increment)
 {
     return QString::number(increment, 'g', 4);
+}
+
+QString
+dimensionLabel(const KnobIPtr& knob,
+               int dimension)
+{
+    const QString name = QString::fromStdString(knob->getDimensionName(dimension));
+
+    return (name.size() == 1) ? name.toUpper() : name;
 }
 
 } // namespace
@@ -184,7 +202,7 @@ editModeValueRateLine(EditModeKindEnum kind,
     case eEditModeKindTranslate:
         return targetText("Translate: 1 image px per px") + QString::fromUtf8("   ") + drag;
     case eEditModeKindRotate:
-        return targetText("Rotate: 0.25° per px   (right/up CCW, left/down CW)");
+        return clockwiseRotate() ? targetText("Rotate: 0.25° per px   (up/right = clockwise)") : targetText("Rotate: 0.25° per px   (up/right = counter-clockwise)");
     case eEditModeKindScale:
         return targetText("Scale: 0.5% per px, uniform   (Q/W: X or Y only)");
     case eEditModeKindSize:
@@ -212,6 +230,7 @@ ValueEditModeTargetBase::ValueEditModeTargetBase()
     , _stroke()
     , _highlights()
     , _attached(false)
+    , _strokeTurnClockwise(true)
 {
 }
 
@@ -307,15 +326,97 @@ ValueEditModeTargetBase::fullSpec() const
             spec.clockwisePositive = spec.clockwisePositive || role->isValueRoleClockwise();
         }
     }
+    spec.turnClockwise = _session.isActive() ? _strokeTurnClockwise : clockwiseRotate();
 
     return spec;
 }
+
+void
+ValueEditModeTargetBase::fillHudValues(ColorTrackballHudState* state,
+                                       const std::vector<QString>& knobNames) const
+{
+    const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
+    std::vector<KnobIPtr> knobs;
+    int totalSlots = 0;
+
+    for (std::size_t k = 0; k < knobGuis.size(); ++k) {
+        knobs.push_back(knobGuis[k] ? knobGuis[k]->getKnob() : KnobIPtr());
+        totalSlots += knobs.back() ? knobs.back()->getDimension() : 0;
+    }
+
+    const int lock = getStrokeSpec().lockDimension;
+    const bool locked = (lock != kEditModeLockAll) && (lock >= 0) && (lock < totalSlots);
+    std::vector<double> live;
+
+    if (_session.isActive()) {
+        live = _session.getCurrentValues();
+        if ((int)live.size() != totalSlots) {
+            live.clear();
+        }
+    }
+
+    int slot = 0;
+
+    for (std::size_t k = 0; k < knobs.size(); ++k) {
+        const KnobIPtr& knob = knobs[k];
+
+        if (!knob) {
+            continue;
+        }
+
+        const int dims = knob->getDimension();
+        KnobDoublePtr asDouble = std::dynamic_pointer_cast<KnobDouble>(knob);
+        KnobIntPtr asInt = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        if (!asDouble && !asInt) {
+            slot += dims;
+            continue;
+        }
+
+        const KnobGuiValue* valueGui = dynamic_cast<const KnobGuiValue*>(knobGuis[k].get());
+        const bool folded = (dims > 1) && valueGui && !valueGui->getAllDimensionsVisible();
+        const bool ownsLock = locked && (lock >= slot) && (lock < slot + dims);
+        auto textAt = [&](int d) {
+            const double v = !live.empty() ? live[slot + d] : (asDouble ? asDouble->getValue(d) : (double)asInt->getValue(d));
+            int knobDecimals = 2;
+
+            if (asDouble && (d < (int)asDouble->getDecimals().size())) {
+                knobDecimals = asDouble->getDecimals()[d];
+            }
+
+            return colorTrackballHudFormatValue(v, colorTrackballHudValueDecimals(knobDecimals, !asDouble, state->gear));
+        };
+
+        if ((dims == 1) || folded) {
+            ColorTrackballHudValue value;
+
+            if ((knobs.size() > 1) && (k < knobNames.size())) {
+                value.name = knobNames[k];
+            }
+            // A folded knob locked to one dimension shows that one, the number the drag moves.
+            value.text = textAt(ownsLock ? lock - slot : 0);
+            value.dimmed = locked && !ownsLock;
+            state->values.push_back(value);
+        } else {
+            for (int d = 0; d < dims; ++d) {
+                ColorTrackballHudValue value;
+
+                value.name = dimensionLabel(knob, d);
+                value.text = textAt(d);
+                value.dimmed = locked && (slot + d != lock);
+                state->values.push_back(value);
+            }
+        }
+        slot += dims;
+    }
+} // ValueEditModeTargetBase::fillHudValues
 
 bool
 ValueEditModeTargetBase::beginStroke()
 {
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
 
+    _strokeTurnClockwise = clockwiseRotate();
     if (knobGuis.empty() || !_session.begin(knobGuis, getStrokeLabel())) {
         return false;
     }
@@ -389,15 +490,47 @@ ValueEditModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
 
     const bool stroking = strokeActive && _session.isActive();
 
-    reveal->setValueKind(getStrokeKind());
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    reveal->setValueKind(spec.kind);
     reveal->setPillTexts(directionLabels());
     reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+    if (!editModeKindUsesRuler(spec.kind)) {
+        return;
+    }
+
+    std::vector<double> values;
+    std::vector<bool> writable;
+
+    for (const KnobGuiPtr& knobGui : getStrokeKnobGuis()) {
+        const KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
+        const int dims = knob ? knob->getDimension() : 0;
+        KnobDoublePtr asDouble = std::dynamic_pointer_cast<KnobDouble>(knob);
+        KnobIntPtr asInt = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        for (int d = 0; d < dims; ++d) {
+            values.push_back(asDouble ? asDouble->getValue(d) : (asInt ? (double)asInt->getValue(d) : 0.));
+            writable.push_back(isEditModeDimensionWritable(knob, d));
+        }
+    }
+    if (stroking && (_stroke.getStart().size() == values.size())) {
+        values = _stroke.getStart();
+    }
+
+    const int dimension = editModeRulerDimension(spec.lockDimension, writable);
+    const double start = ((dimension >= 0) && (dimension < (int)values.size())) ? values[dimension] : 0.;
+    // The stroke's travel is already gear-weighted, so the tape moves one pixel per pointer pixel.
+    const double travel = stroking ? _stroke.getTotalDx() - _stroke.getTotalDy() : 0.;
+    const std::vector<double> strokeStart = stroking ? _session.getStartValues() : std::vector<double>();
+    const double mark = ((dimension >= 0) && (dimension < (int)strokeStart.size())) ? strokeStart[dimension] : start;
+
+    reveal->setRulerSource(spec, _rates, std::max(0, dimension), start, travel, stroking, mark);
 }
 
 ColorTrackballRevealLabels
 ValueEditModeTargetBase::directionLabels() const
 {
-    return valueModeRevealDirectionLabels(getStrokeKind());
+    return valueModeRevealDirectionLabels(getStrokeKind(), fullSpec().turnClockwise);
 }
 
 ValueKnobEditModeTarget::ValueKnobEditModeTarget(const KnobGuiPtr& knobGui)
@@ -582,6 +715,14 @@ ValueKnobEditModeTarget::fillHudState(ColorTrackballHudState* state) const
     row.push_back(all);
     state->chipRows.push_back(row);
     state->rateLine = editModeValueRateLine(_kind, knob);
+
+    std::vector<QString> names;
+
+    if (skewPair) {
+        names.push_back(targetText("Skew X"));
+        names.push_back(targetText("Skew Y"));
+    }
+    fillHudValues(state, names);
 }
 
 NATRON_NAMESPACE_EXIT

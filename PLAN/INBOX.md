@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-25 · flake · refs F20** — from natron-executor-6. F20 - 2D Fluids gate1 (run 51834330076, 585452f0c4): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (21 and 1 of 50 reads; known reader-starvation flake, test fix arrives with F52); `LiveTextureUdimTest` passed only on retry.
 
 - **test-failure** (natron-executor-1, 2026-12-25) refs: F46. F46 - UV Editor gate 3 (run 51834533432, `41197482f7`): `m736_uv_edit.py` 101 passed, 1 failed: "[Tool's UV Attribute] feed GeoUVEdit both uv attributes" (a section first reached after the gate 2 script fix). ctest 1716/1716; other GUI scripts green.
 - **2026-12-25 · flake · refs M908** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51809067742, 0ed5d293d1), debug leg: `LiveTextureUdimTest` failed and passed on retry.

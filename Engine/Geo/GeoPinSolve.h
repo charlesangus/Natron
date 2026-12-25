@@ -123,10 +123,19 @@ struct GeoPinSolveOptions {
     double priorWeight = 1e-5;
     /**
      * @brief Camera target only: also solve the focal length, as a log factor on the camera's
-     * focalLength, under the same prior and bounded to a factor of ten either way. The aperture stays fixed.
+     * focalLength, under the same prior and bounded to a factor of ten either way of
+     * focalReference. The aperture stays fixed.
      * Needs at least four used pins; with fewer the focal is held and the result says so.
      **/
     bool solveFocal = false;
+    /**
+     * @brief The focal length the solveFocal bound is about; zero or less means the camera's own.
+     * A caller that seeds each solve from the last one's result passes a fixed lens here: bounded
+     * about the seed, every solve could multiply the focal length by ten again, and solves of
+     * part-dragged, inconsistent pins, which a flatter perspective fits better, ratchet the focal
+     * length and depth far past any lens. A seed outside the bound starts at its nearest end.
+     **/
+    double focalReference = 0.;
     int maxIterations = 50;
     /** @brief Pins nearer the camera plane than this, in camera-space units, count as behind it. */
     double minDepth = 1e-6;

@@ -232,7 +232,7 @@ holdParameters(ceres::Problem& problem,
 #endif
 }
 
-// Bounds the focal solve to a factor of this either way of the initial focal length.
+// Bounds the focal solve to a factor of this either way of the reference focal length.
 const double kFocalRange = 10.;
 
 // A prior pulls every parameter it touches, so on its own it biases the well-pinned ones too, and
@@ -424,8 +424,12 @@ geoPinSolve(const GeoPinCamera& camera,
         result.focal = focalFree ? GeoPinFocalStatus::eSolved : GeoPinFocalStatus::eHeldNeedsMorePins;
     }
     if (focalFree) {
-        problem.SetParameterLowerBound(logFocal, 0, -std::log(kFocalRange));
-        problem.SetParameterUpperBound(logFocal, 0, std::log(kFocalRange));
+        const double reference = (std::isfinite(options.focalReference) && (options.focalReference > 0.)) ? std::log(options.focalReference / camera.focalLength) : 0.;
+        const double lower = reference - std::log(kFocalRange);
+        const double upper = reference + std::log(kFocalRange);
+        logFocal[0] = std::min(std::max(logFocal[0], lower), upper);
+        problem.SetParameterLowerBound(logFocal, 0, lower);
+        problem.SetParameterUpperBound(logFocal, 0, upper);
     } else {
         problem.SetParameterBlockConstant(logFocal);
     }

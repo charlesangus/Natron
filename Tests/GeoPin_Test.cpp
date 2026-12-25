@@ -652,3 +652,104 @@ TEST_F(GeoPinTest, ExportCameraWithoutKeysIsRefused)
     EXPECT_FALSE(bool(exported));
     EXPECT_EQ(nodesBefore, _pin->getGroup()->getNodes().size());
 }
+
+// Six pins placed where the lens sees them, then dragged one at a time, in steps, to where a moved
+// and zoomed camera sees them, each step solved and keyed the way the viewer tool's drag does it,
+// from the camera the knobs held when the drag began. Part-dragged pins disagree, so the middle
+// solves run the focal length to its bound; the bound has to stay about the lens, or the steps
+// ratchet the camera far out and the last, consistent drag cannot bring it back.
+TEST_F(GeoPinTest, CameraModeDraggedPinsSolveTheCamera)
+{
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, 1920, 1080, "geoPin1920x1080", 1.));
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    KnobDoublePtr lensTranslate = std::dynamic_pointer_cast<KnobDouble>(_camera->getKnobByName(kSceneParamTranslate));
+    KnobDoublePtr lensRotate = std::dynamic_pointer_cast<KnobDouble>(_camera->getKnobByName(kSceneParamRotate));
+    KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamMode));
+    KnobBoolPtr solveFocal = std::dynamic_pointer_cast<KnobBool>(_pin->getKnobByName(kGeoPinParamSolveFocalLength));
+    KnobDoublePtr cameraTranslate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraTranslate));
+    KnobDoublePtr cameraRotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraRotate));
+    KnobDoublePtr focalLength = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamFocalLength));
+    ASSERT_TRUE(lensTranslate && lensRotate && mode && solveFocal && cameraTranslate && cameraRotate && focalLength);
+    const std::array<double, 3> startTranslate = { 2., 2., 6. };
+    const std::array<double, 3> startRotate = { -17.6, 18.4, 0. };
+    for (int d = 0; d < 3; ++d) {
+        lensTranslate->setValue(startTranslate[d], ViewSpec::all(), d);
+        lensRotate->setValue(startRotate[d], ViewSpec::all(), d);
+    }
+    mode->setValue((int)eGeoPinModeCamera);
+    solveFocal->setValue(true);
+
+    const double frame = 1.;
+    GeoPinSetup setup;
+    std::string error;
+    ASSERT_TRUE(effect->getSetup(frame, ViewIdx(0), &setup, &error)) << error;
+    ASSERT_EQ(eGeoPinModeCamera, setup.mode);
+    const GeoPinCamera lens = setup.camera;
+    const GeoTransformParams params = effect->getSurfaceParams(frame, ViewSpec(0));
+
+    const std::array<double, 3> targetTranslate = { 2.5, 1.6, 6.3 };
+    const std::array<double, 3> targetRotate = { -14., 22., 4. };
+    const std::optional<GeoMatrix4> targetWorldToCamera = geoMatrixInverse(geoComposeTransform(targetTranslate, targetRotate, { 1., 1., 1. }, { 0., 0., 0. }, eGeoRotateOrderXYZ));
+    ASSERT_TRUE(targetWorldToCamera.has_value());
+    GeoPinCamera target = lens;
+    target.worldToCamera = *targetWorldToCamera;
+    target.focalLength = lens.focalLength * 0.85;
+
+    const std::array<std::array<double, 3>, 6> anchors = { {
+        { 0.3, -0.3, 0.5 },
+        { -0.25, 0.3, 0.5 },
+        { 0.2, 0.5, -0.25 },
+        { -0.1, 0.5, 0. },
+        { 0.5, -0.3, -0.2 },
+        { 0.5, 0.25, 0.3 },
+    } };
+    std::vector<GeoPinEntry> pins;
+    std::vector<std::array<double, 2>> starts;
+    std::vector<std::array<double, 2>> targets;
+    for (std::size_t i = 0; i < anchors.size(); ++i) {
+        const std::optional<std::array<double, 2>> start = geoPinProject(lens, anchors[i]);
+        const std::optional<std::array<double, 2>> end = geoPinProject(target, anchors[i]);
+        ASSERT_TRUE(start.has_value() && end.has_value()) << "pin " << i;
+        GeoPinEntry pin;
+        pin.id = (int)i + 1;
+        ASSERT_TRUE(GeoPinNode::pickSurface(setup, params, *start, &pin.primitive, &pin.uv)) << "pin " << i;
+        const std::optional<std::array<double, 3>> anchor = GeoPinNode::anchorOf(*setup.surface, params, pin);
+        ASSERT_TRUE(anchor.has_value()) << "pin " << i;
+        for (int d = 0; d < 3; ++d) {
+            ASSERT_NEAR(anchors[i][d], (*anchor)[d], 1e-6) << "pin " << i << " axis " << d;
+        }
+        pin.keys[frame] = *start;
+        pins.push_back(pin);
+        starts.push_back(*start);
+        targets.push_back(*end);
+    }
+
+    const int steps = 6;
+    GeoPinSolveResult result;
+    for (std::size_t i = 0; i < pins.size(); ++i) {
+        GeoPinSetup gesture = setup;
+        gesture.camera = GeoPinNode::cameraOf(setup, effect->getCameraParams(frame, ViewSpec(0)));
+        for (int step = 1; step <= steps; ++step) {
+            const double a = double(step) / steps;
+            pins[i].keys[frame] = { starts[i][0] + a * (targets[i][0] - starts[i][0]), starts[i][1] + a * (targets[i][1] - starts[i][1]) };
+            std::vector<int> solvedIds;
+            std::vector<int> goneIds;
+            result = GeoPinNode::solvePins(gesture, params, false, true, pins, nullptr, &solvedIds, &goneIds);
+            ASSERT_TRUE((result.status == GeoPinSolveStatus::eConverged) || (result.status == GeoPinSolveStatus::eIterationLimit))
+                << "pin " << i << " step " << step;
+            ASSERT_TRUE(effect->applyCamera(frame, gesture.toWorld, result)) << "pin " << i << " step " << step;
+            EXPECT_LE(focalLength->getValueAtTime(frame, 0), 10. * lens.focalLength * (1. + 1e-9)) << "pin " << i << " step " << step;
+        }
+        effect->setPins(pins);
+    }
+
+    EXPECT_EQ(GeoPinSolveStatus::eConverged, result.status);
+    EXPECT_LT(result.rmsError, 0.05);
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(targetTranslate[d], cameraTranslate->getValueAtTime(frame, d), 5e-3) << "camera translate " << d;
+        EXPECT_NEAR(targetRotate[d], cameraRotate->getValueAtTime(frame, d), 0.1) << "camera rotate " << d;
+    }
+    EXPECT_NEAR(0.85, focalLength->getValueAtTime(frame, 0) / lens.focalLength, 1e-3);
+}

@@ -1145,6 +1145,7 @@ GeoPinNode::solvePins(const GeoPinSetup& setup,
     if (setup.mode == eGeoPinModeCamera) {
         options.target = GeoPinSolveTarget::eCameraPose;
         options.solveFocal = solveFocal;
+        options.focalReference = setup.inputCamera.focalLength;
     } else {
         options.solveScale = solveScale;
     }

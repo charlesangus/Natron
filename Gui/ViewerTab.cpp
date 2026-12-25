@@ -57,6 +57,7 @@
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDModifyPointInstances.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -1702,6 +1703,24 @@ ViewerTab::createSceneViewport()
         return NodePtr();
     };
     _imp->sceneViewport->setPaintNodeProvider(paintNode);
+    // The USDModifyPointInstances whose settings panel was opened last.
+    _imp->sceneViewport->setInstanceEditNodeProvider([this]() -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_USDMODIFYPOINTINSTANCES)) {
+                return panelNode;
+            }
+        }
+
+        return NodePtr();
+    });
     // The GeoAttribPaint whose settings panel was opened last, unless a texture paint panel was opened after it.
     _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
         Gui* gui = getGui();

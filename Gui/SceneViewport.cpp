@@ -14538,6 +14538,7 @@ struct SceneViewport::Implementation {
 
     std::function<NodePtr()> transformNodeProvider;
     std::function<NodePtr()> paintNodeProvider;
+    std::function<NodePtr()> instanceEditNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
     bool painting = false;
@@ -15538,7 +15539,7 @@ struct SceneViewport::Implementation {
         if (q->getSelectionLevel() != (int)Settings::eViewer3DSelectionLevelInstances) {
             return nullptr;
         }
-        const NodePtr open = q->getHandleNode();
+        const NodePtr open = instanceEditNodeProvider ? instanceEditNodeProvider() : NodePtr();
         USDModifyPointInstances* editor = open ? dynamic_cast<USDModifyPointInstances*>(open->getEffectInstance().get()) : nullptr;
         if (editor && node) {
             *node = open;
@@ -22068,6 +22069,13 @@ NodePtr
 SceneViewport::getHandleNode() const
 {
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
+}
+
+void
+SceneViewport::setInstanceEditNodeProvider(const std::function<NodePtr()>& provider)
+{
+    _imp->instanceEditNodeProvider = provider;
+    update();
 }
 
 // Whether node paints in the view, which is its Node Handle.

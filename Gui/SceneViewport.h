@@ -2169,6 +2169,13 @@ public:
     NodePtr getHandleNode() const;
 
     /**
+     * @brief Sets the function that names the USDModifyPointInstances whose settings panel is
+     * open, or null for none. While it names one and the selection level is Instances, the picked
+     * instances get the component handles, and dragging or deleting them records the edit on it.
+     **/
+    void setInstanceEditNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
      * naming it: a registered handle tool the view cannot draw would enable the node handle tool
      * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn

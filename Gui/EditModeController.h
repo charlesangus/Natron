@@ -62,6 +62,10 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class EditModeControllerTestAccess;
+class EditModePieTestAccess;
+class EditModeHoldTracker;
+class EditModePieMenu;
+struct EditModePieEntry;
 class ColorTrackballPointerHud;
 struct ColorTrackballHudState;
 struct ColorTrackballRevealLabels;
@@ -527,6 +531,44 @@ public:
      **/
     bool stepKnob(int direction);
 
+    /**
+     * @brief The tracker telling a tap of the Edit Mode shortcut from a hold, created on first
+     * use and owned by the controller.
+     **/
+    EditModeHoldTracker* getHoldTracker();
+
+    /**
+     * @brief Opens the pie on the page the mode's target is on, or with the mode off on the
+     * current page of the panel under the pointer, else of the topmost node panel. Does nothing
+     * when that page has no eligible knob. Ends a stroke in progress.
+     **/
+    bool openPie(const QPoint& centre);
+
+    /**
+     * @brief Opens the pie for root, closing it again when owner goes away or, for a panel,
+     * closes. current is the knob to mark as the one the mode is on.
+     **/
+    bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, KnobGui* current);
+
+    /**
+     * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
+     * a group lit its ring opens and the pie stays up for a click; with nothing lit the pie
+     * closes and the mode is left as it was.
+     **/
+    void releasePie();
+
+    /**
+     * @brief Closes the pie without picking anything.
+     **/
+    void cancelPie();
+
+    bool isPieOpen() const
+    {
+        return _pieOpen;
+    }
+
+    EditModePieMenu* getPieMenu() const;
+
     virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE;
 
 Q_SIGNALS:
@@ -546,6 +588,7 @@ Q_SIGNALS:
 
 private:
     friend class EditModeControllerTestAccess;
+    friend class EditModePieTestAccess;
 
     explicit EditModeController(Gui* gui);
 
@@ -589,6 +632,10 @@ private:
     bool offerFeedbackSetting();
     void applyFeedback();
 
+    void closePie();
+    void pickPieEntry(const EditModePieEntry& entry);
+    bool handlePieEvent(QObject* watched, QEvent* event);
+
     Gui* _gui;
     bool _engaged;
     std::shared_ptr<EditModeTarget> _target;
@@ -625,6 +672,13 @@ private:
     bool _revealFollowing;
     std::vector<QPointer<WindowHighlightFrame>> _highlightFrames;
     QString _endOfListMessage;
+
+    QPointer<EditModeHoldTracker> _holdTracker;
+    QPointer<EditModePieMenu> _pieMenu;
+    bool _pieOpen;
+    /// Set once the held shortcut is let go with a group lit; the pie then waits for a click.
+    bool _pieSticky;
+    std::vector<QMetaObject::Connection> _pieConnections;
 };
 
 NATRON_NAMESPACE_EXIT

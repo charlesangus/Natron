@@ -65,6 +65,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ColorWheelWidget.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeHoldTracker.h"
+#include "Gui/EditModePieMenu.h"
+#include "Gui/EditModePieModel.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/Gui.h"
 #include "Gui/KnobGuiColor.h"
@@ -663,6 +666,11 @@ EditModeController::EditModeController(Gui* gui)
     , _revealFollowing(false)
     , _highlightFrames()
     , _endOfListMessage()
+    , _holdTracker()
+    , _pieMenu()
+    , _pieOpen(false)
+    , _pieSticky(false)
+    , _pieConnections()
 {
     // Driven by the signals rather than called from each place that emits them, so every
     // emitter keeps the HUD and the highlight frames current without knowing about them.
@@ -701,15 +709,19 @@ EditModeController::~EditModeController()
     // filter is removed, nothing is pushed or repainted.
     QCoreApplication* app = QCoreApplication::instance();
 
-    if ((_engaged || _rightClickTail.isArmed()) && app) {
+    if ((_engaged || _pieOpen || _rightClickTail.isArmed()) && app) {
         app->removeEventFilter(this);
     }
     for (std::size_t i = 0; i < _targetConnections.size(); ++i) {
         QObject::disconnect(_targetConnections[i]);
     }
+    for (std::size_t i = 0; i < _pieConnections.size(); ++i) {
+        QObject::disconnect(_pieConnections[i]);
+    }
     hideChrome();
     delete _pointerHud.data();
     delete _reveal.data();
+    delete _pieMenu.data();
 }
 
 EditModeTarget*
@@ -1009,7 +1021,7 @@ EditModeController::tearDown()
     if (_pointerHud) {
         _pointerHud->hide();
     }
-    if (!_rightClickTail.isArmed()) {
+    if (!_rightClickTail.isArmed() && !_pieOpen) {
         if (QCoreApplication* app = QCoreApplication::instance()) {
             app->removeEventFilter(this);
         }
@@ -1283,7 +1295,8 @@ EditModeController::ensureReveal()
 void
 EditModeController::syncReveal()
 {
-    const ColorEditModeFeedbackState state = colorEditModeFeedbackState(_feedback.getFeedback(), _engaged, _strokeActive);
+    // The pie stands in for the crosshair, the hints and the graphic while it is up.
+    const ColorEditModeFeedbackState state = _pieOpen ? ColorEditModeFeedbackState() : colorEditModeFeedbackState(_feedback.getFeedback(), _engaged, _strokeActive);
     std::shared_ptr<EditModeTarget> target = pinTarget();
 
     _cursors.sync(state.crosshair, state.blankCursor);
@@ -1614,10 +1627,312 @@ EditModeController::handleKeyRelease(QKeyEvent* e)
     return _swallowedKeys.erase(key) > 0;
 }
 
+EditModeHoldTracker*
+EditModeController::getHoldTracker()
+{
+    if (!_holdTracker) {
+        _holdTracker = new EditModeHoldTracker(this);
+    }
+
+    return _holdTracker.data();
+}
+
+EditModePieMenu*
+EditModeController::getPieMenu() const
+{
+    return _pieMenu.data();
+}
+
+bool
+EditModeController::openPie(const QPoint& centre)
+{
+    if (_pieOpen) {
+        return true;
+    }
+
+    DockablePanel* panel = 0;
+    KnobPagePtr page;
+    KnobGui* current = 0;
+
+    if (_engaged) {
+        std::shared_ptr<EditModeTarget> target = pinTarget();
+
+        if (!target) {
+            return false;
+        }
+        panel = target->getPanel();
+        current = target->getKnobGui();
+
+        KnobIPtr knob = current ? current->getKnob() : KnobIPtr();
+
+        page = knob ? knob->getTopLevelPage() : KnobPagePtr();
+    } else {
+        for (QWidget* w = QApplication::widgetAt(centre); w && !panel; w = w->parentWidget()) {
+            panel = qobject_cast<DockablePanel*>(w);
+        }
+        if (!panel) {
+            panel = topmostNodePanel(_gui);
+        }
+        if (panel) {
+            KnobPageGuiPtr pageGui = panel->getCurrentPage();
+
+            page = pageGui ? pageGui->pageKnob.lock() : KnobPagePtr();
+        }
+    }
+    if (!panel) {
+        return false;
+    }
+
+    return openPie(buildEditModePie(panel, page), panel, centre, current);
+}
+
+bool
+EditModeController::openPie(const EditModePieEntry& root,
+                            QWidget* owner,
+                            const QPoint& centre,
+                            KnobGui* current)
+{
+    if (_pieOpen) {
+        return true;
+    }
+    if (!root.hasChildren()) {
+        return false;
+    }
+    endStrokeWithoutRelease();
+    endStroke();
+    if (!_pieMenu) {
+        _pieMenu = new EditModePieMenu();
+    }
+    _pieOpen = true;
+    _pieSticky = false;
+    _pointerPos = centre;
+    if (!_engaged) {
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            app->installEventFilter(this);
+        }
+    }
+    if (owner) {
+        _pieConnections.push_back(QObject::connect(owner, &QObject::destroyed, this, [this]() {
+            cancelPie();
+        }));
+        if (DockablePanel* panel = qobject_cast<DockablePanel*>(owner)) {
+            _pieConnections.push_back(QObject::connect(panel, &DockablePanel::closeChanged, this, [this](bool closed) {
+                if (closed) {
+                    cancelPie();
+                }
+            }));
+        }
+    }
+    _pieMenu->open(root, centre, current);
+    Q_EMIT stateChanged();
+
+    return true;
+} // EditModeController::openPie
+
+void
+EditModeController::closePie()
+{
+    if (!_pieOpen) {
+        return;
+    }
+    _pieOpen = false;
+    _pieSticky = false;
+    for (std::size_t i = 0; i < _pieConnections.size(); ++i) {
+        QObject::disconnect(_pieConnections[i]);
+    }
+    _pieConnections.clear();
+    if (_pieMenu) {
+        _pieMenu->hide();
+    }
+    if (!_engaged && !_rightClickTail.isArmed()) {
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            app->removeEventFilter(this);
+        }
+    }
+    Q_EMIT stateChanged();
+}
+
+void
+EditModeController::cancelPie()
+{
+    closePie();
+}
+
+void
+EditModeController::pickPieEntry(const EditModePieEntry& entry)
+{
+    KnobGuiPtr knob = entry.knob.lock();
+
+    if (!knob) {
+        return;
+    }
+    if (_engaged) {
+        EditModeTarget* target = getEditModeTarget();
+
+        if (target && entry.holds(target->getKnobGui())) {
+            return;
+        }
+    }
+
+    std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knob.get());
+
+    if (target) {
+        engage(target);
+    }
+}
+
+void
+EditModeController::releasePie()
+{
+    if (!_pieOpen || _pieSticky || !_pieMenu) {
+        return;
+    }
+
+    const EditModePieEntry* lit = _pieMenu->getLitEntry();
+
+    if (!lit) {
+        closePie();
+
+        return;
+    }
+    if (lit->hasChildren()) {
+        _pieMenu->descendLit(_pointerPos);
+        _pieSticky = true;
+
+        return;
+    }
+
+    // The menu's tree goes away with the next open, so the pick is made from a copy.
+    const EditModePieEntry picked = *lit;
+
+    closePie();
+    pickPieEntry(picked);
+}
+
+bool
+EditModeController::handlePieEvent(QObject* watched,
+                                   QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        const QPoint globalPos = eventGlobalPosition(watched, static_cast<QMouseEvent*>(event)).toPoint();
+
+        _pointerPos = globalPos;
+        if (_pieMenu) {
+            _pieMenu->trackPointer(globalPos);
+        }
+
+        return true;
+    }
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+
+            return false;
+        }
+
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        if (e->button() != Qt::LeftButton) {
+            // The right button's release and the menu request it brings must not reach the
+            // widget under the pie once it is gone.
+            if ((e->button() == Qt::RightButton) && !_engaged) {
+                _rightClickTail.arm();
+            }
+            cancelPie();
+
+            return true;
+        }
+
+        const QPoint globalPos = eventGlobalPosition(watched, e).toPoint();
+
+        _pointerPos = globalPos;
+        _pieMenu->trackPointer(globalPos);
+
+        const EditModePieEntry* lit = _pieMenu->getLitEntry();
+
+        if (!lit) {
+            closePie();
+        } else if (lit->hasChildren()) {
+            _pieMenu->descendLit(globalPos);
+        } else {
+            const EditModePieEntry picked = *lit;
+
+            closePie();
+            pickPieEntry(picked);
+        }
+
+        return true;
+    }
+    case QEvent::MouseButtonRelease:
+    case QEvent::Wheel:
+    case QEvent::ContextMenu:
+        return true;
+
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease:
+        event->ignore();
+
+        return true;
+
+    case QEvent::ShortcutOverride:
+        event->accept();
+
+        return true;
+
+    case QEvent::KeyPress: {
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+
+            return false;
+        }
+
+        QKeyEvent* e = static_cast<QKeyEvent*>(event);
+
+        if ((e->key() == Qt::Key_Escape) && !e->isAutoRepeat()) {
+            cancelPie();
+        }
+
+        return true;
+    }
+    case QEvent::ApplicationDeactivate:
+        cancelPie();
+        break;
+
+    case QEvent::ApplicationStateChange:
+        if (static_cast<QApplicationStateChangeEvent*>(event)->applicationState() != Qt::ApplicationActive) {
+            cancelPie();
+        }
+        break;
+
+    case QEvent::WindowActivate:
+    case QEvent::WindowBlocked:
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    return false;
+} // EditModeController::handlePieEvent
+
 bool
 EditModeController::eventFilter(QObject* watched,
                                 QEvent* event)
 {
+    // The tracker's own filter may run after this one, which eats most key and pointer events,
+    // so it sees each event here first.
+    if (_holdTracker && _holdTracker->handleEvent(watched, event)) {
+        return true;
+    }
+    if (_pieOpen && handlePieEvent(watched, event)) {
+        return true;
+    }
     if (!_engaged) {
         if (_rightClickTail.isArmed()) {
             const Qt::MouseButton button = (event->type() == QEvent::MouseButtonRelease) ? static_cast<QMouseEvent*>(event)->button() : Qt::NoButton;

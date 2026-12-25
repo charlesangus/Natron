@@ -54,6 +54,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
 #include "Gui/GuiPrivate.h"
@@ -709,6 +710,8 @@ Gui::createMenuActions()
     // would fire. The action has no menu home; the per-row target button shows it in the UI.
     _imp->actionEditMode = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionEditMode, kShortcutDescActionEditMode, this);
     _imp->actionEditMode->setShortcutContext(Qt::WindowShortcut);
+    // Held, the shortcut opens the pie; repeats would read as fresh taps.
+    _imp->actionEditMode->setAutoRepeat(false);
     QObject::connect(_imp->actionEditMode, SIGNAL(triggered()), this, SLOT(onEditModeActionTriggered()));
     addAction(_imp->actionEditMode);
     // Every binding the user gave the action both engages the mode and, let through the mode's
@@ -735,6 +738,21 @@ Gui::createMenuActions()
         };
         QObject::connect(action, &QAction::changed, action, syncBindings);
         syncBindings();
+
+        EditModeHoldTracker* tracker = mode->getHoldTracker();
+
+        QObject::connect(tracker, &EditModeHoldTracker::tapped, this, [this](const QPoint& origin) {
+            toggleEditModeAt(origin);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin) {
+            mode->openPie(origin);
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::released, mode, [mode]() {
+            mode->releasePie();
+        });
+        QObject::connect(tracker, &EditModeHoldTracker::cancelled, mode, [mode]() {
+            mode->cancelPie();
+        });
     }
 
     _imp->menubar->addAction( _imp->menuFile->menuAction() );

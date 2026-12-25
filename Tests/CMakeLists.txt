@@ -542,6 +542,9 @@ set(GuiTests_SOURCES
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
     EditModeController_Test.cpp
+    EditModeHoldTracker_Test.cpp
+    EditModePieMenu_Test.cpp
+    EditModePieModel_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp

@@ -26,12 +26,14 @@
 #include "SparseTileFilter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 #ifdef NATRON_HAVE_GPU
@@ -146,12 +148,16 @@ blurPass(const SparseTileField& field,
          int stride,
          const float* background,
          int axis,
-         const std::vector<float>& weights)
+         const std::vector<float>& weights,
+         SparseTileAbortPoll& poll)
 {
     const SparseTileTopology& topology = velocity ? field.velocityTopology() : field.topology();
     const int n = (static_cast<int>(weights.size()) - 1) / 2;
     const std::size_t width = static_cast<std::size_t>(stride);
     forEachLatticeTile(field, velocity, [&](std::int32_t slot) {
+        if (poll.stopped()) {
+            return;
+        }
         const SparseTileCoord tile = topology.coordOf(slot);
         for (int x = 0; x < kSparseTileDim; ++x) {
             for (int y = 0; y < kSparseTileDim; ++y) {
@@ -187,14 +193,15 @@ blurPass(const SparseTileField& field,
     });
 }
 
-void
+bool
 blurOnce(const SparseTileField& field,
          bool velocity,
          float* data,
          int stride,
          const float* background,
          const std::array<std::vector<float>, 3>& weights,
-         std::vector<float>& scratch)
+         std::vector<float>& scratch,
+         SparseTileAbortPoll& poll)
 {
     const std::size_t count = latticeTiles(field, velocity) * kVoxels * static_cast<std::size_t>(stride);
     scratch.resize(count);
@@ -204,12 +211,20 @@ blurOnce(const SparseTileField& field,
         if (weights[static_cast<std::size_t>(axis)].size() <= 1) {
             continue;
         }
-        blurPass(field, velocity, src, dst, stride, background, axis, weights[static_cast<std::size_t>(axis)]);
+        if (poll.stopped()) {
+            return false;
+        }
+        blurPass(field, velocity, src, dst, stride, background, axis, weights[static_cast<std::size_t>(axis)], poll);
+        if (poll.stopped()) {
+            return false;
+        }
         std::swap(src, dst);
     }
     if (src != data) {
         std::copy(src, src + count, data);
     }
+
+    return true;
 }
 
 } // anonymous namespace
@@ -273,43 +288,57 @@ sparseTileFilterReach(const SparseTileBlurSettings& settings)
     return reach;
 }
 
-void
+bool
 sparseTileBlur(const SparseTileField& field,
                bool velocity,
                float* data,
                int stride,
                const float* background,
-               const SparseTileBlurSettings& settings)
+               const SparseTileBlurSettings& settings,
+               const SparseTileAbortCheck& aborted)
 {
     sparseTileValidateBlur(settings);
     if (const char* p = strideProblem(stride)) {
         throw std::invalid_argument(p);
     }
+    SparseTileAbortPoll poll(aborted);
+    if (poll.stopped()) {
+        return false;
+    }
     if (latticeTiles(field, velocity) == 0) {
-        return;
+        return true;
     }
     const std::array<std::vector<float>, 3> weights = axisWeights(settings);
     std::vector<float> scratch;
     for (int i = 0; i < settings.iterations; ++i) {
-        blurOnce(field, velocity, data, stride, background, weights, scratch);
+        if (!blurOnce(field, velocity, data, stride, background, weights, scratch, poll)) {
+            return false;
+        }
     }
+
+    return true;
 }
 
-void
+bool
 sparseTileSharpen(const SparseTileField& field,
                   bool velocity,
                   float* data,
                   int stride,
                   const float* background,
-                  const SparseTileSharpenSettings& settings)
+                  const SparseTileSharpenSettings& settings,
+                  const SparseTileAbortCheck& aborted)
 {
     sparseTileValidateSharpen(settings);
     if (const char* p = strideProblem(stride)) {
         throw std::invalid_argument(p);
     }
+    SparseTileAbortPoll poll(aborted);
+    if (poll.stopped()) {
+        return false;
+    }
     const std::size_t tiles = latticeTiles(field, velocity);
     if (tiles == 0) {
-        return;
+        return true;
     }
     const std::array<std::vector<float>, 3> weights = axisWeights(settings.blur);
     const float amount = static_cast<float>(settings.amount);
@@ -321,8 +350,13 @@ sparseTileSharpen(const SparseTileField& field,
     std::vector<float> scratch;
     for (int i = 0; i < settings.blur.iterations; ++i) {
         blurred.assign(data, data + count);
-        blurOnce(field, velocity, blurred.data(), stride, background, weights, scratch);
+        if (!blurOnce(field, velocity, blurred.data(), stride, background, weights, scratch, poll)) {
+            return false;
+        }
         forEachLatticeTile(field, velocity, [&](std::int32_t slot) {
+            if (poll.stopped()) {
+                return;
+            }
             const std::size_t begin = static_cast<std::size_t>(slot) * kVoxels;
             for (std::size_t v = begin; v < begin + kVoxels; ++v) {
                 const std::size_t at = v * width;
@@ -346,7 +380,12 @@ sparseTileSharpen(const SparseTileField& field,
                 }
             }
         });
+        if (poll.stopped()) {
+            return false;
+        }
     }
+
+    return true;
 }
 
 void

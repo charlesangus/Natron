@@ -200,10 +200,12 @@ SparseTileTopology::slotOf(const SparseTileCoord& c) const
 
 SparseTileField::SparseTileField(double voxelSize,
                                  const SparseTileVec3d& origin,
-                                 double velocityVoxelScale)
+                                 double velocityVoxelScale,
+                                 Lattices lattices)
     : _voxelSize(voxelSize)
     , _origin(origin)
     , _velocityScale(velocityVoxelScale)
+    , _lattices(lattices)
     , _velocityBackground { 0.f, 0.f, 0.f }
 {
     if (!validScale(voxelSize) || !validScale(velocityVoxelScale)) {
@@ -305,7 +307,9 @@ SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
     next.assign(std::move(coords));
     std::vector<SparseTileCoord> velocityCore;
     std::vector<SparseTileCoord> velocityFace;
-    velocityCoordsOf(next, velocityCore, velocityFace);
+    if (hasVelocityLattice()) {
+        velocityCoordsOf(next, velocityCore, velocityFace);
+    }
 
     SparseTileTopology before = std::move(_topology);
     _topology = std::move(next);
@@ -317,7 +321,9 @@ SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
     for (VectorField& f : _vectors) {
         remapSlots(f.data, _previousSlots, 3, f.background.data());
     }
-    assignVelocityTopology(std::move(velocityCore), std::move(velocityFace));
+    if (hasVelocityLattice()) {
+        assignVelocityTopology(std::move(velocityCore), std::move(velocityFace));
+    }
 }
 
 void

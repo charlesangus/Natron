@@ -75,13 +75,14 @@ public:
      * @brief Sharpens the float, double and vector grids of @p builder that params.filter.group
      * selects, each a new grid under the same name, keeping their active voxels. @p mask is the
      * detail holding the alpha mask VDB; it may be null. Grids that cannot be sharpened are left
-     * with a note in @p notes. False with @p error set for bad settings or an empty mask range.
+     * with a note in @p notes. False with @p error set for bad settings or an empty mask range, or "aborted" when exec.aborted stops it.
      **/
     static bool apply(GeoDetailBuilder& builder,
                       const VolumeSharpenParams& params,
                       const GeoDetail* mask,
                       VDBNotes* notes,
-                      std::string* error);
+                      std::string* error,
+                      const VolumeFilterExec& exec = VolumeFilterExec());
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

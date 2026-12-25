@@ -354,6 +354,30 @@ Gui::setLastKeyUpVisitedClickFocus(bool visited)
     _imp->keyUpEventHasVisitedFocusWidget = visited;
 }
 
+void
+Gui::setModifierKeyEventViewer(ViewerTab* viewer,
+                               const QKeyEvent* event)
+{
+    _imp->modifierKeyEventViewer = viewer;
+    _imp->modifierKeyEvent = event;
+    _imp->modifierKeyEventType = event ? (int)event->type() : 0;
+    _imp->modifierKeyEventKey = event ? event->key() : 0;
+}
+
+// The viewer the event went through before it reached the Gui, if it is the event that viewer marked.
+static ViewerTab*
+takeModifierKeyEventViewer(GuiPrivate* imp,
+                           const QKeyEvent* e)
+{
+    const bool same = (imp->modifierKeyEvent == e) && (imp->modifierKeyEventType == (int)e->type()) && (imp->modifierKeyEventKey == e->key());
+    ViewerTab* viewer = same ? imp->modifierKeyEventViewer : 0;
+
+    imp->modifierKeyEventViewer = 0;
+    imp->modifierKeyEvent = 0;
+
+    return viewer;
+}
+
 /// Handle the viewer keys separately: use the nativeVirtualKey so that they work
 /// on any keyboard, including French AZERTY (where numbers are shifted)
 int
@@ -536,6 +560,7 @@ Gui::keyPressEvent(QKeyEvent* e)
         return;
     }
 
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     QWidget* w = qApp->widgetAt( QCursor::pos() );
     PanelWidget* routingPanel = getKeyRoutingPanel();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
@@ -680,25 +705,20 @@ Gui::keyPressEvent(QKeyEvent* e)
         bool isModifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
         if (isModifier) {
             const std::list<ViewerTab*>& viewers = getViewersList();
-            bool viewerTabHasFocus = false;
-            for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-                if ((*it)->hasFocus() || (routingPanel == *it)) {
-                    viewerTabHasFocus = true;
-                    break;
-                }
-            }
             //Plug-ins did not yet receive a keyDown event for this modifier, send it
-            if ((!viewers.empty() && (!viewerTabHasFocus || !_imp->keyPressEventHasVisitedFocusWidget))) {
+            if (!viewers.empty() && !reachedViewer) {
                 //Increment a recursion counter because the handler of the focus widget might toss it back to us
                 ++_imp->currentPanelFocusEventRecursion;
                 //If a panel as the click focus, try to send the event to it
                 QKeyEvent* ev = new QKeyEvent(QEvent::KeyPress, key, modifiers);
                 qApp->notify(viewers.front(), ev);
                 --_imp->currentPanelFocusEventRecursion;
+                reachedViewer = viewers.front();
             }
         }
 
-        if (routingPanel && !_imp->keyPressEventHasVisitedFocusWidget) {
+        // Interacts count modifier presses, so a viewer that already has this one must not get it again.
+        if (routingPanel && !_imp->keyPressEventHasVisitedFocusWidget && !(isModifier && (routingPanel == reachedViewer))) {
             //Increment a recursion counter because the handler of the focus widget might toss it back to us
             ++_imp->currentPanelFocusEventRecursion;
             // Send the event to the panel under the pointer, or to the click focus panel when there is none
@@ -711,6 +731,8 @@ Gui::keyPressEvent(QKeyEvent* e)
             QMainWindow::keyPressEvent(e);
         }
     }
+    _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 } // Gui::keyPressEvent
 
 void
@@ -720,6 +742,7 @@ Gui::keyReleaseEvent(QKeyEvent* e)
         return;
     }
 
+    ViewerTab* reachedViewer = takeModifierKeyEventViewer(_imp.get(), e);
     Qt::Key key = (Qt::Key)e->key();
     Qt::KeyboardModifiers modifiers = e->modifiers();
     PanelWidget* releasePanel = getKeyReleaseRoutingPanel(e->key());
@@ -731,25 +754,19 @@ Gui::keyReleaseEvent(QKeyEvent* e)
     bool isModifier = key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
     if (isModifier) {
         const std::list<ViewerTab*>& viewers = getViewersList();
-        bool viewerTabHasFocus = false;
-        for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-            if ((*it)->hasFocus() || ((releasePanel == *it) && !_imp->keyUpEventHasVisitedFocusWidget)) {
-                viewerTabHasFocus = true;
-                break;
-            }
-        }
         //Plug-ins did not yet receive a keyUp event for this modifier, send it
-        if (!viewers.empty() && !viewerTabHasFocus) {
+        if (!viewers.empty() && !reachedViewer) {
             //Increment a recursion counter because the handler of the focus widget might toss it back to us
             ++_imp->currentPanelFocusEventRecursion;
             //If a panel as the click focus, try to send the event to it
             QKeyEvent* ev = new QKeyEvent(QEvent::KeyRelease, key, modifiers);
             qApp->notify(viewers.front(), ev);
             --_imp->currentPanelFocusEventRecursion;
+            reachedViewer = viewers.front();
         }
     }
 
-    if (releasePanel && !_imp->keyUpEventHasVisitedFocusWidget) {
+    if (releasePanel && !_imp->keyUpEventHasVisitedFocusWidget && !(isModifier && (releasePanel == reachedViewer))) {
         //Increment a recursion counter because the handler of the focus widget might toss it back to us
         ++_imp->currentPanelFocusEventRecursion;
         //If a panel as the click focus, try to send the event to it
@@ -763,6 +780,8 @@ Gui::keyReleaseEvent(QKeyEvent* e)
     }
     // Only after the dispatch: the panel's uncaught-release handler looks the target up again.
     _imp->keyPressTargets.erase(e->key());
+    _imp->modifierKeyEventViewer = 0;
+    _imp->modifierKeyEvent = 0;
 }
 
 TabWidget*

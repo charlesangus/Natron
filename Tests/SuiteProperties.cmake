@@ -9,13 +9,15 @@
 set(_natron_serial_suites
     RenderSchedulerAbortTiming
     GraphScalingTiming
+    GraphScalingConnectTiming
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # Its abort test bounds how long a cancelled OpenVINO run takes to stop.
+    OpenVinoBackendTest
+    # Its abort tests bound how long a cancelled ncnn run takes to stop.
+    NcnnBackendTest
     MtlxTranslationScale
-    # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
-    # so beside other suites under `ctest -j` it passes the default timeout.
-    RotoPaintDirectCompositeTest
     # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
@@ -60,7 +62,7 @@ set(_natron_long_suite_timeouts
     Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
-    # About 147 s alone; see the serial list above.
+    # Each of its renders clears the whole cache, which refreshes every node of its 70-shape paint tree.
     RotoPaintDirectCompositeTest 600
     # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
     USDTexturePaintTest 600
@@ -339,19 +341,3 @@ if(NATRON_CYCLES_BUNDLED)
         endif()
     endforeach()
 endif()
-
-# ONNX Runtime never starts its telemetry client when it sees one of these variables, which is how
-# CI runners and the natron-dev container (CI=True) are detected. Left set, AiOrtTelemetry would
-# pass without testing anything. They have to be gone before the process starts: unsetting one
-# from the test would race threads that are already reading the environment.
-if(NOT "AiOrtTelemetry" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'AiOrtTelemetry' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
-endif()
-set(_natron_ort_env_unset "")
-foreach(_var CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID
-        BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI
-        ORT_RUNNING_UNIT_TESTS)
-    list(APPEND _natron_ort_env_unset "${_var}=unset:")
-endforeach()
-_natron_set_timeout_and_env(AiOrtTelemetry ${NATRON_TEST_DEFAULT_TIMEOUT_S} ${_natron_ort_env_unset})

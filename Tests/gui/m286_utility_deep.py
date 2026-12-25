@@ -82,6 +82,10 @@ try:
             surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
             surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(opacity)
             surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.8)
+            if opacity < 1.0:
+                # The default ior of 1.5 makes a partly transparent card refract, which ends the deep ray
+                # after one fragment; "presence" makes it a plain coverage card that the ray passes through.
+                surface.CreateInput("opacityMode", Sdf.ValueTypeNames.Token).Set("presence")
             mat.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
             return mat
 

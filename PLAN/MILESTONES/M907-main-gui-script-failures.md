@@ -174,7 +174,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/m600_viewer_playback.py Tests/gui/scene_viewer_budget.py` passes with zero FAIL lines; Decisions carries the llvmpipe and GPU numbers if the budget path was taken.
   - size: M
 
-- [ ] M907.P2.T4 — A shared wait for a panel's viewer toolbar, used wherever a script acts right after opening a panel
+- [x] M907.P2.T4 — A shared wait for a panel's viewer toolbar, used wherever a script acts right after opening a panel
   - files: `Gui/NodeGui.cpp` (`runPanelViewerStep` ~997-1006, `_panelViewerStepPending`), `Tests/gui/guitest.py` (`close_all_panels` ~260, `any_panel_open` ~271), and the scripts the audit finds. Candidates to check, none verified yet:
     - `m146_panel_viewer_slot.py`
     - `m128_shapes.py` (~104)
@@ -263,7 +263,7 @@ One task per script. Where the failure is a real product bug, the task fixes the
   - verify: `build.sh --gui Tests/gui/scene_viewer_select.py` passes with zero FAIL lines, three runs in a row.
   - size: M
 
-- [ ] M907.P2.T13 — m130: create the native CheckerBoard
+- [x] M907.P2.T13 — m130: create the native CheckerBoard
   - files: `Tests/gui/m130_dirblur_godrays.py` (`PLUGIN_CHECKER` ~30)
   - approach: the script still creates the OpenFX id `net.sf.openfx.CheckerBoardPlugin`, retired by M111 - Native Node Identity Cleanup (#196), so it stops at "create ... (plugin not registered)" on main before any of its checks. Use the native `"CheckerBoard"` id other scripts use.
   - verify: `build.sh --gui Tests/gui/m130_dirblur_godrays.py` passes with zero FAIL lines.
@@ -295,6 +295,7 @@ Reports filed against these scripts after the milestone was planned. (D3 L…) m
 **scene_viewer_guides.py.** "[size] the resized camera guide has a pixel clear of the scene's geometry": gate runs 50928360210 (M778 - USDLight Full Schema) and 50931055008 (M720 - Level-Set Isosurface Display), on main 510484031a (D3 L450). In M907.P2.T11.
 
 ## Decisions
+- 2026-12-24: gate 10 (run 51683754827, be6b6175d5: review round 1 fixes + main): ctest 1705/1705, GUI 88/89; only m600_viewer_playback failed its two software-GL timing checks, as on main (inbox flake). Gate accepted.
 
 - 2026-12-18 — **Already fixed on main:** m376's wrap (7ae33de55f) and scene_viewer_budget's band check (#612, through 372ad5babe) are fixed. Their tasks only confirm them. Planner, from `git log` on origin/main.
 - 2026-12-24 — Claimed by natron-executor-4 (user: pick up another milestone in parallel). Overlap check: `Tests/gui/node_icons_present.py` is also named by M487, M488 and M490, which only add icons or ids to it; disjoint regions, permitted. First step: a baseline fast GUI gate on main 15c739c11a over every script in scope, so tasks whose scripts already pass close with no change. P2.T6, P2.T7 and P2.T12 dispatched in parallel, since their causes are known.

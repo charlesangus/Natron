@@ -13550,21 +13550,11 @@ struct UVReadResult {
     SceneUVStageRead stage;
 };
 
-// The polygons of the geometry a GeoUVEdit is edited on, with their uvs, read as GeoUVPicker
-// reads them so that what is picked, drawn and moved agree.
+// The polygons of the geometry a GeoUVEdit is edited on, with their uvs, as the GeoUVPicker
+// picking on them read them, so that what is picked, drawn and moved agree.
 struct UVEditMesh {
-    struct Corner {
-        GeoIndex vertex = -1;
-        GeoIndex point = -1;
-        double u = 0.;
-        double v = 0.;
-    };
-    struct Face {
-        GeoIndex primitive = -1;
-        GeoOffset primitiveOffset = -1;
-        std::size_t first = 0;
-        std::size_t count = 0;
-    };
+    using Corner = GeoUVPicker::Corner;
+    using Face = GeoUVPicker::Face;
     // A polygon edge, from a corner to the next round its face.
     struct VertexEdge {
         std::size_t a = 0;
@@ -13575,15 +13565,18 @@ struct UVEditMesh {
     std::string attribute;
     GeoAttribClassEnum attributeClass = eGeoAttribClassVertex;
     std::uint64_t topology = 0;
-    std::vector<Corner> corners;
-    std::vector<Face> faces;
+    std::shared_ptr<GeoUVPicker> picker;
     std::vector<VertexEdge> edges;
-    // By vertex index, its corner, or npos for a vertex of no polygon read.
-    std::vector<std::size_t> cornerOfVertex;
-    // By face, its island; filled by readUVEditIslands().
-    std::vector<int> faceIsland;
-    bool islandsRead = false;
-    std::shared_ptr<const GeoUVPicker> picker;
+
+    const std::vector<Corner>& corners() const
+    {
+        return picker->corners();
+    }
+
+    const std::vector<Face>& faces() const
+    {
+        return picker->faces();
+    }
 
     GeoIndex element(const Corner& corner) const
     {
@@ -13592,11 +13585,13 @@ struct UVEditMesh {
 
     const Corner* cornerOf(GeoIndex vertex) const
     {
-        if ((vertex < 0) || (std::size_t(vertex) >= cornerOfVertex.size()) || (cornerOfVertex[std::size_t(vertex)] == std::string::npos)) {
-            return nullptr;
-        }
+        return picker->cornerOfVertex(vertex);
+    }
 
-        return &corners[cornerOfVertex[std::size_t(vertex)]];
+    // The islands are found only once a selection needs them, being the costly part.
+    void readIslands()
+    {
+        picker->readIslands(*detail);
     }
 };
 
@@ -13614,8 +13609,7 @@ buildUVEditMesh(const GeoDetailConstPtr& detail,
                 const std::string& attribute)
 {
     const GeoUVEditTarget target = GeoUVEdit::resolveTarget(*detail, attribute);
-    const GeoAttribute* uv = target.found ? detail->findAttribute(target.attributeClass, attribute) : nullptr;
-    if (!uv) {
+    if (!target.found) {
         return nullptr;
     }
     std::shared_ptr<UVEditMesh> mesh = std::make_shared<UVEditMesh>();
@@ -13623,86 +13617,78 @@ buildUVEditMesh(const GeoDetailConstPtr& detail,
     mesh->attribute = attribute;
     mesh->attributeClass = target.attributeClass;
     mesh->topology = GeoUVEdit::topologyFingerprint(*detail);
-    const bool onPoints = (target.attributeClass == eGeoAttribClassPoint);
-    const bool doubles = (uv->storage() == eGeoStorageFloat64);
-    const std::size_t uvCount = uv->size();
-    const GeoIndexMap& points = detail->pointMap();
-    const GeoIndexMap& vertices = detail->vertexMap();
-    mesh->cornerOfVertex.assign(std::size_t(std::max<GeoIndex>(0, vertices.size())), std::string::npos);
-    detail->primitiveMap().forEachLive([&](GeoIndex primitiveIndex, GeoOffset primitive) {
-        if (detail->primitiveType(primitive) != eGeoPrimitivePolygon) {
-            return;
-        }
-        const GeoVertexRange range = detail->primitiveVertices(primitive);
-        if (range.count < 3) {
-            return;
-        }
-        const std::size_t first = mesh->corners.size();
-        for (GeoOffset k = 0; k < range.count; ++k) {
-            const GeoOffset vertex = range.start + k;
-            const GeoOffset point = detail->vertexPoint(vertex);
-            const GeoOffset element = onPoints ? point : vertex;
-            if ((element < 0) || (std::size_t(element) >= uvCount)) {
-                mesh->corners.resize(first);
-
-                return;
-            }
-            UVEditMesh::Corner corner;
-            corner.u = doubles ? uv->get<double>(std::size_t(element), 0) : double(uv->get<float>(std::size_t(element), 0));
-            corner.v = doubles ? uv->get<double>(std::size_t(element), 1) : double(uv->get<float>(std::size_t(element), 1));
-            if (!std::isfinite(corner.u) || !std::isfinite(corner.v)) {
-                mesh->corners.resize(first);
-
-                return;
-            }
-            corner.vertex = vertices.indexFromOffset(vertex);
-            corner.point = points.indexFromOffset(point);
-            mesh->corners.push_back(corner);
-        }
-        UVEditMesh::Face face;
-        face.primitive = primitiveIndex;
-        face.primitiveOffset = primitive;
-        face.first = first;
-        face.count = mesh->corners.size() - first;
+    mesh->picker = std::make_shared<GeoUVPicker>(*detail, attribute, uvEditIslandOptions(attribute), false);
+    if (mesh->picker->onPoints() != (target.attributeClass == eGeoAttribClassPoint)) {
+        return nullptr;
+    }
+    for (const UVEditMesh::Face& face : mesh->faces()) {
         for (std::size_t k = 0; k < face.count; ++k) {
-            const UVEditMesh::Corner& corner = mesh->corners[first + k];
-            if ((corner.vertex >= 0) && (std::size_t(corner.vertex) < mesh->cornerOfVertex.size())) {
-                mesh->cornerOfVertex[std::size_t(corner.vertex)] = first + k;
-            }
-            mesh->edges.push_back(UVEditMesh::VertexEdge { first + k, first + ((k + 1) % face.count) });
+            mesh->edges.push_back(UVEditMesh::VertexEdge { face.first + k, face.first + ((k + 1) % face.count) });
         }
-        mesh->faces.push_back(face);
-    });
+    }
 
     return mesh;
-} // buildUVEditMesh
-
-void
-readUVEditIslands(UVEditMesh* mesh)
-{
-    if (mesh->islandsRead) {
-        return;
-    }
-    mesh->islandsRead = true;
-    mesh->faceIsland.assign(mesh->faces.size(), -1);
-    GeoUVIslands islands;
-    std::string error;
-    if (!geoComputeUVIslands(*mesh->detail, uvEditIslandOptions(mesh->attribute), &islands, &error)) {
-        return;
-    }
-    for (std::size_t i = 0; i < mesh->faces.size(); ++i) {
-        const GeoOffset offset = mesh->faces[i].primitiveOffset;
-        if ((offset >= 0) && (std::size_t(offset) < islands.islandOfPrimitive.size())) {
-            mesh->faceIsland[i] = islands.islandOfPrimitive[std::size_t(offset)];
-        }
-    }
 }
 
-const GeoUVPicker&
-uvEditPicker(UVEditMesh* mesh)
+// Whether @p shown carries @p cooked's uvs unchanged: the attribute in the same class, with the
+// same first two components at every live element, numbered alike.
+bool
+uvAttributesAgree(const GeoDetail& cooked,
+                  const GeoDetail& shown,
+                  const std::string& attribute)
 {
-    if (!mesh->picker) {
-        mesh->picker = std::make_shared<GeoUVPicker>(*mesh->detail, mesh->attribute, uvEditIslandOptions(mesh->attribute));
+    const GeoUVEditTarget target = GeoUVEdit::resolveTarget(cooked, attribute);
+    if (!target.found) {
+        return false;
+    }
+    const GeoUVEditTarget other = GeoUVEdit::resolveTarget(shown, attribute);
+    if (!other.found || (other.attributeClass != target.attributeClass)) {
+        return false;
+    }
+    const GeoAttribute* a = cooked.findAttribute(target.attributeClass, attribute);
+    const GeoAttribute* b = shown.findAttribute(target.attributeClass, attribute);
+    if (!a || !b) {
+        return false;
+    }
+    const GeoIndexMap& aMap = cooked.indexMap(target.attributeClass);
+    const GeoIndexMap& bMap = shown.indexMap(target.attributeClass);
+    if (aMap.size() != bMap.size()) {
+        return false;
+    }
+    const auto read = [](const GeoAttribute& uv, GeoOffset offset, int component) {
+        return (uv.storage() == eGeoStorageFloat64) ? uv.get<double>(std::size_t(offset), component) : double(uv.get<float>(std::size_t(offset), component));
+    };
+    bool agree = true;
+    aMap.forEachLive([&](GeoIndex index, GeoOffset offset) {
+        if (!agree) {
+            return;
+        }
+        const GeoOffset otherOffset = bMap.offsetFromIndex(index);
+        if ((offset < 0) || (otherOffset < 0) || (std::size_t(offset) >= a->size()) || (std::size_t(otherOffset) >= b->size())) {
+            agree = false;
+
+            return;
+        }
+        for (int c = 0; c < 2; ++c) {
+            const double x = read(*a, offset, c);
+            const double y = read(*b, otherOffset, c);
+            if (!((x == y) || (std::isnan(x) && std::isnan(y)))) {
+                agree = false;
+
+                return;
+            }
+        }
+    });
+
+    return agree;
+} // uvAttributesAgree
+
+const GeoUVPicker&
+uvEditPicker(UVEditMesh* mesh,
+             GeoUVComponentEnum type)
+{
+    if (type == eGeoUVComponentIslands) {
+        mesh->readIslands();
     }
 
     return *mesh->picker;
@@ -13783,8 +13769,8 @@ uvEditSelectionFromPick(const UVEditMesh& mesh,
     const std::set<GeoEdge> edges(picked.edges.begin(), picked.edges.end());
     const std::set<GeoIndex> vertices(picked.vertices.begin(), picked.vertices.end());
     for (const UVEditMesh::VertexEdge& edge : mesh.edges) {
-        const UVEditMesh::Corner& a = mesh.corners[edge.a];
-        const UVEditMesh::Corner& b = mesh.corners[edge.b];
+        const UVEditMesh::Corner& a = mesh.corners()[edge.a];
+        const UVEditMesh::Corner& b = mesh.corners()[edge.b];
         if (edges.count(GeoEdge(a.point, b.point)) && vertices.count(a.vertex) && vertices.count(b.vertex)) {
             out.edges.insert(std::minmax(a.vertex, b.vertex));
         }
@@ -13827,16 +13813,20 @@ uvFaceSelected(const UVEditMesh& mesh,
                std::size_t face)
 {
     if (selection.type == eGeoUVComponentFaces) {
-        return selection.elements.count(mesh.faces[face].primitive) > 0;
+        return selection.elements.count(mesh.faces()[face].primitive) > 0;
     }
     if (selection.type == eGeoUVComponentIslands) {
-        return (face < mesh.faceIsland.size()) && (mesh.faceIsland[face] >= 0) && (selection.elements.count(mesh.faceIsland[face]) > 0);
+        const int island = mesh.faces()[face].island;
+
+        return (island >= 0) && (selection.elements.count(island) > 0);
     }
 
     return false;
 }
 
-// The uv elements, in the edited class, that the selection moves, with their uvs.
+// The uv elements, in the edited class, that the selection moves, with their uvs. Edges and
+// faces take along the corners continuous with theirs, so that moving them does not tear the
+// layout; a whole island has none outside it.
 void
 uvEditMovedElements(UVEditMesh* mesh,
                     const UVEditSelection& selection,
@@ -13847,39 +13837,55 @@ uvEditMovedElements(UVEditMesh* mesh,
     const auto take = [&](const UVEditMesh::Corner& corner) {
         moved.emplace(mesh->element(corner), std::array<double, 2> { corner.u, corner.v });
     };
+    const auto takeContinuous = [&](const std::vector<GeoIndex>& vertices) {
+        for (GeoIndex vertex : mesh->picker->withCoincidentCorners(vertices)) {
+            if (const UVEditMesh::Corner* corner = mesh->cornerOf(vertex)) {
+                take(*corner);
+            }
+        }
+    };
     switch (selection.type) {
     case eGeoUVComponentPoints:
     case eGeoUVComponentVertices: {
         const bool points = (selection.type == eGeoUVComponentPoints);
-        for (const UVEditMesh::Corner& corner : mesh->corners) {
+        for (const UVEditMesh::Corner& corner : mesh->corners()) {
             if (selection.elements.count(points ? corner.point : corner.vertex)) {
                 take(corner);
             }
         }
         break;
     }
-    case eGeoUVComponentEdges:
+    case eGeoUVComponentEdges: {
+        mesh->readIslands();
+        std::vector<GeoIndex> vertices;
         for (const std::pair<GeoIndex, GeoIndex>& edge : selection.edges) {
-            for (GeoIndex vertex : { edge.first, edge.second }) {
-                if (const UVEditMesh::Corner* corner = mesh->cornerOf(vertex)) {
-                    take(*corner);
-                }
-            }
+            vertices.push_back(edge.first);
+            vertices.push_back(edge.second);
         }
+        takeContinuous(vertices);
         break;
+    }
     case eGeoUVComponentFaces:
-    case eGeoUVComponentIslands:
-        if (selection.type == eGeoUVComponentIslands) {
-            readUVEditIslands(mesh);
-        }
-        for (std::size_t f = 0; f < mesh->faces.size(); ++f) {
+    case eGeoUVComponentIslands: {
+        mesh->readIslands();
+        std::vector<GeoIndex> vertices;
+        const std::vector<UVEditMesh::Face>& faces = mesh->faces();
+        for (std::size_t f = 0; f < faces.size(); ++f) {
             if (uvFaceSelected(*mesh, selection, f)) {
-                for (std::size_t k = 0; k < mesh->faces[f].count; ++k) {
-                    take(mesh->corners[mesh->faces[f].first + k]);
+                for (std::size_t k = 0; k < faces[f].count; ++k) {
+                    vertices.push_back(mesh->corners()[faces[f].first + k].vertex);
                 }
             }
         }
+        if (selection.type == eGeoUVComponentFaces) {
+            takeContinuous(vertices);
+        } else {
+            for (GeoIndex vertex : vertices) {
+                take(*mesh->cornerOf(vertex));
+            }
+        }
         break;
+    }
     }
     elements->clear();
     uvs->clear();
@@ -13902,7 +13908,7 @@ uvEditHighlight(const UVEditMesh& mesh,
     case eGeoUVComponentPoints:
     case eGeoUVComponentVertices: {
         const bool points = (selection.type == eGeoUVComponentPoints);
-        for (const UVEditMesh::Corner& corner : mesh.corners) {
+        for (const UVEditMesh::Corner& corner : mesh.corners()) {
             if (selection.elements.count(points ? corner.point : corner.vertex)) {
                 pushCorner(&out.points, corner);
             }
@@ -13921,20 +13927,20 @@ uvEditHighlight(const UVEditMesh& mesh,
         break;
     case eGeoUVComponentFaces:
     case eGeoUVComponentIslands:
-        for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+        for (std::size_t f = 0; f < mesh.faces().size(); ++f) {
             if (!uvFaceSelected(mesh, selection, f)) {
                 continue;
             }
-            const UVEditMesh::Face& face = mesh.faces[f];
+            const UVEditMesh::Face& face = mesh.faces()[f];
             // A fan from the first corner, as the UV view fills faces.
             for (std::size_t k = 1; (k + 1) < face.count; ++k) {
-                pushCorner(&out.triangles, mesh.corners[face.first]);
-                pushCorner(&out.triangles, mesh.corners[face.first + k]);
-                pushCorner(&out.triangles, mesh.corners[face.first + k + 1]);
+                pushCorner(&out.triangles, mesh.corners()[face.first]);
+                pushCorner(&out.triangles, mesh.corners()[face.first + k]);
+                pushCorner(&out.triangles, mesh.corners()[face.first + k + 1]);
             }
             for (std::size_t k = 0; k < face.count; ++k) {
-                pushCorner(&out.segments, mesh.corners[face.first + k]);
-                pushCorner(&out.segments, mesh.corners[face.first + ((k + 1) % face.count)]);
+                pushCorner(&out.segments, mesh.corners()[face.first + k]);
+                pushCorner(&out.segments, mesh.corners()[face.first + ((k + 1) % face.count)]);
             }
         }
         break;
@@ -13943,7 +13949,6 @@ uvEditHighlight(const UVEditMesh& mesh,
     return out;
 } // uvEditHighlight
 
-// Where the handle moves a uv: rotated, scaled or translated about the pivot.
 std::array<double, 2>
 uvHandleTransform(int handle,
                   double change,
@@ -15594,6 +15599,7 @@ struct SceneViewport::Implementation {
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
     GeoComponentEnum geoPickMode = eGeoComponentObjects;
+    bool uvPickVertices = false;
     // UV mode leaves the renderer's view as it was, so that leaving it shows the scene as before.
     bool uvMode = false;
     // Whether the refinement was running when UV mode paused it, so that leaving does not undo a pause the user chose.
@@ -15692,9 +15698,14 @@ struct SceneViewport::Implementation {
     std::array<double, 2> uvHandlePivot { 0., 0. };
     bool uvHandlePivotWasSet = false;
     // The shown detail checked against the edited one, and whether their topologies agree.
+    // The last check that a view below the edit shows its last cook unchanged, and what it saw.
     GeoDetailConstPtr uvEditShownDetail;
     GeoDetailConstPtr uvEditCheckedDetail;
-    bool uvEditTopologyAgrees = false;
+    NodeWPtr uvEditCheckedViewed;
+    NodeWPtr uvEditCheckedNode;
+    std::string uvEditCheckedEdits;
+    std::string uvEditCheckedAttribute;
+    bool uvEditShownAgrees = false;
     bool geometryContext = false;
     QList<QAction*> transformToolActions;
     QList<QAction*> transformSpaceActions;
@@ -20961,6 +20972,14 @@ SceneViewport::getSelection() const
 void
 SceneViewport::setGeoPickMode(GeoComponentEnum mode)
 {
+    if (_imp->uvPickVertices) {
+        _imp->uvPickVertices = false;
+        setProperty("natronSceneUVPickVertices", false);
+        if (mode == _imp->geoPickMode) {
+            Q_EMIT geoPickModeChanged(int(mode));
+            update();
+        }
+    }
     if (mode == _imp->geoPickMode) {
         return;
     }
@@ -21007,6 +21026,35 @@ GeoComponentEnum
 SceneViewport::getGeoPickMode() const
 {
     return _imp->geoPickMode;
+}
+
+void
+SceneViewport::setUVPickVertices(bool on)
+{
+    if (on == getUVPickVertices()) {
+        _imp->uvPickVertices = on;
+
+        return;
+    }
+    if (on) {
+        setGeoPickMode(eGeoComponentPoints);
+    }
+    _imp->uvPickVertices = on;
+    setProperty("natronSceneUVPickVertices", on);
+    Q_EMIT geoPickModeChanged(int(_imp->geoPickMode));
+    if (_imp->uvMode) {
+        refreshUVEdit();
+        publishUVState();
+    }
+    update();
+}
+
+bool
+SceneViewport::getUVPickVertices() const
+{
+    // The reselect and component selection paths set the pick mode directly, and any mode but
+    // Points leaves vertices.
+    return _imp->uvPickVertices && (_imp->geoPickMode == eGeoComponentPoints);
 }
 
 void
@@ -26492,7 +26540,9 @@ SceneViewport::event(QEvent* e)
             || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
             || (_imp->uvMode && !_imp->uvEditNode.expired()
                 && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0)
-                    || (((k->modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier) && ((k->key() == Qt::Key_A) || (k->key() == Qt::Key_I)))))
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, k->modifiers(), k->key())
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVSelectAll, k->modifiers(), k->key())
+                    || matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, k->modifiers(), k->key())))
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
             || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
@@ -28146,8 +28196,7 @@ SceneViewport::uvMousePress(QMouseEvent* e)
         if (!beginUVHandleDrag(e->position())) {
             const Qt::KeyboardModifiers modifiers = e->modifiers() & ~Qt::KeypadModifier;
             int mode = eUVSelectReplace;
-            // The 3D view has no removing binding; both of its other modifiers together remove.
-            if ((modifiers & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)) {
+            if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DUVRemoveFromSelection, modifiers, Qt::LeftButton)) {
                 mode = eUVSelectRemove;
             } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DAddToSelection, modifiers, Qt::LeftButton)) {
                 mode = eUVSelectAdd;
@@ -28272,6 +28321,12 @@ SceneViewport::uvKeyPress(QKeyEvent* e)
     if (!refreshUVEdit()) {
         return false;
     }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, e->modifiers(), e->key())) {
+        setUVPickVertices(true);
+        e->accept();
+
+        return true;
+    }
     const int pickMode = geoPickModeForKey(e->modifiers(), e->key());
     if (pickMode >= 0) {
         setGeoPickMode((GeoComponentEnum)pickMode);
@@ -28282,14 +28337,13 @@ SceneViewport::uvKeyPress(QKeyEvent* e)
 
         return true;
     }
-    const Qt::KeyboardModifiers modifiers = e->modifiers() & ~Qt::KeypadModifier;
-    if ((modifiers == Qt::ControlModifier) && (e->key() == Qt::Key_A)) {
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVSelectAll, e->modifiers(), e->key())) {
         uvSelectAll();
         e->accept();
 
         return true;
     }
-    if ((modifiers == Qt::ControlModifier) && (e->key() == Qt::Key_I)) {
+    if (matchesKeyBinding(kShortcutIDActionViewer3DUVInvertSelection, e->modifiers(), e->key())) {
         uvInvertSelection();
         e->accept();
 
@@ -28306,7 +28360,7 @@ SceneViewport::uvEditComponentType() const
     case eGeoComponentObjects:
         return eGeoUVComponentIslands;
     case eGeoComponentPoints:
-        return (_imp->uvEditMesh && (_imp->uvEditMesh->attributeClass == eGeoAttribClassPoint)) ? eGeoUVComponentPoints : eGeoUVComponentVertices;
+        return getUVPickVertices() ? eGeoUVComponentVertices : eGeoUVComponentPoints;
     case eGeoComponentEdges:
         return eGeoUVComponentEdges;
     case eGeoComponentPrimitives:
@@ -28328,16 +28382,32 @@ SceneViewport::refreshUVEdit()
         const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
         if (viewed == node) {
             detail = shown;
-        } else {
-            // The view shows a node below the edit; its uvs are only edited while it shows the same topology.
-            detail = effect->getCookedOutput();
-            if (detail && ((detail != _imp->uvEditCheckedDetail) || (shown != _imp->uvEditShownDetail))) {
-                _imp->uvEditCheckedDetail = detail;
+        } else if (viewed) {
+            // The handles are drawn on the edit's own last cook, and only while the view below
+            // shows that cook's uvs unchanged and the cook applied the edits stored now, so that
+            // what is dragged is what is seen.
+            const GeoUVEditCook cook = effect->getLastCook();
+            const KnobStringPtr editsKnob = effect->getEditsKnob();
+            const std::string edits = editsKnob ? editsKnob->getValue() : std::string();
+            const std::string attribute = effect->getUVAttributeName();
+            if (cook.output && ((cook.output != _imp->uvEditCheckedDetail) || (shown != _imp->uvEditShownDetail) || (viewed != _imp->uvEditCheckedViewed.lock()) || (node != _imp->uvEditCheckedNode.lock()) || (edits != _imp->uvEditCheckedEdits) || (attribute != _imp->uvEditCheckedAttribute))) {
+                _imp->uvEditCheckedDetail = cook.output;
                 _imp->uvEditShownDetail = shown;
-                _imp->uvEditTopologyAgrees = (GeoUVEdit::topologyFingerprint(*detail) == GeoUVEdit::topologyFingerprint(*shown));
+                _imp->uvEditCheckedViewed = viewed;
+                _imp->uvEditCheckedNode = node;
+                _imp->uvEditCheckedEdits = edits;
+                _imp->uvEditCheckedAttribute = attribute;
+                _imp->uvEditShownAgrees = (cook.edits == edits) && (cook.attribute == attribute)
+                    && viewed->hashDependsOn(node.get(), nullptr, 0)
+                    && (GeoUVEdit::topologyFingerprint(*cook.output) == GeoUVEdit::topologyFingerprint(*shown))
+                    && uvAttributesAgree(*cook.output, *shown, attribute);
             }
-            if (!_imp->uvEditTopologyAgrees) {
-                detail.reset();
+            if (cook.output && _imp->uvEditShownAgrees) {
+                detail = cook.output;
+            } else if ((_imp->uvHandle != SceneGizmo::kNoHandle) && _imp->uvEditMesh && (node == _imp->uvEditNode.lock())) {
+                // A drag writes edits ahead of the cooks; it carries on over the last cook that
+                // agreed, as it does over the shown one when the edit itself is viewed.
+                detail = _imp->uvEditMesh->detail;
             }
         }
     }
@@ -28366,10 +28436,10 @@ SceneViewport::refreshUVEdit()
         _imp->uvEditMesh = buildUVEditMesh(detail, attribute);
         const bool sameTopology = previous && _imp->uvEditMesh && (previous->topology == _imp->uvEditMesh->topology)
             && (previous->attributeClass == _imp->uvEditMesh->attributeClass) && (previous->attribute == _imp->uvEditMesh->attribute);
-        // Dragging whole islands keeps them whole, so the cooks of the drag need not find them again.
-        if (sameTopology && previous->islandsRead && (_imp->uvHandle != SceneGizmo::kNoHandle) && (_imp->uvEditSelection.type == eGeoUVComponentIslands)) {
-            _imp->uvEditMesh->faceIsland = previous->faceIsland;
-            _imp->uvEditMesh->islandsRead = true;
+        // A drag moves the selection with what is continuous with it, which keeps every island
+        // whole, so the cooks of the drag need not find the islands again.
+        if (sameTopology && (_imp->uvHandle != SceneGizmo::kNoHandle)) {
+            _imp->uvEditMesh->picker->takeIslands(*previous->picker);
         }
         if (!sameTopology && !_imp->uvEditSelection.empty()) {
             _imp->uvEditSelection = UVEditSelection();
@@ -28394,10 +28464,22 @@ SceneViewport::refreshUVEdit()
         } else {
             _imp->uvView.setComponentHighlight(SceneUVComponentHighlight());
         }
-        if (!_imp->uvMovedUVs.empty()) {
-            std::array<double, 2> lo = _imp->uvMovedUVs.front();
+        // A point split by a seam sits at several uvs; the handle goes on the box of one corner per
+        // point so that it is not drawn between the two sides.
+        std::vector<std::array<double, 2>> centreUVs = _imp->uvMovedUVs;
+        if (_imp->uvEditMesh && (_imp->uvEditSelection.type == eGeoUVComponentPoints)) {
+            centreUVs.clear();
+            std::set<GeoIndex> seen;
+            for (const UVEditMesh::Corner& corner : _imp->uvEditMesh->corners()) {
+                if (_imp->uvEditSelection.elements.count(corner.point) && seen.insert(corner.point).second) {
+                    centreUVs.push_back({ corner.u, corner.v });
+                }
+            }
+        }
+        if (!centreUVs.empty()) {
+            std::array<double, 2> lo = centreUVs.front();
             std::array<double, 2> hi = lo;
-            for (const std::array<double, 2>& uv : _imp->uvMovedUVs) {
+            for (const std::array<double, 2>& uv : centreUVs) {
                 for (int i = 0; i < 2; ++i) {
                     lo[i] = std::min(lo[i], uv[i]);
                     hi[i] = std::max(hi[i], uv[i]);
@@ -28449,7 +28531,7 @@ SceneViewport::uvSelectBox(double u0,
     if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
         return false;
     }
-    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get()).selectBox(_imp->uvEditSelection.type, u0, v0, u1, v1), uvSelectModeFromName(mode));
+    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, u0, v0, u1, v1), uvSelectModeFromName(mode));
 
     return true;
 }
@@ -28462,7 +28544,7 @@ SceneViewport::uvSelectAt(double u,
     if ((_imp->uvHandle != SceneGizmo::kNoHandle) || !refreshUVEdit()) {
         return false;
     }
-    const GeoUVPicker& picker = uvEditPicker(_imp->uvEditMesh.get());
+    const GeoUVPicker& picker = uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type);
     const double radius = SceneGizmo::kHitTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
     GeoUVSelection picked;
     switch (_imp->uvEditSelection.type) {
@@ -28494,7 +28576,7 @@ SceneViewport::uvSelectAll()
         return false;
     }
     const double far = std::numeric_limits<double>::max();
-    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get()).selectBox(_imp->uvEditSelection.type, -far, -far, far, far), eUVSelectReplace);
+    applyUVEditPick(uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, -far, -far, far, far), eUVSelectReplace);
 
     return true;
 }
@@ -28506,7 +28588,7 @@ SceneViewport::uvInvertSelection()
         return false;
     }
     const double far = std::numeric_limits<double>::max();
-    const GeoUVSelection all = uvEditPicker(_imp->uvEditMesh.get()).selectBox(_imp->uvEditSelection.type, -far, -far, far, far);
+    const GeoUVSelection all = uvEditPicker(_imp->uvEditMesh.get(), _imp->uvEditSelection.type).selectBox(_imp->uvEditSelection.type, -far, -far, far, far);
     const UVEditSelection every = uvEditSelectionFromPick(*_imp->uvEditMesh, all, _imp->uvEditSelection.type);
     UVEditSelection next = every;
     combineUVSet(&next.elements, _imp->uvEditSelection.elements, eUVSelectRemove);
@@ -28557,6 +28639,28 @@ SceneViewport::uvToPixel(double u,
     const SceneUVView& view = _imp->uvView;
 
     return QVariantList { width() * 0.5 + (u - view.getCentreU()) * view.getPixelsPerUnit(), height() * 0.5 - (v - view.getCentreV()) * view.getPixelsPerUnit() };
+}
+
+QVariantList
+SceneViewport::uvEditUVs()
+{
+    if (!refreshUVEdit()) {
+        return QVariantList();
+    }
+    const UVEditMesh& mesh = *_imp->uvEditMesh;
+    std::map<GeoIndex, QVariantList> byElement;
+    for (const UVEditMesh::Corner& corner : mesh.corners()) {
+        byElement.emplace(mesh.element(corner), QVariantList { corner.u, corner.v });
+    }
+    const GeoIndex count = mesh.detail->indexMap(mesh.attributeClass).size();
+    QVariantList out;
+    out.reserve(int(count));
+    for (GeoIndex i = 0; i < count; ++i) {
+        const auto found = byElement.find(i);
+        out.push_back((found == byElement.end()) ? QVariantList() : found->second);
+    }
+
+    return out;
 }
 
 QVariantList
@@ -28830,7 +28934,7 @@ SceneViewport::publishUVEditState()
     setProperty("natronSceneUVEditClass", mesh ? QString::fromLatin1((mesh->attributeClass == eGeoAttribClassPoint) ? "point" : "vertex") : QString());
     const UVEditSelection& selection = _imp->uvEditSelection;
     setProperty("natronSceneUVSelectionType", QString::fromLatin1(uvComponentName(selection.type)));
-    // Edges as [point, point] pairs, each once; the other types by index.
+    setProperty("natronSceneUVPickVertices", getUVPickVertices());
     QVariantList listed;
     if (selection.type == eGeoUVComponentEdges) {
         std::set<std::pair<GeoIndex, GeoIndex>> pairs;
@@ -29151,12 +29255,23 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
             QAction* action = pick->addAction(shortcutText(pickLabels[i]));
             action->setObjectName(QString::fromUtf8(entry.name));
             action->setCheckable(true);
-            action->setChecked(_imp->geoPickMode == entry.mode);
+            action->setChecked((_imp->geoPickMode == entry.mode) && !(_imp->uvMode && getUVPickVertices()));
             action->setShortcut(keySequenceOf(entry.actionID));
             action->setActionGroup(pickModes);
             const GeoComponentEnum mode = entry.mode;
             QObject::connect(action, &QAction::triggered, this, [this, mode]() {
                 setGeoPickMode(mode);
+            });
+        }
+        if (_imp->uvMode) {
+            QAction* vertices = pick->addAction(shortcutText(kShortcutDescActionViewer3DUVPickVertices));
+            vertices->setObjectName(QString::fromUtf8("vertices"));
+            vertices->setCheckable(true);
+            vertices->setChecked(getUVPickVertices());
+            vertices->setShortcut(keySequenceOf(kShortcutIDActionViewer3DUVPickVertices));
+            vertices->setActionGroup(pickModes);
+            QObject::connect(vertices, &QAction::triggered, this, [this]() {
+                setUVPickVertices(true);
             });
         }
         menu.addSeparator();

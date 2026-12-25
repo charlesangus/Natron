@@ -94,6 +94,13 @@ struct GeoUVEditTarget {
     GeoAttribClassEnum attributeClass = eGeoAttribClassVertex;
 };
 
+/** @brief A cook's output with the edits text and uv attribute name it applied. */
+struct GeoUVEditCook {
+    GeoDetailConstPtr output;
+    std::string edits;
+    std::string attribute;
+};
+
 /**
  * @brief Moves the uvs of its input by edits made in the viewer's UV view. Each edit offsets the
  * uv of one vertex, moving only that corner, or, when the chosen attribute is on points, of one
@@ -189,36 +196,17 @@ public:
      **/
     void writeEdits(const GeoUVEditData& data);
 
-    /**
-     * @brief addOffsets() or setOffsets() on the stored edits, then writeEdits(): one undoable
-     * edit for the whole list. The class is where UV Attribute resolves on @p detail. False,
-     * storing nothing, when the attribute is not on @p detail or addOffsets() refuses. Main thread.
-     **/
-    bool addDeltas(const GeoDetail& detail,
-                   std::span<const GeoIndex> elements,
-                   std::span<const std::array<double, 2>> deltas);
-    bool setDeltas(const GeoDetail& detail,
-                   std::span<const GeoIndex> elements,
-                   std::span<const std::array<double, 2>> deltas);
-
-    // The name UV Attribute holds.
     std::string getUVAttributeName() const;
-
-    /**
-     * @brief The class the last cook found UV Attribute on, which edits are keyed by. False before
-     * a cook found the attribute.
-     **/
-    bool getEditedClass(GeoAttribClassEnum* cls) const;
 
     // The knob holding GeoUVEditData::encode()'s text, for a view that writes live drags itself.
     KnobStringPtr getEditsKnob() const;
 
     /**
-     * @brief The detail the last cook output, or null before one. A cook the cache answers does
-     * not run, so this can be an older output; compare topologyFingerprint() and the edits
-     * before relying on its uvs.
+     * @brief The last cook, with a null output before one. A cook the cache answers does not run,
+     * so this can be an older one: it only shows the current edits while its edits and attribute
+     * are the knobs' values.
      **/
-    GeoDetailConstPtr getCookedOutput() const;
+    GeoUVEditCook getLastCook() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -232,11 +220,6 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    bool editDeltas(const GeoDetail& detail,
-                    std::span<const GeoIndex> elements,
-                    std::span<const std::array<double, 2>> deltas,
-                    bool add);
-
     // Fills UV Attribute's menu and Edited Class from what the last cook saw. Main thread.
     void refreshFromCook();
 
@@ -248,7 +231,7 @@ private:
     mutable std::mutex _cookMutex;
     std::vector<std::string> _cookNames;
     GeoUVEditTarget _cookTarget;
-    GeoDetailConstPtr _cookOutput;
+    GeoUVEditCook _cook;
     bool _cookSeen = false;
     std::atomic<bool> _refreshPending { false };
 };

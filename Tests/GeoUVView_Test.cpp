@@ -402,8 +402,64 @@ seamedQuads()
     return b.finish();
 }
 
+// Two unit quads meeting at one point, (1, 1), with their uvs agreeing there: two islands that
+// touch at a corner.
+GeoDetail
+cornerTouchingQuads()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(7);
+    const double xy[7][2] = { { 0., 0. }, { 1., 0. }, { 1., 1. }, { 0., 1. }, { 2., 1. }, { 2., 2. }, { 1., 2. } };
+    for (int i = 0; i < 7; ++i) {
+        b.setPointPosition(first + i, xy[i][0], xy[i][1], 0.);
+    }
+    const std::vector<std::int32_t> counts(2, 4);
+    const std::vector<GeoOffset> corners = { 0, 1, 2, 3, 2, 4, 5, 6 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "uv", eGeoStorageFloat32, 3, eGeoTypeInfoNone, false });
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const float st[3] = { (float)(xy[corners[i]][0] / 2.), (float)(xy[corners[i]][1] / 2.), 0.f };
+        uv.setTuple<float>(i, std::span<const float>(st, 3));
+    }
+
+    return b.finish();
+}
+
 using Indices = std::vector<GeoIndex>;
 } // anonymous namespace
+
+TEST(GeoUVPicker, CoincidentCornersFollowAContinuousLayout)
+{
+    const GeoDetail detail = grid(true);
+    const GeoUVPicker picker(detail);
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(Indices({ 0, 1, 2, 3, 4, 7, 8, 9, 12 }), picker.withCoincidentCorners(face));
+}
+
+TEST(GeoUVPicker, CoincidentCornersStopAtASeam)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(face, picker.withCoincidentCorners(face));
+}
+
+TEST(GeoUVPicker, CoincidentCornersKeepToTheIslandOnceRead)
+{
+    const GeoDetail detail = cornerTouchingQuads();
+    GeoUVPicker picker(detail, "uv", GeoUVIslandOptions(), false);
+    EXPECT_FALSE(picker.islandsRead());
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(Indices({ 0, 1, 2, 3, 4 }), picker.withCoincidentCorners(face));
+    picker.readIslands(detail);
+    EXPECT_TRUE(picker.islandsRead());
+    EXPECT_EQ(face, picker.withCoincidentCorners(face));
+    const Indices a = picker.pickIsland(0.25, 0.25).elements;
+    const Indices b = picker.pickIsland(0.75, 0.75).elements;
+    EXPECT_EQ(1u, a.size());
+    EXPECT_EQ(1u, b.size());
+    EXPECT_NE(a, b);
+}
 
 TEST(GeoUVPicker, PicksThePointAndTheVertexNearestInsideTheRadius)
 {
@@ -415,6 +471,21 @@ TEST(GeoUVPicker, PicksThePointAndTheVertexNearestInsideTheRadius)
     EXPECT_EQ(Indices({ 1 }), picker.pickVertex(1.02, 0.01, 0.1).elements);
     EXPECT_EQ(Indices({ 4 }), picker.pickVertex(2.01, 0.02, 0.1).elements);
     EXPECT_TRUE(picker.pickVertex(1.5, 0.5, 0.1).empty());
+}
+
+TEST(GeoUVPicker, PickingAPointOnASeamSelectsItsCornersOnBothSides)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const GeoUVSelection clicked = picker.pickPoint(1.02, 0.01, 0.1);
+    EXPECT_EQ(Indices({ 1 }), clicked.elements);
+    EXPECT_EQ(Indices({ 1, 4 }), clicked.vertices);
+    EXPECT_EQ(Indices({ 1, 4 }), picker.pickPoint(2.01, 0.02, 0.1).vertices);
+    EXPECT_EQ(Indices({ 1 }), picker.pickVertex(1.02, 0.01, 0.1).elements);
+    // Only the first side of the seam is inside the box, yet the point takes both.
+    const GeoUVSelection boxed = picker.selectBox(eGeoUVComponentPoints, 0.9, -0.1, 1.1, 0.1);
+    EXPECT_EQ(Indices({ 1 }), boxed.elements);
+    EXPECT_EQ(Indices({ 1, 4 }), boxed.vertices);
 }
 
 TEST(GeoUVPicker, ContinuousUVPicksEveryVertexAtTheSpot)

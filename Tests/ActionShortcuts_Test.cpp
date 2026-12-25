@@ -78,6 +78,7 @@ const Viewer3DAction kViewer3DActions[] = {
     { kShortcutIDMouseViewer3DSelect, eMouseGestureClick },
     { kShortcutIDMouseViewer3DAddToSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DToggleSelection, eMouseGestureClick },
+    { kShortcutIDMouseViewer3DUVRemoveFromSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DMarquee, eMouseGestureDrag },
     { kShortcutIDMouseViewer3DSetCloneSource, eMouseGestureClick },
 };
@@ -249,6 +250,12 @@ TEST(Viewer3DNavigationPresetTest, WheelBindingIgnoresTheButton)
 
 TEST(Viewer3DNavigationPresetTest, PresetsAreUnambiguous)
 {
+    // Clone sources are set only while painting, and the UV selection only exists in the UV view.
+    const auto sharesOnPurpose = [](const std::string& a, const std::string& b) {
+        const std::string clone = kShortcutIDMouseViewer3DSetCloneSource;
+        const std::string remove = kShortcutIDMouseViewer3DUVRemoveFromSelection;
+        return ((a == clone) && (b == remove)) || ((a == remove) && (b == clone));
+    };
     for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
         std::vector<std::vector<MouseBinding>> bindings;
         for (const Viewer3DAction& action : kViewer3DActions) {
@@ -261,6 +268,10 @@ TEST(Viewer3DNavigationPresetTest, PresetsAreUnambiguous)
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = i + 1; j < n; ++j) {
                 if (!mouseGesturesOverlap(kViewer3DActions[i].gesture, kViewer3DActions[j].gesture)) {
+                    continue;
+                }
+                if (sharesOnPurpose(kViewer3DActions[i].id, kViewer3DActions[j].id)) {
+                    EXPECT_EQ(bindings[i].size(), bindings[j].size()) << "preset " << preset;
                     continue;
                 }
                 const bool wheel = (kViewer3DActions[i].gesture == eMouseGestureWheel);
@@ -291,6 +302,15 @@ TEST(Viewer3DNavigationPresetTest, PresetsFollowTheirApplications)
     ASSERT_TRUE(getViewer3DNavigationPresetBindings(Settings::eViewer3DNavigationHoudini, QString::fromUtf8(kShortcutIDMouseViewer3DTumble), &b));
     expectBindings({ binding(kShortcutModifierSpace, Qt::LeftButton), binding(Qt::AltModifier, Qt::LeftButton) }, b);
     EXPECT_EQ(QString::fromUtf8("Space+LeftButton"), mouseBindingToString(b.front(), false));
+}
+
+TEST(Viewer3DNavigationPresetTest, UVRemoveIsShiftCtrlLeftInEveryPreset)
+{
+    for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
+        std::vector<MouseBinding> b;
+        ASSERT_TRUE(getViewer3DNavigationPresetBindings(preset, QString::fromUtf8(kShortcutIDMouseViewer3DUVRemoveFromSelection), &b)) << "preset " << preset;
+        expectBindings({ binding(Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton) }, b);
+    }
 }
 
 TEST(Viewer3DNavigationPresetTest, CloneSourceIsShiftCtrlLeftInEveryPreset)
@@ -339,7 +359,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(54), keys.size());
+    ASSERT_EQ(std::size_t(57), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;

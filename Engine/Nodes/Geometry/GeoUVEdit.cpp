@@ -38,6 +38,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoUVView.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoEditText.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -46,67 +47,7 @@ namespace {
 const char kFormatVersion[] = "1";
 const char kDefaultUVName[] = "uv";
 
-void
-appendNumber(std::string* out,
-             double value)
-{
-    char buffer[64];
-    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out->append(buffer, r.ptr);
-}
-
-void
-appendNumber(std::string* out,
-             GeoIndex value)
-{
-    char buffer[32];
-    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out->append(buffer, r.ptr);
-}
-
-std::vector<std::string_view>
-splitOn(std::string_view s,
-        char separator)
-{
-    std::vector<std::string_view> parts;
-    std::size_t start = 0;
-    while (start <= s.size()) {
-        const std::size_t end = s.find(separator, start);
-        const std::size_t stop = (end == std::string_view::npos) ? s.size() : end;
-        parts.push_back(s.substr(start, stop - start));
-        if (end == std::string_view::npos) {
-            break;
-        }
-        start = end + 1;
-    }
-
-    return parts;
-}
-
-// The space-separated words of a record, empty words dropped.
-std::vector<std::string_view>
-words(std::string_view record)
-{
-    std::vector<std::string_view> out;
-    for (std::string_view w : splitOn(record, ' ')) {
-        if (!w.empty()) {
-            out.push_back(w);
-        }
-    }
-
-    return out;
-}
-
-template <typename T>
-bool
-parseNumber(std::string_view s,
-            T* value)
-{
-    const char* end = s.data() + s.size();
-    const std::from_chars_result r = std::from_chars(s.data(), end, *value);
-
-    return (r.ec == std::errc()) && (r.ptr == end);
-}
+using namespace GeoEditText;
 
 bool
 isUVAttribute(const GeoAttribute* attribute)
@@ -453,43 +394,6 @@ GeoUVEdit::writeEdits(const GeoUVEditData& data)
     setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
 }
 
-bool
-GeoUVEdit::editDeltas(const GeoDetail& detail,
-                      std::span<const GeoIndex> elements,
-                      std::span<const std::array<double, 2>> deltas,
-                      bool add)
-{
-    const GeoUVEditTarget target = resolveTarget(detail, getUVAttributeName());
-    if (!target.found) {
-        return false;
-    }
-    GeoUVEditData data = getEdits();
-    const bool ok = add ? addOffsets(&data, detail, target.attributeClass, elements, deltas)
-                        : setOffsets(&data, detail, target.attributeClass, elements, deltas);
-    if (!ok) {
-        return false;
-    }
-    writeEdits(data);
-
-    return true;
-}
-
-bool
-GeoUVEdit::addDeltas(const GeoDetail& detail,
-                     std::span<const GeoIndex> elements,
-                     std::span<const std::array<double, 2>> deltas)
-{
-    return editDeltas(detail, elements, deltas, true);
-}
-
-bool
-GeoUVEdit::setDeltas(const GeoDetail& detail,
-                     std::span<const GeoIndex> elements,
-                     std::span<const std::array<double, 2>> deltas)
-{
-    return editDeltas(detail, elements, deltas, false);
-}
-
 std::string
 GeoUVEdit::getUVAttributeName() const
 {
@@ -499,26 +403,12 @@ GeoUVEdit::getUVAttributeName() const
     return name.empty() ? std::string(kDefaultUVName) : name;
 }
 
-bool
-GeoUVEdit::getEditedClass(GeoAttribClassEnum* cls) const
-{
-    std::lock_guard<std::mutex> lock(_cookMutex);
-    if (!_cookSeen || !_cookTarget.found) {
-        return false;
-    }
-    if (cls) {
-        *cls = _cookTarget.attributeClass;
-    }
-
-    return true;
-}
-
-GeoDetailConstPtr
-GeoUVEdit::getCookedOutput() const
+GeoUVEditCook
+GeoUVEdit::getLastCook() const
 {
     std::lock_guard<std::mutex> lock(_cookMutex);
 
-    return _cookOutput;
+    return _cook;
 }
 
 void
@@ -626,9 +516,10 @@ GeoUVEdit::renderGeometry(const GeoRenderActionArgs& args,
                           std::string* errorMessage)
 {
     const KnobStringPtr knob = _edits.lock();
+    const std::string editsText = knob ? knob->getValueAtTime(args.time, 0, args.view) : std::string();
     GeoUVEditData data;
     std::string decodeError;
-    if (knob && !GeoUVEditData::decode(knob->getValueAtTime(args.time, 0, args.view), &data, &decodeError)) {
+    if (knob && !GeoUVEditData::decode(editsText, &data, &decodeError)) {
         if (errorMessage) {
             *errorMessage = decodeError;
         }
@@ -671,7 +562,9 @@ GeoUVEdit::renderGeometry(const GeoRenderActionArgs& args,
         _cookSeen = true;
         _cookNames = std::move(names);
         _cookTarget = target;
-        _cookOutput = outputDetail ? *outputDetail : GeoDetailConstPtr();
+        _cook.output = outputDetail ? *outputDetail : GeoDetailConstPtr();
+        _cook.edits = editsText;
+        _cook.attribute = name;
     }
     // Knobs are only changed on the main thread, and a cook runs on a render thread.
     if (changed && !_refreshPending.exchange(true)) {

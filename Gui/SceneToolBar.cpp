@@ -182,8 +182,18 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         _pickModes->addButton(button, int(pick.mode));
         layout->addWidget(button, 0, Qt::AlignHCenter);
     }
+    _pickVertices = SceneBar::makeIconButton(this, "uvPickVertices", "natron/pick-vertices.svg", true);
+    SceneBar::setShortcutTip(_pickVertices, kShortcutGroupViewer3D, kShortcutIDActionViewer3DUVPickVertices,
+                             SceneBar::tipWithShortcut(tr("Vertices: selects single corners of faces, so that moving one side of a seam tears it. "
+                                                          "Acts in the UV view; the 3D view picks points meanwhile.")));
+    _pickModes->addButton(_pickVertices, kPickVerticesId);
+    layout->addWidget(_pickVertices, 0, Qt::AlignHCenter);
     QObject::connect(_pickModes, &QButtonGroup::idClicked, this, [this](int mode) {
-        if (_pickModeCallback) {
+        if (mode == kPickVerticesId) {
+            if (_viewport) {
+                _viewport->setUVPickVertices(true);
+            }
+        } else if (_pickModeCallback) {
             _pickModeCallback(mode);
         }
     });
@@ -424,6 +434,7 @@ SceneToolBar::setActive(bool shown,
         button->setEnabled(shown && _viewport);
     }
     _snap->setEnabled(shown && _viewport);
+    _geometry = geometry;
     for (QAbstractButton* button : _pickModes->buttons()) {
         button->setEnabled(shown && geometry && _viewport);
     }
@@ -433,9 +444,18 @@ SceneToolBar::setActive(bool shown,
 void
 SceneToolBar::setPickMode(int mode)
 {
-    const QSignalBlocker blocker(_pickModes);
+    _pickMode = mode;
+    refreshPickMode();
+}
 
-    if (QAbstractButton* button = _pickModes->button(mode)) {
+void
+SceneToolBar::refreshPickMode()
+{
+    const QSignalBlocker blocker(_pickModes);
+    const bool uv = _viewport && _viewport->isUVMode();
+
+    _pickVertices->setEnabled(_shown && _geometry && uv);
+    if (QAbstractButton* button = _pickModes->button((uv && _viewport->getUVPickVertices()) ? kPickVerticesId : _pickMode)) {
         button->setChecked(true);
     }
 }
@@ -470,6 +490,7 @@ SceneToolBar::refreshTools()
         const QSignalBlocker blocker(_uvChecker);
         _uvChecker->setChecked(_viewport && _viewport->getUVChecker());
     }
+    refreshPickMode();
     refreshNodeHandle();
 }
 

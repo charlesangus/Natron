@@ -555,7 +555,9 @@ sortUnique(std::vector<T>& values)
 
 GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
                          const std::string& uvAttribute,
-                         const GeoUVIslandOptions& islandOptions)
+                         const GeoUVIslandOptions& islandOptions,
+                         bool withIslands)
+    : _islandOptions(islandOptions)
 {
     const GeoAttribute* uv = detail.findAttribute(eGeoAttribClassVertex, uvAttribute);
     bool onPoints = false;
@@ -566,13 +568,12 @@ GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
     if (!uv || !geoIsUVAttribute(*uv)) {
         return;
     }
-
-    GeoUVIslands islands;
-    std::string error;
-    const bool haveIslands = geoComputeUVIslands(detail, islandOptions, &islands, &error);
+    _onPoints = onPoints;
 
     const GeoIndexMap& points = detail.pointMap();
     const GeoIndexMap& vertices = detail.vertexMap();
+    _cornerOfVertex.assign((std::size_t)std::max<GeoIndex>(0, vertices.size()), std::string::npos);
+    const bool doubles = (uv->storage() == eGeoStorageFloat64);
     const std::size_t uvCount = uv->size();
     detail.primitiveMap().forEachLive([&](GeoIndex primitiveIndex, GeoOffset primitive) {
         if (detail.primitiveType(primitive) != eGeoPrimitivePolygon) {
@@ -592,14 +593,13 @@ GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
                 valid = false;
                 break;
             }
-            const UV value = readUV(*uv, (std::size_t)element);
-            if (!std::isfinite(value[0]) || !std::isfinite(value[1])) {
+            Corner corner;
+            corner.u = doubles ? uv->get<double>((std::size_t)element, 0) : (double)uv->get<float>((std::size_t)element, 0);
+            corner.v = doubles ? uv->get<double>((std::size_t)element, 1) : (double)uv->get<float>((std::size_t)element, 1);
+            if (!std::isfinite(corner.u) || !std::isfinite(corner.v)) {
                 valid = false;
                 break;
             }
-            Corner corner;
-            corner.u = value[0];
-            corner.v = value[1];
             corner.vertex = vertices.indexFromOffset(vertex);
             corner.point = points.indexFromOffset(point);
             _corners.push_back(corner);
@@ -611,13 +611,140 @@ GeoUVPicker::GeoUVPicker(const GeoDetail& detail,
         }
         Face face;
         face.primitive = primitiveIndex;
+        face.primitiveOffset = primitive;
         face.first = first;
         face.count = (std::size_t)range.count;
-        if (haveIslands && ((std::size_t)primitive < islands.islandOfPrimitive.size())) {
-            face.island = islands.islandOfPrimitive[(std::size_t)primitive];
+        for (std::size_t k = first; k < _corners.size(); ++k) {
+            const GeoIndex vertex = _corners[k].vertex;
+            if ((vertex >= 0) && ((std::size_t)vertex < _cornerOfVertex.size())) {
+                _cornerOfVertex[(std::size_t)vertex] = k;
+            }
         }
         _faces.push_back(face);
     });
+    if (withIslands) {
+        readIslands(detail);
+    }
+}
+
+void
+GeoUVPicker::readIslands(const GeoDetail& detail)
+{
+    if (_islandsRead) {
+        return;
+    }
+    _islandsRead = true;
+    GeoUVIslands islands;
+    std::string error;
+    if (_faces.empty() || !geoComputeUVIslands(detail, _islandOptions, &islands, &error)) {
+        return;
+    }
+    for (Face& face : _faces) {
+        if ((face.primitiveOffset >= 0) && ((std::size_t)face.primitiveOffset < islands.islandOfPrimitive.size())) {
+            face.island = islands.islandOfPrimitive[(std::size_t)face.primitiveOffset];
+        }
+    }
+}
+
+bool
+GeoUVPicker::takeIslands(const GeoUVPicker& other)
+{
+    if (!other._islandsRead || (other._faces.size() != _faces.size())) {
+        return false;
+    }
+    for (std::size_t f = 0; f < _faces.size(); ++f) {
+        if ((other._faces[f].primitive != _faces[f].primitive) || (other._faces[f].count != _faces[f].count)) {
+            return false;
+        }
+    }
+    for (std::size_t f = 0; f < _faces.size(); ++f) {
+        _faces[f].island = other._faces[f].island;
+    }
+    _islandsRead = true;
+
+    return true;
+}
+
+const GeoUVPicker::Corner*
+GeoUVPicker::cornerOfVertex(GeoIndex vertex) const
+{
+    if ((vertex < 0) || ((std::size_t)vertex >= _cornerOfVertex.size()) || (_cornerOfVertex[(std::size_t)vertex] == std::string::npos)) {
+        return nullptr;
+    }
+
+    return &_corners[_cornerOfVertex[(std::size_t)vertex]];
+}
+
+std::vector<GeoIndex>
+GeoUVPicker::withCoincidentCorners(std::span<const GeoIndex> vertices) const
+{
+    std::vector<GeoIndex> out(vertices.begin(), vertices.end());
+    GeoIndex maxPoint = -1;
+    for (const Corner& corner : _corners) {
+        maxPoint = std::max(maxPoint, corner.point);
+    }
+    // The corners of each point, grouped by point: those of point p at [start[p], start[p + 1]).
+    std::vector<std::size_t> start((std::size_t)(maxPoint + 2), 0);
+    for (const Corner& corner : _corners) {
+        if (corner.point >= 0) {
+            ++start[(std::size_t)corner.point + 1];
+        }
+    }
+    for (std::size_t p = 1; p < start.size(); ++p) {
+        start[p] += start[p - 1];
+    }
+    std::vector<std::size_t> byPoint(start.back());
+    {
+        std::vector<std::size_t> next(start.begin(), start.end() - 1);
+        for (std::size_t c = 0; c < _corners.size(); ++c) {
+            if (_corners[c].point >= 0) {
+                byPoint[next[(std::size_t)_corners[c].point]++] = c;
+            }
+        }
+    }
+    std::vector<int> islandOfCorner;
+    if (_islandsRead) {
+        islandOfCorner.assign(_corners.size(), -1);
+        for (const Face& face : _faces) {
+            std::fill(islandOfCorner.begin() + (std::ptrdiff_t)face.first, islandOfCorner.begin() + (std::ptrdiff_t)(face.first + face.count), face.island);
+        }
+    }
+    for (GeoIndex vertex : vertices) {
+        const Corner* corner = cornerOfVertex(vertex);
+        if (!corner || (corner->point < 0)) {
+            continue;
+        }
+        const std::size_t c = (std::size_t)(corner - _corners.data());
+        const std::size_t p = (std::size_t)corner->point;
+        for (std::size_t i = start[p]; i < start[p + 1]; ++i) {
+            const Corner& other = _corners[byPoint[i]];
+            if (!islandOfCorner.empty() && (islandOfCorner[byPoint[i]] != islandOfCorner[c])) {
+                continue;
+            }
+            if (sameSpot(other.u, other.v, corner->u, corner->v)) {
+                out.push_back(other.vertex);
+            }
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
+std::vector<GeoIndex>
+GeoUVPicker::verticesOfPoints(std::span<const GeoIndex> points) const
+{
+    std::vector<GeoIndex> sorted(points.begin(), points.end());
+    sortUnique(sorted);
+    std::vector<GeoIndex> out;
+    for (const Corner& corner : _corners) {
+        if (std::binary_search(sorted.begin(), sorted.end(), corner.point)) {
+            out.push_back(corner.vertex);
+        }
+    }
+    sortUnique(out);
+
+    return out;
 }
 
 GeoUVSelection
@@ -638,6 +765,7 @@ GeoUVPicker::pickPoint(double u,
     }
     if (best) {
         result.elements.push_back(best->point);
+        result.vertices = verticesOfPoints(result.elements);
     }
 
     return result;
@@ -822,6 +950,9 @@ GeoUVPicker::selectBox(GeoUVComponentEnum type,
         }
     }
     sortUnique(result.elements);
+    if (type == eGeoUVComponentPoints) {
+        result.vertices = verticesOfPoints(result.elements);
+    }
     sortUnique(result.edges);
     sortUnique(result.vertices);
 

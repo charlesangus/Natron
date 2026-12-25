@@ -6,15 +6,22 @@ with GeoUVEdit's settings panel open. The view exposes its selection and handle 
 and its picking as invokables; the edits themselves are read from GeoUVEdit's edits parameter, whose
 text lists a (du, dv) offset per edited vertex number. Checks:
   - the view reports the GeoUVEdit it edits and the class of the uv attribute (vertex);
+  - Vertices mode (F12, UV view only): the 3D view picks points meanwhile and the tool bar's Vertices
+    button is enabled and checked; a click on the card's corner picks its one vertex, a click inside
+    the card the 4 corners sharing that uv; F9 goes back to points;
   - Faces mode (pick mode Primitives): a box around the centres of the lower-left 2 x 2 faces selects
     exactly 4 faces, and the handle shows its translate, rotate and scale parts;
-  - a real mouse drag of the translate handle by a known pixel offset moves exactly the 16 vertices of
-    those 4 faces by the matching uv offset, and no other vertex;
-  - Islands mode (pick mode Objects): the translation cut the 4 moved faces off as an island of their
-    own, so a click picks the island of the other 12 faces and an added click the translated one; a
-    pivot set in the middle of the tile is reported, and a real drag of the rotate handle round that
-    pivot turns every vertex of both islands by 90 degrees about it: the positions recovered from the
-    added offsets, less the offsets made before, are the original lattice, corner by corner;
+  - moving faces carries along every corner sharing a uv with theirs, so the layout stays continuous:
+    the 4 faces move the 25 vertices at the 9 lattice points under them (their own 16 and the 9 of
+    the neighbouring faces meeting them there);
+  - a real mouse drag of the translate handle by a known pixel offset edits exactly those 25 vertices
+    by the matching uv offset, and the uvs GeoUVEdit cooks are the original ones plus the offsets,
+    every other vertex unchanged;
+  - Islands mode (pick mode Objects): the card is still one island after the translation, so a click
+    picks it whole and an added click on the translated faces adds nothing; a pivot set in the middle
+    of the tile is reported, and a real drag of the rotate handle round that pivot turns every vertex
+    by 90 degrees about it: the positions recovered from the added offsets, less the offsets made
+    before, are the original lattice, corner by corner;
   - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
     back the translation, leaving no edits.
 
@@ -38,6 +45,8 @@ FACES = SEGMENTS * SEGMENTS
 VERTICES = 4 * FACES
 ORTHOGRAPHIC = 0
 SELECTED_FACES = 4
+# The 3 x 3 lattice points under the selected faces, each with a vertex per card face meeting there.
+CARRIED_VERTICES = 1 + 2 + 2 + 2 + 2 + 4 + 4 + 4 + 4
 TRANSLATE_UV = (0.1, 0.05)
 UV_TOLERANCE = 0.01
 ROTATE_TOLERANCE = 0.03
@@ -123,6 +132,13 @@ try:
         found = [w for w in top.findChildren(QWidget) if w.objectName() == VIEW]
         return hold(found[0]) if found else None
 
+    def vertices_pick_button():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == "uvPickVertices"]
+        return hold(found[0]) if found else None
+
     def pick_view(text):
         c = control()
         menu = c.menu() if c is not None else None
@@ -201,6 +217,23 @@ try:
     def edits_text():
         return str(edits_knob.getValue())
 
+    def cooked_uvs():
+        """The uvs the view edits on, by vertex number; None for a vertex of no polygon."""
+        got = call("uvEditUVs") or []
+        return [(float(e[0]), float(e[1])) if e and len(e) == 2 else None for e in got]
+
+    def cooked_error(original, offsets):
+        """The largest distance of a cooked uv from its original plus its offset, or None while the
+        cooked uvs do not cover the vertices."""
+        now = cooked_uvs()
+        if len(now) != len(original) or len(now) != VERTICES or any(e is None for e in now):
+            return None
+        worst = 0.
+        for n in range(VERTICES):
+            du, dv = offsets.get(n, (0., 0.))
+            worst = max(worst, abs(now[n][0] - original[n][0] - du), abs(now[n][1] - original[n][1] - dv))
+        return worst
+
     def edit_undo():
         for win in QApplication.topLevelWidgets():
             if not isinstance(win, QMainWindow) or class_name(win) != "Gui" or win.menuBar() is None:
@@ -266,6 +299,32 @@ try:
         initial = edits_text()
         check(not decode(initial), "no edits are held to begin with (%r)" % (initial,))
 
+        section("Vertices")
+        key(Qt.Key_F12)
+        ok = yield ("until", lambda: bool(prop("natronSceneUVPickVertices")), PICK_TIMEOUT_S)
+        check(ok, "F12 picks vertices in the UV view (%r)" % (prop("natronSceneUVPickVertices"),))
+        check(prop("natronGeoPickMode") == "points", "the 3D view picks points meanwhile (%r)" % (prop("natronGeoPickMode"),))
+        vertices_button = vertices_pick_button()
+        check(vertices_button is not None and vertices_button.isEnabled() and vertices_button.isChecked(),
+              "the tool bar's Vertices button is enabled and checked in the UV view")
+        check(call("uvSelectAt", 0.0, 0.0, "replace"), "the click is taken by the edited node")
+        yield settle()
+        check(prop("natronSceneUVSelectionType") == "vertices", "the selection is of vertices (%r)" % (prop("natronSceneUVSelectionType"),))
+        check(int(prop("natronSceneUVSelectionCount", 0)) == 1 and int(prop("natronSceneUVMovedCount", 0)) == 1,
+              "a click on the card's corner selects and moves its single vertex (%r, %r)"
+              % (prop("natronSceneUVSelection"), prop("natronSceneUVMovedCount")))
+        check(call("uvSelectAt", 0.25, 0.25, "replace"), "the second click is taken by the edited node")
+        yield settle()
+        check(int(prop("natronSceneUVSelectionCount", 0)) == 4 and int(prop("natronSceneUVMovedCount", 0)) == 4,
+              "a click inside the continuous card selects the 4 corners sharing that uv (%r, %r)"
+              % (prop("natronSceneUVSelection"), prop("natronSceneUVMovedCount")))
+        check(call("uvClearSelection"), "the selection is cleared")
+        ok = yield pick_mode(Qt.Key_F9, "points")
+        ok = ok and (yield ("until", lambda: not prop("natronSceneUVPickVertices"), PICK_TIMEOUT_S))
+        check(ok, "F9 leaves vertices for points (%r)" % (prop("natronSceneUVPickVertices"),))
+        check(vertices_button is not None and not vertices_button.isChecked(), "the tool bar's Vertices button is unchecked")
+        yield settle()
+
         section("Faces")
         ok = yield pick_mode(Qt.Key_F11, "primitives")
         check(ok, "F11 picks primitives (%r)" % (prop("natronGeoPickMode"),))
@@ -274,14 +333,17 @@ try:
         check(prop("natronSceneUVSelectionType") == "faces", "the selection is of faces (%r)" % (prop("natronSceneUVSelectionType"),))
         check(int(prop("natronSceneUVSelectionCount", 0)) == SELECTED_FACES,
               "the box selects %d faces (%r)" % (SELECTED_FACES, prop("natronSceneUVSelection")))
-        check(int(prop("natronSceneUVMovedCount", 0)) == 4 * SELECTED_FACES,
-              "the selected faces move %d vertices (%r)" % (4 * SELECTED_FACES, prop("natronSceneUVMovedCount")))
+        check(int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES,
+              "the selected faces move the %d vertices sharing their uvs (%r)" % (CARRIED_VERTICES, prop("natronSceneUVMovedCount")))
         check(prop("natronSceneUVHandleVisible") is True, "the handle is shown on the selection")
         handles = [str(h) for h in prop("natronSceneUVHandles", [])]
         check(all(h in handles for h in ("translate", "rotate", "scale")), "the handle offers translate, rotate and scale (%r)" % (handles,))
         shot("m736-uv-edit-select.png")
 
         section("Translate")
+        original_uvs = cooked_uvs()
+        check(len(original_uvs) == VERTICES and all(e is not None for e in original_uvs),
+              "the view reads a uv for every one of the %d vertices (%d)" % (VERTICES, len(original_uvs)))
         start = pixel_of("translate")
         check(start is not None, "the translate handle has a pixel")
         require(start is not None, "translate handle pixel")
@@ -295,11 +357,23 @@ try:
         yield settle()
         after_translate = edits_text()
         offsets = decode(after_translate)
-        check(len(offsets) == 4 * SELECTED_FACES, "exactly %d vertices are edited (%d)" % (4 * SELECTED_FACES, len(offsets)))
+        check(len(offsets) == CARRIED_VERTICES, "exactly %d vertices are edited (%d)" % (CARRIED_VERTICES, len(offsets)))
         check(all(0 <= n < VERTICES for n in offsets), "the edited vertex numbers exist (%r)" % (sorted(offsets),))
         faces_hit = sorted(set(n // 4 for n in offsets))
-        check(len(faces_hit) == SELECTED_FACES and all(sum(1 for n in offsets if n // 4 == f) == 4 for f in faces_hit),
-              "the edited vertices are the corners of %d whole faces (%r)" % (SELECTED_FACES, faces_hit))
+        whole = [f for f in faces_hit if sum(1 for n in offsets if n // 4 == f) == 4]
+        check(len(whole) == SELECTED_FACES, "the edited vertices take %d faces whole (%r)" % (SELECTED_FACES, whole))
+        if len(original_uvs) == VERTICES and all(e is not None for e in original_uvs):
+            spots = set()
+            for n in offsets:
+                spots.add((round(original_uvs[n][0] * SEGMENTS), round(original_uvs[n][1] * SEGMENTS)))
+            check(spots == set((x, y) for x in range(3) for y in range(3)),
+                  "the edited vertices are those at the 9 lattice points under the faces (%r)" % (sorted(spots),))
+            def cooked_moved():
+                worst = cooked_error(original_uvs, offsets)
+                return worst is not None and worst <= UV_TOLERANCE
+            ok = yield ("until", cooked_moved, POLL_TIMEOUT_S)
+            check(ok, "the cooked uvs are the original ones plus the offsets, the rest unchanged (worst error %r)"
+                  % (cooked_error(original_uvs, offsets),))
         worst = max([max(abs(du - TRANSLATE_UV[0]), abs(dv - TRANSLATE_UV[1])) for du, dv in offsets.values()] or [1.])
         check(worst <= UV_TOLERANCE, "every edited vertex moved by (%.3f, %.3f) (worst error %.4f)" % (TRANSLATE_UV[0], TRANSLATE_UV[1], worst))
         check(prop("natronSceneUVHandleDragging") in ("", None), "the drag has ended (%r)" % (prop("natronSceneUVHandleDragging"),))
@@ -314,16 +388,13 @@ try:
         yield settle()
         check(prop("natronSceneUVSelectionType") == "islands", "the selection is of islands (%r)" % (prop("natronSceneUVSelectionType"),))
         check(int(prop("natronSceneUVSelectionCount", 0)) == 1, "the click selects the one island (%r)" % (prop("natronSceneUVSelection"),))
-        # The translation left the moved faces' vertex uvs apart from their neighbours', so they are
-        # an island of their own and the click took only the rest of the card.
-        rest = 4 * (FACES - SELECTED_FACES)
-        check(int(prop("natronSceneUVMovedCount", 0)) == rest,
-              "the island of the faces not translated moves their %d vertices (%r)" % (rest, prop("natronSceneUVMovedCount")))
+        check(int(prop("natronSceneUVMovedCount", 0)) == VERTICES,
+              "the translation kept the card one island, which moves all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
         check(call("uvSelectAt", 0.3, 0.3, "add"), "the added click select is taken by the edited node")
         yield settle()
-        check(int(prop("natronSceneUVSelectionCount", 0)) == 2, "the added click adds the translated faces' island (%r)" % (prop("natronSceneUVSelection"),))
+        check(int(prop("natronSceneUVSelectionCount", 0)) == 1, "the translated faces are of the island already selected (%r)" % (prop("natronSceneUVSelection"),))
         check(int(prop("natronSceneUVMovedCount", 0)) == VERTICES,
-              "the two islands move all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
+              "the island moves all %d vertices (%r)" % (VERTICES, prop("natronSceneUVMovedCount")))
         check(call("setUVPivot", 0.5, 0.5), "the pivot is placed")
         yield settle()
         placed = prop("natronSceneUVHandlePivot")

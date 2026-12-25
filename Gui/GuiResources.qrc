@@ -318,6 +318,7 @@
         <file>Resources/Icons/natron/pick-edges.svg</file>
         <file>Resources/Icons/natron/pick-points.svg</file>
         <file>Resources/Icons/natron/pick-primitives.svg</file>
+        <file>Resources/Icons/natron/pick-vertices.svg</file>
         <file>Resources/Icons/natron/play-reverse.svg</file>
         <file>Resources/Icons/natron/point-markers.svg</file>
         <file>Resources/Icons/natron/point-numbers.svg</file>

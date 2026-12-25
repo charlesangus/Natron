@@ -1971,6 +1971,15 @@ public:
 
     GeoComponentEnum getGeoPickMode() const;
 
+    /**
+     * @brief In UV mode, picks single vertices (corners) rather than whole points. Turning it on
+     * picks Points, which the 3D view picks meanwhile: GeoComponentEnum has no vertices since the
+     * 3D view cannot tell the corners of a point apart. Choosing a pick mode turns it off.
+     * natronSceneUVPickVertices holds the state.
+     **/
+    Q_INVOKABLE void setUVPickVertices(bool on);
+    bool getUVPickVertices() const;
+
     // Whether the view shows geometry, where components can be picked, rather than a scene.
     void setGeometryContext(bool geometry);
 
@@ -2511,6 +2520,11 @@ public Q_SLOTS:
     Q_INVOKABLE QVariantList uvHandlePixel(const QString& handle);
     // The widget pixel [x, y] where the UV view draws (u, v).
     Q_INVOKABLE QVariantList uvToPixel(double u, double v) const;
+    /**
+     * @brief The uvs the edited GeoUVEdit's handles work on, as [u, v] by element number of the
+     * edited class; an element of no polygon read is an empty entry. Empty when nothing is edited.
+     **/
+    Q_INVOKABLE QVariantList uvEditUVs();
 
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);

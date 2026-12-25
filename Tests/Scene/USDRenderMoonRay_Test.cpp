@@ -1373,6 +1373,137 @@ TEST_F(USDRenderMoonRayTest, RendersWithoutCodingErrors)
     EXPECT_TRUE(collector.messages.empty()) << collector.messages.front();
 }
 
+// An RDL light's label comes from a moonray:label attribute on its prim, which hdMoonray's light
+// sync reads for every attribute of the RDL class, and a light path expression selects the light by
+// it. Each label's AOV holds its own light, and together they hold all the diffuse direct light.
+const char* const kLabelledLightsScene = R"(#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.01
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Camera "Cam"
+    {
+        float focalLength = 18
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Mesh "Card"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-8, -8, 0), (8, -8, 0), (8, 8, 0), (-8, 8, 0)]
+        uniform token subdivisionScheme = "none"
+        color3f[] primvars:displayColor = [(0.8, 0.8, 0.8)]
+    }
+
+    def SphereLight "Key"
+    {
+        float inputs:intensity = 40
+        float inputs:radius = 0.5
+        string moonray:label = "key"
+        double3 xformOp:translate = (-4, 0, 4)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def SphereLight "Fill"
+    {
+        float inputs:intensity = 15
+        float inputs:radius = 0.5
+        string moonray:label = "fill"
+        double3 xformOp:translate = (4, 0, 4)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+)";
+
+TEST_F(USDRenderMoonRayTest, LightLabelsSplitTheDirectLighting)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = (tmp.path() + QString::fromUtf8("/labelled-lights.usda")).toStdString();
+    {
+        std::ofstream file(path.c_str());
+        file << kLabelledLightsScene;
+        ASSERT_TRUE(bool(file)) << "cannot write " << path;
+    }
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    const std::string keyName = "lpe:C<RD>[<L.'key'>]";
+    const std::string fillName = "lpe:C<RD>[<L.'fill'>]";
+    const std::string allName = "lpe:C<RD>[<L.>]";
+    for (const std::string& name : { keyName, fillName, allName }) {
+        HydraRender::Aov aov;
+        aov.name = PXR_NS::TfToken(name);
+        request.aovs.push_back(aov);
+    }
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render labelled lights");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    TestWatchdog::setPhase("test body");
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered) << error;
+
+    auto plane = [&result](const std::string& name) -> const HydraRender::AovPlane* {
+        for (const HydraRender::AovPlane& candidate : result.aovs) {
+            if (candidate.name.GetString() == name) {
+                return &candidate;
+            }
+        }
+        ADD_FAILURE() << "MoonRay rendered no " << name;
+
+        return nullptr;
+    };
+    const HydraRender::AovPlane* key = plane(keyName);
+    const HydraRender::AovPlane* fill = plane(fillName);
+    const HydraRender::AovPlane* all = plane(allName);
+    ASSERT_TRUE(key != nullptr);
+    ASSERT_TRUE(fill != nullptr);
+    ASSERT_TRUE(all != nullptr);
+    const std::size_t floats = (std::size_t)kSize * kSize * 3;
+    ASSERT_EQ(3, key->channels);
+    ASSERT_EQ(floats, key->pixels.size());
+    ASSERT_EQ(floats, fill->pixels.size());
+    ASSERT_EQ(floats, all->pixels.size());
+
+    // The key light is on the left of the card and the fill on the right.
+    const std::size_t left = pixel(kRow, 3) * 3;
+    const std::size_t right = pixel(kRow, kSize - 4) * 3;
+    EXPECT_GT(key->pixels[left], 0.f);
+    EXPECT_GT(fill->pixels[right], 0.f);
+    EXPECT_GT(key->pixels[left], key->pixels[right]);
+    EXPECT_GT(fill->pixels[right], fill->pixels[left]);
+
+    // Each path's light event is of one label, so the labels' sum is the unlabelled AOV's.
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < floats; ++i) {
+        const float sum = key->pixels[i] + fill->pixels[i];
+        if (std::fabs(sum - all->pixels[i]) > 1e-4f + 1e-3f * std::fabs(all->pixels[i])) {
+            if (differing == 0) {
+                ADD_FAILURE() << "value " << i << ": labels sum to " << sum << ", all lights give " << all->pixels[i];
+            }
+            ++differing;
+        }
+    }
+    EXPECT_EQ(0u, differing);
+}
+
 // A material's outputs:moonray:surface wins over its universal outputs:surface, and a material with
 // only universal outputs still renders through them.
 TEST_F(USDRenderMoonRayTest, ReadsTheMoonRayRenderContext)

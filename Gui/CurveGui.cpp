@@ -53,10 +53,10 @@
 
 NATRON_NAMESPACE_ENTER
 
-CurveGui::CurveGui(CurveWidget *curveWidget,
+CurveGui::CurveGui(CurveWidget* curveWidget,
                    CurvePtr curve,
-                   const QString & name,
-                   const QColor & color,
+                   const QString& name,
+                   const QColor& color,
                    int thickness)
     : _internalCurve(curve)
     , _curveWidget(curveWidget)
@@ -64,6 +64,7 @@ CurveGui::CurveGui(CurveWidget *curveWidget,
     , _color(color)
     , _thickness(thickness)
     , _visible(false)
+    , _shownUnselected(false)
     , _selected(false)
 {
     // always running in the main thread

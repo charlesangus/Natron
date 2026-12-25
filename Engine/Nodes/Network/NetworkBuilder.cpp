@@ -34,6 +34,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -45,6 +47,7 @@ struct BuilderRegistry {
     std::mutex mutex;
     std::map<std::string, std::vector<std::string>> targets;
     std::vector<std::string> inNetworkMenu;
+    std::map<std::string, std::vector<std::string>> hostTargets;
 };
 
 BuilderRegistry&
@@ -64,6 +67,17 @@ isUnnestedBuilder(const std::string& pluginId)
 
     return registry.targets.count(pluginId)
         && (std::find(registry.inNetworkMenu.begin(), registry.inNetworkMenu.end(), pluginId) == registry.inNetworkMenu.end());
+}
+
+// The host targets pluginId was registered with; empty for a builder hosted by its own targets.
+std::vector<std::string>
+hostTargetsOf(const std::string& pluginId)
+{
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator found = registry.hostTargets.find(pluginId);
+
+    return (found == registry.hostTargets.end()) ? std::vector<std::string>() : found->second;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -86,11 +100,24 @@ NetworkBuilder::supportsTarget(const std::string& target) const
 }
 
 bool
+NetworkBuilder::hostsKernelContextOf(const std::string& pluginId) const
+{
+    const KernelContextProvider* provider = dynamic_cast<const KernelContextProvider*>(this);
+    const NodePtr node = getNode();
+    const KernelContext* context = provider ? &provider->getKernelContext() : (node ? findKernelContext(node->getGroup()) : nullptr);
+
+    return kernelContextHostsPlugin(context, pluginId);
+}
+
+bool
 NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 {
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first != pluginId) {
             continue;
+        }
+        if (!hostsKernelContextOf(pluginId)) {
+            return false;
         }
         for (const std::string& target : registered.second) {
             if (supportsTarget(target)) {
@@ -100,6 +127,9 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 
         return false;
     }
+    if (!hostTargetsOf(pluginId).empty()) {
+        return isHostedHere(pluginId);
+    }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
     const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
@@ -108,6 +138,18 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
             if (supportsTarget(target)) {
                 return true;
             }
+        }
+    }
+
+    return false;
+}
+
+bool
+NetworkBuilder::isHostedHere(const std::string& pluginId) const
+{
+    for (const std::string& target : hostTargetsOf(pluginId)) {
+        if (supportsTarget(target)) {
+            return true;
         }
     }
 
@@ -125,6 +167,9 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
         if (registered.first == pluginId) {
             return true;
         }
+    }
+    if (!hostTargetsOf(pluginId).empty()) {
+        return isHostedHere(pluginId);
     }
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
@@ -265,6 +310,18 @@ NetworkBuilder::isIdentity(double time,
 }
 
 bool
+NetworkBuilder::holdsActiveNodeOf(const std::string& pluginId) const
+{
+    for (const NodePtr& node : getNodes()) {
+        if (node && node->isActivated() && !node->isBeingDestroyed() && (node->getPluginID() == pluginId)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
 NetworkBuilder::refusesNewNode(const std::string& pluginId,
                                std::string* reason) const
 {
@@ -281,7 +338,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "A curve network takes no image input.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
-        if (supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)) {
+        if (!hostsKernelContextOf(pluginId)) {
+            why = layout->label + " nodes of another kind of kernel graph cannot be created in this one.";
+        } else if (supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)) {
             why = "A curve network holds curve nodes only, not " + layout->label + " nodes.";
         } else if (!supportsTarget(kCurveNetTarget) && !hostsPlugin(pluginId)
                    && std::find(layout->targets.begin(), layout->targets.end(), std::string(kCurveNetTarget)) != layout->targets.end()) {
@@ -293,13 +352,19 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && group) {
             // A Group's result is its Group Outputs; nothing would read this node.
             why = "A Group passes its result on through Group Output nodes, not " + layout->label + " nodes.";
+        } else if (layout->builderResult && !acceptsResultPlugin(pluginId)) {
+            why = "This " + getPluginLabel() + " takes its own kind of " + layout->label + " node, not this one.";
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
+        } else if (layout->builderUnique && holdsActiveNodeOf(pluginId)) {
+            why = "A " + getPluginLabel() + " holds one " + layout->label + " node.";
         }
+    } else if (!hostTargetsOf(pluginId).empty() && !isHostedHere(pluginId)) {
+        why = "That node cannot be created inside a " + getPluginLabel() + ".";
     } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
         // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
         why = "Only Groups can be created inside this graph, not other builders.";
-    } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId)) {
+    } else if (supportsTarget(kCurveNetTarget) && isUnnestedBuilder(pluginId) && !isHostedHere(pluginId)) {
         why = "A curve network cannot be created inside another one.";
     }
     if (why.empty()) {
@@ -352,12 +417,18 @@ NetworkBuilder::getConnectableParameters(const KnobIPtr& knob) const
 void
 NetworkBuilder::registerBuilderPlugin(const std::string& pluginId,
                                       const std::vector<std::string>& targets,
-                                      bool inNetworkMenu)
+                                      bool inNetworkMenu,
+                                      const std::vector<std::string>& hostTargets)
 {
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 
     registry.targets[pluginId] = targets;
+    if (hostTargets.empty()) {
+        registry.hostTargets.erase(pluginId);
+    } else {
+        registry.hostTargets[pluginId] = hostTargets;
+    }
     std::vector<std::string>& listed = registry.inNetworkMenu;
     const std::vector<std::string>::iterator found = std::find(listed.begin(), listed.end(), pluginId);
     if (inNetworkMenu && (found == listed.end())) {
@@ -379,6 +450,9 @@ NetworkBuilder::networkMenuPlugins()
         if (found != registry.targets.end()) {
             plugins.push_back(*found);
         }
+    }
+    for (const std::pair<const std::string, std::vector<std::string>>& hosted : registry.hostTargets) {
+        plugins.push_back(hosted);
     }
 
     return plugins;

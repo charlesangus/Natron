@@ -53,12 +53,15 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
@@ -374,7 +377,8 @@ TEST_F(CurveNetworkTest, CreatesOneOutput)
     ASSERT_TRUE(bool(_output));
 
     EXPECT_EQ(PLUGINID_CURVE_OUTPUT, _output->getPluginID());
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
+    ASSERT_TRUE(network->getCurveViewerNode() != nullptr);
     EXPECT_EQ(1u, network->getResultNodes().size());
     EXPECT_EQ(0, _container->getNInputs());
     EXPECT_EQ(eDataKindNetwork, network->getOutputDataKind());
@@ -384,7 +388,7 @@ TEST_F(CurveNetworkTest, CreatesOneOutput)
     EXPECT_EQ(std::list<std::string>({ PLUGIN_GROUP_OTHER }), grouping);
 
     network->populateNewGraph();
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
 
     // Nothing connected is an empty set, not an error.
     EXPECT_EQ(-1., cookedValue());
@@ -403,7 +407,7 @@ TEST_F(CurveNetworkTest, OutputCannotBeDeletedOrDuplicated)
     EXPECT_TRUE(network->refusesNewNode(PLUGINID_CURVE_OUTPUT, &reason));
     EXPECT_FALSE(reason.empty());
     EXPECT_FALSE(bool(createInside(PLUGINID_CURVE_OUTPUT)));
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
     EXPECT_EQ(_output, network->getResultNode());
 
     const NodePtr inner = createInside(kNetworkTestPluginID);
@@ -424,7 +428,7 @@ TEST_F(CurveNetworkTest, RefusesShaderAndKernelNodes)
         EXPECT_FALSE(reason.empty()) << pluginId;
         EXPECT_FALSE(bool(createInside(pluginId))) << pluginId;
     }
-    EXPECT_EQ(1u, network->getNodes().size());
+    EXPECT_EQ(2u, network->getNodes().size());
 
     EXPECT_FALSE(network->refusesNewNode(kNetworkTestPluginID, nullptr));
     EXPECT_TRUE(bool(createInside(kNetworkTestPluginID)));
@@ -636,7 +640,7 @@ TEST_F(CurveNetworkTest, SaveLoadRestoresGraphAndKey)
     ASSERT_TRUE(saveAndReload(false));
     ASSERT_TRUE(bool(_first) && bool(_second));
     CurveNetwork* const network = networkOf(_container);
-    EXPECT_EQ(3u, network->getNodes().size());
+    EXPECT_EQ(4u, network->getNodes().size());
     EXPECT_EQ(1u, network->getResultNodes().size());
     EXPECT_EQ(PLUGINID_CURVE_OUTPUT, _output->getPluginID());
     EXPECT_EQ(outputName, _output->getScriptName());
@@ -748,7 +752,7 @@ TEST_F(CurveNetworkTest, CopyPasteCooksEqual)
     CurveNetwork* const pastedNetwork = networkOf(pasted);
     ASSERT_TRUE(pastedNetwork != nullptr);
     EXPECT_NE(_container->getScriptName(), pasted->getScriptName());
-    EXPECT_EQ(3u, pastedNetwork->getNodes().size());
+    EXPECT_EQ(4u, pastedNetwork->getNodes().size());
     EXPECT_EQ(1u, pastedNetwork->getResultNodes().size());
     const NodePtr pastedOutput = pastedNetwork->getResultNode();
     ASSERT_TRUE(bool(pastedOutput));
@@ -798,4 +802,66 @@ TEST_F(CurveNetworkTest, OtherBuildersRefuseCurveNetNodes)
         EXPECT_FALSE(effect->refusesNewNode(PLUGINID_NATRON_DOT, nullptr)) << builderId;
         builder->destroyNode(false, false);
     }
+}
+
+TEST_F(CurveNetworkTest, AcceptsCurveKernelGraph)
+{
+    CurveNetwork* const network = networkOf(_container);
+    ASSERT_TRUE(network != nullptr);
+    std::string reason;
+    EXPECT_TRUE(network->hostsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(network->refusesNewNode(PLUGINID_CURVE_KERNELGRAPH, &reason)) << reason;
+
+    const NodePtr graph = createInside(PLUGINID_CURVE_KERNELGRAPH);
+    ASSERT_TRUE(bool(graph));
+    CurveKernelGraph* const kernelGraph = dynamic_cast<CurveKernelGraph*>(graph->getEffectInstance().get());
+    ASSERT_TRUE(kernelGraph != nullptr);
+    EXPECT_EQ(2, graph->getNInputs());
+    EXPECT_EQ(std::vector<std::string>({ "in", "in1" }), kernelGraph->getPorts());
+
+    // An empty network runs no writes, so the curves come out as they went in.
+    const NodePtr source = createInside(kNetworkTestPluginID);
+    ASSERT_TRUE(effectOf(source) != nullptr);
+    setGain(source, 3.);
+    ASSERT_TRUE(kernelGraph->connectPort(0, source, std::string()));
+    ASSERT_TRUE(connect(graph, _output));
+    EXPECT_EQ(3., cookedValue());
+    EXPECT_FALSE(_container->hasPersistentMessage());
+
+    const NodePtr material = create(PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+    NetworkBuilder* const materialBuilder = material ? dynamic_cast<NetworkBuilder*>(material->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(materialBuilder != nullptr);
+    reason.clear();
+    EXPECT_TRUE(materialBuilder->refusesNewNode(PLUGINID_CURVE_KERNELGRAPH, &reason) || !materialBuilder->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(materialBuilder->hostsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(bool(create(PLUGINID_CURVE_KERNELGRAPH, std::dynamic_pointer_cast<NodeCollection>(material->getEffectInstance()))));
+}
+
+TEST_F(CurveNetworkTest, StillRefusesNestedCurveNetwork)
+{
+    CurveNetwork* const network = networkOf(_container);
+    ASSERT_TRUE(network != nullptr);
+    std::string reason;
+    EXPECT_TRUE(network->refusesNewNode(PLUGINID_NATRON_CURVENETWORK, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(bool(createInside(PLUGINID_NATRON_CURVENETWORK)));
+
+    const NodePtr graph = createInside(PLUGINID_CURVE_KERNELGRAPH);
+    ASSERT_TRUE(bool(graph));
+    CurveKernelGraph* const kernelGraph = dynamic_cast<CurveKernelGraph*>(graph->getEffectInstance().get());
+    ASSERT_TRUE(kernelGraph != nullptr);
+    const NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(graph->getEffectInstance());
+    for (const std::string& pluginId : { std::string(PLUGINID_NATRON_CURVENETWORK), std::string(PLUGINID_CURVE_KERNELGRAPH) }) {
+        reason.clear();
+        EXPECT_TRUE(kernelGraph->refusesNewNode(pluginId, &reason) || !kernelGraph->acceptsPlugin(pluginId)) << pluginId;
+        EXPECT_FALSE(bool(create(pluginId, inside))) << pluginId;
+    }
+    reason.clear();
+    EXPECT_TRUE(kernelGraph->refusesNewNode(PLUGINID_CURVE_KERNELGRAPH, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(kernelGraph->hostsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(kernelGraph->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_TRUE(network->acceptsPlugin(PLUGINID_CURVE_KERNELGRAPH));
+    EXPECT_FALSE(kernelGraph->refusesNewNode(PLUGINID_KERNEL_GROUP, nullptr));
+    EXPECT_TRUE(bool(create(PLUGINID_KERNEL_GROUP, inside)));
 }

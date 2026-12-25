@@ -1,11 +1,11 @@
 """The curve editor shows what a curve node makes.
 
 Builds Wave -> Noise -> Output inside a Curve Network and checks, on the pixels of the curve
-editor: the rows of a node's curves, the drawn values against the wave's own formula at ten
-frames, a knob edit redrawing the plot in place with no viewer connected, a rename keeping the
-selected row, the network showing its Output's curves, an error keeping the last plot, dragging
-over a plot changing nothing, a spike of one sample in 100000, and the closed panel letting go of
-the node.
+editor: the rows of the viewed node's curves in the network's row, the drawn values against the
+wave's own formula at ten frames, a knob edit redrawing the plot in place with no viewer
+connected, a rename keeping the selected row, the network showing its Output's curves, an error
+keeping the last plot, dragging over a plot changing nothing, a spike of one sample in 100000, and
+viewing another node letting go of the node.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_net_view.py <Natron binary>
 """
@@ -35,7 +35,8 @@ try:
 
     import guitest as gt
     import shader_graph_util as sgu
-    from curve_editor_rows import curve_rows, curves_text, has_curves, is_row_selected, select_row
+    from curve_editor_rows import curve_rows, curves_text, has_curves, is_row_selected, select_row, view
+    from curve_plot_util import plot_hue
     from guitest import check, report
 
     import faulthandler
@@ -103,28 +104,14 @@ try:
         if not (0 <= x < image.width() and 0 <= y < image.height()):
             return None
         colour = QColor(image.pixel(int(x), int(y)))
-        if colour.saturation() < 90 or colour.value() < 45:
+        # Curve colours share one OKLCH lightness, so the palest hues have an HSV saturation
+        # near 85, less where antialiased or dimmed; the grid and background are grey.
+        if colour.saturation() < 60 or colour.value() < 45:
             return None
         return colour.hue()
 
     def same_hue(a, b):
         return a is not None and abs((a - b + 180) % 360 - 180) <= HUE_TOLERANCE
-
-    def plot_hue(image):
-        """The hue found in the most columns. A plot spans the image, a marker only a few columns."""
-        columns = {}
-        for x in range(0, image.width(), 4):
-            seen = set()
-            for y in range(image.height()):
-                hue = hue_at(image, x, y)
-                if hue is not None:
-                    seen.add(hue // 10)
-            for bucket in seen:
-                columns[bucket] = columns.get(bucket, 0) + 1
-        if not columns:
-            return None
-        best = max(columns, key=columns.get)
-        return best * 10 + 5 if columns[best] >= image.width() / 4 / 3 else None
 
     def misses(image, view, hue, value_at, frames=FRAMES):
         """The frames at which the plot is not drawn at value_at(frame)."""
@@ -224,10 +211,12 @@ try:
         open_panel(network, wave)
         open_panel(network, noise, only=False)
         gt.require(make_curve_editor_current(), "brought the curve editor's tab to the front")
-        ok = yield ("until", lambda: curve_rows(wave) == ["wave"], WAIT_S)
-        check(ok, "Wave shows its curve (%r)" % (curve_rows(wave),))
+        gt.require(view(noise), "the network views Noise")
         ok = yield ("until", lambda: sorted(curve_rows(noise) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "Noise shows its curve and the one it passes on (%r)" % (curve_rows(noise),))
+        gt.require(view(wave), "the network views Wave")
+        ok = yield ("until", lambda: curve_rows(wave) == ["wave"], WAIT_S)
+        check(ok, "Wave shows its curve (%r)" % (curve_rows(wave),))
 
         gt.section("values")
         unit = View(FIRST, LAST, -1.0, 1.0)
@@ -267,7 +256,11 @@ try:
 
         gt.section("noise")
         wave.getParam("amplitude").setValue(1.0)
+        gt.require(view(noise), "the network views Noise")
+        ok = yield ("until", lambda: sorted(curve_rows(noise) or []) == ["noise", "wave"], WAIT_S)
+        gt.require(ok, "Noise's rows are shown (%r)" % (curve_rows(noise),))
         gt.require(select_row(noise, "wave"), "selected the wave's row under Noise")
+        press_frame_selected()
         ok = yield ("until", lambda: draws(unit, sine(1.0)), WAIT_S)
         check(ok, "Noise's plot of the wave follows an edit of the node above it")
         gt.require(select_row(noise, "noise"), "selected the noise's row")
@@ -279,6 +272,7 @@ try:
         gt.section("network")
         open_panel(None, network)
         gt.require(make_curve_editor_current(), "the curve editor's tab is at the front")
+        gt.require(view(outputs[0]), "the network views its Output")
         ok = yield ("until", lambda: sorted(curve_rows(network) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "the network shows its Output's curves (%r)" % (curve_rows(network),))
         gt.require(select_row(network, "wave"), "selected the wave's row under the network")
@@ -290,6 +284,7 @@ try:
         gt.section("error")
         open_panel(network, lone)
         gt.require(make_curve_editor_current(), "the curve editor's tab is at the front")
+        gt.require(view(lone), "the network views the unconnected Wave")
         ok = yield ("until", lambda: curve_rows(lone) == ["wave"], WAIT_S)
         gt.require(ok, "the unconnected Wave shows its curve")
         gt.require(select_row(lone, "wave"), "selected its row")
@@ -300,23 +295,28 @@ try:
         lone.getParam("period").setValue(0.0)
         ok = yield ("until", lambda: "period" in curves_text(lone), WAIT_S)
         check(ok, "the Curves row says what is wrong (%r)" % curves_text(lone))
-        ok = yield ("until", lambda: brightness(grab_plot(), unit, sine(1.0)) < 0.8 * bright, WAIT_S)
-        dimmed = brightness(grab_plot(), unit, sine(1.0))
-        check(ok, "the last good plot is dimmed (%d, was %d)" % (dimmed, bright))
+        # A plot dims only while its node cooks; after a failed cook the last good one shows as it was.
+        yield ("sleep", 300)
+        ok = yield ("until", lambda: brightness(grab_plot(), unit, sine(1.0)) >= 0.95 * bright, WAIT_S)
+        shown = brightness(grab_plot(), unit, sine(1.0))
+        check(ok, "the last good plot is not dimmed (%d, was %d)" % (shown, bright))
         check(draws(unit, sine(1.0)), "the last good plot stays drawn")
         gt.shot("curve_net_view_error.png")
 
         # A node only keeps its error message while something asks for its curves.
         gt.section("subscription")
-        check(bool(gt.node_error(lone)), "the node shows its error while its panel is open")
+        check(bool(gt.node_error(lone)), "the node shows its error while the network views it")
         gt.close_all_panels()
-        ok = yield ("until", lambda: not has_curves(lone), WAIT_S)
-        check(ok, "closing the panel removes the node's rows")
+        QApplication.processEvents()
+        check(has_curves(lone) and bool(gt.node_error(lone)), "closing the panels keeps the network's rows and the cook")
+        gt.require(view(wave), "the network views Wave")
+        ok = yield ("until", lambda: curves_text(wave) == "Curves" and curve_rows(wave) == ["wave"], WAIT_S)
+        check(ok, "viewing another node shows that node's rows instead (%r)" % curves_text(wave))
         ok = yield ("until", lambda: not gt.node_error(lone), WAIT_S)
-        check(ok, "closing the panel ends the node's cooking")
-        open_panel(network, lone)
+        check(ok, "viewing another node ends the node's cooking")
+        gt.require(view(lone), "the network views the unconnected Wave again")
         ok = yield ("until", lambda: bool(gt.node_error(lone)), WAIT_S)
-        check(ok, "opening the panel cooks the node again")
+        check(ok, "viewing the node again cooks it again")
 
         gt.section("spike")
         period = SPIKE_SAMPLES / FPS

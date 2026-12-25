@@ -30,7 +30,7 @@ EDGE_SLACK = 24
 WIDTH_SLACK = 30
 VIEWER_TAB = "Viewer1"
 SIDE_BAR_TOGGLES = ("viewerToggleToolBar", "viewerToggleDisplayBar")
-# The cue widget pads its drawn area by SceneStaleCueOverlay::kCornerPad on every side;
+# natronSceneStaleCueRect pads the cue's drawn area by SceneStaleCue::kCornerPad on every side;
 # placement is of the drawn area.
 CUE_PAD = 2
 
@@ -80,18 +80,17 @@ try:
         return rect.translated(geometry.left(), geometry.top())
 
     def cue_state():
-        """(the view's geometry, the cue's, the HUD text's), each None when absent. Nothing is held
-        across a call or a yield: a cue part's wrapper dies with its C++ widget."""
+        """(the view's geometry, the cue's, the HUD text's), each None when absent, in the view's
+        parent. Nothing is held across a call or a yield."""
         try:
             v = view()
             if v is None:
                 return (None, None, None)
-            corner = None
-            for w in QApplication.allWidgets():
-                if w.objectName() == "natronSceneStaleCue":
-                    corner = w
-                    break
-            cue = corner.geometry() if corner is not None and corner.isVisible() and bool(v.property("natronStaleCueVisible")) else None
+            corner = v.property("natronSceneStaleCueRect")
+            cue = None
+            if corner is not None and not corner.isNull() and bool(v.property("natronStaleCueVisible")):
+                geometry = v.geometry()
+                cue = corner.translated(geometry.left(), geometry.top())
             return (v.geometry(), cue, hud_rect(v))
         except RuntimeError:
             return (None, None, None)

@@ -105,30 +105,12 @@ groupInputOrderLess(int a,
     return a < b;
 }
 
-enum NodeNameKindEnum {
-    eNodeNameKindScriptName = 0,
-    eNodeNameKindLabel,
-    eNodeNameKindCount
-};
-
 // How the numbered names a search tries are made: base, base_2, base_3, ... or base1, base2, ...
 enum NodeNamePatternEnum {
     eNodeNamePatternUnderscore = 0,
     eNodeNamePatternAppended,
     eNodeNamePatternCount
 };
-
-std::string
-getNodeName(const Node* node,
-            NodeNameKindEnum kind)
-{
-    switch (kind) {
-    case eNodeNameKindScriptName:
-        return node->getScriptName_mt_safe();
-    default:
-        return node->getLabel_mt_safe();
-    }
-}
 
 // Trim underscore followed by digits at the end of baseName (see #732).
 void
@@ -200,9 +182,9 @@ struct NodeCollectionPrivate
     int namingBatches;
     bool namingIndexBuilt;
     std::unordered_set<const Node*> namingMembers;
-    std::unordered_map<std::string, std::vector<NodeWPtr>> namingIndex[eNodeNameKindCount];
+    std::unordered_map<std::string, std::vector<NodeWPtr>> namingIndex;
     // For a base, a number below which every numbered name was found taken by some node.
-    std::unordered_map<std::string, int> namingHints[eNodeNameKindCount][eNodeNamePatternCount];
+    std::unordered_map<std::string, int> namingHints[eNodeNamePatternCount];
 
     NodeCollectionPrivate(const AppInstancePtr& app)
         : app(app)
@@ -217,19 +199,17 @@ struct NodeCollectionPrivate
 
     void indexNodeNames(const NodePtr& node)
     {
-        for (int k = 0; k < eNodeNameKindCount; ++k) {
-            const std::string name = getNodeName(node.get(), (NodeNameKindEnum)k);
-            if (name.empty()) {
-                continue;
-            }
-            std::vector<NodeWPtr>& candidates = namingIndex[k][name];
-            bool indexed = false;
-            for (std::size_t i = 0; i < candidates.size() && !indexed; ++i) {
-                indexed = candidates[i].lock() == node;
-            }
-            if (!indexed) {
-                candidates.push_back(node);
-            }
+        const std::string name = node->getScriptName_mt_safe();
+        if (name.empty()) {
+            return;
+        }
+        std::vector<NodeWPtr>& candidates = namingIndex[name];
+        bool indexed = false;
+        for (std::size_t i = 0; i < candidates.size() && !indexed; ++i) {
+            indexed = candidates[i].lock() == node;
+        }
+        if (!indexed) {
+            candidates.push_back(node);
         }
     }
 
@@ -250,23 +230,20 @@ struct NodeCollectionPrivate
     {
         namingIndexBuilt = false;
         namingMembers.clear();
-        for (int k = 0; k < eNodeNameKindCount; ++k) {
-            namingIndex[k].clear();
-            for (int p = 0; p < eNodeNamePatternCount; ++p) {
-                namingHints[k][p].clear();
-            }
+        namingIndex.clear();
+        for (int p = 0; p < eNodeNamePatternCount; ++p) {
+            namingHints[p].clear();
         }
     }
 
     // Lowers the hints a name given up may be below.
-    void freeName(NodeNameKindEnum kind,
-                  const std::string& name)
+    void freeName(const std::string& name)
     {
         if (name.empty()) {
             return;
         }
         for (int p = 0; p < eNodeNamePatternCount; ++p) {
-            std::unordered_map<std::string, int>& hints = namingHints[kind][p];
+            std::unordered_map<std::string, int>& hints = namingHints[p];
             if (hints.empty()) {
                 continue;
             }
@@ -282,21 +259,20 @@ struct NodeCollectionPrivate
     }
 
     // As the scans below: whether an activated node other than caller has the name.
-    bool isNameTaken(NodeNameKindEnum kind,
-                     const std::string& name,
+    bool isNameTaken(const std::string& name,
                      const Node* caller)
     {
         if (namingBatches > 0) {
             buildNamingIndexIfNeeded();
-            std::unordered_map<std::string, std::vector<NodeWPtr>>::iterator found = namingIndex[kind].find(name);
-            if (found == namingIndex[kind].end()) {
+            std::unordered_map<std::string, std::vector<NodeWPtr>>::iterator found = namingIndex.find(name);
+            if (found == namingIndex.end()) {
                 return false;
             }
             std::vector<NodeWPtr>& candidates = found->second;
             bool taken = false;
             for (std::size_t i = 0; i < candidates.size();) {
                 NodePtr node = candidates[i].lock();
-                if (!node || !namingMembers.count(node.get()) || (getNodeName(node.get(), kind) != name)) {
+                if (!node || !namingMembers.count(node.get()) || (node->getScriptName_mt_safe() != name)) {
                     candidates[i] = candidates.back();
                     candidates.pop_back();
                     continue;
@@ -307,7 +283,7 @@ struct NodeCollectionPrivate
                 ++i;
             }
             if (candidates.empty()) {
-                namingIndex[kind].erase(found);
+                namingIndex.erase(found);
             }
 
             return taken;
@@ -315,7 +291,7 @@ struct NodeCollectionPrivate
 
         ++gNodeNameScans;
         for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-            if ((it->get() != caller) && (*it)->isActivated() && (getNodeName(it->get(), kind) == name)) {
+            if ((it->get() != caller) && (*it)->isActivated() && ((*it)->getScriptName_mt_safe() == name)) {
                 return true;
             }
         }
@@ -324,21 +300,20 @@ struct NodeCollectionPrivate
     }
 
     // The first free numbered name from base, starting past the numbers found taken before.
-    std::string findNumberedName(NodeNameKindEnum kind,
-                                 NodeNamePatternEnum pattern,
+    std::string findNumberedName(NodeNamePatternEnum pattern,
                                  const std::string& base,
                                  const Node* caller)
     {
         int no = 1;
         if (namingBatches > 0) {
-            std::unordered_map<std::string, int>::const_iterator found = namingHints[kind][pattern].find(base);
-            if (found != namingHints[kind][pattern].end()) {
+            std::unordered_map<std::string, int>::const_iterator found = namingHints[pattern].find(base);
+            if (found != namingHints[pattern].end()) {
                 no = found->second;
             }
             // The caller's own name is free to it, though it was found taken for another node.
             if (caller && (no > 1)) {
                 std::vector<std::pair<std::string, int>> sources;
-                getNumberedNameSources(getNodeName(caller, kind), pattern, &sources);
+                getNumberedNameSources(caller->getScriptName_mt_safe(), pattern, &sources);
                 for (std::size_t i = 0; i < sources.size(); ++i) {
                     if ((sources[i].first == base) && (sources[i].second < no)) {
                         no = sources[i].second;
@@ -347,12 +322,12 @@ struct NodeCollectionPrivate
             }
         }
         std::string name = makeNumberedName(base, pattern, no);
-        while (isNameTaken(kind, name, caller)) {
+        while (isNameTaken(name, caller)) {
             ++no;
             name = makeNumberedName(base, pattern, no);
         }
         if (namingBatches > 0) {
-            namingHints[kind][pattern][base] = no;
+            namingHints[pattern][base] = no;
         }
 
         return name;
@@ -362,8 +337,8 @@ struct NodeCollectionPrivate
     NodePtr findIndexedNode(const std::string& name)
     {
         buildNamingIndexIfNeeded();
-        std::unordered_map<std::string, std::vector<NodeWPtr>>::const_iterator found = namingIndex[eNodeNameKindScriptName].find(name);
-        if (found == namingIndex[eNodeNameKindScriptName].end()) {
+        std::unordered_map<std::string, std::vector<NodeWPtr>>::const_iterator found = namingIndex.find(name);
+        if (found == namingIndex.end()) {
             return NodePtr();
         }
         for (const NodeWPtr& candidate : found->second) {
@@ -475,8 +450,7 @@ NodeCollection::removeNode(const Node* node)
                 _imp->nodes.erase(it);
                 if (_imp->namingBatches > 0) {
                     _imp->namingMembers.erase(node);
-                    _imp->freeName(eNodeNameKindScriptName, node->getScriptName_mt_safe());
-                    _imp->freeName(eNodeNameKindLabel, node->getLabel_mt_safe());
+                    _imp->freeName(node->getScriptName_mt_safe());
                 }
                 break;
             }
@@ -866,7 +840,7 @@ NodeCollection::checkNodeName(const Node* node,
 
     QMutexLocker l(&_imp->nodesMutex);
     *nodeName = appendDigit ? makeNumberedName(cpy, eNodeNamePatternAppended, 1) : cpy;
-    if (!_imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node)) {
+    if (!_imp->isNameTaken(*nodeName, node)) {
         if (!projectParamNames.count(*nodeName)) {
             return;
         }
@@ -878,8 +852,8 @@ NodeCollection::checkNodeName(const Node* node,
 
         return;
     }
-    *nodeName = _imp->findNumberedName(eNodeNameKindScriptName, eNodeNamePatternAppended, cpy, node);
-    for (int no = 2; projectParamNames.count(*nodeName) || _imp->isNameTaken(eNodeNameKindScriptName, *nodeName, node); ++no) {
+    *nodeName = _imp->findNumberedName(eNodeNamePatternAppended, cpy, node);
+    for (int no = 2; projectParamNames.count(*nodeName) || _imp->isNameTaken(*nodeName, node); ++no) {
         *nodeName = makeNumberedName(cpy, eNodeNamePatternAppended, no);
     }
 } // NodeCollection::checkNodeName
@@ -1019,19 +993,23 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
     ///otherwise as output.
     bool connectAsInput = false;
 
+    // A node nothing can read connects like an output node: spliced in-line it would cut the
+    // selected node's outputs off from it.
+    const bool createdEndsTree = created->isOutputNode() || created->hasNoOutputs();
+
     ///cannot connect 2 input nodes together: case 2-b)
     if ( (selected->getNInputs() == 0) && (created->getNInputs() == 0) ) {
         return false;
     }
     ///cannot connect 2 output nodes together: case 1-a)
-    if ( selected->isOutputNode() && created->isOutputNode() ) {
+    if (selected->isOutputNode() && createdEndsTree) {
         return false;
     }
 
     ///1)
     if ( selected->isOutputNode() ) {
         ///assert we're not in 1-a)
-        assert( !created->isOutputNode() );
+        assert(!createdEndsTree);
 
         ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
         connectAsInput = true;
@@ -1039,16 +1017,16 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
     ///2) and 3) are similar exceptfor case b)
     else {
         ///case 2 or 3- a): connect the created node as output of the selected node.
-        if ( created->isOutputNode() ) {
+        if (createdEndsTree) {
             connectAsInput = false;
         }
-        ///case b)
+        /// case b)
         else if (created->getNInputs() == 0) {
             assert(selected->getNInputs() != 0);
             ///case 3-b): connect the created node as input of the selected node
             connectAsInput = true;
         }
-        ///case c) connect created as output of the selected node
+        /// case c) connect created as output of the selected node
         else {
             connectAsInput = false;
         }
@@ -1067,7 +1045,7 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
             ret = false;
         }
     } else {
-        if ( !created->isOutputNode() ) {
+        if (!createdEndsTree) {
             ///we find all the nodes that were previously connected to the selected node,
             ///and connect them to the created node instead.
             std::map<NodePtr, int> outputsConnectedToSelectedNode;
@@ -1257,40 +1235,29 @@ NodeCollection::fixRelativeFilePaths(const std::string& projectPathName,
 }
 
 bool
-NodeCollection::checkIfNodeLabelExists(const std::string & n,
-                                       const Node* caller) const
-{
-    QMutexLocker k(&_imp->nodesMutex);
-
-    return _imp->isNameTaken(eNodeNameKindLabel, n, caller);
-}
-
-bool
 NodeCollection::checkIfNodeNameExists(const std::string & n,
                                       const Node* caller) const
 {
     QMutexLocker k(&_imp->nodesMutex);
 
-    return _imp->isNameTaken(eNodeNameKindScriptName, n, caller);
+    return _imp->isNameTaken(n, caller);
 }
 
 std::string
 NodeCollection::findAvailableNodeName(const std::string& n,
-                                      bool label,
                                       const Node* caller) const
 {
-    const NodeNameKindEnum kind = label ? eNodeNameKindLabel : eNodeNameKindScriptName;
-    const std::set<std::string> reserved = label ? std::set<std::string>() : appDeclaredProjectParamNames(this);
+    const std::set<std::string> reserved = appDeclaredProjectParamNames(this);
     QMutexLocker k(&_imp->nodesMutex);
 
-    if (!_imp->isNameTaken(kind, n, caller) && !reserved.count(n)) {
+    if (!_imp->isNameTaken(n, caller) && !reserved.count(n)) {
         return n;
     }
     std::string baseName = n;
     trimNumber(baseName);
 
-    std::string name = _imp->findNumberedName(kind, eNodeNamePatternUnderscore, baseName, caller);
-    for (int no = 2; reserved.count(name) || _imp->isNameTaken(kind, name, caller); ++no) {
+    std::string name = _imp->findNumberedName(eNodeNamePatternUnderscore, baseName, caller);
+    for (int no = 2; reserved.count(name) || _imp->isNameTaken(name, caller); ++no) {
         name = makeNumberedName(baseName, eNodeNamePatternUnderscore, no);
     }
 
@@ -1318,8 +1285,7 @@ NodeCollection::NamingBatch::~NamingBatch()
 
 void
 NodeCollection::notifyNodeNamesChanged(const NodePtr& node,
-                                       const std::string& oldScriptName,
-                                       const std::string& oldLabel)
+                                       const std::string& oldScriptName)
 {
     QMutexLocker k(&_imp->nodesMutex);
 
@@ -1327,10 +1293,7 @@ NodeCollection::notifyNodeNamesChanged(const NodePtr& node,
         return;
     }
     if (oldScriptName != node->getScriptName_mt_safe()) {
-        _imp->freeName(eNodeNameKindScriptName, oldScriptName);
-    }
-    if (oldLabel != node->getLabel_mt_safe()) {
-        _imp->freeName(eNodeNameKindLabel, oldLabel);
+        _imp->freeName(oldScriptName);
     }
     if (_imp->namingIndexBuilt && _imp->namingMembers.count(node.get())) {
         _imp->indexNodeNames(node);
@@ -1345,8 +1308,7 @@ NodeCollection::notifyNodeNamesFreed(const Node* node)
     if (_imp->namingBatches == 0) {
         return;
     }
-    _imp->freeName(eNodeNameKindScriptName, node->getScriptName_mt_safe());
-    _imp->freeName(eNodeNameKindLabel, node->getLabel_mt_safe());
+    _imp->freeName(node->getScriptName_mt_safe());
 }
 
 U64
@@ -3600,7 +3562,6 @@ exportGroupInternal(int indentLevel,
             // see https://github.com/MrKepzie/Natron/issues/1452
             WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setScriptName(") + ESC( (*it)->getScriptName_mt_safe() ) + QString::fromUtf8(")") );
         }
-        WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setLabel(") + ESC( (*it)->getLabel_mt_safe() ) + QString::fromUtf8(")") );
         double x, y;
         (*it)->getPosition(&x, &y);
         double w, h;
@@ -3631,8 +3592,8 @@ exportGroupInternal(int indentLevel,
             for (std::list<NodePtr> ::iterator it2 = children.begin(); it2 != children.end(); ++it2) {
                 if ( (*it2)->isActivated() ) {
                     WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode = ") + nodeNameInScript + QString::fromUtf8(".createChild()") );
-                    WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setScriptName(\"") + QString::fromUtf8( (*it2)->getScriptName_mt_safe().c_str() ) + QString::fromUtf8("\")") );
-                    WRITE_INDENT(indentLevel); WRITE_STRING( QString::fromUtf8("lastNode.setLabel(\"") + QString::fromUtf8( (*it2)->getLabel_mt_safe().c_str() ) + QString::fromUtf8("\")") );
+                    WRITE_INDENT(indentLevel);
+                    WRITE_STRING(QString::fromUtf8("lastNode.setScriptName(\"") + QString::fromUtf8((*it2)->getScriptName_mt_safe().c_str()) + QString::fromUtf8("\")"));
                     exportAllNodeKnobs(indentLevel, *it2, ts);
                     WRITE_INDENT(indentLevel); WRITE_STRING( nodeNameInScript + QString::fromUtf8(".") + QString::fromUtf8( (*it2)->getScriptName_mt_safe().c_str() ) + QString::fromUtf8(" = lastNode") );
                     WRITE_INDENT(indentLevel); WRITE_STRING("del lastNode");

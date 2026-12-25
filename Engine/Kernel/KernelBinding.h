@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,8 +44,8 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A request to bind an @ reference. type comes from the prefix when typeExplicit is set,
- * otherwise from the language's table of well-known names, otherwise float. input is N for an
- * @opinputN_name reference and 0 otherwise.
+ * otherwise from KernelBinding::attributeType(), otherwise from the language's table of well-known
+ * names, otherwise float. input is N for an @opinputN_name reference and 0 otherwise.
  **/
 struct KernelAttributeRequest {
     std::string name;
@@ -85,7 +86,27 @@ public:
      **/
     virtual std::optional<KernelVariable> builtinVariable(std::string_view name) const = 0;
 
+    /**
+     * @brief The type of an attribute written without a type prefix, for a context whose data
+     * decides it; nothing leaves the choice to the language's table of well-known names.
+     **/
+    virtual std::optional<KernelType> attributeType(std::string_view /*name*/, std::int32_t /*input*/) const
+    {
+        return std::nullopt;
+    }
+
     virtual KernelBindResult bindAttribute(const KernelAttributeRequest& request) const = 0;
+
+    /**
+     * @brief Called once request has bound, with the attributes bound before it, so a context can
+     * refuse names that stand for the same data: each has registers of its own. A non-empty result
+     * is a compile error reported at the reference.
+     **/
+    virtual std::string checkAttributes(const KernelAttributeRequest& /*request*/,
+                                        std::span<const KernelAttributeRequest> /*bound*/) const
+    {
+        return std::string();
+    }
 
     /**
      * @brief Appends the overloads of the function name the context provides, if any. Overloads
@@ -102,6 +123,18 @@ public:
     virtual std::string checkLiteralArgument(const KernelFunctionSignature& /*function*/,
                                              std::size_t /*argument*/,
                                              const KernelLiteral& /*value*/) const
+    {
+        return std::string();
+    }
+
+    /**
+     * @brief Called once every literal argument of a context function call has passed
+     * checkLiteralArgument(), for what only their combination decides. arguments holds one entry
+     * per parameter, of type eVoid where the parameter is not constant. A non-empty result is a
+     * compile error reported at the call.
+     **/
+    virtual std::string checkCall(const KernelFunctionSignature& /*function*/,
+                                  std::span<const KernelLiteral> /*arguments*/) const
     {
         return std::string();
     }

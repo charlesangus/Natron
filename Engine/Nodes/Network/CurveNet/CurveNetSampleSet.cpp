@@ -274,6 +274,8 @@ CurveNetSampleSet::addCurve(CurveNetDescription&& description,
         problem = "curve '" + description.name + "' needs a finite frame rate above zero";
     } else if (!std::isfinite(description.defaultValue)) {
         problem = "curve '" + description.name + "' has a non-finite default value";
+    } else if (!std::isfinite(description.sampleStride) || (description.sampleStride < 1.) || (description.sampleStride != std::floor(description.sampleStride))) {
+        problem = "curve '" + description.name + "' needs a whole sample stride of at least 1";
     } else {
         for (std::size_t i = 0; i < description.samples.size(); ++i) {
             if (!std::isfinite(description.samples[i])) {
@@ -299,6 +301,8 @@ CurveNetSampleSet::addCurve(CurveNetDescription&& description,
     curve->_extendLeft = description.extendLeft;
     curve->_extendRight = description.extendRight;
     curve->_defaultValue = description.defaultValue;
+    curve->_unbounded = description.unbounded;
+    curve->_sampleStride = description.sampleStride;
     curve->_samples = std::move(description.samples);
 
     const std::vector<double>& samples = curve->_samples;

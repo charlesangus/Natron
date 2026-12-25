@@ -37,6 +37,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
@@ -470,7 +471,7 @@ private:
             }
         }
         // A curve node passes its input through while a group around it is disabled.
-        if (next.isWholeNetwork || dynamic_cast<const CurveNetNode*>(effect.get())) {
+        if (next.isWholeNetwork || dynamic_cast<const CurveNetCookable*>(effect.get())) {
             for (NodePtr group = enclosingGroup(*next.node); group; group = enclosingGroup(*group)) {
                 reach(group->getDisabledKnob(), -1);
             }

@@ -290,7 +290,8 @@ STMap::initializeKnobs()
     uvAlpha->setName(kSTMapParamUVAlpha);
     uvAlpha->setDefaultValue(true);
     uvAlpha->setHintToolTip(tr("When checked, the alpha of the layer Channel U reads from marks where the map holds a "
-                               "position: output pixels where it is 0 or less are black. A layer without alpha counts as "
+                               "position: output pixels where it is 0 or less are black. The alpha is the layer's A "
+                               "channel, or the fourth channel of any other 4-channel layer; a layer without one counts as "
                                "opaque. Outside the UV input's region of definition the alpha counts as opaque when the "
                                "UV input is black outside, and holds its nearest edge pixel when it stretches."));
     page->addKnob(uvAlpha);
@@ -424,10 +425,19 @@ STMap::uvAlphaChannel(const UVChannel& u,
 {
     const UVChannel& used = u.valid ? u : v;
     UVChannel alpha;
-    if (!used.valid || !used.layer.isColorLayer() || !ImageLayerDesc::colorStorageBits(used.layer).test(3)) {
+    if (!used.valid) {
         return alpha;
     }
-    alpha.channel = ImageLayerDesc::colorViewChannelIndex(ImageLayerDesc::colorViewForNComps(used.layer.getNumComponents()).getLayerID(), 3);
+    if (used.layer.isColorLayer()) {
+        if (!ImageLayerDesc::colorStorageBits(used.layer).test(3)) {
+            return alpha;
+        }
+        alpha.channel = ImageLayerDesc::colorViewChannelIndex(ImageLayerDesc::colorViewForNComps(used.layer.getNumComponents()).getLayerID(), 3);
+    } else if (used.layer.getNumComponents() == 4) {
+        alpha.channel = 3;
+    } else {
+        return alpha;
+    }
     alpha.layer = used.layer;
     alpha.valid = (alpha.channel >= 0) && (alpha.channel < used.layer.getNumComponents());
 

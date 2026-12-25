@@ -51,7 +51,8 @@ try:
 
     import guitest as gt
     import shader_graph_util as sgu
-    from curve_editor_rows import curve_rows, curves_text, select_row
+    from curve_editor_rows import curve_rows, curves_text, select_row, view as view_node, viewed_name
+    from curve_plot_util import plot_hue
     from guitest import check, report
 
     import faulthandler
@@ -127,28 +128,14 @@ try:
         if not (0 <= x < image.width() and 0 <= y < image.height()):
             return None
         colour = QColor(image.pixel(int(x), int(y)))
-        if colour.saturation() < 90 or colour.value() < 45:
+        # Curve colours share one OKLCH lightness, so the palest hues have an HSV saturation
+        # near 85, less where antialiased or dimmed; the grid and background are grey.
+        if colour.saturation() < 60 or colour.value() < 45:
             return None
         return colour.hue()
 
     def same_hue(a, b):
         return a is not None and abs((a - b + 180) % 360 - 180) <= HUE_TOLERANCE
-
-    def plot_hue(image):
-        """The hue found in the most columns: a plot spans the image, a marker only a few columns."""
-        columns = {}
-        for x in range(0, image.width(), 4):
-            seen = set()
-            for y in range(image.height()):
-                hue = hue_at(image, x, y)
-                if hue is not None:
-                    seen.add(hue // 10)
-            for bucket in seen:
-                columns[bucket] = columns.get(bucket, 0) + 1
-        if not columns:
-            return None
-        best = max(columns, key=columns.get)
-        return best * 10 + 5 if columns[best] >= image.width() / 4 / 3 else None
 
     def misses(image, view, hue, value_at, frames=FRAMES):
         if hue is None:
@@ -181,10 +168,16 @@ try:
         """The Wave node's sine, bias, offset, decay and ramp at their defaults: period in seconds."""
         return lambda frame: amplitude * math.sin(2.0 * math.pi * (frame / FPS / period + phase))
 
+    def select(node, row):
+        """Views node in the network and makes row the only selected row once it is shown. A
+        generator; returns whether it is."""
+        view_node(node)
+        return (yield ("until", lambda: select_row(node, row), WAIT_S))
+
     def show(node, row, value_at, first, last, frames=FRAMES):
         """Frames row's plot and waits for it to be drawn at value_at at each of frames. Returns
         (drawn, view, the control: a plot shifted by a tenth of the height is told apart)."""
-        selected = select_row(node, row)
+        selected = yield from select(node, row)
         view = sample_view(value_at, first, last)
 
         def framed():
@@ -314,8 +307,10 @@ try:
         check(open_panel(S.network, S.wave), "opened Wave's panel")
         check(open_panel(S.network, S.noise, only=False), "opened Noise's panel")
         check(make_curve_editor_current(), "brought the curve editor to the front")
+        view_node(S.wave)
         ok = yield ("until", lambda: curve_rows(S.wave) == ["wave"], WAIT_S)
         check(ok, "Wave shows one curve row (%r)" % (curve_rows(S.wave),))
+        view_node(S.noise)
         ok = yield ("until", lambda: sorted(curve_rows(S.noise) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "Noise shows its own curve and the wave it passes on (%r)" % (curve_rows(S.noise),))
 
@@ -324,7 +319,7 @@ try:
         check(control, "the check tells a shifted plot apart")
         ok, _view, _control, missed = yield from show(S.noise, "wave", wave(), FIRST, LAST)
         check(ok, "Noise passes the wave on unchanged (missed %r)" % (missed,))
-        check(select_row(S.noise, "noise"), "selected the noise's row")
+        check((yield from select(S.noise, "noise")), "selected the noise's row")
         press_frame_selected()
         ok = yield ("until", lambda: plot_hue(grab_plot()) is not None, WAIT_S)
         check(ok, "the noise is drawn")
@@ -335,7 +330,7 @@ try:
     def state_edits():
         gt.section("edits")
         unit = View(FIRST, LAST, -1.0, 1.0)
-        check(select_row(S.wave, "wave"), "selected the wave's row")
+        check((yield from select(S.wave, "wave")), "selected the wave's row")
         press_frame_selected()
         ok = yield ("until", lambda: draws(unit, wave()), WAIT_S)
         check(ok, "the plot is in the unit view before the edits")
@@ -351,11 +346,13 @@ try:
         ok = yield ("until", lambda: draws(unit, wave(S.amplitude, S.period)), WAIT_S)
         check(ok, "a period edit redraws the plot at the new period")
 
-        check(select_row(S.noise, "wave"), "selected the wave's row under Noise")
-        ok = yield ("until", lambda: draws(unit, wave(S.amplitude, S.period)), WAIT_S)
+        check((yield from select(S.noise, "wave")), "selected the wave's row under Noise")
+        press_frame_selected()
+        edited = sample_view(wave(S.amplitude, S.period), FIRST, LAST)
+        ok = yield ("until", lambda: draws(edited, wave(S.amplitude, S.period)), WAIT_S)
         check(ok, "Noise's copy of the wave follows the edit of the node above it")
 
-        check(select_row(S.noise, "noise"), "selected the noise's row")
+        check((yield from select(S.noise, "noise")), "selected the noise's row")
         press_frame_selected()
         ok = yield ("until", lambda: plot_hue(grab_plot()) is not None, WAIT_S)
         gt.require(ok, "the noise is drawn")
@@ -392,6 +389,7 @@ try:
         check(open_panel(S.network, S.fetch), "opened Fetch Knob's panel")
         check(make_curve_editor_current(), "brought the curve editor to the front")
         names = sorted(row for row, _n, _d in FETCHED)
+        view_node(S.fetch)
         ok = yield ("until", lambda: sorted(curve_rows(S.fetch) or []) == names, WAIT_S)
         check(ok, "Fetch Knob shows a row per fetched dimension (%r)" % (curve_rows(S.fetch),))
         check(not gt.node_error(S.fetch), "Fetch Knob has no error (%r)" % gt.node_error(S.fetch))
@@ -399,7 +397,7 @@ try:
 
         # The new key stays inside the framed view, so the plot is compared in the same view.
         rotate = S.transform.getParam("rotate")
-        check(select_row(S.fetch, "rotate"), "selected the rotate row")
+        check((yield from select(S.fetch, "rotate")), "selected the rotate row")
         press_frame_selected()
         view = sample_view(fetched_value("rotate", 0), FIRST, LAST)
         rotate.setValueAtTime(10.0, 10, 0)
@@ -412,6 +410,7 @@ try:
         gt.section("cycle")
         check(open_panel(S.network, S.fetch), "opened Fetch Knob's panel")
         check(make_curve_editor_current(), "brought the curve editor to the front")
+        view_node(S.fetch)
         ok = yield ("until", lambda: len(curve_rows(S.fetch) or []) == len(FETCHED), WAIT_S)
         check(ok, "Fetch Knob shows its rows before the cycle")
         rotate = S.transform.getParam("rotate")
@@ -432,6 +431,7 @@ try:
         check(ok, "the error clears once the expression is removed (%r)" % gt.node_error(S.fetch))
         ok = yield ("until", lambda: not curves_text(S.fetch).count("cycle"), WAIT_S)
         check(ok, "the Curves row clears with it (%r)" % curves_text(S.fetch))
+        view_node(S.fetch)
         ok = yield ("until", lambda: len(curve_rows(S.fetch) or []) == len(FETCHED), WAIT_S)
         check(ok, "every row is back (%r)" % (curve_rows(S.fetch),))
         ok, _view, _control, missed = yield from show(S.fetch, "rotate", fetched_value("rotate", 0), FIRST, LAST)
@@ -522,11 +522,15 @@ try:
         check(hashes_after == hashes_before, "the content hashes are the same after reload (%r, was %r)" %
               (hashes_after, hashes_before))
 
+        check(viewed_name(S.network) == S.wave.getScriptName(),
+              "the network views Wave again after reload (%r)" % viewed_name(S.network))
         check(open_panel(S.network, S.wave), "opened Wave's panel")
         check(open_panel(S.network, S.noise, only=False), "opened Noise's panel")
         check(make_curve_editor_current(), "brought the curve editor to the front")
+        view_node(S.wave)
         ok = yield ("until", lambda: curve_rows(S.wave) == ["wave"], WAIT_S)
         check(ok, "Wave shows its curve after reload (%r)" % (curve_rows(S.wave),))
+        view_node(S.noise)
         ok = yield ("until", lambda: sorted(curve_rows(S.noise) or []) == ["noise", "wave"], WAIT_S)
         check(ok, "Noise shows its curves after reload (%r)" % (curve_rows(S.noise),))
         value_at = wave(S.amplitude, S.period)
@@ -535,6 +539,7 @@ try:
         check(open_panel(S.network, S.fetch), "opened Fetch Knob's panel")
         check(make_curve_editor_current(), "brought the curve editor to the front")
         names = sorted(row for row, _n, _d in FETCHED)
+        view_node(S.fetch)
         ok = yield ("until", lambda: sorted(curve_rows(S.fetch) or []) == names, WAIT_S)
         check(ok, "Fetch Knob shows its rows after reload (%r)" % (curve_rows(S.fetch),))
         yield from check_fetch_rows("reload", FIRST, LONG_LAST)

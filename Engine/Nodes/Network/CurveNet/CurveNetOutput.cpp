@@ -105,11 +105,13 @@ CurveNetOutput::cook(const CurveNetCookContext& context,
         curve.name = from.name();
         curve.startFrame = from.startFrame();
         curve.sampleRate = from.sampleRate();
+        curve.sampleStride = from.sampleStride();
         curve.fps = from.fps();
         curve.interpolation = from.interpolation();
         curve.extendLeft = from.extendLeft();
         curve.extendRight = from.extendRight();
         curve.defaultValue = from.defaultValue();
+        curve.unbounded = from.isUnbounded();
         curve.samples.reserve(samples.size());
         for (std::size_t first = 0; first < samples.size(); first += kCurveNetCookCancelInterval) {
             if (context.isCancelled()) {

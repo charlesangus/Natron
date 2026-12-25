@@ -90,6 +90,13 @@ struct CurveNetDescription {
     CurveNetExtend extendLeft = CurveNetExtend::Hold;
     CurveNetExtend extendRight = CurveNetExtend::Hold;
     double defaultValue = 0.;
+    /// The curve has no ends of its own: it holds the frames a cook asked for, and where a rule
+    /// needs the curve's interval it takes its nominal range, the project range.
+    bool unbounded = false;
+
+    /// How many samples of the curve's own rate each sample stands for: above 1 for the strided
+    /// cook of a wide view (CurveNetCookSettings::sampleStride). A whole number, at least 1.
+    double sampleStride = 1.;
 
     /// Finite values only; an empty curve is valid.
     std::vector<double> samples;
@@ -123,6 +130,12 @@ public:
         CurveNetExtend extendLeft() const { return _extendLeft; }
         CurveNetExtend extendRight() const { return _extendRight; }
         double defaultValue() const { return _defaultValue; }
+        bool isUnbounded() const { return _unbounded; }
+        double sampleStride() const { return _sampleStride; }
+
+        /// The rate the curve's samples were taken from, which a count of samples a user gives
+        /// is in: sampleRate() for any curve but a strided one.
+        double nativeSampleRate() const { return _sampleRate * _sampleStride; }
         std::size_t sampleCount() const { return _samples.size(); }
         const std::vector<double>& samples() const { return _samples; }
 
@@ -168,6 +181,8 @@ public:
         CurveNetExtend _extendLeft = CurveNetExtend::Hold;
         CurveNetExtend _extendRight = CurveNetExtend::Hold;
         double _defaultValue = 0.;
+        bool _unbounded = false;
+        double _sampleStride = 1.;
         std::vector<double> _samples;
 
         /// Level k holds a (min, max) pair per block of 32^(k+1) samples, the last block possibly

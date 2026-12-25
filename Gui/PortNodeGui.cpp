@@ -37,9 +37,11 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QGraphicsItem>
+#include <QImage>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmapCache>
 #include <QPolygonF>
 #include <QStringList>
 #include <QTextCharFormat>
@@ -57,6 +59,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Plugin.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
@@ -64,6 +67,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/PortListLayout.h"
+#include "Gui/ThemedIcon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -94,6 +98,13 @@ double
 textPadding()
 {
     return TO_DPIX(6);
+}
+
+// The space kept between the plug-in icon and the header's edges.
+double
+titleIconPadding()
+{
+    return TO_DPIY(3);
 }
 
 double
@@ -849,6 +860,11 @@ PortNodeGui::createGui()
     _label->hide();
     refreshLabel();
 
+    // Connected after NodeGui's own handler, which redraws the icon in the plain theme colour, so the title tint wins.
+    ThemedIcon::connectThemeChanged(this, [this]() {
+        refreshTitle();
+    });
+
     NodePtr node = getNode();
     if (node) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int inputNb) {
@@ -920,6 +936,14 @@ void
 PortNodeGui::nameItemTextChanged()
 {
     refreshLabel();
+    NodePtr node = getNode();
+    const QString nodeName = node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString();
+    for (PortItem* item : _portItems) {
+        item->setData(kPortItemDataNode, nodeName);
+    }
+    for (PortGroupItem* item : _groupItems) {
+        item->setData(kPortItemDataNode, nodeName);
+    }
 }
 
 void
@@ -1586,6 +1610,7 @@ PortNodeGui::rebuildPortItems()
             item->setData(kPortItemDataSide, side ? outputSide : inputSide);
             item->setData(kPortItemDataName, QString::fromUtf8(row.name.c_str()));
             item->setData(kPortItemDataNode, nodeName);
+            item->setData(kPortItemDataDotRadius, PortListLayout::portRadius());
             item->setToolTip(row.label);
             item->setVisible(row.drawn);
             _portItems.push_back(item);
@@ -1753,7 +1778,9 @@ PortNodeGui::computeSize(int* w,
 
     // A long name widens the node up to the widest a node gets, then is elided.
     const double button = portLayout()->getNetworkNode() ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button;
+    const double iconSide = titleIconSide();
+    const double icon = (iconSide > 0.) ? (iconSide + textPadding() / 2.) : 0.;
+    const double titleWidth = QFontMetricsF(textFont()).horizontalAdvance(getTitleText()) + 2 * textPadding() + button + icon;
     width = std::max(width, std::min(titleWidth, (double)TO_DPIX(NODE_MAX_WIDTH)));
     width = std::max(width, (double)TO_DPIX(NODE_WIDTH) * 1.5);
 
@@ -1804,6 +1831,9 @@ PortNodeGui::applyBrush(const QBrush& brush)
 {
     NodeGui::applyBrush(brush);
     _headerColor = brush.color();
+    if (_title) {
+        refreshTitle();
+    }
     if (_body) {
         _body->update();
     }
@@ -1829,11 +1859,78 @@ PortNodeGui::refreshTitle()
     const QRectF body = bodyRect();
     // The fold button takes the header's right end.
     const double button = (_foldButton && _foldButton->isVisible()) ? (PortListLayout::headerHeight() - stripeHeight()) : 0.;
-    const QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
+    QRectF header(body.left() + textPadding(), body.top() + stripeHeight(), std::max(0., body.width() - 2 * textPadding() - button), getHeaderHeight() - stripeHeight());
     NodePtr node = getNode();
+    placeTitleIcon(&header);
     const MissingPluginNode* placeholder = node ? dynamic_cast<const MissingPluginNode*>(node->getEffectInstance().get()) : 0;
     _title->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
     _title->setContent(header, getTitleText(), placeholder ? placeholder->getMissingSummary() : QString());
+}
+
+double
+PortNodeGui::titleIconSide() const
+{
+    const NodeGraphPixmapItem* icon = getPluginIconItem();
+    if (!icon || icon->pixmap().isNull()) {
+        return 0.;
+    }
+
+    return std::max(0., PortListLayout::headerHeight() - stripeHeight() - 2 * titleIconPadding());
+}
+
+void
+PortNodeGui::placeTitleIcon(QRectF* header)
+{
+    // The icon sits in the header here, so the full-height strip a main graph node frames it
+    // with has no place on the tile.
+    if (QGraphicsRectItem* frame = getPluginIconFrame()) {
+        frame->hide();
+    }
+    NodeGraphPixmapItem* icon = getPluginIconItem();
+    if (!icon) {
+        return;
+    }
+    NodePtr node = getNode();
+    icon->setData(kPortItemDataSide, QString::fromUtf8(kPortNodeIconSide));
+    icon->setData(kPortItemDataNode, node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString());
+    const double side = titleIconSide();
+    const double gap = textPadding() / 2.;
+    // A header too narrow for the icon and as much again of the name goes without the icon.
+    const bool fits = (side > 0.) && (header->width() - side - gap >= side);
+    icon->setVisible(fits);
+    if (!fits) {
+        return;
+    }
+    // The name's colour, so the icon reads as clearly as the name on any header, selected or not.
+    const QString iconPath = (node && node->getPlugin()) ? node->getPlugin()->getIconFilePath() : QString();
+    if (ThemedIcon::isSvgPath(iconPath)) {
+        icon->setPixmap(ThemedIcon::cachedPixmap(iconPath, std::max(1, qRound(side)), getTitleTextColor(), qApp->devicePixelRatio()));
+    } else if (!iconPath.isEmpty()) {
+        const int logicalSize = std::max(1, qRound(side));
+        const QColor color = getTitleTextColor();
+        const double dpr = qApp->devicePixelRatio();
+        const QString key = QString::fromUtf8("tint:") + ThemedIcon::pixmapCacheKey(iconPath, logicalSize, color, dpr);
+        QPixmap pix;
+        if (!QPixmapCache::find(key, &pix)) {
+            pix = ThemedIcon::tintPixmap(QImage(iconPath), logicalSize, color, dpr);
+            if (!pix.isNull()) {
+                QPixmapCache::insert(key, pix);
+            }
+        }
+        if (!pix.isNull()) {
+            icon->setPixmap(pix);
+        }
+    }
+    const QRectF natural = icon->boundingRect();
+    const double scale = side / std::max(natural.width(), natural.height());
+    icon->setTransformationMode(Qt::SmoothTransformation);
+    icon->setScale(scale);
+    // Centred on the name's line, which stays the first line when a missing plug-in's caption
+    // makes the header taller.
+    const double lineHeight = PortListLayout::headerHeight() - stripeHeight();
+    icon->setPos(header->left() + (side - natural.width() * scale) / 2. - natural.left() * scale,
+                 header->top() + (lineHeight - natural.height() * scale) / 2. - natural.top() * scale);
+    header->setLeft(header->left() + side + gap);
 }
 
 void

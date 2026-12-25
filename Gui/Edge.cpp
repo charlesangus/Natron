@@ -55,6 +55,7 @@
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/PortListLayout.h"
+#include "Gui/RadialLayout.h"
 
 #ifndef M_PI
 #define M_PI        3.14159265358979323846264338327950288   /* pi             */
@@ -154,7 +155,14 @@ struct EdgePrivate
     QColor kindTint;
     QPointF middlePoint; //updated only when dest && source are valid
     bool isPipe;
+    // A pipe between two port lists, coloured by the type classes of its ports and without bend point.
+    bool pipeTyped;
+    // The pipe follows a carried end and stands for the connection it would make, so it has no
+    // bend point yet.
+    bool pipeCarried;
     QPainterPath pipe;
+    mutable QList<QPolygonF> pipePolygons;
+    mutable bool pipePolygonsValid;
     QColor pipeSourceColor;
     QColor pipeDestColor;
     // The two ends' type classes differ, so the pipe fades from one colour to the other.
@@ -201,7 +209,11 @@ struct EdgePrivate
         , kindTint()
         , middlePoint()
         , isPipe(false)
+        , pipeTyped(false)
+        , pipeCarried(false)
         , pipe()
+        , pipePolygons()
+        , pipePolygonsValid(false)
         , pipeSourceColor()
         , pipeDestColor()
         , pipeConverts(false)
@@ -407,7 +419,7 @@ Edge::selectionColorWithAlpha(int alpha)
 bool
 Edge::isBendPointVisible() const
 {
-    return _imp->paintBendPoint && !_imp->isPipe;
+    return _imp->paintBendPoint && !_imp->pipeTyped && !_imp->pipeCarried;
 }
 
 bool
@@ -420,6 +432,23 @@ QPainterPath
 Edge::getPipePath() const
 {
     return _imp->isPipe ? _imp->pipe : QPainterPath();
+}
+
+const QList<QPolygonF>&
+Edge::getPipePolygons() const
+{
+    if (!_imp->pipePolygonsValid) {
+        _imp->pipePolygons = _imp->isPipe ? _imp->pipe.toSubpathPolygons() : QList<QPolygonF>();
+        _imp->pipePolygonsValid = true;
+    }
+
+    return _imp->pipePolygons;
+}
+
+QPointF
+Edge::getBendPoint() const
+{
+    return _imp->middlePoint;
 }
 
 bool
@@ -471,7 +500,13 @@ Edge::computeVisibility() const
         return false;
     }
 
-    if (!_imp->isOutputEdge && !_imp->source.lock() && dynamic_cast<PortListLayout*>(dst->getConnectorLayout())) {
+    if (!_imp->isOutputEdge && dst->isConnectorCarried(_imp->inputNb) && dst->getNode()->isInputVisible(_imp->inputNb)) {
+        return true;
+    }
+    if (!_imp->isOutputEdge && !_imp->source.lock() && !dst->getConnectorLayout()->drawsDanglingEdges()) {
+        return false;
+    }
+    if (!_imp->isOutputEdge && !dst->getConnectorLayout()->showsInput(_imp->inputNb)) {
         return false;
     }
 
@@ -632,12 +667,174 @@ makeEdges(const QRectF & bbox,
                              topLeft.y() ) );
 }
 
+static QRectF
+bendPointRect(const QPointF& centre)
+{
+    return QRectF(centre.x() - 5, centre.y() - 5, 10, 10);
+}
+
 static QColor
 pipeColor(PortTypeClass typeClass)
 {
     const PortColor color = portTypeColor(typeClass);
 
     return QColor(color.r, color.g, color.b);
+}
+
+static QPointF
+unitVector(const QPointF& v)
+{
+    const double length = std::sqrt(v.x() * v.x() + v.y() * v.y());
+
+    return (length > 0.) ? (v / length) : QPointF();
+}
+
+// Where a ray from the centre of rect along the unit direction dir leaves it.
+static QPointF
+rectExit(const QRectF& rect,
+         const QPointF& dir)
+{
+    double t = std::numeric_limits<double>::infinity();
+
+    if (dir.x() != 0.) {
+        t = std::min(t, rect.width() / 2. / std::abs(dir.x()));
+    }
+    if (dir.y() != 0.) {
+        t = std::min(t, rect.height() / 2. / std::abs(dir.y()));
+    }
+
+    return rect.center() + dir * (std::isfinite(t) ? t : 0.);
+}
+
+// Where the straight pipes a classic node feeds leave it: the nub in the Nub output style, else the
+// node's centre.
+static QPointF
+classicLeavePoint(const NodeGuiPtr& node,
+                  const ConnectorAnchor& outputAnchor)
+{
+    const bool nub = (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub) && !dynamic_cast<DotGui*>(node.get()) && node->getConnectorLayout()->hasOutputEdge();
+
+    return nub ? QPointF(outputAnchor.outline.center().x(), outputAnchor.outline.bottom()) : outputAnchor.point;
+}
+
+/**
+ * @brief The direction pipes run through a Dot, from its input towards its outputs, so that the
+ * curves meeting at the Dot join without a kink. A straight pipe on one side fixes the direction to
+ * its own, which the curves on the other side continue. False when the Dot has no connection.
+ **/
+static bool
+dotThroughDirection(const NodeGuiPtr& dot,
+                    const QGraphicsItem* space,
+                    QPointF* dir)
+{
+    const QPointF centre = dot->getConnectorLayout()->outputAnchor(std::string(), space).point;
+    bool hasUp = false;
+    bool upStraight = false;
+    QPointF up;
+    Edge* input = dot->getInputArrow(0);
+    NodeGuiPtr upstream = input ? input->getSource() : NodeGuiPtr();
+
+    if (upstream) {
+        const ConnectorAnchor anchor = upstream->getConnectorLayout()->outputAnchor(std::string(), space);
+        upStraight = upstream->usesRadialLayout();
+        up = upStraight ? classicLeavePoint(upstream, anchor) : anchor.point;
+        hasUp = true;
+    }
+
+    QPointF downSum;
+    int downCount = 0;
+    bool allDownStraight = true;
+    NodePtr node = dot->getNode();
+    const NodesWList outputs = node ? node->getGuiOutputs() : NodesWList();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        NodeGuiIPtr outputGuiI = output ? output->getNodeGui() : NodeGuiIPtr();
+        NodeGui* outputGui = dynamic_cast<NodeGui*>(outputGuiI.get());
+        if (!outputGui) {
+            continue;
+        }
+        const std::vector<Edge*>& edges = outputGui->getInputsArrows();
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            if (!edges[i] || (edges[i]->getSource() != dot)) {
+                continue;
+            }
+            downSum += outputGui->getConnectorLayout()->inputAnchor((int)i, space).point;
+            ++downCount;
+            if (!dynamic_cast<RadialLayout*>(outputGui->getConnectorLayout())) {
+                allDownStraight = false;
+            }
+        }
+    }
+    const QPointF down = (downCount > 0) ? (downSum / downCount) : QPointF();
+
+    QPointF d;
+    if (hasUp && (upStraight || (downCount == 0))) {
+        d = centre - up;
+    } else if ((downCount > 0) && (allDownStraight || !hasUp)) {
+        d = down - centre;
+    } else if (hasUp && (downCount > 0)) {
+        d = down - up;
+    }
+    *dir = unitVector(d);
+
+    return !dir->isNull();
+}
+
+/**
+ * @brief Where a pipe meets a classic node and the direction it leaves the node in. The pipe
+ * leaves along the radial direction towards far, from the outline, or from the nub in the Nub
+ * output style. Through a Dot, a curve follows the Dot's through direction instead.
+ **/
+static void
+layClassicPipeEnd(const NodeGuiPtr& node,
+                  const ConnectorAnchor& anchor,
+                  bool isSource,
+                  const QPointF& far,
+                  bool bezier,
+                  const QGraphicsItem* space,
+                  QPointF* point,
+                  QPointF* tangent)
+{
+    const bool isDot = dynamic_cast<DotGui*>(node.get()) != 0;
+    QPointF through;
+
+    if (isDot && bezier && dotThroughDirection(node, space, &through)) {
+        *tangent = isSource ? through : -through;
+        *point = anchor.point + *tangent * (anchor.outline.width() / 2.);
+
+        return;
+    }
+    if (isSource) {
+        const QPointF leave = classicLeavePoint(node, anchor);
+        if (leave != anchor.point) {
+            *tangent = unitVector(far - leave);
+            *point = leave;
+
+            return;
+        }
+    }
+    *tangent = unitVector(far - anchor.point);
+    if (tangent->isNull()) {
+        *tangent = isSource ? QPointF(0., 1.) : QPointF(0., -1.);
+    }
+    *point = isDot ? (anchor.point + *tangent * (anchor.outline.width() / 2.)) : rectExit(anchor.outline, *tangent);
+}
+
+// The curve of a bezier pipe from start to end, leaving and entering along the tangents, each
+// pointing from its end towards the other's side.
+static void
+appendPipeCurve(QPainterPath* path,
+                const QPointF& start,
+                const QPointF& startTangent,
+                const QPointF& end,
+                const QPointF& endTangent)
+{
+    const QPointF chord = end - start;
+    const double minReach = TO_DPIX(40);
+    const double startReach = std::max(std::abs(QPointF::dotProduct(chord, startTangent)) / 2., minReach);
+    const double endReach = std::max(std::abs(QPointF::dotProduct(chord, endTangent)) / 2., minReach);
+
+    path->cubicTo(start + startTangent * startReach, end + endTangent * endReach, end);
 }
 
 bool
@@ -647,54 +844,152 @@ Edge::buildPipe(const NodeGuiPtr& source,
     if (!source || !dest || _imp->isOutputEdge) {
         return false;
     }
-    PortListLayout* sourceLayout = dynamic_cast<PortListLayout*>(source->getConnectorLayout());
-    PortListLayout* destLayout = dynamic_cast<PortListLayout*>(dest->getConnectorLayout());
-    if (!sourceLayout || !destLayout) {
+    ConnectorLayout* sourceLayout = source->getConnectorLayout();
+    ConnectorLayout* destLayout = dest->getConnectorLayout();
+    const bool sourceClassic = dynamic_cast<RadialLayout*>(sourceLayout) != 0;
+    const bool destClassic = dynamic_cast<RadialLayout*>(destLayout) != 0;
+    if (sourceClassic && destClassic) {
         return false;
     }
+    PortListLayout* sourcePorts = dynamic_cast<PortListLayout*>(sourceLayout);
+    PortListLayout* destPorts = dynamic_cast<PortListLayout*>(destLayout);
+    const bool typed = sourcePorts && destPorts;
+    const bool bezier = appPTR->getCurrentSettings()->getPipeShape() == Settings::ePipeShapeBezier;
+    const double sc = scale();
 
-    const std::string outputName = destLayout->outputNameForInput(_imp->inputNb);
-    const ConnectorAnchor sourceAnchor = sourceLayout->outputAnchor(outputName, this);
+    const NetworkPorts* sourceNetwork = typed ? sourcePorts->getNetworkPorts() : NULL;
+    const NetworkPorts* destNetwork = typed ? destPorts->getNetworkPorts() : NULL;
+    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
+    const bool wholeNode = input && input->wholeNode;
+    const std::string outputName = typed ? destPorts->outputNameForInput(_imp->inputNb) : std::string();
+    const ConnectorAnchor sourceAnchor = wholeNode ? sourcePorts->bodyAnchor(this) : sourceLayout->outputAnchor(outputName, this);
     const ConnectorAnchor destAnchor = destLayout->inputAnchor(_imp->inputNb, this);
-    const QPointF start = sourceAnchor.point;
-    const QPointF end = destAnchor.point;
-    const double reach = std::max(std::abs(end.x() - start.x()) / 2., (double)TO_DPIX(40));
+    QPointF start = sourceAnchor.point;
+    QPointF startTangent = sourceAnchor.tangent;
+    QPointF end = destAnchor.point;
+    QPointF endTangent = destAnchor.tangent;
+    if (sourceClassic) {
+        layClassicPipeEnd(source, sourceAnchor, true, destAnchor.point, bezier, this, &start, &startTangent);
+    }
+    if (destClassic) {
+        layClassicPipeEnd(dest, destAnchor, false, sourceAnchor.point, bezier, this, &end, &endTangent);
+    }
+
+    // A classic node is entered through an arrowhead, as its straight pipes are; the curve stops at
+    // the head's base so that its width and cap do not blunt the tip.
+    QPolygonF head;
+    QPointF curveEnd = end;
+    if (destClassic) {
+        if (!bezier) {
+            endTangent = unitVector(start - end);
+        }
+        const QPointF tip = end + endTangent * (ARROW_OFFSET * sc);
+        layArrowHead(tip, std::atan2(endTangent.y(), endTangent.x()), pen().widthF(), sc, &head);
+        curveEnd = (head[1] + head[2]) / 2.;
+    }
 
     prepareGeometryChange();
     QPainterPath path(start);
-    path.cubicTo(start + sourceAnchor.tangent * reach, end + destAnchor.tangent * reach, end);
+    if (bezier) {
+        appendPipeCurve(&path, start, startTangent, curveEnd, endTangent);
+    } else {
+        path.lineTo(curveEnd);
+    }
     _imp->pipe = path;
+    _imp->pipePolygonsValid = false;
     _imp->isPipe = true;
+    _imp->pipeCarried = false;
+    _imp->pipeTyped = typed;
     setLine(QLineF(end, start));
     _imp->middlePoint = _imp->pipe.pointAtPercent(0.5);
-    _imp->arrowHead.clear();
-    _imp->paintBendPoint = false;
-    _imp->bendPointHiddenAutomatically = false;
+    _imp->arrowHead = head;
     _imp->nubRect = QRectF();
     _imp->ringRect = QRectF();
+    if (typed) {
+        _imp->paintBendPoint = false;
+        _imp->bendPointHiddenAutomatically = false;
+    } else {
+        // As on straight pipes, a short pipe hides its bend point.
+        const double visibleLength = _imp->pipe.length();
+        if ((visibleLength < 50) && _imp->paintBendPoint) {
+            _imp->paintBendPoint = false;
+            _imp->bendPointHiddenAutomatically = true;
+        } else if ((visibleLength >= 50) && _imp->bendPointHiddenAutomatically) {
+            _imp->bendPointHiddenAutomatically = false;
+            _imp->paintBendPoint = true;
+        }
+    }
     if (_imp->label) {
         _imp->label->hide();
         _imp->enoughSpaceToShowLabel = false;
     }
 
-    const NetworkPorts* sourceNetwork = sourceLayout->getNetworkPorts();
-    const NetworkPorts* destNetwork = destLayout->getNetworkPorts();
-    const OutputPortDescriptor* output = sourceNetwork ? sourceNetwork->findOutput(outputName) : NULL;
-    if (!output && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
-        output = &sourceNetwork->getOutputPorts().front();
+    PortTypeClass sourceClass = PortTypeClass::Custom;
+    PortTypeClass destClass = PortTypeClass::Custom;
+    const OutputPortDescriptor* output = NULL;
+    if (typed) {
+        output = (sourceNetwork && !wholeNode) ? sourceNetwork->findOutput(outputName) : NULL;
+        if (!output && !wholeNode && sourceNetwork && !sourceNetwork->getOutputPorts().empty()) {
+            output = &sourceNetwork->getOutputPorts().front();
+        }
+        destClass = input ? input->typeClass : (output ? output->typeClass : PortTypeClass::Custom);
+        // A whole-node pipe reads no output, so it converts nothing and takes its input's colour.
+        sourceClass = output ? output->typeClass : (wholeNode ? destClass : PortTypeClass::Custom);
     }
-    const std::optional<PortDescriptor> input = destNetwork ? destNetwork->getInputPortDescriptor(_imp->inputNb) : std::optional<PortDescriptor>();
-    const PortTypeClass sourceClass = output ? output->typeClass : PortTypeClass::Custom;
-    const PortTypeClass destClass = input ? input->typeClass : sourceClass;
     _imp->pipeSourceColor = pipeColor(sourceClass);
     _imp->pipeDestColor = pipeColor(destClass);
-    _imp->pipeConverts = (sourceClass != destClass);
+    _imp->pipeConverts = typed && (sourceClass != destClass);
     _imp->pipeArray = output ? output->array : false;
 
     reportGeometryToGraph(this);
 
     return true;
 } // Edge::buildPipe
+
+void
+Edge::relayDotNeighbourPipes()
+{
+    static bool relaying = false;
+
+    if (relaying || _imp->isOutputEdge) {
+        return;
+    }
+    NodeGuiPtr source = _imp->source.lock();
+    NodeGuiPtr dest = _imp->dest.lock();
+    std::vector<Edge*> neighbours;
+
+    if (source && dynamic_cast<DotGui*>(source.get())) {
+        Edge* input = source->getInputArrow(0);
+        if (input && (input != this) && input->isPipe()) {
+            neighbours.push_back(input);
+        }
+    }
+    if (dest && (_imp->inputNb == 0) && dynamic_cast<DotGui*>(dest.get())) {
+        NodePtr node = dest->getNode();
+        const NodesWList outputs = node ? node->getGuiOutputs() : NodesWList();
+        for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+            NodePtr output = it->lock();
+            NodeGuiIPtr outputGuiI = output ? output->getNodeGui() : NodeGuiIPtr();
+            NodeGui* outputGui = dynamic_cast<NodeGui*>(outputGuiI.get());
+            if (!outputGui) {
+                continue;
+            }
+            const std::vector<Edge*>& edges = outputGui->getInputsArrows();
+            for (std::size_t i = 0; i < edges.size(); ++i) {
+                if (edges[i] && (edges[i] != this) && (edges[i]->getSource() == dest) && edges[i]->isPipe()) {
+                    neighbours.push_back(edges[i]);
+                }
+            }
+        }
+    }
+    // A Dot's through direction depends on the pipes on both of its sides, so the curves on the far
+    // side follow this one; one level is enough, since theirs depend on nothing past the Dot.
+    relaying = true;
+    for (std::size_t i = 0; i < neighbours.size(); ++i) {
+        neighbours[i]->initLineNow();
+    }
+    relaying = false;
+}
 
 void
 Edge::dropPipe()
@@ -704,7 +999,10 @@ Edge::dropPipe()
     }
     prepareGeometryChange();
     _imp->isPipe = false;
+    _imp->pipeCarried = false;
+    _imp->pipeTyped = false;
     _imp->pipe = QPainterPath();
+    _imp->pipePolygonsValid = false;
 }
 
 void
@@ -716,6 +1014,18 @@ Edge::initLine()
         return;
     }
     initLineNow();
+}
+
+// A node refresh lays the carried pipe out as if it were at rest; its free end goes back to the
+// cursor at once rather than at the next mouse move.
+static void
+keepCarriedPipeAtCursor(const NodeGuiPtr& owner,
+                        int inputNb)
+{
+    NodeGraph* graph = (owner && owner->isConnectorCarried(inputNb)) ? owner->getDagGui() : NULL;
+    if (graph) {
+        graph->dragPickedUpArrowToCursor();
+    }
 }
 
 void
@@ -731,13 +1041,18 @@ Edge::initLineNow()
     }
 
     if (buildPipe(source, dest)) {
+        if ((_imp->inputNb == 0) && dynamic_cast<DotGui*>(dest.get())) {
+            Edge* output = dest->getOutputArrow();
+            if (output && output->isDotRing()) {
+                output->initLineNow();
+            }
+        }
+        relayDotNeighbourPipes();
+        keepCarriedPipeAtCursor(dest, _imp->inputNb);
+
         return;
     }
-    if (_imp->isPipe) {
-        prepareGeometryChange();
-        _imp->isPipe = false;
-        _imp->pipe = QPainterPath();
-    }
+    dropPipe();
 
     double sc = scale();
     ConnectorAnchor sourceAnchor;
@@ -773,7 +1088,9 @@ Edge::initLineNow()
     // In the Nub style a node's pipes all leave from the nub's centre, the middle of its bottom
     // edge. A Dot's pipes leave from its centre in any direction, as in the other styles. A node
     // whose outputs are ports has no nub: its pipes leave from the port.
-    const bool fromNub = source && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
+    // Only a classic node has a nub; the others' output stubs point along their connector.
+    const bool classicSource = source && source->usesRadialLayout();
+    const bool fromNub = classicSource && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
     const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
 
     if (dest) {
@@ -805,6 +1122,8 @@ Edge::initLineNow()
             }
             ringRect = QRectF(centre.x() - ringRadius, centre.y() - ringRadius, 2. * ringRadius, 2. * ringRadius);
             dst = centre;
+        } else if (!classicSource) {
+            dst = sourceAnchor.point + sourceAnchor.tangent * (sourceBBOX.height() / 2. + stubLength);
         } else if (nubStyle && !sourceIsDot) {
             const double radius = stubLength * OUTPUT_NUB_RADIUS_PER_STUB_LENGTH;
             nubRect = QRectF(bottomCentre.x() - radius, bottomCentre.y() - radius, 2. * radius, 2. * radius);
@@ -992,6 +1311,8 @@ Edge::initLineNow()
             output->initLineNow();
         }
     }
+    relayDotNeighbourPipes();
+    keepCarriedPipeAtCursor(_imp->isOutputEdge ? source : dest, _imp->inputNb);
 } // initLine
 
 // How much wider than its pen a haloed edge is drawn, in scene units.
@@ -1012,8 +1333,16 @@ Edge::boundingRect() const
 {
     if (_imp->isPipe) {
         const qreal margin = getDrawnPen().widthF();
+        QRectF rect = _imp->pipe.boundingRect().adjusted(-margin, -margin, margin, margin);
+        const QRectF headRect = _imp->arrowHead.boundingRect();
+        if (!headRect.isNull()) {
+            rect = rect.united(headRect.adjusted(-1., -1., 1., 1.));
+        }
+        if (!_imp->pipeTyped) {
+            rect = rect.united(bendPointRect(_imp->middlePoint).adjusted(-1., -1., 1., 1.));
+        }
 
-        return _imp->pipe.boundingRect().adjusted(-margin, -margin, margin, margin);
+        return rect;
     }
     // The arrow head is painted outside the line's own rect, exactly as shape() below already
     // accounts for.
@@ -1154,8 +1483,15 @@ Edge::shape() const
     if (_imp->isPipe) {
         QPainterPathStroker stroker;
         stroker.setWidth(getDrawnPen().widthF());
+        QPainterPath path = stroker.createStroke(_imp->pipe);
+        if (_imp->arrowHead.size() == 3) {
+            QPainterPath head;
+            head.addPolygon(_imp->arrowHead);
+            head.closeSubpath();
+            path = path.united(head);
+        }
 
-        return stroker.createStroke(_imp->pipe);
+        return path;
     }
     QPainterPath path = QGraphicsLineItem::shape();
 
@@ -1379,8 +1715,77 @@ pickNearestEdgeCandidate(const QPointF& scenePos,
     return nearestIndex;
 }
 
+bool
+Edge::layDraggedPipe(bool movesDest,
+                     const QPointF& freeEnd,
+                     const ConnectorAnchor* target)
+{
+    if (appPTR->getCurrentSettings()->getPipeShape() != Settings::ePipeShapeBezier) {
+        return false;
+    }
+    const NodeGuiPtr fixed = movesDest ? _imp->source.lock() : _imp->dest.lock();
+    ConnectorLayout* layout = fixed ? fixed->getConnectorLayout() : NULL;
+    if (!layout) {
+        return false;
+    }
+    const bool fixedClassic = dynamic_cast<RadialLayout*>(layout) != 0;
+    if (fixedClassic && !target) {
+        return false;
+    }
+
+    const double sc = scale();
+    const QPointF freePoint = target ? target->point : freeEnd;
+    std::string outputName;
+    const NodeGuiPtr dest = _imp->dest.lock();
+    PortListLayout* destPorts = dest ? dynamic_cast<PortListLayout*>(dest->getConnectorLayout()) : NULL;
+    if (movesDest && destPorts && dynamic_cast<PortListLayout*>(layout)) {
+        outputName = destPorts->outputNameForInput(_imp->inputNb);
+    }
+    const ConnectorAnchor anchor = movesDest ? layout->outputAnchor(outputName, this) : layout->inputAnchor(_imp->inputNb, this);
+    QPointF fixedPoint = anchor.point;
+    QPointF fixedTangent = anchor.tangent;
+    if (fixedClassic) {
+        layClassicPipeEnd(fixed, anchor, movesDest, freePoint, true, this, &fixedPoint, &fixedTangent);
+    }
+    // Away from a connector, the free end comes in as the pipe would at a connector facing the
+    // fixed one.
+    const QPointF freeTangent = target ? target->tangent : -fixedTangent;
+    const QPointF start = movesDest ? fixedPoint : freePoint;
+    const QPointF startTangent = movesDest ? fixedTangent : freeTangent;
+    const QPointF end = movesDest ? freePoint : fixedPoint;
+    const QPointF endTangent = movesDest ? freeTangent : fixedTangent;
+
+    // A classic destination is entered through an arrowhead, as its pipes are. A free end is never
+    // one: a target is a body connector, and away from one the pipe must end at the cursor.
+    QPolygonF head;
+    QPointF curveEnd = end;
+    if (!movesDest && fixedClassic) {
+        const QPointF tip = end + endTangent * (ARROW_OFFSET * sc);
+        layArrowHead(tip, std::atan2(endTangent.y(), endTangent.x()), pen().widthF(), sc, &head);
+        curveEnd = (head[1] + head[2]) / 2.;
+    }
+
+    prepareGeometryChange();
+    QPainterPath path(start);
+    appendPipeCurve(&path, start, startTangent, curveEnd, endTangent);
+    _imp->pipe = path;
+    _imp->pipePolygonsValid = false;
+    _imp->isPipe = true;
+    _imp->pipeCarried = true;
+    _imp->pipeTyped = false;
+    _imp->pipeConverts = false;
+    _imp->pipeArray = false;
+    _imp->middlePoint = path.pointAtPercent(0.5);
+    _imp->arrowHead = head;
+    _imp->nubRect = QRectF();
+    _imp->ringRect = QRectF();
+
+    return true;
+} // Edge::layDraggedPipe
+
 void
-Edge::dragSource(const QPointF & src)
+Edge::dragSource(const QPointF& src,
+                 const ConnectorAnchor* target)
 {
     dropPipe();
     setLine( QLineF(line().p1(), src) );
@@ -1400,11 +1805,13 @@ Edge::dragSource(const QPointF & src)
         //qDebug() << pos;
         _imp->label->setPos(pos);
     }
+    layDraggedPipe(false, src, target);
     reportGeometryToGraph(this);
 }
 
 void
-Edge::dragDest(const QPointF & dst)
+Edge::dragDest(const QPointF& dst,
+               const ConnectorAnchor* target)
 {
     dropPipe();
     setLine( QLineF( dst, line().p2() ) );
@@ -1423,6 +1830,7 @@ Edge::dragDest(const QPointF & dst)
         QPointF pos(((dst.x() + line().p2().x()) / 2.) - 5, ((dst.y() + line().p2().y()) / 2.) - 5);
         _imp->label->setPos(pos);
     }
+    layDraggedPipe(true, dst, target);
     reportGeometryToGraph(this);
 }
 
@@ -1439,7 +1847,7 @@ Edge::setBendPointVisible(bool visible)
 bool
 Edge::isNearbyBendPoint(const QPointF & scenePoint)
 {
-    if (_imp->isPipe) {
+    if (_imp->pipeTyped) {
         return false;
     }
     assert( _imp->source.lock() && _imp->dest.lock() );
@@ -1529,6 +1937,15 @@ Edge::refreshDataKindPenNow(bool force)
     // Cached rather than read in paint() so the colour only follows saved Preferences.
     _imp->hasKindTint = kindTintColor(kind, sourceCategory, &_imp->kindTint);
     appearanceChanged();
+    if (NodeGuiPtr owner = _imp->isOutputEdge ? src : _imp->dest.lock()) {
+        owner->onEdgeKindColorChanged();
+    }
+}
+
+QColor
+Edge::getKindColor() const
+{
+    return _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
 }
 
 // The opacity of an edge a gesture passes over, beside the ones it offers.
@@ -1556,10 +1973,10 @@ Edge::getDrawnPen() const
         color = Qt::white;
     } else if (_imp->useRenderingColor) {
         color = _imp->renderingColor;
-    } else if (_imp->isPipe) {
+    } else if (_imp->pipeTyped) {
         color = _imp->pipeSourceColor;
     } else {
-        color = _imp->hasKindTint ? _imp->kindTint : _imp->defaultColor;
+        color = getKindColor();
     }
     if (_imp->connectorHighlight == eEdgeConnectorHighlightDimmed) {
         color.setAlphaF(color.alphaF() * kConnectorDimmedOpacity);
@@ -1620,6 +2037,18 @@ Edge::paint(QPainter* painter,
         painter->setPen(myPen);
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(_imp->pipe);
+        if ((_imp->arrowHead.size() == 3) && !(graph && graph->isLowDetail())) {
+            QPainterPath headPath;
+            headPath.addPolygon(_imp->arrowHead);
+            headPath.closeSubpath();
+            painter->fillPath(headPath, color);
+        }
+        if (isBendPointVisible()) {
+            QPainterPath bendPointPath;
+            bendPointPath.addEllipse(bendPointRect(_imp->middlePoint));
+            bendPointPath.closeSubpath();
+            painter->fillPath(bendPointPath, Qt::yellow);
+        }
 
         return;
     }
@@ -1661,9 +2090,8 @@ Edge::paint(QPainter* painter,
     painter->fillPath(headPath, color);
 
     if (_imp->paintBendPoint) {
-        QRectF arcRect(_imp->middlePoint.x() - 5, _imp->middlePoint.y() - 5, 10, 10);
         QPainterPath bendPointPath;
-        bendPointPath.addEllipse(arcRect);
+        bendPointPath.addEllipse(bendPointRect(_imp->middlePoint));
         bendPointPath.closeSubpath();
         painter->fillPath(bendPointPath, Qt::yellow);
     }

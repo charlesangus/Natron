@@ -11,6 +11,8 @@ reported, not failed, and an entry that has gained an icon fails so the list onl
 Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png;
 too tall for one column on the 1920x1080 screen, it must lie inside the screen's available area with
 every entry in view and its entries flowed into more than one column, rather than scrolling.
+Curve nodes are offered only inside a Curve Network, so a network's graph is opened and every
+registered curve_* plug-in but its Output must be in that graph's toolbar with an icon.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/node_icons_present.py [natron-binary]
 """
@@ -32,20 +34,36 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
+    "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte",
+    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
-    "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
+    "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
     "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF",
     "VDBWrite", "VolumeWrangle",
 })
 
-# These register through a shader layout or a getPluginID() override, not a NodeSpec.
+# These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.
 NOT_NODESPEC = frozenset({
     "PLUGINID_NATRON_SHADEROUTPUT", "PLUGINID_NATRON_SHADERPARAMETER", "PLUGINID_NATRON_USDMATERIALBUILDER",
     "PLUGINID_NATRON_CURVENETWORK", "PLUGINID_CURVE_OUTPUT", "PLUGINID_CURVE_CONSTANT",
-    "PLUGINID_CURVE_WAVE", "PLUGINID_CURVE_NOISE", "PLUGINID_CURVE_FETCH",
+    "PLUGINID_CURVE_WAVE", "PLUGINID_CURVE_NOISE", "PLUGINID_CURVE_FETCH", "PLUGINID_CURVE_LIMIT",
+    "PLUGINID_CURVE_SLOPE", "PLUGINID_CURVE_AREA", "PLUGINID_CURVE_FILTER", "PLUGINID_CURVE_LAG",
+    "PLUGINID_CURVE_SPRING", "PLUGINID_CURVE_SHIFT", "PLUGINID_CURVE_TRIM", "PLUGINID_CURVE_CYCLE",
+    "PLUGINID_CURVE_STRETCH", "PLUGINID_CURVE_RESAMPLE", "PLUGINID_CURVE_RENAME", "PLUGINID_CURVE_DELETE",
+    "PLUGINID_CURVE_SWITCH", "PLUGINID_CURVE_MERGE", "PLUGINID_CURVE_MATH", "PLUGINID_CURVE_BLEND",
+    "PLUGINID_CURVE_LAYERMIX", "PLUGINID_CURVE_WRANGLE", "PLUGINID_CURVE_EXPRESSION", "PLUGINID_CURVE_KERNELGRAPH",
+    "PLUGINID_CURVE_VIEWER",
+    "PLUGINID_NATRON_GEOKERNELGRAPH", "PLUGINID_NATRON_PARTICLEKERNELGRAPH",
+    "PLUGINID_KERNEL_CODE", "PLUGINID_KERNEL_CONTEXT", "PLUGINID_KERNEL_FORLOOPBEGIN",
+    "PLUGINID_KERNEL_FORLOOPEND", "PLUGINID_KERNEL_GRAPHINPUT", "PLUGINID_KERNEL_GROUP", "PLUGINID_KERNEL_GROUPINPUT",
+    "PLUGINID_KERNEL_GROUPOUTPUT", "PLUGINID_KERNEL_OUTPUT", "PLUGINID_KERNEL_PARAMETER", "PLUGINID_KERNEL_RAMP",
+    "PLUGINID_KERNEL_READATTRIBUTE", "PLUGINID_KERNEL_READFROMINPUT", "PLUGINID_KERNEL_WHILELOOPBEGIN",
+    "PLUGINID_KERNEL_WHILELOOPEND", "PLUGINID_KERNEL_WRITEATTRIBUTE",
 })
+CURVE_PREFIX = "curve_"
+# The Output and the Curve Viewer every curve network makes for itself are not offered in its menus.
+CURVE_UNLISTED = frozenset({"curve_Output", "curve_Viewer"})
 SHOT_SUBMENU = "Modify"
 
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
@@ -97,6 +115,7 @@ try:
     from PySide6.QtWidgets import QApplication, QMenu
 
     import guitest as gt
+    import shader_graph_util as sg
     from guitest import check, report, require
 
     import faulthandler
@@ -191,6 +210,26 @@ try:
         popup = QApplication.activePopupWidget()
         if isinstance(popup, QMenu):
             popup.close()
+        yield ("sleep", SETTLE_MS)
+
+        gt.section("curve network icons")
+        curve_ids = sorted(pid for pid in registered if pid.startswith(CURVE_PREFIX) and pid not in CURVE_UNLISTED)
+        require(bool(curve_ids), "curve nodes are registered")
+        network = sg.create(app, "CurveNetwork", 0, 0)
+        yield ("sleep", SETTLE_MS)
+        require(sg.open_graph(app, network), "the curve network's graph has a tab")
+        ok = yield ("until", lambda: sg.graph_of(network) is not None and sg.graph_of(network).isVisible(), 10.0)
+        require(ok, "the curve network's graph is shown")
+        ok = yield ("until", sg.toolbox_settled(lambda n: n > 1), 20.0)
+        check(ok, "the curve network's toolbar settles (%d buttons)" % len(sg.toolbox_buttons()))
+        listed = {}
+        for button in sg.toolbox_buttons():
+            plugin_actions(gt.menu_of(button), listed)
+        absent = [pid for pid in curve_ids if pid not in listed]
+        check(not absent, "the curve network's toolbar lists every curve node (absent %r)" % absent)
+        iconless = sorted(pid for pid in curve_ids if pid in listed and any(a.icon().isNull() for a in listed[pid]))
+        check(not iconless, "every curve node's toolbar entry has an icon (iconless %r)" % iconless)
+        sg.show_root_graph(app)
         yield ("sleep", SETTLE_MS)
 
         faulthandler.cancel_dump_traceback_later()

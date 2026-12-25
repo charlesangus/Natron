@@ -35,6 +35,7 @@
 #include <mutex>
 
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/ScenePayload.h"
 
 #ifdef emit
 #define NATRON_GEOSCENEINDEX_RESTORE_EMIT
@@ -126,6 +127,13 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * change during a sync, beforeAdding edits scenes Storm reads, and observers come and go under
  * that lock. Anything served between a prepare() and its commit() makes the preparation stale;
  * commit() then works the whole update out again under the lock.
+ *
+ * A material assignment (setMaterialBindings()) adds materialBindings, for all purposes and the
+ * preview purpose, to the mesh prims it binds whole, and serves each of its subsets as a
+ * geomSubset child of its mesh carrying the faces and the same bindings, as UsdImaging serves the
+ * overs SceneDisplayBinding authors for the other delegates. It reaches only the mesh prims served
+ * now, outside prototypes, and only faces they have: the rest waits for a commit() that serves
+ * them. commit() resolves the assignment itself, so a preparation never goes stale over one.
  **/
 class GeoSceneIndex final
     : public PXR_NS::HdSceneIndexBase {
@@ -265,6 +273,21 @@ public:
     std::size_t staleCommitCount() const;
 
     /**
+     * @brief Serves @p assignment's bindings and subsets instead of the current ones; null serves
+     * none. Needs the stage lock held exclusively, like commit(): the two must not run at once.
+     *
+     * Notices: a mesh whose binding changed is dirtied at materialBindings, and never removed or
+     * added; a subset prim is added or removed as it comes and goes, and dirtied at geomSubset and
+     * materialBindings when its faces or material change. commit() resolves the assignment
+     * against each convert it serves and sends the same notices, adding a subset with its mesh.
+     * Subset prims count in neither removedNoticeCount() nor addedNoticeCount().
+     **/
+    void setMaterialBindings(std::shared_ptr<const GeoMaterialAssignment> assignment);
+
+    /** @brief The assignment setMaterialBindings() was last given, null for none. Any thread. */
+    std::shared_ptr<const GeoMaterialAssignment> materialBindings() const;
+
+    /**
      * @brief How many prims update() has removed and added since this scene index was made,
      * whether sent as notices or, before anything observed it, left for the first observer to
      * find. Either rising once it is observed means Hydra rebuilt prims rather than editing them
@@ -315,10 +338,19 @@ public:
 private:
     struct Prim;
     struct Snapshot;
+    struct Bindings;
 
     explicit GeoSceneIndex(const PXR_NS::SdfPath& prefix);
 
     std::shared_ptr<const Snapshot> snapshot() const;
+
+    // The snapshot and the bindings resolved against it, read in one step.
+    void served(std::shared_ptr<const Snapshot>* snapshot,
+                std::shared_ptr<const Bindings>* bindings) const;
+
+    // @p assignment as @p snapshot serves it; null when it reaches no prim.
+    std::shared_ptr<const Bindings> resolveBindings(const Snapshot& snapshot,
+                                                    const GeoMaterialAssignment* assignment) const;
 
     // Adoption is skipped for a convert that has already answered field queries; dirties are
     // skipped when the caller will commit with nothing observing.
@@ -329,10 +361,14 @@ private:
     void publish(const Prepared& prepared,
                  const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding);
 
+    static DirtyCounts classifyDirties(const PXR_NS::HdSceneIndexObserver::DirtiedPrimEntries& dirtied);
+
     PXR_NS::SdfPath _prefix;
     PXR_NS::HdRetainedSceneIndexRefPtr _overlay;
     mutable std::mutex _mutex;
     std::shared_ptr<const Snapshot> _snapshot;
+    std::shared_ptr<const GeoMaterialAssignment> _assignment;
+    std::shared_ptr<const Bindings> _bindings;
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
     std::atomic<std::size_t> _generation { 0 };

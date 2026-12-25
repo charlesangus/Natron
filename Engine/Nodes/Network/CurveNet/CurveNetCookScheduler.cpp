@@ -27,12 +27,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstring>
 #include <exception>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <new>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,6 +48,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/PoolQueueWait.h"
@@ -63,6 +69,14 @@ const int kFailuresToStand = 2;
 const std::size_t kMaxFailuresKept = 256;
 
 const double kProgressStep = 0.01;
+
+// A cook over many curves may warn about each; the node shows the first ones.
+const std::size_t kMaxWarningsKept = 16;
+
+// A node of a strided view's own cook holds at most this many times the samples its view shows,
+// and never fewer than kMinStridedSamples, whatever frames the nodes below it read.
+const double kStridedSamplesPerShown = 2.;
+const double kMinStridedSamples = 1024.;
 
 // Brings the main thread back, once for any number of posts since the last time.
 struct Mailbox {
@@ -99,12 +113,17 @@ enum class Outcome {
 
 struct Job {
     // Set before the job is shared.
-    CurveNetNode* node = nullptr;
+    CurveNetCookable* node = nullptr;
     CurveNetCookSettings settings;
     Mailbox* mailbox = nullptr; //< valid until the job is Finished
 
     const std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
     std::atomic<double> progress { 0. };
+
+    // The distinct warnings of the cook, in the order they came. Under warningsLock until the job
+    // is Finished.
+    std::mutex warningsLock;
+    std::vector<std::string> warnings;
 
     // Under JobTable::mutex.
     Phase phase = Phase::Waiting;
@@ -203,12 +222,19 @@ runJob(const JobPtr& job)
     std::string error;
     try {
         Job* const raw = job.get();
-        const CurveNetCookContext context(job->settings, std::move(inputs), job->cancelled, [raw](double fraction) {
+        const auto progress = [raw](double fraction) {
             if (fraction >= raw->progress.load(std::memory_order_relaxed) + kProgressStep) {
                 raw->progress.store(fraction, std::memory_order_relaxed);
                 raw->mailbox->post();
             }
-        });
+        };
+        const auto warning = [raw](const std::string& text) {
+            std::lock_guard<std::mutex> lock(raw->warningsLock);
+            if ((raw->warnings.size() < kMaxWarningsKept) && (std::find(raw->warnings.begin(), raw->warnings.end(), text) == raw->warnings.end())) {
+                raw->warnings.push_back(text);
+            }
+        };
+        const CurveNetCookContext context(job->settings, std::move(inputs), job->cancelled, progress, warning);
         const std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
         if (job->node->cook(context, set.get(), &error)) {
             result = set;
@@ -284,7 +310,9 @@ struct Task {
     EffectInstancePtr effect;
     JobPtr job;
     U64 key = 0;
+    U64 hash = 0; //< the content hash, which key extends when the frames asked of the node count
     U64 marks = 0;
+    double laneKey = 1.; //< of the lane it cooks for
     U64 pass = 0; //< the last refresh that wanted it
     bool retired = false;
     bool leftRunning = false; //< kept for a hash it no longer matches
@@ -303,6 +331,8 @@ struct Record {
     TaskPtr task;
     CurveNetSampleSetConstPtr set;
     U64 setKey = 0;
+    // The warnings of the cook that made set, joined; empty for a set from elsewhere.
+    std::string setWarning;
     std::map<U64, Failure> failures;
 
     // The hashes cooked for since the last good set, and the running cooks cancelled for one of
@@ -312,7 +342,9 @@ struct Record {
 
     std::string error;
     std::string message; //< the one posted on the node
+    MessageTypeEnum messageType = eMessageTypeError;
     std::string wantedMessage;
+    MessageTypeEnum wantedMessageType = eMessageTypeError;
     bool cooking = false;
     bool subscribed = false;
     U64 pass = 0;
@@ -339,13 +371,64 @@ bool
 isSamePublished(const CurveNetCookScheduler::Published& a,
                 const CurveNetCookScheduler::Published& b)
 {
-    return (a.set == b.set) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error);
+    return (a.set == b.set) && (a.viewSet == b.viewSet) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error);
 }
 
-CurveNetNode*
+CurveNetCookable*
 curveNetNodeOf(const EffectInstancePtr& effect)
 {
-    return dynamic_cast<CurveNetNode*>(effect.get());
+    return dynamic_cast<CurveNetCookable*>(effect.get());
+}
+
+U64
+mixedKey(U64 key,
+         double value)
+{
+    U64 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    U64 x = key ^ (bits + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2));
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+
+    return x ^ (x >> 31);
+}
+
+U64
+demandKey(U64 hash,
+          const CurveNetDemand& demand)
+{
+    const U64 key = mixedKey(mixedKey(hash, demand.startFrame), demand.endFrame);
+
+    return demand.isStrided() ? mixedKey(key, demand.step) : key;
+}
+
+// The step raised by powers of two until the demand holds at most budget samples.
+CurveNetDemand
+withinSamples(const CurveNetDemand& demand,
+              double budget)
+{
+    if (demand.isEmpty() || !(budget > 0.)) {
+        return demand;
+    }
+    const double samples = (demand.endFrame - demand.startFrame) / demand.step;
+    if (!(samples > budget)) {
+        return demand;
+    }
+    const double factor = std::exp2(std::ceil(std::log2(samples / budget)));
+
+    return std::isfinite(factor) ? demand.strided(demand.step * factor) : demand;
+}
+
+std::string
+joinedWarnings(const std::vector<std::string>& warnings)
+{
+    std::string joined;
+
+    for (const std::string& warning : warnings) {
+        joined += (joined.empty() ? std::string() : std::string("\n")) + warning;
+    }
+
+    return joined;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -357,11 +440,59 @@ struct CurveNetCookScheduler::Implementation
         NodeWPtr node;
         Callback callback;
         Published last;
+        CurveNetDemand extraDemand;
+        double laneKey = 1.; //< of the lane that cooks extraDemand, as the last refresh found
         bool active = true;
         std::vector<QMetaObject::Connection> connections;
     };
 
     typedef std::shared_ptr<Subscriber> SubscriberPtr;
+
+    // What the demand pass of a refresh found for a node.
+    struct Demand {
+        CurveNetDemand frames;
+        // The cook depends on the frames asked of the node.
+        bool sensitive = false;
+        // The lowest and highest sample rates the node's curves may have.
+        double minimumRate = 24.;
+        double maximumRate = 24.;
+        // In a view's own lane, what the nodes whose cooks are shared with the exact lane ask of
+        // this one; it then reads only that, at every frame.
+        bool pinned = false;
+        CurveNetDemand pinnedFrames;
+    };
+
+    // The cooks of one kind of demand, by key: 1 for the exact lane, which cooks every frame of the
+    // project range and of the views next to it and is what nodes show and lookup() finds; the step
+    // for the views of each step above 1; kApartLaneKey for the views that ask for every frame far
+    // from the project range, which the exact lane would otherwise cook every frame between for.
+    // Only the subscriptions whose views a lane cooks see its sets.
+    struct Lane {
+        double key = 1.;
+        double step = 1.;
+        double sampleBudget = 0.; //< of each node, for a strided lane
+        std::map<const Node*, Record> records;
+        std::map<const Node*, Resolved> resolved; //< by the refresh in progress
+        std::map<const Node*, Demand> demands; //< by the refresh in progress
+    };
+
+    static constexpr double kApartLaneKey = 0.;
+
+    static bool isInLane(const Subscriber& subscriber,
+                         double key)
+    {
+        return (key == 1.) || (subscriber.laneKey == key);
+    }
+
+    static double laneKeyOf(const CurveNetDemand& view,
+                            const CurveNetDemand& projectRange)
+    {
+        if (!isCookedApart(view, projectRange)) {
+            return 1.;
+        }
+
+        return view.isStrided() ? view.step : kApartLaneKey;
+    }
 
     Implementation(AppInstance* app_,
                    CurveNetCache* cache_)
@@ -369,6 +500,34 @@ struct CurveNetCookScheduler::Implementation
         , cache(cache_)
     {
         mailbox.deliver = [this]() { deliver(); };
+        lanes[1.].step = 1.;
+    }
+
+    Lane& exactLane() { return lanes[1.]; }
+
+    const Lane& exactLane() const { return lanes.find(1.)->second; }
+
+    const Record* recordIn(double step,
+                           const Node* node) const
+    {
+        const std::map<double, Lane>::const_iterator found = lanes.find(step);
+        if (found == lanes.end()) {
+            return nullptr;
+        }
+        const std::map<const Node*, Record>::const_iterator record = found->second.records.find(node);
+
+        return (record == found->second.records.end()) ? nullptr : &record->second;
+    }
+
+    Record* taskRecord(const TaskPtr& task)
+    {
+        const std::map<double, Lane>::iterator found = lanes.find(task->laneKey);
+        if (found == lanes.end()) {
+            return nullptr;
+        }
+        const std::map<const Node*, Record>::iterator record = found->second.records.find(task->node.get());
+
+        return ((record != found->second.records.end()) && (record->second.task == task)) ? &record->second : nullptr;
     }
 
     bool isClosing() const
@@ -386,6 +545,10 @@ struct CurveNetCookScheduler::Implementation
 
     void deliver();
     void refresh();
+    void computeDemands();
+    U64 keyOf(const Node* node, U64 hash) const;
+    CurveNetDemand demandOf(const Node* node) const;
+    SubscriberPtr subscriberOf(U64 id) const;
     void collectFinished();
     void retireUnwanted();
     void updateMessages(const std::vector<Record>& dropped);
@@ -393,10 +556,11 @@ struct CurveNetCookScheduler::Implementation
 
     Resolved resolve(const NodePtr& node, bool launch);
     Resolved resolveCurveNetNode(const NodePtr& node, const EffectInstancePtr& effect, Record* record, bool launch);
-    Resolved passInputThrough(const NodePtr& node, Record* record, U64 marks, U64 key, bool launch);
-    Resolved launchTask(const NodePtr& node, const EffectInstancePtr& effect, Record* record, U64 marks, U64 key, const std::vector<Resolved>& inputs);
+    Resolved passInputThrough(const NodePtr& node, Record* record, U64 marks, U64 hash, U64 key, bool launch);
+    Resolved launchTask(const NodePtr& node, const EffectInstancePtr& effect, Record* record, U64 marks, U64 hash, U64 key, const std::vector<Resolved>& inputs);
     void noteFailure(Record* record, U64 key, const std::string& error, bool marked);
     Published published(const NodePtr& node) const;
+    Published publishedFor(const Subscriber& subscriber) const;
     std::vector<JobPtr> allJobs() const;
     void cancelAllAndWait();
     void shutdown();
@@ -408,9 +572,9 @@ struct CurveNetCookScheduler::Implementation
     std::unique_ptr<Node::HashMarkObserver> observer;
     std::vector<SubscriberPtr> subscribers;
     U64 lastId = 0;
-    std::map<const Node*, Record> records;
+    std::map<double, Lane> lanes; //< by key, the exact one always there
+    Lane* lane = nullptr; //< the one the refresh in progress resolves
     std::vector<TaskPtr> tasks;
-    std::map<const Node*, Resolved> resolved; //< by the refresh in progress
     U64 pass = 0;
     bool dirty = false;
     bool refreshing = false;
@@ -456,37 +620,236 @@ CurveNetCookScheduler::Implementation::refresh()
         return;
     }
     ++pass;
-    resolved.clear();
-    for (const SubscriberPtr& subscriber : subscribers) {
-        const NodePtr node = subscriber->node.lock();
-        if (!node) {
-            continue;
-        }
-        resolve(node, true);
-        const std::map<const Node*, Record>::iterator found = records.find(node.get());
-        if (found != records.end()) {
-            found->second.subscribed = true;
-        }
+    const ProjectPtr project = app->getProject();
+    double projectStart = 1., projectEnd = 1.;
+    if (project) {
+        project->getFrameRange(&projectStart, &projectEnd);
     }
-    resolved.clear();
+    std::set<double> keys = { 1. };
+    for (const SubscriberPtr& subscriber : subscribers) {
+        subscriber->laneKey = laneKeyOf(subscriber->extraDemand, CurveNetDemand::frames(projectStart, projectEnd));
+        keys.insert(subscriber->laneKey);
+    }
+    for (const double key : keys) {
+        lane = &lanes[key];
+        lane->key = key;
+        lane->step = (key > 1.) ? key : 1.;
+        lane->resolved.clear();
+        computeDemands();
+        for (const SubscriberPtr& subscriber : subscribers) {
+            const NodePtr node = subscriber->node.lock();
+            if (!node || !isInLane(*subscriber, key)) {
+                continue;
+            }
+            resolve(node, true);
+            const std::map<const Node*, Record>::iterator found = lane->records.find(node.get());
+            if (found != lane->records.end()) {
+                found->second.subscribed = true;
+            }
+        }
+        lane->resolved.clear();
+    }
+    lane = nullptr;
 
     std::vector<Record> dropped;
-    for (std::map<const Node*, Record>::iterator it = records.begin(); it != records.end();) {
-        if (it->second.pass != pass) {
-            dropped.push_back(std::move(it->second));
-            it = records.erase(it);
-            continue;
+    for (std::map<double, Lane>::iterator laneIt = lanes.begin(); laneIt != lanes.end();) {
+        std::map<const Node*, Record>& records = laneIt->second.records;
+        for (std::map<const Node*, Record>::iterator it = records.begin(); it != records.end();) {
+            if (it->second.pass != pass) {
+                // Only the exact lane posts messages on the nodes.
+                if (laneIt->first == 1.) {
+                    dropped.push_back(std::move(it->second));
+                }
+                it = records.erase(it);
+                continue;
+            }
+            if (!it->second.subscribed && (it->second.cooking || !it->second.error.empty())) {
+                // Nobody shows this older set. A current one stays until it is no longer an input of
+                // unfinished work: under a small budget, siblings evicting each other would recook for ever.
+                it->second.set.reset();
+            }
+            ++it;
         }
-        if (!it->second.subscribed && (it->second.cooking || !it->second.error.empty())) {
-            // Nobody shows this older set. A current one stays until it is no longer an input of
-            // unfinished work: under a small budget, siblings evicting each other would recook for ever.
-            it->second.set.reset();
+        if ((laneIt->first != 1.) && records.empty() && !keys.count(laneIt->first)) {
+            laneIt = lanes.erase(laneIt);
+        } else {
+            ++laneIt;
         }
-        ++it;
     }
     retireUnwanted();
     updateMessages(dropped);
     refreshing = false;
+}
+
+void
+CurveNetCookScheduler::Implementation::computeDemands()
+{
+    std::map<const Node*, Demand>& demands = lane->demands;
+    demands.clear();
+    const ProjectPtr project = app->getProject();
+    if (!project) {
+        return;
+    }
+    double projectStart = 1., projectEnd = 1.;
+    project->getFrameRange(&projectStart, &projectEnd);
+    const double fps = project->getProjectFrameRate();
+
+    struct Visit {
+        const Node* node = nullptr;
+        CurveNetCookable* cookable = nullptr;
+        bool passThrough = false;
+        bool hasSettings = false;
+        CurveNetCookSettings settings;
+        std::vector<std::pair<int, const Node*>> inputs;
+    };
+    // Inputs before the nodes that read them, so that walking it backwards visits a node only
+    // once everything it feeds has added to what is asked of it.
+    std::vector<Visit> order;
+
+    std::function<void(const NodePtr&)> visit = [&](const NodePtr& node) {
+        if (!node || !node->isActivated() || node->isBeingDestroyed() || demands.count(node.get())) {
+            return;
+        }
+        CurveNetCookable* const cookable = curveNetNodeOf(node->getEffectInstance());
+        if (!cookable) {
+            return;
+        }
+        // Ends the walk should the inputs ever lead back here.
+        demands[node.get()] = Demand();
+
+        Visit current;
+        current.node = node.get();
+        current.cookable = cookable;
+        current.passThrough = cookable->passesFirstInputThrough();
+        if (!current.passThrough) {
+            current.hasSettings = cookable->resolveCookSettings(&current.settings, nullptr);
+        }
+        const int inputCount = current.passThrough ? std::min(1, node->getNInputs()) : node->getNInputs();
+        for (int i = 0; i < inputCount; ++i) {
+            const NodePtr input = networkInputOf(*node, i);
+            visit(input);
+            if (input && demands.count(input.get())) {
+                current.inputs.push_back(std::make_pair(i, input.get()));
+            }
+        }
+
+        Demand demand;
+        bool anyInput = false, inputSensitive = false;
+        double lowestRate = fps, highestRate = fps;
+        for (const std::pair<int, const Node*>& input : current.inputs) {
+            const Demand& upstream = demands[input.second];
+            lowestRate = anyInput ? std::min(lowestRate, upstream.minimumRate) : upstream.minimumRate;
+            highestRate = anyInput ? std::max(highestRate, upstream.maximumRate) : upstream.maximumRate;
+            anyInput = true;
+            inputSensitive = inputSensitive || upstream.sensitive;
+        }
+        // A generator reads its input's curves at its own sample frames too.
+        const bool ownCurves = current.hasSettings && (current.settings.unbounded || current.settings.ownRange);
+        demand.minimumRate = ownCurves ? current.settings.sampleRate : lowestRate;
+        demand.maximumRate = ownCurves ? current.settings.sampleRate : highestRate;
+        if (current.passThrough) {
+            demand.sensitive = inputSensitive;
+        } else if (current.hasSettings) {
+            demand.sensitive = current.settings.unbounded || (!current.settings.ownRange && inputSensitive);
+        } else {
+            // Settings that resolve by the time it cooks may make it unbounded, so its key tells
+            // apart the frames asked of it rather than share one set between them.
+            demand.sensitive = true;
+        }
+        demands[node.get()] = demand;
+        order.push_back(std::move(current));
+    };
+    const bool apart = lane->key != 1.;
+    for (const SubscriberPtr& subscriber : subscribers) {
+        if (isInLane(*subscriber, lane->key)) {
+            visit(subscriber->node.lock());
+        }
+    }
+
+    const CurveNetDemand projectRange = CurveNetDemand::frames(projectStart, projectEnd);
+    lane->sampleBudget = 0.;
+    for (const SubscriberPtr& subscriber : subscribers) {
+        const NodePtr node = subscriber->node.lock();
+        const std::map<const Node*, Demand>::iterator found = node ? demands.find(node.get()) : demands.end();
+        if ((found == demands.end()) || !isInLane(*subscriber, lane->key)) {
+            continue;
+        }
+        if (apart) {
+            const CurveNetDemand& view = subscriber->extraDemand;
+            found->second.frames = found->second.frames.united(view);
+            lane->sampleBudget = std::max(lane->sampleBudget, std::max(kMinStridedSamples, kStridedSamplesPerShown * (view.endFrame - view.startFrame) / view.step));
+        } else {
+            found->second.frames = found->second.frames.united(projectRange);
+            if (subscriber->laneKey == 1.) {
+                found->second.frames = found->second.frames.united(subscriber->extraDemand);
+            }
+        }
+    }
+    for (std::vector<Visit>::const_reverse_iterator it = order.rbegin(); it != order.rend(); ++it) {
+        // In a strided lane, a node reading far more frames than it is asked for, as one that
+        // integrates from the project start does, reads them at a coarser step, so that a wide
+        // view's cook stays as cheap at any zoom. A lane whose views show every frame reads every
+        // frame, however far from the project range, since a history read at a coarser step would
+        // change the values shown at each frame.
+        Demand& own = demands[it->node];
+        if (apart && own.pinned) {
+            // Its set, or that of a node shared with the exact lane above it, would not hold every
+            // frame the shared cook needs, under a key that does not tell the two apart.
+            own.frames = own.pinnedFrames;
+        } else if (apart && own.sensitive && (lane->step > 1.)) {
+            own.frames = withinSamples(own.frames, lane->sampleBudget);
+        }
+        const CurveNetDemand output = own.frames;
+        if (output.isEmpty()) {
+            continue;
+        }
+        const bool exactInputs = apart && (own.pinned || !own.sensitive);
+        for (const std::pair<int, const Node*>& input : it->inputs) {
+            Demand& upstream = demands[input.second];
+            CurveNetDemandContext context;
+            context.settings = it->hasSettings ? &it->settings : nullptr;
+            context.fps = fps;
+            context.projectStartFrame = projectStart;
+            context.projectEndFrame = projectEnd;
+            context.inputMinimumRate = upstream.minimumRate;
+            context.inputMaximumRate = upstream.maximumRate;
+            const CurveNetDemand asked = it->passThrough ? output : it->cookable->inputDemand(output, input.first, context).strided(output.step);
+            if (exactInputs) {
+                upstream.pinned = true;
+                upstream.pinnedFrames = upstream.pinnedFrames.united(asked.strided(1.));
+            } else {
+                upstream.frames = upstream.frames.united(asked);
+            }
+        }
+    }
+} // CurveNetCookScheduler::Implementation::computeDemands
+
+U64
+CurveNetCookScheduler::Implementation::keyOf(const Node* node,
+                                             U64 hash) const
+{
+    const std::map<const Node*, Demand>::const_iterator found = lane->demands.find(node);
+    if ((found == lane->demands.end()) || !found->second.sensitive || found->second.frames.isEmpty()) {
+        return hash;
+    }
+
+    return demandKey(hash, found->second.frames);
+}
+
+CurveNetDemand
+CurveNetCookScheduler::Implementation::demandOf(const Node* node) const
+{
+    const std::map<const Node*, Demand>::const_iterator found = lane->demands.find(node);
+
+    return (found == lane->demands.end()) ? CurveNetDemand() : found->second.frames;
+}
+
+CurveNetCookScheduler::Implementation::SubscriberPtr
+CurveNetCookScheduler::Implementation::subscriberOf(U64 id) const
+{
+    const std::vector<SubscriberPtr>::const_iterator found = std::find_if(subscribers.begin(), subscribers.end(), [id](const SubscriberPtr& subscriber) { return subscriber->id == id; });
+
+    return (found == subscribers.end()) ? SubscriberPtr() : *found;
 }
 
 void
@@ -507,17 +870,21 @@ CurveNetCookScheduler::Implementation::collectFinished()
         // Nothing writes to a Finished job, so it is read without the lock.
         const Job& job = *task->job;
         const bool marked = task->node->getHashMarkCount() != task->marks;
-        const std::map<const Node*, Record>::iterator found = records.find(task->node.get());
-        Record* const record = ((found != records.end()) && (found->second.task == task)) ? &found->second : nullptr;
+        Record* const record = taskRecord(task);
         if (record) {
             record->task.reset();
         }
         if (job.outcome == Outcome::Cooked) {
             if (!marked) {
+                // What lookup() finds under the content hash alone holds every frame it was cooked for.
+                if ((task->hash != task->key) && (task->laneKey == 1.)) {
+                    cache->insert(task->hash, job.result);
+                }
                 cache->insert(task->key, job.result);
                 if (record) {
                     record->set = job.result;
                     record->setKey = task->key;
+                    record->setWarning = joinedWarnings(job.warnings);
                     record->restarts = 0;
                 }
             } else if (record && task->leftRunning) {
@@ -526,6 +893,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 // count: the next cook is left running at once rather than cancelled.
                 record->set = job.result;
                 record->setKey = 0;
+                record->setWarning = joinedWarnings(job.warnings);
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
             noteFailure(record, task->key, job.error, marked);
@@ -559,6 +927,7 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
     if (!curveNetNodeOf(effect)) {
         return Resolved();
     }
+    std::map<const Node*, Resolved>& resolved = lane->resolved;
     const std::map<const Node*, Resolved>::const_iterator known = resolved.find(node.get());
     if ((known != resolved.end()) && ((known->second.kind != Resolved::eBlocked) || known->second.launched || !launch)) {
         return known->second;
@@ -566,7 +935,7 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
     // Ends the walk should the inputs ever lead back here.
     resolved[node.get()] = Resolved();
 
-    Record& record = records[node.get()];
+    Record& record = lane->records[node.get()];
     if (record.node.lock() != node) {
         record = Record();
         record.node = node;
@@ -580,13 +949,15 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
     record.cooking = (result.kind == Resolved::eCooking) || (result.kind == Resolved::eBlocked);
     if (result.kind == Resolved::eReady) {
         record.error.clear();
-        record.wantedMessage.clear();
+        record.wantedMessage = record.setWarning;
+        record.wantedMessageType = eMessageTypeWarning;
     } else if (result.kind == Resolved::eFailed) {
         const bool own = result.failedNode == node;
         record.error = own ? result.error : result.failedNode->getLabel_mt_safe() + ": " + result.error;
         record.wantedMessage = own ? result.error : std::string();
+        record.wantedMessageType = eMessageTypeError;
     }
-    resolved[node.get()] = result;
+    lane->resolved[node.get()] = result;
 
     return result;
 }
@@ -600,10 +971,14 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     Resolved result;
     // In this order, so that an edit in between shows as a mark.
     const U64 marks = node->getHashMarkCount();
-    const U64 key = node->getContentHash();
+    const U64 hash = node->getContentHash();
+    const U64 key = keyOf(node.get(), hash);
 
     result.set = (record->set && (record->setKey == key)) ? record->set : cache->lookup(key);
     if (result.set) {
+        if (result.set != record->set) {
+            record->setWarning.clear();
+        }
         record->set = result.set;
         record->setKey = key;
         record->task.reset();
@@ -615,7 +990,7 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
         return result;
     }
     if (curveNetNodeOf(effect)->passesFirstInputThrough()) {
-        return passInputThrough(node, record, marks, key, launch);
+        return passInputThrough(node, record, marks, hash, key, launch);
     }
     const std::map<U64, Failure>::const_iterator failure = record->failures.find(key);
     if ((failure != record->failures.end()) && failure->second.stands) {
@@ -667,13 +1042,14 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
         return result;
     }
 
-    return launchTask(node, effect, record, marks, key, inputs);
+    return launchTask(node, effect, record, marks, hash, key, inputs);
 }
 
 Resolved
 CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
                                                         Record* record,
                                                         U64 marks,
+                                                        U64 hash,
                                                         U64 key,
                                                         bool launch)
 {
@@ -691,9 +1067,13 @@ CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
     if (result.kind == Resolved::eReady) {
         const bool marked = node->getHashMarkCount() != marks;
         record->set = result.set;
+        record->setWarning.clear();
         // A set that may be newer than key is shown but never found again by it.
         record->setKey = marked ? 0 : key;
         if (!marked) {
+            if ((hash != key) && (lane->key == 1.)) {
+                cache->insert(hash, result.set);
+            }
             cache->insert(key, result.set);
         }
     }
@@ -706,11 +1086,12 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
                                                   const EffectInstancePtr& effect,
                                                   Record* record,
                                                   U64 marks,
+                                                  U64 hash,
                                                   U64 key,
                                                   const std::vector<Resolved>& inputs)
 {
     Resolved result;
-    CurveNetNode* const curveNetNode = curveNetNodeOf(effect);
+    CurveNetCookable* const curveNetNode = curveNetNodeOf(effect);
     CurveNetCookSettings settings;
     std::string error;
     bool settled = false;
@@ -720,10 +1101,11 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
     for (int attempt = 0; !settled && (attempt < 3); ++attempt) {
         if (attempt > 0) {
             marks = node->getHashMarkCount();
-            key = node->getContentHash();
+            hash = node->getContentHash();
+            key = keyOf(node.get(), hash);
         }
         error.clear();
-        usable = curveNetNode->resolveCookSettings(&settings, &error);
+        usable = curveNetNode->resolveCookSettings(&settings, &error) && CurveNetNode::applyDemand(&settings, demandOf(node.get()), &error);
         settled = node->getHashMarkCount() == marks;
     }
     if (!usable) {
@@ -753,7 +1135,9 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
     task->node = node;
     task->effect = effect;
     task->key = key;
+    task->hash = hash;
     task->marks = marks;
+    task->laneKey = lane->key;
     task->pass = pass;
     task->job = std::make_shared<Job>();
     Job& job = *task->job;
@@ -810,9 +1194,8 @@ CurveNetCookScheduler::Implementation::retireUnwanted()
         }
         task->retired = true;
         unwanted.push_back(task->job);
-        const std::map<const Node*, Record>::iterator found = records.find(task->node.get());
-        if ((found != records.end()) && (found->second.task == task)) {
-            found->second.task.reset();
+        if (Record* const record = taskRecord(task)) {
+            record->task.reset();
         }
     }
     cancelJobs(unwanted);
@@ -838,17 +1221,18 @@ CurveNetCookScheduler::Implementation::updateMessages(const std::vector<Record>&
     for (const Record& record : dropped) {
         clearMessage(record);
     }
-    for (std::pair<const Node* const, Record>& entry : records) {
+    for (std::pair<const Node* const, Record>& entry : exactLane().records) {
         Record& record = entry.second;
-        if (record.message == record.wantedMessage) {
+        if ((record.message == record.wantedMessage) && (record.message.empty() || (record.messageType == record.wantedMessageType))) {
             continue;
         }
         if (record.wantedMessage.empty()) {
             clearMessage(record);
         } else if (const NodePtr node = record.node.lock()) {
-            node->setPersistentMessage(eMessageTypeError, record.wantedMessage);
+            node->setPersistentMessage(record.wantedMessageType, record.wantedMessage);
         }
         record.message = record.wantedMessage;
+        record.messageType = record.wantedMessageType;
     }
 }
 
@@ -861,7 +1245,7 @@ CurveNetCookScheduler::Implementation::notify()
         if (!subscriber->active) {
             continue;
         }
-        Published now = published(subscriber->node.lock());
+        Published now = publishedFor(*subscriber);
         if (isSamePublished(now, subscriber->last)) {
             continue;
         }
@@ -880,21 +1264,39 @@ CurveNetCookScheduler::Implementation::published(const NodePtr& node) const
     if (!node) {
         return result;
     }
-    const std::map<const Node*, Record>::const_iterator found = records.find(node.get());
-    if ((found == records.end()) || (found->second.node.lock() != node)) {
+    const Record* const record = recordIn(1., node.get());
+    if (!record || (record->node.lock() != node)) {
         if (node->isActivated() && !node->isBeingDestroyed() && curveNetNodeOf(node->getEffectInstance())) {
             result.set = cache->lookup(node->getContentHash());
         }
 
         return result;
     }
-    const Record& record = found->second;
-    result.set = record.set;
-    result.cooking = record.cooking;
-    if (record.cooking && record.task) {
-        result.progress = record.task->job->progress.load(std::memory_order_relaxed);
+    result.set = record->set;
+    result.cooking = record->cooking;
+    if (record->cooking && record->task) {
+        result.progress = record->task->job->progress.load(std::memory_order_relaxed);
     }
-    result.error = record.error;
+    result.error = record->error;
+
+    return result;
+}
+
+CurveNetCookScheduler::Published
+CurveNetCookScheduler::Implementation::publishedFor(const Subscriber& subscriber) const
+{
+    const NodePtr node = subscriber.node.lock();
+    Published result = published(node);
+    const CurveNetDemand& view = subscriber.extraDemand;
+
+    if (!node || view.isEmpty() || (subscriber.laneKey == 1.)) {
+        return result;
+    }
+    const Record* const record = recordIn(subscriber.laneKey, node.get());
+    if (record && (record->node.lock() == node)) {
+        result.viewSet = record->set;
+        result.cooking = result.cooking || record->cooking;
+    }
 
     return result;
 }
@@ -922,10 +1324,11 @@ CurveNetCookScheduler::Implementation::cancelAllAndWait()
     std::vector<TaskPtr> droppedTasks;
     std::vector<Record> droppedRecords;
     droppedTasks.swap(tasks);
-    for (std::pair<const Node* const, Record>& entry : records) {
+    for (std::pair<const Node* const, Record>& entry : exactLane().records) {
         droppedRecords.push_back(std::move(entry.second));
     }
-    records.clear();
+    lanes.clear();
+    lanes[1.].step = 1.;
     updateMessages(droppedRecords);
     cache->clear();
     requestRefresh();
@@ -981,6 +1384,53 @@ CurveNetCookScheduler::Subscription::~Subscription()
     }
 }
 
+void
+CurveNetCookScheduler::Subscription::setExtraDemand(const CurveNetDemand& demand)
+{
+    const std::shared_ptr<Implementation> scheduler = _scheduler.lock();
+    const Implementation::SubscriberPtr subscriber = scheduler ? scheduler->subscriberOf(_id) : Implementation::SubscriberPtr();
+    if (!subscriber || (subscriber->extraDemand == demand)) {
+        return;
+    }
+    subscriber->extraDemand = demand;
+    scheduler->requestRefresh();
+}
+
+bool
+CurveNetCookScheduler::isCookedApart(const CurveNetDemand& extraDemand,
+                                     const CurveNetDemand& projectRange)
+{
+    if (extraDemand.isEmpty()) {
+        return false;
+    }
+    if (extraDemand.isStrided()) {
+        return true;
+    }
+    const double span = extraDemand.endFrame - extraDemand.startFrame;
+    const CurveNetDemand both = extraDemand.united(projectRange);
+    const double projectSpan = projectRange.isEmpty() ? 0. : projectRange.endFrame - projectRange.startFrame;
+
+    return (both.endFrame - both.startFrame) > projectSpan + 3. * span;
+}
+
+CurveNetCookScheduler::Published
+CurveNetCookScheduler::Subscription::published() const
+{
+    const std::shared_ptr<Implementation> scheduler = _scheduler.lock();
+    const Implementation::SubscriberPtr subscriber = scheduler ? scheduler->subscriberOf(_id) : Implementation::SubscriberPtr();
+
+    return subscriber ? scheduler->publishedFor(*subscriber) : Published();
+}
+
+CurveNetDemand
+CurveNetCookScheduler::Subscription::extraDemand() const
+{
+    const std::shared_ptr<Implementation> scheduler = _scheduler.lock();
+    const Implementation::SubscriberPtr subscriber = scheduler ? scheduler->subscriberOf(_id) : Implementation::SubscriberPtr();
+
+    return subscriber ? subscriber->extraDemand : CurveNetDemand();
+}
+
 CurveNetCookScheduler::CurveNetCookScheduler(AppInstance* app)
     : _cache(new CurveNetCache(CurveNetCache::defaultBudget()))
     , _imp(std::make_shared<Implementation>(app, _cache.get()))
@@ -994,7 +1444,8 @@ CurveNetCookScheduler::~CurveNetCookScheduler()
 
 std::unique_ptr<CurveNetCookScheduler::Subscription>
 CurveNetCookScheduler::subscribe(const NodePtr& node,
-                                 const Callback& callback)
+                                 const Callback& callback,
+                                 const CurveNetDemand& extraDemand)
 {
     Implementation* const imp = _imp.get();
 
@@ -1008,6 +1459,7 @@ CurveNetCookScheduler::subscribe(const NodePtr& node,
     subscriber->id = ++imp->lastId;
     subscriber->node = node;
     subscriber->callback = callback;
+    subscriber->extraDemand = extraDemand;
     if (node) {
         // Neither marks the node itself.
         subscriber->connections.push_back(QObject::connect(node.get(), &Node::activated, &imp->mailbox.context, [imp](bool) { imp->requestRefresh(); }));
@@ -1015,7 +1467,7 @@ CurveNetCookScheduler::subscribe(const NodePtr& node,
     }
     imp->subscribers.push_back(subscriber);
     imp->refresh();
-    subscriber->last = imp->published(node);
+    subscriber->last = imp->publishedFor(*subscriber);
     // The refresh may have changed what the other subscribers show.
     imp->mailbox.post();
 
@@ -1053,7 +1505,7 @@ CurveNetCookScheduler::cancelAllAndWait()
 }
 
 void
-CurveNetCookScheduler::quitCooksOf(const CurveNetNode* node,
+CurveNetCookScheduler::quitCooksOf(const CurveNetCookable* node,
                                    bool wait)
 {
     std::vector<JobPtr> jobs;

@@ -90,6 +90,10 @@ class PortItem;
 // The kPortItemDataSide of the header's fold button, whose kPortItemDataName is the node's fold:
 // "all", "connected" or "header".
 #define kPortNodeFoldSide "fold"
+// The kPortItemDataSide of the plug-in icon drawn in the header, left of the name.
+#define kPortNodeIconSide "icon"
+// On a port: the radius of the dot it draws, in the node's coordinates; its bounding rect is larger, for hit testing and the halo.
+#define kPortItemDataDotRadius 10
 
 enum PortHighlightEnum {
     ePortHighlightNone,
@@ -357,6 +361,13 @@ private:
     virtual void selectionLookChanged(bool selected) OVERRIDE FINAL;
 
     void refreshTitle();
+
+    // The side of the square the plug-in icon takes in the header, 0 when the node has no icon.
+    double titleIconSide() const;
+
+    // Places the plug-in icon at the left of the header's name line, or hides it when the header
+    // has no room for it, and narrows *header to the space left for the name.
+    void placeTitleIcon(QRectF* header);
 
     virtual void nameItemTextChanged() OVERRIDE FINAL;
 

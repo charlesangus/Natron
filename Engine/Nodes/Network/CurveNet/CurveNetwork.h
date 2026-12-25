@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -60,6 +62,9 @@ NATRON_NAMESPACE_ENTER
  *
  * Disabled nodes: see CurveNetNode::passesFirstInputThrough(). Disabling the container, or a group
  * around it, disables every node inside, so its result is an empty set.
+ *
+ * What the Curve Editor shows of it: the curves of its editor node (getEditorNode()), the shown
+ * input of its Curve Viewer node.
  **/
 class CurveNetwork
     : public NetworkBuilder {
@@ -104,22 +109,61 @@ public:
         return eDataKindNetwork;
     }
 
-    // A new network holds its Output node, with nothing connected.
+    // A new network holds its Output node, with nothing connected, and its one Curve Viewer, viewing
+    // the Output on input 1.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
     virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyNodeDestroying(const Node* node) OVERRIDE FINAL;
+
+    /**
+     * @brief Whether the Curve Editor can show node's curves: an active curve node of this network.
+     **/
+    bool canView(const NodePtr& node) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The network's one Curve Viewer node; null only while the network is being built or
+     * torn down. Main thread.
+     **/
+    NodePtr getCurveViewerNode() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The node whose curves the Curve Editor shows for the network: the shown input of
+     * the Curve Viewer node; null while that input is not connected or there is no Curve Viewer.
+     * Main thread.
+     **/
+    NodePtr getEditorNode() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Calls callback, from the event loop, after getEditorNode() may have changed. Returns the id unwatchEditorNode() takes. Main thread.
+     **/
+    int watchEditorNode(std::function<void()> callback);
+
+    void unwatchEditorNode(int id);
+
+    /**
+     * @brief For what changes the editor node without the network seeing it, such as a change
+     * of a Curve Viewer's inputs. Main thread.
+     **/
+    void requestEditorNodeRefresh();
 
 private:
     void requestFollowOutput();
     void followOutput();
     void showInnerError();
+    void refreshEditorNode();
 
     // All of it belongs to the main thread.
     NodeWPtr _followed;
     std::unique_ptr<CurveNetCookScheduler::Subscription> _subscription;
     std::string _shownError; //< the message this posted on the container
     bool _followRequested;
+
+    NodeWPtr _shownEditor; //< what the watchers were last told of
+    std::map<int, std::function<void()>> _editorWatchers;
+    int _nextEditorWatcher;
+    bool _editorRefreshRequested;
 };
 
 NATRON_NAMESPACE_EXIT

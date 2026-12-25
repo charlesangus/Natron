@@ -213,6 +213,7 @@ TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
     ASSERT_TRUE(falloff != NULL);
     EXPECT_EQ(3, offset->getDimension());
     EXPECT_EQ("Offset Amount", offset->getLabel());
+    EXPECT_EQ("Falloff", falloff->getDimensionName(0)) << "the curve list shows this name, not the parameter's label";
 
     count->setValue(4);
     offset->setValue(1., ViewSpec::all(), 0);

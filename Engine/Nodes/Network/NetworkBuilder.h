@@ -61,16 +61,20 @@ public:
 
     /**
      * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) or a
-     * builder (see registerBuilderPlugin()) with one of this builder's targets: the types a user
-     * creates inside its graph, though they may be for internal use only.
+     * builder (see registerBuilderPlugin()) with one of this builder's targets or hosted by one of
+     * them: the types a user creates inside its graph, though they may be for internal use only. A
+     * builder registered with hostTargets is hosted only by builders of those targets. A network
+     * node type another kernel context owns (see kernelContextHostsPlugin()) is not, judged by the
+     * context of the innermost kernel graph holding this builder or being it.
      **/
     bool hostsPlugin(const std::string& pluginId) const;
 
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
-     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
-     * Inputs, which bring images in for image file ports. Compositing nodes do not.
+     * this builder's targets or hosted by one of them, plus Dots, Backdrops, the placeholder of a missing plug-in and
+     * Inputs, which bring images in for image file ports. Compositing nodes do not. A builder registered
+     * with hostTargets is accepted only by builders of those targets.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
 
@@ -99,6 +103,16 @@ public:
     virtual bool isResultNode(const NetworkNode& node) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether a result node of pluginId, a NetworkNodeLayout::builderResult type this
+     * builder hosts, may be its result: builders of one target whose results differ each take
+     * their own only. True by default.
+     **/
+    virtual bool acceptsResultPlugin(const std::string& /*pluginId*/) const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    /**
      * @brief The active nodes of the graph the result is read from (see isResultNode()), in graph
      * order. Any thread.
      **/
@@ -110,6 +124,11 @@ public:
     NodePtr getResultNode() const;
 
     /**
+     * @brief Whether the graph holds an active node of pluginId that is not being destroyed. Any thread.
+     **/
+    bool holdsActiveNodeOf(const std::string& pluginId) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The result nodes and every node of this builder's graph they read from through
      * their inputs, each once, the results first and every node ahead of the nodes it reads.
      * Empty with no result node. Any thread.
@@ -118,12 +137,15 @@ public:
 
     /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
-     * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
+     * result node acceptsResultPlugin() refuses, or when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
      * Input or a result node, elsewhere a Group connector; a graph input beyond
-     * getGraphInputCount(), and an Input where there are graph inputs; and, in a kernel-target builder, a
+     * getGraphInputCount(), and an Input where there are graph inputs; a network node type another
+     * kernel context owns, as hostsPlugin() judges; and, in a kernel-target builder, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Builders of other
      * targets, such as material builders, nest freely. A curve-target builder refuses Inputs, such
-     * nested builders and every network node of other targets only. *reason, if given, receives why.
+     * nested builders except those it hosts, and every network node of other targets only. A
+     * builder registered with hostTargets is refused outside its hosts. *reason, if given,
+     * receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;
@@ -139,16 +161,20 @@ public:
      * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
      * be nested inside builders sharing one of them. Called once per builder type at startup.
      * inNetworkMenu lists it with the network node types (see networkMenuPlugins()), for a builder
-     * made to be created inside other builders, such as a Group.
+     * made to be created inside other builders, such as a Group. hostTargets are the targets of
+     * the builders it sits in when they are not the ones it builds for, such as a kernel graph
+     * that runs inside a curve network: it is accepted in those builders, refused in every other
+     * builder that would not take it anyway, and listed in the menus of the hosts.
      **/
     static void registerBuilderPlugin(const std::string& pluginId,
                                       const std::vector<std::string>& targets,
-                                      bool inNetworkMenu = false);
+                                      bool inNetworkMenu = false,
+                                      const std::vector<std::string>& hostTargets = std::vector<std::string>());
 
     /**
      * @brief The plug-in ID and targets of every type a builder's node menu lists: the network
      * node types (see NetworkNode::registerPlugin()), in their order, then the builders registered
-     * with inNetworkMenu.
+     * with inNetworkMenu, then those registered with hostTargets, listed with their host targets.
      **/
     static std::vector<std::pair<std::string, std::vector<std::string>>> networkMenuPlugins();
 
@@ -184,6 +210,12 @@ protected:
 private:
     // The active NetworkNodeLayout::graphInput nodes of the graph.
     int countGraphInputs() const;
+
+    // Whether pluginId is a builder registered with a host target this builder supports.
+    bool isHostedHere(const std::string& pluginId) const;
+
+    // False for a network node type another kernel context than this builder's owns.
+    bool hostsKernelContextOf(const std::string& pluginId) const;
 
     const std::vector<std::string> _targets;
 };

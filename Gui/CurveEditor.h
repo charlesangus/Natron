@@ -420,20 +420,19 @@ public:
     void refreshNode(const NodeGuiPtr& node);
 
     /**
-     * @brief While one lives, removeNode() leaves recentring the curves to the end of the
-     * outermost one, which does it once if removeNode() was called.
+     * @brief Keeps a row for the curves of a curve network while the network's node exists,
+     * whether its panel is open or not; a second call changes nothing.
      **/
-    class RemovalBatch {
-    public:
-        explicit RemovalBatch(CurveEditor* editor);
-        ~RemovalBatch();
+    void addCurveNetwork(const NodeGuiPtr& node);
 
-        RemovalBatch(const RemovalBatch&) = delete;
-        RemovalBatch& operator=(const RemovalBatch&) = delete;
+    void removeCurveNetwork(NodeGui* node);
 
-    private:
-        CurveEditor* _editor;
-    };
+    /**
+     * @brief Whether a key shows an input of a Curve Viewer node: the one in the network whose
+     * rows are selected, or else the only one among the networks shown. The keys are those that
+     * connect the image viewer's inputs.
+     **/
+    bool showCurveViewerInputForKey(QKeyEvent* e);
 
     void setTreeWidgetWidth(int width);
 
@@ -495,7 +494,7 @@ private:
 
     void setCurveNetsShown(bool shown);
 
-    void addNodeRows(const NodeGuiPtr& node, std::unique_ptr<CurveNetEditorContext> curveNet);
+    void addNodeRows(const NodeGuiPtr& node);
 
     void removeNodeRows(NodeGui* node);
 

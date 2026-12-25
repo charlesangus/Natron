@@ -27,6 +27,7 @@
 
 #include <algorithm> // min, max
 #include <limits>
+#include <list>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,16 +41,23 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/GraphOpApply.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/TimeLine.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/ViewerInstance.h"
+
+#include "Serialization/Ops/SnapshotDiff.h"
+#include "Serialization/ProjectSerialization.h"
 
 #include "Gui/CurveEditor.h"
 #include "Gui/Edge.h"
@@ -61,6 +69,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeClipBoard.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/UndoHistory.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -225,10 +234,8 @@ AddMultipleNodesCommand::undo()
     {
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeGuiWPtr>::const_iterator it = _nodes.begin(); it != _nodes.end(); ++it) {
             NodeGuiPtr node = it->lock();
@@ -477,10 +484,8 @@ RemoveMultipleNodesCommand::redo()
         }
         Node::InputEditBatch batch(_graph->getGui()->getApp());
         std::optional<Node::PythonDeclarationBatch> pythonBatch;
-        std::optional<CurveEditor::RemovalBatch> curveEditorBatch;
         if (_nodes.size() > 1) {
             pythonBatch.emplace();
-            curveEditorBatch.emplace(_graph->getGui()->getCurveEditor());
         }
         for (std::list<NodeToRemove>::iterator it = _nodes.begin();
              it != _nodes.end();
@@ -2311,6 +2316,53 @@ ExtractNodeUndoRedoCommand::redo()
     _graph->getGui()->getApp()->triggerAutoSave();
 } // ExtractNodeUndoRedoCommand::redo
 
+namespace {
+
+// A copy that group from selection or ungroup makes stands in for its original, so it takes
+// the original's identity, and the copies of a group's children take its children's.
+void
+pairIdentities(const NodePtr& original,
+               const NodePtr& copy,
+               std::list<std::pair<NodeWPtr, NodeWPtr>>* pairs)
+{
+    if (!original || !copy || (original->getPluginID() != copy->getPluginID())) {
+        return;
+    }
+    pairs->push_back(std::make_pair(NodeWPtr(original), NodeWPtr(copy)));
+    NodeGroupPtr originalGroup = std::dynamic_pointer_cast<NodeGroup>(original->getEffectInstance());
+    NodeGroupPtr copyGroup = std::dynamic_pointer_cast<NodeGroup>(copy->getEffectInstance());
+    if (!originalGroup || !copyGroup) {
+        return;
+    }
+    const NodesList children = originalGroup->getNodes();
+    for (const NodePtr& child : children) {
+        pairIdentities(child, copyGroup->getNodeByName(child->getScriptName()), pairs);
+    }
+}
+
+void
+swapIdentities(const std::list<std::pair<NodeWPtr, NodeWPtr>>& pairs)
+{
+    for (const std::pair<NodeWPtr, NodeWPtr>& pair : pairs) {
+        Node::swapIdentity(pair.first.lock(), pair.second.lock());
+    }
+}
+
+NodePtr
+nodeNamed(const NodesGuiList& nodes,
+          const std::string& scriptName)
+{
+    for (const NodeGuiPtr& node : nodes) {
+        if (node && node->getNode() && (node->getNode()->getScriptName() == scriptName)) {
+            return node->getNode();
+        }
+    }
+
+    return NodePtr();
+}
+
+} // namespace
+
 GroupFromSelectionCommand::GroupFromSelectionCommand(NodeGraph* graph,
                                                      const NodesGuiList & nodes)
     : QUndoCommand()
@@ -2349,6 +2401,7 @@ GroupFromSelectionCommand::undo()
         outputNode->replaceInput(input, it->second.inputIdx);
     }
 
+    swapIdentities(_identityPairs);
 
     for (std::list<NodeGuiWPtr>::iterator it = _originalNodes.begin(); it != _originalNodes.end(); ++it) {
         NodeGuiPtr node = it->lock();
@@ -2438,6 +2491,7 @@ GroupFromSelectionCommand::redo()
 
         for (std::list<std::pair<std::string, NodeGuiPtr> >::iterator it = newNodes.begin(); it != newNodes.end(); ++it) {
             internalNewNodes.push_back( it->second->getNode() );
+            pairIdentities(nodeNamed(originalNodes, it->first), it->second->getNode(), &_identityPairs);
         }
 
         // Extract all trees from these new nodes
@@ -2503,8 +2557,12 @@ GroupFromSelectionCommand::redo()
 
                     NodePtr input = _graph->getGui()->getApp()->createNode(args);
                     assert(input);
-                    std::string inputLabel = originalNodeInternal->getLabel() + '_' + originalNodeInternal->getInputLabel(i);
-                    input->setLabel(inputLabel);
+                    std::string inputName = originalNodeInternal->getScriptName() + '_' + originalNodeInternal->getInputLabel(i);
+                    try {
+                        input->setScriptName(inputName);
+                    } catch (const std::exception&) {
+                        // The name is taken or not a valid script name; the input keeps its default one.
+                    }
 
                     // Position the input node correctly
                     double offsetX, offsetY;
@@ -2604,6 +2662,7 @@ GroupFromSelectionCommand::redo()
                                      false,
                                      false);
     }
+    swapIdentities(_identityPairs);
 
     std::list<NodeGuiPtr> nodesToSelect;
     NodeGuiPtr nodeGroup = _group.lock();
@@ -2684,6 +2743,9 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
         }
         std::list<std::pair<std::string, NodeGuiPtr> > newNodes;
         _graph->pasteCliboard(cb, &newNodes);
+        for (const std::pair<std::string, NodeGuiPtr>& pasted : newNodes) {
+            pairIdentities(nodeNamed(nodesToCopy, pasted.first), pasted.second ? pasted.second->getNode() : NodePtr(), &_identityPairs);
+        }
 
         NodeGuiIPtr groupGui_i = group->getNode()->getNodeGui();
         assert(groupGui_i);
@@ -2855,6 +2917,7 @@ InlineGroupCommand::undo()
             nodesToSelect.push_back(groupNode);
         }
     }
+    swapIdentities(_identityPairs);
     _graph->setSelection(nodesToSelect);
     for (std::set<ViewerInstance*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
         (*it)->renderCurrentFrame(true);
@@ -2905,6 +2968,7 @@ InlineGroupCommand::redo()
             }
         }
     }
+    swapIdentities(_identityPairs);
     _graph->setSelection(nodesToSelect);
 
     for (std::set<ViewerInstance*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
@@ -2914,41 +2978,82 @@ InlineGroupCommand::redo()
     _firstRedoCalled = true;
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+std::vector<std::string>
+portsOf(const NodePtr& node)
+{
+    const NetworkNode* const network = node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    return network ? network->getPorts() : std::vector<std::string>();
+}
+
+void
+restorePorts(const NodePtr& node,
+             const std::vector<std::string>& ports)
+{
+    NetworkNode* const network = node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    if (network && (network->getPorts() != ports)) {
+        network->setPorts(ports);
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 ViewerInputLockCommand::ViewerInputLockCommand(NodeGraph* graph,
                                                const NodeGuiPtr& viewer,
-                                               Edge* input,
+                                               int slot,
                                                const NodeGuiPtr& source,
                                                QUndoCommand* parent)
     : QUndoCommand(parent)
     , _viewer(viewer)
-    , _inputNb(input->getInputNumber())
+    , _inputNb(slot)
     , _locking(source != nullptr)
     , _oldActiveA(-1)
     , _oldActiveB(-1)
+    , _oldShown(0)
 {
     const NodePtr node = viewer->getNode();
-    if (ViewerInstance* isViewer = node->isEffectViewer()) {
-        _oldLock = isViewer->getLockedInput(_inputNb);
+    ViewerInputLocksI* locks = viewerInputLocksOf(node);
+    if (locks) {
+        _oldLock = locks->getLockedInput(_inputNb);
     }
     if (InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get())) {
         isInspector->getActiveInputs(_oldActiveA, _oldActiveB);
     }
-    if (source) {
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        _oldShown = curveViewer->getShownInput();
+    }
+    _oldPorts = portsOf(node);
+    if (source && locks) {
         _newLock = source->getNode()->getScriptName_mt_safe();
-        if (input->getSource() != source) {
-            new ConnectCommand(graph, input, input->getSource(), source, this);
+        // The connection below needs the port's index, which only a shown port has; redo shows
+        // it again after an undo hid it.
+        const int index = locks->revealLockableInput(_inputNb);
+        const NodePtr current = (index >= 0) ? node->getInput(index) : NodePtr();
+        if ((index >= 0) && (current != source->getNode())) {
+            const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+            _replaced = currentGui;
+            new ConnectCommand(graph, viewer, index, currentGui, source, this);
         }
     }
+    _newPorts = portsOf(node);
     setText((_locking ? tr("Lock Viewer Input %1") : tr("Unlock Viewer Input %1")).arg(_inputNb + 1));
+}
+
+NodeGuiPtr
+ViewerInputLockCommand::replacedSource() const
+{
+    return _replaced.lock();
 }
 
 void
 ViewerInputLockCommand::setLock(const std::string& name)
 {
     NodeGuiPtr viewer = _viewer.lock();
-    ViewerInstance* isViewer = viewer ? viewer->getNode()->isEffectViewer() : 0;
-    if (isViewer) {
-        isViewer->setLockedInput(_inputNb, name);
+    ViewerInputLocksI* locks = viewer ? viewerInputLocksOf(viewer->getNode()) : 0;
+    if (locks) {
+        locks->setLockedInput(_inputNb, name);
     }
 }
 
@@ -2965,11 +3070,15 @@ ViewerInputLockCommand::undo()
     setLock(_oldLock);
     if (_locking) {
         const NodePtr node = viewer->getNode();
+        restorePorts(node, _oldPorts);
         KnobIntPtr activeA = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kViewerParamAInput));
         KnobIntPtr activeB = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kViewerParamBInput));
         if (activeA && activeB) {
             activeA->setValue(_oldActiveA);
             activeB->setValue(_oldActiveB);
+        }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_oldShown);
         }
         viewer->refreshEdges();
     }
@@ -2984,15 +3093,242 @@ ViewerInputLockCommand::redo()
 
         return;
     }
+    if (_locking) {
+        restorePorts(viewer->getNode(), _newPorts);
+    }
     setLock(_newLock);
     QUndoCommand::redo();
     if (_locking) {
-        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(viewer->getNode().get());
+        const NodePtr node = viewer->getNode();
+        InspectorNode* isInspector = dynamic_cast<InspectorNode*>(node.get());
         if (isInspector) {
             isInspector->setActiveInputAndRefresh(_inputNb, true);
         }
+        if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+            curveViewer->setShownInput(_inputNb + 1);
+        }
         viewer->refreshEdges();
     }
+}
+
+CurveViewerShowInputCommand::CurveViewerShowInputCommand(NodeGraph* graph,
+                                                         const NodeGuiPtr& viewer,
+                                                         int number,
+                                                         const NodeGuiPtr& source,
+                                                         QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _viewer(viewer)
+    , _number(number)
+    , _oldShown(0)
+{
+    const NodePtr node = viewer->getNode();
+    CurveNetViewer* const curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get());
+    _oldPorts = portsOf(node);
+    if (curveViewer) {
+        _oldShown = curveViewer->getShownInput();
+        if (source) {
+            // As in ViewerInputLockCommand, the connection needs the port shown to have an index.
+            const int index = curveViewer->revealInput(number);
+            const NodePtr current = (index >= 0) ? node->getInput(index) : NodePtr();
+            if ((index >= 0) && (current != source->getNode())) {
+                const NodeGuiPtr currentGui = current ? std::dynamic_pointer_cast<NodeGui>(current->getNodeGui()) : NodeGuiPtr();
+                _replaced = currentGui;
+                new ConnectCommand(graph, viewer, index, currentGui, source, this);
+            }
+        }
+    }
+    _newPorts = portsOf(node);
+    setText(tr("View Input %1").arg(number));
+}
+
+NodeGuiPtr
+CurveViewerShowInputCommand::replacedSource() const
+{
+    return _replaced.lock();
+}
+
+void
+CurveViewerShowInputCommand::undo()
+{
+    NodeGuiPtr viewer = _viewer.lock();
+    if (!viewer) {
+        setObsolete(true);
+
+        return;
+    }
+    QUndoCommand::undo();
+    const NodePtr node = viewer->getNode();
+    restorePorts(node, _oldPorts);
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        curveViewer->setShownInput(_oldShown);
+    }
+    viewer->refreshEdges();
+}
+
+void
+CurveViewerShowInputCommand::redo()
+{
+    NodeGuiPtr viewer = _viewer.lock();
+    if (!viewer) {
+        setObsolete(true);
+
+        return;
+    }
+    const NodePtr node = viewer->getNode();
+    restorePorts(node, _newPorts);
+    QUndoCommand::redo();
+    if (CurveNetViewer* curveViewer = dynamic_cast<CurveNetViewer*>(node->getEffectInstance().get())) {
+        curveViewer->setShownInput(_number);
+    }
+    viewer->refreshEdges();
+}
+
+namespace {
+bool
+allApplied(const std::vector<Serialization::GraphOp>& ops,
+           const std::vector<Serialization::OpResult>& results)
+{
+    return (results.size() == ops.size()) && std::all_of(results.begin(), results.end(), [](const Serialization::OpResult& result) {
+               return result.applied();
+           });
+}
+} // anonymous namespace
+
+ApplyGraphOpsCommand::ApplyGraphOpsCommand(NodeGraph* graph,
+                                           const ProjectPtr& project,
+                                           const std::vector<Serialization::GraphOp>& forward,
+                                           const std::vector<Serialization::GraphOp>& inverse,
+                                           const QString& text,
+                                           QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _gui(graph ? graph->getGui() : 0)
+    , _graph(graph)
+    , _project(project)
+    , _forward(forward)
+    , _inverse(inverse)
+    , _firstRedoCalled(false)
+{
+    setText(text);
+}
+
+ApplyGraphOpsCommand::~ApplyGraphOpsCommand()
+{
+}
+
+void
+ApplyGraphOpsCommand::apply(const std::vector<Serialization::GraphOp>& ops)
+{
+    ProjectPtr project = _project.lock();
+    if (!project) {
+        setObsolete(true);
+
+        return;
+    }
+    applyGraphOps(project, ops);
+    if (_graph) {
+        _graph->clearSelection();
+    }
+    GuiAppInstancePtr app = _gui ? _gui->getApp() : GuiAppInstancePtr();
+    if (app) {
+        app->triggerAutoSave();
+        app->renderAllViewers(true);
+    }
+}
+
+void
+ApplyGraphOpsCommand::undo()
+{
+    apply(_inverse);
+}
+
+void
+ApplyGraphOpsCommand::redo()
+{
+    if (_firstRedoCalled) {
+        apply(_forward);
+    }
+    _firstRedoCalled = true;
+}
+
+std::vector<Serialization::OpResult>
+ApplyGraphOpsCommand::applyAndPush(NodeGraph* graph,
+                                   const ProjectPtr& project,
+                                   const std::vector<Serialization::GraphOp>& ops,
+                                   const QString& text)
+{
+    Serialization::ProjectSerialization before;
+    project->toSerialization(&before);
+    const std::vector<Serialization::OpResult> results = ProjectMerge::applyAllOrNothing(project, ops);
+
+    Serialization::ProjectSerialization after;
+    project->toSerialization(&after);
+    if (allApplied(ops, results)) {
+        if (ApplyGraphOpsCommand* command = makeCommand(graph, project, before, after, text, 0)) {
+            graph->pushUndoCommand(command, UndoScope());
+        }
+    }
+
+    return results;
+}
+
+ApplyGraphOpsCommand*
+ApplyGraphOpsCommand::makeCommand(NodeGraph* graph,
+                                  const ProjectPtr& project,
+                                  const Serialization::ProjectSerialization& before,
+                                  const Serialization::ProjectSerialization& after,
+                                  const QString& text,
+                                  QUndoCommand* parent)
+{
+    const Serialization::ProjectSerialization beforeState = Serialization::editableState(before);
+    const Serialization::ProjectSerialization afterState = Serialization::editableState(after);
+    const std::vector<Serialization::GraphOp> forward = Serialization::diffSnapshots(beforeState, afterState);
+    if (forward.empty()) {
+        return 0;
+    }
+    const std::vector<Serialization::GraphOp> inverse = Serialization::diffSnapshots(afterState, beforeState);
+
+    return new ApplyGraphOpsCommand(graph, project, forward, inverse, text, parent);
+}
+
+std::vector<Serialization::OpResult>
+ApplyGraphOpsCommand::applyAndRecord(NodeGraph* graph,
+                                     const ProjectPtr& project,
+                                     const std::vector<Serialization::GraphOp>& ops,
+                                     const QString& text,
+                                     QUndoCommand* parent)
+{
+    Serialization::ProjectSerialization before;
+    project->toSerialization(&before);
+    const std::vector<Serialization::OpResult> results = ProjectMerge::applyAllOrNothing(project, ops);
+
+    Serialization::ProjectSerialization after;
+    project->toSerialization(&after);
+    if (allApplied(ops, results)) {
+        recordChange(graph, project, before, after, text, parent);
+    }
+
+    return results;
+}
+
+bool
+ApplyGraphOpsCommand::recordChange(NodeGraph* graph,
+                                   const ProjectPtr& project,
+                                   const Serialization::ProjectSerialization& before,
+                                   const Serialization::ProjectSerialization& after,
+                                   const QString& text,
+                                   QUndoCommand* parent)
+{
+    return makeCommand(graph, project, before, after, text, parent) != 0;
+}
+
+ProjectMerge::OpApplier
+ApplyGraphOpsCommand::makeApplier(NodeGraph* graph,
+                                  const ProjectPtr& project,
+                                  const QString& text)
+{
+    return [graph, project, text](const std::vector<Serialization::GraphOp>& ops) {
+        return applyAndPush(graph, project, ops, text);
+    };
 }
 
 NATRON_NAMESPACE_EXIT

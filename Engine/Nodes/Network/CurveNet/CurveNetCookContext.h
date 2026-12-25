@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -37,6 +38,91 @@ NATRON_NAMESPACE_ENTER
 
 // A cook polls CurveNetCookContext::isCancelled() at least once per this many samples.
 #define kCurveNetCookCancelInterval 1024
+
+/**
+ * @brief A closed range of frames a cook is asked for: a curve must hold the values of every frame
+ * from startFrame to endFrame. Empty when endFrame is less than startFrame, which asks for nothing.
+ *
+ * A step above 1 asks for samples at most step frames apart rather than for every frame, as a view
+ * too wide to show single frames does: an unbounded curve then holds every so many of its samples,
+ * exact at their own frames (CurveNetNode::applyDemand()).
+ **/
+struct CurveNetDemand {
+    double startFrame = 0.;
+    double endFrame = -1.;
+
+    /// Frames per sample asked for; 1 asks for every frame.
+    double step = 1.;
+
+    static CurveNetDemand frames(double start,
+                                 double end)
+    {
+        CurveNetDemand ret;
+        ret.startFrame = start;
+        ret.endFrame = end;
+
+        return ret;
+    }
+
+    bool isEmpty() const { return !(endFrame >= startFrame); }
+
+    bool isStrided() const { return step > 1.; }
+
+    /// The same frames at another step; a step below 1, or not a number, is taken as 1.
+    CurveNetDemand strided(double newStep) const
+    {
+        CurveNetDemand ret = *this;
+        ret.step = (newStep > 1.) ? newStep : 1.;
+
+        return ret;
+    }
+
+    /// The smallest range holding both, at the finer of their steps; an empty range adds nothing.
+    CurveNetDemand united(const CurveNetDemand& other) const
+    {
+        if (other.isEmpty()) {
+            return *this;
+        }
+        if (isEmpty()) {
+            return other;
+        }
+
+        return frames(std::min(startFrame, other.startFrame), std::max(endFrame, other.endFrame)).strided(std::min(step, other.step));
+    }
+
+    CurveNetDemand shifted(double offset) const
+    {
+        return isEmpty() ? *this : frames(startFrame + offset, endFrame + offset).strided(step);
+    }
+
+    /// before frames more at the start and after more at the end; negative amounts are taken as 0.
+    CurveNetDemand widened(double before,
+                           double after) const
+    {
+        return isEmpty() ? *this : frames(startFrame - std::max(0., before), endFrame + std::max(0., after)).strided(step);
+    }
+
+    /**
+     * @brief The range grown out to whole blocks of blockFrames frames counted from frame 0, so
+     * that a view scrolled by less than a block asks for the same frames and reuses the cook.
+     * blockFrames of 0 or less leaves the range as it is.
+     **/
+    CurveNetDemand roundedToBlocks(double blockFrames) const
+    {
+        if (isEmpty() || !(blockFrames > 0.)) {
+            return *this;
+        }
+
+        return frames(std::floor(startFrame / blockFrames) * blockFrames, std::ceil(endFrame / blockFrames) * blockFrames).strided(step);
+    }
+
+    bool operator==(const CurveNetDemand& other) const
+    {
+        return (isEmpty() && other.isEmpty()) || (startFrame == other.startFrame && endFrame == other.endFrame && step == other.step);
+    }
+
+    bool operator!=(const CurveNetDemand& other) const { return !(*this == other); }
+};
 
 /**
  * @brief What a curve node's Curve page and the project come to, resolved once before the cook
@@ -55,6 +141,11 @@ struct CurveNetCookSettings {
     /// Samples per second.
     double sampleRate = 24.;
 
+    /// How many samples of the node's own rate each sample stands for, 1 but for a strided
+    /// demand (CurveNetDemand::step): the samples are those of sampleRate * sampleStride, every
+    /// sampleStride-th of them kept.
+    double sampleStride = 1.;
+
     /// Project frames per second.
     double fps = 24.;
 
@@ -64,6 +155,27 @@ struct CurveNetCookSettings {
     CurveNetExtend extendLeft = CurveNetExtend::Hold;
     CurveNetExtend extendRight = CurveNetExtend::Hold;
     double defaultValue = 0.;
+
+    /// For an operator's Curve page: true keeps each input curve's own setting, false sets the
+    /// one above. The settings of nodes that make their curves (describeCurve()) ignore them.
+    bool interpolationFromInput = true;
+    bool extendLeftFromInput = true;
+    bool extendRightFromInput = true;
+    bool defaultValueFromInput = true;
+
+    /// The curves the node makes have no ends of their own (CurveNetDescription::unbounded): the
+    /// range above is the nominal one, the project range, until the scheduler narrows or widens it
+    /// to the frames asked of the node (CurveNetNode::applyDemand()).
+    bool unbounded = false;
+
+    /// The node makes its curves over a range of its own that no demand changes: a generator
+    /// whose range is not Unbounded.
+    bool ownRange = false;
+
+    /// The project frame range, where a curve with no ends is taken to start and end when a rule
+    /// needs its interval.
+    double projectStartFrame = 1.;
+    double projectEndFrame = 1.;
 };
 
 /**
@@ -81,16 +193,21 @@ class CurveNetCookContext {
 public:
     /**
      * @brief cancelled is polled, null meaning never cancelled. progress receives fractions from 0
-     * to 1 on whichever thread the cook reports from, and may be empty.
+     * to 1 on whichever thread the cook reports from, and may be empty. warning receives the
+     * messages of a cook that succeeds with something the user should know, such as a value
+     * clamped into range; it may be empty, and may be called from any of the cook's threads at
+     * once.
      **/
     explicit CurveNetCookContext(const CurveNetCookSettings& settings,
                                  std::vector<CurveNetSampleSetConstPtr> inputs = std::vector<CurveNetSampleSetConstPtr>(),
                                  std::shared_ptr<const std::atomic<bool>> cancelled = nullptr,
-                                 std::function<void(double)> progress = nullptr)
+                                 std::function<void(double)> progress = nullptr,
+                                 std::function<void(const std::string&)> warning = nullptr)
         : _settings(settings)
         , _inputs(std::move(inputs))
         , _cancelled(std::move(cancelled))
         , _progress(std::move(progress))
+        , _warning(std::move(warning))
     {
     }
 
@@ -109,6 +226,12 @@ public:
         }
 
         return _settings.startFrame + (double)index * _settings.fps / _settings.sampleRate;
+    }
+
+    /// The same inputs, cancel flag and warnings over other settings, reporting no progress.
+    CurveNetCookContext withSettings(const CurveNetCookSettings& settings) const
+    {
+        return CurveNetCookContext(settings, _inputs, _cancelled, nullptr, _warning);
     }
 
     std::size_t inputCount() const { return _inputs.size(); }
@@ -131,6 +254,8 @@ public:
         description.extendLeft = _settings.extendLeft;
         description.extendRight = _settings.extendRight;
         description.defaultValue = _settings.defaultValue;
+        description.unbounded = _settings.unbounded;
+        description.sampleStride = _settings.sampleStride;
 
         return description;
     }
@@ -147,11 +272,20 @@ public:
         }
     }
 
+    /// Reports a warning about the cook; a cook that fails reports through its error instead.
+    void addWarning(const std::string& text) const
+    {
+        if (_warning) {
+            _warning(text);
+        }
+    }
+
 private:
     CurveNetCookSettings _settings;
     std::vector<CurveNetSampleSetConstPtr> _inputs;
     std::shared_ptr<const std::atomic<bool>> _cancelled;
     std::function<void(double)> _progress;
+    std::function<void(const std::string&)> _warning;
 };
 
 NATRON_NAMESPACE_EXIT

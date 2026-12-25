@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <variant>
 
 #include <QtCore/QString>
@@ -34,6 +35,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 #include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/Loop/GeoForEachPieces.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
@@ -165,14 +167,18 @@ GeoForEachBegin::pairedEnd() const
 {
     const U64 generation = LoopEnd::getGraphGeneration();
     {
-        QMutexLocker k(&_pairingMutex);
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
+        std::shared_lock<std::shared_mutex> k(_pairingMutex);
+        wait.stop();
         if (_pairingValid && (_pairingGeneration == generation)) {
             return _pairedEnd.lock();
         }
     }
     const std::shared_ptr<GeoForEachEnd> end = GeoForEachEnd::pairedEndOf(getNode());
 
-    QMutexLocker k(&_pairingMutex);
+    GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPairing);
+    std::lock_guard<std::shared_mutex> k(_pairingMutex);
+    wait.stop();
     _pairedEnd = end;
     _pairingGeneration = generation;
     _pairingValid = true;
@@ -181,16 +187,22 @@ GeoForEachBegin::pairedEnd() const
 }
 
 bool
-GeoForEachBegin::computes(const std::shared_ptr<GeoForEachEnd>& end,
-                          const RenderContextPtr& context) const
+GeoForEachBegin::computes(const RenderContextPtr& context) const
 {
     switch (getMethod()) {
-    case eGeoForEachBeginExtractPiece:
+    case eGeoForEachBeginExtractPiece: {
+        if (const GeoForEachCook* cook = GeoForEachCook::of(this)) {
+            return cook->settings().iteration == eGeoForEachIteratePieces;
+        }
+        const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
 
-        return end && (end->readSettings().iteration == eGeoForEachIteratePieces);
-    case eGeoForEachBeginFetchFeedback:
+        return end && (end->getIterationMethod() == eGeoForEachIteratePieces);
+    }
+    case eGeoForEachBeginFetchFeedback: {
+        const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
 
         return end && context && context->find(GeoForEachEnd::hiddenVariable(end->getLoopName(), kGeoForEachHiddenFeedback));
+    }
     case eGeoForEachBeginFetchMetadata:
 
         return true;
@@ -205,12 +217,10 @@ Route
 GeoForEachBegin::route(double time,
                        ViewIdx /*view*/)
 {
-    const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
-
-    if (computes(end, getCurrentRenderContext())) {
+    if (computes(getCurrentRenderContext())) {
         return Route::none();
     }
-    refreshPairingMessage(end);
+    refreshPairingMessage(pairedEnd());
 
     return Route::input(0, time);
 }
@@ -226,9 +236,12 @@ GeoForEachBegin::getExtraContextReads() const
     }
     const std::string loopName = end->getLoopName();
     switch (getMethod()) {
-    case eGeoForEachBeginExtractPiece:
-        reads.add(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenPiece));
+    case eGeoForEachBeginExtractPiece: {
+        const GeoForEachEnd::PieceVariables piece = GeoForEachEnd::pieceVariables(loopName);
+        reads.add(piece.oneUse);
+        reads.add(piece.kept);
         break;
+    }
     case eGeoForEachBeginFetchFeedback:
         reads.add(GeoForEachEnd::hiddenVariable(loopName, kGeoForEachHiddenFeedback));
         break;
@@ -260,7 +273,7 @@ GeoForEachBegin::pullsInputInRender(int inputNb,
         return true;
     case eGeoForEachBeginFetchFeedback:
 
-        return computes(pairedEnd(), context);
+        return computes(context);
     default:
 
         return false;
@@ -283,9 +296,15 @@ void
 GeoForEachBegin::postMessage(MessageTypeEnum type,
                              const std::string& message)
 {
+    if (message.empty() && !_hasPosted.load(std::memory_order_acquire)) {
+        return;
+    }
+    GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitMessage);
     QMutexLocker k(&_messageMutex);
+    wait.stop();
 
     refreshLoopMessage(getNode(), type, message, &_posted);
+    _hasPosted.store(!_posted.empty(), std::memory_order_release);
 }
 
 void
@@ -303,9 +322,17 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
                                 GeoDetailConstPtr* outputDetail,
                                 std::string* errorMessage)
 {
-    const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
     const RenderContextPtr context = getCurrentRenderContext();
     const GeoForEachBeginMethodEnum method = getMethod();
+
+    if (method == eGeoForEachBeginExtractPiece) {
+        if (GeoForEachCook* cook = GeoForEachCook::of(this)) {
+            postMessage(eMessageTypeInfo, std::string());
+
+            return extractPiece(args.getInputDetail(0), cook->settings(), cook->pieceVariables().find(context), cook, outputDetail, errorMessage);
+        }
+    }
+    const std::shared_ptr<GeoForEachEnd> end = pairedEnd();
 
     refreshPairingMessage(end);
 
@@ -354,25 +381,46 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK;
     }
 
-    const GeoDetailConstPtr input = args.getInputDetail(0);
+    if ((method != eGeoForEachBeginExtractPiece) || !end) {
+        const GeoDetailConstPtr input = args.getInputDetail(0);
+        *outputDetail = input ? input : std::make_shared<const GeoDetail>();
+
+        return eStatusOK;
+    }
+
+    return extractPiece(args.getInputDetail(0), end->readSettings(), GeoForEachEnd::pieceVariables(end->getLoopName()).find(context), NULL, outputDetail, errorMessage);
+} // GeoForEachBegin::renderGeometry
+
+StatusEnum
+GeoForEachBegin::extractPiece(const GeoDetailConstPtr& input,
+                              const GeoForEachEnd::Settings& s,
+                              const RenderContextValue* current,
+                              GeoForEachCook* cook,
+                              GeoDetailConstPtr* outputDetail,
+                              std::string* errorMessage)
+{
     if (!input) {
         *outputDetail = std::make_shared<const GeoDetail>();
 
         return eStatusOK;
     }
-    if ((method != eGeoForEachBeginExtractPiece) || !end) {
-        *outputDetail = input;
-
-        return eStatusOK;
-    }
-    const GeoForEachEnd::Settings s = end->readSettings();
     if (s.iteration != eGeoForEachIteratePieces) {
         *outputDetail = input;
 
         return eStatusOK;
     }
     std::string partitionError;
-    const GeoPiecePartitionConstPtr partition = GeoForEachPieces::partition(*input, s.pieces, &partitionError);
+    GeoForEachBench::ScopedTimer lookupTimer(GeoForEachBench::eCounterPieceLookup);
+    GeoPiecePartitionConstPtr held;
+    const GeoPiecePartition* partition = cook ? cook->findPartition(input) : NULL;
+    if (!partition) {
+        held = GeoForEachPieces::partition(*input, s.pieces, &partitionError);
+        partition = held.get();
+        if (cook && held) {
+            cook->keepPartition(input, held);
+        }
+    }
+    lookupTimer.stop();
     if (!partition) {
         *errorMessage = getScriptName_mt_safe() + ": " + partitionError;
         postMessage(eMessageTypeError, *errorMessage);
@@ -381,7 +429,6 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
     }
 
     std::ptrdiff_t piece = -1;
-    const RenderContextValue* current = context ? context->find(GeoForEachEnd::hiddenVariable(end->getLoopName(), kGeoForEachHiddenPiece)) : NULL;
     if (current) {
         // By value, so pieces line up with the GeoForEachEnd's Piece input when it has one.
         if (const std::string* name = std::get_if<std::string>(current)) {
@@ -398,9 +445,10 @@ GeoForEachBegin::renderGeometry(const GeoRenderActionArgs& args,
 
         return eStatusOK;
     }
+    const GeoForEachBench::ScopedTimer extractTimer(GeoForEachBench::eCounterExtract);
     *outputDetail = std::make_shared<const GeoDetail>(GeoForEachPieces::extract(*input, *partition, (std::size_t)piece));
 
     return eStatusOK;
-} // GeoForEachBegin::renderGeometry
+} // GeoForEachBegin::extractPiece
 
 NATRON_NAMESPACE_EXIT

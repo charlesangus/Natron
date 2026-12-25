@@ -125,7 +125,8 @@ enum class CurveNetNoiseConstraint {
  * constraint depend on the frame alone, so the samples at the frames two ranges share are equal
  * as long as the sample rate is. Brownian starts at its first sample, and integrals, normalize and
  * constraints use the whole curve, so changing the range changes them (a Brownian walk keeps its
- * steps at shared frames, but sits at another height).
+ * steps at shared frames, but sits at another height). An Unbounded range is therefore the
+ * project range for those: frames asked of the node beyond it would move every value.
  *
  * period (seconds, above 0), the harmonic spread (above 0), roughness, exponent (above 0) and
  * amplitude may be animated; their value at a sample's frame is used there. The others are one
@@ -142,6 +143,9 @@ public:
     explicit CurveNetNoise(NodePtr node);
 
     virtual ~CurveNetNoise();
+
+    virtual bool resolveCookSettings(CurveNetCookSettings* settings,
+                                     std::string* error) const OVERRIDE FINAL;
 
     virtual bool cook(const CurveNetCookContext& context,
                       CurveNetSampleSet* out,

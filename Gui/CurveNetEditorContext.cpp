@@ -42,8 +42,8 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Project.h"
 #include "Engine/Utils.h"
 
 #include "Gui/CurveNetCurveGui.h"
@@ -59,6 +59,10 @@ static const int kMissingOutputPollMs = 500;
 // Every change of the progress text repaints the tree: faster than this it costs the main thread
 // more than it tells.
 static const int kProgressTextMs = 100;
+
+// Each new demand cancels the cooks of the last, so while a drag crosses block after block the
+// demand changes at most this often.
+static const int kViewDemandMs = 100;
 
 static const int kCurvesItemType = QTreeWidgetItem::UserType + 101;
 static const int kCurveItemType = QTreeWidgetItem::UserType + 102;
@@ -94,6 +98,7 @@ public:
             _name = name;
             setText(0, QString::fromStdString(name));
             _curve->setName(text(0));
+            _curve->setColor(CurveWidget::colourForName(name));
         }
         _curve->setSampledCurve(set, sampledCurveIndex);
     }
@@ -102,14 +107,6 @@ private:
     std::string _name;
     CurveNetCurveGuiPtr _curve;
 };
-
-bool
-CurveNetEditorContext::isCurveNetHost(const NodePtr& node)
-{
-    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
-
-    return dynamic_cast<CurveNetNode*>(effect.get()) || dynamic_cast<CurveNetwork*>(effect.get());
-}
 
 CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
                                              QTreeWidget* tree,
@@ -130,6 +127,10 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     , _slowCookTimer()
     , _progressTimer()
     , _missingOutputTimer()
+    , _viewDemandTimer()
+    , _viewFrames()
+    , _viewColumns(0)
+    , _viewDemand()
     , _selectedWhileDetached()
     , _groupSelectedWhileDetached(false)
     , _editorShown(editorShown)
@@ -138,6 +139,11 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     , _outputMissing(false)
     , _shownPercent(-1)
     , _progressPending(false)
+    , _network()
+    , _editorWatch(-1)
+    , _followedBefore(false)
+    , _reframePending(false)
+    , _showsViewerInput(false)
 {
     _slowCookTimer.setSingleShot(true);
     _slowCookTimer.setInterval(kSlowCookMs);
@@ -148,12 +154,30 @@ CurveNetEditorContext::CurveNetEditorContext(CurveWidget* curveWidget,
     _missingOutputTimer.setSingleShot(true);
     _missingOutputTimer.setInterval(kMissingOutputPollMs);
     QObject::connect(&_missingOutputTimer, SIGNAL(timeout()), this, SLOT(refreshSubscription()));
+    _viewDemandTimer.setSingleShot(true);
+    _viewDemandTimer.setInterval(kViewDemandMs);
+    QObject::connect(&_viewDemandTimer, SIGNAL(timeout()), this, SLOT(onViewDemandTimeout()));
+    QObject::connect(_curveWidget, SIGNAL(visibleFramesChanged()), this, SLOT(onVisibleFramesChanged()));
+    double left = 0., right = 0.;
+    if (_curveWidget->visibleFrames(&left, &right)) {
+        _viewFrames = CurveNetDemand::frames(left, right);
+        _viewColumns = _curveWidget->width();
+    }
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(effect.get())) {
+        _network = effect;
+        _showsViewerInput = true;
+        _editorWatch = network->watchEditorNode([this]() { refreshSubscription(); });
+    }
     refreshState();
     refreshSubscription();
 }
 
 CurveNetEditorContext::~CurveNetEditorContext()
 {
+    if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(_network.lock().get())) {
+        network->unwatchEditorNode(_editorWatch);
+    }
     _subscription.reset();
     for (CurveNetTreeItem* row : _rows) {
         _curveWidget->removeCurve(row->curve().get());
@@ -178,7 +202,7 @@ CurveNetEditorContext::attach(QTreeWidgetItem* nodeItem)
     _curvesItem->setSelected(_groupSelectedWhileDetached);
     for (CurveNetTreeItem* row : _selectedWhileDetached) {
         row->setSelected(true);
-        row->curve()->setVisible(_visible);
+        refreshShown(row);
     }
     _groupSelectedWhileDetached = false;
     _selectedWhileDetached.clear();
@@ -215,10 +239,18 @@ CurveNetEditorContext::setVisible(bool visible)
     }
     _visible = visible;
     for (CurveNetTreeItem* row : _rows) {
-        row->curve()->setVisible(visible && row->isSelected());
+        refreshShown(row);
     }
     _curveWidget->update();
     refreshSubscription();
+}
+
+void
+CurveNetEditorContext::refreshShown(CurveNetTreeItem* row) const
+{
+    const bool shownUnselected = _visible && _showsViewerInput;
+    row->curve()->setShownUnselected(shownUnselected);
+    row->curve()->setVisible(shownUnselected || (_visible && row->isSelected()));
 }
 
 void
@@ -245,6 +277,16 @@ bool
 CurveNetEditorContext::ownsItem(const QTreeWidgetItem* item) const
 {
     return item && ((item == _curvesItem.get()) || (item->parent() == _curvesItem.get()));
+}
+
+bool
+CurveNetEditorContext::hasSelection() const
+{
+    if (_curvesItem->isSelected()) {
+        return true;
+    }
+
+    return std::any_of(_rows.begin(), _rows.end(), [](const CurveNetTreeItem* row) { return row->isSelected(); });
 }
 
 bool
@@ -276,7 +318,7 @@ CurveNetEditorContext::findNodeToFollow() const
     const NodePtr node = _node.lock();
     const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
     if (CurveNetwork* network = dynamic_cast<CurveNetwork*>(effect.get())) {
-        return network->getResultNode();
+        return network->getEditorNode();
     }
 
     return effect ? node : NodePtr();
@@ -293,7 +335,9 @@ CurveNetEditorContext::refreshSubscription()
     }
     const NodePtr followed = findNodeToFollow();
     const NodePtr previous = _followed.lock();
-    const bool outputMissing = !followed && _node.lock();
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(_network.lock().get());
+    // A Curve Viewer with nothing in its shown input shows nothing rather than a missing Output.
+    const bool outputMissing = !followed && _node.lock() && !(network && network->getCurveViewerNode());
     if (outputMissing) {
         // Nothing tells of an Output node being created or restored inside the network.
         _missingOutputTimer.start();
@@ -306,6 +350,15 @@ CurveNetEditorContext::refreshSubscription()
         }
         refreshState();
     }
+    if (followed != previous) {
+        _reframePending = followed && _followedBefore;
+        if (!followed && !outputMissing) {
+            _published = CurveNetCookScheduler::Published();
+            showCurves(std::make_shared<CurveNetSampleSet>());
+            refreshState();
+        }
+    }
+    _followedBefore = _followedBefore || followed;
     if ((followed != previous) || !followed) {
         _subscription.reset();
         if (previous) {
@@ -322,8 +375,104 @@ CurveNetEditorContext::refreshSubscription()
     const AppInstancePtr app = followed->getApp();
     CurveNetCookScheduler* const scheduler = app ? app->getCurveNetCookScheduler() : nullptr;
     if (scheduler) {
-        _subscription = scheduler->subscribe(followed, [this]() { onPublished(); });
+        const ProjectPtr project = app->getProject();
+        double projectStart = 1., projectEnd = 1.;
+        if (project) {
+            project->getFrameRange(&projectStart, &projectEnd);
+            // Whether a view is cooked apart, and at what step, depends on the project range.
+            QObject::connect(project.get(), &Project::frameRangeChanged, this, &CurveNetEditorContext::onProjectFrameRangeChanged, Qt::UniqueConnection);
+        }
+        _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), CurveNetDemand(), _viewColumns);
+        _subscription = scheduler->subscribe(followed, [this]() { onPublished(); }, _viewDemand);
         onPublished();
+    }
+}
+
+double
+curveNetViewStep(double span,
+                 int columns)
+{
+    if ((columns <= 0) || !std::isfinite(span) || !(span > columns)) {
+        return 1.;
+    }
+    const double step = std::exp2(std::ceil(std::log2(span / columns)));
+
+    return std::isfinite(step) ? step : 1.;
+}
+
+CurveNetDemand
+curveNetViewDemand(const CurveNetDemand& view,
+                   const CurveNetDemand& project,
+                   const CurveNetDemand& current,
+                   int columns)
+{
+    if (view.isEmpty() || !std::isfinite(view.startFrame) || !std::isfinite(view.endFrame)) {
+        return current;
+    }
+    if (!project.isEmpty() && (view.startFrame >= project.startFrame) && (view.endFrame <= project.endFrame)) {
+        return current;
+    }
+    const double span = view.endFrame - view.startFrame;
+    const double step = curveNetViewStep(span, columns);
+    // Frames cooked apart from the project range leave those between the two uncooked.
+    const CurveNetDemand covered = CurveNetCookScheduler::isCookedApart(current, project) ? current : project.united(current);
+    if (!current.isEmpty() && (current.step <= step) && (view.startFrame >= covered.startFrame) && (view.endFrame <= covered.endFrame)) {
+        return current;
+    }
+    double block = kCurveNetViewMinBlockFrames;
+    if (span > block) {
+        block = std::exp2(std::ceil(std::log2(span)));
+        if (!std::isfinite(block)) {
+            return current;
+        }
+    }
+
+    return view.strided(step).roundedToBlocks(block);
+}
+
+void
+CurveNetEditorContext::setViewFrames(double left,
+                                     double right,
+                                     int columns)
+{
+    _viewFrames = CurveNetDemand::frames(left, right);
+    _viewColumns = (columns > 0) ? columns : _curveWidget->width();
+    const NodePtr followed = _followed.lock();
+    const AppInstancePtr app = followed ? followed->getApp() : AppInstancePtr();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!_subscription || !project) {
+        return;
+    }
+    double projectStart = 1., projectEnd = 1.;
+    project->getFrameRange(&projectStart, &projectEnd);
+    _viewDemand = curveNetViewDemand(_viewFrames, CurveNetDemand::frames(projectStart, projectEnd), _viewDemand, _viewColumns);
+    _subscription->setExtraDemand(_viewDemand);
+}
+
+void
+CurveNetEditorContext::onVisibleFramesChanged()
+{
+    if (!_viewDemandTimer.isActive()) {
+        onViewDemandTimeout();
+        _viewDemandTimer.start();
+    }
+}
+
+void
+CurveNetEditorContext::onViewDemandTimeout()
+{
+    double left = 0., right = 0.;
+    if (_curveWidget->visibleFrames(&left, &right)) {
+        setViewFrames(left, right);
+    }
+}
+
+void
+CurveNetEditorContext::onProjectFrameRangeChanged(int /*first*/,
+                                                  int /*last*/)
+{
+    if (!_viewFrames.isEmpty()) {
+        setViewFrames(_viewFrames.startFrame, _viewFrames.endFrame, _viewColumns);
     }
 }
 
@@ -357,7 +506,7 @@ CurveNetEditorContext::onPublished()
     const AppInstancePtr app = followed ? followed->getApp() : AppInstancePtr();
     CurveNetCookScheduler* const scheduler = app ? app->getCurveNetCookScheduler() : nullptr;
     if (scheduler) {
-        show(scheduler->published(followed));
+        show(_subscription ? _subscription->published() : scheduler->published(followed));
     }
 }
 
@@ -365,11 +514,22 @@ void
 CurveNetEditorContext::show(const CurveNetCookScheduler::Published& published)
 {
     const CurveNetSampleSetConstPtr shown = _published.set;
+    const CurveNetSampleSetConstPtr shownView = _published.viewSet;
     _published = published;
+    if (!_published.viewSet && published.cooking) {
+        // Until the frames of a new view come, those of the last one are still exact where they are.
+        _published.viewSet = shownView;
+    }
     if (!_published.set) {
         _published.set = shown;
     } else if (_published.set != shown) {
         showCurves(_published.set);
+    }
+    if (_published.viewSet != shownView) {
+        for (CurveNetTreeItem* row : _rows) {
+            row->curve()->setViewSet(_published.viewSet);
+        }
+        _curveWidget->update();
     }
     if (!published.cooking) {
         _slowCookTimer.stop();
@@ -378,6 +538,26 @@ CurveNetEditorContext::show(const CurveNetCookScheduler::Published& published)
         _slowCookTimer.start();
     }
     refreshState();
+    if (_reframePending && published.set && !published.cooking) {
+        _reframePending = false;
+        frameShownCurves();
+    }
+}
+
+void
+CurveNetEditorContext::frameShownCurves()
+{
+    std::vector<CurveGuiPtr> shown;
+    std::vector<CurveGuiPtr> all;
+    for (CurveNetTreeItem* row : _rows) {
+        all.push_back(row->curve());
+        if (row->curve()->isVisible()) {
+            shown.push_back(row->curve());
+        }
+    }
+    if (!all.empty()) {
+        _curveWidget->centerOn(shown.empty() ? all : shown, false);
+    }
 }
 
 void
@@ -440,13 +620,14 @@ CurveNetEditorContext::rebuildRows(const CurveNetSampleSetConstPtr& set)
         const int position = static_cast<int>(i);
         if (!row) {
             row = new CurveNetTreeItem(_curveWidget, set, i);
+            row->curve()->setViewSet(_published.viewSet);
             rows[i] = row;
-            _curveWidget->addCurveAndSetColor(row->curve());
+            _curveWidget->addCurveWithNamedColor(row->curve(), row->name());
             _curvesItem->insertChild(position, row);
             if (_curvesItem->isSelected()) {
                 row->setSelected(true);
-                row->curve()->setVisible(_visible);
             }
+            refreshShown(row);
             continue;
         }
         row->setSampledCurve(set, i);
@@ -505,8 +686,9 @@ CurveNetEditorContext::refreshState()
 
     bool changed = false;
     for (CurveNetTreeItem* row : _rows) {
-        if (row->curve()->isOutdated() != (cooking || failed)) {
-            row->curve()->setOutdated(cooking || failed);
+        // After an error the row text and tooltip say so; the last good curves draw as they are.
+        if (row->curve()->isOutdated() != cooking) {
+            row->curve()->setOutdated(cooking);
             changed = true;
         }
     }

@@ -17,7 +17,7 @@ import time
 import traceback
 
 import NatronEngine
-from PySide6.QtCore import QPointF, QTimer
+from PySide6.QtCore import QPointF, QThread, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
 
@@ -52,11 +52,26 @@ def check(ok, label):
     return ok
 
 
+def _stop_present_threads():
+    """os._exit can cut a 3D view's presenting thread off mid-swap, which can leave the display
+    without GLX for the next client. Destroying the window's surface joins that thread first."""
+    app = QGuiApplication.instance()
+    if app is None or QThread.currentThread() is not app.thread():
+        return
+    for window in QGuiApplication.allWindows():
+        if window.metaObject().className().endswith("ScenePresentWindow"):
+            window.destroy()
+
+
 def finish():
     for name, passed, failed in _sections:
         report("SECTION %s: %d passed, %d failed" % (name, passed, failed))
     report("SUMMARY %d failure(s)" % len(_failures))
     _results.close()
+    try:
+        _stop_present_threads()
+    except Exception:
+        traceback.print_exc()
     os._exit(1 if _failures else 0)
 
 

@@ -56,6 +56,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -256,7 +257,7 @@ KnobGuiButton::emitValueChanged(bool clicked)
             UndoStepGuard undoStep(k->getHolder() ? k->getHolder()->getApp() : AppInstancePtr(), k->getLabel());
             runEdit([k]() { k->trigger(); });
         }
-    } else if (k->getName() == kGeoKernelGraphParamViewCode && dynamic_cast<GeoKernelGraph*>(k->getHolder()) && getGui()) {
+    } else if (k->getName() == kGeoKernelGraphParamViewCode && dynamic_cast<KernelCodeSource*>(k->getHolder()) && getGui()) {
         EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder());
         KernelCodeDialog::showFor(getGui(), effect ? effect->getNode() : NodePtr());
     } else {

@@ -28,12 +28,14 @@
 #include <algorithm>
 #include <list>
 #include <mutex>
+#include <shared_mutex>
 #include <utility>
 
 #include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoTopology.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -47,10 +49,10 @@ struct KeptPartition {
     GeoPiecePartitionConstPtr partition;
 };
 
-std::mutex&
+std::shared_mutex&
 keptPartitionsMutex()
 {
-    static std::mutex m;
+    static std::shared_mutex m;
 
     return m;
 }
@@ -199,8 +201,21 @@ GeoForEachPieces::partition(const GeoDetail& detail,
                             std::string* error)
 {
     const U64 contentHash = detail.contentHash();
+    // Every piece of a loop asks for the same partition, which is then already the most recent,
+    // so that hit only needs a shared lock.
     {
-        std::lock_guard<std::mutex> lock(keptPartitionsMutex());
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPartition);
+        std::shared_lock<std::shared_mutex> lock(keptPartitionsMutex());
+        wait.stop();
+        const std::list<KeptPartition>& kept = keptPartitions();
+        if (!kept.empty() && (kept.front().contentHash == contentHash) && (kept.front().settings == settings)) {
+            return kept.front().partition;
+        }
+    }
+    {
+        GeoForEachBench::ScopedTimer wait(GeoForEachBench::eCounterWaitPartition);
+        std::lock_guard<std::shared_mutex> lock(keptPartitionsMutex());
+        wait.stop();
         std::list<KeptPartition>& kept = keptPartitions();
         for (std::list<KeptPartition>::iterator it = kept.begin(); it != kept.end(); ++it) {
             if ((it->contentHash == contentHash) && (it->settings == settings)) {
@@ -350,7 +365,7 @@ GeoForEachPieces::partition(const GeoDetail& detail,
     }
 
     {
-        std::lock_guard<std::mutex> lock(keptPartitionsMutex());
+        std::lock_guard<std::shared_mutex> lock(keptPartitionsMutex());
         std::list<KeptPartition>& kept = keptPartitions();
         KeptPartition entry;
         entry.contentHash = contentHash;
@@ -376,6 +391,11 @@ GeoForEachPieces::extract(const GeoDetail& detail,
 
     if (partition.elementClass() == eGeoPieceElementsPrimitives) {
         primitives.assign(members.begin(), members.end());
+        std::size_t numCorners = 0;
+        for (std::size_t prim : primitives) {
+            numCorners += std::size_t(detail.primitiveVertices(GeoOffset(prim)).count);
+        }
+        points.reserve(numCorners);
         for (std::size_t prim : primitives) {
             const GeoVertexRange range = detail.primitiveVertices(GeoOffset(prim));
             for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
@@ -434,6 +454,13 @@ GeoForEachPieces::extract(const GeoDetail& detail,
     std::vector<std::size_t> vertices;
     std::vector<std::int32_t> counts;
     std::vector<GeoOffset> corners;
+    std::size_t numVertices = 0;
+    for (std::size_t prim : primitives) {
+        numVertices += std::size_t(detail.primitiveVertices(GeoOffset(prim)).count);
+    }
+    vertices.reserve(numVertices);
+    corners.reserve(numVertices);
+    counts.reserve(primitives.size());
     std::size_t i = 0;
     while (i < primitives.size()) {
         const GeoPrimitiveTypeEnum type = detail.primitiveType(GeoOffset(primitives[i]));
@@ -455,11 +482,13 @@ GeoForEachPieces::extract(const GeoDetail& detail,
         { eGeoAttribClassVertex, &vertices },
         { eGeoAttribClassPrimitive, &primitives },
     };
+    const std::vector<std::size_t> ascending = sequence(std::max({ points.size(), vertices.size(), primitives.size() }));
+    std::vector<GeoOffset> inPiece;
     for (const auto& [cls, sources] : kept) {
         if (sources->empty()) {
             continue;
         }
-        const std::vector<std::size_t> targets = sequence(sources->size());
+        const std::span<const std::size_t> targets(ascending.data(), sources->size());
         for (std::size_t a = 0; a < detail.attributeCount(cls); ++a) {
             const GeoAttribute& source = detail.attribute(cls, a);
             GeoAttribute* target = builder.attributeForWriting(cls, source.name());
@@ -472,7 +501,7 @@ GeoForEachPieces::extract(const GeoDetail& detail,
             if (!group) {
                 continue;
             }
-            std::vector<GeoOffset> inPiece;
+            inPiece.clear();
             for (std::size_t k = 0; k < sources->size(); ++k) {
                 if (group->contains(GeoOffset((*sources)[k]))) {
                     inPiece.push_back(GeoOffset(k));

@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -44,6 +45,8 @@
 
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/ViewerInstance.h"
@@ -80,7 +83,7 @@ NodeGraph::togglePreviewsForSelectedNodes()
     }
 
     if (empty) {
-        Dialogs::warningDialog( tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString() );
+        Notifications::warning(tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString());
     }
 }
 
@@ -109,6 +112,41 @@ NodeGraph::toggleTemplateDisplayForSelection()
     }
     const NodePtr newTemplate = node->isTemplateDisplayEnabled() ? NodePtr() : node;
     pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
+}
+
+bool
+NodeGraph::showCurveViewerInput(int inputNB)
+{
+    CurveNetwork* const network = dynamic_cast<CurveNetwork*>(getGroup().get());
+    const NodePtr viewerNode = network ? network->getCurveViewerNode() : NodePtr();
+    CurveNetViewer* const viewer = viewerNode ? dynamic_cast<CurveNetViewer*>(viewerNode->getEffectInstance().get()) : nullptr;
+    if (!viewer || (inputNB < 0) || (inputNB >= CurveNetViewer::kInputCount)) {
+        return false;
+    }
+    const int number = inputNB + 1;
+    const NodePtr locked = resolveLockedInput(*viewer, *viewerNode, inputNB);
+    const NodeGuiPtr lockedGui = locked ? std::dynamic_pointer_cast<NodeGui>(locked->getNodeGui()) : NodeGuiPtr();
+    const NodeGuiPtr source = locked ? lockedGui : ((_imp->_selection.size() == 1) ? _imp->_selection.front() : NodeGuiPtr());
+    const NodeGuiPtr viewerGui = std::dynamic_pointer_cast<NodeGui>(viewerNode->getNodeGui());
+    if (viewerGui && source && network->canView(source->getNode())) {
+        const std::vector<std::string> ports = viewer->getPorts();
+        const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), CurveNetViewer::inputPortName(number));
+        const bool piped = (port != ports.end()) && (viewerNode->getInput((int)(port - ports.begin())) == source->getNode());
+        if (!piped) {
+            CurveViewerShowInputCommand* const command = new CurveViewerShowInputCommand(this, viewerGui, number, source);
+            NodesGuiList touched { viewerGui, source };
+            if (const NodeGuiPtr replaced = command->replacedSource()) {
+                touched.push_back(replaced);
+            }
+            pushUndoCommand(command, touched);
+
+            return true;
+        }
+    }
+    // Like the image Viewer's active input, only a change that pipes a node is undoable.
+    viewer->setShownInput(number);
+
+    return true;
 }
 
 void
@@ -156,7 +194,7 @@ putOnSystemClipboard(const NodeClipBoard& cb)
         serialization.sourceProject = cb.sourceProject;
         text = Serialization::encodeClipboardYaml(serialization);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
+        Notifications::error(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
 
         return false;
     }
@@ -176,7 +214,7 @@ void
 NodeGraph::copySelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString() );
+        Notifications::warning(tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString());
 
         return;
     }
@@ -190,7 +228,7 @@ void
 NodeGraph::cutSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString() );
+        Notifications::warning(tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString());
 
         return;
     }
@@ -311,7 +349,9 @@ pasteOntoNode(NodeGraph* graph,
         for (std::map<NodePtr, int>::const_iterator it = targetOutputs.begin(); it != targetOutputs.end(); ++it) {
             NodeGuiIPtr outputGuiI = it->first->getNodeGui();
             NodeGui* outputGui = dynamic_cast<NodeGui*>(outputGuiI.get());
-            if (outputGui) {
+            if (outputGui && graph->isPortGraph()) {
+                outputGui->moveRightOfPositionRecursively(pastedRect);
+            } else if (outputGui) {
                 outputGui->moveBelowPositionRecursively(pastedRect);
             }
         }
@@ -430,7 +470,7 @@ void
 NodeGraph::duplicateSelectedNodes(const QPointF& pos)
 {
     if ( _imp->_selection.empty() && _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString() );
+        Notifications::warning(tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString());
 
         return;
     }
@@ -454,7 +494,7 @@ void
 NodeGraph::createLinkedNodes(const QPointF& scenePos)
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
+        Notifications::warning(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
 
         return;
     }
@@ -499,13 +539,13 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     for (NodesGuiList::iterator it = nodesToCopy.begin(); it != nodesToCopy.end(); ++it) {
         ViewerInstance* isViewer = (*it)->getNode()->isEffectViewer();
         if (isViewer) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
+            Notifications::error(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
 
             return;
         }
         // A missing-plugin placeholder is saved back unchanged, so a Linked Node of it would lose its links on save.
         if (!(*it)->getNode()->canBeLinkedNode() || !(*it)->getNode()->getEffectInstance()->getIsEditable()) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+            Notifications::error(tr("Create Linked Node").toStdString(),
                                  tr("%1 cannot be a Linked Node.").arg(QString::fromUtf8((*it)->getNode()->getLabel().c_str())).toStdString());
 
             return;
@@ -567,7 +607,7 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     }
     if (!notLinked.isEmpty()) {
         // The preflight above refuses what linkAllKnobsTo() refuses; a copy left unlinked anyway stays, undoable with the others.
-        Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+        Notifications::error(tr("Create Linked Node").toStdString(),
                              tr("The copy of %1 could not be linked to it.").arg(notLinked.join(QString::fromUtf8(", "))).toStdString());
     }
 
@@ -606,7 +646,7 @@ void
 NodeGraph::unlinkSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
+        Notifications::warning(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
 
         return;
     }

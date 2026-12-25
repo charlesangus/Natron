@@ -44,6 +44,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Project.h"
 
@@ -142,6 +143,69 @@ registerCurveNetTestPluginOnce()
 
     std::call_once(once, []() {
         const NetworkNodeLayout* layout = NetworkNode::addLayout(curveNetTestLayout());
+        testRegisteredPluginIds().insert(layout->pluginId);
+        (void)NetworkNode::registerPlugin(*layout);
+    });
+}
+
+const char* const kCurveNetOperatorTestPluginID = "test.natron.network.CurveNetOperatorNode";
+
+// Copies every curve of its input through the operator cook, the Curve page applied.
+class CurveNetOperatorTestNode
+    : public CurveNetNode {
+public:
+    static EffectInstance* build(NodePtr node)
+    {
+        return new CurveNetOperatorTestNode(node);
+    }
+
+    explicit CurveNetOperatorTestNode(NodePtr node)
+        : CurveNetNode(node)
+    {
+    }
+
+    virtual bool cook(const CurveNetCookContext& context,
+                      CurveNetSampleSet* out,
+                      std::string* error) OVERRIDE
+    {
+        const CurveNetOperator::CurveFunction keep = [](const CurveNetSampleSet::SampledCurve&, CurveNetDescription*, std::string*) {
+            return true;
+        };
+
+        return CurveNetOperator::cookScopedCurves(context, context.input(0), "*", keep, out, error);
+    }
+};
+
+NetworkNodeLayout
+curveNetOperatorTestLayout()
+{
+    NetworkNodeLayout layout;
+
+    layout.pluginId = kCurveNetOperatorTestPluginID;
+    layout.label = "Test Curve Operator";
+    layout.grouping = "Test/Network";
+    layout.targets = { kCurveNetTarget };
+    layout.pages = { "Main" };
+    layout.attributes = { CurveNetOperator::scopeAttribute("Main") };
+    CurveNetOperator::addInputAttributes(&layout, "Main", 1, 1);
+    OutputPortDescriptor out;
+    out.name = "out";
+    out.type = kCurveNetPortType;
+    out.typeClass = PortTypeClass::Curve;
+    layout.outputs = { out };
+    CurveNetNode::addCurvePage(&layout, CurveNetNode::CurvePageKind::Operator);
+    layout.buildEffect = &CurveNetOperatorTestNode::build;
+
+    return layout;
+}
+
+void
+registerCurveNetOperatorTestPluginOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        const NetworkNodeLayout* layout = NetworkNode::addLayout(curveNetOperatorTestLayout());
         testRegisteredPluginIds().insert(layout->pluginId);
         (void)NetworkNode::registerPlugin(*layout);
     });
@@ -527,4 +591,180 @@ TEST_F(CurveNetNodeTest, BadRangeReportsError)
     EXPECT_FALSE(effect->resolveCookSettings(&settings, &error));
     EXPECT_NE(std::string::npos, error.find("project frame rate")) << error;
     EXPECT_EQ(77u, settings.sampleCount);
+}
+
+class CurveNetNodeOperatorTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        registerCurveNetOperatorTestPluginOnce();
+        BaseTest::SetUp();
+        getApp()->getProject()->reset(false, true);
+
+        CreateNodeArgs args(kCurveNetOperatorTestPluginID, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        node = getApp()->createNode(args);
+        ASSERT_TRUE(bool(node));
+        effect = dynamic_cast<CurveNetOperatorTestNode*>(node->getEffectInstance().get());
+        ASSERT_TRUE(effect != nullptr);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        effect = nullptr;
+        node.reset();
+        getApp()->getProject()->reset(false, true);
+        BaseTest::TearDown();
+    }
+
+    // A curve whose settings differ from every default of the Generator page.
+    static CurveNetSampleSetConstPtr inputSet()
+    {
+        CurveNetDescription description;
+        description.name = "c";
+        description.startFrame = 5.;
+        description.sampleRate = 12.;
+        description.fps = 24.;
+        description.interpolation = CurveNetInterpolation::Cubic;
+        description.extendLeft = CurveNetExtend::Mirror;
+        description.extendRight = CurveNetExtend::Slope;
+        description.defaultValue = 3.;
+        description.samples = { 1., 4., 2., 8. };
+        CurveNetSampleSet set;
+        std::string error;
+        EXPECT_TRUE(set.addCurve(std::move(description), &error)) << error;
+
+        return std::make_shared<const CurveNetSampleSet>(std::move(set));
+    }
+
+    void cook(CurveNetSampleSet* out)
+    {
+        CurveNetCookSettings settings;
+        std::string error;
+        ASSERT_TRUE(effect->resolveCookSettings(&settings, &error)) << error;
+        ASSERT_TRUE(effect->cook(CurveNetCookContext(settings, { inputSet() }), out, &error)) << error;
+        ASSERT_EQ(1u, out->curveCount());
+    }
+
+    NodePtr node;
+    CurveNetOperatorTestNode* effect = nullptr;
+};
+
+TEST_F(CurveNetNodeOperatorTest, OperatorPageHidesRange)
+{
+    for (const char* hidden : { kCurveNetNodeParamRange, kCurveNetNodeParamStart, kCurveNetNodeParamEnd, kCurveNetNodeParamOverrideSampleRate, kCurveNetNodeParamSampleRate }) {
+        EXPECT_FALSE(bool(effect->getAttributeKnob(hidden))) << hidden;
+        EXPECT_TRUE(effect->findAttribute(hidden) == nullptr) << hidden;
+    }
+    const std::vector<std::pair<std::string, std::string>> labels = {
+        { "interpolation", "Interpolation" },
+        { "extendLeft", "Extend Left" },
+        { "extendRight", "Extend Right" },
+        { "useDefaultValue", "Use Default Value" },
+        { "defaultValue", "Default Value" },
+    };
+    for (const std::pair<std::string, std::string>& expected : labels) {
+        const KnobIPtr knob = effect->getAttributeKnob(expected.first);
+        ASSERT_TRUE(bool(knob)) << expected.first;
+        EXPECT_EQ(expected.second, knob->getLabel());
+        EXPECT_FALSE(knob->isAnimationEnabled()) << expected.first;
+    }
+    for (const char* choice : { kCurveNetNodeParamInterpolation, kCurveNetNodeParamExtendLeft, kCurveNetNodeParamExtendRight }) {
+        const NetworkAttribute* attribute = effect->findAttribute(choice);
+        ASSERT_TRUE(attribute != nullptr) << choice;
+        ASSERT_FALSE(attribute->choices.empty()) << choice;
+        EXPECT_EQ("From Input", attribute->choices[0].label) << choice;
+        EXPECT_EQ(0, attribute->defaultChoice) << choice;
+    }
+
+    KnobDouble* defaultValue = dynamic_cast<KnobDouble*>(effect->getAttributeKnob(kCurveNetNodeParamDefaultValue).get());
+    KnobBool* useDefault = dynamic_cast<KnobBool*>(effect->getAttributeKnob(kCurveNetNodeParamUseDefaultValue).get());
+    ASSERT_TRUE(defaultValue != nullptr);
+    ASSERT_TRUE(useDefault != nullptr);
+    EXPECT_FALSE(defaultValue->isEnabled(0));
+    useDefault->setValue(true);
+    EXPECT_TRUE(defaultValue->isEnabled(0));
+
+    useDefault->setValue(false);
+    CurveNetCookSettings settings;
+    std::string error;
+    ASSERT_TRUE(effect->resolveCookSettings(&settings, &error)) << error;
+    EXPECT_TRUE(settings.interpolationFromInput);
+    EXPECT_TRUE(settings.extendLeftFromInput);
+    EXPECT_TRUE(settings.extendRightFromInput);
+    EXPECT_TRUE(settings.defaultValueFromInput);
+}
+
+TEST_F(CurveNetNodeOperatorTest, FromInputKeepsInputInterpolationAndExtend)
+{
+    const CurveNetSampleSetConstPtr input = inputSet();
+    CurveNetSampleSet out;
+    cook(&out);
+    const CurveNetSampleSet::SampledCurve& curve = out.curve(0);
+    EXPECT_EQ("c", curve.name());
+    EXPECT_EQ(5., curve.startFrame());
+    EXPECT_EQ(12., curve.sampleRate());
+    EXPECT_EQ(CurveNetInterpolation::Cubic, curve.interpolation());
+    EXPECT_EQ(CurveNetExtend::Mirror, curve.extendLeft());
+    EXPECT_EQ(CurveNetExtend::Slope, curve.extendRight());
+    EXPECT_EQ(3., curve.defaultValue());
+    EXPECT_EQ(input->curve(0).samples(), curve.samples());
+
+    // A Default Value left off does not apply, whatever it holds.
+    KnobDouble* defaultValue = dynamic_cast<KnobDouble*>(effect->getAttributeKnob(kCurveNetNodeParamDefaultValue).get());
+    ASSERT_TRUE(defaultValue != nullptr);
+    defaultValue->setValue(9.);
+    CurveNetSampleSet again;
+    cook(&again);
+    EXPECT_EQ(3., again.curve(0).defaultValue());
+}
+
+TEST_F(CurveNetNodeOperatorTest, OverrideExtendApplies)
+{
+    KnobChoice* extendLeft = dynamic_cast<KnobChoice*>(effect->getAttributeKnob(kCurveNetNodeParamExtendLeft).get());
+    KnobBool* useDefault = dynamic_cast<KnobBool*>(effect->getAttributeKnob(kCurveNetNodeParamUseDefaultValue).get());
+    KnobDouble* defaultValue = dynamic_cast<KnobDouble*>(effect->getAttributeKnob(kCurveNetNodeParamDefaultValue).get());
+    ASSERT_TRUE(extendLeft != nullptr);
+    ASSERT_TRUE(useDefault != nullptr);
+    ASSERT_TRUE(defaultValue != nullptr);
+    extendLeft->setValue(1 + (int)CurveNetExtend::Cycle);
+    useDefault->setValue(true);
+    defaultValue->setValue(7.);
+
+    CurveNetCookSettings settings;
+    std::string error;
+    ASSERT_TRUE(effect->resolveCookSettings(&settings, &error)) << error;
+    EXPECT_TRUE(settings.interpolationFromInput);
+    EXPECT_FALSE(settings.extendLeftFromInput);
+    EXPECT_EQ(CurveNetExtend::Cycle, settings.extendLeft);
+    EXPECT_TRUE(settings.extendRightFromInput);
+    EXPECT_FALSE(settings.defaultValueFromInput);
+    EXPECT_EQ(7., settings.defaultValue);
+
+    CurveNetSampleSet out;
+    cook(&out);
+    const CurveNetSampleSet::SampledCurve& curve = out.curve(0);
+    EXPECT_EQ(CurveNetExtend::Cycle, curve.extendLeft());
+    EXPECT_EQ(CurveNetExtend::Slope, curve.extendRight());
+    EXPECT_EQ(CurveNetInterpolation::Cubic, curve.interpolation());
+    EXPECT_EQ(7., curve.defaultValue());
+    EXPECT_EQ(5., curve.startFrame());
+    EXPECT_EQ(12., curve.sampleRate());
+    EXPECT_EQ(inputSet()->curve(0).samples(), curve.samples());
+}
+
+TEST_F(CurveNetNodeTest, GeneratorPageSetsNothingFromInput)
+{
+    CurveNetCookSettings settings;
+    std::string error;
+    ASSERT_TRUE(effect->resolveCookSettings(&settings, &error)) << error;
+    EXPECT_FALSE(settings.interpolationFromInput);
+    EXPECT_FALSE(settings.extendLeftFromInput);
+    EXPECT_FALSE(settings.extendRightFromInput);
+    EXPECT_FALSE(settings.defaultValueFromInput);
+    EXPECT_FALSE(bool(effect->getAttributeKnob(kCurveNetNodeParamUseDefaultValue)));
 }

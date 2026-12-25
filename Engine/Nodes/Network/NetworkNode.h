@@ -32,6 +32,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -176,6 +177,11 @@ struct NetworkNodeLayout {
     // For nodes whose outputs follow their knobs (NetworkNode::hasVaryingOutputs()): every output
     // one can have, which offering the plug-in for a dragged pipe considers. Empty means outputs.
     std::vector<OutputPortDescriptor> possibleOutputs;
+    // For nodes that take another layout from their first connection (see
+    // NetworkNode::acceptedInputPorts()): every layout a new node of pluginId can take, its own
+    // included, which offering the plug-in for a pipe held by its output end considers. Null
+    // means the layout alone. The layouts live as long as the process.
+    std::vector<const NetworkNodeLayout*> (*variantLayouts)(const std::string& pluginId) = nullptr;
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
@@ -188,6 +194,10 @@ struct NetworkNodeLayout {
     // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
     // fixed number, and users cannot delete them.
     bool graphInput = false;
+    // A node a builder hosting it holds exactly one of from its creation on (see
+    // NetworkBuilder::populateNewGraph()): another is refused, users cannot delete it, and no
+    // menu offers it.
+    bool builderUnique = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -249,23 +259,43 @@ public:
     // The plug-in ID and targets of every plug-in registerPlugin() registered, in its order.
     static std::vector<std::pair<std::string, std::vector<std::string>>> registeredPlugins();
 
+    /**
+     * @brief The layouts a new node of layout can have (see NetworkNodeLayout::variantLayouts), in
+     * their order, whose attribute named attribute is a port taking output, of a node built for
+     * outputTargets.
+     **/
+    static std::vector<const NetworkNodeLayout*> layoutsTakingOutput(const NetworkNodeLayout& layout,
+                                                                     const std::string& attribute,
+                                                                     const std::vector<std::string>& outputTargets,
+                                                                     const OutputPortDescriptor& output);
+
+    /**
+     * @brief The layout the node has now: its plug-in's, unless a subclass replaced it. Any thread;
+     * every layout a node can have outlives the node.
+     **/
     const NetworkNodeLayout& layout() const
     {
-        return *_layout;
+        return *_layout.load(std::memory_order_acquire);
+    }
+
+    // The identifier the target knows the node by now. Any thread.
+    virtual std::string getShaderId() const
+    {
+        return layout().getShaderId();
     }
 
     const NetworkAttribute* findAttribute(const std::string& name) const;
 
     bool isUserDeletable() const
     {
-        return !_layout->builderResult && !_layout->graphInput;
+        return !layout().builderResult && !layout().graphInput && !layout().builderUnique;
     }
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;
 
     virtual const std::vector<std::string>& getPortTargets() const OVERRIDE FINAL
     {
-        return _layout->targets;
+        return layout().targets;
     }
 
     /**
@@ -274,7 +304,7 @@ public:
      **/
     virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE
     {
-        return _layout->outputs;
+        return layout().outputs;
     }
 
     /**
@@ -307,8 +337,8 @@ public:
 
     /**
      * @brief Whether attribute's port on this node may read output, of a node built for
-     * outputTargets, on inputTargets: canConnectPorts() against describeInputPort(), unless the
-     * node retypes the port to what it is connected to. *reason, if given, receives why not.
+     * outputTargets, on inputTargets: canConnectPorts() against one of acceptedInputPorts(), unless
+     * the node retypes the port to what it is connected to. *reason, if given, receives why not.
      **/
     virtual bool acceptsInput(const NetworkAttribute& attribute,
                               const std::vector<std::string>& outputTargets,
@@ -380,6 +410,27 @@ public:
     KnobIPtr getAttributeKnob(const std::string& attribute) const;
 
     /**
+     * @brief A layout of the node and the attribute knobs made for it, which replaceLayout()
+     * replaces together. Never changed once published.
+     **/
+    struct AttributeKnobs {
+        const NetworkNodeLayout* layout = nullptr;
+        // Attributes of one ramp share a knob.
+        std::map<std::string, KnobIPtr> knobs;
+
+        KnobIPtr knob(const std::string& attribute) const;
+    };
+
+    typedef std::shared_ptr<const AttributeKnobs> AttributeKnobsPtr;
+
+    /**
+     * @brief The layout and its attribute knobs as one snapshot, for a reader on another thread
+     * that walks the attributes and reads their knobs: layout() and getAttributeKnob() read apart
+     * may straddle a layout change. Any thread.
+     **/
+    AttributeKnobsPtr getAttributeKnobs() const;
+
+    /**
      * @brief The attribute knob is the knob, or a variant knob (addVariantKnob()), of; empty when
      * it is no attribute's, or the knob of several (a ramp's).
      **/
@@ -422,7 +473,50 @@ public:
     virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
                                                           int inputNb) const OVERRIDE;
 
+    /**
+     * @brief The ports input attribute accepts in acceptsInput(): one of them must take the
+     * output. describeInputPort() by default. Any thread.
+     **/
+    virtual std::vector<PortDescriptor> acceptedInputPorts(const NetworkAttribute& attribute) const
+    {
+        return { describeInputPort(attribute) };
+    }
+
 protected:
+    /**
+     * @brief Called once input inputNb is connected to a node and the output it reads is settled,
+     * except in a load or a paste. Main thread.
+     **/
+    virtual void onPortConnected(int /*inputNb*/)
+    {
+    }
+
+    /**
+     * @brief Called first when a node is about to load serialization's knob values, so that a
+     * subclass can shape its knobs for them. Main thread.
+     **/
+    virtual void onAboutToLoadKnobs(const Serialization::NodeSerializationPtr& /*serialization*/)
+    {
+    }
+
+    /**
+     * @brief Makes next the node's layout: the attribute knobs, their variant knobs and their groups
+     * are deleted and next's attribute knobs created, and the ports become those shown before that
+     * next or the extra attributes have, then next's default ports that were no attribute before. A connection whose port goes away is undone; the others
+     * stay, typed or not. Returns the deleted knobs by attribute name, which hold their values
+     * still. next must outlive the node. Main thread.
+     **/
+    std::map<std::string, KnobIPtr> replaceLayout(const NetworkNodeLayout& next);
+
+    // The page the hidden knobs are on, which holds the knobs of attributes without a page.
+    KnobPagePtr getFirstPage() const
+    {
+        return _firstPage.lock();
+    }
+
+    // The node node passes on through Dots, node itself when it is no Dot.
+    static NodePtr sourceThroughDots(const NodePtr& node);
+
     virtual KnobStringPtr getInputOutputsKnob() const OVERRIDE FINAL;
 
     /**
@@ -528,6 +622,10 @@ private:
 
     void applyPorts(const std::vector<std::string>& ports);
 
+    // Creates current's pages that do not exist yet and its attribute knobs, then makes current
+    // and the knobs the node's layout and attribute knobs.
+    void createAttributeKnobs(const NetworkNodeLayout& current);
+
     void refreshKnobsEnabled();
 
     static void enableUnlinkedDimensions(KnobI* knob);
@@ -535,7 +633,7 @@ private:
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
 
-    const NetworkNodeLayout* _layout;
+    std::atomic<const NetworkNodeLayout*> _layout;
     NodeSpec _spec;
     std::atomic<std::shared_ptr<const SpecStorage>> _current;
     // applyPorts() disconnects ports that move and reconnects them at their new index; their
@@ -543,8 +641,10 @@ private:
     bool _applyingPorts;
     // The port renamed by the edit applyPorts() is about to apply: from and to.
     std::pair<std::string, std::string> _pendingRename;
-    // Attributes of one ramp share a knob.
-    std::map<std::string, KnobIWPtr> _attributeKnobs;
+    // Written on the main thread only.
+    std::atomic<AttributeKnobsPtr> _attributeKnobs;
+    std::vector<KnobIWPtr> _attributeGroups;
+    KnobPageWPtr _firstPage;
     std::multimap<std::string, KnobIWPtr> _variantKnobs;
     // The attributes setExtraAttributes() set: the latest, and every list ever set.
     std::atomic<const std::vector<NetworkAttribute>*> _extraAttributes;

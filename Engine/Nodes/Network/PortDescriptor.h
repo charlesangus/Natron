@@ -24,6 +24,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -87,10 +88,13 @@ struct PortDescriptor {
     bool array = false;
     // The value can differ per point, sample or shading point, rather than once per evaluation.
     bool varying = false;
+    // The port reads a whole node rather than one of its outputs: it takes any node of a shared
+    // target, one without outputs too, and always names the empty output.
+    bool wholeNode = false;
 
     bool operator==(const PortDescriptor& other) const
     {
-        return (attribute == other.attribute) && (type == other.type) && (typeClass == other.typeClass) && (page == other.page) && (shown == other.shown) && (array == other.array) && (varying == other.varying);
+        return (attribute == other.attribute) && (type == other.type) && (typeClass == other.typeClass) && (page == other.page) && (shown == other.shown) && (array == other.array) && (varying == other.varying) && (wholeNode == other.wholeNode);
     }
 };
 
@@ -103,10 +107,12 @@ struct OutputPortDescriptor {
     std::string type;
     PortTypeClass typeClass = PortTypeClass::Custom;
     bool array = false;
+    // When not empty, the output feeds inputs on these of its node's targets only.
+    std::vector<std::string> targets;
 
     bool operator==(const OutputPortDescriptor& other) const
     {
-        return (name == other.name) && (type == other.type) && (typeClass == other.typeClass) && (array == other.array);
+        return (name == other.name) && (type == other.type) && (typeClass == other.typeClass) && (array == other.array) && (targets == other.targets);
     }
 };
 

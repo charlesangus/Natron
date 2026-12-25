@@ -29,6 +29,8 @@
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -593,6 +595,32 @@ TEST_F(KernelCodegenTest, AnUnconnectedInputReadsItsValue)
     EXPECT_EQ(GeoKernelParameterKind::eNumber, result.nodeParameters.at(name).kind);
     EXPECT_DOUBLE_EQ(5., result.nodeParameters.at(name).values[0]);
     EXPECT_EQ(std::string(), compileError(result));
+}
+
+TEST_F(KernelCodegenTest, ParameterKnobsNameAnimatedKnobs)
+{
+    const NodePtr amplitude = createFloatParameter("amp");
+    const NodePtr multiply = create("kernel_Multiply");
+    const NodePtr write = createAttributeNode(PLUGINID_KERNEL_WRITEATTRIBUTE, "mass", "float");
+    ASSERT_TRUE(amplitude && multiply && write);
+    ASSERT_TRUE(connect(multiply, "input1", amplitude, kKernelParameterValueOutput));
+    ASSERT_TRUE(connect(write, kKernelWriteAttributeValuePort, multiply, "product"));
+
+    const KnobDoublePtr input2 = std::dynamic_pointer_cast<KnobDouble>(networkOf(multiply)->getAttributeKnob("input2"));
+    ASSERT_TRUE(bool(input2));
+    input2->setValue(-2.5);
+    KernelGenResult result = generate();
+    EXPECT_TRUE(result.parameterKnobs.empty());
+
+    input2->setValueAtTime(1., 3., ViewSpec::all(), 0);
+    input2->setValueAtTime(11., 5., ViewSpec::all(), 0);
+    result = generate();
+    const std::string name = multiply->getScriptName_mt_safe() + ".input2";
+    ASSERT_EQ(1u, result.parameterKnobs.count(name));
+    EXPECT_TRUE(result.parameterKnobs.at(name).lock() == std::static_pointer_cast<KnobI>(input2));
+    for (const std::pair<const std::string, KnobIWPtr>& entry : result.parameterKnobs) {
+        EXPECT_EQ(1u, result.nodeParameters.count(entry.first)) << entry.first;
+    }
 }
 
 TEST_F(KernelCodegenTest, TheLaterOfTwoWritesOfOneAttributeWinsWithAWarning)

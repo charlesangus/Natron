@@ -28,12 +28,16 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Kernel/KernelBinding.h"
+
+// The id of the geometry context, whose Context, Input, Output and Read From Input keep the plain plug-in IDs.
+#define kKernelContextIdGeometry "geo"
 
 NATRON_NAMESPACE_ENTER
 
@@ -50,7 +54,7 @@ struct KernelContextAttribute {
 };
 
 /**
- * @brief What a kind of kernel graph (geometry, and later particles, images and curves) tells
+ * @brief What a kind of kernel graph (geometry, particles, curves, and later images) tells
  * the nodes inside it: how a program compiles against the context, which names it reads for free
  * and which attributes the Context and Output nodes list. Immutable and thread-safe.
  **/
@@ -60,6 +64,12 @@ public:
 
     // A readable name of the kind of graph, for messages.
     virtual std::string getName() const = 0;
+
+    /**
+     * @brief A short identifier of the kind of graph, such as "geo" or "particle", unique among
+     * contexts: it names the context's own Context, Input, Output and Read From Input plug-ins.
+     **/
+    virtual std::string getId() const = 0;
 
     /**
      * @brief The binding a program compiles against when it runs over the element class domain,
@@ -87,6 +97,26 @@ public:
     {
         return "@" + name;
     }
+
+    // Whether an Input node for input inputNb offers the builtin name; false where the language cannot read it for that input.
+    virtual bool hasInputBuiltin(int /*inputNb*/,
+                                 const std::string& /*name*/) const
+    {
+        return true;
+    }
+
+    // The description of the context's Output node.
+    virtual std::string getOutputDescription() const
+    {
+        return "The result of the kernel: each standard attribute connected here is written back to the "
+               "element the kernel runs on. An attribute with nothing connected is left as it is.";
+    }
+
+    // The hint of the Output node's input for attribute.
+    virtual std::string getOutputPortHint(const KernelContextAttribute& attribute) const
+    {
+        return "Written to the " + attribute.name + " attribute when connected.";
+    }
 };
 
 /**
@@ -98,6 +128,27 @@ public:
     virtual ~KernelContextProvider() = default;
 
     virtual const KernelContext& getKernelContext() const = 0;
+};
+
+/**
+ * @brief Implemented by a kernel graph that shows the code its network generates, through its
+ * View Code button.
+ **/
+class KernelCodeSource {
+public:
+    /** @brief The generated source and where it came from, for showing it. */
+    struct CodeSnapshot {
+        std::string source;
+        // The lines, from 1, of each emitted node.
+        std::map<NodePtr, std::vector<int>> nodeLines;
+        // The line of source the last cook failed to compile, from 1; zero when it did not fail on this source.
+        int errorLine = 0;
+    };
+
+    virtual ~KernelCodeSource() = default;
+
+    /** @brief The source of the network as the graph would run it now. Main thread. */
+    virtual CodeSnapshot getCodeSnapshot() const = 0;
 };
 
 /**

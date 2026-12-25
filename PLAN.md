@@ -781,7 +781,7 @@ future core work has solid ground to build on.
 | M778 | USDLight Full Schema | done | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | done | M778 | natron-executor-6 | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
 | M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
-| M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
+| M781 | Light Group Authoring | doing | M778 | natron-executor-6 | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
 | M782 | Geometry Light Node | todo | M778, M781 |  | E27 | F38 | | [M782-geometry-light-node.md](PLAN/MILESTONES/M782-geometry-light-node.md) |
 | M665 | Python Destroy Auto-Reconnect | done | - | bosley-executor-2 | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
 | M666 | Viewer UI Context Teardown Race | done | - | natron-executor-4 | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
@@ -1073,7 +1073,7 @@ future core work has solid ground to build on.
 | M1009 | Viewer Render Survives Input Deletion | todo | - |  | E14 |  |  | [M1009-viewer-render-survives-input-deletion.md](PLAN/MILESTONES/M1009-viewer-render-survives-input-deletion.md) |
 | M1010 | Scene Projection Lens Check Samples | done | - | natron-executor-4 | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
 | M1011 | SDF Viewer Display Fixes | done | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
-| M1012 | USD Light Link Script Row Waits | todo | - |  | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
+| M1012 | USD Light Link Script Row Waits | doing | - | natron-executor-6 | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
 | M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
 | M1014 | Blackbody Colour In The Working Space | todo |  |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | todo | - |  | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |

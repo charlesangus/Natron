@@ -27,3 +27,7 @@ Acceptance sketch:
 
 **Assumptions:**
 - Unverified: MoonRay's BaseVolume may have no shadow-only input; if not, document the gap instead of faking it.
+
+## Decisions
+
+- 2026-12-25: Cancelled as superseded (user, 2026-12-25). Shadow colour, shadow density and ambient shadow scale are non-physical (shadow rays seeing different extinction than camera rays); USDVolumeMaterial already has the physical controls (Density, Color as scattering, Absorption Color, Anisotropy), which behave the same in every renderer. The PyroSolver shadow knobs and Material Path were removed with the Look tab (M881, M893), and M895 - Pyro Toolsets creates and binds the material, so no Create Material button either.

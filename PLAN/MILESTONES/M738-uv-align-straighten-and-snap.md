@@ -32,7 +32,7 @@ Code (2026-12-03):
 
 ## Phase 738.1: Operations
 
-- [ ] M738.P1.T1 — Align and straighten operations
+- [x] M738.P1.T1 — Align and straighten operations (8e8a1549a4, milestone/m738-uv-align-straighten-and-snap)
   - files: `Engine/Geo/GeoUVEditOps.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVEditOps_Test.cpp`
     (new)
   - approach: pure functions over a UV array and a vertex selection returning new UVs: align

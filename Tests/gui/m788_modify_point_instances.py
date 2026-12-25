@@ -53,6 +53,7 @@ PROJECT_NAME = "m788_modify_point_instances.ntpz"
 
 try:
     import NatronEngine
+    import NatronGui
     from pxr import Gf, Sdf, Usd, UsdGeom, Vt
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
@@ -410,7 +411,8 @@ try:
         yield ("sleep", SETTLE_MS)
         back = reloaded.getNode(modify_name)
         check(back.getParam("recordedEdits").getValue() != "", "the Recorded Edits are saved")
-        positions, invisible = read_output(reloaded, reloaded.getNode(probe_name), back)
+        reloaded_gui = NatronGui.natron.getGuiInstance(reloaded.getAppID())
+        positions, invisible = read_output(reloaded_gui, reloaded.getNode(probe_name), back)
         check(len(positions) == 10 and moved_as_expected(positions, MOVE_X),
               "reopened, the moves and the copy are kept (%r)" % (positions,))
         check(invisible == [FIRST_ID + HIDDEN], "reopened, instance %d stays hidden (%r)" % (HIDDEN, invisible))

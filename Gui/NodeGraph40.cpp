@@ -135,7 +135,54 @@ NodeGraph::switchInputs1and2ForSelectedNodes()
 void
 NodeGraph::centerOnItem(QGraphicsItem* item)
 {
+    pushViewHistory();
     centerOn(item);
+}
+
+static void
+applyViewState(NodeGraph* graph,
+               const NodeGraphViewState& state)
+{
+    graph->setTransform(QTransform::fromScale(state.zoom, state.zoom));
+    graph->centerOn(QPointF(state.centerX, state.centerY));
+}
+
+static NodeGraphViewState
+currentViewState(const NodeGraph* graph)
+{
+    const QPointF center = graph->mapToScene(graph->viewport()->rect().center());
+
+    return NodeGraphViewState(center.x(), center.y(), graph->transform().mapRect(QRectF(0, 0, 1, 1)).width());
+}
+
+void
+NodeGraph::pushViewHistory()
+{
+    _imp->_viewHistory.push(currentViewState(this));
+}
+
+void
+NodeGraph::navigateBack()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.back(currentViewState(this), &target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
+}
+
+void
+NodeGraph::navigateForward()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.forward(&target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
 }
 
 void
@@ -745,23 +792,21 @@ NodeGraph::centerOnAllNodes()
 
         for (NodesGuiList::iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
             if ( /*(*it)->isActive() &&*/ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     } else {
         for (NodesGuiList::iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
             if ( /*(*it)->isActive() && */ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     }
@@ -769,20 +814,33 @@ NodeGraph::centerOnAllNodes()
         return;
     }
     QRectF bbox(xmin, ymin, (xmax - xmin), (ymax - ymin));
-    fitInView(bbox, Qt::KeepAspectRatio);
-
-    double currentZoomFactor = transform().mapRect( QRectF(0, 0, 1, 1) ).width();
-    assert(currentZoomFactor != 0);
-    //we want to fit at scale 1 at most
-    if (currentZoomFactor > 1.) {
-        double scaleFactor = 1. / currentZoomFactor;
-        scale(scaleFactor, scaleFactor);
-    }
+    pushViewHistory();
+    fitSceneRect(bbox);
 
     // A new view transform already repaints the viewport.
     refreshDetailLevel();
     refreshOverlays();
 } // NodeGraph::centerOnAllNodes
+
+QRectF
+NodeGraph::nodeSceneRect(const NodeGui& node)
+{
+    // getSize() is 0 x 0 for a Dot, whose disk is its body; a null rect would drop out of unions.
+    return node.mapToScene(node.bodyRect()).boundingRect();
+}
+
+void
+NodeGraph::fitSceneRect(const QRectF& rect)
+{
+    fitInView(rect, Qt::KeepAspectRatio);
+
+    const double currentZoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(currentZoomFactor != 0);
+    if (currentZoomFactor > 1.) {
+        const double scaleFactor = 1. / currentZoomFactor;
+        scale(scaleFactor, scaleFactor);
+    }
+}
 
 static QString
 briefConnectFailureReason(Node::CanConnectInputReturnValue ret)

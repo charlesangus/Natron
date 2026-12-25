@@ -34,9 +34,9 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The tile of a Link or Local Link: a normal-height tile showing only the link's text,
- * which the node keeps in its label, over the node's colour. It is greyed while its source is
- * missing.
+ * @brief The tile of a Link or Local Link: a normal-height pill in the node's colour with a chain
+ * glyph in its left end, showing only the link's text, which the node keeps in its label. A Local
+ * Link's outline is dotted. It is greyed while its source is missing.
  **/
 class LinkGui
     : public NodeGui {
@@ -56,6 +56,9 @@ private:
     virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
     // The script name would only repeat the arrow and the source's name.
     virtual QString tileName(const QString& /*scriptName*/) const OVERRIDE FINAL { return QString(); }
+    virtual bool roundsBodyEnds() const OVERRIDE FINAL { return true; }
+    virtual NodeGuiTileGlyph::GlyphEnum tileGlyph() const OVERRIDE FINAL { return NodeGuiTileGlyph::eGlyphLink; }
+    virtual bool dotsTileOutline() const OVERRIDE FINAL;
     virtual void applyBrush(const QBrush& brush) OVERRIDE FINAL;
 
     bool isSourceMissing() const;

@@ -181,6 +181,12 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphCreateAnchor);
     (void)QT_TR_NOOP(kShortcutDescActionGraphCreateAnchorLink);
     (void)QT_TR_NOOP(kShortcutDescActionGraphCreateLocalLink);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphJumpToAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphCycleAnchorLinks);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphFindAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphLinkToAnchor);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateBack);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateForward);
     (void)QT_TR_NOOP(kShortcutDescActionGraphExpandGroup);
     (void)QT_TR_NOOP(kShortcutDescActionGraphLockViewerInput1);
     (void)QT_TR_NOOP(kShortcutDescActionGraphLockViewerInput2);

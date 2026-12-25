@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/TimeLine.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AnchorPicker.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
@@ -765,6 +766,24 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect(createLocalLinkAction, SIGNAL(triggered()), this, SLOT(createLocalLink()));
     editMenu->addAction(createLocalLinkAction);
 
+    QAction* jumpToAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphJumpToAnchor,
+                                                         kShortcutDescActionGraphJumpToAnchor, editMenu);
+    QObject::connect(jumpToAnchorAction, SIGNAL(triggered()), this, SLOT(jumpToAnchor()));
+    editMenu->addAction(jumpToAnchorAction);
+
+    QAction* cycleAnchorLinksAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks,
+                                                             kShortcutDescActionGraphCycleAnchorLinks, editMenu);
+    QObject::connect(cycleAnchorLinksAction, SIGNAL(triggered()), this, SLOT(cycleAnchorLinks()));
+    editMenu->addAction(cycleAnchorLinksAction);
+
+    QAction* findAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor,
+                                                       kShortcutDescActionGraphFindAnchor, editMenu);
+    editMenu->addAction(findAnchorAction);
+
+    QAction* linkToAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor,
+                                                         kShortcutDescActionGraphLinkToAnchor, editMenu);
+    editMenu->addAction(linkToAnchorAction);
+
     QAction* duplicateAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphDuplicate,
                                                       kShortcutDescActionGraphDuplicate, editMenu);
     editMenu->addAction(duplicateAction);
@@ -917,6 +936,16 @@ NodeGraph::showMenu(const QPoint & pos)
                                                     kShortcutDescActionGraphFrameNodes, viewMenu);
     QObject::connect( frameAllNodes, SIGNAL(triggered()), this, SLOT(centerOnAllNodes()) );
     viewMenu->addAction(frameAllNodes);
+
+    QAction* navigateBackAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack,
+                                                         kShortcutDescActionGraphNavigateBack, viewMenu);
+    QObject::connect(navigateBackAction, SIGNAL(triggered()), this, SLOT(navigateBack()));
+    viewMenu->addAction(navigateBackAction);
+
+    QAction* navigateForwardAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward,
+                                                            kShortcutDescActionGraphNavigateForward, viewMenu);
+    QObject::connect(navigateForwardAction, SIGNAL(triggered()), this, SLOT(navigateForward()));
+    viewMenu->addAction(navigateForwardAction);
 
     viewMenu->addSeparator();
     QAction* nextConflict = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict,
@@ -1103,6 +1132,10 @@ NodeGraph::showMenu(const QPoint & pos)
         popFindDialog();
     } else if (ret == createNode) {
         popCreateNodeDialog();
+    } else if (ret == findAnchorAction) {
+        popAnchorPicker(true, pos);
+    } else if (ret == linkToAnchorAction) {
+        popAnchorPicker(false, pos);
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

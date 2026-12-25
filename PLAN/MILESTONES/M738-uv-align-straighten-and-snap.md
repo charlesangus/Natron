@@ -28,6 +28,7 @@ Code (2026-12-03):
 
 ## Decisions
 
+- 2026-12-25 — UV snap settings are preferences next to the 3D snap settings (`viewer3DUVSnap*`). A move snaps the pivot; rotate and scale snap the selected UV farthest from the pivot. A nearby UV point beats the grid. Pixel snap lands on pixel corners. UV pin drags snap to grid, pixel and tile edge.
 - 2026-12-25 — Straighten in Vertices pick mode also moves the coincident corners on the same island, so seams inside an island stay welded. A Vertices-mode drag moves only the picked corner. Align acts on exactly what a drag would move. Face and island selections are refused for Straighten.
 - 2026-12-25 — Claimed and stacked on M737 - UV Pins And Interactive Flatten's branch while that milestone is in PR CI (work-ahead rule, user 2026-10-27). Both edit `Gui/SceneViewport.*`, so stacking avoids a conflicting rebase. The PR is retargeted to the Feature branch once M737 merges.
 
@@ -51,7 +52,7 @@ Code (2026-12-03):
 
 ## Phase 738.2: Snapping
 
-- [ ] M738.P2.T1 — UV snapping during drags
+- [x] M738.P2.T1 — UV snapping during drags (78c9a3d40c, milestone/m738-uv-align-straighten-and-snap)
   - files: `Gui/SceneViewport.cpp`, `Gui/SceneGizmo.cpp`, `Gui/SceneToolBar.cpp`
   - approach: in UV mode, the handle's drag result passes through a 2D snapper (grid, pixel, tile edge,
     UV point), toggled from the M606 snap controls with UV-specific options shown in UV mode.

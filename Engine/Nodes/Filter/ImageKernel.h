@@ -70,6 +70,8 @@ inline constexpr InputSpec kImageKernelInputs[] = {
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
 };
 
+inline constexpr std::string_view kImageKernelSearchAliases[] = { "imagewrangle", "wrangle" };
+
 inline constexpr NodeSpec kImageKernelNodeSpec = {
     .id = PLUGINID_NATRON_IMAGEKERNEL,
     .label = "ImageKernel",
@@ -84,6 +86,7 @@ inline constexpr NodeSpec kImageKernelNodeSpec = {
     .minorVersion = 0,
     .icon = NATRON_IMAGES_PATH "NativeNodes/ImageKernel.png",
     .inputs = kImageKernelInputs,
+    .searchAliases = kImageKernelSearchAliases,
 };
 
 inline constexpr ImagePipelineSpec kImageKernelPipeline = {

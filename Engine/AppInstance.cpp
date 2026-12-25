@@ -1616,14 +1616,6 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
     int versionMajor = args.getProperty<int>(kCreateNodeArgsPropPluginVersion, 0);
     int versionMinor = args.getProperty<int>(kCreateNodeArgsPropPluginVersion, 1);
 
-    if (!serialization) {
-        const std::string aliased = appPTR->getPluginIDForAlias(argsPluginID.toStdString());
-        if (!aliased.empty()) {
-            args.setProperty<std::string>(kCreateNodeArgsPropPluginID, aliased);
-            argsPluginID = QString::fromStdString(aliased);
-        }
-    }
-
     //Roto has moved to a built-in plugin
     if ((!trustPluginID || serialization) && (argsPluginID == QString::fromUtf8(PLUGINID_OFX_ROTO))) {
         findId = QString::fromUtf8(PLUGINID_NATRON_ROTO);

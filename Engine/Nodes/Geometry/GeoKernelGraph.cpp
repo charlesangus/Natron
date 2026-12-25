@@ -205,6 +205,13 @@ GeoKernelGraph::getPluginGrouping(std::list<std::string>* grouping) const
 }
 
 void
+GeoKernelGraph::getPluginSearchAliases(std::vector<std::string>* aliases) const
+{
+    aliases->push_back("geovop");
+    aliases->push_back("vop");
+}
+
+void
 GeoKernelGraph::initializeKnobs()
 {
     NodeGroup::initializeKnobs();

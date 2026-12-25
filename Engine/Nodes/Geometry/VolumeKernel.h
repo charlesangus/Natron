@@ -62,6 +62,8 @@ inline constexpr InputSpec kVolumeKernelInputs[] = {
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
 };
 
+inline constexpr std::string_view kVolumeKernelSearchAliases[] = { "volumewrangle", "wrangle" };
+
 class VolumeKernel
     : public NativeEffectBase {
 public:
@@ -79,6 +81,7 @@ public:
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVolumeKernelInputs,
+        .searchAliases = kVolumeKernelSearchAliases,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

@@ -1660,6 +1660,19 @@ shortcutText(const Plugin& plugin)
     return sequences.empty() ? QString() : sequences.front().toString(QKeySequence::NativeText);
 }
 
+// As kNodesMenuPropSearchAliases holds them.
+QString
+searchAliasesText(const Plugin& plugin)
+{
+    QStringList aliases;
+
+    for (const std::string& alias : plugin.getSearchAliases()) {
+        aliases.push_back(QString::fromStdString(alias));
+    }
+
+    return aliases.join(QLatin1Char(','));
+}
+
 void
 refreshPluginActionProperties(QAction* action,
                               const Plugin* plugin)
@@ -2068,10 +2081,15 @@ GuiApplicationManager::getNetworkNodesMenu()
                 aliases.push_back(QString::fromStdString(alias));
             }
             category = QString::fromStdString(layout->category);
-        } else if (!plugin->getGrouping().isEmpty()) {
-            // A builder listed here has no network layout; its innermost grouping files it with
-            // the network types sharing it.
-            category = plugin->getGrouping().last();
+        } else {
+            for (const std::string& alias : plugin->getSearchAliases()) {
+                aliases.push_back(QString::fromStdString(alias));
+            }
+            if (!plugin->getGrouping().isEmpty()) {
+                // A builder listed here has no network layout; its innermost grouping files it with
+                // the network types sharing it.
+                category = plugin->getGrouping().last();
+            }
         }
         action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropNetworkCategory, category);
@@ -2451,6 +2469,7 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
+        action->setProperty(kNodesMenuPropSearchAliases, plugin ? searchAliasesText(*plugin) : QString());
     }
     refreshPluginActionProperties(action, plugin);
 

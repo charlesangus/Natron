@@ -2284,6 +2284,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
     std::list<PluginActionShortcut> shortcuts;
     node->getPluginShortcuts(&shortcuts);
     p->setShorcuts(shortcuts);
+    std::vector<std::string> searchAliases;
+    node->getPluginSearchAliases(&searchAliases);
+    p->setSearchAliases(searchAliases);
 
     PluginOpenGLRenderSupport glSupport = node->supportsOpenGLRender();
     p->setOpenGLRenderSupport(glSupport);
@@ -2364,12 +2367,6 @@ AppManager::loadBuiltinNodePlugins()
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);
-    registerPluginAlias("geovop", PLUGINID_NATRON_GEOKERNELGRAPH);
-    registerPluginAlias("particlevop", PLUGINID_NATRON_PARTICLEKERNELGRAPH);
-    registerPluginAlias("GeoWrangle", PLUGINID_NATRON_GEOKERNEL);
-    registerPluginAlias("ImageWrangle", PLUGINID_NATRON_IMAGEKERNEL);
-    registerPluginAlias("VolumeWrangle", PLUGINID_NATRON_VOLUMEKERNEL);
-    registerPluginAlias("ParticleWrangle", PLUGINID_NATRON_PARTICLEKERNEL);
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -3044,21 +3041,6 @@ AppManager::getPluginBinary(const QString & pluginId,
     throw std::invalid_argument( exc.toStdString() );
 
     return 0;
-}
-
-void
-AppManager::registerPluginAlias(const std::string& alias,
-                                const std::string& pluginId)
-{
-    _imp->_pluginAliases[QString::fromStdString(alias).toLower().toStdString()] = pluginId;
-}
-
-std::string
-AppManager::getPluginIDForAlias(const std::string& name) const
-{
-    const std::map<std::string, std::string>::const_iterator found = _imp->_pluginAliases.find(QString::fromStdString(name).toLower().toStdString());
-
-    return (found == _imp->_pluginAliases.end()) ? std::string() : found->second;
 }
 
 EffectInstancePtr

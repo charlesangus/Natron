@@ -91,6 +91,8 @@ GeoKernelParameters geoKernelReadParameters(const KnobHolder& holder,
 std::vector<std::string> geoKernelCreateParameters(EffectInstance& effect,
                                                    const std::string& snippet);
 
+inline constexpr std::string_view kGeoKernelSearchAliases[] = { "geowrangle", "wrangle" };
+
 inline constexpr InputSpec kGeoKernelInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
@@ -117,6 +119,7 @@ public:
         .geoGroupKnob = kGeoKernelParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
         .geoGroupTypeKnob = kGeoKernelParamRunOver,
+        .searchAliases = kGeoKernelSearchAliases,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

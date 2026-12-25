@@ -58,6 +58,8 @@ public:
         InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
     };
 
+    static constexpr std::string_view kSearchAliases[] = { "particlewrangle", "wrangle" };
+
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEKERNEL,
         .label = "ParticleKernel",
@@ -75,6 +77,7 @@ public:
         .inputs = kInputs,
         .geoGroupKnob = kGeoKernelParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints,
+        .searchAliases = kSearchAliases,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

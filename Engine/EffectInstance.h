@@ -1066,6 +1066,11 @@ public:
      **/
     virtual void getPluginShortcuts(std::list<PluginActionShortcut>* /*shortcuts*/) {}
 
+    /**
+     * @brief Other names the Tab menu finds this plug-in by, matched like the start of its label but
+     * never shown: the plug-in keeps one entry under its own label.
+     **/
+    virtual void getPluginSearchAliases(std::vector<std::string>* /*aliases*/) const { }
 
     /**
      * @bried Returns the effect render order preferences:

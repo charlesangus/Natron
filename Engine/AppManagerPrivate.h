@@ -84,8 +84,6 @@ public:
     SettingsPtr _settings; //< app settings
     std::vector<Format> _formats; //<a list of the "base" formats available in the application
     PluginsMap _plugins; //< list of the plugins
-    // Lowercased alias -> plug-in ID; see AppManager::registerPluginAlias().
-    std::map<std::string, std::string> _pluginAliases;
     std::unique_ptr<OfxHost> ofxHost; //< OpenFX host
     std::unique_ptr<KnobFactory> _knobFactory; //< knob maker
     ImageCachePtr _nodeCache; //< Images cache

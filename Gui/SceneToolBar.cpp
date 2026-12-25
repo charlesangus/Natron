@@ -217,8 +217,8 @@ SceneToolBar::SceneToolBar(QWidget* parent)
           false },
         { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
           tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
-             "points or vertices, onto the line fitted through them. UV Straighten keeps each point's place along the line, "
-             "UV Straighten Evenly spaces them equally between the ends. One undoable edit of the GeoUVEdit whose settings "
+             "points or vertices, onto the line fitted through them. UV Straighten keeps the length of each edge of the chain, "
+             "UV Straighten Evenly spaces the points equally between the ends. A chain along a UV seam is refused. One undoable edit of the GeoUVEdit whose settings "
              "panel is open; a chain that branches or closes is refused. Acts in the UV view."),
           true },
     };
@@ -436,8 +436,9 @@ SceneToolBar::makeSnapButton()
     QFormLayout* uvForm = new QFormLayout(uvFields);
     _snapUVGridSpacing = new QDoubleSpinBox(uvFields);
     _snapUVGridSpacing->setObjectName(QString::fromUtf8("snapUVGridSpacing"));
+    // Before the range, which QDoubleSpinBox rounds to the decimals.
+    _snapUVGridSpacing->setDecimals(6);
     _snapUVGridSpacing->setRange(0.000001, 1e3);
-    _snapUVGridSpacing->setDecimals(4);
     _snapUVGridSpacing->setSingleStep(0.0625);
     _snapUVGridSpacing->setKeyboardTracking(false);
     _snapUVGridSpacing->setToolTip(tr("Grid Spacing: the spacing, in uv units, of the grid drags snap to."));
@@ -462,7 +463,8 @@ SceneToolBar::makeSnapButton()
         box->setRange(0, 1 << 20);
         box->setKeyboardTracking(false);
         box->setToolTip(tr("Pixel Width and Pixel Height: the texture resolution Pixel snapping lands on the pixel corners of. "
-                           "0 by 0 takes the image the UV view shows; with no image either, Pixel snaps to the grid."));
+                           "0 by 0 takes the image the UV view shows; with no image either, Pixel snaps to the grid. "
+                           "One side 0 takes the other, for a square texture."));
         *field.box = box;
         uvForm->addRow(field.label, box);
         QObject::connect(box, &QSpinBox::valueChanged, this, [this]() {

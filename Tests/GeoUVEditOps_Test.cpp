@@ -60,6 +60,34 @@ strip(const std::array<std::array<float, 2>, 6>& uvOfPoint)
     return b.finish();
 }
 
+// The same two quads with a uv per vertex (0..3 the first quad's corners, 4..7 the second's), so
+// that the shared edge can be a seam.
+GeoDetail
+stripWithCornerUVs(const std::array<std::array<float, 2>, 8>& uvOfVertex)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(6);
+    for (int i = 0; i < 6; ++i) {
+        b.setPointPosition(first + i, i % 3, i / 3, 0.);
+    }
+    const std::vector<std::int32_t> counts(2, 4);
+    const std::vector<GeoOffset> corners = { 0, 1, 4, 3, 1, 2, 5, 4 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "uv", eGeoStorageFloat32, 2, eGeoTypeInfoNone, false });
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        uv.setTuple<float>(i, std::span<const float>(uvOfVertex[i].data(), 2));
+    }
+
+    return b.finish();
+}
+
+// The second quad's uvs two units to the right of the first's, so the edge between points 1 and 4 is a seam.
+GeoDetail
+seamedStrip()
+{
+    return stripWithCornerUVs({ { { 0.5f, 0.f }, { 0.f, 0.f }, { 0.f, 1.f }, { 0.5f, 1.f }, { 2.f, 0.f }, { 2.5f, 0.f }, { 2.5f, 1.f }, { 2.f, 1.f } } });
+}
+
 std::vector<GeoUVCornerValue>
 corners(std::initializer_list<std::array<double, 2>> uvs)
 {
@@ -166,7 +194,7 @@ TEST(GeoUVEditOps, OrderEdgeChainRefusesBranchingAndDisconnectedSelections)
     EXPECT_FALSE(geoOrderEdgeChain({}, chain));
 }
 
-TEST(GeoUVEditOps, StraightenKeepSpacingProjectsOntoTheFittedLine)
+TEST(GeoUVEditOps, StraightenKeepSpacingKeepsEdgeLengthsOnTheFittedLine)
 {
     std::vector<std::vector<GeoUVCornerValue>> chain;
     const double ys[] = { 0.1, -0.1, 0.1, -0.1 };
@@ -186,6 +214,28 @@ TEST(GeoUVEditOps, StraightenKeepSpacingProjectsOntoTheFittedLine)
     EXPECT_NEAR(slope, (out[2].v - out[1].v) / (out[2].u - out[1].u), 1e-9);
     EXPECT_NEAR(1., out[1].u - out[0].u, 0.05);
     EXPECT_NEAR(2., out[2].u - out[1].u, 0.05);
+}
+
+TEST(GeoUVEditOps, StraightenKeepSpacingUnrollsABentChainWithoutFolding)
+{
+    const double us[] = { 0., 1., 2., 2., 2. };
+    const double vs[] = { 0., 0., 0., 1., 2. };
+    std::vector<std::vector<GeoUVCornerValue>> chain;
+    for (int i = 0; i < 5; ++i) {
+        chain.push_back({ { i, us[i], vs[i] } });
+    }
+    const std::vector<GeoUVCornerValue> out = geoStraightenUV(chain, false);
+    ASSERT_EQ(5u, out.size());
+    const double du = out[4].u - out[0].u;
+    const double dv = out[4].v - out[0].v;
+    const double length = std::hypot(du, dv);
+    EXPECT_NEAR(4., length, 1e-9);
+    for (std::size_t k = 1; k < 5; ++k) {
+        const double su = out[k].u - out[k - 1].u;
+        const double sv = out[k].v - out[k - 1].v;
+        EXPECT_NEAR(1., std::hypot(su, sv), 1e-9);
+        EXPECT_NEAR(1., (su * du + sv * dv) / length, 1e-9);
+    }
 }
 
 TEST(GeoUVEditOps, StraightenDistributeEvenlySpacesPointsEqually)
@@ -254,10 +304,58 @@ TEST(GeoUVEditOps, ChainCornersTakeTheSelectedPointsAndTheirCoincidentCorners)
     ASSERT_FALSE(pick.vertices.empty());
     const std::vector<std::vector<GeoUVCornerValue>> perPoint = geoUVChainCorners(picker, chain, pick.vertices);
     ASSERT_EQ(3u, perPoint.size());
-    for (const std::vector<GeoUVCornerValue>& c : perPoint) {
-        EXPECT_FALSE(c.empty());
-    }
+    EXPECT_FALSE(perPoint[0].empty());
     EXPECT_EQ(2u, perPoint[1].size());
+    EXPECT_TRUE(perPoint[2].empty());
+
+    const std::vector<GeoIndex> along = geoUVChainEdgeVertices(picker, chain);
+    const std::vector<std::vector<GeoUVCornerValue>> whole = geoUVChainCorners(picker, chain, along);
+    ASSERT_EQ(3u, whole.size());
+    EXPECT_EQ(1u, whole[0].size());
+    EXPECT_EQ(2u, whole[1].size());
+    EXPECT_EQ(1u, whole[2].size());
+    EXPECT_FALSE(geoUVChainCornersSplit(whole));
+}
+
+TEST(GeoUVEditOps, StraightenThroughASeamPointLeavesTheOtherIslandWhole)
+{
+    const GeoDetail detail = seamedStrip();
+    GeoUVPicker picker(detail);
+    picker.readIslands(detail);
+    GeoUVEdgeChain chain;
+    ASSERT_TRUE(geoOrderEdgeChain(std::vector<GeoEdge> { GeoEdge(1, 0), GeoEdge(0, 3) }, chain));
+    ASSERT_EQ(3u, chain.points.size());
+
+    const std::vector<GeoIndex> along = geoUVChainEdgeVertices(picker, chain);
+    EXPECT_EQ((std::vector<GeoIndex> { 0, 1, 3 }), along);
+    const std::vector<std::vector<GeoUVCornerValue>> perPoint = geoUVChainCorners(picker, chain, along);
+    EXPECT_FALSE(geoUVChainCornersSplit(perPoint));
+    const std::vector<GeoUVCornerValue> out = geoStraightenUV(perPoint, false);
+    ASSERT_EQ(3u, out.size());
+    for (GeoIndex other = 4; other < 8; ++other) {
+        EXPECT_EQ(nullptr, find(out, other));
+    }
+    ASSERT_NE(nullptr, find(out, 1));
+
+    const std::vector<std::vector<GeoUVCornerValue>> unselected = geoUVChainCorners(picker, chain, std::vector<GeoIndex>());
+    for (const std::vector<GeoUVCornerValue>& c : unselected) {
+        EXPECT_TRUE(c.empty());
+    }
+}
+
+TEST(GeoUVEditOps, ChainCornersAlongASeamAreSplit)
+{
+    const GeoDetail detail = seamedStrip();
+    GeoUVPicker picker(detail);
+    picker.readIslands(detail);
+    GeoUVEdgeChain chain;
+    ASSERT_TRUE(geoOrderEdgeChain(std::vector<GeoEdge> { GeoEdge(1, 4) }, chain));
+    const std::vector<GeoIndex> along = geoUVChainEdgeVertices(picker, chain);
+    EXPECT_EQ((std::vector<GeoIndex> { 1, 2, 4, 7 }), along);
+    EXPECT_TRUE(geoUVChainCornersSplit(geoUVChainCorners(picker, chain, along)));
+
+    const std::vector<GeoIndex> oneSide = { 1, 2 };
+    EXPECT_FALSE(geoUVChainCornersSplit(geoUVChainCorners(picker, chain, oneSide)));
 }
 
 TEST(GeoUVEditOps, SnapLandsOnTheGrid)

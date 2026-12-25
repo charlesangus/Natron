@@ -31,6 +31,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 
 NATRON_NAMESPACE_ENTER
 
@@ -140,6 +141,35 @@ geoOrderEdgeChain(std::span<const GeoEdge> edges,
     return true;
 }
 
+std::vector<GeoIndex>
+geoUVChainEdgeVertices(const GeoUVPicker& picker,
+                       const GeoUVEdgeChain& chain)
+{
+    std::set<GeoEdge> links;
+    for (std::size_t i = 1; i < chain.points.size(); ++i) {
+        links.insert(GeoEdge(chain.points[i - 1], chain.points[i]));
+    }
+    if (chain.closed && (chain.points.size() > 2)) {
+        links.insert(GeoEdge(chain.points.back(), chain.points.front()));
+    }
+    std::vector<GeoIndex> out;
+    const std::vector<GeoUVPicker::Corner>& corners = picker.corners();
+    for (const GeoUVPicker::Face& face : picker.faces()) {
+        for (std::size_t i = 0; i < face.count; ++i) {
+            const GeoUVPicker::Corner& a = corners[face.first + i];
+            const GeoUVPicker::Corner& b = corners[face.first + (i + 1) % face.count];
+            if (links.count(GeoEdge(a.point, b.point))) {
+                out.push_back(a.vertex);
+                out.push_back(b.vertex);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+
+    return out;
+}
+
 std::vector<std::vector<GeoUVCornerValue>>
 geoUVChainCorners(const GeoUVPicker& picker,
                   const GeoUVEdgeChain& chain,
@@ -156,15 +186,26 @@ geoUVChainCorners(const GeoUVPicker& picker,
     out.reserve(chain.points.size());
     for (GeoIndex point : chain.points) {
         const auto it = selectedByPoint.find(point);
-        if (it != selectedByPoint.end()) {
-            out.push_back(geoUVCornerValues(picker, it->second));
-        } else {
-            const GeoIndex p = point;
-            out.push_back(geoUVCornerValues(picker, picker.verticesOfPoints(std::span<const GeoIndex>(&p, 1))));
-        }
+        out.push_back((it != selectedByPoint.end()) ? geoUVCornerValues(picker, it->second) : std::vector<GeoUVCornerValue>());
     }
 
     return out;
+}
+
+bool
+geoUVChainCornersSplit(std::span<const std::vector<GeoUVCornerValue>> chainCorners)
+{
+    // The spot tolerance GeoUVPicker::withCoincidentCorners welds corners within.
+    constexpr double kSameSpot = 1e-6;
+    for (const std::vector<GeoUVCornerValue>& point : chainCorners) {
+        for (const GeoUVCornerValue& c : point) {
+            if ((std::abs(c.u - point.front().u) > kSameSpot) || (std::abs(c.v - point.front().v) > kSameSpot)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 std::vector<GeoUVCornerValue>
@@ -235,6 +276,23 @@ geoStraightenUV(std::span<const std::vector<GeoUVCornerValue>> chainCorners,
         const double t1 = t.back();
         for (std::size_t k = 0; k < n; ++k) {
             t[k] = t0 + (t1 - t0) * (double)k / (double)(n - 1);
+        }
+    } else {
+        std::vector<double> along(n, 0.);
+        for (std::size_t k = 1; k < n; ++k) {
+            double pu, pv, u, v;
+            position(k - 1, pu, pv);
+            position(k, u, v);
+            along[k] = along[k - 1] + std::hypot(u - pu, v - pv);
+        }
+        // The offset that minimises the squared shift along the line from each point's projection.
+        double offset = 0.;
+        for (std::size_t k = 0; k < n; ++k) {
+            offset += t[k] - along[k];
+        }
+        offset /= (double)n;
+        for (std::size_t k = 0; k < n; ++k) {
+            t[k] = offset + along[k];
         }
     }
     for (std::size_t k = 0; k < n; ++k) {

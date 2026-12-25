@@ -87,21 +87,37 @@ bool geoOrderEdgeChain(std::span<const GeoEdge> edges,
                        GeoUVEdgeChain& chain);
 
 /**
+ * @brief The vertices at both ends of every polygon edge the picker read that joins two points
+ * next to each other along @p chain, ascending and unique: the chain's corners on the faces it
+ * runs through, and no corner of a face beyond a seam the chain only touches.
+ **/
+std::vector<GeoIndex> geoUVChainEdgeVertices(const GeoUVPicker& picker,
+                                             const GeoUVEdgeChain& chain);
+
+/**
  * @brief The corners of the chain's points, one list per point in chain order, taken from
- * @p vertices (expanded to coincident corners). A point with none of @p vertices takes all
- * its corners. Points of no polygon read give an empty list.
+ * @p vertices (expanded to coincident corners). A point with none of @p vertices, or of no
+ * polygon read, gives an empty list.
  **/
 std::vector<std::vector<GeoUVCornerValue>> geoUVChainCorners(const GeoUVPicker& picker,
                                                              const GeoUVEdgeChain& chain,
                                                              std::span<const GeoIndex> vertices);
 
 /**
+ * @brief Whether a point of @p chainCorners has corners at more than one uv, as one whose
+ * corners lie on both sides of a seam does. Moving them all to one spot would tear the seam.
+ **/
+bool geoUVChainCornersSplit(std::span<const std::vector<GeoUVCornerValue>> chainCorners);
+
+/**
  * @brief Moves the points of an open chain onto the least-squares (total) line through them.
- * Each point's corners all move to the same spot, that of its first corner projected on the
- * line. With @p distributeEvenly the points are spaced equally between the projections of the
- * first and last, otherwise each keeps its projected place along the line. Returns the moved
- * corners; empty, with nothing to move, when the chain has fewer than two points or every point
- * is at one spot, so no line exists.
+ * Each point's corners all move to the same spot. With @p distributeEvenly the points are spaced
+ * equally between the projections of the first and last on the line. Otherwise each gap along
+ * the line is the length of the chain's edge between those two points, in chain order, so a
+ * bent chain is unrolled rather than folded, and the whole is placed where the points move
+ * least. Points are placed by their first corner. Returns the moved corners; empty, with nothing
+ * to move, when the chain has fewer than two points or every point is at one spot, so no line
+ * exists.
  **/
 std::vector<GeoUVCornerValue> geoStraightenUV(std::span<const std::vector<GeoUVCornerValue>> chainCorners,
                                               bool distributeEvenly);

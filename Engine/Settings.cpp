@@ -1518,14 +1518,14 @@ Settings::initializeKnobsViewers()
     _viewerUVSnapPixelWidth = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Width"));
     _viewerUVSnapPixelWidth->setName("viewerUVSnapPixelWidth");
     _viewerUVSnapPixelWidth->setHintToolTip(tr("The texture width in pixels that UV view drags snap to the pixels of. "
-                                               "0, with Viewer UV Snap Pixel Height 0, takes the image the UV view shows."));
+                                               "0, with Viewer UV Snap Pixel Height 0, takes the image the UV view shows; 0 with the height set takes the height."));
     _viewerUVSnapPixelWidth->setMinimum(0);
     _viewerUVSnapPixelWidth->setDisplayMaximum(8192);
     _viewersTab->addKnob(_viewerUVSnapPixelWidth);
     _viewerUVSnapPixelHeight = AppManager::createKnob<KnobInt>(this, tr("Viewer UV Snap Pixel Height"));
     _viewerUVSnapPixelHeight->setName("viewerUVSnapPixelHeight");
     _viewerUVSnapPixelHeight->setHintToolTip(tr("The texture height in pixels that UV view drags snap to the pixels of. "
-                                                "0, with Viewer UV Snap Pixel Width 0, takes the image the UV view shows."));
+                                                "0, with Viewer UV Snap Pixel Width 0, takes the image the UV view shows; 0 with the width set takes the width."));
     _viewerUVSnapPixelHeight->setMinimum(0);
     _viewerUVSnapPixelHeight->setDisplayMaximum(8192);
     _viewersTab->addKnob(_viewerUVSnapPixelHeight);

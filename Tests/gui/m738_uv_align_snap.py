@@ -10,10 +10,13 @@ and the edits GeoUVEdit holds through its edits parameter. Checks:
     every u alone;
   - Straighten: a face selection and a branching point selection are refused with a message and no edit;
     after a point of the middle row is dragged off it, the row's five points selected, uvStraighten(False)
-    puts them on a line and uvStraighten(True) spaces them evenly along it;
+    puts them on a line keeping the length of each of the row's edges, and uvStraighten(True) spaces them
+    evenly along it;
   - Snap: with Snap on and the grid target at quarter units, a real drag of the translate handle ends with
     the dragged point on the grid and the view reporting the grid as the target it landed on; with Snap
-    off the same drag lands off the grid and reports no target.
+    off the same drag lands off the grid and reports no target;
+  - Operation buttons: closing GeoUVEdit's panel while in UV mode disables the toolbar's UV Align and UV
+    Straighten, and opening it again enables them.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m738-uv-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -156,16 +159,37 @@ try:
         return (prop("natronSceneUVMode") is True and prop("natronSceneViewMode") == "uv"
                 and prop("natronSceneUVPending") is False)
 
-    def panel_open():
+    def edit_panel():
         for panel in widgets_of("NodeSettingsPanel"):
             if not panel.isVisible():
                 continue
             try:
                 if edit.getLabel() in [w.text() for w in panel.findChildren(QWidget) if hasattr(w, "text")]:
-                    return True
+                    return panel
             except RuntimeError:
                 continue
-        return False
+        return None
+
+    def panel_open():
+        return edit_panel() is not None
+
+    def open_panel():
+        app.selectNode(edit, True)
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        if graphs:
+            hold(graphs[0])
+            QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+
+    def operation_buttons():
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return []
+        hold(tabs[0])
+        return [hold(b) for b in (tabs[0].findChild(QWidget, name) for name in ("sceneUVAlign", "sceneUVStraighten")) if b is not None]
+
+    def operations_enabled(enabled):
+        buttons = operation_buttons()
+        return len(buttons) == 2 and all(b.isEnabled() == enabled for b in buttons)
 
     def mouse(kind, pos, button, buttons):
         v = view()
@@ -281,11 +305,7 @@ try:
         require(ok, "the scene view shows the geometry (%r)" % (prop("natronSceneError"),))
         yield settle()
         if not panel_open():
-            app.selectNode(edit, True)
-            graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
-            if graphs:
-                hold(graphs[0])
-                QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+            open_panel()
         ok = yield ("until", panel_open, POLL_TIMEOUT_S)
         require(ok, "GeoUVEdit's settings panel is open")
         pick_view("UV View")
@@ -433,6 +453,18 @@ try:
         check(edits_text() != before_straight, "straightening wrote an edit")
         check(complete(now) and spacing_spread(row_points(now, row)) > 10 * LINE_TOLERANCE,
               "the straightened row is not yet evenly spaced (spread %r)" % (spacing_spread(row_points(now, row)) if complete(now) else None,))
+        by_u = {}
+        for n in row:
+            by_u.setdefault(round(original[n][0] * 1000), n)
+        chain = [by_u[k] for k in sorted(by_u)]
+        if complete(now) and len(chain) == SEGMENTS + 1:
+            bent_lengths = [math.hypot(bent_uvs[b][0] - bent_uvs[a][0], bent_uvs[b][1] - bent_uvs[a][1]) for a, b in zip(chain, chain[1:])]
+            now_lengths = [math.hypot(now[b][0] - now[a][0], now[b][1] - now[a][1]) for a, b in zip(chain, chain[1:])]
+            worst = max(abs(x - y) for x, y in zip(bent_lengths, now_lengths))
+        else:
+            worst = None
+        check(worst is not None and worst <= LINE_TOLERANCE,
+              "the straightened row keeps the bent row's edge lengths (off by %r)" % (worst,))
         straight_uvs = now
         check(call("uvStraighten", True), "uvStraighten(True) is taken")
 
@@ -550,6 +582,23 @@ try:
             for target in SNAP_TARGETS:
                 call("setUVSnapTarget", target, target in was_targets)
             call("setUVSnapGridSpacing", was_spacing)
+
+        section("Operation buttons")
+        ok = yield ("until", lambda: operations_enabled(True), POLL_TIMEOUT_S)
+        check(ok, "UV Align and UV Straighten are enabled with GeoUVEdit's panel open")
+        panel = edit_panel()
+        require(panel is not None, "GeoUVEdit's settings panel is open")
+        QMetaObject.invokeMethod(panel, "closePanel")
+        ok = yield ("until", lambda: not panel_open(), POLL_TIMEOUT_S)
+        require(ok, "GeoUVEdit's settings panel closes")
+        check(prop("natronSceneUVMode") is True, "the view stays in UV mode")
+        ok = yield ("until", lambda: operations_enabled(False), POLL_TIMEOUT_S)
+        check(ok, "closing the panel in UV mode disables UV Align and UV Straighten")
+        open_panel()
+        ok = yield ("until", panel_open, POLL_TIMEOUT_S)
+        require(ok, "GeoUVEdit's settings panel opens again")
+        ok = yield ("until", lambda: operations_enabled(True), POLL_TIMEOUT_S)
+        check(ok, "opening the panel in UV mode enables UV Align and UV Straighten")
 
     run(steps())
 except Exception:

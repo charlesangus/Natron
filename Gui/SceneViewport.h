@@ -2785,7 +2785,6 @@ private:
     bool writeUVDrag(bool commit);
     // Adds @p deltas to the edited GeoUVEdit's offsets of @p elements, numbers in the edited class, as one undo step named @p label.
     bool writeUVOperation(const std::vector<GeoIndex>& elements, const std::vector<std::array<double, 2>>& deltas, const QString& label);
-    // Refuses an align or straighten: shows @p message and returns false.
     bool refuseUVOperation(const QString& message);
     void writeUVLiveDrag();
     void paintUVEditOverlay(QPainter& painter);

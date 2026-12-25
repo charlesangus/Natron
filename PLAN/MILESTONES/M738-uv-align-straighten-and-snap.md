@@ -26,6 +26,10 @@ Code (2026-12-03):
 - Straighten on a non-loop selection (branching edges): refused with a status message.
 - Pixel snap with no background image and no resolution set: falls back to grid snap.
 
+## Decisions
+
+- 2026-12-25 — Claimed and stacked on M737 - UV Pins And Interactive Flatten's branch while that milestone is in PR CI (work-ahead rule, user 2026-10-27). Both edit `Gui/SceneViewport.*`, so stacking avoids a conflicting rebase. The PR is retargeted to the Feature branch once M737 merges.
+
 ## Phase 738.1: Operations
 
 - [ ] M738.P1.T1 — Align and straighten operations

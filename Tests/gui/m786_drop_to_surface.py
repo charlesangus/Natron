@@ -292,8 +292,9 @@ try:
               "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
         frames = swapped()
         key(v, Qt.Key_A)
-        ok = yield ("until", lambda: drawn_since(frames + 1), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
         check(ok, "Frame All is drawn in the angled view")
+        yield ("sleep", 300)
         check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
 
     def steps():

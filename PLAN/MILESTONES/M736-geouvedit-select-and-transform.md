@@ -40,6 +40,7 @@ Code (2026-12-03):
 - 2026-12-24 — Topology change follows GeoEdit: a fingerprint mismatch skips all edits with a warning and keeps them saved, since vertex numbers no longer name the same corners. GeoUVEdit sits in the geometry Modify group with GeoUVProject/Flatten/Layout (there is no UV submenu). The interact writes through `getEditsKnob()` for labelled per-drag undo, as GeoEdit's viewport does.
 - 2026-12-24 — The UV interact picks and highlights on GeoUVEdit's cooked output (same numbering as its input, matches what is drawn); a separate per-component highlight buffer is used because M735's highlights whole parts. Remove/select-all/invert are Ctrl+Shift, Ctrl+A, Ctrl+I.
 - 2026-12-24: review round 1 on PR #811 (Claude opus; Codex out of quota): 3 major, 6 minor, 4 nit, all fixed in 5d5d4e6882. Points pick mode on vertex uvs selects every corner of the 3D point (across seams); a UV-only Vertices pick mode (F12, toolbar button) selects one corner so seams can be torn. UV keys are in the shortcut registry (Invert Selection Ctrl+Shift+I; Ctrl+I stays New Viewer). Known: a Vertices click also takes a different point's corner at the identical uv.
+- 2026-12-24: screenshots (select, translate, rotate; gate 3) approved by the user.
 
 ## Phase 736.1: Node
 

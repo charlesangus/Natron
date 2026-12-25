@@ -1,0 +1,198 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Network_CurveNet_CurveNetExports_h
+#define Engine_Nodes_Network_CurveNet_CurveNetExports_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstddef>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <QObject>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
+#include "Global/Enums.h"
+
+NATRON_NAMESPACE_ENTER
+
+class CurveNetKnobDrivers;
+
+/**
+ * @brief The exports of a project: which curve of which curve node overrides which knob dimension
+ * (KnobHelper::setValueOverride()). AppInstance owns one.
+ *
+ * Exporters
+ *  - A node exports through a binder, which the registry calls with the set the node last
+ *    published, null before the first, and which says which of its curves go to which dimensions.
+ *    The node calls refresh() whenever what the binder returns may have changed; the registry calls
+ *    it again itself each time the node publishes a set.
+ *  - The bindings are recomputed together from the event loop, never while the project loads:
+ *    flush() does it at once.
+ *
+ * Rules
+ *  - Two exports to one dimension: the one later in board order wins, and both are warned of the
+ *    other. Board order is the project's nodes in their order, depth first through groups.
+ *  - A dimension of a node inside the exporting network, or one that depends on that network
+ *    through a link, an expression or the metadata it reads, is refused with an error naming it.
+ *  - The dimensions an exporter wins are declared to CurveNetKnobDrivers before their overrides are
+ *    installed.
+ *  - Deleting an exporter, or the network it is in, clears its overrides and says how many
+ *    parameters it stopped driving; undoing the deletion installs them again.
+ *  - Nothing is saved: the exporters register again after a load.
+ *
+ * Renders
+ *  - A dimension driven by an export reads the set its exporter published for its current hash. A
+ *    render thread reading it before that set is published waits for it, giving up as soon as the
+ *    render is aborted, and a failed cook aborts the render. Elsewhere it reads the last published
+ *    set, or the knob's own value before the first.
+ *  - waitForDrivenValues() makes the main thread wait for every exporter before a render that it
+ *    then blocks on starts.
+ *
+ * Main thread only.
+ **/
+class CurveNetExports {
+public:
+    struct Target {
+        /// The curve read: by its name, or the order-th curve matching pattern when order >= 0.
+        std::string curve;
+        int order = -1;
+        std::string pattern;
+
+        KnobIPtr knob;
+        int dimension = 0;
+    };
+
+    struct Binding {
+        std::vector<Target> targets;
+
+        /// Shown on the exporter with what the registry adds; an error wins over warnings.
+        std::string error;
+        std::string warning;
+    };
+
+    typedef std::function<Binding(const CurveNetSampleSet* published)> Binder;
+
+    /// app owns the drivers and pins this uses, and outlives this.
+    explicit CurveNetExports(AppInstance* app);
+
+    /// Clears every override it installed.
+    ~CurveNetExports();
+
+    CurveNetExports(const CurveNetExports&) = delete;
+    CurveNetExports& operator=(const CurveNetExports&) = delete;
+
+    /**
+     * @brief Makes node export through binder, replacing what it exported before.
+     **/
+    void setExporter(const NodePtr& node, const Binder& binder);
+
+    /**
+     * @brief Stops node exporting.
+     **/
+    void removeExporter(const NodePtr& node);
+
+    /**
+     * @brief Asks for a recompute because what the binder of node returns may have changed.
+     **/
+    void refresh(const NodePtr& node);
+
+    /// Recomputes now if one is due, unless the project loads or closes.
+    void flush();
+
+    /**
+     * @brief Drops every exporter and override without a message, for a project that closes.
+     **/
+    void clear();
+
+    /**
+     * @brief Runs the event loop, with Python released, until every exporter's set is published
+     * for its current hash or failed, or isAborted. False when one failed, with its message in
+     * *error, or when aborted.
+     **/
+    bool waitForDrivenValues(const std::function<bool()>& isAborted,
+                             std::string* error = nullptr);
+
+    /**
+     * @brief The exporter whose override gives a dimension, or null.
+     **/
+    NodePtr getExporter(const KnobI& knob, int dimension) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The message the registry last showed on node, error or warning, empty for none.
+     **/
+    std::string getMessage(const NodePtr& node) const WARN_UNUSED_RETURN;
+
+private:
+    typedef std::pair<const KnobI*, int> Dimension;
+
+    struct Exporter {
+        NodeWPtr node;
+        Binder binder;
+        CurveNetReadPins::ReaderPtr reader;
+        std::unique_ptr<CurveNetReadPins::Handle> handle;
+        std::vector<QMetaObject::Connection> connections;
+        bool wasLive = false;
+        std::size_t drivenCount = 0;
+        std::string message; //< as shown on the node, empty for none
+    };
+
+    struct Installed {
+        KnobIWPtr knob;
+        NodeWPtr exporter;
+        KnobValueOverridePtr valueOverride;
+        std::string curve;
+        int order = -1;
+        std::string pattern;
+        CurveNetReadPins::PinConstPtr pin;
+    };
+
+    CurveNetKnobDrivers* drivers() const;
+    CurveNetReadPins* pins() const;
+    void schedule();
+    void recompute();
+    void watch(Exporter* exporter);
+    void showMessage(Exporter* exporter, MessageTypeEnum type, const std::string& message);
+    void clearOverride(const Installed& installed, int dimension);
+
+    AppInstance* const _app;
+    std::map<const Node*, std::unique_ptr<Exporter>> _exporters;
+    std::map<Dimension, Installed> _installed;
+    bool _scheduled = false;
+    bool _due = false;
+
+    // Receives what is connected and queued, so that nothing arrives once this is destroyed.
+    QObject _context;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Network_CurveNet_CurveNetExports_h

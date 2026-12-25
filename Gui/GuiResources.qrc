@@ -195,6 +195,7 @@
         <file>Resources/Icons/natron/add-points.svg</file>
         <file>Resources/Icons/natron/buildup.svg</file>
         <file>Resources/Icons/natron/curve-combine.svg</file>
+        <file>Resources/Icons/natron/curve-export.svg</file>
         <file>Resources/Icons/natron/curve-filters.svg</file>
         <file>Resources/Icons/natron/curve-generators.svg</file>
         <file>Resources/Icons/natron/curve-kernels.svg</file>

@@ -92,6 +92,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -187,6 +188,7 @@ public:
     std::unique_ptr<CurveNetCookScheduler> curveNetCookScheduler;
     std::unique_ptr<CurveNetKnobDrivers> curveNetKnobDrivers;
     std::unique_ptr<CurveNetReadPins> curveNetReadPins;
+    std::unique_ptr<CurveNetExports> curveNetExports;
     int _appID; //< the unique ID of this instance (or window)
     std::atomic<const Node*> _viewerActiveForRenders { nullptr };
     mutable QMutex creatingGroupMutex;
@@ -424,11 +426,13 @@ AppInstance::AppInstance(int appID)
     _imp->curveNetCookScheduler.reset(new CurveNetCookScheduler(this));
     _imp->curveNetKnobDrivers.reset(new CurveNetKnobDrivers);
     _imp->curveNetReadPins.reset(new CurveNetReadPins(_imp->curveNetCookScheduler.get()));
+    _imp->curveNetExports.reset(new CurveNetExports(this));
 }
 
 AppInstance::~AppInstance()
 {
     _imp->endLiveSessionQuietly();
+    _imp->curveNetExports.reset();
     _imp->curveNetReadPins.reset();
     _imp->curveNetCookScheduler.reset();
     _imp->curveNetKnobDrivers.reset();
@@ -451,6 +455,12 @@ CurveNetReadPins*
 AppInstance::getCurveNetReadPins() const
 {
     return _imp->curveNetReadPins.get();
+}
+
+CurveNetExports*
+AppInstance::getCurveNetExports() const
+{
+    return _imp->curveNetExports.get();
 }
 
 const ProjectBeingLoadedInfo&
@@ -2412,6 +2422,21 @@ AppInstance::startWritersRendering(RenderModeEnum mode,
         });
 
         return;
+    }
+
+    // The main thread is held while a blocking render runs, and only the main thread publishes the
+    // sets driven values are read from: a frame waiting on one would wait until aborted.
+    if (blocking) {
+        std::string error;
+        const ProjectPtr project = getProject();
+        const bool ready = _imp->curveNetExports->waitForDrivenValues([project]() { return project->isProjectClosing(); }, &error);
+        if (!ready) {
+            appPTR->writeToErrorLog_mt_safe(tr("Render"), QDateTime::currentDateTime(),
+                                            tr("Nothing was rendered: the curves that drive parameters failed to cook. %1").arg(QString::fromUtf8(error.c_str())));
+            appPTR->setRenderFailed();
+
+            return;
+        }
     }
 
     std::list<RenderQueueItem> itemsToQueue;

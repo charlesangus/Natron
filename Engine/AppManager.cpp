@@ -181,6 +181,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
@@ -2415,6 +2416,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetOutputPlugin();
     registerCurveNetConstantPlugin();
     registerCurveNetFetchPlugin();
+    registerCurveNetExportPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();
     registerCurveNetLimitPlugin();

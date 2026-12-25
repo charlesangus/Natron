@@ -31,6 +31,7 @@ CATEGORIES = {
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
                 "curve_LayerMix"),
     "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
+    "Export": ("curve_Export",),
 }
 UNLISTED = ("curve_Output", "curve_Viewer")
 CURVE_NODES = tuple(pid for ids in CATEGORIES.values() for pid in ids)

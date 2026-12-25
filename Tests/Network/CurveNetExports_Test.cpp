@@ -1,0 +1,452 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QThread>
+
+#include <gtest/gtest.h>
+
+#include "BaseTest.h"
+#include "TestBuiltInPlugins.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/Project.h"
+#include "Engine/ThreadPool.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kExportsTestPluginID = "test.natron.network.CurveNetExports";
+
+// Cooks one curve, "out", every sample the gain.
+class ExportsTestNode
+    : public CurveNetNode {
+public:
+    static EffectInstance* build(NodePtr node)
+    {
+        return new ExportsTestNode(node);
+    }
+
+    explicit ExportsTestNode(NodePtr node)
+        : CurveNetNode(node)
+    {
+    }
+
+    virtual bool cook(const CurveNetCookContext& context,
+                      CurveNetSampleSet* out,
+                      std::string* error) OVERRIDE
+    {
+        CurveNetKnobValues gain;
+        if (!sampleKnob(context, getAttributeKnob("gain"), 0, &gain, error)) {
+            return false;
+        }
+        CurveNetDescription curve = context.describeCurve("out");
+        for (std::size_t i = 0; i < context.sampleCount(); ++i) {
+            curve.samples.push_back(gain[i]);
+        }
+
+        return out->addCurve(std::move(curve), error);
+    }
+};
+
+void
+registerExportsTestPluginOnce()
+{
+    static std::once_flag once;
+    std::call_once(once, []() {
+        NetworkNodeLayout layout;
+        layout.pluginId = kExportsTestPluginID;
+        layout.label = "Test Curve Exports Node";
+        layout.grouping = "Test/Network";
+        layout.targets = { kCurveNetTarget };
+        layout.pages = { "Main" };
+        NetworkAttribute gain;
+        gain.name = "gain";
+        gain.label = "Gain";
+        gain.page = "Main";
+        gain.knob = NetworkKnobKind::Double;
+        gain.defaults = { 1. };
+        layout.attributes = { gain };
+        OutputPortDescriptor out;
+        out.name = "out";
+        out.type = kCurveNetPortType;
+        out.typeClass = PortTypeClass::Curve;
+        layout.outputs = { out };
+        CurveNetNode::addCurvePage(&layout);
+        layout.buildEffect = &ExportsTestNode::build;
+        const NetworkNodeLayout* added = NetworkNode::addLayout(layout);
+        testRegisteredPluginIds().insert(added->pluginId);
+        (void)NetworkNode::registerPlugin(*added);
+    });
+}
+} // namespace
+
+NATRON_NAMESPACE_EXIT
+
+NATRON_NAMESPACE_USING
+
+class CurveNetExportsTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        registerExportsTestPluginOnce();
+        BaseTest::SetUp();
+        getApp()->getProject()->reset(false, true);
+        KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+        ASSERT_TRUE(range != nullptr);
+        range->setValue(1, ViewSpec::all(), 0);
+        range->setValue(10, ViewSpec::all(), 1);
+        move = create(PLUGINID_NATRON_TRANSFORM, getApp()->getProject(), "Move");
+        ASSERT_TRUE(bool(move));
+        translate = move->getKnobByName(kTransformNodeParamTranslate);
+        ASSERT_TRUE(bool(translate));
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        translate.reset();
+        move.reset();
+        getApp()->getProject()->reset(false, true);
+        BaseTest::TearDown();
+    }
+
+    CurveNetExports& exports()
+    {
+        return *getApp()->getCurveNetExports();
+    }
+
+    NodePtr create(const std::string& pluginId,
+                   const NodeCollectionPtr& collection,
+                   const std::string& name)
+    {
+        CreateNodeArgs args(pluginId, collection);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        const NodePtr node = getApp()->createNode(args);
+        if (node) {
+            node->setScriptName(name);
+        }
+
+        return node;
+    }
+
+    NodePtr makeExporter(const std::string& name,
+                         double gain,
+                         const NodeCollectionPtr& collection = NodeCollectionPtr())
+    {
+        const NodePtr node = create(kExportsTestPluginID, collection ? collection : NodeCollectionPtr(getApp()->getProject()), name);
+        if (node) {
+            gainOf(node)->setValue(gain);
+        }
+
+        return node;
+    }
+
+    static NodeCollectionPtr insideOf(const NodePtr& group)
+    {
+        return std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    }
+
+    static KnobDouble* gainOf(const NodePtr& node)
+    {
+        CurveNetNode* const effect = dynamic_cast<CurveNetNode*>(node->getEffectInstance().get());
+
+        return effect ? dynamic_cast<KnobDouble*>(effect->getAttributeKnob("gain").get()) : nullptr;
+    }
+
+    KnobDouble* translateKnob() const
+    {
+        return dynamic_cast<KnobDouble*>(translate.get());
+    }
+
+    // Exports "out" of node to every given dimension.
+    void exportTo(const NodePtr& node,
+                  const std::vector<std::pair<KnobIPtr, int>>& dimensions)
+    {
+        exports().setExporter(node, [dimensions](const CurveNetSampleSet*) {
+            CurveNetExports::Binding binding;
+            for (const std::pair<KnobIPtr, int>& dimension : dimensions) {
+                CurveNetExports::Target target;
+                target.curve = "out";
+                target.knob = dimension.first;
+                target.dimension = dimension.second;
+                binding.targets.push_back(target);
+            }
+
+            return binding;
+        });
+    }
+
+    // Runs the event loop until done() holds. The limit only ends a test that would hang.
+    static bool pumpUntil(const std::function<bool()>& done)
+    {
+        const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > limit) {
+                return false;
+            }
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+
+        return true;
+    }
+
+    static void pumpPosted()
+    {
+        for (int i = 0; i < 20; ++i) {
+            QCoreApplication::processEvents();
+        }
+    }
+
+    bool translateXIs(double value) const
+    {
+        return translateKnob()->getValueAtTime(3., 0) == value;
+    }
+
+    NodePtr move;
+    KnobIPtr translate;
+};
+
+TEST_F(CurveNetExportsTest, OverridesAndRestores)
+{
+    translateKnob()->setValue(-4., ViewSpec::all(), 0);
+    const NodePtr exporter = makeExporter("Exporter", 2.5);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(2.5); }));
+    EXPECT_EQ(exporter, exports().getExporter(*translate, 0));
+    EXPECT_EQ(exporter, getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0));
+    EXPECT_TRUE(exports().getMessage(exporter).empty());
+    EXPECT_EQ(0., translateKnob()->getValueAtTime(3., 1));
+
+    gainOf(exporter)->setValue(6.);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(6.); }));
+
+    exports().removeExporter(exporter);
+    pumpPosted();
+    EXPECT_TRUE(translateXIs(-4.));
+    EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0)));
+}
+
+TEST_F(CurveNetExportsTest, LaterInBoardOrderWinsWarnsBoth)
+{
+    const NodePtr first = makeExporter("First", 2.);
+    const NodePtr second = makeExporter("Second", 5.);
+    ASSERT_TRUE(first && second);
+    exportTo(second, { std::make_pair(translate, 0) });
+    exportTo(first, { std::make_pair(translate, 0) });
+
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(5.); }));
+    pumpPosted();
+    EXPECT_EQ(second, exports().getExporter(*translate, 0));
+    const std::string loser = exports().getMessage(first);
+    const std::string winner = exports().getMessage(second);
+    EXPECT_NE(std::string::npos, loser.find("Second")) << loser;
+    EXPECT_NE(std::string::npos, loser.find("wins")) << loser;
+    EXPECT_NE(std::string::npos, winner.find("First")) << winner;
+    EXPECT_NE(std::string::npos, winner.find("Move.translate.x")) << winner;
+
+    exports().removeExporter(second);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(2.); }));
+    pumpPosted();
+    EXPECT_TRUE(exports().getMessage(first).empty()) << exports().getMessage(first);
+}
+
+TEST_F(CurveNetExportsTest, LinkReadingNetworkRefused)
+{
+    const NodePtr exporter = makeExporter("Exporter", 3.);
+    ASSERT_TRUE(bool(exporter));
+    KnobIPtr gain = exporter->getKnobByName("gain");
+    ASSERT_TRUE(bool(gain));
+    translateKnob()->setValue(-1., ViewSpec::all(), 1);
+    ASSERT_TRUE(translate->slaveTo(0, gain, 0));
+    exportTo(exporter, { std::make_pair(translate, 0), std::make_pair(translate, 1) });
+
+    ASSERT_TRUE(pumpUntil([&]() { return translateKnob()->getValueAtTime(3., 1) == 3.; }));
+    pumpPosted();
+    EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
+    const std::string message = exports().getMessage(exporter);
+    EXPECT_NE(std::string::npos, message.find("Move.translate.x")) << message;
+    EXPECT_NE(std::string::npos, message.find("cycle")) << message;
+}
+
+TEST_F(CurveNetExportsTest, TargetInsideNetworkRefused)
+{
+    const NodePtr net = create(PLUGINID_NATRON_CURVENETWORK, getApp()->getProject(), "Net");
+    ASSERT_TRUE(bool(net));
+    const NodePtr exporter = makeExporter("Exporter", 3., insideOf(net));
+    const NodePtr inner = makeExporter("Inner", 1., insideOf(net));
+    ASSERT_TRUE(exporter && inner);
+    const KnobIPtr innerGain = inner->getKnobByName("gain");
+    exportTo(exporter, { std::make_pair(innerGain, 0), std::make_pair(translate, 0) });
+
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(3.); }));
+    pumpPosted();
+    EXPECT_FALSE(bool(exports().getExporter(*innerGain, 0)));
+    EXPECT_EQ(1., gainOf(inner)->getValueAtTime(3., 0));
+    const std::string message = exports().getMessage(exporter);
+    EXPECT_NE(std::string::npos, message.find("Net.Inner.gain")) << message;
+    EXPECT_NE(std::string::npos, message.find("inside the network")) << message;
+}
+
+TEST_F(CurveNetExportsTest, DeleteNetworkUndrivesUndoRestores)
+{
+    const NodePtr net = create(PLUGINID_NATRON_CURVENETWORK, getApp()->getProject(), "Net");
+    ASSERT_TRUE(bool(net));
+    const NodePtr exporter = makeExporter("Exporter", 7., insideOf(net));
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+
+    net->deactivate(std::list<NodePtr>(), true, false, true, false);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(0.); }));
+    EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0)));
+
+    net->activate(std::list<NodePtr>(), true, false);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+    EXPECT_EQ(exporter, getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0));
+}
+
+TEST_F(CurveNetExportsTest, HashFollowsPublish)
+{
+    const NodePtr exporter = makeExporter("Exporter", 2.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(2.); }));
+    const U64 before = move->getContentHash();
+
+    gainOf(exporter)->setValue(9.);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(9.); }));
+    EXPECT_NE(before, move->getContentHash());
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// A render thread reading one value of a knob for its render.
+class DrivenValueReader
+    : public QThread,
+      public AbortableThread {
+public:
+    DrivenValueReader(const KnobIPtr& knob,
+                      const AbortableRenderInfoPtr& render)
+        : QThread()
+        , AbortableThread(this)
+        , _knob(knob)
+        , _render(render)
+    {
+    }
+
+    double value() const { return _value.load(); }
+
+private:
+    virtual void run() OVERRIDE FINAL
+    {
+        setAbortInfo(false, _render, EffectInstancePtr());
+        _value.store(dynamic_cast<KnobDouble*>(_knob.get())->getValueAtTime(3., 0));
+        clearAbortInfo();
+    }
+
+    const KnobIPtr _knob;
+    const AbortableRenderInfoPtr _render;
+    std::atomic<double> _value { -1. };
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+TEST_F(CurveNetExportsTest, BackgroundRenderSeesDrivenValueOnFirstFrame)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+
+    std::string error;
+    ASSERT_TRUE(exports().waitForDrivenValues([]() { return false; }, &error)) << error;
+    EXPECT_TRUE(translateXIs(7.));
+
+    gainOf(exporter)->setValue(9.);
+    ASSERT_TRUE(exports().waitForDrivenValues([]() { return false; }, &error)) << error;
+    EXPECT_TRUE(translateXIs(9.));
+}
+
+TEST_F(CurveNetExportsTest, InteractiveRenderWaitsForFirstCookAndCancelsPromptly)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    exports().flush();
+
+    DrivenValueReader waiting(translate, AbortableRenderInfo::create(true, 0));
+    waiting.start();
+    ASSERT_TRUE(pumpUntil([&]() { return waiting.isFinished(); }));
+    EXPECT_EQ(7., waiting.value());
+
+    gainOf(exporter)->setValue(11.);
+    exports().flush();
+    const AbortableRenderInfoPtr render = AbortableRenderInfo::create(true, 0);
+    DrivenValueReader cancelled(translate, render);
+    cancelled.start();
+    // Without the event loop nothing publishes, so only the abort can end the wait.
+    QThread::msleep(50);
+    EXPECT_FALSE(cancelled.isFinished());
+    QElapsedTimer sinceAbort;
+    sinceAbort.start();
+    render->setAborted();
+    ASSERT_TRUE(cancelled.wait(5000));
+    EXPECT_LT(sinceAbort.elapsed(), 500);
+    pumpUntil([&]() { return translateXIs(11.); });
+}

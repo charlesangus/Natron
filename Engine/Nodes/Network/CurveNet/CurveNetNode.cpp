@@ -38,6 +38,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Project.h"
 
@@ -347,6 +348,9 @@ CurveNetNode::addCurvePage(NetworkNodeLayout* layout,
         layout->attributes.push_back(numberAttribute(kCurveNetNodeParamDefaultValue, 0., -1., 1.,
                                                      "The value outside the samples where the extend is Default Value, and of a "
                                                      "curve without samples, when Use Default Value is on."));
+        for (const NetworkAttribute& attribute : CurveNetExportFlag::attributes(kCurveNetNodePage)) {
+            layout->attributes.push_back(attribute);
+        }
 
         return;
     }
@@ -375,6 +379,9 @@ CurveNetNode::addCurvePage(NetworkNodeLayout* layout,
     layout->attributes.push_back(numberAttribute(kCurveNetNodeParamDefaultValue, 0., -1., 1.,
                                                  "The value outside the samples where the extend is Default Value, and of a curve "
                                                  "without samples."));
+    for (const NetworkAttribute& attribute : CurveNetExportFlag::attributes(kCurveNetNodePage)) {
+        layout->attributes.push_back(attribute);
+    }
 }
 
 bool
@@ -626,6 +633,7 @@ CurveNetNode::initializeKnobs()
         }
         refreshCurvePageEnabled();
     }
+    CurveNetExportFlag::watch(getNode());
 }
 
 void
@@ -634,6 +642,7 @@ CurveNetNode::onKnobsLoaded()
     // The base enables every attribute knob.
     NetworkNode::onKnobsLoaded();
     refreshCurvePageEnabled();
+    CurveNetExportFlag::refresh(getNode());
 }
 
 bool

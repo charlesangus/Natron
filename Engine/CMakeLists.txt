@@ -238,6 +238,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetWave.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetNoise.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetFetch.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetExport.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLimit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSlope.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetArea.md
@@ -335,6 +336,7 @@ set_source_files_properties("${nodeDocDir}/CurveNetConstant.md" PROPERTIES QT_RE
 set_source_files_properties("${nodeDocDir}/CurveNetWave.md" PROPERTIES QT_RESOURCE_ALIAS curve_Wave.md)
 set_source_files_properties("${nodeDocDir}/CurveNetNoise.md" PROPERTIES QT_RESOURCE_ALIAS curve_Noise.md)
 set_source_files_properties("${nodeDocDir}/CurveNetFetch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Fetch.md)
+set_source_files_properties("${nodeDocDir}/CurveNetExport.md" PROPERTIES QT_RESOURCE_ALIAS curve_Export.md)
 set_source_files_properties("${nodeDocDir}/CurveNetLimit.md" PROPERTIES QT_RESOURCE_ALIAS curve_Limit.md)
 set_source_files_properties("${nodeDocDir}/CurveNetSlope.md" PROPERTIES QT_RESOURCE_ALIAS curve_Slope.md)
 set_source_files_properties("${nodeDocDir}/CurveNetArea.md" PROPERTIES QT_RESOURCE_ALIAS curve_Area.md)

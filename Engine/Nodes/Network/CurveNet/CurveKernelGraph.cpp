@@ -53,6 +53,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
@@ -278,6 +279,9 @@ CurveKernelGraph::initializeKnobs()
     curvePage->addKnob(defaultValue);
     _defaultValue = defaultValue;
 
+    CurveNetExportFlag::createKnobs(this, curvePage);
+    CurveNetExportFlag::watch(getNode());
+
     KnobStringPtr inputOutputs = AppManager::createKnob<KnobString>(this, tr("Input Outputs"));
     inputOutputs->setName(kNetworkNodeParamInputOutputs);
     inputOutputs->setAnimationEnabled(false);
@@ -306,6 +310,7 @@ CurveKernelGraph::onKnobsLoaded()
 {
     NetworkBuilder::onKnobsLoaded();
     scheduleCodeRefresh();
+    CurveNetExportFlag::refresh(getNode());
 }
 
 void

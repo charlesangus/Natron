@@ -284,7 +284,7 @@ protected:
     {
         std::string output;
 
-        return NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, error, &output);
+        return NATRON_NAMESPACE::NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, error, &output);
     }
 
     // Runs the event loop until done() holds. The limit only ends a test that would hang.

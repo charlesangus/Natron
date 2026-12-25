@@ -201,7 +201,7 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: port `buildTraced` (analytic and mesh splat paths, rim, rings, texture, character, normalise) writing dense kernels to scratch; a GPU needed-cells pass over the `zdefocus_needed` marks masks unused cells; no readback.
   - verify: per-kernel match with `fromTracedExact` to 1e-5; unmarked cells untouched.
   - size: L
-- [ ] M294.P8.T9 — GPU FFT gather wired into recordPassesGpu
+- [x] M294.P8.T9 — GPU FFT gather wired into recordPassesGpu (1206603933, d39bfc2ac4; unbuilt)
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
   - approach: threshold slices skip the run table and estimate; per cell batch build kernels, FFT, multiply, inverse, blend with the same moves; scratch within `maxScratchBytes()`; batches charged N²logN under the command-buffer cap; stats gain fft fields.
   - verify: traced CPU/GPU parity tests pass (tolerance re-recorded with a reason if needed); abort tests keep `largestBatchWork < 9 * kBatchWork` and `abortToEndMs < 2000`.

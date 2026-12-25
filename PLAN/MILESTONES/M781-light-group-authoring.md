@@ -30,6 +30,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 - [x] M781.P1.T1 — Find how a USD light gets a MoonRay label (a07871754f; test unbuilt)
   - files: `build/forks/hdMoonray/lib/hydramoonray/Light.cc` (read), `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: Read hdMoonray's light sync for a label or `moonray:*` attribute pass-through on lights (primvar overrides exist for geometry in `Primvars.cc` ~183). Write a test rendering two labelled sphere lights with one `lpe:` AOV per label, and check that the AOVs split the lighting. Record the attribute, the LPE form and whether a fork change is needed in `## Decisions`.
+- 2026-12-25 (user): the four GUI screenshots (Light Group knob, Cycles Light Groups list, key and fill layers; GUI regate 51832897762) approved.
   - verify: the test passes with the found attribute, or a fork change is recorded as needed and P1.T2 is kept.
   - size: M
 - [x] M781.P1.T2 — (not needed: hdMoonray passes moonray:label through) hdMoonray reads the light group as the light's label (only if P1.T1 needs it)
@@ -53,7 +54,7 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 
 ## Phase 781.3: Docs and GUI check
 
-- [ ] M781.P3.T1 — Docs and GUI script
+- [x] M781.P3.T1 — Docs and GUI script
   - files: `Engine/Nodes/Scene/docs/USDLight.md`, `Tests/gui/m781_light_groups.py` (new)
   - approach: Document Light Group and the per-renderer attributes. The GUI script sets two lights' groups, ticks both groups for Cycles in USDRenderSettings, renders, and screenshots the parameters panel and each light-group layer in the viewer at 1920x1080.
   - verify: the script passes under Xvfb and the user OKs the screenshots.

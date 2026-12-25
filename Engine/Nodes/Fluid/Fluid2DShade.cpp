@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -115,6 +116,51 @@ normalisedBlackBodyXyz(double tempK,
     }
 
     return (Y > 0.) ? Y : 0.;
+}
+
+// The black body's XYZ across a temperature range, normalised to Y = 1, with each entry's
+// luminance before that.
+struct BlackBodyTable {
+    double minT = 0.;
+    double maxT = 0.;
+    std::vector<double> luminance;
+    std::vector<float> xyz;
+    double brightest = 0.;
+};
+
+// Every tile of a frame asks for the same range, and the Planck sum over the observer is the
+// bulk of building the shading, so the last range is kept for all instances to share.
+std::shared_ptr<const BlackBodyTable>
+blackBodyTable(double minT,
+               double maxT)
+{
+    static std::mutex mutex;
+    static std::shared_ptr<const BlackBodyTable> last;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (last && (last->minT == minT) && (last->maxT == maxT)) {
+            return last;
+        }
+    }
+    const int n = Fluid2DShade::kEmissionTableSize;
+    std::shared_ptr<BlackBodyTable> table = std::make_shared<BlackBodyTable>();
+    table->minT = minT;
+    table->maxT = maxT;
+    table->luminance.assign((std::size_t)n, 0.);
+    table->xyz.assign((std::size_t)n * 3, 0.f);
+    for (int i = 0; i < n; ++i) {
+        const double t = minT + (maxT - minT) * (double)i / (double)(n - 1);
+        double entry[3];
+        table->luminance[i] = normalisedBlackBodyXyz(t, entry);
+        table->brightest = std::max(table->brightest, table->luminance[i]);
+        for (int c = 0; c < 3; ++c) {
+            table->xyz[(std::size_t)i * 3 + c] = (float)entry[c];
+        }
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    last = table;
+
+    return table;
 }
 
 struct LayerView {
@@ -245,8 +291,9 @@ Fluid2DShade::initializeKnobs()
                             "Values beyond Low and High hold the colour at either end."));
     high->setDisplayMinimum(0.);
     high->setDisplayMaximum(5.);
-    // Just under the flame of a full unit of fuel at Fluid2D's default Burn Rate, 1 - exp(-0.5), so
-    // the default fire reaches Max Temperature instead of staying a dull red.
+    // Just under the flame of a full unit of fuel at Fluid2D's default Burn Rate and one substep,
+    // 1 - exp(-0.5), so the default fire reaches Max Temperature instead of staying a dull red.
+    // More substeps only raise the flame.
     high->setDefaultValue(0.35);
     page->addKnob(high);
     _colorSourceHigh = high;
@@ -537,18 +584,10 @@ Fluid2DShade::shading(double time,
         physical = k->getValueAtTime(time, 0, view);
     }
 
-    std::vector<double> luminance((std::size_t)n, 0.);
-    std::vector<float> xyz((std::size_t)n * 3, 0.f);
-    double brightest = 0.;
-    for (int i = 0; i < n; ++i) {
-        const double t = minT + (maxT - minT) * (double)i / (double)(n - 1);
-        double entry[3];
-        luminance[i] = normalisedBlackBodyXyz(t, entry);
-        brightest = std::max(brightest, luminance[i]);
-        for (int c = 0; c < 3; ++c) {
-            xyz[(std::size_t)i * 3 + c] = (float)entry[c];
-        }
-    }
+    const std::shared_ptr<const BlackBodyTable> table = blackBodyTable(minT, maxT);
+    const std::vector<double>& luminance = table->luminance;
+    const std::vector<float>& xyz = table->xyz;
+    const double brightest = table->brightest;
 
     // The working space is read the way the colour nodes read it: a matrix from XYZ when it has
     // one, otherwise the project's OCIO conversion from the XYZ D65 interchange role.

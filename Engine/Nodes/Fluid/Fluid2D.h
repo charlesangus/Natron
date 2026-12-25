@@ -190,7 +190,8 @@ public:
 
     /**
      * @brief The generation of the simulation: this node's render-affecting knobs, its inputs'
-     * hashes and the count of Reset presses. Any edit that changes what is simulated moves it.
+     * hashes, the project frame rate when Vector Units is Pixels Per Second, and the count of
+     * Reset presses. Any edit that changes what is simulated moves it.
      **/
     U64 simulationHash() const WARN_UNUSED_RETURN;
 
@@ -343,6 +344,9 @@ private:
                               const std::string& message);
 
     void refreshBakeMessage(const std::string& message);
+
+    /** @brief Appends the project frame rate when the vector images are in pixels per second. */
+    void appendVectorRate(ContentHasher& h) const;
 
     /** @brief Posts, or with an empty message takes back, the message about the inputs' layers. */
     void refreshInputMessage(MessageTypeEnum type,

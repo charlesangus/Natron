@@ -74,7 +74,6 @@ struct PressurePush
     uint regionCount;
     int maxCycles;
     float tolerance;
-    // The kOption bits.
     uint options;
 };
 [[vk::push_constant]] ConstantBuffer<PressurePush> pushed;

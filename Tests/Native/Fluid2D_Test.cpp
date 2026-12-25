@@ -1585,3 +1585,61 @@ TEST_F(Fluid2DControlsTest, PixelsPerSecondVectorsAreDividedByTheFrameRate)
     EXPECT_GT(faceU[0], .5f);
     EXPECT_NEAR(faceU[0], faceU[1], 1e-4f);
 }
+
+TEST_F(Fluid2DControlsTest, AFrameRateChangeSimulatesAgainOnlyInPixelsPerSecond)
+{
+    KnobDoublePtr frameRate = std::dynamic_pointer_cast<KnobDouble>(getApp()->getProject()->getKnobByName("frameRate"));
+    ASSERT_TRUE(frameRate != NULL);
+    const double fps = frameRate->getValue();
+    ASSERT_GT(fps, 1.);
+    struct Restore {
+        KnobDoublePtr knob;
+        double value;
+        ~Restore() { knob->setValue(value); }
+    } restore = { frameRate, fps };
+    const char* units[2] = { "pixelsPerFrame", "pixelsPerSecond" };
+
+    for (int perSecond = 0; perSecond < 2; ++perSecond) {
+        frameRate->setValue(fps);
+        // No input, whose own hash could follow the frame rate.
+        NodePtr node = addFluid();
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(setKnobValue(node, kFluid2DParamVectorUnits, std::string(units[perSecond])));
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 3, true, &density));
+        ASSERT_EQ(3, fluid->stepCount());
+        const U64 simulation = fluid->simulationHash();
+        const U64 output = node->getHashValue();
+
+        frameRate->setValue(fps * 2.);
+        node->markHashDirty();
+        ASSERT_TRUE(renderDensity(node, 3, true, &density));
+        if (perSecond) {
+            EXPECT_NE(simulation, fluid->simulationHash());
+            EXPECT_NE(output, node->getHashValue());
+            EXPECT_EQ(6, fluid->stepCount());
+        } else {
+            EXPECT_EQ(simulation, fluid->simulationHash());
+            EXPECT_EQ(3, fluid->stepCount());
+        }
+    }
+}
+
+TEST_F(Fluid2DControlsTest, SourceLayersWithoutASourceImageAreIgnoredWithANote)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamSourceVelocityLayer, kNatronForwardMotionVectorsLayerID));
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamForceLayer, kNatronForwardMotionVectorsLayerID));
+
+    RenderedPlane density;
+    ASSERT_TRUE(renderDensity(node, 2, true, &density));
+    int type = -1;
+    const QString message = persistentMessageOf(node, &type);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Source Velocity Layer"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Force Layer"))) << message.toStdString();
+}

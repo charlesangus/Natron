@@ -271,17 +271,6 @@ fluid2DInjectSources(Fluid2DGrid* grid,
 }
 
 bool
-fluid2DInjectSources(Fluid2DGrid* grid,
-                     const float* sourceDensity,
-                     const float* sourceTemperature,
-                     const float* collision,
-                     RenderCancellation& cancel,
-                     int maxThreads)
-{
-    return fluid2DInjectSources(grid, sourceDensity, sourceTemperature, nullptr, collision, Fluid2DForceParams(), cancel, maxThreads);
-}
-
-bool
 fluid2DApplyCombustion(Fluid2DGrid* grid,
                        const Fluid2DForceParams& params,
                        std::vector<float>* divergence,
@@ -536,15 +525,6 @@ fluid2DApplyCollision(Fluid2DGrid* grid,
 
     return true;
 } // fluid2DApplyCollision
-
-bool
-fluid2DApplyCollision(Fluid2DGrid* grid,
-                      const float* collision,
-                      RenderCancellation& cancel,
-                      int maxThreads)
-{
-    return fluid2DApplyCollision(grid, collision, nullptr, nullptr, cancel, maxThreads);
-}
 
 bool
 fluid2DApplyBuoyancy(Fluid2DGrid* grid,

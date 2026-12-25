@@ -92,8 +92,6 @@ static_assert(std::is_trivially_copyable_v<Fluid2DPush>);
 
 constexpr std::uint32_t kPadded = 1u;
 constexpr std::uint32_t kClosed = 2u;
-constexpr std::uint32_t kHasDensity = 4u;
-constexpr std::uint32_t kHasTemperature = 8u;
 constexpr std::uint32_t kHasCollision = 16u;
 constexpr std::uint32_t kSet = 32u;
 constexpr std::uint32_t kWallU = 64u;
@@ -332,16 +330,6 @@ recordFluid2DInjectSources(GpuRecordContext& ctx,
     }
 
     return {};
-}
-
-GpuStatus
-recordFluid2DInjectSources(GpuRecordContext& ctx,
-                           const Fluid2DGpuGrid& grid,
-                           const GpuBuffer* sourceDensity,
-                           const GpuBuffer* sourceTemperature,
-                           const GpuBuffer* collision)
-{
-    return recordFluid2DInjectSources(ctx, grid, sourceDensity, sourceTemperature, nullptr, collision, Fluid2DForceParams());
 }
 
 GpuStatus
@@ -1265,12 +1253,13 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
     grids[1].temperature = grids[1].density ? acquire(cells) : nullptr;
     grids[1].u = grids[1].temperature ? acquire(state->uCount()) : nullptr;
     grids[1].v = grids[1].u ? acquire(state->vCount()) : nullptr;
-    // Without fuel to burn or flame to fade the fire fields stay zero, so they are neither sent,
-    // carried nor read back.
-    const auto anyAbove = [](const std::vector<float>& field) {
-        return std::any_of(field.begin(), field.end(), [](float x) { return x > 0.f; });
+    // Fire fields that are all zero stay zero, so they are neither sent, carried nor read back.
+    // Negative fuel never burns but is still carried, as the CPU advects any field that is not all
+    // zero.
+    const auto anyNonZero = [](const std::vector<float>& field) {
+        return std::any_of(field.begin(), field.end(), [](float x) { return x != 0.f; });
     };
-    const bool fire = inputs.sourceFuel || anyAbove(state->fuel) || anyAbove(state->flame);
+    const bool fire = inputs.sourceFuel || anyNonZero(state->fuel) || anyNonZero(state->flame);
     bool fireUp = !fire;
     if (fire && grids[1].v) {
         grids[0].fuel = upload(state->fuel.data(), cells);

@@ -42,6 +42,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QThread>
 
 #include <SequenceParsing.h>
@@ -162,7 +163,6 @@ fluid2DEstimateMemoryBytes(int width,
         return 0;
     }
     const std::size_t cells = cellCount(width, height);
-    // Density, temperature, fuel and flame, and the faces.
     const std::size_t stateFloats = 4 * cells + cellCount(width + 1, height) + cellCount(width, height + 1);
     const std::size_t levelFloats = kLevelFloatsPerCell * cells * (1 + kCoarseLevelsCellRatio);
     const std::size_t finestFloats = (kFinestFloatsPerCell + kFinestOtherPerCell) * cells;
@@ -385,7 +385,7 @@ Fluid2D::initializeKnobs()
                                                   tr("A layer of the Source image, such as forward, whose first two channels are the velocity "
                                                      "the source moves at. Where the Source adds density, temperature or fuel, the fluid takes "
                                                      "on that velocity, so smoke follows the motion. %1 None imposes nothing; a layer the "
-                                                     "Source does not have is an error.")
+                                                     "Source does not have is an error. Without a Source image it is ignored.")
                                                       .arg(unitsNote));
         if (const NodePtr node = getNode()) {
             node->declareLayerKnob(layer, kInputSource, LayerKnobSpec::eRoleInputBound);
@@ -454,7 +454,7 @@ Fluid2D::initializeKnobs()
         const KnobLayerSelectPtr layer = addLayer(velocity, &_forceLayer, kFluid2DParamForceLayer, tr("Force Layer"),
                                                   tr("A layer of the Source image whose first two channels are an acceleration added to "
                                                      "the fluid's velocity each frame, wherever it is not 0. %1 None adds nothing; a "
-                                                     "layer the Source does not have is an error.")
+                                                     "layer the Source does not have is an error. Without a Source image it is ignored.")
                                                       .arg(unitsNote));
         if (const NodePtr node = getNode()) {
             node->declareLayerKnob(layer, kInputSource, LayerKnobSpec::eRoleInputBound);
@@ -488,7 +488,9 @@ Fluid2D::initializeKnobs()
               tr("Where the wind blows to, in degrees: 0 is to the right and 90 is up."),
               0., -DBL_MAX, -180., 180.);
     addDouble(solver, &_windSpeed, kFluid2DParamWindSpeed, tr("Wind Speed"),
-              tr("How fast the wind blows, in pixels per frame of the Format."),
+              tr("How fast the wind blows, in pixels per frame. On a Format with non-square pixels a pixel's width "
+                 "counts as it is displayed, the pixel aspect ratio times its height, so Wind Direction is the "
+                 "angle seen in the Viewer."),
               0., 0., 0., 20.);
     addDouble(solver, &_windStrength, kFluid2DParamWindStrength, tr("Wind Strength"),
               tr("How quickly the fluid takes on the wind's velocity: the share of the difference left after a "
@@ -1207,6 +1209,7 @@ Fluid2D::simulationHash() const
         h.appendU64(entry.second);
     }
     h.appendU64(_resetGeneration.load());
+    appendVectorRate(h);
     const NodePtr node = getNode();
     for (int i = 0; i < getNInputs(); ++i) {
         const NodePtr inputNode = node ? node->getInput(i) : NodePtr();
@@ -1225,11 +1228,23 @@ Fluid2D::appendNodeContentHash(ContentHasher& h) const
 {
     // A reset renders the frames again, which the cached outputs would otherwise stand in for.
     h.appendU64(_resetGeneration.load());
+    appendVectorRate(h);
     // The output reads the files of the latest bake.
     const bool loading = loadsBaked();
     h.appendBool(loading);
     if (loading) {
         h.appendU64(_bakeGeneration.load());
+    }
+}
+
+void
+Fluid2D::appendVectorRate(ContentHasher& h) const
+{
+    const KnobChoicePtr units = _vectorUnits.lock();
+    const bool perSecond = units && (units->getValue() == (int)eFluid2DVectorUnitsPixelsPerSecond);
+    h.appendBool(perSecond);
+    if (perSecond) {
+        h.appendDouble(getApp() ? getApp()->getProjectFrameRate() : 0.);
     }
 }
 
@@ -1841,12 +1856,19 @@ Fluid2D::pullInputs(int frame,
 
         return eRenderRoIRetCodeFailed;
     }
-    if (!colliderName.empty() && !getInput(kInputCollision)) {
-        refreshInputMessage(eMessageTypeInfo,
-                            tr("Collider Velocity Layer is ignored: it needs a Collision image whose alpha says where the colliders are.").toStdString());
-    } else {
-        refreshInputMessage(eMessageTypeInfo, std::string());
+    QStringList notes;
+    if (!getInput(kInputSource)) {
+        if (!sourceVelocityName.empty()) {
+            notes << tr("Source Velocity Layer is ignored: it needs a Source image to read the layer from.");
+        }
+        if (!forceName.empty()) {
+            notes << tr("Force Layer is ignored: it needs a Source image to read the layer from.");
+        }
     }
+    if (!colliderName.empty() && !getInput(kInputCollision)) {
+        notes << tr("Collider Velocity Layer is ignored: it needs a Collision image whose alpha says where the colliders are.");
+    }
+    refreshInputMessage(eMessageTypeInfo, notes.join(QLatin1Char('\n')).toStdString());
 
     return eRenderRoIRetCodeOk;
 } // Fluid2D::pullInputs

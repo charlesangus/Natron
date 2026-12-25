@@ -483,12 +483,12 @@ TEST(Fluid2DKernelsGpu, InjectSources)
         const bool density = (variant & 1) == 0;
         const bool solids = (variant & 2) == 0;
         checkForce(*runtime, names[variant], [&](Fluid2DBoundaryEnum) -> CpuForce { return [=](Fluid2DGrid* grid, const Inputs& in) {
-                                                                                        return fluid2DInjectSources(grid, density ? in.sourceDensity.data() : nullptr, in.sourceTemperature.data(),
-                                                                                                                    solids ? in.collision.data() : nullptr, neverCancel(), kThreads);
+                                                                                        return fluid2DInjectSources(grid, density ? in.sourceDensity.data() : nullptr, in.sourceTemperature.data(), nullptr,
+                                                                                                                    solids ? in.collision.data() : nullptr, Fluid2DForceParams(), neverCancel(), kThreads);
                                                                                     }; }, [&](Fluid2DBoundaryEnum) -> GpuForce { return [=](gpu::GpuRecordContext& ctx, const Fluid2DGpuGrid& grid, const DeviceInputs& in) {
-                                                                                                                                                                                                                                                                                                                                                                     return recordFluid2DInjectSources(ctx, grid, density ? in.sourceDensity : nullptr, in.sourceTemperature,
-                                                                                                                                                                                                                                                                                                                                                                                                       solids ? in.collision : nullptr);
-                                                                                                                                                                                                                                                                                                                                                                 }; });
+                                                                                                                                                                                                                                                                                                                                                                                                    return recordFluid2DInjectSources(ctx, grid, density ? in.sourceDensity : nullptr, in.sourceTemperature, nullptr,
+                                                                                                                                                                                                                                                                                                                                                                                                                                      solids ? in.collision : nullptr, Fluid2DForceParams());
+                                                                                                                                                                                                                                                                                                                                                                                                }; });
     }
 }
 
@@ -520,10 +520,10 @@ TEST(Fluid2DKernelsGpu, Collision)
         return;
     }
     checkForce(*runtime, "collision", [](Fluid2DBoundaryEnum) -> CpuForce { return [](Fluid2DGrid* grid, const Inputs& in) {
-                                                                                return fluid2DApplyCollision(grid, in.collision.data(), neverCancel(), kThreads);
+                                                                                return fluid2DApplyCollision(grid, in.collision.data(), nullptr, nullptr, neverCancel(), kThreads);
                                                                             }; }, [](Fluid2DBoundaryEnum) -> GpuForce { return [](gpu::GpuRecordContext& ctx, const Fluid2DGpuGrid& grid, const DeviceInputs& in) {
-                                                                                                                                                                                                                                                               return recordFluid2DApplyCollision(ctx, grid, in.collision);
-                                                                                                                                                                                                                                                           }; });
+                                                                                                                                                                                                                                                                                 return recordFluid2DApplyCollision(ctx, grid, in.collision);
+                                                                                                                                                                                                                                                                             }; });
 }
 
 TEST(Fluid2DKernelsGpu, Buoyancy)
@@ -1156,6 +1156,26 @@ TEST(Fluid2DKernelsGpu, StepsMatchTheCpuOnAnOpenSceneWithTurbulenceAndVelocityIn
     params.turbulenceSeed = 5u;
     params.velocityScale = 0.8f;
     checkSteps(*runtime, "open turbulence", blobGrid(size), inputs, params, 0.4f);
+}
+
+// Negative fuel never burns, but the CPU still carries it with the flow, so the device must too.
+TEST(Fluid2DKernelsGpu, StepsCarryNegativeFuelLikeTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 40, 36 };
+    Fluid2DGrid start = blobGrid(size);
+    for (int j = 4; j < 14; ++j) {
+        for (int i = 14; i < 26; ++i) {
+            start.fuel[(std::size_t)j * size.width + i] = -0.6f;
+        }
+    }
+    Fluid2DInputs inputs;
+    inputs.width = size.width;
+    inputs.height = size.height;
+    checkSteps(*runtime, "negative fuel", start, inputs, stepParams(eFluid2DBoundaryOpen), 0.5f);
 }
 
 TEST(Fluid2DKernelsGpu, AnAbortMidChainCancelsAndLeavesTheStateAlone)

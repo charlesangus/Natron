@@ -30,7 +30,7 @@ All three inputs are read over the whole Format, whatever the viewer shows, and 
   - Max (the default): the field is raised to the Source's value where it is lower and left alone where it is higher, so a steady source holds its level.
   - Replace: the field is set to the Source's value wherever Source is above 0, lower or higher, so the inside of the source always shows exactly the Source.
 - Density Source Scale, Temperature Source Scale and Fuel Source Scale: multiply what Source supplies. In Add mode the scale is the amount added per frame.
-- Source Velocity Layer: a layer of Source, such as `forward`, whose first two channels are the source's own velocity. Where the source is, the fluid takes on that velocity in proportion to the source's density, so a moving source leaves a trail that follows it rather than a static column. None (the default) adds no velocity.
+- Source Velocity Layer: a layer of Source, such as `forward`, whose first two channels are the source's own velocity. Where the source is, the fluid takes on that velocity in proportion to how much the Source adds there (density, temperature or fuel, whichever is highest), up to 1, so a moving source leaves a trail that follows it rather than a static column. None (the default) adds no velocity. Without a Source image the layer is ignored and the node shows a note saying so.
 - Source Velocity Scale: multiplies the velocity read from Source Velocity Layer. Negative values reverse it.
 
 **Fire group.** Fuel burns wherever the temperature reaches Ignition Temperature.
@@ -44,9 +44,9 @@ All three inputs are read over the whole Format, whatever the viewer shows, and 
 **Velocity group.**
 - Velocity Mode: Add pushes the fluid by the Velocity image each frame; Set replaces the fluid's velocity wherever the input is connected.
 - Velocity Scale: multiplies the Velocity image. Negative values reverse it.
-- Vector Units: the unit of every image vector the node reads: the Velocity image, Source Velocity Layer, Force Layer and Collider Velocity Layer, in full-resolution pixels of each image. Pixels Per Frame (the default) matches motion vectors. Pixels Per Second divides velocities by the project's frame rate and Force Layer accelerations by its square. Substeps need no conversion: each substep moves its share of the frame.
+- Vector Units: the unit of every image vector the node reads: the Velocity image, Source Velocity Layer, Force Layer and Collider Velocity Layer, in full-resolution pixels of each image. Pixels Per Frame (the default) matches motion vectors. Pixels Per Second divides velocities by the project's frame rate and Force Layer accelerations by its square, and changing the frame rate then simulates the frames again. Substeps need no conversion: each substep moves its share of the frame.
 - Collider Velocity Layer: a layer of the Collision image, such as `forward`, whose first two channels are how fast the colliders move. Their walls then push the fluid along at that velocity instead of holding it still, so a collider moving right sweeps smoke to the right. None (the default) keeps the colliders at rest. Without a Collision image the layer is ignored and the node shows a note saying so.
-- Force Layer: a layer of Source whose first two channels are an acceleration added to the fluid's velocity each frame wherever it is not 0. None (the default) adds nothing.
+- Force Layer: a layer of Source whose first two channels are an acceleration added to the fluid's velocity each frame wherever it is not 0. None (the default) adds nothing. Without a Source image the layer is ignored and the node shows a note saying so.
 - Force Scale: multiplies the acceleration read from Force Layer. Negative values reverse it.
 
 A Source Velocity Layer, Collider Velocity Layer or Force Layer that its image does not have stops the render with an error naming the layer.
@@ -60,7 +60,7 @@ A Source Velocity Layer, Collider Velocity Layer or Force Layer that its image d
 - Dissipation: how fast density fades. 0 keeps it forever.
 - Cooling: how fast temperature fades, per frame. 0 keeps the heat forever.
 - Wind Direction: where the wind blows to, in degrees: 0 is to the right and 90 is up.
-- Wind Speed: how fast the wind blows, in pixels per frame of the Format.
+- Wind Speed: how fast the wind blows, in pixels per frame. On a Format with non-square pixels a pixel's width counts as it is displayed (the pixel aspect ratio times its height), so Wind Direction is the angle seen in the Viewer.
 - Wind Strength: how quickly the fluid takes on the wind's velocity. The share of the difference left after a frame is exp(-Wind Strength). 0 turns the wind off.
 - Vorticity: adds back the swirls that advection smooths out. Higher values give more small eddies.
 - Turbulence: the strength of a swirling noise that stirs the fluid. 0 turns it off.

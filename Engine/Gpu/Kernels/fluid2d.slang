@@ -79,8 +79,6 @@ struct Fluid2DPush
 
 static const uint kPadded = 1u;
 static const uint kClosed = 2u;
-static const uint kHasDensity = 4u;
-static const uint kHasTemperature = 8u;
 static const uint kHasCollision = 16u;
 static const uint kSet = 32u;
 // The advected field is u or v, whose domain-wall faces a Closed boundary zeroes.

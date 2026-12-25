@@ -127,14 +127,6 @@ bool fluid2DInjectSources(Fluid2DGrid* grid,
                           RenderCancellation& cancel,
                           int maxThreads);
 
-/** @brief fluid2DInjectSources() in Max mode at scale one, without fuel. */
-bool fluid2DInjectSources(Fluid2DGrid* grid,
-                          const float* sourceDensity,
-                          const float* sourceTemperature,
-                          const float* collision,
-                          RenderCancellation& cancel,
-                          int maxThreads);
-
 /**
  * @brief Burns the fuel (see Fluid2DForceParams). When divergence is given it is resized to
  * the cells and receives expansion times the burn rate of each, for the projection to leave.
@@ -188,12 +180,6 @@ bool fluid2DApplyCollision(Fluid2DGrid* grid,
                            const float* collision,
                            const float* colliderX,
                            const float* colliderY,
-                           RenderCancellation& cancel,
-                           int maxThreads);
-
-/** @brief fluid2DApplyCollision() with static colliders. */
-bool fluid2DApplyCollision(Fluid2DGrid* grid,
-                           const float* collision,
                            RenderCancellation& cancel,
                            int maxThreads);
 

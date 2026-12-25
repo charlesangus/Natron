@@ -279,7 +279,7 @@ TEST(Fluid2DForcesTest, SourcesRaiseButNeverLowerAndSkipSolidCells)
     std::vector<float> solid(grid.cellCount(), 0.f);
     grid.density[0] = 2.f;
     solid[1] = 1.f;
-    ASSERT_TRUE(fluid2DInjectSources(&grid, srcD.data(), srcT.data(), solid.data(), neverCancel(), kThreads));
+    ASSERT_TRUE(fluid2DInjectSources(&grid, srcD.data(), srcT.data(), nullptr, solid.data(), Fluid2DForceParams(), neverCancel(), kThreads));
 
     EXPECT_EQ(2.f, grid.density[0]);
     EXPECT_EQ(3.f, grid.temperature[0]);
@@ -289,7 +289,7 @@ TEST(Fluid2DForcesTest, SourcesRaiseButNeverLowerAndSkipSolidCells)
     EXPECT_EQ(3.f, grid.temperature[2]);
 
     Fluid2DGrid densityOnly(kSize, kSize);
-    ASSERT_TRUE(fluid2DInjectSources(&densityOnly, srcD.data(), nullptr, nullptr, neverCancel(), kThreads));
+    ASSERT_TRUE(fluid2DInjectSources(&densityOnly, srcD.data(), nullptr, nullptr, nullptr, Fluid2DForceParams(), neverCancel(), kThreads));
     EXPECT_EQ(.6f, densityOnly.density[5]);
     EXPECT_EQ(0.f, densityOnly.temperature[5]);
 }
@@ -347,7 +347,7 @@ TEST(Fluid2DForcesTest, CollisionClearsSolidCellsAndTheirFaces)
     std::vector<float> solid(grid.cellCount(), 0.f);
     solid[(std::size_t)10 * kSize + 0] = 1.f;
     solid[(std::size_t)20 * kSize + 12] = 1.f;
-    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), neverCancel(), kThreads));
+    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), nullptr, nullptr, neverCancel(), kThreads));
 
     EXPECT_EQ(0.f, grid.density[(std::size_t)20 * kSize + 12]);
     EXPECT_EQ(0.f, grid.temperature[(std::size_t)20 * kSize + 12]);
@@ -369,7 +369,7 @@ TEST(Fluid2DForcesTest, ACollisionValueOfExactlyTheThresholdIsSolid)
     std::vector<float> solid(grid.cellCount(), 0.f);
     solid[(std::size_t)5 * kSize + 5] = kFluid2DSolidThreshold;
     solid[(std::size_t)5 * kSize + 9] = std::nextafter(kFluid2DSolidThreshold, 0.f);
-    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), neverCancel(), kThreads));
+    ASSERT_TRUE(fluid2DApplyCollision(&grid, solid.data(), nullptr, nullptr, neverCancel(), kThreads));
 
     EXPECT_EQ(0.f, grid.density[(std::size_t)5 * kSize + 5]);
     EXPECT_EQ(1.f, grid.density[(std::size_t)5 * kSize + 9]);
@@ -411,8 +411,8 @@ TEST(Fluid2DForcesTest, ACancelledForceLeavesTheGridUntouched)
     EXPECT_FALSE(fluid2DApplyVorticityConfinement(&grid, p, cancel, kThreads));
     EXPECT_FALSE(fluid2DApplyTurbulence(&grid, p, cancel, kThreads));
     EXPECT_FALSE(fluid2DApplyDissipation(&grid, p, cancel, kThreads));
-    EXPECT_FALSE(fluid2DInjectSources(&grid, field.data(), field.data(), nullptr, cancel, kThreads));
-    EXPECT_FALSE(fluid2DApplyCollision(&grid, field.data(), cancel, kThreads));
+    EXPECT_FALSE(fluid2DInjectSources(&grid, field.data(), field.data(), nullptr, nullptr, Fluid2DForceParams(), cancel, kThreads));
+    EXPECT_FALSE(fluid2DApplyCollision(&grid, field.data(), nullptr, nullptr, cancel, kThreads));
     EXPECT_FALSE(fluid2DApplyVelocityInput(&grid, field.data(), field.data(), p, cancel, kThreads));
     EXPECT_TRUE(grid == start);
 }

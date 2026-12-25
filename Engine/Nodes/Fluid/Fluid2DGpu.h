@@ -90,12 +90,6 @@ gpu::GpuStatus recordFluid2DInjectSources(gpu::GpuRecordContext& ctx,
                                           const gpu::GpuBuffer* collision,
                                           const Fluid2DForceParams& params);
 
-gpu::GpuStatus recordFluid2DInjectSources(gpu::GpuRecordContext& ctx,
-                                          const Fluid2DGpuGrid& grid,
-                                          const gpu::GpuBuffer* sourceDensity,
-                                          const gpu::GpuBuffer* sourceTemperature,
-                                          const gpu::GpuBuffer* collision);
-
 /**
  * @brief Unlike the CPU, it burns whenever the grid has fire, whatever the fields hold, as the
  * host does not read them. divergence, when not null, receives width x height floats if

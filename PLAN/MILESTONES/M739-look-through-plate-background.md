@@ -39,6 +39,8 @@ Code (2026-12-03):
 
 ## Decisions
 
+- 2026-12-25 (user, F47 UAT round 1): the plate keeps obeying its alpha (transparent areas show the scene background), and this is documented in the tooltips and docs. A plate input with no alpha channel ignores alpha and draws fully opaque.
+
 - 2026-12-23 — A node interact's plate override shows the plate even with Plate Enabled off: the override exists so GeoPin can show its own plate without touching the viewer's knobs; it clears when the owner's panel closes or either node goes away.
 - 2026-12-23 — Film offset moves the scene within a fixed, centred film window rather than moving the plate: the look-through conform keeps the offset window centred, matching a render of that camera; the GUI check tests the cube's position relative to the plate.
 - 2026-12-23 — The plate goes through the viewer's gain and display transform but not the camera's exposure, so an opaque plate at full opacity matches the 2D viewer.

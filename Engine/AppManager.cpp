@@ -121,6 +121,8 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/AbortWatchdog.h"
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
 #include "Engine/Anchor.h"
@@ -1005,6 +1007,9 @@ AppManager::~AppManager()
         _imp->renderScheduler.reset();
     }
 
+    setTeardownStage("releasing the AI sessions");
+    InferenceBackend::shutdown();
+
     setTeardownStage("stopping the caches");
     _imp->dropDeviceTier();
     ///Kill caches now because decreaseNCacheFilesOpened can be called
@@ -1228,9 +1233,9 @@ printModelList()
         const std::shared_ptr<const ModelRegistry> registry = ModelRegistry::process();
         std::cout << "id\ttask\tstatus\tsize\tweights licence\ttraining-data licence\tosaid" << std::endl;
         for (const AiModelEntry& entry : registry->models()) {
-            const bool installed = registry->resolve(entry.id).status == AiModelStatus::eInstalled;
+            const bool installed = registry->status(entry.id) == AiModelStatus::eInstalled;
             std::cout << entry.id << '\t' << aiModelTaskName(entry.task) << '\t' << (installed ? "Installed" : "Missing")
-                      << '\t' << entry.size << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
+                      << '\t' << entry.downloadSize() << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
                       << '\t' << entry.osaid << std::endl;
         }
     } catch (const ModelRegistryError& e) {
@@ -1409,6 +1414,8 @@ AppManager::loadInternal(const CLArgs& cl)
             }
         }
     }
+
+    InferenceSession::prepareFormatChoice();
 
     ///basically show a splashScreen load fonts etc...
     return initGui(cl);

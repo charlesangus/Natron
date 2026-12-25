@@ -50,11 +50,17 @@ A panel must respect the pane it sits in and show what it can in the space it is
 
 ## Phase 871.3: Other panels drop hard minimums
 
-- [ ] M871.P3.T1 — Audit and remove the panel minimums that stop a pane shrinking
+- [x] M871.P3.T1 — Audit and remove the panel minimums that stop a pane shrinking (ded8be9c3f)
   - files: `Gui/RotoPanel.cpp:758`, `Gui/DeepSampleTable.cpp:171`, `Gui/KnobDriverRow.cpp:596`, `Gui/DockablePanelTabWidget.cpp:119-121`, `Gui/TableModelView.cpp:933`, `Gui/Resources/Stylesheets/*.qss` (`min-height`/`min-width` ~103, 142, 497, 508), and whatever `git grep -n -E 'setMinimum(Size|Height|Width)|minimumSizeHint|setFixed(Size|Height|Width)' Gui/` finds on panel containers (properties panel, scene graph, geometry spreadsheet, curve editor, dope sheet, script editor, progress panel, histogram, library panel)
   - approach: for each hit, decide whether it is a container minimum (remove it, or replace it with a scroll area where the content must keep its size) or a fixed control size (keep it). Record the full list with the decision per line in Decisions. A tree or table whose minimum height goes keeps its preferred size through `sizeHint()` so the default layout is unchanged.
   - verify: a GUI script `Tests/gui/m871_panels_shrink.py` docks each panel type listed above into a pane, shrinks the pane to 150x150 and checks the panel's widget geometry fits inside the pane; the default 1920x1080 layout's panel sizes are unchanged (compare widget sizes before and after against the values read on main).
   - size: L
+
+- [ ] M871.P3.T2 — Let a pane's tab header shrink below its button row
+  - files: `Gui/TabWidget.cpp` (header row: left corner button, tab bar, float and close buttons ~280-320), `Gui/TabBar.cpp`, `Tests/gui/m871_panels_shrink.py`
+  - approach: the header's minimum width is about 170-220 px (the corner, float and close buttons at a fixed size plus the tab bar's minimum), so no pane reaches 150 px wide. Let the tab bar scroll or elide its tabs (`QTabBar::setUsesScrollButtons`/`setElideMode`) down to one tab's minimum, and keep the three fixed buttons at their size, so the header's minimum is the buttons plus a minimal tab bar. If that is still above 150 px, the tab bar collapses to zero width and its tabs stay reachable through the corner button's menu. Buttons keep their fixed size (Out).
+  - verify: `m871_panels_shrink.py` drops its header-width allowance and checks every listed pane reaches 150x150 wide and high; at the default layout the headers look as they do today (no scroll arrows, no elided tab labels).
+  - size: M
 
 **Phase 871.3 gate:** `m871_panels_shrink.py` green in a remote GUI gate.
 
@@ -65,3 +71,4 @@ A panel must respect the pane it sits in and show what it can in the space it is
 - 2026-12-24 — OverflowBar: a widget added without a `QWidgetAction` stand-in cannot fold. It keeps its place and clips, with the entries before it, and only the entries after it fold, so order is preserved. The phase 1 gate (`OverflowBar*` gtest) is batched into the phase 2 remote gate to save a runner cycle.
 - 2026-12-24 — P2.T1: buttons without a `QAction` (show grid, group list, visualisers, tools, node handle, pick modes) fold as menu entries that click the button and mirror its checked state. Giving them new default actions would change their click/toggle handlers. Marker toggles share their existing actions, and menu buttons fold as submenus.
 - 2026-12-24 — P2.T2 per row: the first, second and player-controls rows and the info bar clip (a new `ClippingRow` in `Gui/OverflowBar.*`). Their spin boxes, sliders and combos would each need a duplicate widget to fold. `SceneTopBar` folds onto a horizontal `OverflowBar`: menus become submenus, Max Samples becomes a spin-box stand-in, Pause and Render Everything mirror their buttons. Its tool options clip. `SceneBreadcrumbBar` already had a zero minimum width. Phase 1 and phase 2 share one remote gate.
+- 2026-12-24 — P3.T1 audit (240 kept, 6 removed, 38 scroll; the full list is in the lane at `.local/tmp/m871-audit.md`). The scroll entries are mostly widgets inside the already-scrolling properties panel. The 4 qss rules are scrollbar and tab minimums and stay. `KnobDriverRow.cpp:596` is in a dialog and `TableModelView.cpp:933` is an in-cell editor; both stay. The script editor, scene graph and geometry spreadsheet scroll below their minimum. There is no library panel, so the asset gallery stands in for it. Adding P3.T2: the pane header (corner, float and close buttons plus the tab bar) keeps every pane above ~170 px wide, which defeats the milestone goal.

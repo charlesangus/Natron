@@ -147,7 +147,7 @@ try:
         return to_widget(cx + dx, cy + dy)
 
     def mouse(kind, x, y, button, buttons):
-        QApplication.sendEvent(held["viewer"], QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["viewer"], QMouseEvent(kind, QPointF(x, y), held["viewer"].mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     # ---- steps -----------------------------------------------------------------------------
@@ -179,6 +179,8 @@ try:
 
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
         gt.require(ok, "a viewer is up")
+        ok = yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S)
+        gt.require(ok, "the Overlay node's viewer interface is up")
         held["viewer"] = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()][0]
 
         view_combo = widget_with_tip("ComboBox", "View:")

@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-25 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51815123031, cd080af1ec): NodeAutoConnectTest.ReloadMovesTheNodeHashButNotTheOutputHash and Tests/gui/m862_stills_crop.py (4 viewer-pixel checks) failed — regressions from the review-round-2 fixes, being fixed on the F45 branch.
 
 - **flake** (natron-executor-1, 2026-12-25) refs: M916. `LiveTextureUdimTest` failed once and passed on retry in F47 - Geometry Pin Alignment gate 6 (run 51833057608, `ecb313fc6b`, shard 1).
 

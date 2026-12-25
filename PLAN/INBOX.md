@@ -1,5 +1,7 @@
 ## Pending
 
+- **flake** (natron-executor-1, 2026-12-25) refs: M916. `LiveTextureUdimTest` failed once and passed on retry in F47 - Geometry Pin Alignment gate 6 (run 51833057608, `ecb313fc6b`, shard 1).
+
 - **test-failure** (natron-executor-1, 2026-12-25) refs: F46. F46 - UV Editor gate 2 (run 51806776485, `2ee5523f7e`, after the review fixes): `GeoUVPicker.IslandsReadTheAttributeThePickerResolved` failed at Tests/GeoUVView_Test.cpp:594 (pickIsland returned { 0 }, expected { 0, 1 }), deterministic on rerun; `m736_uv_edit.py` failed 1 of 92: "[Panel open, view not fed] view GeoUVProject, upstream of GeoUVEdit". Both are new checks from the review fixes; sent to a fixer.
 - **2026-12-25 · test-failure · refs M1037** — from natron-executor-3. M1037 - Edit Mode Pie Menu gate 2 (a1eaf9388e, run in .local/tmp/pm-queue/logs/m1037-g2.log): m1037_edit_mode_pie 7 FAIL (Transform mode-on stays on while pie up; ColorCorrect Shadows/Midtones/Highlights wedges missing, ring/click picks); m119_trackball_layout 1 FAIL (CrosshairReveal HUD at (257,258) for a real move to (400,300)) — passed on M1035 g3, likely the hold tracker's event filter. Being fixed in the lane.
 - **2026-12-25 · test-failure · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate31 (run 51816804335, 10f537fb50): `NativeZDefocusGpuWideHaloTest.TracedWideHaloRunsOnTheGpuAndMatchesTheCpu` hit the 300 s ctest timeout on both passes (lavapipe); all other 1747 tests passed, including NativeZDefocusGpuTest and the GPU traced/FFT suites. Being diagnosed on the lane.

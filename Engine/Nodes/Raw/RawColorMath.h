@@ -88,6 +88,12 @@ CameraMatrices srgbCameraMatrices();
 Vec3 temperatureToXyz(double tempK);
 
 /**
+ * @brief The CIE 1931 XYZ of a black body at tempK: Planck's law summed over the 2 degree observer,
+ * unnormalised, so the Y of two temperatures compare as their luminances.
+ **/
+Vec3 blackBodyXyz(double tempK);
+
+/**
  * @brief Camera multipliers that make the white at tempK and tint neutral, normalised so that
  * green is 1 (darktable's _temp2mul() followed by the slider callback's normalisation).
  **/

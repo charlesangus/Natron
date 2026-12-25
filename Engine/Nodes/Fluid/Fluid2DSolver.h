@@ -46,7 +46,8 @@ NATRON_NAMESPACE_ENTER
  *
  * Rates are per unit time and strengths are accelerations in cells per unit time squared, as
  * in Fluid2DForceParams. turbulenceTime is the noise's position at the start of the step; it
- * advances with each substep.
+ * advances with each substep. The turbulence runs in three bands, each its own noise of its own
+ * strength and feature size.
  **/
 struct Fluid2DParams {
     Fluid2DBoundaryEnum boundary = eFluid2DBoundaryOpen;
@@ -62,6 +63,27 @@ struct Fluid2DParams {
     float turbulenceScale = 32.f;
     std::uint32_t turbulenceSeed = 0;
     float turbulenceTime = 0.f;
+    float turbulenceMedium = 0.f;
+    float turbulenceMediumScale = 8.f;
+    float turbulenceSmall = 0.f;
+    float turbulenceSmallScale = 2.f;
+    Fluid2DSourceModeEnum densitySourceMode = eFluid2DSourceMax;
+    Fluid2DSourceModeEnum temperatureSourceMode = eFluid2DSourceMax;
+    Fluid2DSourceModeEnum fuelSourceMode = eFluid2DSourceMax;
+    float densitySourceScale = 1.f;
+    float temperatureSourceScale = 1.f;
+    float fuelSourceScale = 1.f;
+    float ignitionTemperature = 0.f;
+    float burnRate = 0.f;
+    float flameLifetime = 0.f;
+    float heatOutput = 0.f;
+    float smokeOutput = 0.f;
+    float expansion = 0.f;
+    float windX = 0.f;
+    float windY = 0.f;
+    float windStrength = 0.f;
+    // Multiplies the force input, an acceleration in cells per unit time squared.
+    float forceScale = 1.f;
     float tolerance = 1e-4f;
     int maxVCycles = 30;
     int preSmoothing = 2;
@@ -86,6 +108,53 @@ struct Fluid2DParams {
         p.turbulenceScale = turbulenceScale;
         p.turbulenceSeed = turbulenceSeed;
         p.turbulenceTime = time;
+        p.densitySourceMode = densitySourceMode;
+        p.temperatureSourceMode = temperatureSourceMode;
+        p.fuelSourceMode = fuelSourceMode;
+        p.densitySourceScale = densitySourceScale;
+        p.temperatureSourceScale = temperatureSourceScale;
+        p.fuelSourceScale = fuelSourceScale;
+        p.ignitionTemperature = ignitionTemperature;
+        p.burnRate = burnRate;
+        p.flameLifetime = flameLifetime;
+        p.heatOutput = heatOutput;
+        p.smokeOutput = smokeOutput;
+        p.expansion = expansion;
+        p.windX = windX;
+        p.windY = windY;
+        p.windStrength = windStrength;
+
+        return p;
+    }
+
+    static constexpr int kTurbulenceBands = 3;
+
+    /**
+     * @brief force with the turbulence of band 0 (Turbulence), 1 (medium) or 2 (small); each
+     * band's noise is seeded apart from the others'.
+     **/
+    Fluid2DForceParams turbulenceBand(const Fluid2DForceParams& force,
+                                      int band) const
+    {
+        Fluid2DForceParams p = force;
+        if (band == 1) {
+            p.turbulence = turbulenceMedium;
+            p.turbulenceScale = turbulenceMediumScale;
+        } else if (band == 2) {
+            p.turbulence = turbulenceSmall;
+            p.turbulenceScale = turbulenceSmallScale;
+        }
+        p.turbulenceSeed = turbulenceSeed + (std::uint32_t)band;
+
+        return p;
+    }
+
+    /** @brief force adding the force input at forceScale. */
+    Fluid2DForceParams forceInputParams(const Fluid2DForceParams& force) const
+    {
+        Fluid2DForceParams p = force;
+        p.velocityMode = eFluid2DVelocityInputAdd;
+        p.velocityScale = forceScale;
 
         return p;
     }
@@ -117,21 +186,39 @@ static_assert(std::is_trivially_copyable<Fluid2DParams>::value, "Fluid2DParams i
 /**
  * @brief The step's inputs: cell-centred width x height row-major float arrays, any of them
  * null when absent. The dimensions are only checked when some pointer is set, and must then
- * equal the state's. Velocity input is in cells per unit time and needs both components.
+ * equal the state's. Velocities are in cells per unit time, forces in cells per unit time
+ * squared, and each pair needs both components.
  **/
 struct Fluid2DInputs {
     int width = 0;
     int height = 0;
     const float* sourceDensity = nullptr;
     const float* sourceTemperature = nullptr;
+    const float* sourceFuel = nullptr;
+    // The velocity the source imposes, by sourceWeight (see fluid2DApplySourceVelocity()).
+    const float* sourceVelocityX = nullptr;
+    const float* sourceVelocityY = nullptr;
+    const float* sourceWeight = nullptr;
     const float* velocityX = nullptr;
     const float* velocityY = nullptr;
+    const float* forceX = nullptr;
+    const float* forceY = nullptr;
     // Solid where at or above kFluid2DSolidThreshold.
     const float* collision = nullptr;
+    // The colliders' velocity; ignored without collision.
+    const float* colliderX = nullptr;
+    const float* colliderY = nullptr;
 
     bool any() const
     {
-        return sourceDensity || sourceTemperature || velocityX || velocityY || collision;
+        return sourceDensity || sourceTemperature || sourceFuel || sourceVelocityX || sourceVelocityY || sourceWeight || velocityX
+            || velocityY || forceX || forceY || collision || colliderX || colliderY;
+    }
+
+    /** @brief Whether the colliders move: collision with both velocity components. */
+    bool movingColliders() const
+    {
+        return collision && colliderX && colliderY;
     }
 };
 
@@ -179,8 +266,11 @@ public:
 
     /**
      * @brief Advances state by dt in params.substeps equal substeps. Each runs: inject sources,
-     * velocity input, collision, buoyancy, vorticity confinement, turbulence, dissipation and
-     * cooling, project, advect, collision again so solids are clean after advection.
+     * combustion, source velocity, velocity input, force input, collision, buoyancy, vorticity
+     * confinement, turbulence, wind, dissipation and cooling, project, advect, collision again
+     * so solids are clean after advection. With moving colliders the collision also runs right
+     * before the projection, which then keeps their faces' velocity; the projection leaves the
+     * combustion's expansion as divergence.
      *
      * The work happens on a copy of state that replaces it only once every substep has run, so
      * a cancelled step (returns false) or a mismatched input size leaves state exactly as it

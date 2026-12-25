@@ -75,20 +75,34 @@ struct Fluid2DPush {
     float strength = 0.f;
     float noiseTime = 0.f;
     float solidThreshold = kFluid2DSolidThreshold;
+    float ignition = 0.f;
+    float burnKeep = 1.f;
+    float flameKeep = 0.f;
+    float heatOutput = 0.f;
+    float smokeOutput = 0.f;
+    float expansion = 0.f;
+    float invDt = 1.f;
+    float windX = 0.f;
+    float windY = 0.f;
+    float windKeep = 1.f;
+    float sourceGain = 1.f;
 };
-static_assert(sizeof(Fluid2DPush) == 64, "Fluid2DPush must match the kernel's push-constant block");
+static_assert(sizeof(Fluid2DPush) == 108, "Fluid2DPush must match the kernel's push-constant block");
 static_assert(std::is_trivially_copyable_v<Fluid2DPush>);
 
 constexpr std::uint32_t kPadded = 1u;
 constexpr std::uint32_t kClosed = 2u;
-constexpr std::uint32_t kHasDensity = 4u;
-constexpr std::uint32_t kHasTemperature = 8u;
 constexpr std::uint32_t kHasCollision = 16u;
 constexpr std::uint32_t kSet = 32u;
 constexpr std::uint32_t kWallU = 64u;
 constexpr std::uint32_t kWallV = 128u;
 constexpr std::uint32_t kBackFromSource = 256u;
 constexpr std::uint32_t kResample = 512u;
+constexpr std::uint32_t kSourceAdd = 1024u;
+constexpr std::uint32_t kSourceReplace = 2048u;
+constexpr std::uint32_t kBurns = 4096u;
+constexpr std::uint32_t kHasDivergence = 8192u;
+constexpr std::uint32_t kMovingWalls = 16384u;
 
 // The layout of the kernel's turbulenceWords.
 constexpr std::size_t kWordFrequency = 14;
@@ -218,12 +232,16 @@ recordFluid2DAdvect(GpuRecordContext& ctx,
     FLUID2D_GPU_TRY(checkGrid(dst));
     const int w = src.width;
     const int h = src.height;
-    const std::array<AdvectedField, 4> fields = { {
+    std::vector<AdvectedField> fields = {
         { src.density, dst.density, w, h, .5f, .5f, 0u },
         { src.temperature, dst.temperature, w, h, .5f, .5f, 0u },
         { src.u, dst.u, w + 1, h, 0.f, .5f, kWallU },
         { src.v, dst.v, w, h + 1, .5f, 0.f, kWallV },
-    } };
+    };
+    if (src.hasFire() && dst.hasFire()) {
+        fields.push_back({ src.fuel, dst.fuel, w, h, .5f, .5f, 0u });
+        fields.push_back({ src.flame, dst.flame, w, h, .5f, .5f, 0u });
+    }
 
     GpuBuffer* first = nullptr;
     GpuBuffer* second = nullptr;
@@ -275,28 +293,112 @@ recordFluid2DInjectSources(GpuRecordContext& ctx,
                            const Fluid2DGpuGrid& grid,
                            const GpuBuffer* sourceDensity,
                            const GpuBuffer* sourceTemperature,
-                           const GpuBuffer* collision)
+                           const GpuBuffer* sourceFuel,
+                           const GpuBuffer* collision,
+                           const Fluid2DForceParams& params)
 {
-    if (emptyGrid(grid) || (!sourceDensity && !sourceTemperature)) {
+    if (emptyGrid(grid)) {
         return {};
     }
     FLUID2D_GPU_TRY(checkGrid(grid));
-    Fluid2DPush push = gridPush(grid, eFluid2DBoundaryOpen);
-    Bindings b(grid);
-    if (sourceDensity) {
-        push.flags |= kHasDensity;
-        b.cellsX = sourceDensity;
-    }
-    if (sourceTemperature) {
-        push.flags |= kHasTemperature;
-        b.cellsY = sourceTemperature;
-    }
-    if (collision) {
-        push.flags |= kHasCollision;
-        b.collision = collision;
+    struct Injected {
+        const GpuBuffer* source;
+        const GpuBuffer* field;
+        Fluid2DSourceModeEnum mode;
+        float scale;
+    };
+    const Injected injected[] = {
+        { sourceDensity, grid.density, params.densitySourceMode, params.densitySourceScale },
+        { sourceTemperature, grid.temperature, params.temperatureSourceMode, params.temperatureSourceScale },
+        { grid.hasFire() ? sourceFuel : nullptr, grid.fuel, params.fuelSourceMode, params.fuelSourceScale },
+    };
+    for (const Injected& f : injected) {
+        if (!f.source) {
+            continue;
+        }
+        Fluid2DPush push = gridPush(grid, eFluid2DBoundaryOpen);
+        push.flags |= (f.mode == eFluid2DSourceAdd) ? kSourceAdd : ((f.mode == eFluid2DSourceReplace) ? kSourceReplace : 0u);
+        push.sourceGain = f.scale * ((f.mode == eFluid2DSourceAdd) ? params.dt : 1.f);
+        Bindings b(grid);
+        b.field = f.source;
+        b.dst = f.field;
+        if (collision) {
+            push.flags |= kHasCollision;
+            b.collision = collision;
+        }
+        FLUID2D_GPU_TRY(run(ctx, GpuKernelId::fluid2d_inject, b, push, grid.width, grid.height, kForceWork));
     }
 
-    return run(ctx, GpuKernelId::fluid2d_inject, b, push, grid.width, grid.height, kForceWork);
+    return {};
+}
+
+GpuStatus
+recordFluid2DApplyCombustion(GpuRecordContext& ctx,
+                             const Fluid2DGpuGrid& grid,
+                             const Fluid2DForceParams& params,
+                             const GpuBuffer* divergence)
+{
+    if (emptyGrid(grid) || !grid.hasFire()) {
+        return {};
+    }
+    FLUID2D_GPU_TRY(checkGrid(grid));
+    Fluid2DPush push = gridPush(grid, params.boundary);
+    // The host's exp and division, so the factors are the CPU's to the bit.
+    push.flags |= (params.burnRate > 0.f) ? kBurns : 0u;
+    push.ignition = params.ignitionTemperature;
+    push.burnKeep = std::exp(-params.burnRate * params.dt);
+    push.flameKeep = (params.flameLifetime > 0.f) ? std::exp(-params.dt / params.flameLifetime) : 0.f;
+    push.heatOutput = params.heatOutput;
+    push.smokeOutput = params.smokeOutput;
+    push.expansion = params.expansion;
+    push.invDt = 1.f / params.dt;
+    Bindings b(grid);
+    b.field = grid.fuel;
+    b.aux = grid.flame;
+    if (divergence && (params.expansion != 0.f)) {
+        push.flags |= kHasDivergence;
+        b.dst = divergence;
+    }
+
+    return run(ctx, GpuKernelId::fluid2d_combustion, b, push, grid.width, grid.height, kForceWork);
+}
+
+GpuStatus
+recordFluid2DApplySourceVelocity(GpuRecordContext& ctx,
+                                 const Fluid2DGpuGrid& grid,
+                                 const GpuBuffer* velocityX,
+                                 const GpuBuffer* velocityY,
+                                 const GpuBuffer* weight,
+                                 const Fluid2DForceParams& params)
+{
+    if (emptyGrid(grid) || !velocityX || !velocityY || !weight) {
+        return {};
+    }
+    FLUID2D_GPU_TRY(checkGrid(grid));
+    Fluid2DPush push = gridPush(grid, params.boundary);
+    Bindings b(grid);
+    b.cellsX = velocityX;
+    b.cellsY = velocityY;
+    b.aux = weight;
+
+    return run(ctx, GpuKernelId::fluid2d_source_velocity, b, push, grid.width + 1, grid.height + 1, kForceWork);
+}
+
+GpuStatus
+recordFluid2DApplyWind(GpuRecordContext& ctx,
+                       const Fluid2DGpuGrid& grid,
+                       const Fluid2DForceParams& params)
+{
+    if (emptyGrid(grid) || !(params.windStrength > 0.f)) {
+        return {};
+    }
+    FLUID2D_GPU_TRY(checkGrid(grid));
+    Fluid2DPush push = gridPush(grid, params.boundary);
+    push.windX = params.windX;
+    push.windY = params.windY;
+    push.windKeep = std::exp(-params.windStrength * params.dt);
+
+    return run(ctx, GpuKernelId::fluid2d_wind, Bindings(grid), push, grid.width + 1, grid.height + 1, kForceWork);
 }
 
 GpuStatus
@@ -324,7 +426,9 @@ recordFluid2DApplyVelocityInput(GpuRecordContext& ctx,
 GpuStatus
 recordFluid2DApplyCollision(GpuRecordContext& ctx,
                             const Fluid2DGpuGrid& grid,
-                            const GpuBuffer* collision)
+                            const GpuBuffer* collision,
+                            const GpuBuffer* colliderX,
+                            const GpuBuffer* colliderY)
 {
     if (emptyGrid(grid) || !collision) {
         return {};
@@ -334,6 +438,15 @@ recordFluid2DApplyCollision(GpuRecordContext& ctx,
     push.flags |= kHasCollision;
     Bindings b(grid);
     b.collision = collision;
+    if (grid.hasFire()) {
+        b.field = grid.fuel;
+        b.aux = grid.flame;
+    }
+    if (colliderX && colliderY) {
+        push.flags |= kMovingWalls;
+        b.cellsX = colliderX;
+        b.cellsY = colliderY;
+    }
 
     return run(ctx, GpuKernelId::fluid2d_collision, b, push, grid.width + 1, grid.height + 1, kForceWork);
 }
@@ -474,8 +587,9 @@ struct PressurePush {
     std::uint32_t regionCount = 0;
     std::int32_t maxCycles = 0;
     float tolerance = 0.f;
+    std::uint32_t options = 0;
 };
-static_assert(sizeof(PressurePush) == 108, "PressurePush must match the kernel's push-constant block");
+static_assert(sizeof(PressurePush) == 112, "PressurePush must match the kernel's push-constant block");
 static_assert(std::is_trivially_copyable_v<PressurePush>);
 
 constexpr std::uint32_t kNoRegion = 0xffffffffu;
@@ -488,6 +602,8 @@ constexpr std::uint32_t kHalvedY = 2u;
 
 constexpr std::uint32_t kPrepareRhs = 0;
 constexpr std::uint32_t kPrepareDivergence = 1;
+constexpr std::uint32_t kOptionAddSource = 1u;
+constexpr std::uint32_t kOptionKeepWalls = 2u;
 constexpr std::uint32_t kSmoothZero = 0;
 constexpr std::uint32_t kSmoothFromZero = 1;
 constexpr std::uint32_t kSmoothColour = 2;
@@ -597,8 +713,13 @@ public:
     }
 
     GpuStatus solve(const GpuBuffer* source,
-                    const Fluid2DGpuGrid* grid)
+                    const Fluid2DGpuGrid* grid,
+                    const Fluid2DGpuProjectionSources& sources = Fluid2DGpuProjectionSources())
     {
+        _options = (sources.divergence ? kOptionAddSource : 0u) | (sources.keepWallFaces ? kOptionKeepWalls : 0u);
+        if (sources.divergence) {
+            _b.source = sources.divergence;
+        }
         const Fluid2DGpuPressureLevel& fine = _pack.levels.front();
         const std::uint32_t n = (std::uint32_t)fine.width * (std::uint32_t)fine.height;
         _groupsX = divUp((std::uint32_t)fine.width, kReduceSide);
@@ -722,6 +843,7 @@ private:
         p.regionCount = _pack.regionCount;
         p.maxCycles = std::max(0, _params.maxVCycles);
         p.tolerance = _params.tolerance;
+        p.options = _options;
 
         return p;
     }
@@ -826,6 +948,7 @@ private:
     PressureBindings _b {};
     std::uint32_t _groupsX = 0;
     std::uint32_t _groups = 0;
+    std::uint32_t _options = 0;
 };
 
 GpuStatus
@@ -975,7 +1098,8 @@ recordFluid2DProject(GpuRecordContext& ctx,
                      const Fluid2DGpuPressureHierarchy& hierarchy,
                      const GpuBuffer& pressure,
                      const GpuBuffer& state,
-                     const Fluid2DPressureParams& params)
+                     const Fluid2DPressureParams& params,
+                     const Fluid2DGpuProjectionSources& sources)
 {
     FLUID2D_GPU_TRY(checkHierarchy(hierarchy));
     if (emptyGrid(grid) || hierarchy.pack->levels.empty()) {
@@ -989,7 +1113,7 @@ recordFluid2DProject(GpuRecordContext& ctx,
         return invalidPressure("the pressure hierarchy does not match the grid");
     }
 
-    return PressureRecorder(ctx, hierarchy, pressure, state, params).solve(nullptr, &grid);
+    return PressureRecorder(ctx, hierarchy, pressure, state, params).solve(nullptr, &grid, sources);
 }
 
 Fluid2DPressureResult
@@ -1129,19 +1253,54 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
     grids[1].temperature = grids[1].density ? acquire(cells) : nullptr;
     grids[1].u = grids[1].temperature ? acquire(state->uCount()) : nullptr;
     grids[1].v = grids[1].u ? acquire(state->vCount()) : nullptr;
+    // Fire fields that are all zero stay zero, so they are neither sent, carried nor read back.
+    // Negative fuel never burns but is still carried, as the CPU advects any field that is not all
+    // zero.
+    const auto anyNonZero = [](const std::vector<float>& field) {
+        return std::any_of(field.begin(), field.end(), [](float x) { return x != 0.f; });
+    };
+    const bool fire = inputs.sourceFuel || anyNonZero(state->fuel) || anyNonZero(state->flame);
+    bool fireUp = !fire;
+    if (fire && grids[1].v) {
+        grids[0].fuel = upload(state->fuel.data(), cells);
+        grids[0].flame = grids[0].fuel ? upload(state->flame.data(), cells) : nullptr;
+        grids[1].fuel = grids[0].flame ? acquire(cells) : nullptr;
+        grids[1].flame = grids[1].fuel ? acquire(cells) : nullptr;
+        fireUp = grids[1].flame != nullptr;
+    }
+    const bool moving = inputs.movingColliders();
     const GpuBuffer* sourceDensity = nullptr;
     const GpuBuffer* sourceTemperature = nullptr;
+    const GpuBuffer* sourceFuel = nullptr;
+    const GpuBuffer* sourceVelocityX = nullptr;
+    const GpuBuffer* sourceVelocityY = nullptr;
+    const GpuBuffer* sourceWeight = nullptr;
     const GpuBuffer* velocityX = nullptr;
     const GpuBuffer* velocityY = nullptr;
+    const GpuBuffer* forceX = nullptr;
+    const GpuBuffer* forceY = nullptr;
     const GpuBuffer* collision = nullptr;
+    const GpuBuffer* colliderX = nullptr;
+    const GpuBuffer* colliderY = nullptr;
+    const GpuBuffer* divergence = nullptr;
     GpuBuffer* pressure = nullptr;
     GpuBuffer* pressureState = nullptr;
-    if (grids[1].v) {
+    if (grids[1].v && fireUp) {
         const bool velocity = inputs.velocityX && inputs.velocityY;
+        const bool sourceVelocity = inputs.sourceVelocityX && inputs.sourceVelocityY && inputs.sourceWeight;
+        const bool force = inputs.forceX && inputs.forceY;
+        const bool expands = fire && (params.expansion != 0.f);
         const bool inputsUp = (!inputs.sourceDensity || (sourceDensity = upload(inputs.sourceDensity, cells)))
             && (!inputs.sourceTemperature || (sourceTemperature = upload(inputs.sourceTemperature, cells)))
+            && (!inputs.sourceFuel || (sourceFuel = upload(inputs.sourceFuel, cells)))
+            && (!sourceVelocity
+                || ((sourceVelocityX = upload(inputs.sourceVelocityX, cells)) && (sourceVelocityY = upload(inputs.sourceVelocityY, cells))
+                    && (sourceWeight = upload(inputs.sourceWeight, cells))))
             && (!velocity || ((velocityX = upload(inputs.velocityX, cells)) && (velocityY = upload(inputs.velocityY, cells))))
-            && (!inputs.collision || (collision = upload(inputs.collision, cells)));
+            && (!force || ((forceX = upload(inputs.forceX, cells)) && (forceY = upload(inputs.forceY, cells))))
+            && (!inputs.collision || (collision = upload(inputs.collision, cells)))
+            && (!moving || ((colliderX = upload(inputs.colliderX, cells)) && (colliderY = upload(inputs.colliderY, cells))))
+            && (!expands || (divergence = acquire(cells)));
         if (inputsUp) {
             pressure = upload(_pressure.data(), cells);
             pressureState = pressure ? acquire(kFluid2DGpuPressureStateFloats) : nullptr;
@@ -1180,17 +1339,29 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
         const Fluid2DForceParams force = params.forceParams(subDt, params.turbulenceTime + subDt * (float)s);
         const Fluid2DGpuGrid& grid = grids[live];
         const GpuStatus recorded = [&]() {
-            FLUID2D_GPU_TRY(recordFluid2DInjectSources(*ctx, grid, sourceDensity, sourceTemperature, collision));
+            FLUID2D_GPU_TRY(recordFluid2DInjectSources(*ctx, grid, sourceDensity, sourceTemperature, sourceFuel, collision, force));
+            FLUID2D_GPU_TRY(recordFluid2DApplyCombustion(*ctx, grid, force, divergence));
+            FLUID2D_GPU_TRY(recordFluid2DApplySourceVelocity(*ctx, grid, sourceVelocityX, sourceVelocityY, sourceWeight, force));
             FLUID2D_GPU_TRY(recordFluid2DApplyVelocityInput(*ctx, grid, velocityX, velocityY, force));
-            FLUID2D_GPU_TRY(recordFluid2DApplyCollision(*ctx, grid, collision));
+            FLUID2D_GPU_TRY(recordFluid2DApplyVelocityInput(*ctx, grid, forceX, forceY, params.forceInputParams(force)));
+            FLUID2D_GPU_TRY(recordFluid2DApplyCollision(*ctx, grid, collision, colliderX, colliderY));
             FLUID2D_GPU_TRY(recordFluid2DApplyBuoyancy(*ctx, grid, force));
             FLUID2D_GPU_TRY(recordFluid2DApplyVorticityConfinement(*ctx, grid, force));
-            FLUID2D_GPU_TRY(recordFluid2DApplyTurbulence(*ctx, grid, force));
+            for (int band = 0; band < Fluid2DParams::kTurbulenceBands; ++band) {
+                FLUID2D_GPU_TRY(recordFluid2DApplyTurbulence(*ctx, grid, params.turbulenceBand(force, band)));
+            }
+            FLUID2D_GPU_TRY(recordFluid2DApplyWind(*ctx, grid, force));
             FLUID2D_GPU_TRY(recordFluid2DApplyDissipation(*ctx, grid, force));
-            FLUID2D_GPU_TRY(recordFluid2DProject(*ctx, grid, hierarchy, *pressure, *pressureState, pressureParams));
+            if (moving) {
+                FLUID2D_GPU_TRY(recordFluid2DApplyCollision(*ctx, grid, collision, colliderX, colliderY));
+            }
+            Fluid2DGpuProjectionSources sources;
+            sources.divergence = divergence;
+            sources.keepWallFaces = moving;
+            FLUID2D_GPU_TRY(recordFluid2DProject(*ctx, grid, hierarchy, *pressure, *pressureState, pressureParams, sources));
             FLUID2D_GPU_TRY(recordFluid2DAdvect(*ctx, grid, grids[1 - live], advectParams));
 
-            return recordFluid2DApplyCollision(*ctx, grids[1 - live], collision);
+            return recordFluid2DApplyCollision(*ctx, grids[1 - live], collision, colliderX, colliderY);
         }();
         if (!recorded) {
             return outcome(runtime, recorded, "recording a substep", error);
@@ -1210,7 +1381,7 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
         float* data;
         std::size_t floats;
     };
-    const Readback readbacks[] = {
+    std::vector<Readback> readbacks = {
         { result.density, work.density.data(), cells },
         { result.temperature, work.temperature.data(), cells },
         { result.u, work.u.data(), work.uCount() },
@@ -1218,6 +1389,10 @@ Fluid2DGpu::step(gpu::GpuRuntime& runtime,
         { pressure, pressureOut.data(), cells },
         { pressureState, stateOut, (std::size_t)kFluid2DGpuPressureStateFloats },
     };
+    if (result.hasFire()) {
+        readbacks.push_back({ result.fuel, work.fuel.data(), cells });
+        readbacks.push_back({ result.flame, work.flame.data(), cells });
+    }
     std::vector<gpu::TimelineValue> downloads;
     for (const Readback& r : readbacks) {
         gpu::TimelineValue done;

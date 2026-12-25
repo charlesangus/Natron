@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <type_traits>
+#include <vector>
 
 #include "Engine/Nodes/Fluid/Fluid2DGrid.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -40,6 +41,16 @@ NATRON_NAMESPACE_ENTER
 enum Fluid2DVelocityInputEnum {
     eFluid2DVelocityInputAdd = 0,
     eFluid2DVelocityInputSet = 1,
+};
+
+/** @brief How a source image meets its field. Stable values, see Fluid2DBoundaryEnum. */
+enum Fluid2DSourceModeEnum {
+    // field += scale * dt * source: a steady emitter piles up.
+    eFluid2DSourceAdd = 0,
+    // field = max(field, scale * source): a steady emitter holds its level.
+    eFluid2DSourceMax = 1,
+    // field = scale * source wherever the source is above zero.
+    eFluid2DSourceReplace = 2,
 };
 
 /** @brief A collision cell is solid when its mask value is at or above this. */
@@ -71,6 +82,27 @@ struct Fluid2DForceParams {
     float turbulenceScale = 32.f;
     std::uint32_t turbulenceSeed = 0;
     float turbulenceTime = 0.f;
+    // How the density, temperature and fuel sources meet their fields, and their scales.
+    Fluid2DSourceModeEnum densitySourceMode = eFluid2DSourceMax;
+    Fluid2DSourceModeEnum temperatureSourceMode = eFluid2DSourceMax;
+    Fluid2DSourceModeEnum fuelSourceMode = eFluid2DSourceMax;
+    float densitySourceScale = 1.f;
+    float temperatureSourceScale = 1.f;
+    float fuelSourceScale = 1.f;
+    // Fuel at or above ignitionTemperature burns at burnRate, the fraction exp(-burnRate * dt)
+    // of it left after dt. Each unit burned adds heatOutput to the temperature, smokeOutput to
+    // the density, and expansion to the divergence the projection leaves; the flame field
+    // holds the burn rate, fading over flameLifetime where nothing burns.
+    float ignitionTemperature = 0.f;
+    float burnRate = 0.f;
+    float flameLifetime = 0.f;
+    float heatOutput = 0.f;
+    float smokeOutput = 0.f;
+    float expansion = 0.f;
+    // A wind of windX, windY cells per unit time that the velocity relaxes to at windStrength.
+    float windX = 0.f;
+    float windY = 0.f;
+    float windStrength = 0.f;
 };
 static_assert(std::is_trivially_copyable<Fluid2DForceParams>::value, "Fluid2DForceParams is pushed to the GPU");
 
@@ -83,16 +115,47 @@ static_assert(std::is_trivially_copyable<Fluid2DForceParams>::value, "Fluid2DFor
  */
 
 /**
- * @brief Emits sources: density and temperature become the larger of their value and the
- * source, so a steady emitter holds its level instead of piling up. Solid cells of collision
- * (may be null) are left alone.
+ * @brief Emits sources into density, temperature and fuel, each by its source mode and scale
+ * (see Fluid2DSourceModeEnum). Solid cells of collision (may be null) are left alone.
  **/
 bool fluid2DInjectSources(Fluid2DGrid* grid,
                           const float* sourceDensity,
                           const float* sourceTemperature,
+                          const float* sourceFuel,
                           const float* collision,
+                          const Fluid2DForceParams& params,
                           RenderCancellation& cancel,
                           int maxThreads);
+
+/**
+ * @brief Burns the fuel (see Fluid2DForceParams). When divergence is given it is resized to
+ * the cells and receives expansion times the burn rate of each, for the projection to leave.
+ * The fire fields stay untouched where no fuel burns and no flame is left.
+ **/
+bool fluid2DApplyCombustion(Fluid2DGrid* grid,
+                            const Fluid2DForceParams& params,
+                            std::vector<float>* divergence,
+                            RenderCancellation& cancel,
+                            int maxThreads);
+
+/**
+ * @brief Pulls each face towards a cell-centred source velocity (cells per unit time) by the
+ * weight of the cells it separates, clamped to [0, 1]: a face of weight one takes the source
+ * velocity. Does nothing unless the velocity and the weight are given.
+ **/
+bool fluid2DApplySourceVelocity(Fluid2DGrid* grid,
+                                const float* velocityX,
+                                const float* velocityY,
+                                const float* weight,
+                                const Fluid2DForceParams& params,
+                                RenderCancellation& cancel,
+                                int maxThreads);
+
+/** @brief velocity = wind + (velocity - wind) * exp(-windStrength * dt). */
+bool fluid2DApplyWind(Fluid2DGrid* grid,
+                      const Fluid2DForceParams& params,
+                      RenderCancellation& cancel,
+                      int maxThreads);
 
 /**
  * @brief Applies a cell-centred velocity input (cells per unit time) to the faces, each face
@@ -108,11 +171,15 @@ bool fluid2DApplyVelocityInput(Fluid2DGrid* grid,
                                int maxThreads);
 
 /**
- * @brief Static colliders: clears density and temperature in solid cells and zeroes every face
- * that touches one.
+ * @brief Colliders: clears the cell fields in solid cells and sets every face that touches one
+ * to the collider velocity there (cells per unit time), the mean when both cells are solid.
+ * Without colliderX and colliderY the colliders are static and those faces become zero; a face
+ * on the domain edge always does.
  **/
 bool fluid2DApplyCollision(Fluid2DGrid* grid,
                            const float* collision,
+                           const float* colliderX,
+                           const float* colliderY,
                            RenderCancellation& cancel,
                            int maxThreads);
 

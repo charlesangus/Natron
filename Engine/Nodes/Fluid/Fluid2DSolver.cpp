@@ -92,9 +92,44 @@ Fluid2DSolver::step(Fluid2DGrid* state,
     const Fluid2DAdvectParams advectParams = params.advectParams(subDt);
     Fluid2DGrid work = *state;
     Fluid2DPressureResult pressure = _lastPressure;
+    const bool moving = inputs.movingColliders();
+    const float* const colliderX = moving ? inputs.colliderX : nullptr;
+    const float* const colliderY = moving ? inputs.colliderY : nullptr;
+    std::vector<float> divergence;
     for (int s = 0; s < substeps; ++s) {
         const Fluid2DForceParams force = params.forceParams(subDt, params.turbulenceTime + subDt * (float)s);
-        if (!fluid2DInjectSources(&work, inputs.sourceDensity, inputs.sourceTemperature, inputs.collision, cancel, maxThreads) || !fluid2DApplyVelocityInput(&work, inputs.velocityX, inputs.velocityY, force, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads) || !fluid2DApplyBuoyancy(&work, force, cancel, maxThreads) || !fluid2DApplyVorticityConfinement(&work, force, cancel, maxThreads) || !fluid2DApplyTurbulence(&work, force, cancel, maxThreads) || !fluid2DApplyDissipation(&work, force, cancel, maxThreads) || !fluid2DProjectWithHierarchy(&work, &_cache.hierarchy, pressureParams, cancel, maxThreads, &pressure) || !fluid2DAdvect(&work, advectParams, cancel, maxThreads) || !fluid2DApplyCollision(&work, inputs.collision, cancel, maxThreads)) {
+        const auto turbulence = [&]() {
+            for (int band = 0; band < Fluid2DParams::kTurbulenceBands; ++band) {
+                if (!fluid2DApplyTurbulence(&work, params.turbulenceBand(force, band), cancel, maxThreads)) {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+        const auto project = [&]() {
+            Fluid2DProjectionSources sources;
+            sources.divergence = divergence.empty() ? nullptr : divergence.data();
+            sources.keepWallFaces = moving;
+
+            return (!moving || fluid2DApplyCollision(&work, inputs.collision, colliderX, colliderY, cancel, maxThreads))
+                && fluid2DProjectWithHierarchy(&work, &_cache.hierarchy, pressureParams, cancel, maxThreads, &pressure, sources);
+        };
+        const bool ok = fluid2DInjectSources(&work, inputs.sourceDensity, inputs.sourceTemperature, inputs.sourceFuel, inputs.collision, force, cancel, maxThreads)
+            && fluid2DApplyCombustion(&work, force, &divergence, cancel, maxThreads)
+            && fluid2DApplySourceVelocity(&work, inputs.sourceVelocityX, inputs.sourceVelocityY, inputs.sourceWeight, force, cancel, maxThreads)
+            && fluid2DApplyVelocityInput(&work, inputs.velocityX, inputs.velocityY, force, cancel, maxThreads)
+            && fluid2DApplyVelocityInput(&work, inputs.forceX, inputs.forceY, params.forceInputParams(force), cancel, maxThreads)
+            && fluid2DApplyCollision(&work, inputs.collision, colliderX, colliderY, cancel, maxThreads)
+            && fluid2DApplyBuoyancy(&work, force, cancel, maxThreads)
+            && fluid2DApplyVorticityConfinement(&work, force, cancel, maxThreads)
+            && turbulence()
+            && fluid2DApplyWind(&work, force, cancel, maxThreads)
+            && fluid2DApplyDissipation(&work, force, cancel, maxThreads)
+            && project()
+            && fluid2DAdvect(&work, advectParams, cancel, maxThreads)
+            && fluid2DApplyCollision(&work, inputs.collision, colliderX, colliderY, cancel, maxThreads);
+        if (!ok) {
             return false;
         }
     }

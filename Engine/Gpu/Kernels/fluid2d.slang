@@ -21,12 +21,14 @@ import softdouble;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> u;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> v;
 // Advection: the field carried, the previous pass's result and this pass's output. Vorticity
-// confinement: the curl writes dst and the force pass reads it as aux.
+// confinement: the curl writes dst and the force pass reads it as aux. Injection: the source
+// field and the field it feeds. Combustion and collision: the fuel and the flame, and the
+// divergence the burn writes. Source velocity: the weight in aux.
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> field;
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> aux;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> dst;
-// Cell-centred pairs: the source density and temperature, the velocity input's x and y, or the
-// confinement force's x and y.
+// Cell-centred pairs: the velocity input's x and y, the confinement force's x and y, the source
+// velocity or the collider velocity.
 [[vk::binding(7, 0)]] RWStructuredBuffer<float> cellsX;
 [[vk::binding(8, 0)]] RWStructuredBuffer<float> cellsY;
 [[vk::binding(9, 0)]] RWStructuredBuffer<float> collision;
@@ -58,13 +60,25 @@ struct Fluid2DPush
     float noiseTime;
     // A collision cell is solid at or above this.
     float solidThreshold;
+    // Combustion, as in Fluid2DForceParams, with the factors and 1 / dt from the host.
+    float ignition;
+    float burnKeep;
+    float flameKeep;
+    float heatOutput;
+    float smokeOutput;
+    float expansion;
+    float invDt;
+    // The wind velocity and exp(-windStrength * dt).
+    float windX;
+    float windY;
+    float windKeep;
+    // A source's scale, times dt when adding.
+    float sourceGain;
 };
 [[vk::push_constant]] ConstantBuffer<Fluid2DPush> pushed;
 
 static const uint kPadded = 1u;
 static const uint kClosed = 2u;
-static const uint kHasDensity = 4u;
-static const uint kHasTemperature = 8u;
 static const uint kHasCollision = 16u;
 static const uint kSet = 32u;
 // The advected field is u or v, whose domain-wall faces a Closed boundary zeroes.
@@ -74,6 +88,14 @@ static const uint kWallV = 128u;
 static const uint kBackFromSource = 256u;
 // The clamp pass resamples aux at the forward trace (BFECC) rather than reading it in place.
 static const uint kResample = 512u;
+// The injection mode; Max when neither is set.
+static const uint kSourceAdd = 1024u;
+static const uint kSourceReplace = 2048u;
+// Combustion: the burn rate is above zero, and the divergence is written.
+static const uint kBurns = 4096u;
+static const uint kHasDivergence = 8192u;
+// Collision: faces touching a solid take the collider velocity in cellsX and cellsY.
+static const uint kMovingWalls = 16384u;
 
 static const uint kWordNoise = 0u;
 static const uint kWordFrequency = 14u;
@@ -255,20 +277,85 @@ void fluid2d_inject(uint3 tid : SV_DispatchThreadID)
     if (i < pushed.width && j < pushed.height)
     {
         const uint k = at(i, j, pushed.width);
-        const bool solid = solidAt(i, j);
-        if (hasFlag(kHasDensity) && !solid)
+        const float src = field[k];
+        const float cur = dst[k];
+        const float added = cur + pushed.sourceGain * src;
+        const float replaced = (src > 0.0f) ? pushed.sourceGain * src : cur;
+        const float held = stdMax(cur, pushed.sourceGain * src);
+        const float result = hasFlag(kSourceAdd) ? added : (hasFlag(kSourceReplace) ? replaced : held);
+        if (!solidAt(i, j))
         {
-            density[k] = stdMax(density[k], cellsX[k]);
-        }
-        if (hasFlag(kHasTemperature) && !solid)
-        {
-            temperature[k] = stdMax(temperature[k], cellsY[k]);
+            dst[k] = result;
         }
     }
 }
 
-// Over (width + 1) x (height + 1): invocation (i, j) owns u face (i, j) below the top row and v
-// face (i, j) left of the last column, as the packed frame image holds them.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void fluid2d_combustion(uint3 tid : SV_DispatchThreadID)
+{
+    const int i = int(tid.x);
+    const int j = int(tid.y);
+    if (i < pushed.width && j < pushed.height)
+    {
+        const uint k = at(i, j, pushed.width);
+        const float fuel = field[k];
+        const float heat = temperature[k];
+        const bool burning = hasFlag(kBurns) && (heat >= pushed.ignition) && (fuel > 0.0f);
+        const float left = fuel * pushed.burnKeep;
+        const float burned = burning ? fuel - left : 0.0f;
+        field[k] = burning ? left : fuel;
+        temperature[k] = heat + pushed.heatOutput * burned;
+        density[k] = density[k] + pushed.smokeOutput * burned;
+        const float rate = burned * pushed.invDt;
+        aux[k] = stdMax(aux[k] * pushed.flameKeep, rate);
+        if (hasFlag(kHasDivergence))
+        {
+            dst[k] = pushed.expansion * rate;
+        }
+    }
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void fluid2d_source_velocity(uint3 tid : SV_DispatchThreadID)
+{
+    const int i = int(tid.x);
+    const int j = int(tid.y);
+    if (j < pushed.height && i <= pushed.width && !uWall(i))
+    {
+        const uint k = at(i, j, pushed.width + 1);
+        const float cur = u[k];
+        const float a = stdMin(stdMax(cellsToU(aux, i, j), 0.0f), 1.0f);
+        u[k] = cur + a * (cellsToU(cellsX, i, j) - cur);
+    }
+    if (i < pushed.width && j <= pushed.height && !vWall(j))
+    {
+        const uint k = at(i, j, pushed.width);
+        const float cur = v[k];
+        const float a = stdMin(stdMax(cellsToV(aux, i, j), 0.0f), 1.0f);
+        v[k] = cur + a * (cellsToV(cellsY, i, j) - cur);
+    }
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void fluid2d_wind(uint3 tid : SV_DispatchThreadID)
+{
+    const int i = int(tid.x);
+    const int j = int(tid.y);
+    if (j < pushed.height && i <= pushed.width && !uWall(i))
+    {
+        const uint k = at(i, j, pushed.width + 1);
+        u[k] = pushed.windX + (u[k] - pushed.windX) * pushed.windKeep;
+    }
+    if (i < pushed.width && j <= pushed.height && !vWall(j))
+    {
+        const uint k = at(i, j, pushed.width);
+        v[k] = pushed.windY + (v[k] - pushed.windY) * pushed.windKeep;
+    }
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void fluid2d_velocity_input(uint3 tid : SV_DispatchThreadID)
@@ -297,19 +384,36 @@ void fluid2d_collision(uint3 tid : SV_DispatchThreadID)
 {
     const int i = int(tid.x);
     const int j = int(tid.y);
-    if (i < pushed.width && j < pushed.height && solidAt(i, j))
+    const int w = pushed.width;
+    const int h = pushed.height;
+    const bool moving = hasFlag(kMovingWalls);
+    if (i < w && j < h && solidAt(i, j))
     {
-        const uint k = at(i, j, pushed.width);
+        const uint k = at(i, j, w);
         density[k] = 0.0f;
         temperature[k] = 0.0f;
+        field[k] = 0.0f;
+        aux[k] = 0.0f;
     }
-    if (j < pushed.height && i <= pushed.width && (solidAt(i - 1, j) || solidAt(i, j)))
+    const bool behind = solidAt(i - 1, j);
+    const bool ahead = solidAt(i, j);
+    if (j < h && i <= w && (behind || ahead))
     {
-        u[at(i, j, pushed.width + 1)] = 0.0f;
+        const float a = cellsX[at(max(i - 1, 0), j, w)];
+        const float b = cellsX[at(min(i, w - 1), j, w)];
+        const float wall = (behind && ahead) ? 0.5f * (a + b) : (behind ? a : b);
+        const bool edge = (i == 0) || (i == w);
+        u[at(i, j, w + 1)] = (moving && !edge) ? wall : 0.0f;
     }
-    if (i < pushed.width && j <= pushed.height && (solidAt(i, j - 1) || solidAt(i, j)))
+    const bool below = solidAt(i, j - 1);
+    const bool above = solidAt(i, j);
+    if (i < w && j <= h && (below || above))
     {
-        v[at(i, j, pushed.width)] = 0.0f;
+        const float a = cellsY[at(i, max(j - 1, 0), w)];
+        const float b = cellsY[at(i, min(j, h - 1), w)];
+        const float wall = (below && above) ? 0.5f * (a + b) : (below ? a : b);
+        const bool edge = (j == 0) || (j == h);
+        v[at(i, j, w)] = (moving && !edge) ? wall : 0.0f;
     }
 }
 

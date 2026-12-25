@@ -24,6 +24,7 @@
 #include <ofxNatron.h>
 
 #include <list>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,14 +35,18 @@
 #include "NativeParity.h"
 #include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
+#include "Tests/MultiTimeTestEffect.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Fluid/Fluid2D.h"
 #include "Engine/Nodes/Generator/Constant.h"
@@ -49,7 +54,10 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Loop/LoopFrameBake.h"
 #include "Engine/Nodes/Loop/LoopFrameCache.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NodeSpec.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderContext.h"
@@ -72,19 +80,45 @@ const KnobExpectation kLabels[] = {
     { kFluid2DParamResolutionScale, "Resolution Scale" },
     { kFluid2DParamBoundary, "Boundary" },
     { kFluid2DParamDensityChannel, "Density Channel" },
+    { kFluid2DParamDensitySourceMode, "Density Source Mode" },
+    { kFluid2DParamDensitySourceScale, "Density Source Scale" },
     { kFluid2DParamTemperatureChannel, "Temperature Channel" },
+    { kFluid2DParamTemperatureSourceMode, "Temperature Source Mode" },
+    { kFluid2DParamTemperatureSourceScale, "Temperature Source Scale" },
+    { kFluid2DParamFuelChannel, "Fuel Channel" },
+    { kFluid2DParamFuelSourceMode, "Fuel Source Mode" },
+    { kFluid2DParamFuelSourceScale, "Fuel Source Scale" },
+    { kFluid2DParamSourceVelocityLayer, "Source Velocity Layer" },
+    { kFluid2DParamSourceVelocityScale, "Source Velocity Scale" },
+    { kFluid2DParamIgnitionTemperature, "Ignition Temperature" },
+    { kFluid2DParamBurnRate, "Burn Rate" },
+    { kFluid2DParamFlameLifetime, "Flame Lifetime" },
+    { kFluid2DParamHeatOutput, "Heat Output" },
+    { kFluid2DParamSmokeOutput, "Smoke Output" },
+    { kFluid2DParamExpansion, "Expansion" },
     { kFluid2DParamVelocityMode, "Velocity Mode" },
     { kFluid2DParamVelocityScale, "Velocity Scale" },
+    { kFluid2DParamVectorUnits, "Vector Units" },
+    { kFluid2DParamColliderVelocityLayer, "Collider Velocity Layer" },
+    { kFluid2DParamForceLayer, "Force Layer" },
+    { kFluid2DParamForceScale, "Force Scale" },
     { kFluid2DParamAdvection, "Advection" },
     { kFluid2DParamTolerance, "Tolerance" },
     { kFluid2DParamMaxVCycles, "Max V Cycles" },
     { kFluid2DParamBuoyancy, "Buoyancy" },
     { kFluid2DParamDensityWeight, "Density Weight" },
+    { kFluid2DParamWindDirection, "Wind Direction" },
+    { kFluid2DParamWindSpeed, "Wind Speed" },
+    { kFluid2DParamWindStrength, "Wind Strength" },
     { kFluid2DParamDissipation, "Dissipation" },
     { kFluid2DParamCooling, "Cooling" },
     { kFluid2DParamVorticity, "Vorticity" },
     { kFluid2DParamTurbulence, "Turbulence" },
     { kFluid2DParamTurbulenceScale, "Turbulence Scale" },
+    { kFluid2DParamTurbulenceMedium, "Turbulence Medium" },
+    { kFluid2DParamTurbulenceMediumScale, "Turbulence Medium Scale" },
+    { kFluid2DParamTurbulenceSmall, "Turbulence Small" },
+    { kFluid2DParamTurbulenceSmallScale, "Turbulence Small Scale" },
     { kFluid2DParamTurbulenceSeed, "Turbulence Seed" },
     { kFluid2DParamStartFrame, "Start Frame" },
     { kFluid2DParamSubsteps, "Substeps" },
@@ -334,6 +368,42 @@ TEST_F(Fluid2DTest, NodeDefaultsAreTheUsefulOnes)
     EXPECT_EQ(1, read.substeps);
     EXPECT_EQ(48.f, read.turbulenceScale);
     EXPECT_EQ(30, read.maxVCycles);
+    EXPECT_EQ(0.f, read.turbulenceMedium);
+    EXPECT_EQ(8.f, read.turbulenceMediumScale);
+    EXPECT_EQ(0.f, read.turbulenceSmall);
+    EXPECT_EQ(2.f, read.turbulenceSmallScale);
+    EXPECT_EQ(eFluid2DSourceMax, read.densitySourceMode);
+    EXPECT_EQ(eFluid2DSourceMax, read.temperatureSourceMode);
+    EXPECT_EQ(eFluid2DSourceMax, read.fuelSourceMode);
+    EXPECT_EQ(1.f, read.densitySourceScale);
+    EXPECT_EQ(1.f, read.temperatureSourceScale);
+    EXPECT_EQ(1.f, read.fuelSourceScale);
+    EXPECT_FLOAT_EQ(0.2f, read.ignitionTemperature);
+    EXPECT_FLOAT_EQ(0.5f, read.burnRate);
+    EXPECT_EQ(3.f, read.flameLifetime);
+    EXPECT_EQ(1.f, read.heatOutput);
+    EXPECT_FLOAT_EQ(0.3f, read.smokeOutput);
+    EXPECT_FLOAT_EQ(0.5f, read.expansion);
+    EXPECT_EQ(0.f, read.windX);
+    EXPECT_EQ(0.f, read.windY);
+    EXPECT_EQ(0.f, read.windStrength);
+    EXPECT_EQ(1.f, read.forceScale);
+
+    KnobChoicePtr fuel = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kFluid2DParamFuelChannel));
+    KnobChoicePtr units = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kFluid2DParamVectorUnits));
+    KnobDoublePtr sourceVelocityScale = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kFluid2DParamSourceVelocityScale));
+    ASSERT_TRUE(fuel != NULL);
+    ASSERT_TRUE(units != NULL);
+    ASSERT_TRUE(sourceVelocityScale != NULL);
+    EXPECT_EQ((int)eFluid2DChannelNone, fuel->getValue());
+    EXPECT_EQ((int)eFluid2DVectorUnitsPixelsPerFrame, units->getValue());
+    EXPECT_EQ(1., sourceVelocityScale->getValue());
+    for (const char* name : { kFluid2DParamSourceVelocityLayer, kFluid2DParamColliderVelocityLayer, kFluid2DParamForceLayer }) {
+        KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(node->getKnobByName(name));
+        ASSERT_TRUE(layer != NULL) << name;
+        const std::string chosen = layer->getLayer();
+        EXPECT_TRUE(chosen.empty() || (chosen == kNatronLayerSelectAll)) << name << " is " << chosen;
+    }
 }
 
 TEST_F(Fluid2DTest, SourceAndDomainDefaults)
@@ -448,7 +518,7 @@ TEST_F(Fluid2DTest, RegionOfDefinitionIsTheFormatAtAnyRenderScaleAndResolutionSc
     EXPECT_EQ(kFormatHeight / 2, height);
 }
 
-TEST_F(Fluid2DTest, DeclaresTheDensityTemperatureAndVelocityPlanes)
+TEST_F(Fluid2DTest, DeclaresTheDensityTemperatureVelocityFuelAndFlamePlanes)
 {
     NodePtr node = addFluid();
     ASSERT_TRUE(node != NULL);
@@ -461,6 +531,10 @@ TEST_F(Fluid2DTest, DeclaresTheDensityTemperatureAndVelocityPlanes)
     EXPECT_EQ(1, planes.find(kFluid2DLayerDensity)->second);
     EXPECT_EQ(1, planes.find(kFluid2DLayerTemperature)->second);
     EXPECT_EQ(2, planes.find(kFluid2DLayerVelocity)->second);
+    ASSERT_EQ(1u, planes.count(kFluid2DLayerFuel));
+    ASSERT_EQ(1u, planes.count(kFluid2DLayerFlame));
+    EXPECT_EQ(1, planes.find(kFluid2DLayerFuel)->second);
+    EXPECT_EQ(1, planes.find(kFluid2DLayerFlame)->second);
 }
 
 TEST_F(Fluid2DTest, EveryInputIsAskedForTheWholeFormatWhateverTheWindowAndScales)
@@ -1003,4 +1077,570 @@ TEST(Fluid2DMemory, GrowsWithTheDomainAndHasNoCap)
 
     EXPECT_GT(small, (std::size_t)256 * 256 * 4 * 4);
     EXPECT_GT(large, small * 400);
+}
+
+namespace {
+#define kTestPluginIDFluid2DMovingBox "test.natron.built-in.Fluid2DMovingBox"
+#define kMovingBoxParamStartX "startX"
+#define kMovingBoxParamSpeedX "speedX"
+#define kMovingBoxParamY "y"
+#define kMovingBoxParamWidth "width"
+#define kMovingBoxParamHeight "height"
+#define kMovingBoxParamFade "fade"
+
+/**
+ * @brief A box on black over the Fluid2D tests' format, its left edge at Start X + Speed X * (t - 1),
+ * carrying RGBA 1 - Fade * (t - 1) inside and the forward layer (Speed X, 0) inside, 0 elsewhere.
+ **/
+class MovingBoxEffect
+    : public NativeEffectBase {
+public:
+    static constexpr NodeSpec kNodeSpec = {
+        .id = kTestPluginIDFluid2DMovingBox,
+        .label = "Test Fluid2D Moving Box",
+        .grouping = "Other/Test",
+        .outputKind = eDataKindImage,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new MovingBoxEffect(n);
+    }
+
+    explicit MovingBoxEffect(NodePtr n)
+        : NativeEffectBase(n)
+    {
+        setSupportsRenderScaleMaybe(eSupportsNo);
+    }
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
+
+    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual RenderSafetyEnum renderThreadSafety() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return eRenderSafetyFullySafe;
+    }
+
+    virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL
+    {
+        depths->push_back(eImageBitDepthFloat);
+    }
+
+    virtual StatusEnum getRegionOfDefinition(U64 /*hash*/,
+                                             double /*time*/,
+                                             const RenderScale& /*scale*/,
+                                             ViewIdx /*view*/,
+                                             RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        *rod = RectD(0., 0., kFormatWidth, kFormatHeight);
+
+        return eStatusOK;
+    }
+
+    virtual StatusEnum getPreferredMetadataAt(double /*time*/,
+                                              ViewIdx /*view*/,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        metadata.setNComps(-1, 4);
+        metadata.setBitDepth(-1, eImageBitDepthFloat);
+        metadata.setIsFrameVarying(true);
+        metadata.setOutputFormat(RectI(0, 0, kFormatWidth, kFormatHeight));
+
+        return eStatusOK;
+    }
+
+    virtual void getComponentsNeededAndProduced(double time,
+                                                ViewIdx view,
+                                                EffectInstance::ComponentsNeededMap* comps,
+                                                double* passThroughTime,
+                                                int* passThroughView,
+                                                int* passThroughInputNb) OVERRIDE FINAL
+    {
+        std::list<ImageLayerDesc>& produced = (*comps)[-1];
+
+        produced.clear();
+        produced.push_back(ImageLayerDesc::getRGBAComponents());
+        produced.push_back(ImageLayerDesc::getForwardMotionComponents());
+        *passThroughTime = time;
+        *passThroughView = view;
+        *passThroughInputNb = -1;
+    }
+
+    virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        const double speedX = valueOf(_speedX);
+        const double x1 = valueOf(_startX) + speedX * (args.time - 1.);
+        const double x2 = x1 + valueOf(_width);
+        const double y1 = valueOf(_y);
+        const double y2 = y1 + valueOf(_height);
+        const float colour = (float)(1. - valueOf(_fade) * (args.time - 1.));
+        const std::string forwardID = ImageLayerDesc::getForwardMotionComponents().getLayerID();
+
+        for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
+            if (!output.second) {
+                continue;
+            }
+            const bool isForward = output.first.getLayerID() == forwardID;
+            const int nComps = (int)output.second->getComponentsCount();
+            Image::WriteAccess access(output.second.get());
+            for (int y = args.roi.y1; y < args.roi.y2; ++y) {
+                float* dst = reinterpret_cast<float*>(access.pixelAt(args.roi.x1, y));
+                if (!dst) {
+                    return eStatusFailed;
+                }
+                for (int x = args.roi.x1; x < args.roi.x2; ++x) {
+                    const bool inside = (x + .5 >= x1) && (x + .5 < x2) && (y + .5 >= y1) && (y + .5 < y2);
+                    for (int c = 0; c < nComps; ++c) {
+                        if (!inside) {
+                            dst[c] = 0.f;
+                        } else if (isForward) {
+                            dst[c] = (c == 0) ? (float)speedX : 0.f;
+                        } else {
+                            dst[c] = colour;
+                        }
+                    }
+                    dst += nComps;
+                }
+            }
+        }
+
+        return eStatusOK;
+    }
+
+private:
+    static double valueOf(const KnobDoubleWPtr& weak)
+    {
+        const KnobDoublePtr knob = weak.lock();
+
+        return knob ? knob->getValue() : 0.;
+    }
+
+    virtual void initializeKnobs() OVERRIDE FINAL
+    {
+        KnobPagePtr page = createKnob<KnobPage>(std::string("Controls"));
+        const auto add = [&](const char* name, const char* label, double value, KnobDoubleWPtr* out) {
+            KnobDoublePtr knob = createKnob<KnobDouble>(std::string(label));
+            knob->setName(name);
+            knob->setAnimationEnabled(false);
+            knob->setDefaultValue(value);
+            page->addKnob(knob);
+            *out = knob;
+        };
+        add(kMovingBoxParamStartX, "Start X", 0., &_startX);
+        add(kMovingBoxParamSpeedX, "Speed X", 0., &_speedX);
+        add(kMovingBoxParamY, "Y", 0., &_y);
+        add(kMovingBoxParamWidth, "Width", 4., &_width);
+        add(kMovingBoxParamHeight, "Height", 4., &_height);
+        add(kMovingBoxParamFade, "Fade", 0., &_fade);
+    }
+
+    KnobDoubleWPtr _startX;
+    KnobDoubleWPtr _speedX;
+    KnobDoubleWPtr _y;
+    KnobDoubleWPtr _width;
+    KnobDoubleWPtr _height;
+    KnobDoubleWPtr _fade;
+};
+
+void
+registerMovingBoxOnce()
+{
+    static std::once_flag once;
+
+    std::call_once(once, []() {
+        MultiTimeTest::registerPlugin<MovingBoxEffect>();
+    });
+}
+
+ImageLayerDesc
+fluidLayer(const char* name)
+{
+    return ImageLayerDesc(name, std::vector<std::string>(1, name));
+}
+
+// One single-channel plane of node at frame over the whole format.
+bool
+renderFluidPlane(const NodePtr& node,
+                 int frame,
+                 const char* layer,
+                 RenderedPlane* plane)
+{
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, (double)frame, ViewIdx(0), 0, RectI(0, 0, kFormatWidth, kFormatHeight), std::list<ImageLayerDesc>(1, fluidLayer(layer)), &planes, &error, true) || (planes.size() != 1)) {
+        ADD_FAILURE() << layer << " at frame " << frame << ": " << error;
+
+        return false;
+    }
+    *plane = planes.front();
+
+    return true;
+}
+
+// The value-weighted mean x of plane, in pixels.
+double
+centroidX(const RenderedPlane& plane)
+{
+    const std::size_t width = (std::size_t)plane.window.width();
+    double weighted = 0.;
+    double total = 0.;
+
+    for (std::size_t index = 0; index < plane.pixels.size(); ++index) {
+        const double x = (double)plane.window.x1 + (double)(index % width) + 0.5;
+        weighted += x * plane.pixels[index];
+        total += plane.pixels[index];
+    }
+
+    return (total > 0.) ? weighted / total : -1.;
+}
+
+// The sum of plane over the columns [x1, x2).
+double
+columnsTotal(const RenderedPlane& plane,
+             int x1,
+             int x2)
+{
+    const int width = plane.window.width();
+    double total = 0.;
+
+    for (std::size_t index = 0; index < plane.pixels.size(); ++index) {
+        const int x = plane.window.x1 + (int)(index % (std::size_t)width);
+        if ((x >= x1) && (x < x2)) {
+            total += plane.pixels[index];
+        }
+    }
+
+    return total;
+}
+
+float
+pixelOf(const RenderedPlane& plane,
+        int x,
+        int y)
+{
+    return plane.pixels[(std::size_t)(y - plane.window.y1) * plane.window.width() + (x - plane.window.x1)];
+}
+
+QString
+persistentMessageOf(const NodePtr& node,
+                    int* type)
+{
+    QString message;
+
+    *type = -1;
+    node->getPersistentMessage(&message, type, false);
+
+    return message;
+}
+
+bool
+chooseLayer(const NodePtr& node,
+            const char* knobName,
+            const std::string& layer)
+{
+    KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getKnobByName(knobName));
+
+    if (!knob) {
+        return false;
+    }
+    knob->setLayer(layer);
+
+    return true;
+}
+} // namespace
+
+class Fluid2DControlsTest
+    : public Fluid2DTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        Fluid2DTest::SetUp();
+        registerMovingBoxOnce();
+    }
+
+    NodePtr addBox(double startX,
+                   double speedX,
+                   double y,
+                   double width,
+                   double height,
+                   double fade = 0.)
+    {
+        NodePtr box = add(kTestPluginIDFluid2DMovingBox);
+
+        if (box) {
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamStartX, { startX }));
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamSpeedX, { speedX }));
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamY, { y }));
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamWidth, { width }));
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamHeight, { height }));
+            EXPECT_TRUE(setKnobValues(box, kMovingBoxParamFade, { fade }));
+        }
+
+        return box;
+    }
+
+    // A Fluid2D carrying smoke only: no heat, so nothing moves the fluid but what a test adds.
+    NodePtr addSmokeFluid()
+    {
+        NodePtr node = addFluid();
+
+        if (node) {
+            EXPECT_TRUE(setKnobValue(node, kFluid2DParamTemperatureChannel, std::string("none")));
+        }
+
+        return node;
+    }
+};
+
+TEST_F(Fluid2DTest, BurningFuelMakesFlameAndExtraHeatThatRises)
+{
+    NodePtr fire = addBuoyantFluid();
+    NodePtr smoke = addBuoyantFluid();
+    ASSERT_TRUE(fire != NULL);
+    ASSERT_TRUE(smoke != NULL);
+    ASSERT_TRUE(setKnobValue(fire, kFluid2DParamFuelChannel, std::string("alpha")));
+
+    RenderedPlane flame;
+    RenderedPlane fuel;
+    RenderedPlane hot;
+    RenderedPlane warm;
+    RenderedPlane early;
+    ASSERT_TRUE(renderFluidPlane(fire, 4, kFluid2DLayerTemperature, &early));
+    ASSERT_TRUE(renderFluidPlane(fire, 24, kFluid2DLayerFlame, &flame));
+    ASSERT_TRUE(renderFluidPlane(fire, 24, kFluid2DLayerFuel, &fuel));
+    ASSERT_TRUE(renderFluidPlane(fire, 24, kFluid2DLayerTemperature, &hot));
+    ASSERT_TRUE(renderFluidPlane(smoke, 24, kFluid2DLayerTemperature, &warm));
+    RenderedPlane noFlame;
+    ASSERT_TRUE(renderFluidPlane(smoke, 24, kFluid2DLayerFlame, &noFlame));
+
+    EXPECT_GT(totalDensity(flame), 0.);
+    EXPECT_GT(totalDensity(fuel), 0.);
+    EXPECT_EQ(0., totalDensity(noFlame));
+    EXPECT_GT(totalDensity(hot), totalDensity(warm));
+    EXPECT_GT(densityCentroidY(hot), densityCentroidY(early) + 1.);
+}
+
+TEST_F(Fluid2DControlsTest, AMovingSourceWithItsVectorsLeavesATrailThatFollowsIt)
+{
+    double centroids[2] = { 0., 0. };
+    double ahead[2] = { 0., 0. };
+    double behind[2] = { 0., 0. };
+
+    for (int withVectors = 0; withVectors < 2; ++withVectors) {
+        NodePtr node = addSmokeFluid();
+        NodePtr box = addBox(6., 2., 12., 4., 6.);
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(box != NULL);
+        connectNodes(box, node, Fluid2D::kInputSource, true);
+        if (withVectors) {
+            ASSERT_TRUE(chooseLayer(node, kFluid2DParamSourceVelocityLayer, kNatronForwardMotionVectorsLayerID));
+        }
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 14, true, &density));
+        // At frame 14 the box covers x 32 to 36.
+        centroids[withVectors] = centroidX(density);
+        ahead[withVectors] = columnsTotal(density, 36, kFormatWidth);
+        behind[withVectors] = columnsTotal(density, 0, 32);
+    }
+
+    EXPECT_GT(behind[1], 0.) << "no trail behind the source";
+    EXPECT_EQ(0., ahead[0]) << "still smoke reached ahead of the source";
+    EXPECT_GT(ahead[1], 0.) << "the source's vectors did not carry the smoke along";
+    EXPECT_GT(centroids[1], centroids[0] + 1.) << "with vectors " << centroids[1] << ", without " << centroids[0];
+}
+
+TEST_F(Fluid2DControlsTest, AColliderMovingRightPushesRestingSmokeRight)
+{
+    double centroids[2] = { 0., 0. };
+    float faceU[2] = { 0.f, 0.f };
+
+    for (int withVectors = 0; withVectors < 2; ++withVectors) {
+        NodePtr node = addSmokeFluid();
+        NodePtr smoke = addBox(30., 0., 12., 6., 8.);
+        NodePtr collider = addBox(10., 2., 0., 4., (double)kFormatHeight);
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(smoke != NULL);
+        ASSERT_TRUE(collider != NULL);
+        connectNodes(smoke, node, Fluid2D::kInputSource, true);
+        connectNodes(collider, node, Fluid2D::kInputCollision, true);
+        if (withVectors) {
+            ASSERT_TRUE(chooseLayer(node, kFluid2DParamColliderVelocityLayer, kNatronForwardMotionVectorsLayerID));
+        }
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 8, true, &density));
+        Fluid2DGrid grid;
+        ASSERT_TRUE(storedGrid(fluid, 8, &grid));
+        centroids[withVectors] = centroidX(density);
+        faceU[withVectors] = grid.u[(std::size_t)16 * grid.uStride() + 33];
+    }
+
+    EXPECT_NEAR(0.f, faceU[0], 1e-4f) << "a collider with no velocity pushed the smoke";
+    EXPECT_GT(faceU[1], .25f);
+    EXPECT_GT(centroids[1], centroids[0] + .5) << "pushed " << centroids[1] << ", resting " << centroids[0];
+}
+
+TEST_F(Fluid2DControlsTest, ReplaceClampsTheDensityToTheSourceInsideIt)
+{
+    float inside[2] = { 0.f, 0.f };
+    const char* modes[2] = { "max", "replace" };
+
+    for (int replace = 0; replace < 2; ++replace) {
+        NodePtr node = addSmokeFluid();
+        NodePtr box = addBox(20., 0., 10., 10., 10., .1);
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(box != NULL);
+        connectNodes(box, node, Fluid2D::kInputSource, true);
+        ASSERT_TRUE(setKnobValue(node, kFluid2DParamDensitySourceMode, std::string(modes[replace])));
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 8, true, &density));
+        inside[replace] = pixelOf(density, 25, 15);
+        EXPECT_EQ(0.f, pixelOf(density, 5, 5)) << modes[replace];
+    }
+
+    // The source fades from 1 at frame 1 to 0.3 at frame 8.
+    EXPECT_NEAR(1.f, inside[0], 1e-5f);
+    EXPECT_NEAR(.3f, inside[1], 1e-5f);
+}
+
+TEST_F(Fluid2DControlsTest, AMissingVectorLayerFailsTheRenderAndNamesTheLayer)
+{
+    NodePtr node = addBuoyantFluid();
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamSourceVelocityLayer, kNatronForwardMotionVectorsLayerID));
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    EXPECT_FALSE(renderNodePlanesDirect(node, 2., ViewIdx(0), 0, RectI(0, 0, kFormatWidth, kFormatHeight), std::list<ImageLayerDesc>(1, densityLayer()), &planes, &error, true));
+    int type = -1;
+    const QString message = persistentMessageOf(node, &type);
+    EXPECT_EQ((int)eMessageTypeError, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(kNatronForwardMotionVectorsLayerID))) << message.toStdString();
+}
+
+TEST_F(Fluid2DControlsTest, AColliderVelocityLayerWithoutACollisionImageIsIgnoredWithANote)
+{
+    NodePtr node = addSmokeFluid();
+    NodePtr box = addBox(20., 0., 10., 6., 6.);
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(box != NULL);
+    connectNodes(box, node, Fluid2D::kInputSource, true);
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamColliderVelocityLayer, kNatronForwardMotionVectorsLayerID));
+
+    RenderedPlane density;
+    ASSERT_TRUE(renderDensity(node, 2, true, &density));
+    EXPECT_GT(totalDensity(density), 0.);
+    int type = -1;
+    const QString message = persistentMessageOf(node, &type);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Collider Velocity Layer"))) << message.toStdString();
+}
+
+TEST_F(Fluid2DControlsTest, PixelsPerSecondVectorsAreDividedByTheFrameRate)
+{
+    float faceU[2] = { 0.f, 0.f };
+    const char* units[2] = { "pixelsPerFrame", "pixelsPerSecond" };
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 1.);
+
+    for (int perSecond = 0; perSecond < 2; ++perSecond) {
+        NodePtr node = addSmokeFluid();
+        NodePtr box = addBox(0., perSecond ? fps : 1., 0., (double)kFormatWidth, (double)kFormatHeight);
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(box != NULL);
+        connectNodes(box, node, Fluid2D::kInputSource, true);
+        ASSERT_TRUE(chooseLayer(node, kFluid2DParamSourceVelocityLayer, kNatronForwardMotionVectorsLayerID));
+        ASSERT_TRUE(setKnobValue(node, kFluid2DParamVectorUnits, std::string(units[perSecond])));
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 1, true, &density));
+        Fluid2DGrid grid;
+        ASSERT_TRUE(storedGrid(fluid, 1, &grid));
+        faceU[perSecond] = grid.u[(std::size_t)16 * grid.uStride() + 32];
+    }
+
+    EXPECT_GT(faceU[0], .5f);
+    EXPECT_NEAR(faceU[0], faceU[1], 1e-4f);
+}
+
+TEST_F(Fluid2DControlsTest, AFrameRateChangeSimulatesAgainOnlyInPixelsPerSecond)
+{
+    KnobDoublePtr frameRate = std::dynamic_pointer_cast<KnobDouble>(getApp()->getProject()->getKnobByName("frameRate"));
+    ASSERT_TRUE(frameRate != NULL);
+    const double fps = frameRate->getValue();
+    ASSERT_GT(fps, 1.);
+    struct Restore {
+        KnobDoublePtr knob;
+        double value;
+        ~Restore() { knob->setValue(value); }
+    } restore = { frameRate, fps };
+    const char* units[2] = { "pixelsPerFrame", "pixelsPerSecond" };
+
+    for (int perSecond = 0; perSecond < 2; ++perSecond) {
+        frameRate->setValue(fps);
+        // No input, whose own hash could follow the frame rate.
+        NodePtr node = addFluid();
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(setKnobValue(node, kFluid2DParamVectorUnits, std::string(units[perSecond])));
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+
+        RenderedPlane density;
+        ASSERT_TRUE(renderDensity(node, 3, true, &density));
+        ASSERT_EQ(3, fluid->stepCount());
+        const U64 simulation = fluid->simulationHash();
+        const U64 output = node->getHashValue();
+
+        frameRate->setValue(fps * 2.);
+        node->markHashDirty();
+        ASSERT_TRUE(renderDensity(node, 3, true, &density));
+        if (perSecond) {
+            EXPECT_NE(simulation, fluid->simulationHash());
+            EXPECT_NE(output, node->getHashValue());
+            EXPECT_EQ(6, fluid->stepCount());
+        } else {
+            EXPECT_EQ(simulation, fluid->simulationHash());
+            EXPECT_EQ(3, fluid->stepCount());
+        }
+    }
+}
+
+TEST_F(Fluid2DControlsTest, SourceLayersWithoutASourceImageAreIgnoredWithANote)
+{
+    NodePtr node = addFluid();
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamSourceVelocityLayer, kNatronForwardMotionVectorsLayerID));
+    ASSERT_TRUE(chooseLayer(node, kFluid2DParamForceLayer, kNatronForwardMotionVectorsLayerID));
+
+    RenderedPlane density;
+    ASSERT_TRUE(renderDensity(node, 2, true, &density));
+    int type = -1;
+    const QString message = persistentMessageOf(node, &type);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Source Velocity Layer"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Force Layer"))) << message.toStdString();
 }

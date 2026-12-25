@@ -333,3 +333,97 @@ TEST(Fluid2DPressureTest, ACancelledHierarchyBuildStopsWithNoLevels)
         EXPECT_TRUE(hierarchy.levels.empty()) << after;
     }
 }
+
+namespace {
+// u(i+1) - u(i) + v(j+1) - v(j) of every fluid cell, solid faces included as they are.
+float
+maxDivergenceError(const Fluid2DGrid& grid,
+                   const std::vector<float>& collision,
+                   const std::vector<float>& wanted)
+{
+    const int w = grid.width;
+    float m = 0.f;
+    for (int j = 0; j < grid.height; ++j) {
+        for (int i = 0; i < w; ++i) {
+            if (solidAt(collision, w, i, j)) {
+                continue;
+            }
+            const std::size_t u = (std::size_t)j * grid.uStride() + i;
+            const std::size_t v = (std::size_t)j * grid.vStride() + i;
+            const float div = (grid.u[u + 1] - grid.u[u]) + (grid.v[v + grid.vStride()] - grid.v[v]);
+            const float want = wanted.empty() ? 0.f : wanted[(std::size_t)j * w + i];
+            m = std::max(m, std::abs(div - want));
+        }
+    }
+
+    return m;
+}
+} // anonymous namespace
+
+TEST(Fluid2DPressureTest, ADivergenceSourceIsWhatTheProjectionLeaves)
+{
+    const int w = 64;
+    const int h = 48;
+    Fluid2DGrid grid = randomGrid(w, h);
+    std::vector<float> expansion((std::size_t)w * h, 0.f);
+    for (int j = 20; j < 28; ++j) {
+        for (int i = 28; i < 36; ++i) {
+            expansion[(std::size_t)j * w + i] = .5f;
+        }
+    }
+    Fluid2DPressureHierarchy hierarchy;
+    ASSERT_TRUE(fluid2DBuildPressureHierarchy(w, h, eFluid2DBoundaryOpen, nullptr, &hierarchy));
+    Fluid2DPressureParams params;
+    params.tolerance = 1e-5f;
+    params.maxVCycles = 40;
+    RenderCancellation cancel([]() { return false; });
+    Fluid2DPressureResult result;
+    Fluid2DProjectionSources sources;
+    sources.divergence = expansion.data();
+    ASSERT_TRUE(fluid2DProjectWithHierarchy(&grid, &hierarchy, params, cancel, kThreads, &result, sources));
+    EXPECT_TRUE(result.converged);
+    EXPECT_LT(maxDivergenceError(grid, std::vector<float>(), expansion), 1e-3f);
+    // The expansion pushes outwards: right of the block flows right, left of it flows left.
+    EXPECT_GT(grid.u[(std::size_t)24 * grid.uStride() + 36], 0.f);
+    EXPECT_LT(grid.u[(std::size_t)24 * grid.uStride() + 28], 0.f);
+}
+
+TEST(Fluid2DPressureTest, KeptWallFacesMoveTheFluidAroundAMovingCollider)
+{
+    const int w = 64;
+    const int h = 64;
+    const std::vector<float> collision = blockCollision(w, h);
+    Fluid2DGrid grid(w, h);
+    // A collider moving right at one cell per frame, as fluid2DApplyCollision() leaves its faces.
+    for (int j = 0; j < h; ++j) {
+        for (int i = 0; i <= w; ++i) {
+            const bool solid = ((i > 0) && solidAt(collision, w, i - 1, j)) || ((i < w) && solidAt(collision, w, i, j));
+            grid.u[(std::size_t)j * grid.uStride() + i] = solid ? 1.f : 0.f;
+        }
+    }
+    const Fluid2DGrid before = grid;
+    Fluid2DPressureHierarchy hierarchy;
+    ASSERT_TRUE(fluid2DBuildPressureHierarchy(w, h, eFluid2DBoundaryClosed, collision.data(), &hierarchy));
+    Fluid2DPressureParams params;
+    params.boundary = eFluid2DBoundaryClosed;
+    params.tolerance = kTolerance;
+    params.maxVCycles = 40;
+    RenderCancellation cancel([]() { return false; });
+    Fluid2DPressureResult result;
+    Fluid2DProjectionSources sources;
+    sources.keepWallFaces = true;
+    ASSERT_TRUE(fluid2DProjectWithHierarchy(&grid, &hierarchy, params, cancel, kThreads, &result, sources));
+    EXPECT_TRUE(result.converged);
+    EXPECT_LT(maxDivergenceError(grid, collision, std::vector<float>()), 1e-3f);
+    for (int j = 0; j < h; ++j) {
+        for (int i = 0; i <= w; ++i) {
+            const bool solid = ((i > 0) && solidAt(collision, w, i - 1, j)) || ((i < w) && solidAt(collision, w, i, j));
+            if (solid) {
+                const std::size_t k = (std::size_t)j * grid.uStride() + i;
+                ASSERT_EQ(before.u[k], grid.u[k]) << i << "," << j;
+            }
+        }
+    }
+    // The fluid ahead of the collider is pushed right too.
+    EXPECT_GT(grid.u[(std::size_t)(h / 2) * grid.uStride() + w / 2 + 2], 0.f);
+}

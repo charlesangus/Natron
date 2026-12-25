@@ -58,14 +58,14 @@ enum Fluid2DAdvectionEnum {
 };
 
 /**
- * @brief A staggered (MAC) grid of width x height cells. Density and temperature sit at cell
- * centres; the x velocity u sits on the vertical faces and the y velocity v on the horizontal
+ * @brief A staggered (MAC) grid of width x height cells. Density, temperature, fuel and flame
+ * sit at cell centres; the x velocity u sits on the vertical faces and the y velocity v on the horizontal
  * ones, so there are width + 1 columns of u and height + 1 rows of v. Velocities are in cells
  * per unit time. Cell (i, j) spans [i, i + 1] x [j, j + 1] in grid units, and its centre is at
  * (i + 0.5, j + 0.5); u(i, j) is at (i, j + 0.5) and v(i, j) at (i + 0.5, j).
  *
- * Storage is four plain row-major float arrays with explicit strides, y = 0 first, so a GPU
- * buffer can mirror it with the same indexing: density and temperature index j * width + i,
+ * Storage is plain row-major float arrays with explicit strides, y = 0 first, so a GPU buffer
+ * can mirror it with the same indexing: the cell-centred fields index j * width + i,
  * u indexes j * (width + 1) + i, v indexes j * width + i with height + 1 rows.
  **/
 struct Fluid2DGrid {
@@ -73,6 +73,9 @@ struct Fluid2DGrid {
     int height = 0;
     std::vector<float> density;
     std::vector<float> temperature;
+    std::vector<float> fuel;
+    /** @brief The burn rate, in fuel per frame, decaying over the flame lifetime. */
+    std::vector<float> flame;
     std::vector<float> u;
     std::vector<float> v;
 
@@ -95,7 +98,8 @@ struct Fluid2DGrid {
 
 /**
  * @brief The bounds of the image fluid2DPack() writes for a grid of this size: one pixel wider
- * and taller than the grid, to hold the extra faces, with its lower-left corner at origin.
+ * than the grid, to hold the extra faces, and two blocks of height + 1 rows tall, with its
+ * lower-left corner at origin.
  **/
 RectI fluid2DPackedBounds(int width,
                           int height,
@@ -103,9 +107,10 @@ RectI fluid2DPackedBounds(int width,
                           int originY = 0);
 
 /**
- * @brief The grid as one four-channel float image: R density, G temperature, B u, A v, where
- * pixel (i, j) holds the cell (i, j) and the faces u(i, j) and v(i, j). The extra column and
- * row hold only faces; their density and temperature are zero. Returns null for an empty grid.
+ * @brief The grid as one four-channel float image of two blocks. In the lower block pixel (i, j)
+ * holds R density, G temperature of the cell (i, j) and B u(i, j), A v(i, j); the extra column
+ * and row hold only faces, their cell channels zero. The upper block, height + 1 rows up, holds
+ * R fuel and G flame of the cell (i, j), the rest zero. Returns null for an empty grid.
  **/
 ImagePtr fluid2DPack(const Fluid2DGrid& grid,
                      int originX = 0,
@@ -113,7 +118,7 @@ ImagePtr fluid2DPack(const Fluid2DGrid& grid,
 
 /**
  * @brief The inverse of fluid2DPack(), exact. Fails, leaving grid untouched, if image is not a
- * four-channel float image at least two pixels in each direction.
+ * four-channel float image at least two pixels wide and an even number, at least four, tall.
  **/
 bool fluid2DUnpack(const Image& image,
                    Fluid2DGrid* grid);

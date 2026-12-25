@@ -89,6 +89,7 @@ Fluid2D NatronParamFormatChoice reason: the name is the Natron OFX extension for
 Fluid2D NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 Fluid2D NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 Fluid2D cacheGroup reason: a panel group is named <words>Group, because the solver's own knobs already use source, velocity, solver, time and cache, and its label is the plain heading
+Fluid2D fireGroup reason: a panel group is named <words>Group like the node's other panel groups, which need the suffix because the solver's own knobs already use source, velocity, solver, time and cache, and its label is the plain heading
 Fluid2D solverGroup reason: a panel group is named <words>Group, because the solver's own knobs already use source, velocity, solver, time and cache, and its label is the plain heading
 Fluid2D sourceGroup reason: a panel group is named <words>Group, because the solver's own knobs already use source, velocity, solver, time and cache, and its label is the plain heading
 Fluid2D timeGroup reason: a panel group is named <words>Group, because the solver's own knobs already use source, velocity, solver, time and cache, and its label is the plain heading

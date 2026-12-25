@@ -49,7 +49,8 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A Fluid2DGrid on the device: one buffer per field, each holding at least the floats of
- * the CPU grid's array of the same name in the same layout.
+ * the CPU grid's array of the same name in the same layout. fuel and flame may both be null for a
+ * grid without fire, whose fire fields are zero and stay so; the functions then skip them.
  **/
 struct Fluid2DGpuGrid {
     int width = 0;
@@ -58,6 +59,13 @@ struct Fluid2DGpuGrid {
     const gpu::GpuBuffer* temperature = nullptr;
     const gpu::GpuBuffer* u = nullptr;
     const gpu::GpuBuffer* v = nullptr;
+    const gpu::GpuBuffer* fuel = nullptr;
+    const gpu::GpuBuffer* flame = nullptr;
+
+    bool hasFire() const
+    {
+        return fuel && flame;
+    }
 };
 
 /*
@@ -73,11 +81,35 @@ gpu::GpuStatus recordFluid2DAdvect(gpu::GpuRecordContext& ctx,
                                    const Fluid2DGpuGrid& dst,
                                    const Fluid2DAdvectParams& params);
 
+/** @brief A fuel source is skipped on a grid without fire. */
 gpu::GpuStatus recordFluid2DInjectSources(gpu::GpuRecordContext& ctx,
                                           const Fluid2DGpuGrid& grid,
                                           const gpu::GpuBuffer* sourceDensity,
                                           const gpu::GpuBuffer* sourceTemperature,
-                                          const gpu::GpuBuffer* collision);
+                                          const gpu::GpuBuffer* sourceFuel,
+                                          const gpu::GpuBuffer* collision,
+                                          const Fluid2DForceParams& params);
+
+/**
+ * @brief Unlike the CPU, it burns whenever the grid has fire, whatever the fields hold, as the
+ * host does not read them. divergence, when not null, receives width x height floats if
+ * params.expansion is not zero and is left alone otherwise.
+ **/
+gpu::GpuStatus recordFluid2DApplyCombustion(gpu::GpuRecordContext& ctx,
+                                            const Fluid2DGpuGrid& grid,
+                                            const Fluid2DForceParams& params,
+                                            const gpu::GpuBuffer* divergence);
+
+gpu::GpuStatus recordFluid2DApplySourceVelocity(gpu::GpuRecordContext& ctx,
+                                                const Fluid2DGpuGrid& grid,
+                                                const gpu::GpuBuffer* velocityX,
+                                                const gpu::GpuBuffer* velocityY,
+                                                const gpu::GpuBuffer* weight,
+                                                const Fluid2DForceParams& params);
+
+gpu::GpuStatus recordFluid2DApplyWind(gpu::GpuRecordContext& ctx,
+                                      const Fluid2DGpuGrid& grid,
+                                      const Fluid2DForceParams& params);
 
 gpu::GpuStatus recordFluid2DApplyVelocityInput(gpu::GpuRecordContext& ctx,
                                                const Fluid2DGpuGrid& grid,
@@ -87,7 +119,9 @@ gpu::GpuStatus recordFluid2DApplyVelocityInput(gpu::GpuRecordContext& ctx,
 
 gpu::GpuStatus recordFluid2DApplyCollision(gpu::GpuRecordContext& ctx,
                                            const Fluid2DGpuGrid& grid,
-                                           const gpu::GpuBuffer* collision);
+                                           const gpu::GpuBuffer* collision,
+                                           const gpu::GpuBuffer* colliderX = nullptr,
+                                           const gpu::GpuBuffer* colliderY = nullptr);
 
 gpu::GpuStatus recordFluid2DApplyBuoyancy(gpu::GpuRecordContext& ctx,
                                           const Fluid2DGpuGrid& grid,
@@ -178,17 +212,24 @@ gpu::GpuStatus recordFluid2DSolvePressure(gpu::GpuRecordContext& ctx,
                                           const gpu::GpuBuffer& state,
                                           const Fluid2DPressureParams& params);
 
+/** @brief Fluid2DProjectionSources on the device: divergence is width x height floats. */
+struct Fluid2DGpuProjectionSources {
+    const gpu::GpuBuffer* divergence = nullptr;
+    bool keepWallFaces = false;
+};
+
 /**
  * @brief fluid2DProjectWithHierarchy() on the device: the grid's u and v are made divergence-free
- * in place, its density and temperature are not touched. pressure and state are as for
- * recordFluid2DSolvePressure(); the hierarchy must match the grid's size.
+ * in place (or left with the divergence of sources), its cell fields are not touched. pressure and
+ * state are as for recordFluid2DSolvePressure(); the hierarchy must match the grid's size.
  **/
 gpu::GpuStatus recordFluid2DProject(gpu::GpuRecordContext& ctx,
                                     const Fluid2DGpuGrid& grid,
                                     const Fluid2DGpuPressureHierarchy& hierarchy,
                                     const gpu::GpuBuffer& pressure,
                                     const gpu::GpuBuffer& state,
-                                    const Fluid2DPressureParams& params);
+                                    const Fluid2DPressureParams& params,
+                                    const Fluid2DGpuProjectionSources& sources = Fluid2DGpuProjectionSources());
 
 /** @brief The result a state buffer of kFluid2DGpuPressureStateFloats floats holds. */
 Fluid2DPressureResult fluid2DGpuPressureResult(const float* state);

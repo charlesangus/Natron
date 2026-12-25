@@ -166,10 +166,23 @@ bool fluid2DSolvePressure(Fluid2DPressureHierarchy* hierarchy,
                           Fluid2DPressureResult* result);
 
 /**
+ * @brief What a projection asks beyond a divergence-free velocity. divergence (width x height,
+ * may be null) is the divergence each fluid cell is to be left with, in cells per unit time,
+ * as gas expanding there; over a component with no Dirichlet edge it loses its mean, as no
+ * closed region can grow. keepWallFaces keeps the faces with no coupling at their current
+ * velocity and counts them in the divergence, so a moving collider pushes the fluid; without
+ * it they end at zero.
+ **/
+struct Fluid2DProjectionSources {
+    const float* divergence = nullptr;
+    bool keepWallFaces = false;
+};
+
+/**
  * @brief Makes the grid's velocity divergence-free: solves for the pressure whose gradient
  * cancels the divergence, starting from the hierarchy's last pressure, then subtracts that
  * gradient from the face velocities. Faces that touch a solid cell, and the domain walls when
- * Closed, end at zero. Without convergence the last iterate is used and result says so.
+ * Closed, end at zero unless sources keeps them. Without convergence the last iterate is used and result says so.
  *
  * hierarchy must have been built for the grid's size, the same collision and params.boundary;
  * keeping it across steps reuses the previous pressure as the starting guess. Returns false
@@ -180,7 +193,8 @@ bool fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
                                  const Fluid2DPressureParams& params,
                                  RenderCancellation& cancel,
                                  int maxThreads,
-                                 Fluid2DPressureResult* result);
+                                 Fluid2DPressureResult* result,
+                                 const Fluid2DProjectionSources& sources = Fluid2DProjectionSources());
 
 /** @brief fluid2DProject() with a hierarchy built for this call from collision (may be null). */
 bool fluid2DProject(Fluid2DGrid* grid,

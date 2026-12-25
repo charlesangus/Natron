@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Filter/VectorBlur.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
+#include "Engine/Nodes/Fluid/Fluid2DShade.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/ColorWheel.h"
 #include "Engine/Nodes/Generator/Constant.h"
@@ -232,6 +233,7 @@ gpuCapableIds()
         PLUGINID_NATRON_APPENDCLIP,
         PLUGINID_NATRON_SLITSCAN,
         PLUGINID_NATRON_VECTORBLUR,
+        PLUGINID_NATRON_FLUID2DSHADE,
     };
 
     return ids;

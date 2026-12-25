@@ -42,6 +42,8 @@ Fluid2DGrid::Fluid2DGrid(int w,
     , height(std::max(0, h))
     , density(cellCount(), 0.f)
     , temperature(cellCount(), 0.f)
+    , fuel(cellCount(), 0.f)
+    , flame(cellCount(), 0.f)
     , u(uCount(), 0.f)
     , v(vCount(), 0.f)
 {
@@ -51,7 +53,8 @@ bool
 Fluid2DGrid::operator==(const Fluid2DGrid& other) const
 {
     return width == other.width && height == other.height && density == other.density
-        && temperature == other.temperature && u == other.u && v == other.v;
+        && temperature == other.temperature && fuel == other.fuel && flame == other.flame && u == other.u
+        && v == other.v;
 }
 
 RectI
@@ -60,7 +63,7 @@ fluid2DPackedBounds(int width,
                     int originX,
                     int originY)
 {
-    return RectI(originX, originY, originX + width + 1, originY + height + 1);
+    return RectI(originX, originY, originX + width + 1, originY + 2 * (height + 1));
 }
 
 ImagePtr
@@ -85,6 +88,14 @@ fluid2DPack(const Fluid2DGrid& grid,
             row[4 * i + 2] = (j < grid.height) ? grid.u[(std::size_t)j * grid.uStride() + i] : 0.f;
             row[4 * i + 3] = (i < grid.width) ? grid.v[(std::size_t)j * grid.vStride() + i] : 0.f;
         }
+        float* upper = (float*)access.pixelAt(originX, originY + grid.height + 1 + j);
+        for (int i = 0; i <= grid.width; ++i) {
+            const bool cell = (i < grid.width) && (j < grid.height);
+            upper[4 * i + 0] = cell ? grid.fuel[(std::size_t)j * grid.cellStride() + i] : 0.f;
+            upper[4 * i + 1] = cell ? grid.flame[(std::size_t)j * grid.cellStride() + i] : 0.f;
+            upper[4 * i + 2] = 0.f;
+            upper[4 * i + 3] = 0.f;
+        }
     }
 
     return image;
@@ -99,8 +110,8 @@ fluid2DUnpack(const Image& image,
     }
     const RectI bounds = image.getBounds();
     const int w = bounds.width() - 1;
-    const int h = bounds.height() - 1;
-    if ((w < 1) || (h < 1)) {
+    const int h = bounds.height() / 2 - 1;
+    if ((w < 1) || (h < 1) || (bounds.height() % 2 != 0)) {
         return false;
     }
     Fluid2DGrid out(w, h);
@@ -118,6 +129,13 @@ fluid2DUnpack(const Image& image,
                 }
                 if (i < w) {
                     out.v[(std::size_t)j * out.vStride() + i] = row[4 * i + 3];
+                }
+            }
+            if (j < h) {
+                const float* upper = (const float*)access.pixelAt(bounds.x1, bounds.y1 + h + 1 + j);
+                for (int i = 0; i < w; ++i) {
+                    out.fuel[(std::size_t)j * out.cellStride() + i] = upper[4 * i + 0];
+                    out.flame[(std::size_t)j * out.cellStride() + i] = upper[4 * i + 1];
                 }
             }
         }

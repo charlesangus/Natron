@@ -861,14 +861,17 @@ step(const Fluid2DPressureLevel& level,
     });
 }
 
-// rhs = -divergence of the velocity, faces with no coupling counting as zero.
+// rhs = the divergence wanted minus the velocity's, faces with no coupling counting as zero
+// unless they are kept.
 void
 computeDivergenceRhs(const Fluid2DGrid& grid,
                      const Fluid2DPressureLevel& level,
+                     const Fluid2DProjectionSources& sources,
                      float* rhs,
                      int maxThreads,
                      RenderCancellation& cancel)
 {
+    const bool keep = sources.keepWallFaces;
     const int w = grid.width;
     const int su = grid.uStride();
     const int sv = grid.vStride();
@@ -887,11 +890,12 @@ computeDivergenceRhs(const Fluid2DGrid& grid,
                 rhs[k] = 0.f;
                 continue;
             }
-            const float uL = (fx[i] > 0.f) ? u[i] : 0.f;
-            const float uR = (fx[i + 1] > 0.f) ? u[i + 1] : 0.f;
-            const float vb = (fyB[i] > 0.f) ? vB[i] : 0.f;
-            const float vt = (fyT[i] > 0.f) ? vT[i] : 0.f;
-            rhs[k] = (uL - uR) + (vb - vt);
+            const float uL = (keep || (fx[i] > 0.f)) ? u[i] : 0.f;
+            const float uR = (keep || (fx[i + 1] > 0.f)) ? u[i + 1] : 0.f;
+            const float vb = (keep || (fyB[i] > 0.f)) ? vB[i] : 0.f;
+            const float vt = (keep || (fyT[i] > 0.f)) ? vT[i] : 0.f;
+            const float b = (uL - uR) + (vb - vt);
+            rhs[k] = sources.divergence ? b + sources.divergence[k] : b;
         }
     });
 }
@@ -901,6 +905,7 @@ computeDivergenceRhs(const Fluid2DGrid& grid,
 void
 computeProjectedVelocity(const Fluid2DGrid& grid,
                          const Fluid2DPressureLevel& level,
+                         bool keepWallFaces,
                          const float* p,
                          std::vector<float>* newU,
                          std::vector<float>* newV,
@@ -918,7 +923,7 @@ computeProjectedVelocity(const Fluid2DGrid& grid,
             const std::size_t k = (std::size_t)j * su + i;
             const float c = fx[i];
             if (c == 0.f) {
-                (*newU)[k] = 0.f;
+                (*newU)[k] = keepWallFaces ? grid.u[k] : 0.f;
                 continue;
             }
             const float behind = (i > 0) ? row[i - 1] : 0.f;
@@ -935,7 +940,7 @@ computeProjectedVelocity(const Fluid2DGrid& grid,
             const std::size_t k = (std::size_t)j * sv + i;
             const float c = fy[i];
             if (c == 0.f) {
-                (*newV)[k] = 0.f;
+                (*newV)[k] = keepWallFaces ? grid.v[k] : 0.f;
                 continue;
             }
             const float behind = (j > 0) ? p[(std::size_t)(j - 1) * w + i] : 0.f;
@@ -1103,7 +1108,8 @@ fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
                             const Fluid2DPressureParams& params,
                             RenderCancellation& cancel,
                             int maxThreads,
-                            Fluid2DPressureResult* result)
+                            Fluid2DPressureResult* result,
+                            const Fluid2DProjectionSources& sources)
 {
     if ((grid->width <= 0) || (grid->height <= 0) || hierarchy->levels.empty()) {
         if (result) {
@@ -1117,7 +1123,7 @@ fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
         return false;
     }
     const Fluid2DPressureLevel& fine = hierarchy->levels.front();
-    computeDivergenceRhs(*grid, fine, hierarchy->rhs.data(), maxThreads, cancel);
+    computeDivergenceRhs(*grid, fine, sources, hierarchy->rhs.data(), maxThreads, cancel);
     if (cancel.check()) {
         return false;
     }
@@ -1127,7 +1133,7 @@ fluid2DProjectWithHierarchy(Fluid2DGrid* grid,
     }
     std::vector<float> newU(grid->uCount());
     std::vector<float> newV(grid->vCount());
-    computeProjectedVelocity(*grid, fine, hierarchy->pressure.data(), &newU, &newV, maxThreads, cancel);
+    computeProjectedVelocity(*grid, fine, sources.keepWallFaces, hierarchy->pressure.data(), &newU, &newV, maxThreads, cancel);
     if (cancel.check()) {
         return false;
     }

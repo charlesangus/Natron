@@ -525,6 +525,24 @@ temperatureToXyz(double tempK)
 }
 
 Vec3
+blackBodyXyz(double tempK)
+{
+    Vec3 xyz = { 0., 0., 0. };
+
+    if (!(tempK > 0.)) {
+        return xyz;
+    }
+    for (std::size_t i = 0; i < kCieObserverCount; ++i) {
+        const double P = spdBlackBody(kCieObserver[i].wavelength, tempK);
+        for (int c = 0; c < 3; ++c) {
+            xyz[c] += P * kCieObserver[i].xyz[c];
+        }
+    }
+
+    return xyz;
+}
+
+Vec3
 multipliersForTemperature(const CameraMatrices& matrices,
                           double tempK,
                           double tint)

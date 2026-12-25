@@ -29,6 +29,7 @@
 #include <chrono>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -140,6 +141,7 @@ SceneQueryPool::instance()
 SceneQueryPool::SceneQueryPool(std::size_t capacity)
     : _capacity(std::max<std::size_t>(1, capacity))
     , _numBuildsStarted(0)
+    , _numBuildsStopped(0)
     , _generation(0)
     , _shuttingDown(false)
 {
@@ -418,11 +420,24 @@ SceneQueryPool::runBuild(const std::shared_ptr<Build>& build)
 
             return _shuttingDown || ((build->generation != _generation) && (build->waiters == 0));
         };
-        if (!stage) {
-            stage = makeStage(build->loadSet);
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            hook = _buildSyncHook;
         }
-        valid = stage->isValid();
+        // Opening a stage reads layers, which a build stopped already has no use for.
+        if (stop()) {
+            stopped = true;
+        } else {
+            if (!stage) {
+                stage = makeStage(build->loadSet);
+            }
+            valid = stage->isValid();
+        }
         if (valid) {
+            if (hook) {
+                hook();
+            }
             stage->sync(build->payload, stop, &stopped);
             if (!stopped && !isSameLoadSet(getIncluded(stage->getAppliedLoadSet()), build->loadSet)) {
                 stage->applyLoadSet(build->loadSet, stop, &stopped);
@@ -442,8 +457,11 @@ SceneQueryPool::runBuild(const std::shared_ptr<Build>& build)
         std::lock_guard<std::mutex> lock(_mutex);
         build->done = true;
         _building.remove(build);
+        if (stopped && failure.empty()) {
+            ++_numBuildsStopped;
+        }
         if (!failure.empty() || !valid || stopped) {
-            build->errorMessage = !failure.empty() ? failure : (valid ? "The scene query pool is shutting down." : kStageError);
+            build->errorMessage = !failure.empty() ? failure : (stopped ? "The scene query pool is shutting down." : kStageError);
             dropped = std::move(stage);
         } else if (build->waiters > 0) {
             build->stage = std::move(stage);
@@ -466,6 +484,14 @@ SceneQueryPool::startWorker(const std::function<void()>& job)
 {
     std::lock_guard<std::mutex> lock(_workersMutex);
 
+    {
+        // Under _workersMutex: stopBuilds() holds it while it waits, so once it has returned no
+        // worker can start that it did not wait for.
+        std::lock_guard<std::mutex> poolLock(_mutex);
+        if (_shuttingDown) {
+            throw std::runtime_error("The scene query pool is shutting down.");
+        }
+    }
     for (std::list<Worker>::iterator it = _workers.begin(); it != _workers.end();) {
         if (it->done->load()) {
             it->thread.join();
@@ -559,6 +585,21 @@ SceneQueryPool::getNumBuilding() const
     std::lock_guard<std::mutex> lock(_mutex);
 
     return _building.size();
+}
+
+U64
+SceneQueryPool::getNumBuildsStopped() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _numBuildsStopped;
+}
+
+void
+SceneQueryPool::setBuildSyncHookForTests(const std::function<void()>& hook)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _buildSyncHook = hook;
 }
 
 namespace SceneCaches {

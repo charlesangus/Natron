@@ -171,6 +171,13 @@ public:
     // How many of those are not done yet.
     std::size_t getNumBuilding() const;
 
+    // How many of those a stop ended before they were done.
+    U64 getNumBuildsStopped() const;
+
+    // Called, if set, on a build's worker thread once its stage is made and just before it syncs
+    // it. Lets a test hold a build ahead of a stop checkpoint. Set it before the first borrow.
+    void setBuildSyncHookForTests(const std::function<void()>& hook);
+
 private:
     struct Build;
 
@@ -203,10 +210,12 @@ private:
     std::list<std::unique_ptr<SceneStage>> _idle;
     std::list<std::shared_ptr<Build>> _building;
     U64 _numBuildsStarted;
+    U64 _numBuildsStopped;
+    std::function<void()> _buildSyncHook;
     // Advanced by releaseIdle(): a build started under an older generation composes layers that were let go of.
     U64 _generation;
     bool _shuttingDown;
-    // Taken alone, never with _mutex held.
+    // Never taken with _mutex held.
     std::mutex _workersMutex;
     std::list<Worker> _workers;
 };

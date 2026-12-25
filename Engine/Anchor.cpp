@@ -29,13 +29,19 @@
 #include <ofxImageEffect.h>
 
 #include <regex>
+#include <string>
+#include <variant>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
+
+#include "Serialization/KnobSerialization.h"
+#include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -190,7 +196,8 @@ Anchor::initializeKnobs()
 }
 
 bool
-Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
+Anchor::isIdHeldByAnotherAnchor(const std::string& id,
+                                const NodePtr& ignored) const
 {
     const NodePtr self = getNode();
     const AppInstancePtr app = self->getApp();
@@ -201,7 +208,7 @@ Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
     }
     app->getProject()->getActiveNodesExpandGroups(&nodes);
     for (const NodePtr& node : nodes) {
-        if ((node == self) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        if ((node == self) || (node == ignored) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
             continue;
         }
         KnobStringPtr other = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kAnchorParamAnchorId));
@@ -215,19 +222,37 @@ Anchor::isIdHeldByAnotherAnchor(const std::string& id) const
 
 void
 Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
-                        const CreateNodeArgs& /*args*/)
+                        const CreateNodeArgs& args)
 {
-    // A load or a paste restores the saved ID before this runs. A pasted or duplicated copy shares
-    // it with the live anchor it was copied from and so takes a new one, while a project load, or a
-    // paste of an anchor that was cut, keeps it: the ID is unique among the project's live anchors.
+    // A load or a paste restores the saved ID before this runs. A copy asks for a new one, since
+    // the anchor it was copied from may come back through an undo; any other creation keeps the
+    // saved ID unless a live anchor holds it, as one does after a cut anchor was pasted once. The
+    // node this one replaces is about to be deactivated, so it does not count as holding the ID.
     KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
     const AppInstancePtr app = getNode()->getApp();
     const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+    const bool fresh = args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId);
+    const NodePtr replaced = args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode);
 
-    if (id && (id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue())))) {
+    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue(), replaced)))) {
         id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
     }
     adoptOrphanedLinks();
+}
+
+std::string
+Anchor::serializedId(const Serialization::NodeSerialization& serialization)
+{
+    for (const Serialization::KnobSerialization& knob : serialization.knobs) {
+        if ((knob.name != kAnchorParamAnchorId) || knob.dimensions.empty() || !knob.dimensions.front().value) {
+            continue;
+        }
+        const std::string* value = std::get_if<std::string>(&*knob.dimensions.front().value);
+
+        return value ? *value : std::string();
+    }
+
+    return std::string();
 }
 
 void
@@ -248,6 +273,8 @@ Anchor::adoptOrphanedLinks()
     }
 
     const std::string name = self->getLabel_mt_safe();
+    KnobStringPtr selfId = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    const std::string id = selfId ? selfId->getValue() : std::string();
     // The group is edited while it is walked, so the walk is over a copy.
     const NodesList nodes = group->getNodes();
 
@@ -256,7 +283,10 @@ Anchor::adoptOrphanedLinks()
             continue;
         }
         KnobStringPtr linkName = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kLinkParamAnchorName));
-        if (!linkName || (linkName->getValue() != name)) {
+        KnobStringPtr linkId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
+        // A cut anchor pasted back may land under another name, and its links know it by ID.
+        const bool sameId = !id.empty() && linkId && (linkId->getValue() == id);
+        if (!sameId && (!linkName || (linkName->getValue() != name))) {
             continue;
         }
         group->connectNodes(0, self, candidate);

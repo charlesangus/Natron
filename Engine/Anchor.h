@@ -31,6 +31,8 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/NoOpBase.h"
 
+#include "Serialization/SerializationFwd.h"
+
 #define kAnchorParamAnchorId "anchorId"
 #define kLinkParamAnchorName "anchorName"
 
@@ -89,12 +91,17 @@ public:
      **/
     static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The anchor ID saved in serialization, or empty when it holds none.
+     **/
+    static std::string serializedId(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
 private:
     void adoptOrphanedLinks();
-    bool isIdHeldByAnotherAnchor(const std::string& id) const WARN_UNUSED_RETURN;
+    bool isIdHeldByAnotherAnchor(const std::string& id, const NodePtr& ignored) const WARN_UNUSED_RETURN;
 };
 
 NATRON_NAMESPACE_EXIT

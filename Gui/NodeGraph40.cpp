@@ -42,6 +42,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
@@ -154,6 +155,8 @@ putOnSystemClipboard(const NodeClipBoard& cb)
         Serialization::ClipboardSerialization serialization;
         serialization.nodes = cb.nodes;
         serialization.sourceProject = cb.sourceProject;
+        serialization.sourceGroup = cb.sourceGroup;
+        serialization.cut = cb.cut;
         text = Serialization::encodeClipboardYaml(serialization);
     } catch (const std::exception& e) {
         Notifications::error(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
@@ -196,6 +199,7 @@ NodeGraph::cutSelectedNodes()
     }
     NodeClipBoard& cb = appPTR->getNodeClipBoard();
     _imp->copyNodesInternal(_imp->_selection, cb);
+    cb.cut = true;
     if (!putOnSystemClipboard(cb)) {
         return;
     }
@@ -370,6 +374,43 @@ decodeClipboardNodes(const std::string& text,
     clipboard->nodes = serialization.nodes;
     clipboard->sourceNodes.assign(serialization.nodes.size(), NodePtr());
     clipboard->sourceProject = serialization.sourceProject;
+    clipboard->sourceGroup = serialization.sourceGroup;
+    clipboard->cut = serialization.cut;
+
+    return true;
+}
+
+static bool
+isCopyOfAnchorsOnly(const NodeClipBoard& clipboard)
+{
+    if (clipboard.cut || clipboard.nodes.empty()) {
+        return false;
+    }
+    for (std::list<Serialization::NodeSerializationPtr>::const_iterator it = clipboard.nodes.begin(); it != clipboard.nodes.end(); ++it) {
+        if (!*it || ((*it)->pluginID != PLUGINID_NATRON_ANCHOR)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Pasting copied anchors on their own makes links to them rather than second anchors, as one undo
+// step. Returns false, doing nothing, for any other clipboard.
+static bool
+pasteAsLinksIfAnchorsOnly(NodeGraph* graph,
+                          NodeGraphPrivate* imp,
+                          const NodeClipBoard& clipboard,
+                          const QPointF& pos)
+{
+    if (!isCopyOfAnchorsOnly(clipboard)) {
+        return false;
+    }
+    NodesGuiList links;
+    imp->pasteAnchorsAsLinks(clipboard, pos, &links);
+    if (!links.empty()) {
+        graph->pushUndoCommand(new AddMultipleNodesCommand(graph, links), links);
+    }
 
     return true;
 }
@@ -393,6 +434,9 @@ NodeGraph::pasteNodeClipBoards(const QPointF& pos)
     NodeClipBoard& cb = appPTR->getNodeClipBoard();
     if (!decodeClipboardNodes(data.toStdString(), &cb)) {
         return false;
+    }
+    if (pasteAsLinksIfAnchorsOnly(this, _imp.get(), cb, pos)) {
+        return true;
     }
 
     const NodesGuiList selectionBeforePaste = _imp->_selection;
@@ -438,6 +482,9 @@ NodeGraph::duplicateSelectedNodes(const QPointF& pos)
     ///Don't use the member clipboard as the user might have something copied
     NodeClipBoard tmpClipboard;
     _imp->copyNodesInternal(_imp->_selection, tmpClipboard);
+    if (pasteAsLinksIfAnchorsOnly(this, _imp.get(), tmpClipboard, pos)) {
+        return;
+    }
     std::list<std::pair<std::string, NodeGuiPtr> > newNodes;
     _imp->pasteNodesInternal(tmpClipboard, pos, true, &newNodes);
 }
@@ -526,7 +573,8 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
             Serialization::NodeSerializationPtr internalSerialization = std::make_shared<Serialization::NodeSerialization>();
             sourceNode->toSerialization(internalSerialization.get());
             NodeGuiPtr copy = _imp->pasteNode(internalSerialization, sourceNode, offset,
-                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping);
+                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping,
+                                              NodeGraphPrivate::ePasteAnchorIdsFresh);
             if (!copy) {
                 continue;
             }

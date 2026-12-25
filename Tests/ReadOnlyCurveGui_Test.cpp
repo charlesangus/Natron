@@ -446,6 +446,42 @@ TEST_F(ReadOnlyCurveGui, CenterOnDrivenCurveFitsTheDrivenPlotAndKeys)
     expectFramed(RectD(0., 0., 20., 5.), _widget->getViewportRect());
 }
 
+TEST_F(ReadOnlyCurveGui, CenterOnLeavesTheOriginOutOfKeysAwayFromIt)
+{
+    CurveGuiPtr knobCurve = addKnobCurve();
+    ASSERT_TRUE(knobCurve != nullptr);
+    CurvePtr curve = knobCurve->getInternalCurve();
+    ASSERT_TRUE(curve != nullptr);
+    curve->clearKeyFrames();
+    curve->addKeyFrame(KeyFrame(1., 10., 0., 0., eKeyframeTypeLinear));
+    curve->addKeyFrame(KeyFrame(25., -10., 0., 0., eKeyframeTypeLinear));
+
+    _widget->centerOn({ knobCurve }, false);
+    expectFramed(RectD(1., -10., 25., 10.), _widget->getViewportRect());
+
+    std::shared_ptr<CurveNetSampleSet> set = std::make_shared<CurveNetSampleSet>();
+    CurveNetDescription description;
+    description.name = "driver";
+    description.startFrame = 1.;
+    description.samples.assign(25, 300.);
+    description.samples.front() = -600.;
+    description.samples[19] = 600.;
+    std::string error;
+    ASSERT_TRUE(set->addCurve(std::move(description), &error));
+    ASSERT_TRUE(_knob->setValueOverride(0, std::make_shared<const SampledOverride>(set)));
+
+    _widget->centerOn({ knobCurve }, false);
+    expectFramed(RectD(1., -600., 25., 600.), _widget->getViewportRect());
+    _widget->frameAll();
+    expectFramed(RectD(1., -600., 25., 600.), _widget->getViewportRect());
+
+    ASSERT_TRUE(_knob->setValueOverride(0, KnobValueOverridePtr()));
+    curve->clearKeyFrames();
+    curve->addKeyFrame(KeyFrame(12., 4., 0., 0., eKeyframeTypeLinear));
+    _widget->centerOn({ knobCurve }, false);
+    expectFramed(RectD(11.5, 3.5, 12.5, 4.5), _widget->getViewportRect());
+}
+
 TEST_F(ReadOnlyCurveGui, DrivenCurveJoinsItsKeysWithItsOwnValues)
 {
     CurveGuiPtr knobCurve = addKnobCurve();

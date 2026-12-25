@@ -439,6 +439,8 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
     // If no range, center them using the bounding box of keyframes
     
     bool doCenter = false;
+    // A default RectD is the origin, which merge() would keep in the extent, so the first bounds
+    // replace it rather than merge into it.
     RectD ret;
     bool hasPlotBounds = false;
     RectD plotBounds;
@@ -458,7 +460,6 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
         if (keys.empty()) {
             continue;
         }
-        doCenter = true;
         double xmin = keys.begin()->getTime();
         double xmax = keys.rbegin()->getTime();
         double ymin = std::numeric_limits<int>::max();
@@ -473,7 +474,12 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 ymax = value;
             }
         }
-        ret.merge(xmin, ymin, xmax, ymax);
+        if (doCenter) {
+            ret.merge(xmin, ymin, xmax, ymax);
+        } else {
+            ret = RectD(xmin, ymin, xmax, ymax);
+            doCenter = true;
+        }
     }
     if (hasPlotBounds) {
         if (doCenter) {
@@ -482,7 +488,9 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
             ret = plotBounds;
         }
         doCenter = true;
-        // A constant plot or a single sample has no extent of its own to fill the view with.
+    }
+    if (doCenter) {
+        // A constant curve, a single key or a single sample has no extent of its own to fill the view with.
         if (ret.width() <= 0) {
             ret.set_left(ret.left() - 0.5);
             ret.set_right(ret.right() + 0.5);

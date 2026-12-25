@@ -26,15 +26,19 @@
 #include "ModelKnob.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <stdexcept>
 #include <utility>
 
 #include <QObject>
 #include <QString>
 
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
@@ -89,6 +93,12 @@ ModelKnob::connectDownloader()
                          onModelsChanged(modelIdString);
                          if (!ok && (modelIdString == modelId())) {
                              postError(failure);
+                         }
+                     });
+    QObject::connect(_downloader, &ModelDownloader::started, _context.get(),
+                     [this](const QString& id) {
+                         if (id.toStdString() == modelId()) {
+                             updateDownloadKnob();
                          }
                      });
     QObject::connect(_downloader, &ModelDownloader::removed, _context.get(),
@@ -162,6 +172,7 @@ ModelKnob::make(EffectInstance* effect,
     download->setHintToolTip(std::string("Downloads the selected model, after showing its licences."));
     page->addKnob(download);
     helper->_download = download;
+    helper->updateDownloadKnob();
 
     return helper;
 }
@@ -259,6 +270,7 @@ ModelKnob::onEffectCreated(const CreateNodeArgs& args)
     if (model && picked && (picked->id != modelId())) {
         model->setValueFromID(picked->id, 0);
     }
+    updateDownloadKnob();
 }
 
 std::optional<ModelKnob::Resolved>
@@ -288,11 +300,15 @@ ModelKnob::resolve(std::string* error)
     }
 
     const std::string id = modelId();
+    std::optional<Resolved> cached;
     {
         QMutexLocker locker(&_mutex);
-        if (_resolved && (_resolved->entry->id == id)) {
-            return _resolved;
-        }
+        cached = _resolved;
+    }
+    // The format follows the AI Device and the GPU Natron computes on, which change without the
+    // model changing.
+    if (cached && (cached->entry->id == id) && (cached->format == InferenceSession::formatFor(*cached->entry))) {
+        return cached;
     }
     if (id.empty()) {
         *error = "No model is selected.";
@@ -328,10 +344,12 @@ ModelKnob::resolve(std::string* error)
     }
     Resolved fresh;
     fresh.entry = resolution.entry;
+    fresh.format = resolution.format;
+    fresh.package = resolution.package;
     fresh.directory = resolution.directory;
     fresh.files = resolution.files;
     try {
-        fresh.config = readModelConfig(resolution.directory, resolution.entry->files.empty() ? std::string() : resolution.entry->files.front());
+        fresh.config = readModelConfig(resolution.directory, resolution.package->files.front());
     } catch (const std::exception& e) {
         *error = "The model " + id + " is installed but its config.json cannot be read: " + e.what();
 
@@ -343,6 +361,44 @@ ModelKnob::resolve(std::string* error)
     return fresh;
 }
 
+void
+ModelKnob::appendHash(ContentHasher& h)
+{
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    const AiModelEntry* entry = (settings && settings->isAiEnabled()) ? _downloader->registry()->find(modelId()) : nullptr;
+    // Hashes are read on the main thread, which must not wait for ncnn's Vulkan instance to pick
+    // the format. Until it is listed the hash stands for the model under these options, and every
+    // hash is invalidated once the format is known.
+    if (entry && !InferenceSession::formatForWithoutWaiting(*entry)) {
+        const AiSessionOptions options = InferenceSession::formatChoiceOptions();
+        h.appendString("pending");
+        h.appendString(entry->id);
+        h.appendI64((std::int64_t)options.device);
+        h.appendI64((std::int64_t)options.gpuIndex);
+        h.appendString(options.gpuUuid);
+
+        return;
+    }
+    std::string ignored;
+    const std::optional<Resolved> resolved = resolve(&ignored);
+    if (!resolved || resolved->files.empty()) {
+        h.appendString(std::string());
+
+        return;
+    }
+    // The resolution is cached per model id, so the file itself is what shows a reinstall.
+    const std::string& path = resolved->files.front();
+    std::error_code sizeError;
+    std::error_code timeError;
+    const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
+    const auto mtime = std::filesystem::last_write_time(path, timeError);
+    h.appendString(std::string(aiModelFormatName(resolved->format)));
+    h.appendString(path);
+    h.appendString(resolved->package->sha256);
+    h.appendU64(sizeError ? 0 : (U64)size);
+    h.appendI64(timeError ? 0 : (std::int64_t)mtime.time_since_epoch().count());
+}
+
 bool
 ModelKnob::knobChanged(KnobI* k)
 {
@@ -350,6 +406,8 @@ ModelKnob::knobChanged(KnobI* k)
     KnobChoicePtr model = _model.lock();
 
     if (model && (k == model.get())) {
+        updateDownloadKnob();
+
         return true;
     }
     if (!download || (k != download.get())) {
@@ -357,17 +415,18 @@ ModelKnob::knobChanged(KnobI* k)
     }
 
     const std::string id = modelId();
-    const AiModelResolution resolution = _downloader->registry()->resolve(id);
-    if (resolution.status == AiModelStatus::eUnknown) {
+    const AiModelStatus status = _downloader->registry()->status(id);
+    const AiModelEntry* entry = _downloader->registry()->find(id);
+    if ((status == AiModelStatus::eUnknown) || !entry) {
         postError("unknown model `" + id + "`: this version of Natron does not list it.");
 
         return true;
     }
-    if ((resolution.status == AiModelStatus::eInstalled) || _downloader->isDownloading(id)) {
+    if ((status == AiModelStatus::eInstalled) || _downloader->isDownloading(id)) {
         return true;
     }
     const AppInstancePtr app = _effect->getApp();
-    if (app && (app->questionDialog("Download Model", licenceNotice(*resolution.entry), true, StandardButtons(eStandardButtonYes | eStandardButtonNo), eStandardButtonNo) != eStandardButtonYes)) {
+    if (app && (app->questionDialog("Download Model", licenceNotice(*entry), true, StandardButtons(eStandardButtonYes | eStandardButtonNo), eStandardButtonNo) != eStandardButtonYes)) {
         return true;
     }
     {
@@ -426,14 +485,31 @@ ModelKnob::refreshEntries()
     std::vector<ChoiceOption> options;
     for (AiModelTask task : _tasks) {
         for (const std::string& id : registry.byTask(task)) {
-            const AiModelResolution resolution = registry.resolve(id);
-            const bool installed = (resolution.status == AiModelStatus::eInstalled);
+            const AiModelEntry* entry = registry.find(id);
+            if (!entry) {
+                continue;
+            }
+            const bool installed = (registry.status(id) == AiModelStatus::eInstalled);
             options.emplace_back(id,
-                                 resolution.entry->name + (installed ? std::string() : std::string(" (not installed)")),
-                                 resolution.entry->id);
+                                 entry->name + (installed ? std::string() : std::string(" (not installed)")),
+                                 entry->id);
         }
     }
     model->populateChoices(options);
+    updateDownloadKnob();
+}
+
+void
+ModelKnob::updateDownloadKnob()
+{
+    KnobButtonPtr download = _download.lock();
+
+    if (!download || !_activated) {
+        return;
+    }
+    const std::string id = modelId();
+    const bool installed = (_downloader->registry()->status(id) == AiModelStatus::eInstalled);
+    download->setAllDimensionsEnabled(!installed && !_downloader->isDownloading(id));
 }
 
 void

@@ -259,3 +259,148 @@ TEST(GeoUVEditOps, ChainCornersTakeTheSelectedPointsAndTheirCoincidentCorners)
     }
     EXPECT_EQ(2u, perPoint[1].size());
 }
+
+TEST(GeoUVEditOps, SnapLandsOnTheGrid)
+{
+    GeoUVSnapSettings settings;
+    settings.grid = true;
+    settings.gridSpacing = 0.25;
+    const GeoUVSnapResult r = geoSnapUV({ 0.3, 0.6 }, settings);
+    EXPECT_DOUBLE_EQ(0.25, r.uv[0]);
+    EXPECT_DOUBLE_EQ(0.5, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapGrid, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapGrid, r.targets[1]);
+
+    const GeoUVSnapResult negative = geoSnapUV({ -0.9, 1.4 }, settings);
+    EXPECT_DOUBLE_EQ(-1., negative.uv[0]);
+    EXPECT_DOUBLE_EQ(1.5, negative.uv[1]);
+}
+
+TEST(GeoUVEditOps, SnapKeepsTheAxisNotAskedFor)
+{
+    GeoUVSnapSettings settings;
+    settings.grid = true;
+    settings.gridSpacing = 0.25;
+    const GeoUVSnapResult r = geoSnapUV({ 0.3, 0.6 }, settings, nullptr, true, false);
+    EXPECT_DOUBLE_EQ(0.25, r.uv[0]);
+    EXPECT_DOUBLE_EQ(0.6, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapNone, r.targets[1]);
+}
+
+TEST(GeoUVEditOps, SnapWithNothingOnLeavesTheUV)
+{
+    GeoUVSnapSettings settings;
+    settings.gridSpacing = 0.25;
+    const GeoUVSnapResult r = geoSnapUV({ 0.3, 0.6 }, settings);
+    EXPECT_DOUBLE_EQ(0.3, r.uv[0]);
+    EXPECT_DOUBLE_EQ(0.6, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapNone, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapNone, r.targets[1]);
+}
+
+TEST(GeoUVEditOps, SnapLandsOnTexturePixelCorners)
+{
+    GeoUVSnapSettings settings;
+    settings.pixel = true;
+    settings.pixelWidth = 4;
+    settings.pixelHeight = 8;
+    settings.gridSpacing = 0.5;
+    const GeoUVSnapResult r = geoSnapUV({ 0.3, 1.3 }, settings);
+    EXPECT_DOUBLE_EQ(0.25, r.uv[0]);
+    EXPECT_DOUBLE_EQ(1.25, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapPixel, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapPixel, r.targets[1]);
+}
+
+TEST(GeoUVEditOps, PixelSnapWithoutAResolutionFallsBackToTheGrid)
+{
+    GeoUVSnapSettings settings;
+    settings.pixel = true;
+    settings.gridSpacing = 0.2;
+    const GeoUVSnapResult r = geoSnapUV({ 0.33, 0.47 }, settings);
+    EXPECT_NEAR(0.4, r.uv[0], 1e-12);
+    EXPECT_NEAR(0.4, r.uv[1], 1e-12);
+    EXPECT_EQ(eGeoUVSnapGrid, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapGrid, r.targets[1]);
+
+    settings.pixelWidth = 16;
+    const GeoUVSnapResult halfSet = geoSnapUV({ 0.33, 0.47 }, settings);
+    EXPECT_EQ(eGeoUVSnapGrid, halfSet.targets[0]);
+}
+
+TEST(GeoUVEditOps, SnapLandsOnATileEdgeWithinTheTolerance)
+{
+    GeoUVSnapSettings settings;
+    settings.tileEdge = true;
+    settings.tolerance = 0.05;
+    const GeoUVSnapResult r = geoSnapUV({ 1.03, 0.5 }, settings);
+    EXPECT_DOUBLE_EQ(1., r.uv[0]);
+    EXPECT_DOUBLE_EQ(0.5, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapTileEdge, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapNone, r.targets[1]);
+
+    const GeoUVSnapResult corner = geoSnapUV({ 1.98, 3.04 }, settings);
+    EXPECT_DOUBLE_EQ(2., corner.uv[0]);
+    EXPECT_DOUBLE_EQ(3., corner.uv[1]);
+}
+
+TEST(GeoUVEditOps, SnapTakesTheNearestTarget)
+{
+    GeoUVSnapSettings settings;
+    settings.grid = true;
+    settings.gridSpacing = 0.3;
+    settings.tileEdge = true;
+    settings.tolerance = 0.1;
+    // The grid line at 0.9 is nearer than the tile edge at 1.
+    const GeoUVSnapResult r = geoSnapUV({ 0.92, 0.98 }, settings);
+    EXPECT_NEAR(0.9, r.uv[0], 1e-12);
+    EXPECT_EQ(eGeoUVSnapGrid, r.targets[0]);
+    EXPECT_DOUBLE_EQ(1., r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapTileEdge, r.targets[1]);
+}
+
+TEST(GeoUVEditOps, SnapLandsOnTheNearestPointAndItWinsOverTheGrid)
+{
+    const GeoUVSnapPoints points({ { 0.31, 0.62 }, { 0.36, 0.6 }, { 5., 5. } }, 0.05);
+    GeoUVSnapSettings settings;
+    settings.point = true;
+    settings.grid = true;
+    settings.gridSpacing = 0.25;
+    settings.tolerance = 0.05;
+    const GeoUVSnapResult r = geoSnapUV({ 0.3, 0.6 }, settings, &points);
+    EXPECT_DOUBLE_EQ(0.31, r.uv[0]);
+    EXPECT_DOUBLE_EQ(0.62, r.uv[1]);
+    EXPECT_EQ(eGeoUVSnapPoint, r.targets[0]);
+    EXPECT_EQ(eGeoUVSnapPoint, r.targets[1]);
+
+    const GeoUVSnapResult far = geoSnapUV({ 0.7, 0.1 }, settings, &points);
+    EXPECT_DOUBLE_EQ(0.75, far.uv[0]);
+    EXPECT_EQ(eGeoUVSnapGrid, far.targets[0]);
+
+    const GeoUVSnapResult axis = geoSnapUV({ 0.3, 0.6 }, settings, &points, false, true);
+    EXPECT_DOUBLE_EQ(0.3, axis.uv[0]);
+    EXPECT_DOUBLE_EQ(0.62, axis.uv[1]);
+}
+
+TEST(GeoUVEditOps, SnapPointsFindTheNearestAcrossCells)
+{
+    std::vector<std::array<double, 2>> grid;
+    for (int i = 0; i < 100; ++i) {
+        for (int j = 0; j < 100; ++j) {
+            grid.push_back({ i * 0.01, j * 0.01 });
+        }
+    }
+    const GeoUVSnapPoints points(grid, 0.004);
+    std::array<double, 2> found { 0., 0. };
+    ASSERT_TRUE(points.nearest({ 0.5049, 0.2951 }, 0.008, &found));
+    EXPECT_NEAR(0.5, found[0], 1e-12);
+    EXPECT_NEAR(0.3, found[1], 1e-12);
+    EXPECT_FALSE(points.nearest({ 2., 2. }, 0.008, &found));
+    // A distance spanning more cells than there are points reads them all.
+    ASSERT_TRUE(points.nearest({ -3., -3. }, 10., &found));
+    EXPECT_DOUBLE_EQ(0., found[0]);
+    EXPECT_DOUBLE_EQ(0., found[1]);
+
+    const GeoUVSnapPoints none;
+    EXPECT_FALSE(none.nearest({ 0., 0. }, 1., &found));
+}

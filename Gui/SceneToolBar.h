@@ -37,6 +37,7 @@
 
 class QButtonGroup;
 class QDoubleSpinBox;
+class QSpinBox;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
@@ -48,7 +49,7 @@ class SceneViewport;
  * and pivot menus, the geometry pick modes, snapping, then the UV view's align and straighten menus and display options. The node handle tool shows the handle the node being edited offers
  * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The snap button
  * turns snapping on and off; its menu, shown on a right-click or a held press, picks the mode and
- * sets the increments.
+ * sets the increments, or in the UV view the UV snap targets, the grid spacing and the pixel resolution.
  **/
 class SceneToolBar
     : public QWidget {
@@ -97,6 +98,10 @@ private:
     QToolButton* _uvStraighten = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
+    // The UV view's grid spacing and pixel resolution in the snap menu.
+    QDoubleSpinBox* _snapUVGridSpacing = nullptr;
+    QSpinBox* _snapUVPixelWidth = nullptr;
+    QSpinBox* _snapUVPixelHeight = nullptr;
     std::vector<QToolButton*> _menuButtons;
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;

@@ -78,6 +78,7 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class MtlxColour;
+struct GeoUVSnapSettings;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -2233,6 +2234,8 @@ public:
     QAction* getShowGridAction() const;
     // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
     const QList<QAction*>& getSnapActions() const;
+    // The UV view's snap targets Grid, Pixel, Tile Edge and UV Point, named snapUVGrid, snapUVPixel, snapUVTileEdge and snapUVPoint.
+    const QList<QAction*>& getUVSnapActions() const;
     // UV Align U Min, U Max, U Centre, V Min, V Max and V Centre, named after their shortcut ids.
     const QList<QAction*>& getUVAlignActions() const;
     // UV Straighten, keeping the spacing, and UV Straighten Evenly.
@@ -2243,10 +2246,24 @@ public:
      * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
      * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
      **/
-    void setSnap(bool snap);
+    Q_INVOKABLE void setSnap(bool snap);
     void setSnapMode(int mode);
     bool isSnapping() const;
     void setSnapHeld(bool held);
+
+    /**
+     * @brief What drags in UV mode snap to while snapping is on, as the Viewer 3D UV Snap
+     * preferences. A move snaps the handle's pivot; a turn or scale snaps the selected uv that
+     * lies farthest from the pivot, and the whole selection follows it. @p target is "grid",
+     * "pixel", "tileEdge" or "point"; setUVSnapTarget() is false, changing nothing, for any other.
+     * A pixel resolution of 0 by 0 takes the UV view's texture. natronSceneUVSnapTargets,
+     * natronSceneUVSnapGridSpacing and natronSceneUVSnapPixelResolution, the resolution pixel
+     * snapping uses or empty when it falls back to the grid, hold the state; natronSceneUVSnapped
+     * says what the latest drag move landed on.
+     **/
+    Q_INVOKABLE bool setUVSnapTarget(const QString& target, bool on);
+    Q_INVOKABLE void setUVSnapGridSpacing(double spacing);
+    Q_INVOKABLE void setUVSnapPixelResolution(int width, int height);
 
     // Gives the shared actions the keys bound to them now, for a menu about to show them.
     void refreshActionShortcuts();
@@ -2944,8 +2961,12 @@ private:
      **/
     void publishTransformState();
 
-    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();
+    // The UV snap preferences, with the pixel resolution in effect and the tolerance at the current zoom.
+    GeoUVSnapSettings uvSnapSettings() const;
+    // Rounds the UV handle drag's change so its reference point lands on a snap target.
+    void snapUVHandleChange(double* change, double* second);
 
     // Forgets the mouse gesture under way.
     void clearGesture();

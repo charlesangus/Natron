@@ -34,6 +34,7 @@
 #include <QFrame>
 #include <QMenu>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -371,7 +372,8 @@ SceneToolBar::makeSnapButton()
     SceneBar::setShortcutTip(_snap, kShortcutGroupViewer3D, kShortcutIDActionViewer3DSnapHold, SceneBar::tipWithShortcut(tr("Snapping: handle drags move onto the grid shown, or go in whole "
                                                                                                                             "increments, as its menu says. Ctrl snaps a drag to increments; "
                                                                                                                             "holding the key below snaps the other way while it is down. "
-                                                                                                                            "Right-click or hold for the mode and the increments.")));
+                                                                                                                            "In the UV view, drags snap to the uv grid, texture pixels, tile edges or other uvs instead. "
+                                                                                                                            "Right-click or hold for the mode and the increments, or in the UV view the targets.")));
     QObject::connect(_snap, &QToolButton::clicked, this, [this](bool on) {
         if (_viewport) {
             _viewport->setSnap(on);
@@ -430,8 +432,68 @@ SceneToolBar::makeSnapButton()
     QWidgetAction* stepsAction = new QWidgetAction(_snap);
     stepsAction->setDefaultWidget(steps);
 
-    QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, stepsAction]() {
+    QWidget* uvFields = new QWidget(_snap);
+    QFormLayout* uvForm = new QFormLayout(uvFields);
+    _snapUVGridSpacing = new QDoubleSpinBox(uvFields);
+    _snapUVGridSpacing->setObjectName(QString::fromUtf8("snapUVGridSpacing"));
+    _snapUVGridSpacing->setRange(0.000001, 1e3);
+    _snapUVGridSpacing->setDecimals(4);
+    _snapUVGridSpacing->setSingleStep(0.0625);
+    _snapUVGridSpacing->setKeyboardTracking(false);
+    _snapUVGridSpacing->setToolTip(tr("Grid Spacing: the spacing, in uv units, of the grid drags snap to."));
+    uvForm->addRow(tr("Grid Spacing"), _snapUVGridSpacing);
+    QObject::connect(_snapUVGridSpacing, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (_viewport) {
+            _viewport->setUVSnapGridSpacing(value);
+        }
+    });
+    const struct
+    {
+        QSpinBox** box;
+        const char* name;
+        QString label;
+    } pixelFields[] = {
+        { &_snapUVPixelWidth, "snapUVPixelWidth", tr("Pixel Width") },
+        { &_snapUVPixelHeight, "snapUVPixelHeight", tr("Pixel Height") },
+    };
+    for (const auto& field : pixelFields) {
+        QSpinBox* box = new QSpinBox(uvFields);
+        box->setObjectName(QString::fromUtf8(field.name));
+        box->setRange(0, 1 << 20);
+        box->setKeyboardTracking(false);
+        box->setToolTip(tr("Pixel Width and Pixel Height: the texture resolution Pixel snapping lands on the pixel corners of. "
+                           "0 by 0 takes the image the UV view shows; with no image either, Pixel snaps to the grid."));
+        *field.box = box;
+        uvForm->addRow(field.label, box);
+        QObject::connect(box, &QSpinBox::valueChanged, this, [this]() {
+            if (_viewport) {
+                _viewport->setUVSnapPixelResolution(_snapUVPixelWidth->value(), _snapUVPixelHeight->value());
+            }
+        });
+    }
+    QWidgetAction* uvFieldsAction = new QWidgetAction(_snap);
+    uvFieldsAction->setDefaultWidget(uvFields);
+
+    QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, stepsAction, uvFieldsAction]() {
         menu->clear();
+        if (_viewport && _viewport->isUVMode()) {
+            const QList<QAction*>& actions = _viewport->getSnapActions();
+            menu->addActions(actions.mid(0, 1));
+            menu->addSeparator();
+            menu->addActions(_viewport->getUVSnapActions());
+            menu->addSeparator();
+            if (SettingsPtr settings = appPTR->getCurrentSettings()) {
+                const QSignalBlocker spacingBlocker(_snapUVGridSpacing);
+                _snapUVGridSpacing->setValue(settings->getViewer3DUVSnapGridSpacing());
+                const QSignalBlocker widthBlocker(_snapUVPixelWidth);
+                _snapUVPixelWidth->setValue(settings->getViewer3DUVSnapPixelWidth());
+                const QSignalBlocker heightBlocker(_snapUVPixelHeight);
+                _snapUVPixelHeight->setValue(settings->getViewer3DUVSnapPixelHeight());
+            }
+            menu->addAction(uvFieldsAction);
+
+            return;
+        }
         if (_viewport) {
             const QList<QAction*>& actions = _viewport->getSnapActions();
             menu->addActions(actions.mid(0, 1));

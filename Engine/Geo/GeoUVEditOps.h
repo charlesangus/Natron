@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoGroup.h"
@@ -102,6 +105,82 @@ std::vector<std::vector<GeoUVCornerValue>> geoUVChainCorners(const GeoUVPicker& 
  **/
 std::vector<GeoUVCornerValue> geoStraightenUV(std::span<const std::vector<GeoUVCornerValue>> chainCorners,
                                               bool distributeEvenly);
+
+/** @brief What a snapped coordinate landed on; eGeoUVSnapNone when it stayed free. */
+enum GeoUVSnapTargetEnum {
+    eGeoUVSnapNone = 0,
+    eGeoUVSnapGrid,
+    eGeoUVSnapPixel,
+    eGeoUVSnapTileEdge,
+    eGeoUVSnapPoint,
+};
+
+/**
+ * @brief The targets a uv snaps to. The grid and the pixels are lattices that always take a
+ * coordinate; tile edges and points take it only within @p tolerance, in uv units. Pixel snapping
+ * uses the corners of a pixelWidth by pixelHeight texture on each tile; without a resolution it
+ * snaps to the grid instead. A grid spacing that is not positive leaves the grid off.
+ **/
+struct GeoUVSnapSettings {
+    bool grid = false;
+    double gridSpacing = 0.;
+    bool pixel = false;
+    int pixelWidth = 0;
+    int pixelHeight = 0;
+    bool tileEdge = false;
+    bool point = false;
+    double tolerance = 0.;
+};
+
+/**
+ * @brief The uvs a drag may snap to, bucketed on a uniform grid once so that each query reads
+ * only the cells within its distance, however many points there are.
+ **/
+class GeoUVSnapPoints {
+public:
+    GeoUVSnapPoints() = default;
+    // @p cellSize, in uv units, is best near the tolerance queries use; one not positive is taken from the points' extent.
+    GeoUVSnapPoints(std::vector<std::array<double, 2>> points,
+                    double cellSize);
+
+    bool empty() const
+    {
+        return _points.empty();
+    }
+
+    // The point nearest @p uv within @p maxDistance, into @p found; false when there is none.
+    bool nearest(const std::array<double, 2>& uv,
+                 double maxDistance,
+                 std::array<double, 2>* found) const;
+
+private:
+    std::uint64_t cellKey(std::int64_t x,
+                          std::int64_t y) const;
+    std::int64_t cellOf(double coordinate) const;
+
+    std::vector<std::array<double, 2>> _points;
+    // (cell key, point index), sorted by key.
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> _cells;
+    double _cellSize = 1.;
+};
+
+struct GeoUVSnapResult {
+    std::array<double, 2> uv { 0., 0. };
+    // What u and v landed on.
+    std::array<GeoUVSnapTargetEnum, 2> targets { eGeoUVSnapNone, eGeoUVSnapNone };
+};
+
+/**
+ * @brief @p uv snapped as @p settings says. A point of @p points within the tolerance wins and
+ * sets both coordinates; otherwise each coordinate takes the nearest of the lattices on and of a
+ * tile edge within the tolerance. Only the coordinates @p snapU and @p snapV ask for change, so a
+ * drag along one axis keeps the other.
+ **/
+GeoUVSnapResult geoSnapUV(const std::array<double, 2>& uv,
+                          const GeoUVSnapSettings& settings,
+                          const GeoUVSnapPoints* points = nullptr,
+                          bool snapU = true,
+                          bool snapV = true);
 
 NATRON_NAMESPACE_EXIT
 

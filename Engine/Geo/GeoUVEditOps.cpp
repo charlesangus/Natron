@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 
 NATRON_NAMESPACE_ENTER
@@ -246,5 +247,153 @@ geoStraightenUV(std::span<const std::vector<GeoUVCornerValue>> chainCorners,
 
     return out;
 }
+
+GeoUVSnapPoints::GeoUVSnapPoints(std::vector<std::array<double, 2>> points,
+                                 double cellSize)
+    : _points(std::move(points))
+{
+    if (_points.size() > std::numeric_limits<std::uint32_t>::max()) {
+        _points.resize(std::numeric_limits<std::uint32_t>::max());
+    }
+    if (!(cellSize > 0.)) {
+        double extent = 0.;
+        if (!_points.empty()) {
+            double lo[2] = { _points[0][0], _points[0][1] };
+            double hi[2] = { lo[0], lo[1] };
+            for (const std::array<double, 2>& p : _points) {
+                for (int a = 0; a < 2; ++a) {
+                    lo[a] = std::min(lo[a], p[a]);
+                    hi[a] = std::max(hi[a], p[a]);
+                }
+            }
+            extent = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+        }
+        cellSize = (extent > 0.) ? extent / std::sqrt(double(_points.size())) : 1.;
+    }
+    _cellSize = cellSize;
+    _cells.reserve(_points.size());
+    for (std::size_t i = 0; i < _points.size(); ++i) {
+        _cells.emplace_back(cellKey(cellOf(_points[i][0]), cellOf(_points[i][1])), std::uint32_t(i));
+    }
+    std::sort(_cells.begin(), _cells.end());
+}
+
+std::int64_t
+GeoUVSnapPoints::cellOf(double coordinate) const
+{
+    const double cell = std::floor(coordinate / _cellSize);
+    const double limit = double(std::numeric_limits<std::int32_t>::max());
+
+    return std::isfinite(cell) ? std::int64_t(std::clamp(cell, -limit, limit)) : 0;
+}
+
+std::uint64_t
+GeoUVSnapPoints::cellKey(std::int64_t x,
+                         std::int64_t y) const
+{
+    return (std::uint64_t(std::uint32_t(std::int32_t(x))) << 32) | std::uint64_t(std::uint32_t(std::int32_t(y)));
+}
+
+bool
+GeoUVSnapPoints::nearest(const std::array<double, 2>& uv,
+                         double maxDistance,
+                         std::array<double, 2>* found) const
+{
+    if (_points.empty() || !(maxDistance >= 0.)) {
+        return false;
+    }
+    double best = maxDistance * maxDistance;
+    bool any = false;
+    const auto consider = [&](const std::array<double, 2>& p) {
+        const double du = p[0] - uv[0];
+        const double dv = p[1] - uv[1];
+        const double d2 = du * du + dv * dv;
+        if (d2 <= best) {
+            best = d2;
+            *found = p;
+            any = true;
+        }
+    };
+    const double reach = std::ceil(maxDistance / _cellSize);
+    const double span = 2. * reach + 1.;
+    // Past as many cells as points, reading every point is the cheaper walk.
+    if (!std::isfinite(span) || (span * span >= double(_points.size()))) {
+        for (const std::array<double, 2>& p : _points) {
+            consider(p);
+        }
+
+        return any;
+    }
+    const std::int64_t r = std::int64_t(reach);
+    const std::int64_t cu = cellOf(uv[0]);
+    const std::int64_t cv = cellOf(uv[1]);
+    for (std::int64_t x = cu - r; x <= cu + r; ++x) {
+        for (std::int64_t y = cv - r; y <= cv + r; ++y) {
+            const std::uint64_t key = cellKey(x, y);
+            auto it = std::lower_bound(_cells.begin(), _cells.end(), std::make_pair(key, std::uint32_t(0)));
+            for (; (it != _cells.end()) && (it->first == key); ++it) {
+                consider(_points[it->second]);
+            }
+        }
+    }
+
+    return any;
+}
+
+GeoUVSnapResult
+geoSnapUV(const std::array<double, 2>& uv,
+          const GeoUVSnapSettings& settings,
+          const GeoUVSnapPoints* points,
+          bool snapU,
+          bool snapV)
+{
+    GeoUVSnapResult result;
+    result.uv = uv;
+    const bool snaps[2] = { snapU, snapV };
+    std::array<double, 2> found { 0., 0. };
+    if (settings.point && points && (settings.tolerance > 0.) && points->nearest(uv, settings.tolerance, &found)) {
+        for (int a = 0; a < 2; ++a) {
+            if (snaps[a]) {
+                result.uv[a] = found[a];
+                result.targets[a] = eGeoUVSnapPoint;
+            }
+        }
+
+        return result;
+    }
+    const bool hasResolution = (settings.pixelWidth > 0) && (settings.pixelHeight > 0);
+    const bool grid = (settings.grid || (settings.pixel && !hasResolution)) && (settings.gridSpacing > 0.);
+    const bool pixel = settings.pixel && hasResolution;
+    for (int a = 0; a < 2; ++a) {
+        if (!snaps[a]) {
+            continue;
+        }
+        const double x = uv[a];
+        double bestDistance = std::numeric_limits<double>::infinity();
+        const auto consider = [&](double candidate, GeoUVSnapTargetEnum target) {
+            const double distance = std::abs(candidate - x);
+            if (std::isfinite(candidate) && (distance < bestDistance)) {
+                bestDistance = distance;
+                result.uv[a] = candidate;
+                result.targets[a] = target;
+            }
+        };
+        if (settings.tileEdge && (settings.tolerance > 0.)) {
+            const double edge = std::round(x);
+            if (std::abs(edge - x) <= settings.tolerance) {
+                consider(edge, eGeoUVSnapTileEdge);
+            }
+        }
+        if (pixel) {
+            const double count = double((a == 0) ? settings.pixelWidth : settings.pixelHeight);
+            consider(std::round(x * count) / count, eGeoUVSnapPixel);
+        }
+        if (grid) {
+            consider(std::round(x / settings.gridSpacing) * settings.gridSpacing, eGeoUVSnapGrid);
+        }
+    }
+
+    return result;
+} // geoSnapUV
 
 NATRON_NAMESPACE_EXIT

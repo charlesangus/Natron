@@ -304,8 +304,13 @@ public:
     GpuStatus chargeWork(uint64_t work);
 
     // The work a command buffer holds before chargeWork() ends it: what the device was last seen to finish in about
-    // a tenth of a second, or setBatchWorkForTests().
+    // a tenth of a second but no less than setBatchWorkFloor(), or setBatchWorkForTests().
     uint64_t batchWork() const;
+
+    // Raises this context's batchWork() to at least `work`, for a recording whose work would otherwise end more
+    // command buffers than their submits and fence waits are worth; 0 removes it. setBatchWorkForTests() still wins.
+    void setBatchWorkFloor(uint64_t work) { batchWorkFloor_ = work; }
+    uint64_t batchWorkFloor() const { return batchWorkFloor_; }
 
     // The command buffers the context's work is split into so far.
     size_t batchCount() const { return finished_.size() + 1; }
@@ -427,6 +432,7 @@ private:
     GpuBuffer* accelScratch_ = nullptr;
     std::vector<FinishedBatch> finished_;
     uint64_t work_ = 0;
+    uint64_t batchWorkFloor_ = 0;
     // Barriers name the conditional-rendering stage only where the device and the queue support it.
     bool conditionalStages() const;
 

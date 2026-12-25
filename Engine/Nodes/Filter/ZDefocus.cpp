@@ -2189,6 +2189,13 @@ const uint64_t kGpuSampleFloats = 11;
 // so that no two bands' rounded-up dispatches cover the same pixel.
 const uint64_t kGpuCompositeRows = 8;
 const uint64_t kGpuCompositeColumns = 8;
+// A composite band narrower than this many threads leaves a GPU mostly idle, so a band is widened
+// to it unless that holds more than kGpuCompositeFloorBatches batches of work.
+const uint64_t kGpuCompositeFloorThreads = 1u << 15;
+const uint64_t kGpuCompositeFloorBatches = 8;
+// Every command buffer costs a submit and a host fence wait, so a recording raises its batch past
+// the device's rather than end more than this many.
+const uint64_t kGpuMaxCommandBuffers = 2048;
 
 // Mirrors ZDefocusParams in Kernels/zdefocus.slang, which has no padding between members.
 struct ZDefocusGpuParams {
@@ -3797,19 +3804,21 @@ struct ZDefocusGpuStatsLine {
     uint64_t estimateBytes = 0;
     uint64_t limitBytes = 0;
     double buildMs = 0.;
+    uint64_t commandBuffers = 0;
+    uint64_t batchWork = 0;
 
     ~ZDefocusGpuStatsLine()
     {
         if (!active) {
             return;
         }
-        char line[640];
+        char line[768];
         std::snprintf(line, sizeof(line),
                       "zdefocus device=gpu ok=%d fallback=%s lens=%s window=%dx%d slices=%zu kernels=%llu sampled=%llu runs=%llu max_kernel_runs=%llu "
-                      "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu build_ms=%.3f record_ms=%.3f",
+                      "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu command_buffers=%llu batch_work=%llu build_ms=%.3f record_ms=%.3f",
                       ok ? 1 : 0, ok ? "none" : reason, lens, width, height, slices, (unsigned long long)kernels, (unsigned long long)sampled,
                       (unsigned long long)runs, (unsigned long long)maxKernelRuns, (unsigned long long)maxSliceRuns, (unsigned long long)estimateBytes,
-                      (unsigned long long)limitBytes, buildMs, millisecondsSince(started));
+                      (unsigned long long)limitBytes, (unsigned long long)commandBuffers, (unsigned long long)batchWork, buildMs, millisecondsSince(started));
         writeStatsLine(line);
     }
 };
@@ -4022,7 +4031,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     // Per slice, its runs' first uint and count, or with the lens aberrations its cell table.
     std::vector<uint32_t> runOffsets;
     std::vector<uint32_t> runCounts;
-    // With the lens aberrations, per slice, the most runs a pixel gathers, every group's kernel.
+    // With the lens aberrations, per slice, the runs a pixel gathers on average over its cells,
+    // every group's kernel.
     std::vector<uint64_t> sliceTaps(sliceList.size(), 1);
     if (lensActive) {
         meta[kGpuMetaSharp] = (uint32_t)meta.size();
@@ -4271,7 +4281,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             stats.runs += sliceRuns;
             stats.maxKernelRuns = std::max(stats.maxKernelRuns, most);
             stats.maxSliceRuns = std::max(stats.maxSliceRuns, sliceRuns);
-            sliceTaps[k] = 2 * (uint64_t)groups * (traced ? 4 : 1) * std::max<uint64_t>(1, most);
+            const uint64_t sliceItems = std::max<uint64_t>(1, sliceStart[k + 1] - sliceStart[k]);
+            const uint64_t meanPixelRuns = ((uint64_t)groups * sliceRuns + sliceItems - 1) / sliceItems;
+            sliceTaps[k] = 2 * (traced ? 4 : 1) * std::max<uint64_t>(1, meanPixelRuns);
             grid.runs.assign(built.begin() + sliceStart[k], built.begin() + sliceStart[k + 1]);
             if (traced) {
                 grid.centres.assign(centres.begin() + sliceStart[k], centres.begin() + sliceStart[k + 1]);
@@ -4543,6 +4555,27 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const auto charged = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY, uint64_t work) {
         return pass(kernel, p, threadsX, threadsY) && (bool)ctx.chargeWork(work);
     };
+    const uint64_t outPixels = (uint64_t)base.outWidth * base.outHeight;
+    std::vector<uint64_t> compositeTaps(sliceList.size(), 1);
+    uint64_t recordingWork = pixels * (5 + ((snap || unmix) ? 10 : 0) + (unmix ? 10 : 0));
+    for (std::size_t k = 0; k < sliceList.size(); ++k) {
+        if (fill) {
+            recordingWork += pixels * (20 + 9 * (uint64_t)floodSteps.size());
+        }
+        if (!sliceSharp[k]) {
+            compositeTaps[k] = std::max<uint64_t>(1, lensActive ? sliceTaps[k] : 2 * (uint64_t)runCounts[k]);
+            recordingWork += pixels;
+        }
+        recordingWork += outPixels * compositeTaps[k];
+    }
+    struct BatchFloorScope {
+        gpu::GpuRecordContext& ctx;
+        const uint64_t previous;
+        ~BatchFloorScope() { ctx.setBatchWorkFloor(previous); }
+    } floorScope { ctx, ctx.batchWorkFloor() };
+    ctx.setBatchWorkFloor(std::max(floorScope.previous, (recordingWork + kGpuMaxCommandBuffers - 1) / kGpuMaxCommandBuffers));
+    const std::size_t firstBatch = ctx.batchCount();
+
     const gpu::GpuKernelId load = ctx.device().info().shaderFloat64 ? gpu::GpuKernelId::zdefocus_load_f64 : gpu::GpuKernelId::zdefocus_load;
     if (!charged(load, base, base.domWidth, base.domHeight, pixels * 5)) {
         return eStatusFailed;
@@ -4579,7 +4612,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 return eStatusFailed;
             }
         }
-        uint64_t taps = 1;
         if (sliceSharp[k]) {
             p.flags |= kGpuSharp;
         } else {
@@ -4589,14 +4621,25 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             if (skipTiles && !pass(gpu::GpuKernelId::zdefocus_needed, p, (uint32_t)tileColumns, (uint32_t)tileRows)) {
                 return eStatusFailed;
             }
-            taps = std::max<uint64_t>(1, lensActive ? sliceTaps[k] : 2 * (uint64_t)runCounts[k]);
         }
+        const uint64_t taps = compositeTaps[k];
         const uint64_t batchWork = ctx.batchWork();
         const uint64_t rowWork = (uint64_t)p.outWidth * taps;
-        const uint64_t bandRows = std::max<uint64_t>(kGpuCompositeRows, batchWork / std::max<uint64_t>(1, rowWork) / kGpuCompositeRows * kGpuCompositeRows);
+        uint64_t bandRows = std::max<uint64_t>(kGpuCompositeRows, batchWork / std::max<uint64_t>(1, rowWork) / kGpuCompositeRows * kGpuCompositeRows);
         // A big kernel can hold more than a batch in a single workgroup row of the output, so the
         // band narrows too.
-        const uint64_t bandColumns = std::min<uint64_t>(p.outWidth, std::max<uint64_t>(kGpuCompositeColumns, batchWork / (bandRows * taps) / kGpuCompositeColumns * kGpuCompositeColumns));
+        uint64_t bandColumns = std::min<uint64_t>(p.outWidth, std::max<uint64_t>(kGpuCompositeColumns, batchWork / (bandRows * taps) / kGpuCompositeColumns * kGpuCompositeColumns));
+        if ((bandRows * bandColumns < kGpuCompositeFloorThreads) && (bandColumns < p.outWidth || bandRows < p.outHeight)) {
+            const auto roundUp = [](uint64_t value, uint64_t multiple) {
+                return (value + multiple - 1) / multiple * multiple;
+            };
+            const uint64_t floorRows = roundUp((kGpuCompositeFloorThreads + p.outWidth - 1) / std::max<uint64_t>(1, p.outWidth), kGpuCompositeRows);
+            const uint64_t floorColumns = std::min<uint64_t>(p.outWidth, roundUp((kGpuCompositeFloorThreads + floorRows - 1) / floorRows, kGpuCompositeColumns));
+            if (floorRows * floorColumns * taps <= kGpuCompositeFloorBatches * batchWork) {
+                bandRows = floorRows;
+                bandColumns = floorColumns;
+            }
+        }
         for (uint64_t row = 0; row < p.outHeight; row += bandRows) {
             const uint64_t rows = std::min<uint64_t>(bandRows, p.outHeight - row);
             for (uint64_t column = 0; column < p.outWidth; column += bandColumns) {
@@ -4613,6 +4656,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (!dispatchZDefocus(ctx, gpu::GpuKernelId::zdefocus_finish, buffers, base, base.outWidth, base.outHeight)) {
         return eStatusFailed;
     }
+    stats.commandBuffers = ctx.batchCount() - firstBatch + 1;
+    stats.batchWork = ctx.batchWork();
     stats.ok = true;
 
     return eStatusOK;

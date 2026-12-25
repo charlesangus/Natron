@@ -219,7 +219,7 @@ GpuRecordContext::batchWork() const
         return forced;
     }
     const uint64_t learned = registry_.learnedBatchWork_.load(std::memory_order_relaxed);
-    return (learned != 0) ? learned : kMinBatchWork;
+    return std::max((learned != 0) ? learned : kMinBatchWork, batchWorkFloor_);
 }
 
 void

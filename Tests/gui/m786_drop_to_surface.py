@@ -39,6 +39,11 @@ GROUND_HALF_DEPTH = 3.0
 LOW_AT = (-2.5, 3.0, 0.0)
 HIGH_AT = (2.5, 6.0, 0.0)
 TOL = 1e-4
+VIEW_AZIMUTH = 35.0
+VIEW_ELEVATION = 30.0
+VIEW_TOLERANCE = 3.0
+TUMBLE_STEPS = 10
+TUMBLE_DEGREES_PER_PIXEL = 0.4
 
 try:
     import NatronEngine
@@ -253,6 +258,44 @@ try:
         c = centre(b)
         return abs(b[0][1] - ground_y) <= TOL and abs(c[0] - at[0]) <= TOL and abs(c[2] - at[2]) <= TOL
 
+    def free_camera():
+        value = prop("natronSceneFreeCamera")
+        return [float(x) for x in value] if value else None
+
+    def tumble_by(v, delta):
+        centre = v.rect().center()
+        mouse(v, QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
+        for i in range(1, TUMBLE_STEPS + 1):
+            mouse(v, QEvent.MouseMove, centre + delta * (i / float(TUMBLE_STEPS)), Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
+            QApplication.processEvents()
+            yield ("sleep", 50)
+        mouse(v, QEvent.MouseButtonRelease, centre + delta, Qt.LeftButton, Qt.NoButton, Qt.ControlModifier)
+
+    def angled_view(v):
+        """Switches to the perspective view tumbled to look down at the steps from the front right, and frames all."""
+        key(v, Qt.Key_V)
+        ok = yield ("until", lambda: prop("natronSceneViewMode") == "perspective", POLL_TIMEOUT_S)
+        require(ok, "V shows the perspective view (%r)" % (prop("natronSceneViewMode"),))
+        for _ in range(4):
+            camera = free_camera()
+            require(camera is not None, "the view reports its free camera")
+            azimuth, elevation = camera[4], camera[5]
+            if abs(azimuth - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(elevation - VIEW_ELEVATION) <= VIEW_TOLERANCE:
+                break
+            delta = QPoint(int(round(-(VIEW_AZIMUTH - azimuth) / TUMBLE_DEGREES_PER_PIXEL)),
+                           int(round((VIEW_ELEVATION - elevation) / TUMBLE_DEGREES_PER_PIXEL)))
+            yield from tumble_by(v, delta)
+            yield ("sleep", 300)
+        camera = free_camera()
+        check(prop("natronSceneViewMode") == "perspective", "the shot is taken in the perspective view (%r)" % (prop("natronSceneViewMode"),))
+        check(abs(camera[4] - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(camera[5] - VIEW_ELEVATION) <= VIEW_TOLERANCE,
+              "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
+        frames = swapped()
+        key(v, Qt.Key_A)
+        ok = yield ("until", lambda: drawn_since(frames + 1), POLL_TIMEOUT_S)
+        check(ok, "Frame All is drawn in the angled view")
+        check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
+
     def steps():
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
@@ -283,6 +326,7 @@ try:
         frames = swapped()
         ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
         check(ok, "the selection is drawn")
+        yield from angled_view(v)
         save_view("m786-before.png")
 
         section("drop")
@@ -304,6 +348,7 @@ try:
         check(ok, "the dropped cubes are drawn")
         frames = swapped()
         ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
+        yield from angled_view(v)
         save_view("m786-after.png")
 
         section("undo")

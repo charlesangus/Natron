@@ -158,6 +158,15 @@ public:
                        const std::function<bool()>& isAborted,
                        std::string* error = nullptr) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief On a render thread, the pin of node holding the set cooked for the node's current
+     * content hash, waited for with Python released until it is published or the render is
+     * aborted. A failed cook aborts the render: a frame made of values the node would not give is
+     * wrong. Null when the calling thread renders nothing, or the render is aborted first, or the
+     * cook failed, or nobody reads the node. Any thread.
+     **/
+    PinConstPtr pinForRender(const NodePtr& node) const WARN_UNUSED_RETURN;
+
 private:
     const std::shared_ptr<Implementation> _imp;
 };

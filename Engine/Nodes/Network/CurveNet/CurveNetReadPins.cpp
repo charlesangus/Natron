@@ -37,8 +37,12 @@
 #include <QCoreApplication>
 #include <QThread>
 
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
+#include "Engine/ThreadPool.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -368,6 +372,42 @@ CurveNetReadPins::waitFor(const NodePtr& node,
         }
         (void)imp->changed.wait_for(lock, kAbortPollInterval, [&]() { return imp->closed || (imp->generation != generation); });
     }
+}
+
+CurveNetReadPins::PinConstPtr
+CurveNetReadPins::pinForRender(const NodePtr& node) const
+{
+    AbortableThread* const thread = dynamic_cast<AbortableThread*>(QThread::currentThread());
+    bool userInteraction = false;
+    AbortableRenderInfoPtr abortInfo;
+    EffectInstancePtr root;
+    if (!node || !thread || !thread->getAbortInfo(&userInteraction, &abortInfo, &root) || !abortInfo) {
+        return PinConstPtr();
+    }
+    const U64 hash = node->getContentHash();
+    const PinConstPtr now = pin(node);
+    if (now->set && (now->cookHash == hash)) {
+        return now;
+    }
+
+    WaitResult result;
+    {
+        // A cook may evaluate Python expressions.
+        const PythonUnlockedWhileWaiting unlocked;
+        result = waitFor(node, hash, [&abortInfo]() { return abortInfo->isAborted(); });
+    }
+    switch (result) {
+    case WaitResult::eReady:
+        return pin(node);
+    case WaitResult::eFailed:
+        abortInfo->setAborted();
+        break;
+    case WaitResult::eAborted:
+    case WaitResult::eUnread:
+        break;
+    }
+
+    return PinConstPtr();
 }
 
 NATRON_NAMESPACE_EXIT

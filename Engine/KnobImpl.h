@@ -444,7 +444,7 @@ Knob<T>::evaluateExpression(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;
@@ -471,7 +471,7 @@ Knob<T>::evaluateExpression_pod(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;

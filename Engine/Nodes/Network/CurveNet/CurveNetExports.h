@@ -62,7 +62,8 @@ class CurveNetKnobDrivers;
  *  - Two exports to one dimension: the one later in board order wins, and both are warned of the
  *    other. Board order is the project's nodes in their order, depth first through groups.
  *  - A dimension of a node inside the exporting network, or one that depends on that network
- *    through a link, an expression or the metadata it reads, is refused with an error naming it.
+ *    through a link, an expression, the metadata it reads or the curves it reads through
+ *    curveNet(), is refused with an error naming it.
  *  - The dimensions an exporter wins are declared to CurveNetKnobDrivers before their overrides are
  *    installed.
  *  - Deleting an exporter, or the network it is in, clears its overrides and says how many

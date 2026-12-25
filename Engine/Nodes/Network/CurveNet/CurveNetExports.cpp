@@ -184,48 +184,13 @@ public:
     }
 
 private:
-    // The pin cooked for the exporter's current hash, waited for on a render thread, or null when
-    // this is no render thread, the render is aborted or the cook failed.
     CurveNetReadPins::PinConstPtr waitIfRendering() const
     {
-        AbortableThread* const thread = dynamic_cast<AbortableThread*>(QThread::currentThread());
-        bool userInteraction = false;
-        AbortableRenderInfoPtr abortInfo;
-        EffectInstancePtr root;
-        if (!thread || !thread->getAbortInfo(&userInteraction, &abortInfo, &root) || !abortInfo) {
-            return CurveNetReadPins::PinConstPtr();
-        }
         const NodePtr exporter = _exporter.lock();
         const AppInstancePtr app = exporter ? exporter->getApp() : AppInstancePtr();
         CurveNetReadPins* const pins = app ? app->getCurveNetReadPins() : nullptr;
-        if (!pins) {
-            return CurveNetReadPins::PinConstPtr();
-        }
-        const U64 hash = exporter->getContentHash();
-        const CurveNetReadPins::PinConstPtr now = pins->pin(exporter);
-        if (now->set && (now->cookHash == hash)) {
-            return now;
-        }
 
-        CurveNetReadPins::WaitResult result;
-        {
-            // A cook may evaluate Python expressions.
-            const PythonUnlockedWhileWaiting unlocked;
-            result = pins->waitFor(exporter, hash, [&abortInfo]() { return abortInfo->isAborted(); });
-        }
-        switch (result) {
-        case CurveNetReadPins::WaitResult::eReady:
-            return pins->pin(exporter);
-        case CurveNetReadPins::WaitResult::eFailed:
-            // The exporter shows why; a frame made of the knob's own values would be wrong.
-            abortInfo->setAborted();
-            break;
-        case CurveNetReadPins::WaitResult::eAborted:
-        case CurveNetReadPins::WaitResult::eUnread:
-            break;
-        }
-
-        return CurveNetReadPins::PinConstPtr();
+        return pins ? pins->pinForRender(exporter) : CurveNetReadPins::PinConstPtr();
     }
 
     const NodeWPtr _exporter;
@@ -290,6 +255,18 @@ refusalOf(const KnobIPtr& knob,
             for (const NodePtr& source : sources) {
                 if (source && (isInside(source, network) || source->hashDependsOn(network.get(), nullptr, -1))) {
                     return cycle + "the metadata of " + source->getFullyQualifiedName() + ", which depends on the exporting network";
+                }
+            }
+        }
+        if (const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(next.first.get())) {
+            std::list<NodePtr> sources;
+            helper->getCurveNetReads(next.second, &sources);
+            for (const NodePtr& source : sources) {
+                if (isInside(source, network)) {
+                    return cycle + "the curves of " + source->getFullyQualifiedName() + " through curveNet(), which is inside the exporting network";
+                }
+                if (source->hashDependsOn(network.get(), nullptr, -1)) {
+                    return cycle + "the curves of " + source->getFullyQualifiedName() + " through curveNet(), which depend on the exporting network";
                 }
             }
         }

@@ -1857,14 +1857,24 @@ public:
     };
     typedef std::vector<Read> Reads;
 
+    /// The curve nodes whose sets the expression read through curveNet(), each once.
+    typedef std::vector<NodeWPtr> CurveReads;
+
     ExpressionReadRecorder(const KnobI* evaluating, int evaluatingDimension, ViewIdx evaluatingView);
     ~ExpressionReadRecorder();
 
     static void record(KnobI* knob, int dimension, ViewSpec view);
 
+    static void recordCurveRead(const NodePtr& source);
+
     const Reads& getReads() const
     {
         return _reads;
+    }
+
+    const CurveReads& getCurveReads() const
+    {
+        return _curveReads;
     }
 
 private:
@@ -1876,6 +1886,7 @@ private:
     int _evaluatingDimension;
     int _evaluatingView;
     Reads _reads;
+    CurveReads _curveReads;
 };
 
 ///Skins the API of KnobI by implementing most of the functions in a non templated manner.
@@ -2121,6 +2132,22 @@ public:
     virtual bool getExpressionDependencies(int dimension, std::list<std::pair<KnobIWPtr, int> >& dependencies) const OVERRIDE FINAL;
     virtual void addMetadataDependency(int dimension, const NodePtr& node) OVERRIDE FINAL;
     virtual void getMetadataDependencies(int dimension, std::list<NodePtr>* nodes) const OVERRIDE FINAL;
+
+    /**
+     * @brief Makes the expression of dimension read the set of the curve node source through
+     * curveNet(): its content hash then folds the pin of source (CurveNetReadPins), which is kept
+     * cooking, and each set published for it refreshes the dimension. A read closing a cycle is
+     * refused instead, the expression then failing with why: one from a knob inside the network
+     * source is in, one of a network that drives dimension, or one of a node whose hash depends on
+     * dimension. Dropped with the expression. Main thread.
+     **/
+    void addCurveNetRead(int dimension, const NodePtr& source);
+
+    /**
+     * @brief The curve nodes the expression of dimension reads through curveNet(), as
+     * addCurveNetRead() registered them.
+     **/
+    void getCurveNetReads(int dimension, std::list<NodePtr>* sources) const;
 
     /**
      * @brief Appends to sources, each once, the other nodes whose hashes the content hash of
@@ -2713,6 +2740,11 @@ protected:
      * queued to the main thread, and dropped there if the expression has changed since.
      **/
     void registerExpressionReads(int dimension, const ExpressionReadRecorder::Reads& reads, bool deferred);
+
+    /**
+     * @brief registerExpressionReads() for what recorder recorded, its curveNet() reads included.
+     **/
+    void registerExpressionReads(int dimension, const ExpressionReadRecorder& recorder, bool deferred);
 
 public:
 

@@ -113,10 +113,13 @@
 #include "Engine/Geo/GeoUVIslands.h"
 #include "Engine/Geo/GeoUVView.h"
 #include "Engine/GpuContext.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
@@ -235,6 +238,7 @@
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoPinTool.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
@@ -531,6 +535,30 @@ deviceColorFragmentShader()
 }
 #endif
 
+// What both grading passes define around displayFunction: graded(), which needs a uniform gamma,
+// and finiteOnly().
+std::string
+gradeFunctions(const std::string& displayFunction)
+{
+    std::string source = displayFunction;
+    source += "\n"
+              "vec3 graded(vec3 linear) {\n"
+              "    vec3 shown = toDisplay(vec4(linear, 1.0)).rgb;\n"
+              "    if (gamma <= 0.0) {\n"
+              "        return vec3(greaterThanEqual(shown, vec3(1.0)));\n"
+              "    }\n"
+              "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
+              "}\n"
+              "\n"
+              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+              "vec4 finiteOnly(vec4 v) {\n"
+              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
+              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
+              "}\n";
+
+    return source;
+}
+
 /**
  * @brief The pass that draws a rendered colour, Storm's colour AOV or a progressive delegate's
  * frame, onto the framebuffer, around displayFunction, which defines vec4 toDisplay(vec4). The
@@ -560,22 +588,8 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform float gamma;\n"
                          "uniform float backgroundLinear;\n"
                          "\n";
-    source += displayFunction;
+    source += gradeFunctions(displayFunction);
     source += "\n"
-              "vec3 graded(vec3 linear) {\n"
-              "    vec3 shown = toDisplay(vec4(linear, 1.0)).rgb;\n"
-              "    if (gamma <= 0.0) {\n"
-              "        return vec3(greaterThanEqual(shown, vec3(1.0)));\n"
-              "    }\n"
-              "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
-              "}\n"
-              "\n"
-              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
-              "vec4 finiteOnly(vec4 v) {\n"
-              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
-              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
-              "}\n"
-              "\n"
               "void main() {\n"
               "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
               "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
@@ -599,6 +613,49 @@ gradeFragmentShader(const std::string& displayFunction)
               "    ivec2 depthSize = textureSize(depthAov, 0);\n"
               "    ivec2 depthTexel = stretched ? ivec2(uv * vec2(depthSize)) : p;\n"
               "    gl_FragDepth = hasDepth ? texelFetch(depthAov, clamp(depthTexel, ivec2(0), depthSize - ivec2(1)), 0).r : 0.0;\n"
+              "}\n";
+
+    return source;
+}
+
+// The plate's quad, between the corners quad holds in normalized device coordinates.
+const char* const kPlateVertexShader = "#version 400 compatibility\n"
+                                       "uniform vec4 quad;\n"
+                                       "uniform vec4 texRange;\n"
+                                       "out vec2 uv;\n"
+                                       "void main() {\n"
+                                       "    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
+                                       "    uv = mix(texRange.xy, texRange.zw, corner);\n"
+                                       "    gl_Position = vec4(mix(quad.xy, quad.zw, corner), 0.0, 1.0);\n"
+                                       "}\n";
+
+/**
+ * @brief The pass that draws the plate behind what is rendered: its unpremultiplied colour graded
+ * as gradeFragmentShader() grades a rendered pixel, so that the plate's colour shows as the 2D viewer
+ * shows it, and premultiplied by its alpha at the opacity for the blend over the background. The
+ * texture of an image without an alpha channel has one the upload made up, so useAlpha 0 covers
+ * fully at the opacity instead.
+ **/
+std::string
+plateFragmentShader(const std::string& displayFunction)
+{
+    std::string source = "#version 400 compatibility\n"
+                         "uniform sampler2D plate;\n"
+                         "uniform float gain;\n"
+                         "uniform float gamma;\n"
+                         "uniform float opacity;\n"
+                         "uniform int useAlpha;\n"
+                         "in vec2 uv;\n"
+                         "\n";
+    source += gradeFunctions(displayFunction);
+    source += "\n"
+              "void main() {\n"
+              "    vec4 c = finiteOnly(texture(plate, uv));\n"
+              "    float a = ((useAlpha != 0) ? clamp(c.a, 0.0, 1.0) : 1.0) * opacity;\n"
+              "    if (a <= 0.0) {\n"
+              "        discard;\n"
+              "    }\n"
+              "    gl_FragColor = vec4(graded(c.rgb * gain) * a, a);\n"
               "}\n";
 
     return source;
@@ -1850,6 +1907,14 @@ struct SceneViewportRenderer::Implementation {
     // The transform the camera at lookThroughOverridePath is drawn with instead of its prim's.
     std::string lookThroughOverridePath;
     GfMatrix4d lookThroughOverride = GfMatrix4d(1.);
+    // The camera setExternalLookThrough() gave, looked through while lookThrough is externalLabel.
+    std::string externalLabel;
+    GfCamera externalCamera;
+    // The overlay pass reads externalCamera off the main thread.
+    mutable std::mutex externalMutex;
+    // Whether lookThrough is externalLabel, kept apart because the overlay pass asks off the main
+    // thread while the main thread rewrites both strings.
+    std::atomic<bool> externalActive { false };
     // The selected prims, the current one last.
     std::vector<std::string> selected;
     // engineSelection's valid paths, which the selection pass draws, and whether the engine has yet
@@ -2002,6 +2067,28 @@ struct SceneViewportRenderer::Implementation {
     RenderSettingsPrim::Values stormSettings;
     U64 stormSettingsEngine = 0;
 
+    // What drawPlate() draws of the plate for one frame; nothing without a buffer.
+    struct PlateDraw {
+        std::shared_ptr<const LiveTextureBuffer> buffer;
+        // The corners of the quad in normalized device coordinates, x1, y1, x2, y2, and the
+        // texture coordinates at them.
+        std::array<float, 4> quad {};
+        std::array<float, 4> texture {};
+        float opacity = 0.f;
+        float gain = 1.f;
+        bool hasAlpha = true;
+
+        bool operator==(const PlateDraw& other) const = default;
+    };
+    // What setPlate() was last given, under plateMutex.
+    mutable std::mutex plateMutex;
+    SceneViewportRenderer::PlateImage plateImage;
+    // The plate's pass (plateFragmentShader()), built and released with the grade's.
+    GLuint plateProgram = 0;
+    // The plate's texture and the buffer it holds, shared like refineTexture.
+    GLuint plateTexture = 0;
+    std::shared_ptr<const LiveTextureBuffer> plateUploaded;
+
     // What a background frame draws, copied on the thread that owns these settings, and what it left.
     struct BackgroundFrame {
         int width = 0;
@@ -2013,6 +2100,7 @@ struct SceneViewportRenderer::Implementation {
         double gain = 1.;
         double gamma = 1.;
         float background[3] = { 0.f, 0.f, 0.f };
+        PlateDraw plate;
 
         // True while the fbo holds this frame's image and nothing has drawn over it.
         bool imageKept = false;
@@ -2044,13 +2132,14 @@ struct SceneViewportRenderer::Implementation {
         double gain = 1.;
         double gamma = 1.;
         float background[3] = { 0.f, 0.f, 0.f };
+        PlateDraw plate;
 
         bool operator==(const BackgroundView& other) const
         {
             return valid && other.valid && (width == other.width) && (height == other.height) && (viewMatrix == other.viewMatrix)
                 && (projection == other.projection) && (params == other.params) && (lightingMode == other.lightingMode)
                 && (displayProcessor == other.displayProcessor) && (gain == other.gain) && (gamma == other.gamma)
-                && std::equal(background, background + 3, other.background);
+                && std::equal(background, background + 3, other.background) && (plate == other.plate);
         }
     };
     BackgroundView backgroundView;
@@ -2823,10 +2912,15 @@ struct SceneViewportRenderer::Implementation {
         return std::max(freeCamera.distance, 1e-9) * 500.;
     }
 
+    bool looksThroughExternal() const
+    {
+        return externalActive.load();
+    }
+
     // Needs stageMutex when looking through a camera.
     UsdGeomCamera lookThroughCamera() const
     {
-        if (lookThrough.empty() || !SdfPath::IsValidPathString(lookThrough)) {
+        if (lookThrough.empty() || looksThroughExternal() || !SdfPath::IsValidPathString(lookThrough)) {
             return UsdGeomCamera();
         }
         const UsdStageRefPtr stage = currentStage();
@@ -2914,14 +3008,38 @@ struct SceneViewportRenderer::Implementation {
         return gfCamera;
     }
 
+    // The camera looked through at the shown time, prim or external. Needs stageMutex for a prim.
+    bool lookThroughView(GfCamera* camera) const
+    {
+        if (looksThroughExternal()) {
+            std::lock_guard<std::mutex> lock(externalMutex);
+            *camera = externalCamera;
+
+            return true;
+        }
+        const UsdGeomCamera prim = lookThroughCamera();
+        if (!prim) {
+            return false;
+        }
+        *camera = lookThroughGfCamera(prim);
+
+        return true;
+    }
+
+    // Needs stageMutex.
+    bool hasLookThroughView() const
+    {
+        return looksThroughExternal() || bool(lookThroughCamera());
+    }
+
     // Needs stageMutex.
     GfFrustum computeFrustum(int width,
                              int height) const
     {
         const double aspect = double(std::max(width, 1)) / double(std::max(height, 1));
 
-        if (UsdGeomCamera camera = lookThroughCamera()) {
-            GfCamera gfCamera = lookThroughGfCamera(camera);
+        GfCamera gfCamera;
+        if (lookThroughView(&gfCamera)) {
             // Keeps the camera's vertical aperture, as usdview does without a camera mask; the
             // fit engineCamera() gives is the same.
             CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
@@ -2952,6 +3070,66 @@ struct SceneViewportRenderer::Implementation {
         frustum.SetOrthographic(-halfHeight * aspect, halfHeight * aspect, -halfHeight, halfHeight, nearDepth, backOff + farClip);
 
         return frustum;
+    }
+
+    /**
+     * What drawPlate() draws behind a frame seen through view, a frustum of computeFrustum():
+     * nothing unless a camera is looked through. The film window is the camera's own frustum
+     * window, apertures and offsets as they are, which view conforms to the view's aspect around
+     * the same centre; the plate's format spans it across and keeps its own aspect, so that it
+     * shows as a render of the camera at that format would. Of the buffer, only what lies in the
+     * format is drawn. Needs stageMutex.
+     **/
+    PlateDraw platePass(const GfFrustum& view) const
+    {
+        PlateDraw draw;
+        SceneViewportRenderer::PlateImage image;
+        {
+            std::lock_guard<std::mutex> lock(plateMutex);
+            image = plateImage;
+        }
+        if (!image.buffer || !(image.opacity > 0.) || !(image.pixelAspect > 0.) || image.format.isNull() || image.window.isNull()) {
+            return draw;
+        }
+        GfCamera camera;
+        if (!lookThroughView(&camera)) {
+            return draw;
+        }
+        const RectI shown = image.window.intersect(image.format);
+        if (shown.isNull()) {
+            return draw;
+        }
+        const GfRange2d gate = camera.GetFrustum().GetWindow();
+        const GfRange2d screen = view.GetWindow();
+        const double gateWidth = gate.GetSize()[0];
+        const double plateAspect = (double(image.format.width()) * image.pixelAspect) / double(image.format.height());
+        const GfVec2d screenSize = screen.GetSize();
+        if (!(gateWidth > 0.) || !(screenSize[0] > 0.) || !(screenSize[1] > 0.)) {
+            return draw;
+        }
+        const double plateHeight = gateWidth / plateAspect;
+        const double plateBottom = gate.GetMidpoint()[1] - (plateHeight * 0.5);
+        const auto ndcX = [&](int x) {
+            const double film = gate.GetMin()[0] + ((double(x - image.format.x1) / double(image.format.width())) * gateWidth);
+
+            return float(((2. * (film - screen.GetMin()[0])) / screenSize[0]) - 1.);
+        };
+        const auto ndcY = [&](int y) {
+            const double film = plateBottom + ((double(y - image.format.y1) / double(image.format.height())) * plateHeight);
+
+            return float(((2. * (film - screen.GetMin()[1])) / screenSize[1]) - 1.);
+        };
+        draw.quad = { ndcX(shown.x1), ndcY(shown.y1), ndcX(shown.x2), ndcY(shown.y2) };
+        draw.texture = { float(double(shown.x1 - image.window.x1) / double(image.window.width())),
+                         float(double(shown.y1 - image.window.y1) / double(image.window.height())),
+                         float(double(shown.x2 - image.window.x1) / double(image.window.width())),
+                         float(double(shown.y2 - image.window.y1) / double(image.window.height())) };
+        draw.opacity = float(std::min(image.opacity, 1.));
+        draw.gain = float(displayTransform.gain);
+        draw.hasAlpha = image.hasAlpha;
+        draw.buffer = image.buffer;
+
+        return draw;
     }
 
     UsdImagingGLRenderParams renderParams() const
@@ -3471,6 +3649,11 @@ struct SceneViewportRenderer::Implementation {
         }
         releaseGrade();
         releaseSelectionTint();
+        if (plateTexture) {
+            glDeleteTextures(1, &plateTexture);
+            plateTexture = 0;
+        }
+        plateUploaded.reset();
         if (refineTexture) {
             glDeleteTextures(1, &refineTexture);
             glDeleteTextures(1, &refineDepthTexture);
@@ -3837,7 +4020,8 @@ struct SceneViewportRenderer::Implementation {
                              int width,
                              int height,
                              const GfFrustum& frustum,
-                             const UsdImagingGLRenderParams& params)
+                             const UsdImagingGLRenderParams& params,
+                             const PlateDraw& plate)
     {
         BackgroundFrame& frame = backgroundFrame;
         const bool kept = frame.imageKept;
@@ -3848,7 +4032,7 @@ struct SceneViewportRenderer::Implementation {
             && (frame.camera.frustum.ComputeViewMatrix() == frustum.ComputeViewMatrix())
             && (frame.camera.frustum.ComputeProjectionMatrix() == frustum.ComputeProjectionMatrix())
             && (frame.params == params)
-            && std::equal(frame.background, frame.background + 3, backgroundShown)
+            && std::equal(frame.background, frame.background + 3, backgroundShown) && (frame.plate == plate)
             && (frame.displayProcessor == displayProcessor) && (frame.gain == gradeGain()) && (frame.gamma == displayTransform.gamma)
             && (frame.editCount == sceneStage->getEditCount())
             && (frame.loadEditCount == sceneStage->getLoadEditCount())
@@ -3906,6 +4090,10 @@ struct SceneViewportRenderer::Implementation {
         if (gradeProgram) {
             glDeleteProgram(gradeProgram);
             gradeProgram = 0;
+        }
+        if (plateProgram) {
+            glDeleteProgram(plateProgram);
+            plateProgram = 0;
         }
         for (const GradeLut& lut : gradeLuts) {
             glDeleteTextures(1, &lut.id);
@@ -4133,6 +4321,7 @@ struct SceneViewportRenderer::Implementation {
                 uploadLuts(desc);
             }
             gradeProgram = linkProgram(kGradeVertexShader, gradeFragmentShader(displayFunction));
+            plateProgram = linkProgram(kPlateVertexShader, plateFragmentShader(displayFunction));
             gradeShader = desc;
         } catch (const std::exception& e) {
             *error = e.what();
@@ -4176,6 +4365,148 @@ struct SceneViewportRenderer::Implementation {
         }
         const HgiTextureHandle depth = engine->GetAovTexture(HdAovTokens->depth);
         drawGrade(fbo, width, height, (GLuint)color->GetRawResource(), depth ? (GLuint)depth->GetRawResource() : 0, false, processor, gain, gamma);
+    }
+
+    // The display transform's LUTs and uniforms, for program, a pass of buildGrade() in use.
+    void bindDisplayTransform(GLuint program)
+    {
+        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
+            const GLint unit = kFirstLutUnit + (GLint)i;
+            glActiveTexture((GLenum)(GL_TEXTURE0 + unit));
+            glBindSampler((GLuint)unit, 0);
+            glBindTexture(gradeLuts[i].target, gradeLuts[i].id);
+            glUniform1i(glGetUniformLocation(program, gradeLuts[i].sampler.c_str()), unit);
+        }
+        if (gradeShader) {
+            for (unsigned i = 0; i < gradeShader->getNumUniforms(); ++i) {
+                OCIO_NAMESPACE::GpuShaderDesc::UniformData data;
+                const char* name = gradeShader->getUniform(i, data);
+                const GLint location = name ? glGetUniformLocation(program, name) : -1;
+                if (location < 0) {
+                    continue;
+                }
+                if (data.m_getDouble) {
+                    glUniform1f(location, (GLfloat)data.m_getDouble());
+                } else if (data.m_getBool) {
+                    glUniform1i(location, data.m_getBool() ? 1 : 0);
+                } else if (data.m_getFloat3) {
+                    glUniform3f(location, data.m_getFloat3()[0], data.m_getFloat3()[1], data.m_getFloat3()[2]);
+                } else if (data.m_vectorFloat.m_getSize && data.m_vectorFloat.m_getVector) {
+                    glUniform1fv(location, (GLsizei)data.m_vectorFloat.m_getSize(), (const GLfloat*)data.m_vectorFloat.m_getVector());
+                } else if (data.m_vectorInt.m_getSize && data.m_vectorInt.m_getVector) {
+                    glUniform1iv(location, (GLsizei)data.m_vectorInt.m_getSize(), (const GLint*)data.m_vectorInt.m_getVector());
+                }
+            }
+        }
+    }
+
+    void unbindDisplayTransform()
+    {
+        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
+            glActiveTexture((GLenum)(GL_TEXTURE0 + kFirstLutUnit + i));
+            glBindTexture(gradeLuts[i].target, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
+    }
+
+    // Needs the GL context current and a context sharing the one of render(). Uploads draw's
+    // buffer when the texture holds another, and restores the pixel unpack state it changes.
+    bool uploadPlate(const PlateDraw& draw)
+    {
+        if (plateTexture && (plateUploaded == draw.buffer)) {
+            return true;
+        }
+        const LiveTextureBuffer& buffer = *draw.buffer;
+        if ((buffer.getWidth() <= 0) || (buffer.getHeight() <= 0)) {
+            return false;
+        }
+        GLint unpackBuffer = 0;
+        GLint alignment = 4;
+        GLint rowLength = 0;
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+        if (!plateTexture) {
+            glGenTextures(1, &plateTexture);
+        }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, plateTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, buffer.getWidth(), buffer.getHeight(), 0, GL_RGBA, GL_FLOAT, buffer.getRow(0));
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpackBuffer);
+        plateUploaded = draw.buffer;
+
+        return true;
+    }
+
+    /**
+     * Draws the plate as draw has it onto fbo's width by height pixels, over what is there and
+     * under what the grade puts there next: no depth test and no depth write, so the grid, guides
+     * and every draw mode's geometry go over it. Needs the GL context current; changes its program,
+     * vertex array and texture bindings, as drawGrade() does.
+     **/
+    void drawPlate(unsigned int fbo,
+                   int width,
+                   int height,
+                   const PlateDraw& draw,
+                   const OCIO_NAMESPACE::ConstProcessorRcPtr& processor,
+                   double gamma)
+    {
+        if (!draw.buffer) {
+            return;
+        }
+        ensureGrade(processor);
+        if (!plateProgram || !uploadPlate(draw)) {
+            return;
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, width, height);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_FRAMEBUFFER_SRGB);
+        glDisable(GL_DEPTH_TEST);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+
+        glUseProgram(plateProgram);
+        glActiveTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+        glBindTexture(GL_TEXTURE_2D, plateTexture);
+        glUniform1i(glGetUniformLocation(plateProgram, "plate"), 0);
+        glUniform4f(glGetUniformLocation(plateProgram, "quad"), draw.quad[0], draw.quad[1], draw.quad[2], draw.quad[3]);
+        glUniform4f(glGetUniformLocation(plateProgram, "texRange"), draw.texture[0], draw.texture[1], draw.texture[2], draw.texture[3]);
+        glUniform1f(glGetUniformLocation(plateProgram, "gain"), draw.gain);
+        glUniform1f(glGetUniformLocation(plateProgram, "gamma"), (GLfloat)gamma);
+        glUniform1f(glGetUniformLocation(plateProgram, "opacity"), draw.opacity);
+        glUniform1i(glGetUniformLocation(plateProgram, "useAlpha"), draw.hasAlpha ? 1 : 0);
+        bindDisplayTransform(plateProgram);
+
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        unbindDisplayTransform();
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glUseProgram(0);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
     }
 
     /**
@@ -4232,41 +4563,11 @@ struct SceneViewportRenderer::Implementation {
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
         glUniform1f(glGetUniformLocation(gradeProgram, "backgroundLinear"), kBackgroundLinear);
-        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
-            const GLint unit = kFirstLutUnit + (GLint)i;
-            glActiveTexture((GLenum)(GL_TEXTURE0 + unit));
-            glBindSampler((GLuint)unit, 0);
-            glBindTexture(gradeLuts[i].target, gradeLuts[i].id);
-            glUniform1i(glGetUniformLocation(gradeProgram, gradeLuts[i].sampler.c_str()), unit);
-        }
-        if (gradeShader) {
-            for (unsigned i = 0; i < gradeShader->getNumUniforms(); ++i) {
-                OCIO_NAMESPACE::GpuShaderDesc::UniformData data;
-                const char* name = gradeShader->getUniform(i, data);
-                const GLint location = name ? glGetUniformLocation(gradeProgram, name) : -1;
-                if (location < 0) {
-                    continue;
-                }
-                if (data.m_getDouble) {
-                    glUniform1f(location, (GLfloat)data.m_getDouble());
-                } else if (data.m_getBool) {
-                    glUniform1i(location, data.m_getBool() ? 1 : 0);
-                } else if (data.m_getFloat3) {
-                    glUniform3f(location, data.m_getFloat3()[0], data.m_getFloat3()[1], data.m_getFloat3()[2]);
-                } else if (data.m_vectorFloat.m_getSize && data.m_vectorFloat.m_getVector) {
-                    glUniform1fv(location, (GLsizei)data.m_vectorFloat.m_getSize(), (const GLfloat*)data.m_vectorFloat.m_getVector());
-                } else if (data.m_vectorInt.m_getSize && data.m_vectorInt.m_getVector) {
-                    glUniform1iv(location, (GLsizei)data.m_vectorInt.m_getSize(), (const GLint*)data.m_vectorInt.m_getVector());
-                }
-            }
-        }
+        bindDisplayTransform(gradeProgram);
 
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
-        for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
-            glActiveTexture((GLenum)(GL_TEXTURE0 + kFirstLutUnit + i));
-            glBindTexture(gradeLuts[i].target, 0);
-        }
+        unbindDisplayTransform();
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, 0);
         glActiveTexture(GL_TEXTURE0);
@@ -7403,7 +7704,7 @@ SceneViewportRenderer::setScene(const ScenePayload& payload,
         return false;
     }
     if (!_imp->framedOnce) {
-        frameScene();
+        applyFirstFraming(computeFrameBounds(std::vector<std::string>(), _imp->timeCode()));
     }
 
     return true;
@@ -8239,6 +8540,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.gain = _imp->gradeGain();
     view.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, view.background);
+    view.plate = _imp->platePass(frustum);
     if (!stageChanged && (view == _imp->backgroundView)) {
         return false;
     }
@@ -8256,6 +8558,7 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     frame.gain = view.gain;
     frame.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, frame.background);
+    frame.plate = view.plate;
     frame.imageKept = false;
     frame.tintOnly = !needsStageFrame() && _imp->aovsHold(width, height, frustum, frame.params);
     frame.stops = _imp->backgroundStops;
@@ -8300,6 +8603,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
 
     Implementation::bindFrameTarget(fbo, frame.width, frame.height);
     Implementation::clearFrameTarget(frame.background);
+    _imp->drawPlate(fbo, frame.width, frame.height, frame.plate, frame.displayProcessor, frame.gamma);
     // Another delegate renders on the refinement's own thread, and one the stage's render
     // settings prim names instead is switched to on the main thread before Storm compiles for it.
     if (_imp->rendererId != kRenderDelegateStormId) {
@@ -9013,6 +9317,13 @@ SceneViewportRenderer::getDisplayProcessor() const
 }
 
 void
+SceneViewportRenderer::setPlate(const PlateImage& plate)
+{
+    std::lock_guard<std::mutex> lock(_imp->plateMutex);
+    _imp->plateImage = plate;
+}
+
+void
 SceneViewportRenderer::setShowGrid(bool show)
 {
     _imp->showGrid = show;
@@ -9122,6 +9433,7 @@ SceneViewportRenderer::setFreeCamera(const FreeCamera& camera)
     _imp->freeCamera.distance = std::max(camera.distance, 1e-9);
     _imp->framedOnce = true;
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 }
 
 const SceneViewportRenderer::FreeCamera&
@@ -9134,6 +9446,7 @@ void
 SceneViewportRenderer::setViewMode(ViewModeEnum mode)
 {
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
     const ViewModeEnum previous = _imp->freeCamera.viewMode;
     const bool wasAxisView = (previous != eViewModePerspective) && (previous != eViewModeOrthographic);
     if (!wasAxisView && (mode != eViewModePerspective) && (mode != eViewModeOrthographic)) {
@@ -9241,22 +9554,29 @@ SceneViewportRenderer::getViewPose(int width,
     pose->aspect = aspect;
     storeMatrix(GfMatrix4d(1.), pose->parentToWorld);
     if (!_imp->lookThrough.empty()) {
-        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
-            setBusy(busy);
+        std::shared_lock<std::shared_mutex> lock(_imp->stageMutex, std::defer_lock);
+        GfCamera gfCamera;
+        if (_imp->looksThroughExternal()) {
+            _imp->lookThroughView(&gfCamera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            storeMatrix(gfCamera.GetTransform(), pose->cameraToWorld);
+        } else {
+            if (!lock.try_lock()) {
+                setBusy(busy);
 
-            return false;
+                return false;
+            }
+            const UsdGeomCamera camera = _imp->lookThroughCamera();
+            if (!camera) {
+                return false;
+            }
+            const UsdTimeCode time(_imp->timeCode());
+            gfCamera = _imp->lookThroughGfCamera(camera);
+            CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
+            UsdGeomXformCache xforms(time);
+            storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
+            storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         }
-        const UsdGeomCamera camera = _imp->lookThroughCamera();
-        if (!camera) {
-            return false;
-        }
-        const UsdTimeCode time(_imp->timeCode());
-        GfCamera gfCamera = _imp->lookThroughGfCamera(camera);
-        CameraUtilConformWindow(&gfCamera, CameraUtilMatchVertically, aspect);
-        UsdGeomXformCache xforms(time);
-        storeMatrix(_imp->hasLookThroughOverride() ? _imp->lookThroughOverride : xforms.GetLocalToWorldTransform(camera.GetPrim()), pose->cameraToWorld);
-        storeMatrix(xforms.GetParentToWorldTransform(camera.GetPrim()), pose->parentToWorld);
         pose->orthographic = (gfCamera.GetProjection() == GfCamera::Orthographic);
         // Apertures are in tenths of a scene unit, as GfCamera::APERTURE_UNIT says.
         pose->viewHeight = pose->orthographic ? gfCamera.GetVerticalAperture() * GfCamera::APERTURE_UNIT
@@ -9367,6 +9687,7 @@ SceneViewportRenderer::adoptLookThrough()
         return false;
     }
     _imp->lookThrough.clear();
+    _imp->externalActive = false;
 
     return true;
 }
@@ -9462,13 +9783,29 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
 void
 SceneViewportRenderer::applyFrameBounds(const FrameBounds& bounds)
 {
-    if (!bounds.selection) {
+    if (!bounds.selection || !bounds.empty) {
         _imp->lookThrough.clear();
+        _imp->externalActive = false;
     }
+    frameFreeCamera(bounds);
+}
+
+void
+SceneViewportRenderer::applyFirstFraming(const FrameBounds& bounds)
+{
+    if (_imp->looksThroughExternal()) {
+        frameFreeCamera(bounds);
+    } else {
+        applyFrameBounds(bounds);
+    }
+}
+
+void
+SceneViewportRenderer::frameFreeCamera(const FrameBounds& bounds)
+{
     if (bounds.empty) {
         return;
     }
-    _imp->lookThrough.clear();
     const GfRange3d range(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2]));
     const GfVec3d centre = range.GetMidpoint();
     double radius = range.GetSize().GetLength() * 0.5;
@@ -9734,6 +10071,7 @@ void
 SceneViewportRenderer::setLookThroughCamera(const std::string& path)
 {
     _imp->lookThrough = path;
+    _imp->externalActive = !path.empty() && (path == _imp->externalLabel);
     const std::vector<std::string> paths = getStageCameraPaths();
     _imp->lookThroughSeen = std::find(paths.begin(), paths.end(), path) != paths.end();
     _imp->guideBatchesValid = false;
@@ -9749,7 +10087,7 @@ SceneViewportRenderer::getLookThroughCamera() const
 bool
 SceneViewportRenderer::dropMissingLookThroughCamera()
 {
-    if (_imp->lookThrough.empty()) {
+    if (_imp->lookThrough.empty() || _imp->looksThroughExternal()) {
         return false;
     }
     const std::vector<std::string> paths = getStageCameraPaths();
@@ -9779,6 +10117,42 @@ bool
 SceneViewportRenderer::hasLookThroughTransform() const
 {
     return _imp->hasLookThroughOverride();
+}
+
+void
+SceneViewportRenderer::setExternalLookThrough(const std::string& label,
+                                              const ExternalCamera& camera)
+{
+    GfCamera gfCamera;
+    GfMatrix4d cameraToWorld;
+    std::copy(camera.cameraToWorld, camera.cameraToWorld + 16, cameraToWorld.data());
+    gfCamera.SetTransform(cameraToWorld);
+    gfCamera.SetProjection(GfCamera::Perspective);
+    gfCamera.SetFocalLength(float(camera.focalLength));
+    gfCamera.SetHorizontalAperture(float(camera.horizontalAperture));
+    gfCamera.SetVerticalAperture(float(camera.verticalAperture));
+    gfCamera.SetHorizontalApertureOffset(float(camera.horizontalApertureOffset));
+    gfCamera.SetVerticalApertureOffset(float(camera.verticalApertureOffset));
+    gfCamera.SetClippingRange(GfRange1f(float(camera.nearClip), float(camera.farClip)));
+    {
+        std::lock_guard<std::mutex> lock(_imp->externalMutex);
+        _imp->externalCamera = gfCamera;
+    }
+    if (_imp->looksThroughExternal() && (_imp->externalLabel == label)) {
+        return;
+    }
+    _imp->externalLabel = label;
+    _imp->lookThrough = label;
+    _imp->externalActive = !label.empty();
+    _imp->lookThroughSeen = true;
+    _imp->guideBatchesValid = false;
+    _imp->lookThroughOverridePath.clear();
+}
+
+bool
+SceneViewportRenderer::looksThroughExternal(const std::string& label) const
+{
+    return !label.empty() && _imp->looksThroughExternal() && (_imp->externalLabel == label);
 }
 
 SceneViewportRenderer::CameraExposure
@@ -10294,7 +10668,7 @@ SceneViewportRenderer::beginTransformDrag(int handle,
     _imp->dragPressPixel = GfVec2d(x, y);
     _imp->dragRotateTrack = SceneGizmo::RotateTrack();
     // As drawGrid() measures it.
-    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->lookThroughCamera() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
+    _imp->dragGridSpacing = _imp->computeGridSpacing(_imp->hasLookThroughView() ? _imp->computeFrustum(width, height).GetPosition() : _imp->freeEye());
     _imp->dragChange = 0.;
     _imp->dragSecond = 0.;
     _imp->dragChanged = false;
@@ -10660,15 +11034,18 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     _imp->sceneLit = _imp->usesSceneLights();
     UsdImagingGLRenderParams params = _imp->renderParams();
     const bool held = _imp->stageHeld;
-    const bool kept = !held && _imp->takeBackgroundImage(fbo, width, height, frustum, params);
+    const Implementation::PlateDraw plate = _imp->platePass(frustum);
+    const bool kept = !held && _imp->takeBackgroundImage(fbo, width, height, frustum, params, plate);
     const bool tintOnly = !held && !kept && _imp->aovsHold(width, height, frustum, params);
     Implementation::bindFrameTarget(fbo, width, height);
     bool converged = kept || held || tintOnly;
     if (held) {
         // The engine is not handed the stage either: it would take its prims in at full.
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
     } else if (tintOnly) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
         std::string what;
         bool failed = false;
         try {
@@ -10694,6 +11071,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
     } else if (!kept) {
         Implementation::clearFrameTarget(_imp->backgroundShown);
+        _imp->drawPlate(fbo, width, height, plate, _imp->displayProcessor, _imp->displayTransform.gamma);
         _imp->setCamera(camera, _imp->sceneLit);
         SceneDrawTiming* timing = _imp->drawTiming.get();
         const bool timed = timing && timing->frameStarting(std::chrono::steady_clock::now());
@@ -10765,7 +11143,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
 
     return converged ? eRenderStatusDone : eRenderStatusRefining;
 } // renderLocked
@@ -10799,7 +11177,7 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             readable = true;
             imp.feedBoxes();
             imp.feedStandInBoxes();
-            imp.overlayThroughCamera = bool(imp.lookThroughCamera());
+            imp.overlayThroughCamera = imp.hasLookThroughView();
             imp.overlayFrustum = imp.computeFrustum(width, height);
             imp.overlayFrustumSet = true;
             imp.overlayHandlesShown = imp.computeHandleFrame(&imp.overlayHandleFrame, &imp.overlayHandleSelection);
@@ -10945,6 +11323,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     const HydraRender::EngineCamera camera = _imp->engineCamera(width, height);
     const GfFrustum& frustum = camera.frustum;
     const bool held = _imp->stageHeld;
+    _imp->drawPlate(fbo, width, height, _imp->platePass(frustum), _imp->displayProcessor, _imp->displayTransform.gamma);
     HydraRender::ProgressiveRender::Status status;
     if (!held) {
         // The prim's settings for the renderer first, so that its engine is made under them; the
@@ -11062,7 +11441,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
     SceneGizmo::Frame handleFrame;
     bool handleSelection = false;
     const bool handlesShown = _imp->drawsOverlays() && _imp->computeHandleFrame(&handleFrame, &handleSelection);
-    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, bool(_imp->lookThroughCamera()), true, false);
+    _imp->drawOverlayPass(fbo, frustum, width, height, held, handlesShown ? &handleFrame : nullptr, handleSelection, _imp->hasLookThroughView(), true, false);
     if (held) {
         return eRenderStatusDone;
     }
@@ -14863,6 +15242,8 @@ struct SceneViewport::Implementation {
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
+    std::unique_ptr<GeoPinTool> geoPin;
+
     // What widget looks through, for the attribute paint tool.
     GeoAttribPaintTool::ViewState attribPaintView(const QWidget* widget)
     {
@@ -15159,6 +15540,68 @@ struct SceneViewport::Implementation {
     // The node whose baker paintGL() is connected to.
     NodeWPtr paintHostNode;
     std::vector<QMetaObject::Connection> paintConnections;
+
+    struct PlateFetch {
+        unsigned long long generation = 0;
+        // False when the fetch was aborted or its nodes are gone; the result is then dropped.
+        bool done = false;
+        // The URI is the one shown, so nothing was rendered.
+        bool unchanged = false;
+        std::string sourceName;
+        std::string uri;
+        LiveTextureBufferConstPtr buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        bool hasAlpha = true;
+        double frame = 0.;
+    };
+    static PlateFetch fetchPlate(const NodeWPtr& weakSource,
+                                 const NodeWPtr& weakViewer,
+                                 double frame,
+                                 const std::string& shownUri,
+                                 unsigned long long generation,
+                                 const std::shared_ptr<std::atomic<unsigned long long>>& latest);
+
+    /**
+     * The plate's image as last fetched. buffer is empty when there is no plate: no source, not
+     * looking through a camera, or no image at the frame. The buffer holds window, in the source's
+     * full-scale pixels, and format is the part the film window fits: the source's format, whose
+     * pixels are pixelAspect wide. hasAlpha is false when the source's image has no alpha channel.
+     **/
+    struct Plate {
+        LiveTextureBufferConstPtr buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        bool hasAlpha = true;
+        double opacity = 1.;
+        // The source's fully qualified name and the live texture URI buffer is stored under.
+        std::string sourceName;
+        std::string uri;
+        double frame = 0.;
+    };
+    NodeWPtr plateViewerNode;
+    std::vector<QMetaObject::Connection> plateViewerConnections;
+    Plate plate;
+    QFutureWatcher<PlateFetch>* plateWatcher = nullptr;
+    // Gathers the plateChanged() bursts an edit or a playback step emits into one refreshPlate().
+    QTimer* plateRefreshTimer = nullptr;
+    bool plateFetchRunning = false;
+    bool plateFetchAgain = false;
+    // What the running or last fetch was for: its source, the source's hash mark count
+    // (Node::getHashMarkCount()) and the frame. settled is set once that fetch finished unaborted.
+    NodeWPtr plateFetchNode;
+    U64 plateFetchMarks = 0;
+    double plateFetchFrame = 0.;
+    bool plateFetchSettled = false;
+    unsigned long long plateFetchCount = 0;
+    // Shared with the fetch on its pool thread, which is aborted once it no longer holds the fetch's generation.
+    std::shared_ptr<std::atomic<unsigned long long>> plateGeneration = std::make_shared<std::atomic<unsigned long long>>(0);
+    void abortPlateFetch()
+    {
+        plateGeneration->fetch_add(1);
+    }
     QTimer* paintRefreshTimer = nullptr;
     // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
     NodeWPtr prepareNode;
@@ -17371,6 +17814,36 @@ SceneViewport::SceneViewport(QWidget* parent)
             refreshUVTexture();
         }
     });
+    _imp->plateRefreshTimer = new QTimer(this);
+    _imp->plateRefreshTimer->setSingleShot(true);
+    _imp->plateRefreshTimer->setInterval(0);
+    QObject::connect(_imp->plateRefreshTimer, &QTimer::timeout, this, [this]() { refreshPlate(); });
+    _imp->plateWatcher = new QFutureWatcher<Implementation::PlateFetch>(this);
+    QObject::connect(_imp->plateWatcher, &QFutureWatcher<Implementation::PlateFetch>::finished, this, [this]() {
+        const Implementation::PlateFetch fetch = _imp->plateWatcher->result();
+        _imp->plateFetchRunning = false;
+        if (fetch.done && (fetch.generation == _imp->plateGeneration->load())) {
+            _imp->plateFetchSettled = true;
+            Implementation::Plate& plate = _imp->plate;
+            plate.frame = fetch.frame;
+            if (!fetch.unchanged) {
+                plate.buffer = fetch.buffer;
+                plate.format = fetch.format;
+                plate.window = fetch.window;
+                plate.pixelAspect = fetch.pixelAspect;
+                plate.hasAlpha = fetch.hasAlpha;
+                plate.sourceName = fetch.sourceName;
+                plate.uri = fetch.uri;
+                ++_imp->plateFetchCount;
+                update();
+            }
+            publishPlate();
+        }
+        if (_imp->plateFetchAgain) {
+            _imp->plateFetchAgain = false;
+            refreshPlate();
+        }
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -17798,6 +18271,7 @@ SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
     _imp->attribPaint.reset();
+    _imp->geoPin.reset();
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
@@ -17830,6 +18304,7 @@ SceneViewport::~SceneViewport()
     // drops its result.
     _imp->abortPaintJob();
     _imp->uvTextureGeneration->fetch_add(1);
+    _imp->abortPlateFetch();
     releaseView();
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
@@ -18526,8 +19001,7 @@ SceneViewport::onSynced(U64 serial,
         fallBackToFreeView();
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
     setProperty("natronSceneSyncedAtMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
@@ -19000,8 +19474,7 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
         fallBackToFreeView();
     }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        applyFrameBounds(bounds);
-        endLockOutsideLookThrough();
+        applyFirstFraming(bounds);
     }
     onFrameHoldCleared();
     Q_EMIT stageLoadsChanged();
@@ -20355,6 +20828,9 @@ SceneViewport::setScene(const ScenePayload& payload,
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.
@@ -20384,6 +20860,10 @@ SceneViewport::setFrame(double frame,
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
     refreshUVTexture();
+    if (_imp->geoPin) {
+        _imp->geoPin->setFrame(frame);
+    }
+    refreshPlate();
     if (_imp->requestedLiveTextures) {
         // The same scene, through the worker, which renders the frame's textures first.
         requestSync(_imp->requestedPayload, _imp->requestedError);
@@ -20872,6 +21352,31 @@ SceneViewport::setLookThroughCamera(const QString& path)
     }
     endLockOutsideLookThrough();
     _imp->lockMessage.clear();
+    refreshPlate();
+    publishState();
+    update();
+}
+
+void
+SceneViewport::lookThroughExternal(const QString& label,
+                                   const SceneViewportRenderer::ExternalCamera& camera)
+{
+    const std::string name = label.toStdString();
+    if (_imp->renderer.looksThroughExternal(name)) {
+        _imp->renderer.setExternalLookThrough(name, camera);
+        update();
+
+        return;
+    }
+    if (_imp->cameraLock.active) {
+        endCameraLock();
+    }
+    _imp->lockedMoveAwaitsSync = false;
+    _imp->renderer.setExternalLookThrough(name, camera);
+    // No node writes this camera back, so navigating must leave it rather than move it.
+    _imp->lockView = false;
+    _imp->lockMessage.clear();
+    refreshPlate();
     publishState();
     update();
 }
@@ -22001,6 +22506,143 @@ SceneViewport::refreshAttribPaintTarget()
 }
 
 void
+SceneViewport::setGeoPinNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->geoPin) {
+        _imp->geoPin = std::make_unique<GeoPinTool>(this);
+        _imp->geoPin->setUndoHistory([this]() { return _imp->undoHistory.data(); });
+        _imp->geoPin->setViewerNodeGetter([this]() { return _imp->plateViewerNode.lock(); });
+        _imp->geoPin->setFrame(_imp->frame);
+    }
+    _imp->geoPin->setProvider(provider);
+}
+
+void
+SceneViewport::refreshGeoPinTarget()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->followTarget();
+    }
+}
+
+bool
+SceneViewport::geoPinPress(double x,
+                           double y)
+{
+    return _imp->geoPin && _imp->geoPin->press(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinMove(double x,
+                          double y)
+{
+    return _imp->geoPin && _imp->geoPin->move(QPointF(x, y));
+}
+
+bool
+SceneViewport::geoPinRelease()
+{
+    return _imp->geoPin && _imp->geoPin->release();
+}
+
+bool
+SceneViewport::geoPinAddAt(double x,
+                           double y)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    const int before = property("natronGeoPinPins").toList().size();
+    if (!_imp->geoPin->press(QPointF(x, y))) {
+        return false;
+    }
+    const bool added = property("natronGeoPinPins").toList().size() > before;
+    _imp->geoPin->release();
+
+    return added;
+}
+
+bool
+SceneViewport::geoPinDragTo(int id,
+                            double x,
+                            double y,
+                            int steps)
+{
+    if (!_imp->geoPin) {
+        return false;
+    }
+    _imp->geoPin->publish();
+    std::optional<QPointF> from;
+    for (const QVariant& value : property("natronGeoPinPins").toList()) {
+        const QVariantMap pin = value.toMap();
+        if (pin.value(QString::fromUtf8("id")).toInt() != id) {
+            continue;
+        }
+        QVariantList at = pin.value(QString::fromUtf8("keyWidget")).toList();
+        if (at.size() != 2) {
+            at = pin.value(QString::fromUtf8("projectedWidget")).toList();
+        }
+        if (at.size() == 2) {
+            from = QPointF(at[0].toDouble(), at[1].toDouble());
+        }
+    }
+    if (!from || !_imp->geoPin->press(*from) || (property("natronGeoPinSelected").toInt() != id)) {
+        if (from) {
+            _imp->geoPin->release();
+        }
+
+        return false;
+    }
+    const int count = std::max(1, steps);
+    for (int i = 1; i <= count; ++i) {
+        const double t = double(i) / double(count);
+        _imp->geoPin->move(*from + (QPointF(x, y) - *from) * t);
+    }
+    _imp->geoPin->release();
+
+    return true;
+}
+
+bool
+SceneViewport::geoPinSelect(int id)
+{
+    return _imp->geoPin && _imp->geoPin->selectPin(id);
+}
+
+bool
+SceneViewport::geoPinDeleteSelected()
+{
+    return _imp->geoPin && _imp->geoPin->deleteSelected();
+}
+
+void
+SceneViewport::geoPinRefresh()
+{
+    if (_imp->geoPin) {
+        _imp->geoPin->refresh();
+        _imp->geoPin->publish();
+    }
+}
+
+QVariantList
+SceneViewport::geoPinPixelToWidget(double px,
+                                   double py) const
+{
+    const std::optional<QPointF> at = _imp->geoPin ? _imp->geoPin->pixelToWidget({ px, py }) : std::nullopt;
+
+    return at ? QVariantList { at->x(), at->y() } : QVariantList();
+}
+
+QVariantList
+SceneViewport::geoPinWidgetToPixel(double x,
+                                   double y) const
+{
+    const std::optional<std::array<double, 2>> at = _imp->geoPin ? _imp->geoPin->widgetToPixel(QPointF(x, y)) : std::nullopt;
+
+    return at ? QVariantList { (*at)[0], (*at)[1] } : QVariantList();
+}
+
+void
 SceneViewport::setTransformTarget(const std::shared_ptr<SceneTransformTarget>& target)
 {
     _imp->transformTarget = target;
@@ -22635,6 +23277,18 @@ SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds
     if (std::find(paths.begin(), paths.end(), through) == paths.end()) {
         fallBackToFreeView();
     }
+}
+
+void
+SceneViewport::applyFirstFraming(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    if (_imp->renderer.looksThroughExternal(_imp->renderer.getLookThroughCamera())) {
+        _imp->renderer.applyFirstFraming(bounds);
+
+        return;
+    }
+    applyFrameBounds(bounds);
+    endLockOutsideLookThrough();
 }
 
 void
@@ -24689,6 +25343,9 @@ SceneViewport::paintOverlay(QPainter& painter)
     } else if (_imp->attribPaint) {
         _imp->attribPaint->publishInactive();
     }
+    if (_imp->geoPin && _imp->geoPin->target()) {
+        _imp->geoPin->draw(painter);
+    }
     if (!_imp->transformMessage.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -48), Qt::AlignHCenter | Qt::AlignBottom, _imp->transformMessage);
@@ -25458,6 +26115,24 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
             }
         }
     }
+    if (_imp->geoPin) {
+        if (_imp->geoPin->isDragging()) {
+            e->accept();
+
+            return;
+        }
+        if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding && _imp->geoPin->press(e->position())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
+    }
     if (pressSetsCloneSource(e->position(), e->button(), e->modifiers())) {
         e->accept();
 
@@ -25598,6 +26273,17 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
             updateOverlay();
         }
     }
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
+        // A release that went elsewhere still ends the drag.
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
+        } else {
+            _imp->geoPin->move(e->position());
+        }
+        e->accept();
+
+        return;
+    }
     const QPoint pos = e->position().toPoint();
     if (_imp->overlayPenHeld) {
         offerOverlayPen(SceneOverlayPenEvent::eKindMove, pos, e->timestamp());
@@ -25715,6 +26401,14 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
         if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
             _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->geoPin && _imp->geoPin->isDragging()) {
+        if (!(e->buttons() & Qt::LeftButton)) {
+            _imp->geoPin->release();
         }
         e->accept();
 
@@ -26913,6 +27607,14 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         _imp->dragModifiers = e->modifiers() | Qt::ControlModifier;
         dragHandle(_imp->handleLastPos);
     }
+    // The UV view keeps the camera looked through, so the pin tool still counts as active there
+    // though its pins are neither drawn nor pickable.
+    if (((e->key() == Qt::Key_Delete) || (e->key() == Qt::Key_Backspace)) && (e->modifiers() == Qt::NoModifier) && !_imp->uvMode && _imp->geoPin && _imp->geoPin->isActive()
+        && _imp->geoPin->deleteSelected()) {
+        e->accept();
+
+        return;
+    }
     NodePtr paintNode;
     if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
         closePaintSession();
@@ -27227,6 +27929,9 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
     bool attribPainting = false;
     if (_imp->attribPaint) {
         attribPainting = _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+    }
+    if (_imp->geoPin && _imp->geoPin->release()) {
+        attribPainting = true;
     }
     if (painting || attribPainting) {
         clearGesture();
@@ -27952,6 +28657,26 @@ SceneViewport::populateRendererMenu(QMenu* renderers)
     }
 } // populateRendererMenu
 
+namespace {
+// The GeoPin node's camera, which is no prim of the stage, so that a view navigated off it can
+// look through it again.
+void
+addGeoPinCameraAction(QMenu* menu,
+                      QActionGroup* group,
+                      GeoPinTool* tool)
+{
+    const QString label = tool ? tool->lookThroughLabel() : QString();
+    if (label.isEmpty()) {
+        return;
+    }
+    QAction* action = menu->addAction(label);
+    action->setCheckable(true);
+    action->setChecked(tool->looksThrough());
+    action->setActionGroup(group);
+    QObject::connect(action, &QAction::triggered, tool, [tool]() { tool->lookThroughAgain(); });
+}
+} // anonymous namespace
+
 void
 SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
 {
@@ -27985,6 +28710,7 @@ SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(lookThrough, cameras, _imp->geoPin.get());
     // Looking through a camera and locking to it in one pick.
     if (paths.size() > 1) {
         lookThrough->addSeparator();
@@ -28047,6 +28773,10 @@ SceneViewport::setUVMode(bool on)
     }
     if (on) {
         closePaintSession();
+        // The UV view takes every press and release from here on, so a pin drag would never end.
+        if (_imp->geoPin) {
+            _imp->geoPin->release();
+        }
     }
     _imp->uvMode = on;
     _imp->uvPanning = false;
@@ -30269,7 +30999,8 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
         setViewMode(SceneViewportRenderer::eViewModePerspective);
     });
     const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
-    if (!paths.empty()) {
+    const bool geoPinCamera = _imp->geoPin && !_imp->geoPin->lookThroughLabel().isEmpty();
+    if (!paths.empty() || geoPinCamera) {
         menu->addSeparator();
     }
     for (const std::string& path : paths) {
@@ -30282,6 +31013,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(menu, views, _imp->geoPin.get());
     menu->addSeparator();
     for (const ViewModeEntry& entry : kViewModes) {
         if (entry.mode == SceneViewportRenderer::eViewModePerspective) {
@@ -30726,6 +31458,201 @@ SceneViewport::addPolygonBudgetMenu(QMenu* menu)
         });
     }
 } // addPolygonBudgetMenu
+
+void
+SceneViewport::setPlateViewerNode(const NodePtr& viewerNode)
+{
+    for (const QMetaObject::Connection& connection : _imp->plateViewerConnections) {
+        QObject::disconnect(connection);
+    }
+    _imp->plateViewerConnections.clear();
+    _imp->plateViewerNode = viewerNode;
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    if (viewer) {
+        QTimer* timer = _imp->plateRefreshTimer;
+        _imp->plateViewerConnections.push_back(QObject::connect(viewer, &ViewerInstance::plateChanged, timer, [timer]() { timer->start(); }));
+        _imp->plateViewerConnections.push_back(QObject::connect(viewer, &ViewerInstance::plateOpacityChanged, this, [this]() { refreshPlateOpacity(); }));
+    }
+    refreshPlate();
+}
+
+void
+SceneViewport::refreshPlateOpacity()
+{
+    const NodePtr viewerNode = _imp->plateViewerNode.lock();
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const double opacity = viewer ? viewer->getPlateOpacity() : 1.;
+    if (opacity != _imp->plate.opacity) {
+        _imp->plate.opacity = opacity;
+        publishPlate();
+        update();
+    }
+}
+
+void
+SceneViewport::refreshPlate()
+{
+    if (_imp->plateRefreshTimer) {
+        _imp->plateRefreshTimer->stop();
+    }
+    refreshPlateOpacity();
+    const NodePtr viewerNode = _imp->plateViewerNode.lock();
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const NodePtr source = (viewer && !_imp->closing && !_imp->renderer.getLookThroughCamera().empty()) ? viewer->getPlateSourceNode() : NodePtr();
+    if (!source) {
+        _imp->abortPlateFetch();
+        _imp->plateFetchAgain = false;
+        _imp->plateFetchNode.reset();
+        _imp->plateFetchSettled = false;
+        if (_imp->plate.buffer || !_imp->plate.sourceName.empty()) {
+            Implementation::Plate cleared;
+            cleared.opacity = _imp->plate.opacity;
+            _imp->plate = cleared;
+            publishPlate();
+            update();
+        }
+
+        return;
+    }
+    const double frame = _imp->frame;
+    const U64 marks = source->getHashMarkCount();
+    const bool sameContent = (source == _imp->plateFetchNode.lock()) && (marks == _imp->plateFetchMarks);
+    const bool same = sameContent && (frame == _imp->plateFetchFrame);
+    if (_imp->plateFetchRunning) {
+        // A fetch of another frame of the same content is let finish and followed by this one, so
+        // that during playback, where every step would abort it, the newest finished frame shows.
+        if (!sameContent) {
+            _imp->abortPlateFetch();
+        }
+        if (!same) {
+            _imp->plateFetchAgain = true;
+        }
+
+        return;
+    }
+    if (same && _imp->plateFetchSettled) {
+        return;
+    }
+    _imp->plateFetchNode = source;
+    _imp->plateFetchMarks = marks;
+    _imp->plateFetchFrame = frame;
+    _imp->plateFetchSettled = false;
+    _imp->plateFetchRunning = true;
+    const unsigned long long generation = _imp->plateGeneration->load();
+    const NodeWPtr weakSource = source;
+    const NodeWPtr weakViewer = viewerNode;
+    const std::string shownUri = _imp->plate.buffer ? _imp->plate.uri : std::string();
+    const std::shared_ptr<std::atomic<unsigned long long>> latest = _imp->plateGeneration;
+    _imp->plateWatcher->setFuture(QtConcurrent::run([weakSource, weakViewer, frame, shownUri, generation, latest]() {
+        return Implementation::fetchPlate(weakSource, weakViewer, frame, shownUri, generation, latest);
+    }));
+}
+
+SceneViewport::Implementation::PlateFetch
+SceneViewport::Implementation::fetchPlate(const NodeWPtr& weakSource,
+                                          const NodeWPtr& weakViewer,
+                                          double frame,
+                                          const std::string& shownUri,
+                                          unsigned long long generation,
+                                          const std::shared_ptr<std::atomic<unsigned long long>>& latest)
+{
+    PlateFetch fetch;
+    fetch.generation = generation;
+    fetch.frame = frame;
+    const std::function<bool()> aborted = [latest, generation]() { return latest->load() != generation; };
+    const NodePtr sourceNode = weakSource.lock();
+    const NodePtr viewerNode = weakViewer.lock();
+    const EffectInstancePtr sourceEffect = sourceNode ? sourceNode->getEffectInstance() : EffectInstancePtr();
+    const EffectInstancePtr viewerEffect = viewerNode ? viewerNode->getEffectInstance() : EffectInstancePtr();
+    if (!sourceEffect || !viewerEffect || aborted()) {
+        return fetch;
+    }
+    LiveTextureSource source;
+    if (!SceneNodeAuthoring::getOwnLiveTextureSource(*sourceEffect, *viewerEffect, ImageLayerDesc::getRGBAComponents().getLayerID(), &source)) {
+        fetch.done = true;
+
+        return fetch;
+    }
+    // A frame without an image shows no plate, which is no failure to warn the viewer of.
+    source.consumer.reset();
+    source.consumerName.clear();
+    const double wholeFrame = std::floor(frame);
+    if ((wholeFrame < std::ceil(source.firstFrame)) || (wholeFrame > std::floor(source.lastFrame))) {
+        // The plate follows the frame past the project's range, where frame versions are not indexed.
+        source.firstFrame = std::min(source.firstFrame, wholeFrame);
+        source.lastFrame = std::max(source.lastFrame, wholeFrame);
+        source.frameVersions.reset();
+    }
+    fetch.sourceName = source.nodeName;
+    fetch.uri = source.getUri(frame);
+    if (!shownUri.empty() && (fetch.uri == shownUri)) {
+        fetch.done = true;
+        fetch.unchanged = true;
+
+        return fetch;
+    }
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.prepare(LiveTextureSourceList(1, source), frame, aborted);
+    if (aborted()) {
+        return fetch;
+    }
+    fetch.done = true;
+    fetch.buffer = store.find(fetch.uri);
+    const NodePtr rendered = source.node.lock();
+    if (!fetch.buffer || !rendered) {
+        fetch.buffer.reset();
+
+        return fetch;
+    }
+    const double sourceFrame = source.getSourceFrame(frame);
+    if (!getNodeImageWindow(rendered, sourceFrame, ViewIdx(0), &fetch.format, &fetch.window)) {
+        fetch.format = RectI(0, 0, fetch.buffer->getWidth(), fetch.buffer->getHeight());
+        fetch.window = fetch.format;
+    }
+    if ((fetch.window.width() != fetch.buffer->getWidth()) || (fetch.window.height() != fetch.buffer->getHeight())) {
+        // Stored from another window than the image has now: its corner is taken to be the format's.
+        fetch.window = RectI(fetch.format.x1, fetch.format.y1, fetch.format.x1 + fetch.buffer->getWidth(), fetch.format.y1 + fetch.buffer->getHeight());
+    }
+    if (const EffectInstancePtr renderedEffect = rendered->getEffectInstance()) {
+        const NodeMetadataConstPtr metadata = renderedEffect->getRenderMetadata(sourceFrame, ViewIdx(0));
+        if (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) {
+            fetch.pixelAspect = metadata->getPixelAspectRatio(-1);
+        }
+        if (metadata) {
+            // The buffer is RGBA whatever the image held, so its channels are read from what the
+            // source stores: the storage count when it renders wider than its clip advertises. One
+            // channel is the alpha layout; two or three hold no alpha, and the 2D viewer shows two
+            // as red and green, opaque.
+            const int nComps = (metadata->getOutputStorageNComps() > 0) ? metadata->getOutputStorageNComps() : metadata->getNComps(-1);
+            fetch.hasAlpha = (nComps <= 0) || (nComps == 1) || (nComps >= 4);
+        }
+    }
+
+    return fetch;
+} // SceneViewport::Implementation::fetchPlate
+
+void
+SceneViewport::publishPlate()
+{
+    const Implementation::Plate& plate = _imp->plate;
+    SceneViewportRenderer::PlateImage image;
+    image.buffer = plate.buffer;
+    image.format = plate.format;
+    image.window = plate.window;
+    image.pixelAspect = plate.pixelAspect;
+    image.opacity = plate.opacity;
+    image.hasAlpha = plate.hasAlpha;
+    _imp->renderer.setPlate(image);
+    setProperty("natronPlateSource", QString::fromStdString(plate.buffer ? plate.sourceName : std::string()));
+    setProperty("natronPlateWidth", plate.buffer ? plate.buffer->getWidth() : 0);
+    setProperty("natronPlateHeight", plate.buffer ? plate.buffer->getHeight() : 0);
+    setProperty("natronPlateFormat", QVariantList { plate.format.x1, plate.format.y1, plate.format.x2, plate.format.y2 });
+    setProperty("natronPlatePixelAspect", plate.pixelAspect);
+    setProperty("natronPlateOpacity", plate.opacity);
+    setProperty("natronPlateHasAlpha", plate.buffer && plate.hasAlpha);
+    setProperty("natronPlateFrame", plate.frame);
+    setProperty("natronPlateFetches", QVariant::fromValue<qulonglong>(_imp->plateFetchCount));
+}
 
 NATRON_NAMESPACE_EXIT
 

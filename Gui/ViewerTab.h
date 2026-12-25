@@ -735,6 +735,9 @@ private:
     // Checked and enabled from the viewer's effective display and whether input A can switch.
     void refreshView3DButton();
 
+    // The top bar's plate controls from the Plate Enabled, Plate Input and Plate Opacity knobs.
+    void refreshPlateControls();
+
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;
 

@@ -723,8 +723,19 @@ public:
         KnobChoiceWPtr budgetBoxes;
         KnobBoolWPtr applyCameraExposure;
         KnobBoolWPtr view3D;
+        KnobBoolWPtr plateEnabled;
+        KnobChoiceWPtr plateInput;
+        KnobDoubleWPtr plateOpacity;
     };
     Knobs knobs;
+
+    // Main thread only.
+    struct PlateOverride {
+        NodeWPtr owner;
+        NodeWPtr source;
+        std::vector<QMetaObject::Connection> connections;
+    };
+    PlateOverride plateOverride;
 
     mutable QMutex textureBeingRenderedMutex;
     QWaitCondition textureBeingRenderedCond;

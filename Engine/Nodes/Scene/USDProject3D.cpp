@@ -41,6 +41,7 @@
 #include "Engine/Format.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -653,6 +654,41 @@ getLensMapValues(const SceneLensMapBake::Request& request)
 
     return SceneProjectionCameras::lensMapValues(PXR_NS::GfVec4f((float)scale[0], (float)scale[1], (float)translation[0], (float)translation[1]), true);
 }
+
+/*
+ * What a lens map covers with Crop off: the image's data window at every frame its texture is
+ * authored at, as recordLiveTexture() finds them, so that one map serves a lens that does not
+ * change while the data window does.
+ */
+SceneLensMapBake::Coverage
+getLensCoverage(const LiveTextureSource& plate,
+                const SceneLayerMemo::Key& layerKey)
+{
+    SceneLensMapBake::Coverage coverage;
+    const NodePtr node = plate.node.lock();
+    if (!node || plate.isUdim()) {
+        return coverage;
+    }
+    SceneLayerEdit range;
+    range.firstFrame = layerKey.firstFrame;
+    range.lastFrame = layerKey.lastFrame;
+    LiveTextureSource recorded = plate;
+    recorded.firstFrame = range.firstFrame;
+    recorded.lastFrame = range.lastFrame;
+    const std::vector<double> frames = plate.varying ? SceneNodeAuthoring::getSampleFrames(range) : std::vector<double>(1, recorded.getSourceFrame(range.firstFrame));
+    for (double frame : frames) {
+        LiveTextureWindow window;
+        if (!getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window, &window.pixelAspectRatio)) {
+            continue;
+        }
+        double scale[2];
+        double translation[2];
+        window.getUvTransform(scale, translation);
+        coverage.unite(SceneLensMapBake::makeCoverage(false, scale, translation));
+    }
+
+    return coverage;
+}
 } // anonymous namespace
 
 // The camera as the shader reads it, once, or at every frame of the project range.
@@ -808,7 +844,8 @@ USDProject3D::initializeKnobs()
     crop->setName(kUSDProject3DParamCrop);
     crop->setHintToolTip(tr("Outside the camera's frame, which the image's format fills, the image is transparent black. Off, "
                             "the image's data beyond its format shows there. Beyond the image's data it is transparent "
-                            "black either way, as the Viewer shows it."));
+                            "black either way, as the Viewer shows it. Through a lens, on crops where the lens puts a point "
+                            "past the image's format; off, the data beyond the format shows through the lens too."));
     crop->setDefaultValue(true);
     crop->setAnimationEnabled(false);
     page->addKnob(crop);
@@ -1149,6 +1186,10 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     RectI plateFormat;
     double platePar = 1.;
     getPlateFormat(args.time, &plateFormat, &platePar);
+    // The image's identity and hash, without rendering it: the layer reads nothing else of it.
+    LiveTextureSource plate;
+    const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
+    const SceneLensMapBake::Coverage lensCoverage = (lensWanted && !crop && hasPlate) ? getLensCoverage(plate, layerKey) : SceneLensMapBake::Coverage();
 
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
@@ -1164,6 +1205,9 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         keyHasher.appendI64(side);
     }
     keyHasher.appendDouble(platePar);
+    for (double side : { lensCoverage.x1, lensCoverage.y1, lensCoverage.x2, lensCoverage.y2 }) {
+        keyHasher.appendDouble(side);
+    }
     // Looking for the first camera searches the scene as the camera input loads it.
     if (cameraPath.empty()) {
         const SceneEvaluationContext& cameraContext = args.getInputContext(kUSDProject3DInputCamera);
@@ -1363,7 +1407,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
 
                         return fail();
                     }
-                } else if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, &request, errorMessage)) {
+                    request.coverage = lensCoverage;
+                } else if (!SceneLensMapBake::makeRequest(resolved.model, plateFormat, platePar, lensCoverage, &request, errorMessage)) {
                     *errorMessage = lensMessage(*errorMessage).toStdString();
 
                     return fail();
@@ -1391,9 +1436,6 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    // The image's identity and hash, without rendering it: the layer reads nothing else of it.
-    LiveTextureSource plate;
-    const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
     ContentHasher facts;
     facts.appendU64(samples->digest);
     facts.appendString(lensId);

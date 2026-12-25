@@ -269,7 +269,7 @@ namespace {
                     texel[0] = (float)u;
                     texel[1] = (float)v;
                     texel[2] = 0.f;
-                    texel[3] = ((in[3] > 0.f) && (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
+                    texel[3] = ((in[3] > 0.f) && request.coverage.contains(u, v)) ? 1.f : 0.f;
                 }
             });
         }
@@ -292,10 +292,48 @@ Request::getUvTransform(double scale[2],
     scale[1] /= regionHeight;
 }
 
+void
+Coverage::unite(const Coverage& other)
+{
+    x1 = std::min(x1, other.x1);
+    y1 = std::min(y1, other.y1);
+    x2 = std::max(x2, other.x2);
+    y2 = std::max(y2, other.y2);
+}
+
+Coverage
+makeCoverage(bool crop,
+             const double plateScale[2],
+             const double plateTranslation[2])
+{
+    Coverage coverage;
+    if (crop || !(plateScale[0] > 0.) || !(plateScale[1] > 0.) || !std::isfinite(plateTranslation[0]) || !std::isfinite(plateTranslation[1])) {
+        return coverage;
+    }
+    const Coverage window = { -plateTranslation[0] / plateScale[0], -plateTranslation[1] / plateScale[1], (1. - plateTranslation[0]) / plateScale[0], (1. - plateTranslation[1]) / plateScale[1] };
+    if (!std::isfinite(window.x1) || !std::isfinite(window.y1) || !std::isfinite(window.x2) || !std::isfinite(window.y2)) {
+        return coverage;
+    }
+    coverage.unite(window);
+
+    return coverage;
+}
+
 bool
 makeRequest(const LensModels::Model& model,
             const RectI& format,
             double pixelAspectRatio,
+            Request* request,
+            std::string* error)
+{
+    return makeRequest(model, format, pixelAspectRatio, Coverage(), request, error);
+}
+
+bool
+makeRequest(const LensModels::Model& model,
+            const RectI& format,
+            double pixelAspectRatio,
+            const Coverage& coverage,
             Request* request,
             std::string* error)
 {
@@ -308,6 +346,22 @@ makeRequest(const LensModels::Model& model,
     SceneLens::Bounds bounds;
     if (!SceneLens::undistortedBounds(model, frame, &bounds, error)) {
         return false;
+    }
+    if (coverage != Coverage()) {
+        const double width = frame.x2 - frame.x1;
+        const double height = frame.y2 - frame.y1;
+        const LensModels::Frame covered = { frame.x1 + coverage.x1 * width, frame.y1 + coverage.y1 * height, frame.x1 + coverage.x2 * width, frame.y1 + coverage.y2 * height, pixelAspectRatio };
+        SceneLens::Bounds coveredBounds;
+        std::string coveredError;
+        // Far past the format it is fitted to, a strong lens may have no inverse: the covered
+        // region itself then bounds the window.
+        if (!SceneLens::undistortedBounds(model, covered, &coveredBounds, &coveredError)) {
+            coveredBounds = { covered.x1, covered.y1, covered.x2, covered.y2 };
+        }
+        bounds.x1 = std::min({ bounds.x1, coveredBounds.x1, covered.x1 });
+        bounds.y1 = std::min({ bounds.y1, coveredBounds.y1, covered.y1 });
+        bounds.x2 = std::max({ bounds.x2, coveredBounds.x2, covered.x2 });
+        bounds.y2 = std::max({ bounds.y2, coveredBounds.y2, covered.y2 });
     }
     RectI window;
     if (!SceneLensMaps::toPixel(std::floor(std::min(bounds.x1, frame.x1)), &window.x1) || !SceneLensMaps::toPixel(std::floor(std::min(bounds.y1, frame.y1)), &window.y1)
@@ -323,6 +377,7 @@ makeRequest(const LensModels::Model& model,
     }
     request->model = model;
     request->frame = frame;
+    request->coverage = coverage;
     request->window.format = format;
     request->window.pixelAspectRatio = pixelAspectRatio;
     // Renderers read a baked map as black past its texels, which must not reach the plate's edge.
@@ -479,7 +534,7 @@ getHash(const Request& request)
     if (request.fromMaps) {
         ContentHasher mapHasher;
         mapHasher.appendU64(request.mapsHash);
-        for (double value : { request.regionX, request.regionY, request.regionWidth, request.regionHeight }) {
+        for (double value : { request.regionX, request.regionY, request.regionWidth, request.regionHeight, request.coverage.x1, request.coverage.y1, request.coverage.x2, request.coverage.y2 }) {
             mapHasher.appendDouble(value);
         }
         for (const RectI* rect : { &request.window.format, &request.window.window }) {
@@ -501,7 +556,7 @@ getHash(const Request& request)
     appendAffine(model.toCoreInverse, &hasher);
     appendAffine(model.fromCoreInverse, &hasher);
     hasher.appendBytes(model.c, sizeof(model.c));
-    for (double value : { request.frame.x1, request.frame.y1, request.frame.x2, request.frame.y2, request.frame.par }) {
+    for (double value : { request.frame.x1, request.frame.y1, request.frame.x2, request.frame.y2, request.frame.par, request.coverage.x1, request.coverage.y1, request.coverage.x2, request.coverage.y2 }) {
         hasher.appendDouble(value);
     }
     for (const RectI* rect : { &request.window.format, &request.window.window }) {
@@ -560,7 +615,7 @@ bake(const Request& request,
                 texel[0] = (float)u;
                 texel[1] = (float)v;
                 texel[2] = 0.f;
-                texel[3] = ((u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.)) ? 1.f : 0.f;
+                texel[3] = request.coverage.contains(u, v) ? 1.f : 0.f;
             }
         });
     }

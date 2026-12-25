@@ -178,6 +178,46 @@ namespace {
         return true;
     }
 
+    /*
+     * The coverage of the lens map of the projection shader prim, as USDProject3D finds it: with
+     * crop off, the plate's texture at every time its plateTransform is authored at.
+     */
+    SceneLensMapBake::Coverage
+    getLensCoverage(const PXR_NS::UsdPrim& prim)
+    {
+        SceneLensMapBake::Coverage coverage;
+        const PXR_NS::UsdShadeShader shader(prim);
+        const PXR_NS::UsdShadeInput cropInput = shader ? shader.GetInput(PXR_NS::TfToken("crop")) : PXR_NS::UsdShadeInput();
+        int crop = 1;
+        if (!cropInput || !cropInput.Get(&crop) || crop) {
+            return coverage;
+        }
+        const PXR_NS::UsdShadeInput window = shader.GetInput(PXR_NS::TfToken(kUSDProject3DInputPlateTransform));
+        if (!window) {
+            return coverage;
+        }
+        std::vector<double> times;
+        window.GetAttr().GetTimeSamples(&times);
+        const auto add = [&coverage](const PXR_NS::GfVec4f& transform) {
+            const double scale[2] = { transform[0], transform[1] };
+            const double translation[2] = { transform[2], transform[3] };
+            coverage.unite(SceneLensMapBake::makeCoverage(false, scale, translation));
+        };
+        PXR_NS::GfVec4f transform;
+        if (times.empty()) {
+            if (window.Get(&transform)) {
+                add(transform);
+            }
+        }
+        for (double time : times) {
+            if (window.Get(&transform, PXR_NS::UsdTimeCode(time))) {
+                add(transform);
+            }
+        }
+
+        return coverage;
+    }
+
     /**
      * @brief The undistort maps of the lens the shader prim's kUSDProject3DAttrLens names on camera,
      * read at times (one map when it does not vary); none when the lens is None or passes the
@@ -213,6 +253,7 @@ namespace {
             return true;
         }
         const LensModels::Frame frame = { (double)format.x1, (double)format.y1, (double)format.x2, (double)format.y2, par };
+        const SceneLensMapBake::Coverage coverage = getLensCoverage(prim);
         std::vector<SceneLensMaps::Request> missing;
         std::set<std::string> missingKeys;
         std::string previousKey;
@@ -253,6 +294,7 @@ namespace {
                 }
                 previousKey = key;
                 previousFrame = resolved.frame;
+                request.coverage = coverage;
             } else if (resolved.status != SceneLensSource::Resolved::eStatusModel) {
                 // A lens's model and whether the camera has one never animate, but a map can end.
                 if (!projection->lensMaps.empty() || !missing.empty()) {
@@ -261,7 +303,7 @@ namespace {
                     return fail();
                 }
                 break;
-            } else if (!SceneLensMapBake::makeRequest(resolved.model, format, par, &request, error)) {
+            } else if (!SceneLensMapBake::makeRequest(resolved.model, format, par, coverage, &request, error)) {
                 return fail();
             }
             const std::string uri = SceneLensMapBake::getUri(request);

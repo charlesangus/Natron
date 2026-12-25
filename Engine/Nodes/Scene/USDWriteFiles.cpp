@@ -1280,7 +1280,8 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                     double frameY = c[1] / w;
                     if (lens) {
                         // Where the lens puts the frame's point on the plate, as the shaders read it from
-                        // the map, and far outside the plate where the map has no valid texel.
+                        // the map, and far outside the plate where the map has no valid texel or the
+                        // point falls past what the map covers.
                         const RectI& format = lens->window.format;
                         const double formatWidth = (double)format.width();
                         const double formatHeight = (double)format.height();
@@ -1293,7 +1294,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                             if (SceneLensMapBake::sampleMap(*lensMap, &lensU, &lensV)) {
                                 const double plateU = lens->regionX + lensU * lens->regionWidth;
                                 const double plateV = lens->regionY + lensV * lens->regionHeight;
-                                if ((plateU >= 0.) && (plateU < 1.) && (plateV >= 0.) && (plateV < 1.)) {
+                                if (lens->coverage.contains(plateU, plateV)) {
                                     u = plateU;
                                     v = plateV;
                                 }
@@ -1301,7 +1302,7 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                         } else if (lens->model.map(LensModels::eDirectionDistort, format.x1 + frameX * formatWidth, format.y1 + frameY * formatHeight, &sample) && std::isfinite(sample.x) && std::isfinite(sample.y)) {
                             const double distortedX = (sample.x - format.x1) / formatWidth;
                             const double distortedY = (sample.y - format.y1) / formatHeight;
-                            if ((distortedX >= 0.) && (distortedX < 1.) && (distortedY >= 0.) && (distortedY < 1.)) {
+                            if (lens->coverage.contains(distortedX, distortedY)) {
                                 u = distortedX;
                                 v = distortedY;
                             }

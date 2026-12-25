@@ -50,10 +50,11 @@ NATRON_NAMESPACE_ENTER
  * The map is LensDistortion's Undistort STMap: the texel whose centre is the undistorted plate
  * position (x, y), in full-resolution pixels of the plate's format, holds in red and green where
  * the lens puts that point on the plate, normalised over the format, and in alpha 1 where that
- * lies inside the format; a texel the lens has no distorted position for has alpha 0 and the
+ * lies inside the request's coverage: the format when the projection crops to it, else the
+ * plate's data window. A texel the lens has no distorted position for has alpha 0 and the
  * position the texels around it lead to. Texture coordinates 0 to 1 span the format, and the
- * texture holds the format grown to the lens's undistorted bounds and a texel around them
- * (LiveTextureWindow), so a shader reaches the plate's whole edge.
+ * texture holds the coverage grown to the lens's undistorted bounds of it and a texel around them
+ * (LiveTextureWindow), so a shader reaches the covered region's whole edge.
  *
  * A lens-map LiveTextureSource carries the requests, and LiveTextureStore::prepare() bakes them as
  * it renders other live textures.
@@ -62,6 +63,46 @@ namespace SceneLensMapBake {
 // The node and layer names of the maps' natron:// URIs.
 #define kSceneLensMapUriNode "lensMap"
 #define kSceneLensMapUriLayer "undistort"
+
+/**
+ * @brief The region of the plate a distorted position must fall in to count as on it, normalised
+ * over the plate's format: 0 to 1 is the format.
+ **/
+struct Coverage {
+    double x1 = 0.;
+    double y1 = 0.;
+    double x2 = 1.;
+    double y2 = 1.;
+
+    bool contains(double u,
+                  double v) const
+    {
+        return (u >= x1) && (u < x2) && (v >= y1) && (v < y2);
+    }
+
+    bool operator==(const Coverage& other) const
+    {
+        return (x1 == other.x1) && (y1 == other.y1) && (x2 == other.x2) && (y2 == other.y2);
+    }
+
+    bool operator!=(const Coverage& other) const
+    {
+        return !(*this == other);
+    }
+
+    // This and other, enclosed.
+    void unite(const Coverage& other);
+};
+
+/**
+ * @brief The coverage of a projection whose plate texture lies at st * plateScale +
+ * plateTranslation, st being 0 to 1 over the format, as a shader's plateTransform holds it: the
+ * format when @p crop, else the whole texture, the plate's data window. The format when the
+ * transform is not usable.
+ **/
+Coverage makeCoverage(bool crop,
+                      const double plateScale[2],
+                      const double plateTranslation[2]);
 
 struct Request {
     LensModels::Model model = LensModels::Model();
@@ -80,6 +121,7 @@ struct Request {
     double regionY = 0.;
     double regionWidth = 1.;
     double regionHeight = 1.;
+    Coverage coverage;
 
     // The map's texture coordinates are st * scale + translation, st being 0 to 1 over the plate.
     void getUvTransform(double scale[2],
@@ -87,10 +129,20 @@ struct Request {
 };
 
 /**
- * @brief The request for model over the plate's format: the window is the format grown to the
- * model's undistorted bounds. False, with *error set, when the model is not valid or the bounds
- * are not finite or do not fit in pixel coordinates.
+ * @brief The request for model over the plate's format, covering @p coverage: the window is the
+ * covered region grown to the model's undistorted bounds of it, those of the format at least.
+ * Where the lens has no undistorted position along the covered region's border beyond the
+ * format, the window holds that region as it is. False, with *error set, when the model is not
+ * valid or the format's bounds are not finite, or the window does not fit in pixel coordinates.
  **/
+bool makeRequest(const LensModels::Model& model,
+                 const RectI& format,
+                 double pixelAspectRatio,
+                 const Coverage& coverage,
+                 Request* request,
+                 std::string* error) WARN_UNUSED_RETURN;
+
+// makeRequest() covering the format.
 bool makeRequest(const LensModels::Model& model,
                  const RectI& format,
                  double pixelAspectRatio,
@@ -101,7 +153,8 @@ bool makeRequest(const LensModels::Model& model,
  * @brief The request for the undistort map of @p maps, loaded on the calling thread, which must
  * not be the main thread. @p aperture is the region the
  * camera's full aperture spans, in pixels like @p plate; the map's format is fitted to it by
- * SceneLensMaps::getFormatFrame(). Fails with *error set when the map cannot be loaded;
+ * SceneLensMaps::getFormatFrame(). The request covers the format until its coverage is set,
+ * which changes only its alpha. Fails with *error set when the map cannot be loaded;
  * eStatusAborted when @p aborted returned true.
  **/
 SceneLensMaps::Status makeMapRequest(const SceneLensMaps::Request& maps,

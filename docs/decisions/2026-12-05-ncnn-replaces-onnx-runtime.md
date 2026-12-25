@@ -1,0 +1,3 @@
+# ncnn replaces ONNX Runtime
+
+2026-12-05 (user). ONNX Runtime's GitHub repository went 404, and CPU-only ORT left GPU inference to vendor runtimes users had to install. Inference moves to ncnn: on CPU, and on any Vulkan GPU Natron already runs on. OpenVINO is added for CPU only if the user picks it from M770 - Inference Engine Spike's report. Models are converted to ncnn on our side with pnnx and hosted on `charlesangus/natron-models`, so users never run a converter. ORT is removed entirely once ncnn ships (M774 - Remove ONNX Runtime), with no backward compatibility. The switch ships as F49 - ncnn Inference Switch. M246 - Vulkan Inference Provider is cancelled. Until then, M757 - ONNX Runtime Live Source moves the ORT pin to NuGet to keep builds alive.

@@ -9,10 +9,10 @@ ones documented in `tools/ci/local/README.md`.
 The jobs run in the published dev image,
 `ghcr.io/charlesangus/natron-dev:<content hash>`, which the workflow's
 `dev-image` job builds and pushes first when that tag is not yet in the
-registry. The tag is a hash of the `Dockerfile` and the Slang and glslang
-pins, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
-locally when the pull fails). Slang and glslang come from the image
-(`SLANG_ROOT`, `GLSLANG_ROOT`), so a run downloads neither. See "Published
+registry. The tag is a hash of the `Dockerfile` and the Slang
+pin, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
+locally when the pull fails). Slang comes from the image
+(`SLANG_ROOT`), so a run downloads nothing. See "Published
 image" in `tools/ci/local/README.md`.
 
 ## Local or remote

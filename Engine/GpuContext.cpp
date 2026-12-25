@@ -37,6 +37,7 @@
 
 #include "Engine/CacheDeviceTier.h"
 #include "Engine/CacheEntry.h"
+#include "Engine/GpuDeviceList.h"
 #include "Engine/HostImageMemory.h"
 #include "Engine/Image.h"
 #include "Engine/RenderStats.h"
@@ -143,6 +144,7 @@ struct GpuContext::Shared {
     mutable std::condition_variable cond;
     GpuCalibration calibration;
     std::string deviceName;
+    std::string deviceUuid;
     std::string unavailableReason;
     std::atomic<std::uint64_t> maxStorageBufferRange { 0 };
     std::atomic<bool> pushDescriptor { false };
@@ -310,6 +312,14 @@ GpuContext::deviceName() const
     std::lock_guard<std::mutex> k(_shared->mutex);
 
     return _shared->deviceName;
+}
+
+std::string
+GpuContext::deviceUuid() const
+{
+    std::lock_guard<std::mutex> k(_shared->mutex);
+
+    return _shared->deviceUuid;
 }
 
 std::string
@@ -739,12 +749,14 @@ GpuContext::initialize()
                     runtime->pool().setUserBudget(_options.memoryBudgetMB << 20);
                 }
                 const std::string deviceName = runtime->device().info().name;
+                const std::string deviceUuid = uuidHex(runtime->device().info().uuid);
                 const std::string driverVersion = runtime->device().info().driverVersion;
                 const std::string selectionReason = runtime->device().info().selectionReason;
                 {
                     std::lock_guard<std::mutex> k(shared.mutex);
                     shared.calibration = calibration;
                     shared.deviceName = deviceName;
+                    shared.deviceUuid = deviceUuid;
                 }
                 const gpu::GpuDeviceInfo& info = runtime->device().info();
                 shared.maxStorageBufferRange.store(info.maxStorageBufferRange, std::memory_order_relaxed);

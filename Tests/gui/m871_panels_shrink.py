@@ -49,7 +49,7 @@ try:
     from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QToolButton, QTreeWidget, QWidget
 
     import NatronEngine
-    from guitest import check, class_name, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from guitest import check, class_name, finish, plugin_problem, report, require, run, section, shot, widgets_of
 
     def splitter_of(widget, orientation):
         child = widget
@@ -168,7 +168,10 @@ try:
         check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
 
     def steps():
-        ok = yield ("until", lambda: viewer_up() and visible_one("#propertiesBinWrapper") is not None, STARTUP_TIMEOUT_S)
+        if app.getNode("Viewer1") is None:
+            require(app.createNode("Viewer") is not None, "create a Viewer")
+        ok = yield ("until", lambda: visible_one("ViewerTab") is not None and visible_one("#propertiesBinWrapper") is not None,
+                    STARTUP_TIMEOUT_S)
         require(ok, "the viewer and the properties bin are up")
         yield ("sleep", SETTLE_MS)
 

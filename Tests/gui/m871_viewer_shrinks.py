@@ -34,7 +34,7 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMenu, QSplitter, QToolButton, QWidget
 
-    from guitest import check, finish, plugin_problem, require, run, section, shot, viewer_up, widgets_of
+    from guitest import check, finish, plugin_problem, require, run, section, shot, widgets_of
 
     def visible_one(key):
         """A visible widget of a class, or of the object name after "#" for classes without a meta-object of their own."""
@@ -102,7 +102,8 @@ try:
             viewer = app.createNode("Viewer")
         require(viewer is not None, "a Viewer exists")
         require(viewer.connectInput(0, sphere), "connect the Viewer to the GeoPrimitive")
-        ok = yield ("until", lambda: viewer_up() and visible_one("#sceneDisplayBar") is not None, STARTUP_TIMEOUT_S)
+        ok = yield ("until", lambda: visible_one("ViewerTab") is not None and visible_one("#sceneDisplayBar") is not None,
+                     STARTUP_TIMEOUT_S)
         require(ok, "the viewer and its display bar are up")
         yield ("sleep", SETTLE_MS)
 

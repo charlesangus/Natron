@@ -190,7 +190,7 @@ try:
     def mouse(graph, kind, scene_pos, buttons, mods):
         pos = graph.mapFromScene(scene_pos)
         button = Qt.LeftButton if (kind != QEvent.MouseMove or buttons) else Qt.NoButton
-        ev = QMouseEvent(kind, QPointF(pos), button, buttons, mods)
+        ev = QMouseEvent(kind, QPointF(pos), graph.viewport().mapToGlobal(QPointF(pos)), button, buttons, mods)
         QApplication.sendEvent(graph.viewport(), ev)
         QApplication.processEvents()
 

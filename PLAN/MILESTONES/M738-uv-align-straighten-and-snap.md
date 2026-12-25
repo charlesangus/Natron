@@ -28,6 +28,7 @@ Code (2026-12-03):
 
 ## Decisions
 
+- 2026-12-25 — Straighten in Vertices pick mode also moves the coincident corners on the same island, so seams inside an island stay welded. A Vertices-mode drag moves only the picked corner. Align acts on exactly what a drag would move. Face and island selections are refused for Straighten.
 - 2026-12-25 — Claimed and stacked on M737 - UV Pins And Interactive Flatten's branch while that milestone is in PR CI (work-ahead rule, user 2026-10-27). Both edit `Gui/SceneViewport.*`, so stacking avoids a conflicting rebase. The PR is retargeted to the Feature branch once M737 merges.
 
 ## Phase 738.1: Operations
@@ -41,7 +42,7 @@ Code (2026-12-03):
   - verify: gtests for each op, including a refused branching selection.
   - size: M
 
-- [ ] M738.P1.T2 — Align and straighten buttons
+- [x] M738.P1.T2 — Align and straighten buttons (39f7b50ddd, milestone/m738-uv-align-straighten-and-snap)
   - files: `Gui/SceneToolBar.cpp`, `Gui/SceneViewport.cpp`, `Engine/Nodes/Geometry/GeoUVEdit.cpp`
   - approach: UV-mode toolbar buttons call P1.T1 on the current selection and store the result as one
     GeoUVEdit delta set (one undo step).

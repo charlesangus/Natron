@@ -994,7 +994,7 @@ future core work has solid ground to build on.
 | M929 | Pyro Volume Material Shadows | doing | M893 | natron-executor-8 | E22 | F35 |  | [M929-pyro-volume-material-shadows.md](PLAN/MILESTONES/M929-pyro-volume-material-shadows.md) |
 | M930 | Viewer Purpose Defaults | todo | - |  | E9 | F59 |  | [M930-viewer-purpose-defaults.md](PLAN/MILESTONES/M930-viewer-purpose-defaults.md) |
 | M931 | GPU Tracer Points Memory Budget | todo | - |  | E19 | F57 |  | [M931-gpu-tracer-points-memory-budget.md](PLAN/MILESTONES/M931-gpu-tracer-points-memory-budget.md) |
-| M932 | Pyro Quick Setups Graph Entry | doing | - | natron-executor-8 | E22 | F35 |  | [M932-pyro-quick-setups-graph-entry.md](PLAN/MILESTONES/M932-pyro-quick-setups-graph-entry.md) |
+| M932 | Pyro Quick Setups Graph Entry | done | - | natron-executor-8 | E22 | F35 |  | [M932-pyro-quick-setups-graph-entry.md](PLAN/MILESTONES/M932-pyro-quick-setups-graph-entry.md) |
 | M933 | Live Paint Latency Targets | todo | - |  | E9 |  |  | [M933-live-paint-latency-targets.md](PLAN/MILESTONES/M933-live-paint-latency-targets.md) |
 | M934 | LensFlare GPU Depth Visibility | todo | M467 |  | E3 |  |  | [M934-lensflare-gpu-depth-visibility.md](PLAN/MILESTONES/M934-lensflare-gpu-depth-visibility.md) |
 | M935 | Island Ray Cast Timing Bench | todo | - |  | E9 | F60 |  | [M935-island-ray-cast-timing-bench.md](PLAN/MILESTONES/M935-island-ray-cast-timing-bench.md) |

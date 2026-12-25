@@ -1154,6 +1154,16 @@ geoCopyPointTransform(const GeoDetail& target,
     return TargetOrientation(target).matrix(target, point, useOrientations, implicitNormal);
 }
 
+std::vector<Vec3>
+geoCopyImplicitPointNormals(const GeoDetail& target)
+{
+    if (!TargetOrientation(target).needsImplicitNormal()) {
+        return std::vector<Vec3>();
+    }
+
+    return implicitPointNormals(target);
+}
+
 bool
 copyGeometryToPoints(const GeoDetailConstPtr& source,
                      const GeoDetail& target,

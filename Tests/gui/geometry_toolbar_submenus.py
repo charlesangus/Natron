@@ -28,7 +28,7 @@ SUBMENUS = [
                 "GeoConvert", "GeoDivide", "GeoFuse", "GeoLattice", "GeoMeasure", "GeoMountain", "GeoPeak",
                 "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoRay", "GeoRemesh",
                 "GeoResample", "GeoRevolve", "GeoSmooth", "GeoSort", "GeoTrail", "GeoTriangulate",
-                "GeoAttribPaint", "GeoTexturePaint", "GeoUVFlatten", "GeoUVLayout"]),
+                "GeoAttribPaint", "GeoTexturePaint", "GeoUVFlatten", "GeoUVLayout", "GeoInstanceOverlap"]),
     ("Combine", ["GeoMerge", "GeoGroup", "GeoCopyToPoints", "GeoBoolean", "GeoSweep"]),
     ("Script", ["GeoPython", "GeoWrangle", "GeoKernelGraph"]),
     ("IO", ["GeoFile", "GeoFileCache", "GeoImportOBJ"]),

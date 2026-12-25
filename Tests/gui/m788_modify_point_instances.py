@@ -176,8 +176,8 @@ try:
             QApplication.processEvents()
         mouse(v, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
-        if deferred_clicks(v):
-            ok = yield ("until", lambda: deferred_clicks(v) == 0, POLL_TIMEOUT_S)
+        if deferred_clicks(v) or prop("natronSceneHandleEndOwed"):
+            ok = yield ("until", lambda: deferred_clicks(v) == 0 and not prop("natronSceneHandleEndOwed"), POLL_TIMEOUT_S)
             require(ok, "the drag is replayed within %ds" % POLL_TIMEOUT_S)
         report("NOTE drag %.1f,%.1f to %.1f,%.1f; dragged handle %r"
                % (start.x(), start.y(), end.x(), end.y(), prop("natronSceneDraggedHandle")))
@@ -251,6 +251,11 @@ try:
         positions = [tuple(float(c) for c in p) for p in (prim.GetPositionsAttr().Get(time) or [])]
         invisible = sorted(int(i) for i in (prim.GetInvisibleIdsAttr().Get(time) or []))
         return positions, invisible
+
+    def recorded_dx(text):
+        """The X translate of the first row of Recorded Edits, whose last three fields are its translate."""
+        fields = text.split(";")[0].split()
+        return float(fields[-3]) if len(fields) >= 3 else 0.0
 
     def near(a, b, tol):
         return all(abs(x - y) <= tol for x, y in zip(a, b))
@@ -348,6 +353,12 @@ try:
         ok = yield ("until", lambda: bool(recorded.getValue()), POLL_TIMEOUT_S)
         check(ok, "the drag writes Recorded Edits (%r)" % (recorded.getValue(),))
         report("NOTE recorded edits %r" % (recorded.getValue(),))
+        # An edit made while the node renders applies when that render ends, so the output (and the
+        # handle drawn from it) shows the recorded delta only after that.
+        moved_centre = [centre[0] + recorded_dx(recorded.getValue()), centre[1], centre[2]]
+        ok = yield ("until", lambda: scene_drawn() and frame_origin() is not None
+                    and near(frame_origin(), moved_centre, 1e-3), POLL_TIMEOUT_S)
+        check(ok, "the handle follows the recorded move to %r (%r)" % (moved_centre, frame_origin()))
         positions, invisible = read_output(app, probe, modify)
         check(moved_as_expected(positions, MOVE_X), "instances %r move %g along X and the others stay (%r)" % (MOVED, MOVE_X, positions))
         after_move = recorded.getValue()

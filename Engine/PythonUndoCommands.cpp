@@ -277,6 +277,9 @@ applyKnobState(const KnobIPtr& knob,
     bool linksChanged = !previousLinkNodes.empty();
 
     knob->beginChanges();
+    // Writes queued while the knob's node renders land when that render ends, which would put
+    // back over this state the edit it undoes or redoes.
+    knob->discardQueuedValues();
     if (currentAliasMaster && !keepAlias) {
         knob->setKnobAsAliasOfThis(currentAliasMaster, false);
     }

@@ -17345,6 +17345,9 @@ SceneViewport::SceneViewport(QWidget* parent)
     // and how the last one taken off the queue went: "picked", "missed", "handle" or "view moved".
     setProperty("natronSceneDeferredClicks", 0);
     setProperty("natronSceneDeferredClickOutcome", QString());
+    // Whether a released handle drag still waits for the stage to measure its last move; its edit
+    // and undo step are written once this is false.
+    setProperty("natronSceneHandleEndOwed", false);
     setProperty("natronSceneArmedPick", QString());
     // Per selected prim of viewed geometry: its path and the primitive numbers it is made of.
     setProperty("natronGeoPick", QVariantList());
@@ -26298,6 +26301,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
     _imp->handleEndOwed = false;
+    setProperty("natronSceneHandleEndOwed", false);
     _imp->previewTimer->stop();
     _imp->previewAwaitsSync = false;
     _imp->handle = handle;
@@ -26407,12 +26411,14 @@ SceneViewport::endHandleDrag()
         // The drag can't be written until its last move is measured; it ends when that can be.
         if (_imp->handleChangeStale) {
             _imp->handleEndOwed = true;
+            setProperty("natronSceneHandleEndOwed", true);
 
             return;
         }
     }
     _imp->handleMoveOwed = false;
     _imp->handleEndOwed = false;
+    setProperty("natronSceneHandleEndOwed", false);
     const SceneTransform::Change change = _imp->handleChange;
     const bool changed = _imp->handleChanged;
     // Before any write, which may request the scene that has it before returning.

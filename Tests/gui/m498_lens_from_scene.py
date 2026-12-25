@@ -240,8 +240,10 @@ try:
         yield ("sleep", 100)
         shot("m498_lensdistortion_scene.png")
 
+        # A render of LensDistortion1 still running holds these writes, and the knob change that
+        # enables the model knobs, until it ends.
         model_source.set("Knobs")
-        yield ("sleep", 100)
+        yield ("until", lambda: bool(k1.getIsEnabled(0)) and bool(model.getIsEnabled(0)), POLL_TIMEOUT_S)
         check(bool(k1.getIsEnabled(0)), "K1 is editable again with Model Source Knobs")
         check(bool(model.getIsEnabled(0)), "Model is editable again with Model Source Knobs")
         check(near(k1.getValue(), KEYS[1][1]), "K1 keeps the shown value %g (got %r)" % (KEYS[1][1], k1.getValue()))
@@ -249,6 +251,7 @@ try:
         gt.section("copy")
         for frame, value in OWN_KEYS:
             k1.setValueAtTime(value, frame)
+        yield ("until", lambda: k1.getNumKeys(0) == len(OWN_KEYS), POLL_TIMEOUT_S)
         check(k1.getNumKeys(0) == len(OWN_KEYS), "LensDistortion1's K1 has %d keys (got %d)" % (len(OWN_KEYS), k1.getNumKeys(0)))
         ok = yield ("until", lambda: lens.getScriptName() in options(source_node), POLL_TIMEOUT_S)
         check(ok, "Source Node lists %s (got %r)" % (lens.getScriptName(), options(source_node)))

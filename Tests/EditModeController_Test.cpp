@@ -36,11 +36,13 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QImage>
 #include <QKeyEvent>
 #include <QPointF>
 #include <QRect>
 #include <QScreen>
+#include <QVBoxLayout>
 #include <QWidget>
 
 #include <gtest/gtest.h>
@@ -48,13 +50,19 @@
 #include "Engine/ColorWheelMath.h"
 #include "Engine/EditModeKind.h"
 #include "Engine/EditModeRuler.h"
+#include "Engine/EditModeStroke.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Transform/Transform.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
 #include "Gui/EditModeRulerWidget.h"
+#include "Gui/KnobGuiColor.h"
+#include "Gui/TransformGroupEditModeTarget.h"
+#include "Gui/ValueKnobEditModeTarget.h"
 #include "Gui/ValueModeDiscWidget.h"
 
 #include "EditModeTestSupport.h"
@@ -1113,4 +1121,272 @@ TEST_F(EditModeControllerValueTest, ABareCtrlPressMidStrokeRegearsTheRulerWithou
     EXPECT_EQ(2, ruler->getLitGearSegment());
     EXPECT_TRUE(ruler->grab().toImage() == atOne);
     mode->exit();
+}
+
+namespace {
+
+class EditModeControllerMemoryTest
+    : public EditModeNodeTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        EditModeNodeTest::SetUp();
+        _page.reset(new QWidget());
+        new QVBoxLayout(_page.get());
+        _panel.reset(new EditModeTestContainer(_page.get()));
+        _blur = create(PLUGINID_NATRON_BLUR, PLUGIN_MAJOR_NATRON_BLUR);
+        _grade = create(PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
+        _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
+        ASSERT_TRUE(bool(_blur));
+        ASSERT_TRUE(bool(_grade));
+        ASSERT_TRUE(bool(_transform));
+        _mode = EditModeControllerTestAccess::make();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        if (_mode) {
+            _mode->exit();
+        }
+        _mode.reset();
+        _guis.clear();
+        _panel.reset();
+        _page.reset();
+        _blur.reset();
+        _grade.reset();
+        _transform.reset();
+        EditModeNodeTest::TearDown();
+    }
+
+    // Builds knob's widgets on the page, the way a settings panel lays out one row.
+    KnobGui* buildRow(const NodePtr& node,
+                      const char* name)
+    {
+        KnobIPtr knob = node->getKnobByName(name);
+        KnobGuiPtr gui;
+
+        if (std::dynamic_pointer_cast<KnobColor>(knob)) {
+            gui = std::make_shared<KnobGuiColor>(knob, _panel.get());
+        } else if (std::dynamic_pointer_cast<KnobDouble>(knob)) {
+            gui = std::make_shared<KnobGuiDouble>(knob, _panel.get());
+        } else if (std::dynamic_pointer_cast<KnobInt>(knob)) {
+            gui = std::make_shared<KnobGuiInt>(knob, _panel.get());
+        }
+        if (!gui) {
+            return 0;
+        }
+        gui->initialize();
+
+        QWidget* label = new QWidget(_page.get());
+        QWidget* field = new QWidget(_page.get());
+        QHBoxLayout* fieldLayout = new QHBoxLayout(field);
+
+        fieldLayout->setContentsMargins(0, 0, 0, 0);
+        gui->createGUI(field, label, 0, 0, fieldLayout, true, 0, std::vector<KnobIPtr>());
+        _page->layout()->addWidget(field);
+        _panel->guis[knob.get()] = gui;
+        _guis.push_back(gui);
+
+        return gui.get();
+    }
+
+    // Destroys every knob row while keeping the knobs, as closing a settings panel does.
+    void dropRows()
+    {
+        _panel->guis.clear();
+        _guis.clear();
+    }
+
+    void buildTransformRows()
+    {
+        const char* names[] = {
+            kTransformNodeParamTranslate,
+            kTransformNodeParamRotate,
+            kTransformNodeParamScale,
+            kTransformNodeParamSkewX,
+            kTransformNodeParamSkewY,
+            kTransformNodeParamCenter,
+        };
+
+        for (std::size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            buildRow(_transform, names[i]);
+        }
+    }
+
+    KnobGui* rowOf(const NodePtr& node,
+                   const char* name) const
+    {
+        return _panel->getKnobGui(node->getKnobByName(name)).get();
+    }
+
+    bool engageOn(KnobGui* knob)
+    {
+        return _mode->engage(makeEditModeTarget(knob));
+    }
+
+    void tap(int key)
+    {
+        EditModeControllerTestAccess::key(*_mode, key, true, Qt::NoModifier);
+        EditModeControllerTestAccess::key(*_mode, key, false, Qt::NoModifier);
+    }
+
+    int valueLock() const
+    {
+        ValueKnobEditModeTarget* target = dynamic_cast<ValueKnobEditModeTarget*>(_mode->getEditModeTarget());
+
+        return target ? target->getLockDimension() : -100;
+    }
+
+    int groupLock() const
+    {
+        TransformGroupEditModeTarget* target = dynamic_cast<TransformGroupEditModeTarget*>(_mode->getEditModeTarget());
+
+        return target ? target->getLockDimension() : -100;
+    }
+
+    std::unique_ptr<QWidget> _page;
+    std::unique_ptr<EditModeTestContainer> _panel;
+    std::vector<KnobGuiPtr> _guis;
+    NodePtr _blur;
+    NodePtr _grade;
+    NodePtr _transform;
+    std::unique_ptr<EditModeController> _mode;
+};
+
+} // namespace
+
+TEST_F(EditModeControllerMemoryTest, AValueKnobKeepsItsAxisLock)
+{
+    KnobGui* size = buildRow(_blur, kBlurParamSize);
+    KnobGui* gain = buildRow(_grade, kGradeParamGain);
+
+    ASSERT_TRUE(size != 0);
+    ASSERT_TRUE(gain != 0);
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(kEditModeLockAll, valueLock());
+    tap(Qt::Key_W);
+    EXPECT_EQ(1, valueLock());
+
+    ASSERT_TRUE(engageOn(gain));
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(1, valueLock());
+
+    _mode->exit();
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(1, valueLock());
+
+    tap(Qt::Key_A);
+    _mode->exit();
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(kEditModeLockAll, valueLock());
+}
+
+TEST_F(EditModeControllerMemoryTest, EachColourComesBackInItsOwnMode)
+{
+    KnobGui* gain = buildRow(_grade, kGradeParamGain);
+    KnobGui* gamma = buildRow(_grade, kGradeParamGamma);
+
+    ASSERT_TRUE(gain != 0);
+    ASSERT_TRUE(gamma != 0);
+    ASSERT_TRUE(engageOn(gain));
+    EXPECT_EQ(eColorEditModeC, _mode->getMode());
+    tap(Qt::Key_S);
+    EXPECT_EQ(eColorEditModeS, _mode->getMode());
+
+    ASSERT_TRUE(engageOn(gamma));
+    tap(Qt::Key_V);
+    EXPECT_EQ(eColorEditModeV, _mode->getMode());
+
+    ASSERT_TRUE(engageOn(gain));
+    EXPECT_EQ(eColorEditModeS, _mode->getMode());
+    ASSERT_TRUE(engageOn(gamma));
+    EXPECT_EQ(eColorEditModeV, _mode->getMode());
+
+    _mode->exit();
+    ASSERT_TRUE(engageOn(gain));
+    EXPECT_EQ(eColorEditModeS, _mode->getMode());
+
+    _mode->setMode(eColorEditModeT);
+    ASSERT_TRUE(engageOn(gamma));
+    ASSERT_TRUE(engageOn(gain));
+    EXPECT_EQ(eColorEditModeT, _mode->getMode());
+}
+
+TEST_F(EditModeControllerMemoryTest, AnUnvisitedKnobBehavesAsBefore)
+{
+    KnobGui* gain = buildRow(_grade, kGradeParamGain);
+    KnobGui* gamma = buildRow(_grade, kGradeParamGamma);
+    KnobGui* multiply = buildRow(_grade, kGradeParamMultiply);
+    KnobGui* size = buildRow(_blur, kBlurParamSize);
+
+    ASSERT_TRUE(gain && gamma && multiply && size);
+    ASSERT_TRUE(engageOn(gain));
+    tap(Qt::Key_S);
+
+    // An unvisited colour reached by stepping keeps the current mode.
+    ASSERT_TRUE(engageOn(gamma));
+    EXPECT_EQ(eColorEditModeS, _mode->getMode());
+
+    // A fresh engage on one starts in C.
+    _mode->exit();
+    ASSERT_TRUE(engageOn(multiply));
+    EXPECT_EQ(eColorEditModeC, _mode->getMode());
+
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(kEditModeLockAll, valueLock());
+}
+
+TEST_F(EditModeControllerMemoryTest, ATransformGroupKeepsAnAxisLockPerMember)
+{
+    buildTransformRows();
+
+    KnobGui* translate = rowOf(_transform, kTransformNodeParamTranslate);
+    KnobGui* rotate = rowOf(_transform, kTransformNodeParamRotate);
+
+    ASSERT_TRUE(translate != 0);
+    ASSERT_TRUE(rotate != 0);
+    ASSERT_TRUE(engageOn(translate));
+    tap(Qt::Key_2);
+    EXPECT_EQ(1, groupLock());
+
+    tap(Qt::Key_W);
+    ASSERT_EQ(rotate, _mode->getEditModeTarget()->getKnobGui());
+    tap(Qt::Key_A);
+    EXPECT_EQ(kEditModeLockAll, groupLock());
+
+    tap(Qt::Key_Q);
+    ASSERT_EQ(translate, _mode->getEditModeTarget()->getKnobGui());
+    EXPECT_EQ(1, groupLock());
+    tap(Qt::Key_W);
+    EXPECT_EQ(kEditModeLockAll, groupLock());
+
+    _mode->exit();
+    ASSERT_TRUE(engageOn(translate));
+    EXPECT_EQ(1, groupLock());
+    _mode->exit();
+    ASSERT_TRUE(engageOn(rotate));
+    EXPECT_EQ(kEditModeLockAll, groupLock());
+}
+
+TEST_F(EditModeControllerMemoryTest, AClosedAndReopenedPanelStillRemembers)
+{
+    KnobGui* size = buildRow(_blur, kBlurParamSize);
+    KnobGui* gain = buildRow(_grade, kGradeParamGain);
+
+    ASSERT_TRUE(size && gain);
+    ASSERT_TRUE(engageOn(size));
+    tap(Qt::Key_W);
+    ASSERT_TRUE(engageOn(gain));
+    tap(Qt::Key_T);
+    _mode->exit();
+
+    dropRows();
+    size = buildRow(_blur, kBlurParamSize);
+    gain = buildRow(_grade, kGradeParamGain);
+    ASSERT_TRUE(size && gain);
+
+    ASSERT_TRUE(engageOn(size));
+    EXPECT_EQ(1, valueLock());
+    ASSERT_TRUE(engageOn(gain));
+    EXPECT_EQ(eColorEditModeT, _mode->getMode());
 }

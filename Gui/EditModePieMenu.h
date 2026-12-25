@@ -66,6 +66,7 @@ class EditModePieMenu
     Q_PROPERTY(int currentIndex READ getCurrentIndex)
     Q_PROPERTY(int depth READ getDepth)
     Q_PROPERTY(QStringList path READ getPathLabels)
+    Q_PROPERTY(QPoint ringCentre READ getRingCentre)
 
 public:
     static double centreRadius();

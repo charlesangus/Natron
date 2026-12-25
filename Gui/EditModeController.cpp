@@ -645,6 +645,7 @@ EditModeController::EditModeController(Gui* gui)
     , _colorMode(eColorEditModeC)
     , _rememberedHue(0.0)
     , _gear(1.0)
+    , _editStates()
     , _strokeActive(false)
     , _heldButtons(Qt::NoButton)
     , _lastPos()
@@ -851,9 +852,64 @@ EditModeController::setMode(ColorEditModeEnum mode)
     if (target && target->setMode(mode)) {
         changed = true;
     }
+    if (target) {
+        rememberEditState(*target);
+    }
     if (changed) {
         Q_EMIT stateChanged();
     }
+}
+
+void
+EditModeController::rememberEditState(const EditModeTarget& target)
+{
+    EditModeEditState state;
+
+    if (!target.getEditState(&state)) {
+        return;
+    }
+    for (std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>>::iterator it = _editStates.begin(); it != _editStates.end();) {
+        if (it->first.expired()) {
+            it = _editStates.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    const std::vector<KnobGui*> knobGuis = target.getEditStateKnobGuis();
+
+    for (std::size_t i = 0; i < knobGuis.size(); ++i) {
+        KnobIPtr knob = knobGuis[i] ? knobGuis[i]->getKnob() : KnobIPtr();
+
+        if (knob) {
+            _editStates[KnobIWPtr(knob)] = state;
+        }
+    }
+}
+
+bool
+EditModeController::findEditState(const EditModeTarget& target,
+                                  EditModeEditState* state) const
+{
+    const std::vector<KnobGui*> knobGuis = target.getEditStateKnobGuis();
+
+    for (std::size_t i = 0; i < knobGuis.size(); ++i) {
+        KnobIPtr knob = knobGuis[i] ? knobGuis[i]->getKnob() : KnobIPtr();
+
+        if (!knob) {
+            continue;
+        }
+
+        std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>>::const_iterator it = _editStates.find(KnobIWPtr(knob));
+
+        if (it != _editStates.end()) {
+            *state = it->second;
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void
@@ -903,9 +959,20 @@ EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
     _endOfListMessage.clear();
     _target = target;
 
-    if (ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get())) {
+    ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get());
+
+    if (colour) {
         colour->setMode(_colorMode);
         colour->setRememberedHue(_rememberedHue);
+    }
+
+    EditModeEditState remembered;
+
+    if (findEditState(*target, &remembered)) {
+        target->setEditState(remembered);
+        if (colour) {
+            _colorMode = colour->getMode();
+        }
     }
 
     const std::vector<KnobGui*> knobGuis = target->getKnobGuis();
@@ -1581,7 +1648,17 @@ EditModeController::handleKeyPress(QKeyEvent* e)
         // The mode keys and the dimension or member keys belong to the target: C, S, T, V on a
         // colour knob, Q/W/E/R/A on a lone value knob, Q/W/E/R/T and 1/2/A in a transform group.
         if (std::shared_ptr<EditModeTarget> target = pinTarget()) {
+            KnobGui* before = target->getKnobGui();
+
             if (target->handleKey(key, mods, _strokeActive)) {
+                EditModeEditState remembered;
+
+                // A transform group's member switch lands on a knob of its own, which keeps
+                // its own lock.
+                if ((target->getKnobGui() != before) && findEditState(*target, &remembered)) {
+                    target->setEditState(remembered);
+                }
+                rememberEditState(*target);
                 if (ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get())) {
                     _colorMode = colour->getMode();
                 }
@@ -2283,6 +2360,23 @@ ColorEditModeTarget::setMode(ColorEditModeEnum mode)
     _mode = mode;
 
     return true;
+}
+
+bool
+ColorEditModeTarget::getEditState(EditModeEditState* state) const
+{
+    state->hasColorMode = true;
+    state->colorMode = _mode;
+
+    return true;
+}
+
+void
+ColorEditModeTarget::setEditState(const EditModeEditState& state)
+{
+    if (state.hasColorMode) {
+        setMode(state.colorMode);
+    }
 }
 
 bool

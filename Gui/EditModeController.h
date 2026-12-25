@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -368,6 +369,8 @@ public:
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL;
     virtual void syncReveal(ColorTrackballReveal* reveal, bool strokeActive) OVERRIDE FINAL;
     virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL;
+    virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
+    virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
 
     ColorEditModeEnum getMode() const
     {
@@ -444,8 +447,9 @@ public:
     }
 
     /**
-     * @brief Engages on target, or moves an engaged mode onto it. A fresh engage starts in
-     * mode C whatever mode the previous invocation left; moving an already-engaged mode onto
+     * @brief Engages on target, or moves an engaged mode onto it. A knob visited before this
+     * session comes back in the mode it was left in; otherwise a fresh engage starts in mode C
+     * whatever mode the previous invocation left, and moving an already-engaged mode onto
      * another knob keeps the current mode. False, leaving the mode as it was, when target is
      * null or has no adjustment panel (simplified and viewer knobs).
      **/
@@ -453,7 +457,8 @@ public:
 
     /**
      * @brief Engages on any target, or moves an engaged mode onto it. A colour target takes the
-     * colour mode as engage(const KnobGuiColorPtr&) describes. False for a null target.
+     * colour mode as engage(const KnobGuiColorPtr&) describes, and a value target the axis lock its
+     * knob was last left with this session, or all axes. False for a null target.
      **/
     bool engage(const std::shared_ptr<EditModeTarget>& target);
 
@@ -482,8 +487,9 @@ public:
     void getTargetPosition(int* n, int* count) const;
 
     /**
-     * @brief The current colour mode. Reset to C by every fresh engage(), so it does not carry
-     * over between invocations or nodes; only retargeting an engaged mode keeps it.
+     * @brief The current colour mode. Reset to C by every fresh engage() onto a knob with no
+     * remembered mode, so it does not carry over between invocations or nodes; only retargeting
+     * an engaged mode keeps it.
      **/
     ColorEditModeEnum getMode() const
     {
@@ -632,6 +638,9 @@ private:
     bool offerFeedbackSetting();
     void applyFeedback();
 
+    void rememberEditState(const EditModeTarget& target);
+    bool findEditState(const EditModeTarget& target, EditModeEditState* state) const;
+
     void closePie();
     void pickPieEntry(const EditModePieEntry& entry);
     bool handlePieEvent(QObject* watched, QEvent* event);
@@ -646,6 +655,7 @@ private:
     ColorEditModeEnum _colorMode;
     double _rememberedHue;
     double _gear;
+    std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>> _editStates;
 
     bool _strokeActive;
 

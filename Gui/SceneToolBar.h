@@ -73,6 +73,9 @@ public:
 
 private:
     void refreshTools();
+    // Checks the button of the pick mode shown, or Vertices while the UV view picks them, and
+    // enables Vertices only in the UV view.
+    void refreshPickMode();
     void refreshNodeHandle();
     QToolButton* makeSnapButton();
 
@@ -95,8 +98,15 @@ private:
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;
     QButtonGroup* _pickModes;
+    // The id of the Vertices button in _pickModes, outside GeoComponentEnum: the 3D view has no
+    // vertex pick mode, only the UV view does.
+    static constexpr int kPickVerticesId = 1000;
+    QToolButton* _pickVertices = nullptr;
+    // The GeoComponentEnum last shown by setPickMode().
+    int _pickMode = 0;
     std::function<void(int)> _pickModeCallback;
     bool _shown = false;
+    bool _geometry = false;
 };
 
 NATRON_NAMESPACE_EXIT

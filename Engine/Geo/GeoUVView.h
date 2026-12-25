@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/GeoGroup.h"
+#include "Engine/Geo/GeoUVIslands.h"
 #include "Engine/GeoDetail.h"
 
 NATRON_NAMESPACE_ENTER
@@ -168,6 +170,168 @@ std::vector<std::string> geoUVAttributeNames(const GeoDetail& detail);
 /** @brief 1001 + u_tile + 10 * v_tile, or 0 when the tile is outside the UDIM range (u in [0, 10), v >= 0). */
 std::int32_t geoUDIMTileNumber(int uTile,
                                int vTile);
+
+/** @brief What a pick or a box selection in uv space returns. */
+enum GeoUVComponentEnum {
+    eGeoUVComponentPoints = 0,
+    eGeoUVComponentVertices,
+    eGeoUVComponentEdges,
+    eGeoUVComponentFaces,
+    eGeoUVComponentIslands,
+};
+
+/**
+ * @brief Picked components in the detail's numbering, the one the 3D component selection uses:
+ * point, vertex and primitive indices (not offsets), edges as point-index pairs with p0 <= p1.
+ * elements is ascending and unique and holds the points, vertices, faces (primitive indices) or
+ * island numbers (positions in GeoUVIslands::islands) by type. For edges, edges holds the picked
+ * polygon edges and vertices the vertex indices at both ends of each picked edge on the side of
+ * the face that was picked or boxed: across a seam only that side's vertices are listed. For
+ * points, vertices holds every corner of the picked points, on both sides of a seam.
+ **/
+struct GeoUVSelection {
+    GeoUVComponentEnum type = eGeoUVComponentPoints;
+    std::vector<GeoIndex> elements;
+    std::vector<GeoEdge> edges;
+    std::vector<GeoIndex> vertices;
+
+    bool empty() const
+    {
+        return elements.empty() && edges.empty() && vertices.empty();
+    }
+};
+
+/**
+ * @brief Picks in uv space on the polygons of a detail, on a snapshot taken at construction.
+ * Polygons with fewer than three corners or a non-finite or out of range uv are ignored, as in
+ * geoExtractUVView. Radii are in uv units; the caller converts from pixels. Picks that hit
+ * nothing return an empty selection.
+ **/
+class GeoUVPicker {
+public:
+    // A polygon corner as read: its uv and its vertex and point indices.
+    struct Corner {
+        double u = 0.;
+        double v = 0.;
+        GeoIndex vertex = -1;
+        GeoIndex point = -1;
+    };
+    // A polygon read, its corners in order at [first, first + count) of corners().
+    struct Face {
+        GeoIndex primitive = -1;
+        GeoOffset primitiveOffset = -1;
+        std::size_t first = 0;
+        std::size_t count = 0;
+        // -1 until the islands are read, and for a face in no island.
+        int island = -1;
+    };
+
+    /**
+     * @brief @p islandOptions decide the islands pickIsland() and the island box selection use;
+     * its uvAttribute should name @p uvAttribute. With @p withIslands false they are only found
+     * by readIslands(), which spares their cost until an island is asked for. When the islands
+     * cannot be computed no island is ever picked.
+     **/
+    explicit GeoUVPicker(const GeoDetail& detail,
+                         const std::string& uvAttribute = "uv",
+                         const GeoUVIslandOptions& islandOptions = GeoUVIslandOptions(),
+                         bool withIslands = true);
+
+    /** @brief Finds the islands on @p detail, which must be the detail the picker was made on. Once only. */
+    void readIslands(const GeoDetail& detail);
+    /**
+     * @brief Takes the islands @p other read, for a detail of the same topology
+     * whose uvs differ only by changes that keep the islands, as a drag of whole islands does. False, and nothing
+     * taken, when @p other has not read them or reads other faces.
+     **/
+    bool takeIslands(const GeoUVPicker& other);
+    bool islandsRead() const
+    {
+        return _islandsRead;
+    }
+
+    /** @brief Whether the uvs were read from a point attribute, there being no vertex one. */
+    bool onPoints() const
+    {
+        return _onPoints;
+    }
+
+    const std::vector<Corner>& corners() const
+    {
+        return _corners;
+    }
+
+    const std::vector<Face>& faces() const
+    {
+        return _faces;
+    }
+
+    /** @brief The corner of a vertex index, or null for a vertex of no polygon read. */
+    const Corner* cornerOfVertex(GeoIndex vertex) const;
+
+    /**
+     * @brief @p vertices together with every other corner of the same point whose uv is at the
+     * same spot as one of theirs, ascending and unique: the corners a move of @p vertices takes
+     * along so that a layout continuous there stays so. Across a seam, where the uvs differ,
+     * the other side stays behind. Once the islands are read, only corners of the same island
+     * are taken, so an island touching another at one corner leaves it be. A vertex of no
+     * polygon read is kept as given.
+     **/
+    std::vector<GeoIndex> withCoincidentCorners(std::span<const GeoIndex> vertices) const;
+
+    /** @brief Every corner of @p points, across seams too, as vertex indices ascending and unique. */
+    std::vector<GeoIndex> verticesOfPoints(std::span<const GeoIndex> points) const;
+
+    /** @brief The point of the nearest corner within @p radius, with vertices holding all of its corners. */
+    GeoUVSelection pickPoint(double u,
+                             double v,
+                             double radius) const;
+
+    /** @brief The nearest corner within @p radius, with the corners of other faces sitting at the same uv. */
+    GeoUVSelection pickVertex(double u,
+                              double v,
+                              double radius) const;
+
+    /**
+     * @brief The nearest polygon edge within @p radius as drawn in uv, together with the edges of
+     * other faces lying on the same uv segment (so an edge inside an island is one pick, a seam
+     * edge picks only the side under the cursor).
+     **/
+    GeoUVSelection pickEdge(double u,
+                            double v,
+                            double radius) const;
+
+    /** @brief The lowest-numbered face whose uv polygon contains the point. */
+    GeoUVSelection pickFace(double u,
+                            double v) const;
+
+    /** @brief The island of the face pickFace() would return. */
+    GeoUVSelection pickIsland(double u,
+                              double v) const;
+
+    /**
+     * @brief Everything of @p type inside the box. Points and vertices need their uv inside;
+     * edges need both ends inside; a face needs its uv centroid inside; an island is taken
+     * when one of its faces is. Bounds in either order.
+     **/
+    GeoUVSelection selectBox(GeoUVComponentEnum type,
+                             double u0,
+                             double v0,
+                             double u1,
+                             double v1) const;
+
+private:
+    int faceAt(double u,
+               double v) const;
+
+    GeoUVIslandOptions _islandOptions;
+    bool _islandsRead = false;
+    bool _onPoints = false;
+    std::vector<Corner> _corners;
+    std::vector<Face> _faces;
+    // By vertex index, its position in _corners, or npos.
+    std::vector<std::size_t> _cornerOfVertex;
+};
 
 NATRON_NAMESPACE_EXIT
 

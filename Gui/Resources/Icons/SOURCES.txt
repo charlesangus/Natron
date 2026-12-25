@@ -239,6 +239,7 @@ natron/particle-wrangle.svg | Natron custom ("particle-wrangle", Lucide braces w
 natron/pick-edges.svg | Natron custom ("pick-edges", triangle with one heavy edge) | GPL-2.0-or-later
 natron/pick-points.svg | Natron custom ("pick-points", triangle with filled dots at its corners) | GPL-2.0-or-later
 natron/pick-primitives.svg | Natron custom ("pick-primitives", filled triangle) | GPL-2.0-or-later
+natron/pick-vertices.svg | Natron custom ("pick-vertices", triangle with one corner filled) | GPL-2.0-or-later
 natron/play-reverse.svg | Natron custom ("play-reverse", Lucide play mirrored horizontally) | GPL-2.0-or-later
 natron/point-markers.svg | Natron custom ("point-markers", polyline with filled square points) | GPL-2.0-or-later
 natron/point-numbers.svg | Natron custom ("point-numbers", filled dot with a number sign) | GPL-2.0-or-later

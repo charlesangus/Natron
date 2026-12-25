@@ -368,3 +368,195 @@ TEST(GeoUVView, StretchRamps)
     EXPECT_NEAR(1.f, geoStretchAngleColor(0.f).g, 1e-5f);
     EXPECT_NEAR(0.f, geoStretchAngleColor(90.f).g, 1e-5f);
 }
+
+namespace {
+// Two quads sharing the 3D edge between points 1 and 4, laid out apart in uv: the first covers
+// [0, 1]^2 and the second [2, 3] x [0, 1], so the shared edge is a seam and there are two islands.
+// Vertices 0..3 are the first quad's, 4..7 the second's.
+GeoDetail
+seamedQuads()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(6);
+    for (int i = 0; i < 6; ++i) {
+        b.setPointPosition(first + i, i % 3, i / 3, 0.);
+    }
+    const std::vector<std::int32_t> counts(2, 4);
+    const std::vector<GeoOffset> corners = { 0, 1, 4, 3, 1, 2, 5, 4 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "uv", eGeoStorageFloat32, 3, eGeoTypeInfoNone, false });
+    const float st[8][3] = {
+        { 0.f, 0.f, 0.f },
+        { 1.f, 0.f, 0.f },
+        { 1.f, 1.f, 0.f },
+        { 0.f, 1.f, 0.f },
+        { 2.f, 0.f, 0.f },
+        { 3.f, 0.f, 0.f },
+        { 3.f, 1.f, 0.f },
+        { 2.f, 1.f, 0.f },
+    };
+    for (std::size_t i = 0; i < 8; ++i) {
+        uv.setTuple<float>(i, std::span<const float>(st[i], 3));
+    }
+
+    return b.finish();
+}
+
+// Two unit quads meeting at one point, (1, 1), with their uvs agreeing there: two islands that
+// touch at a corner.
+GeoDetail
+cornerTouchingQuads()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(7);
+    const double xy[7][2] = { { 0., 0. }, { 1., 0. }, { 1., 1. }, { 0., 1. }, { 2., 1. }, { 2., 2. }, { 1., 2. } };
+    for (int i = 0; i < 7; ++i) {
+        b.setPointPosition(first + i, xy[i][0], xy[i][1], 0.);
+    }
+    const std::vector<std::int32_t> counts(2, 4);
+    const std::vector<GeoOffset> corners = { 0, 1, 2, 3, 2, 4, 5, 6 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+    GeoAttribute& uv = b.addAttribute(eGeoAttribClassVertex, GeoAttributeDesc { "uv", eGeoStorageFloat32, 3, eGeoTypeInfoNone, false });
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const float st[3] = { (float)(xy[corners[i]][0] / 2.), (float)(xy[corners[i]][1] / 2.), 0.f };
+        uv.setTuple<float>(i, std::span<const float>(st, 3));
+    }
+
+    return b.finish();
+}
+
+using Indices = std::vector<GeoIndex>;
+} // anonymous namespace
+
+TEST(GeoUVPicker, CoincidentCornersFollowAContinuousLayout)
+{
+    const GeoDetail detail = grid(true);
+    const GeoUVPicker picker(detail);
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(Indices({ 0, 1, 2, 3, 4, 7, 8, 9, 12 }), picker.withCoincidentCorners(face));
+}
+
+TEST(GeoUVPicker, CoincidentCornersStopAtASeam)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(face, picker.withCoincidentCorners(face));
+}
+
+TEST(GeoUVPicker, CoincidentCornersKeepToTheIslandOnceRead)
+{
+    const GeoDetail detail = cornerTouchingQuads();
+    GeoUVPicker picker(detail, "uv", GeoUVIslandOptions(), false);
+    EXPECT_FALSE(picker.islandsRead());
+    const Indices face = { 0, 1, 2, 3 };
+    EXPECT_EQ(Indices({ 0, 1, 2, 3, 4 }), picker.withCoincidentCorners(face));
+    picker.readIslands(detail);
+    EXPECT_TRUE(picker.islandsRead());
+    EXPECT_EQ(face, picker.withCoincidentCorners(face));
+    const Indices a = picker.pickIsland(0.25, 0.25).elements;
+    const Indices b = picker.pickIsland(0.75, 0.75).elements;
+    EXPECT_EQ(1u, a.size());
+    EXPECT_EQ(1u, b.size());
+    EXPECT_NE(a, b);
+}
+
+TEST(GeoUVPicker, PicksThePointAndTheVertexNearestInsideTheRadius)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    EXPECT_EQ(Indices({ 1 }), picker.pickPoint(1.02, 0.01, 0.1).elements);
+    EXPECT_EQ(Indices({ 1 }), picker.pickPoint(2.01, 0.02, 0.1).elements);
+    EXPECT_TRUE(picker.pickPoint(1.5, 0.5, 0.1).empty());
+    EXPECT_EQ(Indices({ 1 }), picker.pickVertex(1.02, 0.01, 0.1).elements);
+    EXPECT_EQ(Indices({ 4 }), picker.pickVertex(2.01, 0.02, 0.1).elements);
+    EXPECT_TRUE(picker.pickVertex(1.5, 0.5, 0.1).empty());
+}
+
+TEST(GeoUVPicker, PickingAPointOnASeamSelectsItsCornersOnBothSides)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const GeoUVSelection clicked = picker.pickPoint(1.02, 0.01, 0.1);
+    EXPECT_EQ(Indices({ 1 }), clicked.elements);
+    EXPECT_EQ(Indices({ 1, 4 }), clicked.vertices);
+    EXPECT_EQ(Indices({ 1, 4 }), picker.pickPoint(2.01, 0.02, 0.1).vertices);
+    EXPECT_EQ(Indices({ 1 }), picker.pickVertex(1.02, 0.01, 0.1).elements);
+    // Only the first side of the seam is inside the box, yet the point takes both.
+    const GeoUVSelection boxed = picker.selectBox(eGeoUVComponentPoints, 0.9, -0.1, 1.1, 0.1);
+    EXPECT_EQ(Indices({ 1 }), boxed.elements);
+    EXPECT_EQ(Indices({ 1, 4 }), boxed.vertices);
+}
+
+TEST(GeoUVPicker, ContinuousUVPicksEveryVertexAtTheSpot)
+{
+    const GeoDetail detail = grid(true);
+    const GeoUVPicker picker(detail);
+    EXPECT_EQ(4u, picker.pickVertex(1.0, 0.5, 0.05).elements.size());
+    EXPECT_EQ(Indices({ 4 }), picker.pickPoint(1.0, 0.5, 0.05).elements);
+}
+
+TEST(GeoUVPicker, EdgePickKeepsToTheSideOfTheSeamUnderTheCursor)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const GeoUVSelection first = picker.pickEdge(1.01, 0.5, 0.05);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 4) }), first.edges);
+    EXPECT_EQ(Indices({ 1, 2 }), first.vertices);
+    const GeoUVSelection second = picker.pickEdge(1.99, 0.5, 0.05);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 4) }), second.edges);
+    EXPECT_EQ(Indices({ 4, 7 }), second.vertices);
+    EXPECT_TRUE(picker.pickEdge(0.5, 0.5, 0.05).empty());
+}
+
+TEST(GeoUVPicker, InteriorEdgeOfAContinuousLayoutPicksBothFaces)
+{
+    const GeoDetail detail = grid(true);
+    const GeoUVPicker picker(detail);
+    const GeoUVSelection pick = picker.pickEdge(1.0, 0.25, 0.05);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 4) }), pick.edges);
+    EXPECT_EQ(4u, pick.vertices.size());
+}
+
+TEST(GeoUVPicker, PicksTheFaceAndItsIsland)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    EXPECT_EQ(Indices({ 0 }), picker.pickFace(0.5, 0.5).elements);
+    EXPECT_EQ(Indices({ 1 }), picker.pickFace(2.5, 0.5).elements);
+    EXPECT_TRUE(picker.pickFace(1.5, 0.5).empty());
+    EXPECT_EQ(Indices({ 0 }), picker.pickIsland(0.5, 0.5).elements);
+    EXPECT_EQ(Indices({ 1 }), picker.pickIsland(2.5, 0.5).elements);
+    EXPECT_TRUE(picker.pickIsland(1.5, 0.5).empty());
+}
+
+TEST(GeoUVPicker, BoxSelectsEachComponentType)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const double lo = -0.1, hi = 1.1;
+    EXPECT_EQ(Indices({ 0, 1, 3, 4 }), picker.selectBox(eGeoUVComponentPoints, lo, lo, hi, hi).elements);
+    EXPECT_EQ(Indices({ 0, 1, 2, 3 }), picker.selectBox(eGeoUVComponentVertices, hi, hi, lo, lo).elements);
+    const GeoUVSelection edges = picker.selectBox(eGeoUVComponentEdges, lo, lo, hi, hi);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(0, 3), GeoEdge(1, 4), GeoEdge(3, 4) }), edges.edges);
+    EXPECT_EQ(Indices({ 0, 1, 2, 3 }), edges.vertices);
+    EXPECT_EQ(Indices({ 0 }), picker.selectBox(eGeoUVComponentFaces, lo, lo, hi, hi).elements);
+    EXPECT_EQ(Indices({ 0 }), picker.selectBox(eGeoUVComponentIslands, lo, lo, hi, hi).elements);
+
+    const GeoUVSelection bottom = picker.selectBox(eGeoUVComponentEdges, lo, lo, hi, 0.5);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(0, 1) }), bottom.edges);
+    EXPECT_EQ(Indices({ 0, 1 }), bottom.vertices);
+
+    EXPECT_EQ(Indices({ 0, 1 }), picker.selectBox(eGeoUVComponentFaces, lo, lo, 3.1, hi).elements);
+    EXPECT_EQ(Indices({ 0, 1 }), picker.selectBox(eGeoUVComponentIslands, lo, lo, 3.1, hi).elements);
+    EXPECT_EQ(Indices({ 0, 1, 2, 3, 4, 5 }), picker.selectBox(eGeoUVComponentPoints, lo, lo, 3.1, hi).elements);
+    EXPECT_TRUE(picker.selectBox(eGeoUVComponentFaces, 1.2, 0.2, 1.8, 0.8).empty());
+}
+
+TEST(GeoUVPicker, EmptyWithoutTheAttribute)
+{
+    const GeoDetail detail = grid(false);
+    const GeoUVPicker picker(detail);
+    EXPECT_TRUE(picker.pickFace(0.5, 0.5).empty());
+    EXPECT_TRUE(picker.selectBox(eGeoUVComponentPoints, -1, -1, 5, 5).empty());
+}

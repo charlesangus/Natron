@@ -381,6 +381,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DToggleSelection "toggleSelection"
 #define kShortcutDescMouseViewer3DToggleSelection "Toggle Selection (click or marquee)"
 
+#define kShortcutIDMouseViewer3DUVRemoveFromSelection "uvRemoveFromSelection"
+#define kShortcutDescMouseViewer3DUVRemoveFromSelection "UV Remove from Selection (click or marquee)"
+
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
@@ -528,6 +531,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DPickPrimitives "geoPickPrimitives"
 #define kShortcutDescActionViewer3DPickPrimitives "Pick Primitives"
 
+#define kShortcutIDActionViewer3DUVPickVertices "uvPickVertices"
+#define kShortcutDescActionViewer3DUVPickVertices "UV Pick Vertices"
+
 #define kShortcutIDActionViewer3DGrowSelection "geoGrowSelection"
 #define kShortcutDescActionViewer3DGrowSelection "Grow Selection"
 
@@ -548,6 +554,12 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
 #define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
+
+#define kShortcutIDActionViewer3DUVSelectAll "uvSelectAll"
+#define kShortcutDescActionViewer3DUVSelectAll "UV Select All"
+
+#define kShortcutIDActionViewer3DUVInvertSelection "uvInvertSelection"
+#define kShortcutDescActionViewer3DUVInvertSelection "UV Invert Selection"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"

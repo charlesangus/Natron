@@ -351,7 +351,11 @@ try:
         yield from expect("both set", {A: ("hide", "viewer", "", False), B: ("bbox", "viewer", "", False)})
         button = panel().findChild(QToolButton, "sceneGraphResetDrawStates")
         require(button is not None and button.isEnabled(), "the panel has a Reset to Graph button")
-        QTest.mouseClick(button, Qt.LeftButton)
+        # A narrow panel folds the button into the toolbar's » menu, whose entry clicks it.
+        if button.isVisible():
+            QTest.mouseClick(button, Qt.LeftButton)
+        else:
+            button.click()
         button = None
         yield from expect("panel reset", graph_rows())
         yield ("sleep", SETTLE_MS)

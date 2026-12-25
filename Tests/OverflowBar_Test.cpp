@@ -441,7 +441,7 @@ TEST(OverflowBar, HorizontalBarLaysOutAsABoxLayout)
         expectSameAlong(ours.line, theirs.line, "separator", width);
         expectSameAlong(ours.expanding, theirs.expanding, "expanding", width);
         expectSameAlong(ours.fixedEnd, theirs.fixedEnd, "fixed end", width);
-        // Not centred: a fixed-height widget sits at the top, as in the layout.
+        // A fixed-height widget is centred across the row, as a box layout centres it.
         EXPECT_EQ(theirs.preferred->geometry().y(), ours.preferred->geometry().y()) << width;
         EXPECT_EQ(theirs.preferred->geometry().height(), ours.preferred->geometry().height()) << width;
     }

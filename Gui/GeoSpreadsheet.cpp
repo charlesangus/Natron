@@ -898,6 +898,9 @@ GeoSpreadsheetWidget::GeoSpreadsheetWidget(const QString& objectName,
     layout->addWidget(classBar);
     layout->addWidget(filterBar);
     layout->addWidget(_error);
+    // The table scrolls itself, so it never holds the panel's height: 1 px, as a zero minimum means
+    // none and would leave the table's own minimum in force.
+    _stack->setMinimumHeight(1);
     layout->addWidget(_stack, 1);
 
     updateClassBar();

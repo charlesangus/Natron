@@ -721,7 +721,7 @@ OverflowBar::place(QWidget* widget,
                    int thickness,
                    int barThickness)
 {
-    const int offset = across + (_centresAcross ? std::max(0, (barThickness - thickness) / 2) : 0);
+    const int offset = across + std::max(0, (barThickness - thickness) / 2);
     if (_orientation == Qt::Horizontal) {
         widget->setGeometry(QRect(along, offset, length, thickness));
     } else {
@@ -842,14 +842,17 @@ OverflowBar::rebuildMenu()
         if (!entry.widget) {
             continue;
         }
-        switch (entry.kind) {
-        case eEntryKindSeparator: {
+        const bool separates = (entry.kind == eEntryKindSeparator) || (entry.action && entry.action->isSeparator());
+        if (separates) {
             const QList<QAction*> listed = _overflowMenu->actions();
             if (!listed.isEmpty() && !listed.back()->isSeparator()) {
                 _overflowMenu->addSeparator();
             }
-            break;
+            continue;
         }
+        switch (entry.kind) {
+        case eEntryKindSeparator:
+            break;
         case eEntryKindWidget:
             if (entry.action) {
                 _overflowMenu->addAction(entry.action);

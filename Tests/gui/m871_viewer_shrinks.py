@@ -1,8 +1,9 @@
 """The 3D viewer's bars fold what does not fit behind a "»" button and its rows clip, so the viewer pane can shrink.
 
 Graph: a GeoPrimitive into the Viewer, so the display bar's marker toggles are enabled. The script checks:
-  - at the default layout the viewer tab is taller than PANE_HEIGHT, wider than PANE_WIDTH, and no "»" button
-    shows anywhere in it (screenshot m871_default);
+  - at the default layout the viewer tab is taller than PANE_HEIGHT, wider than PANE_WIDTH, the side bars and the
+    player row show no "»" button, and the first and second rows keep their leading controls (DEFAULT_KEPT) on
+    the bar: a row wider than the pane may fold only its trailing entries (screenshot m871_default);
   - with the viewer pane set to PANE_HEIGHT px high through its vertical splitter, the viewer tab is at most
     that high, the display bar shows "»", the overflow menu lists the Normals toggle among its entries, and
     every folded entry of either bar has a short plain-text label, not a rich-text tooltip
@@ -33,6 +34,13 @@ MAX_ENTRY_TEXT = 40
 SPHERE = 3
 NORMALS_TEXT = "Normals"
 VIEWER_ROWS = ("viewerFirstRow", "viewerSecondRow", "viewerPlayerRow")
+# The overflow-menu labels of the controls each row shows in full at the default layout. The rows are wider than
+# the default viewer pane in the gate's window, so their trailing entries may fold there, but never these.
+DEFAULT_KEPT = {
+    "viewerFirstRow": ("Display Channels", "Layer", "Alpha Channel", "Zoom", "Proxy Mode", "Proxy Level",
+                       "Auto Proxy", "Input A"),
+    "viewerSecondRow": ("Neutral Gain", "Gain", "Neutral Gamma", "Gamma", "Display", "View"),
+}
 
 try:
     from PySide6.QtCore import Qt
@@ -135,7 +143,23 @@ try:
         check(not overflow_shown(tools), "the tool bar shows no » button at the default layout")
         shown = [b.parentWidget().objectName() or b.parentWidget().metaObject().className()
                  for b in tab.findChildren(QToolButton, "overflowButton") if b.isVisibleTo(tab)]
-        check(not shown, "no » button shows anywhere in the viewer at the default layout (%s)" % ", ".join(shown))
+        shown = [name for name in shown if name not in DEFAULT_KEPT]
+        check(not shown, "no » button shows in the viewer at the default layout outside the first and second rows (%s)"
+              % ", ".join(shown))
+        for name, kept in sorted(DEFAULT_KEPT.items()):
+            rows = [w for w in tab.findChildren(QWidget) if w.objectName() == name and w.isVisible()]
+            check(len(rows) == 1, "the viewer shows its %s bar at the default layout" % name)
+            if len(rows) != 1:
+                continue
+            folded = []
+            row_menu = overflow_menu(rows[0])
+            if row_menu is not None and overflow_shown(rows[0]):
+                row_menu.aboutToShow.emit()
+                folded = [a.text() for a in row_menu.actions() if not a.isSeparator()]
+            folded_text = ", ".join(folded) if folded else "nothing"
+            lost = [label for label in kept if label in folded]
+            check(not lost, "the %s bar keeps its leading controls at the default layout (lost %s; folded %s)"
+                  % (name, ", ".join(lost) or "none", folded_text))
         shot("m871_default.png")
 
         section("shrunk pane")

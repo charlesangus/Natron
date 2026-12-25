@@ -121,9 +121,9 @@ public:
     void setOverflowButtonSize(const QSize& size);
 
     /**
-     * @brief Whether entries thinner than the bar are centred across it, as they are by default.
-     * Otherwise each takes the bar's thickness up to its maximum and sits at the top or left of
-     * it, as in a QBoxLayout.
+     * @brief Whether entries take their size hint across the bar, as they do by default.
+     * Otherwise each takes the bar's thickness up to its maximum, as in a QBoxLayout. Either way
+     * an entry thinner than the bar is centred across it.
      **/
     void setCentresAcross(bool centres);
 

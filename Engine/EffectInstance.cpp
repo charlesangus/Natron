@@ -7907,10 +7907,11 @@ EffectInstance::onKnobValueChanged_public(KnobI* k,
     bool wasFormatKnobCaught = node->handleFormatKnob(k);
     KnobHelper* kh = dynamic_cast<KnobHelper*>(k);
     assert(kh);
-    
+
     // While creating a PyPlug, never handle changes, but call syncPrivateData before any other action,
-    // fixes https://github.com/MrKepzie/Natron/issues/1637
-    if (getApp()->isCreatingPythonGroup() && kh && kh->isDeclaredByPlugin() && !wasFormatKnobCaught) {
+    // fixes https://github.com/MrKepzie/Natron/issues/1637. A toolset's nodes are not a PyPlug's
+    // contents: their panels must follow the values the toolset sets, as they would for the user.
+    if (getApp()->isCreatingPythonGroupContents() && kh && kh->isDeclaredByPlugin() && !wasFormatKnobCaught) {
         // synced before the next time-invariant clip preferences (see deriveTimeInvariantMetadata())
         QMutexLocker l(&_imp->mustSyncPrivateDataMutex);
         _imp->mustSyncPrivateData = true;

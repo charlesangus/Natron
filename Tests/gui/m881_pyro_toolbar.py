@@ -1,5 +1,5 @@
 """Pyro is a top-level node toolbar group beside Particles, with its own icon, in both the Universal
-and Geometry toolbar modes. Its menu lists the pyro nodes and microsolvers directly, and no VDB/Pyro submenu exists
+and Geometry toolbar modes. Its menu lists the pyro nodes, microsolvers and toolsets directly, and no VDB/Pyro submenu exists
 under VDB. Screenshots of the toolbar in each mode and of the open Pyro menu go to
 $NATRON_GUI_TEST_OUT/m881-*.png.
 
@@ -25,6 +25,10 @@ PYRO_NODES = [
     "PyroSolver", "PyroSource", "VolumeRasterizeAttributes", "PyroBuoyancy", "PyroDiffuse",
     "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred", "PyroSpeedLimit",
     "PyroTurbulence", "PyroVortexConfine", "PyroWind",
+]
+PYRO_TOOLSETS = [
+    "PyroSmokeToolset", "PyroFireToolset", "PyroExplosionToolset", "PyroColorSmokeToolset", "PyroCollisionToolset",
+    "PyroCacheToolset",
 ]
 
 try:
@@ -132,7 +136,8 @@ try:
         pyro_action, pyro_menu = top_level("Pyro")
         require(pyro_menu is not None, "the nodes menu has a top-level Pyro entry")
         got = [a.property(PROP_ID) for a in pyro_menu.actions() if owned(a) and gt.menu_of(a) is None]
-        check(sorted(got) == sorted(PYRO_NODES), "Pyro lists %r (got %r)" % (sorted(PYRO_NODES), sorted(got)))
+        check(sorted(got) == sorted(PYRO_NODES + PYRO_TOOLSETS),
+              "Pyro lists %r (got %r)" % (sorted(PYRO_NODES + PYRO_TOOLSETS), sorted(got)))
         check(not [a for a in pyro_menu.actions() if owned(a) and gt.menu_of(a) is not None],
               "Pyro has no submenus")
         check(not pyro_action.icon().isNull(), "the Pyro menu entry has an icon")

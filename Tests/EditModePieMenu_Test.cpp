@@ -33,6 +33,8 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QKeySequence>
+#include <QList>
 #include <QMouseEvent>
 #include <QPoint>
 #include <QPointF>
@@ -49,6 +51,7 @@
 
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/EditModePieMenu.h"
 #include "Gui/EditModePieModel.h"
 #include "Gui/KnobGui.h"
@@ -191,7 +194,7 @@ protected:
     bool open(KnobGui* current = 0,
               QWidget* owner = 0)
     {
-        return _mode->openPie(_root, owner, _centre, current);
+        return _mode->openPie(_root, owner, _centre, _centre, current);
     }
 
     KnobGui* targetKnob() const
@@ -246,6 +249,54 @@ TEST_F(EditModePieMenuTest, HoldMoveReleaseFromOnMovesTheMode)
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_TRUE(_mode->isEngaged());
     EXPECT_EQ(knob(2), targetKnob());
+}
+
+TEST_F(EditModePieMenuTest, FlickHoldFromOffPicksWithoutAnotherMove)
+{
+    EditModeHoldTracker* tracker = _mode->getHoldTracker();
+
+    ASSERT_TRUE(tracker != nullptr);
+    tracker->setHoldDelay(60000);
+
+    EditModeController* mode = _mode.get();
+    const EditModePieEntry root = _root;
+    const QMetaObject::Connection onHeld = QObject::connect(tracker, &EditModeHoldTracker::held, [mode, root](const QPoint& origin, const QPoint& pointer) {
+        mode->openPie(root, 0, origin, pointer, 0);
+    });
+    const QMetaObject::Connection onReleased = QObject::connect(tracker, &EditModeHoldTracker::released, [mode]() {
+        mode->releasePie();
+    });
+    QList<QKeySequence> bindings;
+
+    bindings << QKeySequence(utf8("Ctrl+E"));
+
+    QKeyEvent shortcut(QEvent::ShortcutOverride, Qt::Key_E, Qt::ControlModifier);
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+
+    tracker->handleEvent(nullptr, &shortcut);
+    tracker->handleEvent(nullptr, &press);
+    tracker->begin(bindings, _centre);
+    ASSERT_TRUE(tracker->isTracking());
+
+    // One coalesced move well inside wedge 1 makes the hold, and only the tracker sees it.
+    const double distance = 0.5 * (EditModePieMenu::centreRadius() + EditModePieMenu::ringRadius());
+    const QPoint flick = _centre + (editModePieWedgeDirection(1, 4) * distance).toPoint();
+    QMouseEvent move(QEvent::MouseMove, QPointF(flick), QPointF(flick), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+
+    tracker->handleEvent(nullptr, &move);
+    ASSERT_TRUE(tracker->isHeld());
+    ASSERT_TRUE(_mode->isPieOpen());
+    EXPECT_EQ(1, menu()->property("litIndex").toInt());
+
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_E, Qt::ControlModifier);
+
+    _mode->eventFilter(nullptr, &release);
+    QObject::disconnect(onHeld);
+    QObject::disconnect(onReleased);
+    EXPECT_FALSE(tracker->isTracking());
+    EXPECT_FALSE(_mode->isPieOpen());
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_EQ(knob(1), targetKnob());
 }
 
 TEST_F(EditModePieMenuTest, CentreReleaseChangesNothing)
@@ -376,7 +427,7 @@ TEST_F(EditModePieMenuTest, HoldingDuringAStrokeEndsIt)
 
 TEST_F(EditModePieMenuTest, EmptyPieDoesNotOpen)
 {
-    EXPECT_FALSE(_mode->openPie(EditModePieEntry(), 0, _centre, 0));
+    EXPECT_FALSE(_mode->openPie(EditModePieEntry(), 0, _centre, _centre, 0));
     EXPECT_FALSE(_mode->isPieOpen());
 }
 } // namespace

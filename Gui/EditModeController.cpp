@@ -1439,21 +1439,6 @@ EditModeController::leaveForModalWidget()
     return true;
 }
 
-namespace {
-QPointF
-eventGlobalPosition(QObject* watched,
-                    QMouseEvent* e)
-{
-    // A synthetic event built with only a local position gets QCursor::pos() as its global
-    // one, which never moves; mapping the local position is right for both kinds.
-    if (watched && watched->isWidgetType()) {
-        return static_cast<QWidget*>(watched)->mapToGlobal(e->position());
-    }
-
-    return e->globalPosition();
-}
-} // namespace
-
 bool
 EditModeController::handleMousePress(QObject* watched,
                                      QMouseEvent* e)
@@ -1470,7 +1455,7 @@ EditModeController::handleMousePress(QObject* watched,
     if (!first) {
         return true;
     }
-    _lastPos = eventGlobalPosition(watched, e);
+    _lastPos = editModeEventGlobalPosition(watched, e);
     _pointerPos = _lastPos.toPoint();
     _strokeStartPos = _pointerPos;
     _warpPending = false;
@@ -1485,7 +1470,7 @@ bool
 EditModeController::handleMouseMove(QObject* watched,
                                     QMouseEvent* e)
 {
-    const QPoint pos = eventGlobalPosition(watched, e).toPoint();
+    const QPoint pos = editModeEventGlobalPosition(watched, e).toPoint();
 
     if (_warpPending && (_heldButtons == Qt::NoButton) && e->spontaneous()) {
         // Moves queued before the release's warp back still carry the drag's end.
@@ -1510,7 +1495,7 @@ EditModeController::handleMouseMove(QObject* watched,
 
         return true;
     }
-    moveStroke(eventGlobalPosition(watched, e), e->modifiers(), e->spontaneous());
+    moveStroke(editModeEventGlobalPosition(watched, e), e->modifiers(), e->spontaneous());
 
     return true;
 }
@@ -1721,7 +1706,8 @@ EditModeController::getPieMenu() const
 }
 
 bool
-EditModeController::openPie(const QPoint& centre)
+EditModeController::openPie(const QPoint& centre,
+                            const QPoint& pointer)
 {
     if (_pieOpen) {
         return true;
@@ -1760,13 +1746,14 @@ EditModeController::openPie(const QPoint& centre)
         return false;
     }
 
-    return openPie(buildEditModePie(panel, page), panel, centre, current);
+    return openPie(buildEditModePie(panel, page), panel, centre, pointer, current);
 }
 
 bool
 EditModeController::openPie(const EditModePieEntry& root,
                             QWidget* owner,
                             const QPoint& centre,
+                            const QPoint& pointer,
                             KnobGui* current)
 {
     if (_pieOpen) {
@@ -1801,13 +1788,17 @@ EditModeController::openPie(const EditModePieEntry& root,
         }
     }
     _pieMenu->open(root, centre, current);
+    if (pointer != centre) {
+        _pointerPos = pointer;
+        _pieMenu->trackPointer(pointer);
+    }
     Q_EMIT stateChanged();
 
     return true;
 } // EditModeController::openPie
 
 void
-EditModeController::closePie()
+EditModeController::cancelPie()
 {
     if (!_pieOpen) {
         return;
@@ -1827,12 +1818,6 @@ EditModeController::closePie()
         }
     }
     Q_EMIT stateChanged();
-}
-
-void
-EditModeController::cancelPie()
-{
-    closePie();
 }
 
 void
@@ -1868,7 +1853,7 @@ EditModeController::releasePie()
     const EditModePieEntry* lit = _pieMenu->getLitEntry();
 
     if (!lit) {
-        closePie();
+        cancelPie();
 
         return;
     }
@@ -1879,10 +1864,9 @@ EditModeController::releasePie()
         return;
     }
 
-    // The menu's tree goes away with the next open, so the pick is made from a copy.
     const EditModePieEntry picked = *lit;
 
-    closePie();
+    cancelPie();
     pickPieEntry(picked);
 }
 
@@ -1892,7 +1876,7 @@ EditModeController::handlePieEvent(QObject* watched,
 {
     switch (event->type()) {
     case QEvent::MouseMove: {
-        const QPoint globalPos = eventGlobalPosition(watched, static_cast<QMouseEvent*>(event)).toPoint();
+        const QPoint globalPos = editModeEventGlobalPosition(watched, static_cast<QMouseEvent*>(event)).toPoint();
 
         _pointerPos = globalPos;
         if (_pieMenu) {
@@ -1922,7 +1906,7 @@ EditModeController::handlePieEvent(QObject* watched,
             return true;
         }
 
-        const QPoint globalPos = eventGlobalPosition(watched, e).toPoint();
+        const QPoint globalPos = editModeEventGlobalPosition(watched, e).toPoint();
 
         _pointerPos = globalPos;
         _pieMenu->trackPointer(globalPos);
@@ -1930,13 +1914,13 @@ EditModeController::handlePieEvent(QObject* watched,
         const EditModePieEntry* lit = _pieMenu->getLitEntry();
 
         if (!lit) {
-            closePie();
+            cancelPie();
         } else if (lit->hasChildren()) {
             _pieMenu->descendLit(globalPos);
         } else {
             const EditModePieEntry picked = *lit;
 
-            closePie();
+            cancelPie();
             pickPieEntry(picked);
         }
 

@@ -546,15 +546,17 @@ public:
     /**
      * @brief Opens the pie on the page the mode's target is on, or with the mode off on the
      * current page of the panel under the pointer, else of the topmost node panel. Does nothing
-     * when that page has no eligible knob. Ends a stroke in progress.
+     * when that page has no eligible knob. Ends a stroke in progress. pointer is where the
+     * pointer is now, which a hold by movement has already carried away from centre.
      **/
-    bool openPie(const QPoint& centre);
+    bool openPie(const QPoint& centre, const QPoint& pointer);
 
     /**
      * @brief Opens the pie for root, closing it again when owner goes away or, for a panel,
-     * closes. current is the knob to mark as the one the mode is on.
+     * closes. current is the knob to mark as the one the mode is on. A pointer away from centre
+     * lights its wedge at once, so a release with no further move still picks it.
      **/
-    bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, KnobGui* current);
+    bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, const QPoint& pointer, KnobGui* current);
 
     /**
      * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
@@ -641,7 +643,6 @@ private:
     void rememberEditState(const EditModeTarget& target);
     bool findEditState(const EditModeTarget& target, EditModeEditState* state) const;
 
-    void closePie();
     void pickPieEntry(const EditModePieEntry& entry);
     bool handlePieEvent(QObject* watched, QEvent* event);
 

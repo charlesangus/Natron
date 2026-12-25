@@ -744,8 +744,8 @@ Gui::createMenuActions()
         QObject::connect(tracker, &EditModeHoldTracker::tapped, this, [this](const QPoint& origin) {
             toggleEditModeAt(origin);
         });
-        QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin) {
-            mode->openPie(origin);
+        QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin, const QPoint& pointer) {
+            mode->openPie(origin, pointer);
         });
         QObject::connect(tracker, &EditModeHoldTracker::released, mode, [mode]() {
             mode->releasePie();

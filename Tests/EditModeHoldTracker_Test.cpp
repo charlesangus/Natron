@@ -68,6 +68,7 @@ protected:
         , _origin(400, 300)
         , _tapOrigin()
         , _holdOrigin()
+        , _holdPointer()
     {
     }
 
@@ -77,9 +78,10 @@ protected:
             ++_taps;
             _tapOrigin = origin;
         });
-        QObject::connect(&_tracker, &EditModeHoldTracker::held, [this](const QPoint& origin) {
+        QObject::connect(&_tracker, &EditModeHoldTracker::held, [this](const QPoint& origin, const QPoint& pointer) {
             ++_holds;
             _holdOrigin = origin;
+            _holdPointer = pointer;
         });
         QObject::connect(&_tracker, &EditModeHoldTracker::released, [this]() {
             ++_releases;
@@ -122,6 +124,7 @@ protected:
     QPoint _origin;
     QPoint _tapOrigin;
     QPoint _holdOrigin;
+    QPoint _holdPointer;
 };
 
 TEST_F(EditModeHoldTrackerTest, QuickReleaseOfTheKeyIsATap)
@@ -176,6 +179,7 @@ TEST_F(EditModeHoldTrackerTest, WaitingOutTheDelayIsAHold)
     }
     EXPECT_EQ(1, _holds);
     EXPECT_EQ(_origin, _holdOrigin);
+    EXPECT_EQ(_origin, _holdPointer);
     EXPECT_TRUE(_tracker.isHeld());
 
     key(QEvent::KeyRelease, Qt::Key_E, Qt::ControlModifier);
@@ -197,6 +201,7 @@ TEST_F(EditModeHoldTrackerTest, MovingFarEnoughIsAHold)
     moveTo(_origin + QPoint(threshold + 2, 0));
     EXPECT_EQ(1, _holds);
     EXPECT_EQ(_origin, _holdOrigin);
+    EXPECT_EQ(_origin + QPoint(threshold + 2, 0), _holdPointer);
     EXPECT_TRUE(_tracker.isHeld());
 
     key(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);

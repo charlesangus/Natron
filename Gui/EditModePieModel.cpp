@@ -279,7 +279,7 @@ editModePieKnobsOnPage(DockablePanel* panel,
 {
     std::vector<KnobGui*> result;
 
-    if (!panel) {
+    if (!panel || !page) {
         return result;
     }
 
@@ -290,7 +290,7 @@ editModePieKnobsOnPage(DockablePanel* panel,
         KnobGui* knobGui = it->second.get();
         KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
 
-        if (knob && (!page || (knob->getTopLevelPage() == page)) && isEditModeKnobIgnoringFolds(knobGui)) {
+        if (knob && (knob->getTopLevelPage() == page) && isEditModeKnobIgnoringFolds(knobGui)) {
             result.push_back(knobGui);
         }
     }

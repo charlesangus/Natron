@@ -94,7 +94,7 @@ EditModePieEntry buildEditModePieTree(const std::vector<KnobGui*>& knobs);
 
 /**
  * @brief The panel's eligible Edit Mode knobs on page, in panel order, counting knobs in folded
- * groups; every eligible knob when page is null.
+ * groups; none when page is null, as knobs from other pages never join the pie.
  **/
 std::vector<KnobGui*> editModePieKnobsOnPage(DockablePanel* panel, const KnobPagePtr& page);
 

@@ -45,19 +45,18 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const Qt::KeyboardModifiers kShortcutModifiers = Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier;
+} // namespace
 
-QPoint
-mouseGlobalPosition(QObject* watched,
-                    QMouseEvent* e)
+QPointF
+editModeEventGlobalPosition(QObject* watched,
+                            QMouseEvent* e)
 {
-    // A synthetic event built with only a local position gets QCursor::pos() as its global one.
     if (watched && watched->isWidgetType()) {
-        return static_cast<QWidget*>(watched)->mapToGlobal(e->position()).toPoint();
+        return static_cast<QWidget*>(watched)->mapToGlobal(e->position());
     }
 
-    return e->globalPosition().toPoint();
+    return e->globalPosition();
 }
-} // namespace
 
 Qt::KeyboardModifiers
 editModeModifierOfKey(int key)
@@ -92,6 +91,7 @@ EditModeHoldTracker::EditModeHoldTracker(QObject* parent)
     , _holdDelayMs(defaultHoldDelayMs())
     , _state(eStateIdle)
     , _origin()
+    , _pointer()
     , _key(0)
     , _modifiers(Qt::NoModifier)
     , _downKey(0)
@@ -152,6 +152,7 @@ EditModeHoldTracker::begin(const QList<QKeySequence>& bindings,
     _key = _downKey;
     _modifiers = _downModifiers;
     _origin = origin;
+    _pointer = origin;
     _state = eStatePending;
     _timer.start(_holdDelayMs);
 }
@@ -181,7 +182,7 @@ EditModeHoldTracker::becomeHeld()
     }
     _timer.stop();
     _state = eStateHeld;
-    Q_EMIT held(_origin);
+    Q_EMIT held(_origin, _pointer);
 }
 
 void
@@ -253,7 +254,9 @@ EditModeHoldTracker::handleEvent(QObject* watched,
             break;
         }
 
-        const QPoint delta = mouseGlobalPosition(watched, static_cast<QMouseEvent*>(event)) - _origin;
+        _pointer = editModeEventGlobalPosition(watched, static_cast<QMouseEvent*>(event)).toPoint();
+
+        const QPoint delta = _pointer - _origin;
         const double distance = std::sqrt(double(delta.x()) * delta.x() + double(delta.y()) * delta.y());
 
         if (distance > 2.0 * QApplication::startDragDistance()) {

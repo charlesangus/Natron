@@ -47,6 +47,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/EditModeGearIndicator.h"
 #include "Gui/KnobGui.h"
+#include "Gui/KnobGuiColor.h"
 #include "Gui/ValueModeDiscWidget.h"
 
 NATRON_NAMESPACE_ENTER
@@ -86,12 +87,6 @@ qtAngle(double clockwiseFromUp)
     return 90. - clockwiseFromUp;
 }
 
-double
-toDisplay(double linear)
-{
-    return std::pow(std::min(1., std::max(0., linear)), 1. / 2.2);
-}
-
 bool
 swatchColour(const EditModePieEntry& entry,
              QColor* colour)
@@ -105,11 +100,21 @@ swatchColour(const EditModePieEntry& entry,
     }
 
     const int dims = color->getDimension();
-    const double r = color->getValue(0);
-    const double g = (dims >= 3) ? color->getValue(1) : r;
-    const double b = (dims >= 3) ? color->getValue(2) : r;
+    float rgb[3];
 
-    *colour = QColor::fromRgbF(toDisplay(r), toDisplay(g), toDisplay(b));
+    rgb[0] = (float)color->getValue(0);
+    rgb[1] = (dims >= 3) ? (float)color->getValue(1) : rgb[0];
+    rgb[2] = (dims >= 3) ? (float)color->getValue(2) : rgb[0];
+
+    // The same conversion the knob's own swatch and adjust panel draw with.
+    if (KnobGuiColor* colorGui = dynamic_cast<KnobGuiColor*>(knobGui.get())) {
+        const ColorAdjustPanel::DisplayConverter converter = colorGui->getDisplayConverter();
+
+        if (converter) {
+            converter(rgb, 1);
+        }
+    }
+    *colour = QColor::fromRgbF(std::min(1.f, std::max(0.f, rgb[0])), std::min(1.f, std::max(0.f, rgb[1])), std::min(1.f, std::max(0.f, rgb[2])));
 
     return true;
 }

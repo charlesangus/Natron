@@ -34,11 +34,13 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QList>
 #include <QObject>
 #include <QPoint>
+#include <QPointF>
 #include <QTimer>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 class QEvent;
+class QMouseEvent;
 
 NATRON_NAMESPACE_ENTER
 
@@ -49,12 +51,20 @@ NATRON_NAMESPACE_ENTER
 Qt::KeyboardModifiers editModeModifierOfKey(int key);
 
 /**
+ * @brief The global position of e, as delivered to watched. A synthetic event built with only a
+ * local position gets QCursor::pos() as its global one, which never moves; mapping the local
+ * position through watched is right for both kinds.
+ **/
+QPointF editModeEventGlobalPosition(QObject* watched, QMouseEvent* e);
+
+/**
  * @brief Tells a tap of the Edit Mode shortcut from a hold. The action fires on the key press;
  * begin() then watches the application's events. Releasing the shortcut's key or any of its
  * modifiers before the hold delay emits tapped(). Reaching the delay, or moving the pointer
- * further than twice the drag distance while held, emits held(), and the later release
- * released(). Focus leaving the application or a modal dialog coming up emits cancelled().
- * Auto-repeated key events never count as a release, and while tracking they are eaten.
+ * further than twice the drag distance while held, emits held() with the pointer's position
+ * as last seen, and the later release released(). Focus leaving the application or a modal
+ * dialog coming up emits cancelled(). Auto-repeated key events never count as a release, and
+ * while tracking they are eaten.
  *
  * Which key fired the action is not passed with QAction::triggered, so the tracker keeps an
  * app-wide filter for its whole life that remembers the last key going down (from its
@@ -75,11 +85,6 @@ public:
     virtual ~EditModeHoldTracker() OVERRIDE;
 
     void setHoldDelay(int ms);
-
-    int getHoldDelay() const
-    {
-        return _holdDelayMs;
-    }
 
     /**
      * @brief Starts telling a tap from a hold of whichever single-step binding in bindings is
@@ -115,7 +120,7 @@ public:
 Q_SIGNALS:
 
     void tapped(const QPoint& origin);
-    void held(const QPoint& origin);
+    void held(const QPoint& origin, const QPoint& pointer);
     void released();
     void cancelled();
 
@@ -133,6 +138,7 @@ private:
     int _holdDelayMs;
     StateEnum _state;
     QPoint _origin;
+    QPoint _pointer;
     int _key;
     Qt::KeyboardModifiers _modifiers;
     int _downKey;

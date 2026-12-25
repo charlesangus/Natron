@@ -29,6 +29,21 @@ Curves drive knobs. An Export node (`curve_Export`), or the export flag on any c
 - 2026-12-22 — Driven values come from a pinned published set, not from `lookup()` (planner): every reader of a source node (export or `curveNet`) reads one immutable (set, cook hash) pin. The main thread swaps it when the scheduler publishes, then invalidates the readers' content hashes. Value and hash always come from the same set, so a render that runs while a recook is in flight never caches a stale value under a new hash. Before the first publish the pin is empty and the knob reads its own value.
 - 2026-12-22 — Conflicts across networks (planner): "board order" extends to the project. Networks are taken in project node order, depth first, and nodes inside each network in that network's node order. The last binding wins, with a persistent warning on every loser and on the winner.
 
+## Freshness check (2026-12-24, against F32 860714d232)
+
+Applies on top of each task's approach; implementers read this section.
+- P1.T1: `pin()` subscriptions must request the frames renders read (unbounded generators cook on demand since M488; `Published` has a `viewSet`), or pass `CurveNetDemand`. Add an abort-aware `CurveNetReadPins::waitFor(node, hash, abort)` here (used by P2.T6); `pin()` itself stays non-blocking.
+- P1.T2: fold the override at the top of `getDimensionContentHashRecursive` (before the master/link branch, Knob.cpp ~9031) and check it before `getMaster` in `getValue` (KnobImpl.h ~896); mirror every `hasDrivers()` test (`KnobHolder::getHasAnimation` ~11877, time-independence ~4801). Tests/ root is not globbed: register the test in Tests/CMakeLists.txt beside KnobDriver_Test.cpp or place it under Tests/Engine/.
+- P1.T4: keep `getCurveDriver` docs distinct from Param's existing context-variable driver API (`setDriver`/`hasDriver`/`getDriverVariable`, PyParameter.h ~363).
+- P2.T3: register per node like `registerCurveNetFetchPlugin` (calls in AppManager.cpp ~2415-2440), `NetworkNodeLayout` pattern; `CurveNetSampleSet::sample(name, frame, double*)`.
+- P2.T4: menus come from `layout.category` + Gui/GuiPrivate.cpp toolbar table (~1026), not tabtabtab; edit Tests/gui/curve_network_toolbar.py (CATEGORIES/UNLISTED/BUTTON_COUNT) and add `curve_Export` to CurveNetDocs_Test.cpp's list.
+- P2.T5 (size L): `addCurvePage` now adds layout attributes per `CurvePageKind` (CurveNetNode.cpp ~331) — add `export`/`exportPrefix` in both Generator and Operator branches; the Curve VOP (`CurveKernelGraph`, a `CurveNetCookable`, own Curve page ~226) gets the same knobs through a shared helper; also the Output node.
+- P2.T6 (size L): name the render entry where knob state is pinned; render-thread wait via `waitFor` inside the override path, plus the command-line wait before writers start (`startWritersRenderingFromNames` AppInstance.cpp ~2306, `startWritersRendering` ~2386).
+- P3.T1: `ExpressionReadRecorder` stores no time; take knob/time/view from PyRFV's `t_expressions` (PyRFV.cpp ~59, `PyRFV::ExpressionScope`) via an accessor.
+- P4.T1: size L (six widget files + stylesheet + settings).
+- P4.T3: make sure `Gui/CurveNetEditorContext.cpp`'s own scheduler subscription doesn't plot driven rows twice.
+- P4.T4: the Dope Sheet has no locked-row mechanism; add the driven-key skip to each command and to selection.
+
 ## Phase 487.1: Override Hook In The Knob Core
 
 - [ ] M487.P1.T1 — Publish the cook hash with each set, and add the read pins

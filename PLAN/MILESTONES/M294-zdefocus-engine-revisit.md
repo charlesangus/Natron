@@ -80,6 +80,7 @@ Acceptance sketch:
 - 2026-12-25 — **Composite batching:** the column split made a cold 4K frame record ~21k tiny command buffers per slice (each a fence round trip), timing out the FourK test. Bands now floor at 32768 threads, slice taps are charged from mean runs, and a recording is capped at ~2048 command buffers. Every charge is at most 8x the batch, so the abort tests' bound becomes `largestBatchWork < 9 * kBatchWork`, still ~800x below a whole near-slice gather; `abortToEndMs < 2000` is unchanged.
 - 2026-12-25 — **FFT applies above a cost threshold (user):** small traced kernels keep the Accurate run gather; the FFT path takes over where it is faster. The rounding seam at the switch radius stays within Accurate's 1-2% shape bounds. Goldens: parity tests and one traced golden force the FFT path so it is covered even when the small golden scenes never cross the threshold.
 - 2026-12-25 — **Defocus node FFT is a follow-up (user):** Defocus shares the traced gather; its FFT path is filed to the inbox, not done in M294.
+- 2026-12-25 — **GPU FFT fallbacks:** a frame whose FFT slices need host-only kernels (aperture layers, more than 16 blades) renders on the CPU (stats reason fft-host-kernel) rather than sending that slice through the GPU run table, whose Kernel Precision rounding would differ from the CPU's exact FFT. A conservative host-side bound on mesh samples past 1<<24 also falls back (fft-mesh-budget), as does FFT scratch over the device limit.
 
 ## Phase 294.3: Auto layers
 

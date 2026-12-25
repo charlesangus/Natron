@@ -84,6 +84,8 @@ struct FftParams {
 };
 
 enum class FftEntry {
+    Lines64,
+    Lines128,
     Lines256,
     Lines512,
     Lines1024,
@@ -95,8 +97,20 @@ enum class FftEntry {
 FftEntry
 linesEntry(int n)
 {
-    return (n == 1024) ? FftEntry::Lines1024 : (n == 512) ? FftEntry::Lines512
-                                                          : FftEntry::Lines256;
+    switch (n) {
+    case 64:
+        return FftEntry::Lines64;
+    case 128:
+        return FftEntry::Lines128;
+    case 512:
+        return FftEntry::Lines512;
+    case 1024:
+        return FftEntry::Lines1024;
+    default:
+        break;
+    }
+
+    return FftEntry::Lines256;
 }
 
 struct FftShape {
@@ -395,6 +409,10 @@ gpu::GpuKernelId
 kernelId(FftEntry entry)
 {
     switch (entry) {
+    case FftEntry::Lines64:
+        return gpu::GpuKernelId::zdefocus_fft_lines_64;
+    case FftEntry::Lines128:
+        return gpu::GpuKernelId::zdefocus_fft_lines_128;
     case FftEntry::Lines256:
         return gpu::GpuKernelId::zdefocus_fft_lines_256;
     case FftEntry::Lines512:
@@ -636,4 +654,4 @@ TEST_P(ZDefocusFftGpu, ConvolutionMatchesPocketfft)
 
 INSTANTIATE_TEST_CASE_P(Sizes,
                         ZDefocusFftGpu,
-                        ::testing::Values(FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }));
+                        ::testing::Values(FftShape { 64, 64 }, FftShape { 128, 128 }, FftShape { 128, 64 }, FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }));

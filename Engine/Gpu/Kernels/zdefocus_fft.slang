@@ -22,8 +22,8 @@
 #define FFT_N 256
 #endif
 
-#if (FFT_N != 256) && (FFT_N != 512) && (FFT_N != 1024)
-#error "zdefocus_fft.slang supports FFT_N of 256, 512 or 1024"
+#if (FFT_N != 64) && (FFT_N != 128) && (FFT_N != 256) && (FFT_N != 512) && (FFT_N != 1024)
+#error "zdefocus_fft.slang supports FFT_N of 64, 128, 256, 512 or 1024"
 #endif
 
 RWStructuredBuffer<float> realBuf;
@@ -64,7 +64,13 @@ static const uint kHasB = 8;
 
 static const uint kN = FFT_N;
 static const uint kQuarter = kN / 4;
-#if FFT_N == 512
+#if FFT_N == 64
+static const uint kRadix4Stages = 3;
+static const bool kRadix2Stage = false;
+#elif FFT_N == 128
+static const uint kRadix4Stages = 3;
+static const bool kRadix2Stage = true;
+#elif FFT_N == 512
 static const uint kRadix4Stages = 4;
 static const bool kRadix2Stage = true;
 #elif FFT_N == 1024

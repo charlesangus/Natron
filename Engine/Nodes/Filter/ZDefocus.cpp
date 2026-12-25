@@ -3827,6 +3827,7 @@ std::atomic<bool> exactTracedRunsOn { false };
 std::mutex lastFftStatsMutex;
 ZDefocusFftStats lastFftStatsSeen;
 std::string lastGpuFallbackSeen;
+std::uint64_t lastGpuFftCellsSeen = 0;
 
 } // anon namespace
 
@@ -3876,6 +3877,14 @@ ZDefocus::lastGpuFallback()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuFallbackSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuFftCells()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuFftCellsSeen;
 }
 
 ZDefocusFftStats
@@ -4250,6 +4259,7 @@ struct ZDefocusGpuStatsLine {
         {
             const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
             lastGpuFallbackSeen = ok ? std::string() : std::string(reason);
+            lastGpuFftCellsSeen = ok ? fftCells : 0;
         }
         if (!active) {
             return;
@@ -4344,7 +4354,7 @@ struct GpuFftGroup {
 /**
  * @brief The transform size and equal blocks over a width x height rect whose convolution by a
  * kernel capped at capX x capY leaves each block's output clear of the transform's wrap, the
- * fewest N^2 log2 N over all; false when no size holds the caps.
+ * least N^2 log2 N plus blend over all; false when no size holds the caps.
  **/
 bool
 gpuFftBlocks(int width,
@@ -4354,7 +4364,8 @@ gpuFftBlocks(int width,
              GpuFftCell* cell)
 {
     double best = std::numeric_limits<double>::infinity();
-    for (int n : { 256, 512, 1024 }) {
+    const double blendArea = (double)std::max(0, width - 2 * capX) * (double)std::max(0, height - 2 * capY);
+    for (int n : { 64, 128, 256, 512, 1024 }) {
         const int sideX = n - 2 * capX;
         const int sideY = n - 2 * capY;
         if ((sideX < 1) || (sideY < 1)) {
@@ -4362,7 +4373,9 @@ gpuFftBlocks(int width,
         }
         const int columns = (width + sideX - 1) / sideX;
         const int rows = (height + sideY - 1) / sideY;
-        const double cost = (double)columns * rows * (double)n * n * std::log2((double)n);
+        // Each block's blend runs over the cell's whole blend rect, so many small blocks cost more
+        // than their transforms.
+        const double cost = (double)columns * rows * ((double)n * n * std::log2((double)n) + blendArea);
         if (cost < best) {
             best = cost;
             cell->n = n;
@@ -4379,7 +4392,20 @@ gpuFftBlocks(int width,
 gpu::GpuKernelId
 gpuFftLines(int n)
 {
-    return (n == 256) ? gpu::GpuKernelId::zdefocus_fft_lines_256 : ((n == 512) ? gpu::GpuKernelId::zdefocus_fft_lines_512 : gpu::GpuKernelId::zdefocus_fft_lines_1024);
+    switch (n) {
+    case 64:
+        return gpu::GpuKernelId::zdefocus_fft_lines_64;
+    case 128:
+        return gpu::GpuKernelId::zdefocus_fft_lines_128;
+    case 256:
+        return gpu::GpuKernelId::zdefocus_fft_lines_256;
+    case 512:
+        return gpu::GpuKernelId::zdefocus_fft_lines_512;
+    default:
+        break;
+    }
+
+    return gpu::GpuKernelId::zdefocus_fft_lines_1024;
 }
 #endif // NATRON_HAVE_GPU
 
@@ -5011,6 +5037,13 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
 
                         return eStatusFailed;
                     }
+                    // The device takes a kernel's group from its index, and a job builds only its
+                    // group's kernels from index 0: its map plane and bits go where group 0's are read.
+                    if (slice.iris.mask) {
+                        job.record[TracedGpu::kSlMapOffset] += (uint32_t)g * TracedGpu::kMapFloats;
+                    }
+                    job.record[TracedGpu::kSlBlocked] = (job.record[TracedGpu::kSlBlocked] >> g) & 1u;
+                    job.record[TracedGpu::kSlMapRead] = (job.record[TracedGpu::kSlMapRead] >> g) & 1u;
                     job.queries.assign((std::size_t)job.count * TracedGpuQuery::kQueryFloats, 0.f);
                     parallelForCancellable((int)job.count, nThreads, cancel, [&](int c) {
                         int i = 0;

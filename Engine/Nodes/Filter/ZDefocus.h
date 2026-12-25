@@ -610,6 +610,9 @@ public:
     /// Why the last GPU recording of a gather left the frame to the CPU, empty when it recorded.
     static std::string lastGpuFallback() WARN_UNUSED_RETURN;
 
+    /// The cell kernels the last GPU recording of a gather gathers by FFT, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftCells() WARN_UNUSED_RETURN;
+
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;
 

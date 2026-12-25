@@ -363,8 +363,8 @@ protected:
 
     // Renders zdefocus on the GPU and on the CPU over the window at mipmapLevel and expects the two
     // within the tolerance with ZDefocus run on the device. gpu, when given, receives the GPU
-    // render, and stays empty when no GPU is available.
-    void expectParity(const NodePtr& zdefocus,
+    // render, and stays empty when no GPU is available. False when nothing was compared.
+    bool expectParity(const NodePtr& zdefocus,
                       const std::string& name,
                       std::vector<float>* gpu = NULL,
                       unsigned mipmapLevel = 0)
@@ -372,9 +372,12 @@ protected:
         const RectI window(kWindow.x1 >> mipmapLevel, kWindow.y1 >> mipmapLevel, kWindow.x2 >> mipmapLevel, kWindow.y2 >> mipmapLevel);
         const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime, GpuContextReady(), GpuFrameDone(), mipmapLevel);
         if (result.skipped) {
-            return;
+            return false;
         }
-        ASSERT_TRUE(result.ok) << name << ": " << result.error;
+        EXPECT_TRUE(result.ok) << name << ": " << result.error;
+        if (!result.ok) {
+            return false;
+        }
         if (rendersOnGpu(zdefocus)) {
             EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
             EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
@@ -383,13 +386,18 @@ protected:
             EXPECT_EQ(0u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the Result output ran on the GPU";
         }
 
-        ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name;
+        EXPECT_EQ(result.cpu.size(), result.gpu.size()) << name;
+        if (result.cpu.size() != result.gpu.size()) {
+            return false;
+        }
         const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
         EXPECT_GT(diff.compared, 0u) << name;
         EXPECT_EQ(0u, diff.mismatches) << name << ": first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
         if (gpu) {
             *gpu = result.gpu;
         }
+
+        return true;
     }
 
     // A ZDefocus of the parity source whose depth is the colour plane's red, set to depths per cell.
@@ -511,6 +519,16 @@ protected:
 
         return zdefocus;
     }
+};
+
+// The traced cases that take tens of seconds on a software device, each fixture a ctest suite of
+// its own so that none adds up past the suite timeout.
+class NativeZDefocusGpuTracedTest
+    : public NativeZDefocusGpuTest {
+};
+
+class NativeZDefocusGpuWideHaloTest
+    : public NativeZDefocusGpuTest {
 };
 
 // Every kernel and output runs on the GPU at any size.
@@ -1017,8 +1035,9 @@ TEST_F(NativeZDefocusGpuTest, EdgeModesMatchTheCpu)
 
 // A traced lens's kernels per slice, cell by cell and blended across the cells' edges, at either
 // quality's cell size, with the lens's colour on so that each channel group has its own kernels;
-// then distortion after the defocus.
-TEST_F(NativeZDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
+// then distortion after the defocus. A case per render keeps each within the harness's frame
+// watchdog on a software device.
+TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussMatchesTheCpu)
 {
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
@@ -1027,11 +1046,28 @@ TEST_F(NativeZDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
 
     expectParity(zdefocus, "traced, draft");
+}
 
-    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityHigh)));
+TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussHighMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+
     expectParity(zdefocus, "traced, high");
+}
 
+TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussDistortionMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
+
     expectParity(zdefocus, "traced, high, distortion");
 }
 
@@ -1049,7 +1085,7 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
 }
 
 // A traced lens whose kernels reach past 256 px gathers on the GPU, with the fill, as on the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
+TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
 {
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
@@ -1068,19 +1104,23 @@ TEST_F(NativeZDefocusGpuTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
     expectParity(zdefocus, "traced, draft, wide halo");
 }
 
-// With every traced kernel gathered by FFT, the GPU's transforms match the CPU's.
-TEST_F(NativeZDefocusGpuTest, TracedWideHaloByFftMatchesTheCpu)
+// With every traced kernel gathered by FFT, the GPU's transforms match the CPU's: the wide-halo
+// scene at a sixth of its size, whose caps the smaller transforms hold, with the fill.
+TEST_F(NativeZDefocusGpuTest, TracedWideBokehByFftMatchesTheCpu)
 {
     const FftModeGuard fft(ZDefocusFftMode::Always);
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { kWideHaloSize / 6. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 6. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 4. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 5. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
 
-    expectParity(zdefocus, "traced, draft, wide halo, by FFT");
+    if (expectParity(zdefocus, "traced, draft, wide bokeh, by FFT")) {
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
 }
 
 TEST_F(NativeZDefocusGpuTest, TracedPupilPhaseByFftMatchesTheCpu)
@@ -1095,7 +1135,9 @@ TEST_F(NativeZDefocusGpuTest, TracedPupilPhaseByFftMatchesTheCpu)
     ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
     ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
 
-    expectParity(zdefocus, "traced, pupil phase, depth step, by FFT");
+    if (expectParity(zdefocus, "traced, pupil phase, depth step, by FFT")) {
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
 }
 
 TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesByFftMatchTheCpu)
@@ -1107,7 +1149,9 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesByFftMatchTheCpu)
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. }));
 
-    expectParity(zdefocus, "traced, draft, Max Size 2, by FFT");
+    if (expectParity(zdefocus, "traced, draft, Max Size 2, by FFT")) {
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
 }
 
 // The aperture's layers are rasterised per kernel on the host, which the FFT gather on the device

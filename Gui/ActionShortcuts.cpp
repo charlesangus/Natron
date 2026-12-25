@@ -265,6 +265,14 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVSelectAll);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVInvertSelection);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVRemovePin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUMin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUMax);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignUCentre);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVMin);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVMax);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVAlignVCentre);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVStraighten);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DUVStraightenEvenly);
 
     QString actionIDStr = QString::fromUtf8( actionID.c_str() );
     std::list<QKeySequence> seq = getKeybind(_group, actionIDStr);
@@ -726,6 +734,14 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DUVSelectAll, kShortcutDescActionViewer3DUVSelectAll, Qt::ControlModifier, Qt::Key_A, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVInvertSelection, kShortcutDescActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_I, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVRemovePin, kShortcutDescActionViewer3DUVRemovePin, Qt::NoModifier, Qt::Key_Delete, Qt::NoModifier, Qt::Key_Backspace },
+        { kShortcutIDActionViewer3DUVAlignUMin, kShortcutDescActionViewer3DUVAlignUMin, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignUMax, kShortcutDescActionViewer3DUVAlignUMax, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignUCentre, kShortcutDescActionViewer3DUVAlignUCentre, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVMin, kShortcutDescActionViewer3DUVAlignVMin, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVMax, kShortcutDescActionViewer3DUVAlignVMax, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVAlignVCentre, kShortcutDescActionViewer3DUVAlignVCentre, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVStraighten, kShortcutDescActionViewer3DUVStraighten, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DUVStraightenEvenly, kShortcutDescActionViewer3DUVStraightenEvenly, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
     };
 
     return bindings;

@@ -2233,6 +2233,10 @@ public:
     QAction* getShowGridAction() const;
     // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
     const QList<QAction*>& getSnapActions() const;
+    // UV Align U Min, U Max, U Centre, V Min, V Max and V Centre, named after their shortcut ids.
+    const QList<QAction*>& getUVAlignActions() const;
+    // UV Straighten, keeping the spacing, and UV Straighten Evenly.
+    const QList<QAction*>& getUVStraightenActions() const;
 
     /**
      * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
@@ -2263,6 +2267,9 @@ public:
 
     // Whether the view shows the uv layout of the geometry shown in place of the scene.
     bool isUVMode() const;
+
+    // Whether the view is in UV mode with a GeoUVEdit's settings panel open, whose selection the align and straighten actions edit.
+    bool isUVEditOpen() const;
 
     // The uv attribute or texcoord primvar asked for, empty for the default one.
     QString getUVAttribute() const;
@@ -2528,6 +2535,19 @@ public Q_SLOTS:
     Q_INVOKABLE QVariantList uvEditUVs();
 
     /**
+     * @brief Moves the selection of the edited GeoUVEdit, as one undoable edit stored in the node.
+     * uvAlign() sets the selected uvs' coordinate to the smallest, largest or middle of their
+     * range on one axis: @p mode is "uMin", "uMax", "uCentre", "vMin", "vMax" or "vCentre".
+     * uvStraighten() moves the points of the selected chain of edges, or of the edges between
+     * the selected points or vertices, onto the line fitted through them, spaced evenly with
+     * @p even, else each at its place along the line. False, changing nothing and with
+     * natronSceneTransformMessage saying why, when no GeoUVEdit is edited or the selection does
+     * not suit: nothing selected, a chain that branches, falls apart or closes, or fewer than three points.
+     **/
+    Q_INVOKABLE bool uvAlign(const QString& mode);
+    Q_INVOKABLE bool uvStraighten(bool even);
+
+    /**
      * @brief Pins of the GeoUVFlatten whose settings panel is open, in UV mode. uvPinAt() pins
      * the vertex nearest (u, v), within the click tolerance, at its current uv, or picks the pin
      * already there; uvMovePin() moves row @p row's pin to (u, v) and uvDeletePinAt() removes the
@@ -2746,6 +2766,10 @@ private:
     void dragUVHandle(const QPointF& pos);
     void endUVHandleDrag(bool cancel);
     bool writeUVDrag(bool commit);
+    // Adds @p deltas to the edited GeoUVEdit's offsets of @p elements, numbers in the edited class, as one undo step named @p label.
+    bool writeUVOperation(const std::vector<GeoIndex>& elements, const std::vector<std::array<double, 2>>& deltas, const QString& label);
+    // Refuses an align or straighten: shows @p message and returns false.
+    bool refuseUVOperation(const QString& message);
     void writeUVLiveDrag();
     void paintUVEditOverlay(QPainter& painter);
     void publishUVEditState();

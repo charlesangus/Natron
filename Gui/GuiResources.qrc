@@ -352,6 +352,8 @@
         <file>Resources/Icons/natron/track-range.svg</file>
         <file>Resources/Icons/natron/transform-combined.svg</file>
         <file>Resources/Icons/natron/transform-space.svg</file>
+        <file>Resources/Icons/natron/uv-align.svg</file>
+        <file>Resources/Icons/natron/uv-straighten.svg</file>
         <file>Resources/Icons/natron/vdb.svg</file>
         <file>Resources/Icons/natron/vertex-markers.svg</file>
         <file>Resources/Icons/natron/vertex-numbers.svg</file>

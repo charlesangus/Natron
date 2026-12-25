@@ -564,6 +564,30 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DUVRemovePin "uvRemovePin"
 #define kShortcutDescActionViewer3DUVRemovePin "UV Remove Pin"
 
+#define kShortcutIDActionViewer3DUVAlignUMin "uvAlignUMin"
+#define kShortcutDescActionViewer3DUVAlignUMin "UV Align U Min"
+
+#define kShortcutIDActionViewer3DUVAlignUMax "uvAlignUMax"
+#define kShortcutDescActionViewer3DUVAlignUMax "UV Align U Max"
+
+#define kShortcutIDActionViewer3DUVAlignUCentre "uvAlignUCentre"
+#define kShortcutDescActionViewer3DUVAlignUCentre "UV Align U Centre"
+
+#define kShortcutIDActionViewer3DUVAlignVMin "uvAlignVMin"
+#define kShortcutDescActionViewer3DUVAlignVMin "UV Align V Min"
+
+#define kShortcutIDActionViewer3DUVAlignVMax "uvAlignVMax"
+#define kShortcutDescActionViewer3DUVAlignVMax "UV Align V Max"
+
+#define kShortcutIDActionViewer3DUVAlignVCentre "uvAlignVCentre"
+#define kShortcutDescActionViewer3DUVAlignVCentre "UV Align V Centre"
+
+#define kShortcutIDActionViewer3DUVStraighten "uvStraighten"
+#define kShortcutDescActionViewer3DUVStraighten "UV Straighten"
+
+#define kShortcutIDActionViewer3DUVStraightenEvenly "uvStraightenEvenly"
+#define kShortcutDescActionViewer3DUVStraightenEvenly "UV Straighten Evenly"
+
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
 

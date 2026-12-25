@@ -202,6 +202,52 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
+    const struct
+    {
+        QToolButton** button;
+        const char* name;
+        const char* icon;
+        QString tip;
+        bool straighten;
+    } uvOperations[] = {
+        { &_uvAlign, "sceneUVAlign", "natron/uv-align.svg",
+          tr("UV Align: moves the selected uvs to the smallest, the largest or the middle u or v of the selection, "
+             "as one undoable edit of the GeoUVEdit whose settings panel is open. Acts in the UV view."),
+          false },
+        { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
+          tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
+             "points or vertices, onto the line fitted through them. UV Straighten keeps each point's place along the line, "
+             "UV Straighten Evenly spaces them equally between the ends. One undoable edit of the GeoUVEdit whose settings "
+             "panel is open; a chain that branches or closes is refused. Acts in the UV view."),
+          true },
+    };
+    for (const auto& entry : uvOperations) {
+        QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, false);
+        button->setToolTip(entry.tip);
+        QMenu* menu = new QMenu(button);
+        menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
+        button->setMenu(menu);
+        button->setPopupMode(QToolButton::InstantPopup);
+        const bool straighten = entry.straighten;
+        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, straighten]() {
+            menu->clear();
+            if (_viewport) {
+                _viewport->refreshActionShortcuts();
+                const QList<QAction*>& actions = straighten ? _viewport->getUVStraightenActions() : _viewport->getUVAlignActions();
+                if (straighten) {
+                    menu->addActions(actions);
+                } else {
+                    menu->addActions(actions.mid(0, 3));
+                    menu->addSeparator();
+                    menu->addActions(actions.mid(3));
+                }
+            }
+        });
+        *entry.button = button;
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+    }
+
+    layout->addWidget(SceneBar::makeSeparator(this, true));
     _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
     _uvAttribute->setToolTip(tr("UV Attribute: the uv attribute or texcoord primvar the UV view draws, "
                                 "and whether it shows the points. Acts in the UV view."));
@@ -486,6 +532,8 @@ SceneToolBar::refreshTools()
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvStretch->setEnabled(_shown && _viewport);
     _uvChecker->setEnabled(_shown && _viewport && !_viewport->isUVMode());
+    _uvAlign->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
+    _uvStraighten->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
     {
         const QSignalBlocker blocker(_uvChecker);
         _uvChecker->setChecked(_viewport && _viewport->getUVChecker());

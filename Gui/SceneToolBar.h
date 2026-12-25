@@ -45,7 +45,7 @@ class SceneViewport;
 
 /**
  * @brief The 3D view's left bar: the transform tools, the node handle tool, the transform space
- * and pivot menus, the geometry pick modes, then snapping. The node handle tool shows the handle the node being edited offers
+ * and pivot menus, the geometry pick modes, snapping, then the UV view's align and straighten menus and display options. The node handle tool shows the handle the node being edited offers
  * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The snap button
  * turns snapping on and off; its menu, shown on a right-click or a held press, picks the mode and
  * sets the increments.
@@ -92,6 +92,9 @@ private:
     // The UV view's stretch metric menu: Off, Area, Angle.
     QToolButton* _uvStretch = nullptr;
     QToolButton* _uvChecker = nullptr;
+    // The UV view's align and straighten menus, acting on the open GeoUVEdit's selection.
+    QToolButton* _uvAlign = nullptr;
+    QToolButton* _uvStraighten = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
     std::vector<QToolButton*> _menuButtons;

@@ -366,6 +366,74 @@ TEST_F(CurveNetExportsTest, DeleteNetworkUndrivesUndoRestores)
     EXPECT_EQ(exporter, getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0));
 }
 
+TEST_F(CurveNetExportsTest, SubscribersHearBindingsNotPublishes)
+{
+    int calls = 0;
+    const CurveNetExports::Subscription subscription = exports().subscribe([&calls]() { ++calls; });
+    ASSERT_TRUE(bool(subscription));
+    const NodePtr exporter = makeExporter("Exporter", 2.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(2.); }));
+    pumpPosted();
+    EXPECT_GT(calls, 0);
+    std::vector<CurveNetExports::Driven> driven = exports().getDriven();
+    ASSERT_EQ(1u, driven.size());
+    EXPECT_EQ(translate, driven[0].knob);
+    EXPECT_EQ(0, driven[0].dimension);
+    EXPECT_EQ(exporter, driven[0].exporter);
+
+    calls = 0;
+    gainOf(exporter)->setValue(4.);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(4.); }));
+    pumpPosted();
+    EXPECT_EQ(0, calls);
+
+    exportTo(exporter, { std::make_pair(translate, 1) });
+    ASSERT_TRUE(pumpUntil([&]() { return translateKnob()->getValueAtTime(3., 1) == 4.; }));
+    pumpPosted();
+    EXPECT_GT(calls, 0);
+    driven = exports().getDriven();
+    ASSERT_EQ(1u, driven.size());
+    EXPECT_EQ(1, driven[0].dimension);
+
+    calls = 0;
+    exports().removeExporter(exporter);
+    EXPECT_GT(calls, 0);
+    EXPECT_TRUE(exports().getDriven().empty());
+}
+
+TEST_F(CurveNetExportsTest, SubscribersHearUndoOfANetworkDeletionOnceDriven)
+{
+    const NodePtr net = create(PLUGINID_NATRON_CURVENETWORK, getApp()->getProject(), "Net");
+    ASSERT_TRUE(bool(net));
+    const NodePtr exporter = makeExporter("Exporter", 7., insideOf(net));
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+    pumpPosted();
+
+    int calls = 0;
+    bool sawDriven = false;
+    const CurveNetExports::Subscription subscription = exports().subscribe([&]() {
+        ++calls;
+        sawDriven = bool(exports().getExporter(*translate, 0));
+    });
+    net->deactivate(std::list<NodePtr>(), true, false, true, false);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(0.); }));
+    pumpPosted();
+    EXPECT_GT(calls, 0);
+    EXPECT_FALSE(sawDriven);
+
+    calls = 0;
+    net->activate(std::list<NodePtr>(), true, false);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+    pumpPosted();
+    EXPECT_GT(calls, 0);
+    EXPECT_TRUE(sawDriven);
+}
+
 TEST_F(CurveNetExportsTest, HashFollowsPublish)
 {
     const NodePtr exporter = makeExporter("Exporter", 2.);

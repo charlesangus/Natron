@@ -60,6 +60,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
@@ -238,6 +240,11 @@ struct GuiAppInstancePrivate
     bool nodeKeysChangedSinceSignal;
     bool panelForegroundRefreshQueued;
     KnobDnDData knobDnd;
+    CurveNetExports::Subscription curveExportsSubscription;
+    CurveNetKnobDrivers::Subscription curveDriversSubscription;
+    // The nodes holding the knobs exports drove at the last refresh of their lines.
+    std::vector<NodeGuiWPtr> curveExportLineNodes;
+    bool curveExportLinesRefreshQueued;
 
     GuiAppInstancePrivate()
         : _gui(NULL)
@@ -262,6 +269,10 @@ struct GuiAppInstancePrivate
         , nodeKeysChangedSinceSignal(false)
         , panelForegroundRefreshQueued(false)
         , knobDnd()
+        , curveExportsSubscription()
+        , curveDriversSubscription()
+        , curveExportLineNodes()
+        , curveExportLinesRefreshQueued(false)
     {
         _previewProvider = std::make_shared<FileDialogPreviewProvider>();
         rotoData.turboAlreadyActiveBeforePainting = false;
@@ -345,6 +356,53 @@ GuiAppInstance::GuiAppInstance(int appID)
 #ifdef DEBUG
     qDebug() << "GuiAppInstance()" << (void*)(this);
 #endif
+    // Both registries: an export's override and its declared driver each change on their own
+    // turn of the event loop, and a node's line needs both.
+    if (CurveNetExports* exports = getCurveNetExports()) {
+        _imp->curveExportsSubscription = exports->subscribe([this]() { scheduleCurveExportLinesRefresh(); });
+    }
+    if (CurveNetKnobDrivers* drivers = getCurveNetKnobDrivers()) {
+        _imp->curveDriversSubscription = drivers->subscribe([this](const std::vector<CurveNetKnobDrivers::Dimension>&) { scheduleCurveExportLinesRefresh(); });
+    }
+}
+
+void
+GuiAppInstance::scheduleCurveExportLinesRefresh()
+{
+    if (_imp->curveExportLinesRefreshQueued) {
+        return;
+    }
+    _imp->curveExportLinesRefreshQueued = true;
+    QTimer::singleShot(0, this, [this]() {
+        _imp->curveExportLinesRefreshQueued = false;
+        if (_imp->_isClosing) {
+            return;
+        }
+        std::vector<NodeGuiWPtr> previous;
+        previous.swap(_imp->curveExportLineNodes);
+        std::set<const NodeGui*> refreshed;
+        for (std::vector<NodeGuiWPtr>::const_iterator it = previous.begin(); it != previous.end(); ++it) {
+            NodeGuiPtr nodeGui = it->lock();
+            if (nodeGui && refreshed.insert(nodeGui.get()).second) {
+                nodeGui->scheduleLinkLinesRefresh();
+            }
+        }
+        CurveNetExports* exports = getCurveNetExports();
+        const std::vector<CurveNetExports::Driven> driven = exports ? exports->getDriven() : std::vector<CurveNetExports::Driven>();
+        std::set<const NodeGui*> kept;
+        for (std::vector<CurveNetExports::Driven>::const_iterator it = driven.begin(); it != driven.end(); ++it) {
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(it->knob->getHolder());
+            NodePtr node = effect ? effect->getNode() : NodePtr();
+            NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+            if (!nodeGui || !kept.insert(nodeGui.get()).second) {
+                continue;
+            }
+            _imp->curveExportLineNodes.push_back(nodeGui);
+            if (refreshed.insert(nodeGui.get()).second) {
+                nodeGui->scheduleLinkLinesRefresh();
+            }
+        }
+    });
 }
 
 ViewerInstance*

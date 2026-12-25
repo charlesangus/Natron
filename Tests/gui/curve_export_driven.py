@@ -5,15 +5,18 @@ translate.x underneath. While the export drives it, the x field is read-only and
 colour (property animation 4), the viewer's transform handle sits at the driven value at two
 frames, a drag on the handle is refused with a status message and leaves the keys alone, the
 curve editor plots the driven values, the Dope Sheet refuses to select or delete the keys, and the
-field's menu has Go To Curve Network, which enters the network. Turning Active off gives the keys'
-values back bit for bit; deleting the network posts one status message and undoing the deletion
-drives the field again.
+field's menu has Go To Curve Network, which enters the network. The Node Graph draws one link
+line from CurveNetwork1 to Transform1 while the export drives it, found among the graph scene's
+items by its tool tip ("... (driven)"), and none while Active is off or the network is deleted.
+Turning Active off gives the keys' values back bit for bit; deleting the network posts one status
+message and undoing the deletion drives the field again.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_export_driven.py <Natron binary>
 
 Shots, one per state: curve_export_driven_panel.png (the Transform panel, x driven),
 curve_export_driven_curve_editor.png, curve_export_driven_dope_sheet.png and
-curve_export_driven_menu.png (the x field's menu with Go To Curve Network).
+curve_export_driven_menu.png (the x field's menu with Go To Curve Network),
+curve_export_driven_graph.png (the main Node Graph with the line from the network to the Transform).
 """
 import os
 import sys
@@ -77,6 +80,7 @@ try:
         keys = ()
         frames = ()
         messages = []
+        line_ends = ()
 
     S = Session()
 
@@ -118,6 +122,38 @@ try:
         if field is None:
             return None
         return int(field.property("animation") or 0), field.isReadOnly()
+
+    def root_graph():
+        found = [v for v in gt.widgets_of("NodeGraph") if not v.objectName()]
+        if found:
+            _keepalive["root graph"] = found[0]
+        return found[0] if found else None
+
+    def export_lines():
+        """The tool tips of the visible lines of the main graph drawn for exports."""
+        graph = root_graph()
+        tips = []
+        for item in (graph.items() if graph is not None else []):
+            try:
+                if not item.isVisible():
+                    continue
+                tip = item.toolTip().replace("&nbsp;", " ")
+            except RuntimeError:
+                continue
+            if "(driven)" in tip:
+                tips.append(tip)
+        return tips
+
+    def network_line_shown():
+        """Whether the main graph shows exactly one export line, from the network to translate."""
+        tips = export_lines()
+        if not S.line_ends:
+            S.line_ends = ("%s/%s" % (S.network.getScriptName(), S.export.getScriptName()),
+                           "%s.translate" % S.transform.getLabel())
+        return len(tips) == 1 and all(end in tips[0] for end in S.line_ends)
+
+    def no_export_line():
+        return not export_lines()
 
     def status_bar():
         win = sgu.main_window()
@@ -208,6 +244,17 @@ try:
         ok = yield ("until", lambda: values() != S.stored, cp.WAIT_S)
         check(ok, "translate.x reads the noise, not its keys")
         check(not gt.node_error(S.export), "Export has no error (%r)" % gt.node_error(S.export))
+
+    def state_graph():
+        gt.section("graph")
+        graph = sgu.show_root_graph(app)
+        require(graph is not None, "the main graph is showing")
+        ok = yield ("until", network_line_shown, cp.WAIT_S)
+        check(ok, "the Node Graph draws one line from %s to %s (%r)"
+              % (S.network.getScriptName(), S.transform.getScriptName(), export_lines()))
+        QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+        yield ("sleep", SETTLE_MS)
+        gt.shot("curve_export_driven_graph.png")
 
     def state_panel():
         gt.section("panel")
@@ -412,9 +459,13 @@ try:
         check(key_times() == S.keys, "with Active off, the keys are where they were")
         ok = yield ("until", lambda: field_state() is not None and field_state()[0] != DRIVEN, cp.WAIT_S)
         check(ok and not field_state()[1], "with Active off, the x field is editable again (%r)" % (field_state(),))
+        ok = yield ("until", no_export_line, cp.WAIT_S)
+        check(ok, "with Active off, the Node Graph draws no export line (%r)" % export_lines())
         S.export.getParam("active").setValue(True)
         ok = yield ("until", driven, cp.WAIT_S)
         check(ok, "with Active on, the export drives translate.x again")
+        ok = yield ("until", network_line_shown, cp.WAIT_S)
+        check(ok, "with Active on, the Node Graph draws the line again (%r)" % export_lines())
 
     def state_delete():
         gt.section("delete")
@@ -436,6 +487,8 @@ try:
         check(len(stopped) == 1, "deleting the network posts one status message (%r)" % S.messages)
         status.messageChanged.disconnect(on_message)
         check(values() == S.stored, "after the deletion translate.x gives its keys' values")
+        ok = yield ("until", no_export_line, cp.WAIT_S)
+        check(ok, "after the deletion the Node Graph draws no export line (%r)" % export_lines())
 
         gt.section("undo")
         check(ke.undo(), "undid the deletion")
@@ -443,11 +496,13 @@ try:
         check(ok, "undoing the deletion drives translate.x again (driver %r)" % driver())
         ok = yield ("until", lambda: field_state() is None or field_state() == (DRIVEN, True), cp.WAIT_S)
         check(ok, "the x field is driven and read-only again (%r)" % (field_state(),))
+        ok = yield ("until", network_line_shown, cp.WAIT_S)
+        check(ok, "undoing the deletion draws the line again (%r)" % export_lines())
 
     def steps():
         yield from cp.start(app, FIRST, LAST, FPS)
         ke.use_app(app)
-        for name, state in (("build", state_build), ("panel", state_panel), ("overlay", state_overlay),
+        for name, state in (("build", state_build), ("graph", state_graph), ("panel", state_panel), ("overlay", state_overlay),
                             ("curve editor", state_curve_editor), ("dope sheet", state_dope_sheet),
                             ("menu", state_menu), ("active", state_active), ("delete", state_delete)):
             yield from guarded(name, state())

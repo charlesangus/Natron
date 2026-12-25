@@ -391,6 +391,7 @@ CurveNetExports::removeExporter(const NodePtr& node)
             ++it;
         }
     }
+    notify();
     schedule();
 }
 
@@ -443,6 +444,7 @@ CurveNetExports::clear()
     }
     _installed.clear();
     _due = false;
+    notify();
 }
 
 void
@@ -488,6 +490,23 @@ CurveNetExports::clearOverride(const Installed& installed,
     if (const KnobIPtr knob = installed.knob.lock()) {
         if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(knob.get())) {
             (void)helper->setValueOverride(dimension, KnobValueOverridePtr());
+        }
+    }
+    _drivenChanged = true;
+}
+
+void
+CurveNetExports::notify()
+{
+    if (!_drivenChanged) {
+        return;
+    }
+    _drivenChanged = false;
+    // A callback may subscribe or drop subscriptions.
+    const std::vector<std::weak_ptr<const Callback>> callbacks = _callbacks;
+    for (const std::weak_ptr<const Callback>& weak : callbacks) {
+        if (const Subscription callback = weak.lock()) {
+            (*callback)();
         }
     }
 }
@@ -635,6 +654,7 @@ CurveNetExports::recompute()
         if (installed.valueOverride && (installed.exporter.lock() == exporter) && (installed.curve == claim.target.curve) && (installed.order == claim.target.order) && (installed.pattern == claim.target.pattern) && (installed.pin == pin)) {
             continue;
         }
+        const bool exporterChanged = !installed.valueOverride || (installed.exporter.lock() != exporter);
         installed.knob = claim.target.knob;
         installed.exporter = exporter;
         installed.curve = claim.target.curve;
@@ -644,6 +664,9 @@ CurveNetExports::recompute()
         installed.valueOverride = std::make_shared<const ExportOverride>(exporter, claim.target.curve, claim.target.order, claim.target.pattern, pin);
         if (!helper->setValueOverride(winner.first.second, installed.valueOverride)) {
             _installed.erase(winner.first);
+            _drivenChanged = true;
+        } else if (exporterChanged) {
+            _drivenChanged = true;
         }
     }
 
@@ -673,6 +696,7 @@ CurveNetExports::recompute()
         _app->showStatusMessage(message);
         appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Curve Network"), QDateTime::currentDateTime(), message);
     }
+    notify();
 }
 
 bool
@@ -754,6 +778,38 @@ CurveNetExports::getMessage(const NodePtr& node) const
     const std::map<const Node*, std::unique_ptr<Exporter>>::const_iterator found = node ? _exporters.find(node.get()) : _exporters.end();
 
     return (found != _exporters.end()) ? found->second->message : std::string();
+}
+
+std::vector<CurveNetExports::Driven>
+CurveNetExports::getDriven() const
+{
+    std::vector<Driven> driven;
+
+    for (const std::pair<const Dimension, Installed>& installed : _installed) {
+        Driven entry;
+        entry.knob = installed.second.knob.lock();
+        if (!entry.knob) {
+            continue;
+        }
+        entry.dimension = installed.first.second;
+        entry.exporter = installed.second.exporter.lock();
+        driven.push_back(entry);
+    }
+
+    return driven;
+}
+
+CurveNetExports::Subscription
+CurveNetExports::subscribe(const Callback& callback)
+{
+    if (!callback || !onMainThread()) {
+        return Subscription();
+    }
+    _callbacks.erase(std::remove_if(_callbacks.begin(), _callbacks.end(), [](const std::weak_ptr<const Callback>& weak) { return weak.expired(); }), _callbacks.end());
+    const Subscription subscription = std::make_shared<const Callback>(callback);
+    _callbacks.push_back(subscription);
+
+    return subscription;
 }
 
 NATRON_NAMESPACE_EXIT

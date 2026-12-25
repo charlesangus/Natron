@@ -69,6 +69,8 @@ class CurveNetKnobDrivers;
  *  - Deleting an exporter, or the network it is in, clears its overrides and says how many
  *    parameters it stopped driving; undoing the deletion installs them again.
  *  - Nothing is saved: the exporters register again after a load.
+ *  - Subscribers are told, once the overrides are installed or cleared, whenever a dimension
+ *    starts or stops being driven or changes exporter.
  *
  * Renders
  *  - A dimension driven by an export reads the last set its exporter published, the one its hash
@@ -102,6 +104,19 @@ public:
     };
 
     typedef std::function<Binding(const CurveNetSampleSet* published)> Binder;
+
+    /// A dimension an override of this registry gives, and the node exporting to it.
+    struct Driven {
+        KnobIPtr knob;
+        int dimension = 0;
+        NodePtr exporter;
+    };
+
+    /// May call back into the registry, subscribe and drop subscriptions.
+    typedef std::function<void()> Callback;
+
+    /// Keeps a callback registered. It may outlive the registry.
+    typedef std::shared_ptr<const Callback> Subscription;
 
     /// app owns the drivers and pins this uses, and outlives this.
     explicit CurveNetExports(AppInstance* app);
@@ -160,6 +175,17 @@ public:
      **/
     std::string getMessage(const NodePtr& node) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Every dimension an override gives, whose knob is still alive.
+     **/
+    std::vector<Driven> getDriven() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Calls callback on every change of getDriven()'s dimensions or exporters, for as long
+     * as the returned object is kept. Not for a new set published to the same binding.
+     **/
+    Subscription subscribe(const Callback& callback) WARN_UNUSED_RETURN;
+
 private:
     typedef std::pair<const KnobI*, int> Dimension;
 
@@ -191,12 +217,15 @@ private:
     void watch(Exporter* exporter);
     void showMessage(Exporter* exporter, MessageTypeEnum type, const std::string& message);
     void clearOverride(const Installed& installed, int dimension);
+    void notify();
 
     AppInstance* const _app;
     std::map<const Node*, std::unique_ptr<Exporter>> _exporters;
     std::map<Dimension, Installed> _installed;
     bool _scheduled = false;
     bool _due = false;
+    bool _drivenChanged = false;
+    std::vector<std::weak_ptr<const Callback>> _callbacks;
 
     // Receives what is connected and queued, so that nothing arrives once this is destroyed.
     QObject _context;

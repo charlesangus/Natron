@@ -81,6 +81,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
@@ -4082,6 +4083,81 @@ makeKnobLinkString(Node* node,
     return tt;
 }
 
+// Names the driven dimensions only when the export drives some of a knob's, not all.
+static QString
+makeCurveExportString(const NodePtr& driver,
+                      Node* slaveNode,
+                      KnobI* slave,
+                      const std::set<int>& dimensions)
+{
+    QString tt = QString::fromUtf8("<p>");
+
+    tt.append(KnobGui::getDriverPath(driver));
+    tt.append(QString::fromUtf8(" (export) ------->"));
+    tt.append(QString::fromUtf8(slaveNode->getLabel().c_str()));
+    tt.append(QLatin1Char('.'));
+    tt.append(QString::fromUtf8(slave->getName().c_str()));
+    if ((slave->getDimension() > 1) && ((int)dimensions.size() < slave->getDimension())) {
+        QStringList names;
+        for (std::set<int>::const_iterator it = dimensions.begin(); it != dimensions.end(); ++it) {
+            names << QString::fromUtf8(slave->getDimensionName(*it).c_str());
+        }
+        tt.append(QLatin1Char('.'));
+        tt.append(names.join(QLatin1Char(',')));
+    }
+    tt.append(QString::fromUtf8(" (driven)</p>"));
+
+    return tt;
+}
+
+NodePtr
+NodeGui::curveExportLineSource(const NodePtr& node,
+                               const NodePtr& exporter)
+{
+    if (!node || !exporter) {
+        return NodePtr();
+    }
+    const NodeCollectionPtr graph = node->getGroup();
+    for (NodePtr it = exporter; it;) {
+        if (it->getGroup() == graph) {
+            return it;
+        }
+        NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(it->getGroup());
+        it = enclosing ? enclosing->getNode() : NodePtr();
+    }
+
+    return NodePtr();
+}
+
+std::vector<NodeGui::CurveExportLink>
+NodeGui::getCurveExportLinks(const NodePtr& node)
+{
+    std::vector<CurveExportLink> links;
+    const AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    const CurveNetKnobDrivers* const drivers = app ? app->getCurveNetKnobDrivers() : 0;
+    if (!drivers || (drivers->size() == 0)) {
+        return links;
+    }
+    const KnobsVec& knobs = node->getKnobs();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        for (int d = 0; d < (*it)->getDimension(); ++d) {
+            const NodePtr exporter = KnobGui::getDimensionDriver(*it, d);
+            const NodePtr source = curveExportLineSource(node, exporter);
+            if (!source || (source == node) || !source->isActivated()) {
+                continue;
+            }
+            CurveExportLink link;
+            link.knob = *it;
+            link.dimension = d;
+            link.exporter = exporter;
+            link.source = source;
+            links.push_back(link);
+        }
+    }
+
+    return links;
+}
+
 bool
 NodeGui::refreshExpressionLineInvalid(LinkLine& line)
 {
@@ -4407,6 +4483,51 @@ NodeGui::onKnobsLinksChanged()
             foundKnob->dimensions.insert(it->dimension);
         }
 
+        std::map<std::tuple<const LinkLine*, const KnobI*, const Node*>, std::list<LinkedKnob>::iterator> exportKnobIndex;
+        const std::vector<CurveExportLink> exportLinks = getCurveExportLinks(node);
+        for (std::vector<CurveExportLink>::const_iterator it = exportLinks.begin(); it != exportLinks.end(); ++it) {
+            const NodePtr& partner = it->source;
+            LinkLines::iterator found = _linkLines.end();
+            std::map<LineKey, LinkLines::iterator>::const_iterator indexed = lineIndex.find(LineKey(eLinkLineKindCurveExport, partner.get()));
+            if (indexed != lineIndex.end()) {
+                found = indexed->second;
+            } else {
+                NodeGuiPtr partnerGui = std::dynamic_pointer_cast<NodeGui>(partner->getNodeGui());
+                if (!partnerGui) {
+                    continue;
+                }
+                LinkLine line;
+                line.partner = partner;
+                line.kind = eLinkLineKindCurveExport;
+                line.invalid = false;
+                line.arrow = takeArrow(eLinkLineKindCurveExport, partner, partnerGui);
+                line.arrow->setWidth(2);
+                line.arrow->setUndirected(false);
+                line.arrow->setDashed(false);
+                _linkLines.push_back(line);
+                found = _linkLines.end();
+                --found;
+                lineIndex.insert(std::make_pair(LineKey(eLinkLineKindCurveExport, partner.get()), found));
+            }
+
+            const std::tuple<const LinkLine*, const KnobI*, const Node*> knobKey(&*found, it->knob.get(), it->exporter.get());
+            std::list<LinkedKnob>::iterator foundKnob;
+            std::map<std::tuple<const LinkLine*, const KnobI*, const Node*>, std::list<LinkedKnob>::iterator>::const_iterator indexedKnob = exportKnobIndex.find(knobKey);
+            if (indexedKnob != exportKnobIndex.end()) {
+                foundKnob = indexedKnob->second;
+            } else {
+                LinkedKnob k;
+                k.slave = it->knob;
+                k.driver = it->exporter;
+                k.linkInValid = 0;
+                found->knobs.push_back(k);
+                foundKnob = found->knobs.end();
+                --foundKnob;
+                exportKnobIndex.insert(std::make_pair(knobKey, foundKnob));
+            }
+            foundKnob->dimensions.insert(it->dimension);
+        }
+
         for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
             if (it->kind == eLinkLineKindLinkedNodes) {
                 continue;
@@ -4415,6 +4536,13 @@ NodeGui::onKnobsLinksChanged()
             QString toolTip;
             for (std::list<LinkedKnob>::iterator it2 = it->knobs.begin(); it2 != it->knobs.end(); ++it2) {
                 KnobIPtr slave = it2->slave.lock();
+                if (it->kind == eLinkLineKindCurveExport) {
+                    NodePtr driver = it2->driver.lock();
+                    if (slave && driver) {
+                        toolTip.append(makeCurveExportString(driver, node.get(), slave.get(), it2->dimensions));
+                    }
+                    continue;
+                }
                 KnobIPtr master = it2->master.lock();
                 if (!partner || !slave || !master) {
                     continue;
@@ -6073,7 +6201,7 @@ NodeGui::refreshLinkLinesAppearance()
     const bool showExpressionLines = graphShowsLines && settings->isExpressionLinesVisible();
 
     for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
-        const bool isExpression = (it->kind == eLinkLineKindExpression);
+        const bool isExpression = (it->kind == eLinkLineKindExpression) || (it->kind == eLinkLineKindCurveExport);
         const QColor& color = isExpression ? expressionColor : linkColor;
         it->arrow->setColor(color);
         it->arrow->setArrowHeadColor(color.lighter(150));

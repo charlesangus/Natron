@@ -635,6 +635,7 @@ protected:
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
         const NodePtr created = getApp()->createNode(args);
         if (created) {
             created->setScriptName(scriptName);

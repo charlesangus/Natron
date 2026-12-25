@@ -156,6 +156,18 @@ try:
                                                    button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
+    def open_root_panel(node):
+        """Opens the settings panel of a node of the main graph, as the graph's Edit Settings does."""
+        graph = sgu.show_root_graph(app)
+        if graph is None:
+            return False
+        gt.close_all_panels()
+        app.selectNode(node, True)
+        QApplication.processEvents()
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+        QApplication.processEvents()
+        return True
+
     def state_build():
         gt.section("build")
         S.transform = sgu.create(app, "Transform", 0, 0)
@@ -179,6 +191,9 @@ try:
         S.export = sgu.create(app, "curve_Export", 0, -100, S.network)
         S.noise.getParam("curveName").setValue(CURVE)
         S.noise.getParam("amplitude").setValue(AMPLITUDE)
+        # Unscaled, one cell of noise over the range can stay within APART of the keys at every
+        # frame; normalized, its highest and lowest frames sit AMPLITUDE either side of zero.
+        S.noise.getParam("normalize").setValue(True)
         check(cp.connect(S.noise, S.export, "in"), "Export reads Noise")
         S.export.getParam("targets").setValue("Transform1.translate.x")
         ok = yield ("until", driven, cp.WAIT_S)
@@ -190,7 +205,7 @@ try:
 
     def state_panel():
         gt.section("panel")
-        check(cp.open_panel(app, app, S.transform), "opened the Transform's panel")
+        check(open_root_panel(S.transform), "opened the Transform's panel")
         ok = yield ("until", lambda: field_state() == (DRIVEN, True), cp.WAIT_S)
         check(ok, "the x field is driven (animation 4) and read-only (%r)" % (field_state(),))
         field = x_field()
@@ -315,7 +330,7 @@ try:
 
     def state_menu():
         gt.section("menu")
-        check(cp.open_panel(app, app, S.transform), "opened the Transform's panel")
+        check(open_root_panel(S.transform), "opened the Transform's panel")
         ok = yield ("until", lambda: x_field() is not None, cp.WAIT_S)
         require(ok, "the x field is showing")
 

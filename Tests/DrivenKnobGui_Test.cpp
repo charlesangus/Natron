@@ -235,19 +235,23 @@ TEST_F(DrivenKnobGui, ClearRestoresExpressionColour)
 TEST_F(DrivenKnobGui, MenuHasGoToNetworkOnlyWhenDriven)
 {
     buildRow();
+    // The whole right-click menu reads the clipboard of the GUI application manager, which this
+    // test binary does not run, so only the action that menu takes from here is built.
     QMenu menu;
 
-    _gui->createAnimationMenu(&menu, 0);
+    EXPECT_TRUE(_gui->addGoToCurveNetworkAction(&menu, 0) == 0);
     EXPECT_TRUE(findAction(menu, QString::fromUtf8("goToCurveNetwork")) == 0);
 
     drive(0);
-    _gui->createAnimationMenu(&menu, 0);
-    QAction* goTo = findAction(menu, QString::fromUtf8("goToCurveNetwork"));
+    EXPECT_TRUE(_gui->addGoToCurveNetworkAction(&menu, 1) == 0);
+    QAction* goTo = _gui->addGoToCurveNetworkAction(&menu, 0);
     ASSERT_TRUE(goTo != 0);
+    EXPECT_TRUE(findAction(menu, QString::fromUtf8("goToCurveNetwork")) == goTo);
     EXPECT_EQ(0, goTo->data().toInt());
+    menu.clear();
 
     ASSERT_TRUE(_translate->setValueOverride(0, KnobValueOverridePtr()));
-    _gui->createAnimationMenu(&menu, 0);
+    EXPECT_TRUE(_gui->addGoToCurveNetworkAction(&menu, 0) == 0);
     EXPECT_TRUE(findAction(menu, QString::fromUtf8("goToCurveNetwork")) == 0);
 }
 

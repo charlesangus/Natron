@@ -708,13 +708,8 @@ KnobGui::createAnimationMenu(QMenu* menu,
         menu->addSeparator();
     }
 
-    if ((drivenDimension != -1) && isAppKnob && getDimensionDriver(knob, drivenDimension)) {
-        QAction* goToNetworkAction = new QAction(tr("Go To Curve Network"), menu);
-        goToNetworkAction->setObjectName(QString::fromUtf8("goToCurveNetwork"));
-        goToNetworkAction->setData(drivenDimension);
-        goToNetworkAction->setToolTip(tr("Shows the node driving this parameter inside its curve network."));
-        QObject::connect(goToNetworkAction, &QAction::triggered, this, &KnobGui::onGoToCurveNetworkActionTriggered);
-        menu->addAction(goToNetworkAction);
+    if ((drivenDimension != -1) && isAppKnob) {
+        addGoToCurveNetworkAction(menu, drivenDimension);
     }
 
     if ((hasAnimation || (drivenDimension != -1)) && isAppKnob) {
@@ -1359,6 +1354,24 @@ KnobGui::goToCurveNetwork(int dimension)
     }
 
     return driver;
+}
+
+QAction*
+KnobGui::addGoToCurveNetworkAction(QMenu* menu,
+                                   int dimension)
+{
+    KnobIPtr knob = getKnob();
+    if (!menu || !knob || !getDimensionDriver(knob, dimension)) {
+        return 0;
+    }
+    QAction* goToNetworkAction = new QAction(tr("Go To Curve Network"), menu);
+    goToNetworkAction->setObjectName(QString::fromUtf8("goToCurveNetwork"));
+    goToNetworkAction->setData(dimension);
+    goToNetworkAction->setToolTip(tr("Shows the node driving this parameter inside its curve network."));
+    QObject::connect(goToNetworkAction, &QAction::triggered, this, &KnobGui::onGoToCurveNetworkActionTriggered);
+    menu->addAction(goToNetworkAction);
+
+    return goToNetworkAction;
 }
 
 void

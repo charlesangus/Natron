@@ -284,6 +284,12 @@ public:
     NodePtr goToCurveNetwork(int dimension);
 
     /**
+     * @brief Appends the "Go To Curve Network" action of dimension to menu and returns it, or
+     * returns null and leaves menu alone when no curve network's export drives dimension.
+     **/
+    QAction* addGoToCurveNetworkAction(QMenu* menu, int dimension);
+
+    /**
      * @brief Fills menu with the right-click actions of dimension (-1 for all), clearing it first.
      **/
     void createAnimationMenu(QMenu* menu, int dimension);

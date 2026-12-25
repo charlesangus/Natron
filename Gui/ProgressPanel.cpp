@@ -548,7 +548,7 @@ ProgressPanel::endStandaloneTask(const ProgressTaskInfoPtr& task)
     if (!task) {
         return;
     }
-    task->cancelTask(true, 0);
+    task->endStandalone();
     removeTaskFromTable(task);
 }
 

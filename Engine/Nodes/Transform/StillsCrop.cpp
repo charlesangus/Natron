@@ -378,7 +378,7 @@ StillsCrop::StillsCrop(NodePtr node)
 StillsCrop::~StillsCrop()
 {
     if (_contextReads.exchange(false)) {
-        addViewerDisplayReader(-1);
+        removeViewerDisplayReader(_displayReaderId);
         invalidateRenderContextReads();
     }
 }
@@ -614,6 +614,11 @@ StillsCrop::initializeKnobs()
         if (project && !_projectConnected) {
             _projectConnected = true;
             NodeWPtr weakNode = getNode();
+            if (const NodePtr node = weakNode.lock()) {
+                // Node::deactivated is emitted before isActivated() turns false.
+                QObject::connect(node.get(), &Node::deactivated, this, [this]() { refreshContextView(false); });
+                QObject::connect(node.get(), &Node::activated, this, [this]() { refreshContextView(true); });
+            }
             QObject::connect(project.get(), &Project::loaded, this, [weakNode]() {
                 NodePtr node = weakNode.lock();
                 StillsCrop* effect = node ? dynamic_cast<StillsCrop*>(node->getEffectInstance().get()) : NULL;
@@ -765,13 +770,27 @@ StillsCrop::contextShown() const
 void
 StillsCrop::refreshContextView()
 {
+    const NodePtr node = getNode();
+
+    refreshContextView(node && node->isActivated());
+}
+
+void
+StillsCrop::refreshContextView(bool nodeActive)
+{
     KnobBoolPtr showContext = _showContext.lock();
-    const bool shown = _panelVisible && showContext && showContext->getValue();
+    const bool shown = nodeActive && _panelVisible && showContext && showContext->getValue();
 
     if (_contextReads.exchange(shown) == shown) {
         return;
     }
-    addViewerDisplayReader(shown ? 1 : -1);
+    if (shown) {
+        const NodePtr node = getNode();
+        _displayReaderId = node ? node->getFullyQualifiedName() : std::string();
+        addViewerDisplayReader(_displayReaderId);
+    } else {
+        removeViewerDisplayReader(_displayReaderId);
+    }
     invalidateRenderContextReads();
     // The overlay's coordinates change with what the viewer shows, so a gesture cannot carry on.
     if (_drag.type != eDragNone) {
@@ -779,8 +798,7 @@ StillsCrop::refreshContextView()
         syncProjectFormat();
     }
     AppInstancePtr app = getApp();
-    NodePtr node = getNode();
-    if (!app || !app->getProject() || !node || !node->isActivated()) {
+    if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
         return;
     }
     std::list<ViewerInstance*> viewers;

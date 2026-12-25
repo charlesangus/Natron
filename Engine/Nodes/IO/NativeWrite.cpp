@@ -41,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -50,7 +51,9 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <QCoreApplication>
 #include <QObject>
+#include <QThreadPool>
 
 #include <ofxImageEffect.h>
 #include <ofxNatron.h>
@@ -58,6 +61,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
@@ -1645,31 +1649,60 @@ NativeWrite::readBackFrame(double time,
     return file.header;
 }
 
+bool
+NativeWrite::resolveReadBackStatus(double time,
+                                   ViewIdx view,
+                                   bool readsDisk,
+                                   std::string* path,
+                                   ReadBackStatusEnum* status) const
+{
+    path->clear();
+    const KnobBoolPtr readBack = _readBack.lock();
+    if (!readBack || !readBack->getValue() || !readBackAvailable()) {
+        *status = eReadBackStatusOff;
+
+        return true;
+    }
+    if (isDoingSequentialRender()) {
+        *status = eReadBackStatusRendering;
+
+        return true;
+    }
+    const KnobOutputFilePtr filename = _filename.lock();
+    const std::string candidate = filename ? filename->generateFileNameAtTime((SequenceTime)std::floor(time + 0.5), view).toStdString() : std::string();
+    if (candidate.empty()) {
+        *status = eReadBackStatusNoFile;
+
+        return true;
+    }
+    *path = candidate;
+    ReadBackFile file;
+    std::uint64_t purges = 0;
+    if (!cachedReadBackFile(candidate, &file, &purges)) {
+        if (!readsDisk) {
+            return false;
+        }
+        file = loadReadBackFile(candidate);
+        storeReadBackFile(candidate, file, purges);
+    }
+    if (!file.header) {
+        *status = eReadBackStatusFileMissing;
+    } else {
+        *status = (file.storedHash == outputHashText(getOutputContentHash())) ? eReadBackStatusServing : eReadBackStatusFileStale;
+    }
+
+    return true;
+}
+
 NativeWrite::ReadBackStatusEnum
 NativeWrite::readBackStatus(double time,
                             ViewIdx view,
                             std::string* path) const
 {
-    path->clear();
-    const KnobBoolPtr readBack = _readBack.lock();
-    if (!readBack || !readBack->getValue() || !readBackAvailable()) {
-        return eReadBackStatusOff;
-    }
-    if (isDoingSequentialRender()) {
-        return eReadBackStatusRendering;
-    }
-    const KnobOutputFilePtr filename = _filename.lock();
-    const std::string candidate = filename ? filename->generateFileNameAtTime((SequenceTime)std::floor(time + 0.5), view).toStdString() : std::string();
-    if (candidate.empty()) {
-        return eReadBackStatusNoFile;
-    }
-    *path = candidate;
-    const ReadBackFile file = readBackFile(candidate);
-    if (!file.header) {
-        return eReadBackStatusFileMissing;
-    }
+    ReadBackStatusEnum status = eReadBackStatusOff;
+    resolveReadBackStatus(time, view, true, path, &status);
 
-    return (file.storedHash == outputHashText(getOutputContentHash())) ? eReadBackStatusServing : eReadBackStatusFileStale;
+    return status;
 }
 
 std::string
@@ -1677,6 +1710,14 @@ NativeWrite::readBackStatusText() const
 {
     std::string path;
     const ReadBackStatusEnum status = readBackStatus(getApp()->getTimeLine()->currentFrame(), ViewIdx(0), &path);
+
+    return readBackStatusTextOf(status, path);
+}
+
+std::string
+NativeWrite::readBackStatusTextOf(ReadBackStatusEnum status,
+                                  const std::string& path)
+{
     std::string name = path;
     const std::size_t slash = name.find_last_of('/');
     if (slash != std::string::npos) {
@@ -1709,7 +1750,16 @@ NativeWrite::refreshReadBackStatus()
     if (!knob) {
         return;
     }
-    const std::string text = readBackStatusText();
+    std::string path;
+    ReadBackStatusEnum status = eReadBackStatusOff;
+    const double time = getApp()->getTimeLine()->currentFrame();
+    // The header is read off the main thread, as stepping through frames looks at a new file each.
+    if (!resolveReadBackStatus(time, ViewIdx(0), !qApp, &path, &status)) {
+        loadReadBackFileInBackground(path);
+
+        return;
+    }
+    const std::string text = readBackStatusTextOf(status, path);
     knob->setSecret(text.empty());
     if (knob->getValue() != text) {
         knob->setValue(text);
@@ -1746,19 +1796,79 @@ NativeWrite::onNodeHashChanged(U64 hash)
     scheduleReadBackStatusRefresh();
 }
 
-NativeWrite::ReadBackFile
-NativeWrite::readBackFile(const std::string& path) const
+void
+NativeWrite::loadReadBackFileInBackground(const std::string& path)
 {
+    if (!_readBackLoads.insert(path).second) {
+        return;
+    }
     std::uint64_t purges = 0;
     {
         std::lock_guard<std::mutex> lock(_readBackFilesMutex);
-        const std::map<std::string, ReadBackFile>::const_iterator it = _readBackFiles.find(path);
-        if (it != _readBackFiles.end()) {
-            return it->second;
-        }
         purges = _readBackFilesPurges;
     }
+    NodeWPtr weakNode = getNode();
+    QThreadPool::globalInstance()->start([weakNode, path, purges]() {
+        const ReadBackFile file = loadReadBackFile(path);
+        QMetaObject::invokeMethod(qApp, [weakNode, path, purges, file]() {
+            NodePtr node = weakNode.lock();
+            NativeWrite* effect = node ? dynamic_cast<NativeWrite*>(node->getEffectInstance().get()) : NULL;
+            if (!effect) {
+                return;
+            }
+            effect->_readBackLoads.erase(path);
+            effect->storeReadBackFile(path, file, purges);
+            effect->refreshReadBackStatus(); }, Qt::QueuedConnection);
+    });
+}
 
+bool
+NativeWrite::cachedReadBackFile(const std::string& path,
+                                ReadBackFile* file,
+                                std::uint64_t* purges) const
+{
+    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
+    const std::map<std::string, ReadBackFile>::const_iterator it = _readBackFiles.find(path);
+    *purges = _readBackFilesPurges;
+    if (it == _readBackFiles.end()) {
+        return false;
+    }
+    *file = it->second;
+
+    return true;
+}
+
+void
+NativeWrite::storeReadBackFile(const std::string& path,
+                               const ReadBackFile& file,
+                               std::uint64_t purges) const
+{
+    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
+    // A purge during the read may have been for a file rewritten after it was looked at.
+    if (purges == _readBackFilesPurges) {
+        if ((_readBackFiles.size() >= kMaxReadBackFiles) && (_readBackFiles.find(path) == _readBackFiles.end())) {
+            _readBackFiles.clear();
+        }
+        _readBackFiles[path] = file;
+    }
+}
+
+NativeWrite::ReadBackFile
+NativeWrite::readBackFile(const std::string& path) const
+{
+    ReadBackFile file;
+    std::uint64_t purges = 0;
+    if (!cachedReadBackFile(path, &file, &purges)) {
+        file = loadReadBackFile(path);
+        storeReadBackFile(path, file, purges);
+    }
+
+    return file;
+}
+
+NativeWrite::ReadBackFile
+NativeWrite::loadReadBackFile(const std::string& path)
+{
     ReadBackFile file;
     std::error_code ec;
     if (std::filesystem::is_regular_file(std::filesystem::path(path), ec)) {
@@ -1769,15 +1879,6 @@ NativeWrite::readBackFile(const std::string& path) const
             // Every part of the file carries the attribute, so the first one speaks for the file.
             file.storedHash = header->subimages[0].get_string_attribute(kNatronWriteOutputHashAttribute);
         }
-    }
-
-    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
-    // A purge during the read may have been for a file rewritten after it was looked at.
-    if (purges == _readBackFilesPurges) {
-        if ((_readBackFiles.size() >= kMaxReadBackFiles) && (_readBackFiles.find(path) == _readBackFiles.end())) {
-            _readBackFiles.clear();
-        }
-        _readBackFiles[path] = file;
     }
 
     return file;
@@ -1850,7 +1951,15 @@ NativeWrite::appendNodeContentHash(ContentHasher& h) const
         h.appendString(view);
         h.appendString(look);
     }
-    h.appendU64(_reloadGeneration.load());
+    if (servesDownstream()) {
+        // The file read back is part of the output, keyed by its identity on disk as the Read's
+        // files are: pinned until Reload, so a finished render keeps the hash, and taken afresh in
+        // a new session, so a file changed meanwhile is not served from the disk cache.
+        const KnobOutputFilePtr filename = _filename.lock();
+        const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+        FileStampRegistry& registry = FileStampRegistry::instance();
+        h.appendU64(pattern.empty() ? 0 : (FileStampRegistry::hasFramePattern(pattern) ? registry.sequenceStamp(pattern) : registry.stamp(pattern)));
+    }
 }
 
 std::string
@@ -2197,7 +2306,12 @@ NativeWrite::knobChanged(KnobI* k,
     }
     const KnobButtonPtr reload = _reload.lock();
     if (reload && (k == reload.get())) {
-        ++_reloadGeneration;
+        const KnobOutputFilePtr filename = _filename.lock();
+        const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+        if (!pattern.empty()) {
+            FileStampRegistry::instance().invalidate(pattern);
+            KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), this);
+        }
         purgeCaches();
         markNodeHashDirty();
         scheduleReadBackStatusRefresh();

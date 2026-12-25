@@ -351,7 +351,9 @@ private:
 
     void createToolbarKnobs();
 
-    /// Recomputes showsContextInViewers() from the panel and showContext, and redraws on a change.
+    /// Recomputes showsContextInViewers() from the panel, showContext and whether the node is
+    /// active, and redraws the viewers on a change.
+    void refreshContextView(bool nodeActive);
     void refreshContextView();
 
     OverlaySpaceEnum overlaySpace(double time, ViewIdx view) const;
@@ -405,6 +407,8 @@ private:
     KnobBoolWPtr _showContext;
     bool _panelVisible = false;
     std::atomic<bool> _contextReads { false };
+    // The id given to addViewerDisplayReader(), kept so that a rename cannot leave it registered.
+    std::string _displayReaderId;
     Format _lastSetFormat;
     bool _hasLastSetFormat = false;
     std::atomic<bool> _projectFormatSyncQueued { false };

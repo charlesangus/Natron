@@ -74,8 +74,8 @@
 
 // The Read sets every EXIF tag of a raw file under exif/ (PhotoMetadata::exifMetadata()), named
 // as OiioReadSupport names the same tags of every other file, so a node that reads them works on
-// any image. The camera and lens keys below come from rawspeed's parse of the file's EXIF IFDs
-// and take precedence. Absent when the file does not carry the tag.
+// any image. Its exact values win for the camera and lens keys below; rawspeed's parse of the
+// file's EXIF IFDs fills only those it lacks. Absent when the file does not carry the tag.
 #define kExifMetadataMake "exif/Make"
 #define kExifMetadataModel "exif/Model"
 #define kExifMetadataLensModel "exif/LensModel"

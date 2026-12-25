@@ -125,6 +125,10 @@ public:
     // A standalone task belongs to no node: its owner names it, reports its progress and ends it.
     bool isStandalone() const;
 
+    // Ends a standalone task its owner no longer runs, neither finished nor canceled by the user:
+    // no status, taskbar state or signal of either, and a later cancelTask() does nothing.
+    void endStandalone();
+
     // The text of the Task column.
     void setMessage(const QString& message);
 

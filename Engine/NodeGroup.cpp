@@ -1010,7 +1010,7 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
         ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
         connectAsInput = true;
     }
-    /// 2) and 3) are similar exceptfor case b)
+    /// 2) and 3) are similar except for case b)
     else {
         ///case 2 or 3- a): connect the created node as output of the selected node.
         if ( created->isOutputNode() ) {

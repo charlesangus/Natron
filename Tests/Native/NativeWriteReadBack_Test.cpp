@@ -523,6 +523,27 @@ TEST_F(NativeWriteReadBackTest, AFinishedSequenceDoesNotMoveTheHash)
     EXPECT_EQ(before, _writer->getHashValue());
 }
 
+TEST_F(NativeWriteReadBackTest, ReloadMovesTheHashOnlyForAFileChangedOnDisk)
+{
+    const std::string path = pathOf("reloadhash.exr");
+    setFile(path);
+    setBitDepth("32f");
+    pickOutputSpace(project()->getWorkingColorSpace());
+    writeSequence();
+    overwriteWithGray(path, kOther);
+    setReadBack(true);
+    const U64 before = _writer->getHashValue();
+
+    pressReload();
+    EXPECT_EQ(before, _writer->getHashValue());
+
+    overwriteWithGray(path, kOther, { "depth.Z" });
+    EXPECT_EQ(before, _writer->getHashValue());
+
+    pressReload();
+    EXPECT_NE(before, _writer->getHashValue());
+}
+
 TEST_F(NativeWriteReadBackTest, AMissingFrameShowsTheInputWithoutAnError)
 {
     setFile(pathOf("seq.####.exr"));

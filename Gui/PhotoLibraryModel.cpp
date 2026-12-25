@@ -865,7 +865,8 @@ PhotoLibraryModel::countThumbnailWorkDone()
 void
 PhotoLibraryModel::updateThumbnailWork()
 {
-    const bool active = _renderer.workerRunning() || _renderer.pendingCount() > 0 || backgroundRemaining() > 0;
+    // After a cancel the worker can take a while to exit, and that is not work to show.
+    const bool active = !_thumbnailWorkSuppressed && (_renderer.workerRunning() || _renderer.pendingCount() > 0 || backgroundRemaining() > 0);
     if (!active) {
         _thumbnailWorkDone = 0;
     }

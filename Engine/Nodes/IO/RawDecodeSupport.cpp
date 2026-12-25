@@ -811,12 +811,6 @@ namespace {
             }
         }
         metadata.merge(fileExif, ImageMetadata::eMergePreferOther);
-        for (const char* key : { kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataSubjectDistance }) {
-            const std::optional<double> value = metadata.getDouble(key);
-            if (metadata.contains(key) && !(value && std::isfinite(*value) && *value > 0.)) {
-                metadata.remove(key);
-            }
-        }
         setLensExif(decoder, &metadata);
         if (const std::optional<double> limit = linearResponseLimit(decoder)) {
             RawMetadata::setLinearResponseLimit(&metadata, *limit);

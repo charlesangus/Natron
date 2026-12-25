@@ -444,6 +444,22 @@ ProgressTaskInfo::isStandalone() const
 }
 
 void
+ProgressTaskInfo::endStandalone()
+{
+    if (_imp->refreshLabelTimer) {
+        _imp->refreshLabelTimer->stop();
+    }
+    {
+        QMutexLocker k(&_imp->canceledMutex);
+        if (_imp->canceled) {
+            return;
+        }
+        _imp->canceled = true;
+    }
+    updateTaskBarState(TaskBar::NoProgress);
+}
+
+void
 ProgressTaskInfo::setStandalone(const QString& name)
 {
     _imp->standalone = true;

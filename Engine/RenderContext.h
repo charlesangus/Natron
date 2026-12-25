@@ -82,8 +82,8 @@ struct RenderContextName {
     /**
      * @brief Set by an interactive viewer on the context it requests its inputs under, and by no
      * render of an output, export or readback, so a node reading it may show the viewer something
-     * its output does not hold. Its value is getViewerDisplayGeneration(), so what was rendered
-     * for the viewer before a reader changed what it shows is never asked for again.
+     * its output does not hold. Its value is getViewerDisplayState(), so what was rendered for
+     * the viewer is asked for again only while the same readers show the same thing.
      **/
     static RenderContextName viewerDisplay();
 
@@ -362,17 +362,23 @@ U64 mixRenderContextKey(U64 hash,
                         U64 contextKey);
 
 /**
- * @brief Counts the nodes that read RenderContextName::viewerDisplay(): while none does, viewers
- * request their inputs under no context of their own. Each call moves
- * getViewerDisplayGeneration(). The caller then marks the hash of every viewer, which folds the
- * generation in. MT-safe.
+ * @brief The nodes that read RenderContextName::viewerDisplay(), by an id naming each in its
+ * project: while none does, viewers request their inputs under no context of their own. The
+ * caller then marks the hash of every viewer. MT-safe.
  **/
-void addViewerDisplayReader(int delta);
+void addViewerDisplayReader(const std::string& id);
+void removeViewerDisplayReader(const std::string& id);
 bool viewerDisplayHasReaders();
-U64 getViewerDisplayGeneration();
 
 /**
- * @brief context with RenderContextName::viewerDisplay() set to the current generation.
+ * @brief A hash of the ids of the readers, 0 while there are none. It names which nodes show
+ * the viewer something else, and is the same in every session for the same readers, so the
+ * images keyed by it in the disk cache never stand for another set of readers.
+ **/
+U64 getViewerDisplayState();
+
+/**
+ * @brief context with RenderContextName::viewerDisplay() set to getViewerDisplayState().
  **/
 RenderContextPtr withViewerDisplay(const RenderContextPtr& context);
 

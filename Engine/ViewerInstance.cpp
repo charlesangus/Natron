@@ -1856,9 +1856,8 @@ ViewerInstance::applyActiveInput(int side,
 
     refreshActiveInputDataKind();
     Q_EMIT availableComponentsChanged();
-    // The formats shown for A and B are otherwise refreshed only by a connection or a metadata
-    // change, and connecting an input makes it A, so after a connect then a knob-set A/B they
-    // would describe the inputs the connect left active.
+    // The A/B formats shown follow the active inputs, which a knob-set changes without a
+    // connection or metadata change.
     Q_EMIT clipPreferencesChanged();
 }
 
@@ -5102,8 +5101,13 @@ ViewerInstance::appendNodeContentHash(ContentHasher& h) const
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
     // Textures are keyed by this hash, and a node reading viewer.display changes what the viewer
-    // shows without moving any hash of its own.
-    h.appendU64(getViewerDisplayGeneration());
+    // shows without moving any hash of its own: only its inputs' viewer context keys tell.
+    const int nInputs = getNInputs();
+    for (int i = 0; i < nInputs; ++i) {
+        U64 contextKey = 0;
+        getInputDisplayContext(getInput(i), &contextKey);
+        h.appendU64(contextKey);
+    }
 }
 
 RenderContextPtr

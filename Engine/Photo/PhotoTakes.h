@@ -110,12 +110,13 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
 /// StillsOrient follows RawColorCalibration and a bake Write (bakeFileFor the main take's version 1) between it and the crop. Every node keeps its default
 /// script name; the bake Write is told apart by isBakeWrite. That project is frames 1-1 with Lock
-/// Range on, at the format the Switch outputs for a raw image and the Read's otherwise, and the
-/// crop, which does not set the project format, leaves it alone. Saves nothing. Call from the main thread.
+/// Range on, at the oriented format the StillsOrient before the crop outputs, and the crop, which
+/// does not set the project format, leaves it alone. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
 /// Gives project the format of the prepared image of its take, the same rule as a new take's graph:
-/// the denoise Switch of a raw develop, else the Read. A missing image leaves the format alone.
+/// the first StillsOrient, denoise Switch or Read above the crop, the StillsOrient in a take built
+/// by buildTakeGraph. A missing image leaves the format alone.
 void syncTakeProjectFormat(const ProjectPtr& project);
 
 /// Writes the develop a take of imagePath would start from (buildTakeGraph with templatePath, empty

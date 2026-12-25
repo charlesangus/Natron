@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -365,6 +366,26 @@ private:
     // What readBackFrame() found at `path`, looked up on disk the first time only.
     ReadBackFile readBackFile(const std::string& path) const WARN_UNUSED_RETURN;
 
+    // The disk part of readBackFile(): any thread, caching nothing.
+    static ReadBackFile loadReadBackFile(const std::string& path) WARN_UNUSED_RETURN;
+
+    // The file cached for `path`, false if none is; purges receives the purge count to pass on to
+    // storeReadBackFile() either way.
+    bool cachedReadBackFile(const std::string& path, ReadBackFile* file, std::uint64_t* purges) const WARN_UNUSED_RETURN;
+
+    // Caches file for `path` unless a purge came after the one purges counted.
+    void storeReadBackFile(const std::string& path, const ReadBackFile& file, std::uint64_t purges) const;
+
+    // readBackStatus(); false, with path set, when the answer needs a file not read yet and
+    // readsDisk is false.
+    bool resolveReadBackStatus(double time, ViewIdx view, bool readsDisk, std::string* path, ReadBackStatusEnum* status) const;
+
+    static std::string readBackStatusTextOf(ReadBackStatusEnum status, const std::string& path) WARN_UNUSED_RETURN;
+
+    // Reads the file at `path` on a pool thread, then caches it and refreshes the status label on
+    // the main thread. Main thread.
+    void loadReadBackFileInBackground(const std::string& path);
+
     StatusEnum renderReadBack(const RenderActionArgs& args, const OiioReadSupport::Header& header, const std::string& path) WARN_UNUSED_RETURN;
 
     // Read Back and Reload show only for an EXR file, and Reload is on only while Read Back is.
@@ -425,10 +446,8 @@ private:
     KnobButtonWPtr _reload;
     KnobStringWPtr _readBackStatusKnob;
     std::atomic<bool> _readBackStatusPending { false };
-    // Part of the node hash but not of getOutputContentHash(): a Reload moves the hash so that
-    // images cached under the old one are not served, while a file written before it still
-    // matches.
-    std::atomic<U64> _reloadGeneration { 0 };
+    // The paths loadReadBackFileInBackground() is reading. Main thread.
+    std::set<std::string> _readBackLoads;
     // The files read back, kept until purgeCaches() (Reload, a finished render) so that rendering
     // a frame does not look at the disk again.
     mutable std::mutex _readBackFilesMutex;

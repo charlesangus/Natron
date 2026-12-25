@@ -976,7 +976,14 @@ struct TracedParams
     // The band's held cell column and row 0.
     int iBase;
     int jBase;
+    // Of the spot mesh kernels' scratch in workBuf: kMeshHeaderFloats per kernel, then
+    // kMeshParts partial sums of kMeshPartFloats per kernel.
+    uint meshOffset;
+    // The kMeshTile x kMeshTile tiles zdefocus_traced_mesh_splat is dispatched per kernel.
+    uint meshTiles;
     uint padding0;
+    uint padding1;
+    uint padding2;
 };
 
 static const uint kSkipCells = 1;
@@ -1277,6 +1284,10 @@ static const uint kPathIdentity = 0;
 static const uint kPathLightless = 1;
 static const uint kPathTraced = 2;
 static const uint kPathHost = 3;
+// shaped()'s ideal kernel, at character 0.
+static const uint kPathShaped = 4;
+// A spot mesh's splat, which the zdefocus_traced_mesh_* entries draw.
+static const uint kPathMesh = 5;
 
 float slF(uint i)
 {
@@ -1353,6 +1364,7 @@ struct TracedKern
     bool map;
     bool filter;
     float2 parallax;
+    float2 radius;
 };
 
 // TracedShape::density() and ringEdgeWithin().
@@ -1508,6 +1520,7 @@ TracedKern setUpKernel(uint k)
     K.map = ((slU(kSlMapRead) >> min(K.group, 3u)) & 1u) != 0u;
     K.filter = slU(kSlFilterShape) != kFilterOff;
     K.parallax = float2(0.0, 0.0);
+    K.radius = float2(1.0, 1.0);
 
     uint q = k * kQueryFloats;
     float fx = queryBuf[q + kQueryFieldX];
@@ -1539,13 +1552,37 @@ TracedKern setUpKernel(uint k)
     {
         K.path = kPathLightless;
     }
-    else if ((K.character <= 0.0) || slFlag(kSlHost))
+    else if (slFlag(kSlHost))
     {
         K.path = kPathHost;
     }
+    else if (K.character <= 0.0)
+    {
+        // BokehKernel::isIdentityRadius() and clampRadius().
+        bool wideX = isfinite(radiusX) && (radiusX >= 0.5);
+        bool wideY = isfinite(radiusY) && (radiusY >= 0.5);
+        if (wideX || wideY)
+        {
+            K.path = kPathShaped;
+            K.radius = float2(isfinite(radiusX) ? min(kMaxRadius, max(0.5, radiusX)) : 0.5,
+                              isfinite(radiusY) ? min(kMaxRadius, max(0.5, radiusY)) : 0.5);
+            K.hx = halo(K.radius.x);
+            K.hy = halo(K.radius.y);
+            K.cropX = K.hx;
+            K.cropY = K.hy;
+            // The extras read the filter unturned at q itself.
+            K.c = 1.0;
+            K.s = 0.0;
+            K.o = 1.0;
+            if ((K.hx > kMaxHalo) || (K.hy > kMaxHalo))
+            {
+                K.path = kPathHost;
+            }
+        }
+    }
     else if (isfinite(radiusX) && isfinite(radiusY))
     {
-        K.path = mesh ? kPathHost : kPathTraced;
+        K.path = mesh ? kPathMesh : kPathTraced;
     }
     if (K.path == kPathTraced)
     {
@@ -1624,7 +1661,19 @@ TracedKern setUpKernel(uint k)
         K.off = float2(rx * shift * K.c, ry * shift * K.s);
         K.rings = uint(max(0.0, lookupBuf[K.lookup + kOutRings]));
         K.rings = min(K.rings, kMaxRings);
-
+        K.hx = halo(sqrt(p.x * p.x + p.y * p.y) + abs(K.off.x));
+        K.hy = halo(sqrt(p.z * p.z + p.w * p.w) + abs(K.off.y));
+        K.cropX = clamp(int(slU(kSlCapX)), 0, K.hx);
+        K.cropY = clamp(int(slU(kSlCapY)), 0, K.hy);
+        K.reach = 0.5 * (sqrt(K.inv.x * K.inv.x + K.inv.z * K.inv.z) + sqrt(K.inv.y * K.inv.y + K.inv.w * K.inv.w));
+        K.sReach = K.reach / max(1e-6, slF(kSlInner));
+        if ((K.hx > kMaxHalo) || (K.hy > kMaxHalo))
+        {
+            K.path = kPathHost;
+        }
+    }
+    if ((K.path == kPathTraced) || (K.path == kPathMesh))
+    {
         bool finite = isfinite(lookupBuf[K.lookup + kOutRimCx]);
         float lo = 1e30;
         float hi = -1e30;
@@ -1646,17 +1695,6 @@ TracedKern setUpKernel(uint k)
         K.rimMin = lo;
         K.rimMax = hi;
         K.rimSlope = slope * (float(kRimSamples - 1) / kPi);
-
-        K.hx = halo(sqrt(p.x * p.x + p.y * p.y) + abs(K.off.x));
-        K.hy = halo(sqrt(p.z * p.z + p.w * p.w) + abs(K.off.y));
-        K.cropX = clamp(int(slU(kSlCapX)), 0, K.hx);
-        K.cropY = clamp(int(slU(kSlCapY)), 0, K.hy);
-        K.reach = 0.5 * (sqrt(K.inv.x * K.inv.x + K.inv.z * K.inv.z) + sqrt(K.inv.y * K.inv.y + K.inv.w * K.inv.w));
-        K.sReach = K.reach / max(1e-6, slF(kSlInner));
-        if ((K.hx > kMaxHalo) || (K.hy > kMaxHalo))
-        {
-            K.path = kPathHost;
-        }
     }
     return K;
 }
@@ -1761,6 +1799,83 @@ float2 tracedPixel(TracedKern K, bool clips, bool textured, int dx, int dy)
     return v;
 }
 
+// shapeWeights()' value of pixel (dx, dy) of shaped()'s kernel before the Gaussian's mix, as
+// tracedPixel() gives it. The radii divide rather than scale, as the CPU's do, so that a supersample
+// on the boundary falls on the CPU's side of it.
+float2 shapedPixel(TracedKern K, bool textured, int dx, int dy)
+{
+    bool tex = textured && slFlag(kSlTexture);
+    bool gaussian = textured && slFlag(kSlGaussian);
+    float rx = K.radius.x;
+    float ry = K.radius.y;
+    float u0 = (float(dx) - 0.5) / rx;
+    float u1 = (float(dx) + 0.5) / rx;
+    float v0 = (float(dy) - 0.5) / ry;
+    float v1 = (float(dy) + 0.5) / ry;
+    float nearU = (u0 > 0.0) ? u0 : ((u1 < 0.0) ? -u1 : 0.0);
+    float nearV = (v0 > 0.0) ? v0 : ((v1 < 0.0) ? -v1 : 0.0);
+    float farU = max(abs(u0), abs(u1));
+    float farV = max(abs(v0), abs(v1));
+    float2 v = float2(0.0, 0.0);
+    if (nearU * nearU + nearV * nearV < 1.0)
+    {
+        float rhoNear = sqrt(nearU * nearU + nearV * nearV);
+        float rhoFar = sqrt(farU * farU + farV * farV);
+        float inner = slF(kSlInner);
+        if ((rhoFar <= inner) && !(textured && textureChanges(rhoNear, rhoFar, rhoNear, rhoFar / inner)))
+        {
+            float u = float(dx) / rx;
+            float w = float(dy) / ry;
+            float rho = sqrt(u * u + w * w);
+            float t = tex ? textureValue(rho, shapeRadius(float2(u, w))) : 1.0;
+            v = float2(t, gaussian ? t * gaussAt(rho) : 0.0);
+        }
+        else
+        {
+            float acc = 0.0;
+            float gaussAcc = 0.0;
+            for (uint j = 0; j < kEdgeSamples; ++j)
+            {
+                float w = (float(dy) + ((float(j) + 0.5) / float(kEdgeSamples) - 0.5)) / ry;
+                for (uint i = 0; i < kEdgeSamples; ++i)
+                {
+                    float u = (float(dx) + ((float(i) + 0.5) / float(kEdgeSamples) - 0.5)) / rx;
+                    float r = sqrt(u * u + w * w);
+                    float f = shapeRadius(float2(u, w));
+                    if (slFlag(kSlPolygon) ? (f <= 1.0) : (r <= 1.0))
+                    {
+                        float t = tex ? textureValue(r, f) : 1.0;
+                        acc += t;
+                        gaussAcc += gaussian ? t * gaussAt(r) : 0.0;
+                    }
+                }
+            }
+            float samples = float(kEdgeSamples * kEdgeSamples);
+            v = float2(acc / samples, gaussAcc / samples);
+        }
+    }
+    return v;
+}
+
+float2 pixelValue(TracedKern K, bool clips, bool textured, int dx, int dy)
+{
+    float2 v;
+    if (K.path == kPathShaped)
+    {
+        v = shapedPixel(K, textured, dx, dy);
+    }
+    else
+    {
+        v = tracedPixel(K, clips, textured, dx, dy);
+    }
+    return v;
+}
+
+bool drawsHere(TracedKern K)
+{
+    return (K.path == kPathTraced) || (K.path == kPathShaped);
+}
+
 // BokehApertureMap's plane, through Optics::sampleApertureAtStop().
 float mapAt(uint plane, float x, float y)
 {
@@ -1837,7 +1952,15 @@ float filterAt(float x, float y)
 // without a mesh's footprints the filter is read at the stop point q = o R s comes from.
 float extrasAt(TracedKern K, int dx, int dy)
 {
-    float2 q = toQ(K, float2(float(dx), float(dy)) - K.off);
+    float2 q;
+    if (K.path == kPathShaped)
+    {
+        q = float2(float(dx) / K.radius.x, float(dy) / K.radius.y);
+    }
+    else
+    {
+        q = toQ(K, float2(float(dx), float(dy)) - K.off);
+    }
     float t = 1.0;
     if (K.map)
     {
@@ -1941,7 +2064,7 @@ float2 windowSums(TracedKern K, uint tid, bool clips, bool textured, bool mixed,
     {
         int dx = int(i % uint(w)) - K.hx;
         int dy = int(i / uint(w)) - K.hy;
-        float2 v = tracedPixel(K, clips, textured, dx, dy);
+        float2 v = pixelValue(K, clips, textured, dx, dy);
         if (mixed)
         {
             float m = mixedWeight(v, mix);
@@ -1991,7 +2114,7 @@ void zdefocus_traced_build(uint3 group : SV_GroupID, uint3 local : SV_GroupThrea
         int capX = int(slU(kSlCapX));
         int capY = int(slU(kSlCapY));
         uint need = kSlotHeader + uint(2 * K.cropX + 1) * uint(2 * K.cropY + 1);
-        if ((K.path == kPathTraced) && (need > tp.slotStride))
+        if (drawsHere(K) && (need > tp.slotStride))
         {
             K.path = kPathHost;
         }
@@ -2008,7 +2131,7 @@ void zdefocus_traced_build(uint3 group : SV_GroupID, uint3 local : SV_GroupThrea
             bool run = false;
             bool passClips = false;
             bool passTextured = true;
-            if (K.path == kPathTraced)
+            if (drawsHere(K))
             {
                 if (pass == 0)
                 {
@@ -2058,16 +2181,16 @@ void zdefocus_traced_build(uint3 group : SV_GroupID, uint3 local : SV_GroupThrea
         Compensated sumX = compensated();
         Compensated sumY = compensated();
         int4 bounds = int4(0x7FFFFFFF, -0x7FFFFFFF, 0x7FFFFFFF, -0x7FFFFFFF);
-        bool flip = slFlag(kSlFlip);
+        bool flip = slFlag(kSlFlip) && (K.path != kPathShaped);
         int w = 2 * K.cropX + 1;
         uint n = uint(w) * uint(2 * K.cropY + 1);
-        if (K.path == kPathTraced)
+        if (drawsHere(K))
         {
             for (uint i = tid; i < n; i += kBuildThreads)
             {
                 int dx = int(i % uint(w)) - K.cropX;
                 int dy = int(i / uint(w)) - K.cropY;
-                float v = mixedWeight(tracedPixel(K, clips, textured, dx, dy), mix);
+                float v = mixedWeight(pixelValue(K, clips, textured, dx, dy), mix);
                 if (extras && (v != 0.0))
                 {
                     v = v * extrasAt(K, dx, dy);
@@ -2123,6 +2246,760 @@ void zdefocus_traced_build(uint3 group : SV_GroupID, uint3 local : SV_GroupThrea
         if ((K.path == kPathLightless) && (tid < 9))
         {
             workBuf[slot + kSlotHeader + tid] = 0.0;
+        }
+    }
+}
+
+// A spot mesh kernel is drawn in four dispatches, none of which adds floats in an order the
+// scheduler picks, so a kernel is the same bit for bit on every run:
+//   zdefocus_traced_mesh_sums, (kMeshParts, kernels) workgroups: the whole stop's sums of each of
+//     meshWeights()' four fallbacks, kMeshCellsPerPart cells a workgroup;
+//   zdefocus_traced_mesh_pass, (1, kernels): the fallback that draws, and the window;
+//   zdefocus_traced_mesh_splat, (tp.meshTiles, kernels): a gather, each thread one weight of a
+//     kMeshTile square of the window, over the samples whose tents reach the tile;
+//   zdefocus_traced_mesh_finish, (1, kernels): the normalisation and the slot's header.
+// A splat would have threads adding into one weight at once, whose float sum then depends on
+// the order the adds land in.
+static const uint kMeshTile = 16;
+static const uint kMeshBlockSide = 16;
+static const uint kMeshCells = (kMeshMax - 1) * (kMeshMax - 1);
+static const uint kMeshCellsPerPart = 16;
+static const uint kMeshParts = (kMeshCells + kMeshCellsPerPart - 1) / kMeshCellsPerPart;
+static const uint kMeshCellRounds = (kMeshCells + kBuildThreads - 1) / kBuildThreads;
+static const uint kMeshVertexRounds = (kMeshMax * kMeshMax + kBuildThreads - 1) / kBuildThreads;
+static const uint kMeshHeaderFloats = 8;
+static const uint kMeshPartFloats = 8;
+// Past this many samples a kernel is left to the host, which bounds each dispatch's time.
+static const uint kMeshSampleBudget = 1u << 24;
+static const float kMeshSplatStep = 0.5;
+static const float kWindowSlack = 1e-3;
+static const uint kMeshDraw = 0;
+static const uint kMeshIdentity = 1;
+static const uint kMeshHost = 2;
+
+// The mesh's map from stop points to pixel offsets, buildTraced()'s vx and vy.
+struct MeshKern
+{
+    uint state;
+    uint n;
+    float step;
+    float cap;
+    float2 ideal;
+    float2 inf;
+    bool feet;
+    int hx;
+    int hy;
+};
+
+// One cell of the mesh: its corners' offsets, its stop square's corner, its m x m samples (0 when
+// it is skipped).
+struct MeshCell
+{
+    float2 p00;
+    float2 p10;
+    float2 p01;
+    float2 p11;
+    uint ci;
+    uint cj;
+    float x0;
+    float y0;
+    uint m;
+    float scale;
+};
+
+struct MeshSample
+{
+    float2 p;
+    // The sample's weight under meshWeights()' clipped, unclipped, untextured and plain passes.
+    float4 v;
+    // The Gaussian's of the first two.
+    float2 g;
+};
+
+MeshKern meshBase(TracedKern K)
+{
+    MeshKern M;
+    M.state = kMeshDraw;
+    M.n = clamp(uint(max(0.0, finiteOr(lookupBuf[K.lookup + kOutMeshSize], 0.0))), 2u, kMeshMax);
+    M.step = 2.0 / float(M.n - 1u);
+    M.cap = 1.0;
+    float ch = K.character;
+    float rx = min(kMaxRadius, abs(slF(kSlRadiusX)));
+    float ry = min(kMaxRadius, abs(slF(kSlRadiusY)));
+    M.ideal = float2((1.0 - ch) * rx * K.o, (1.0 - ch) * ry * K.o);
+    M.inf = float2(ch * finiteOr(slF(kSlInfX), 0.0), ch * finiteOr(slF(kSlInfY), 0.0));
+    M.feet = K.filter && !slFlag(kSlFilterAtStop) && (lookupBuf[K.lookup + kOutUseFootprint] != 0.0);
+    M.hx = 0;
+    M.hy = 0;
+    return M;
+}
+
+// Vertex (i, j)'s offset, and z 1 where the mesh has it.
+float3 meshVertex(TracedKern K, MeshKern M, uint i, uint j)
+{
+    uint v = j * M.n + i;
+    float mx = lookupBuf[K.lookup + kOutMesh + 2u * v];
+    float my = lookupBuf[K.lookup + kOutMesh + 2u * v + 1u];
+    float sx = -1.0 + float(i) * M.step;
+    float sy = -1.0 + float(j) * M.step;
+    float px = M.ideal.x * (K.c * sx - K.s * sy) + M.inf.x * (K.c * mx - K.s * my);
+    float py = M.ideal.y * (K.s * sx + K.c * sy) + M.inf.y * (K.s * mx + K.c * my);
+    bool known = isfinite(mx) && isfinite(my);
+    return known ? float3(px * M.cap, py * M.cap, 1.0) : float3(0.0, 0.0, 0.0);
+}
+
+float2 meshFoot(TracedKern K, MeshKern M, uint i, uint j)
+{
+    uint v = j * M.n + i;
+    float fx = lookupBuf[K.lookup + kOutFootprint + 2u * v];
+    float fy = lookupBuf[K.lookup + kOutFootprint + 2u * v + 1u];
+    bool known = isfinite(fx) && isfinite(fy);
+    return known ? float2(fx, fy) : float2(-1.0 + float(i) * M.step, -1.0 + float(j) * M.step);
+}
+
+float2 bilinear(float2 a, float2 b, float2 c, float2 d, float al, float be)
+{
+    float w00 = (1.0 - al) * (1.0 - be);
+    float w10 = al * (1.0 - be);
+    float w01 = (1.0 - al) * be;
+    float w11 = al * be;
+    return w00 * a + w10 * b + w01 * c + w11 * d;
+}
+
+float edgeLength(float2 a, float2 b)
+{
+    float2 d = a - b;
+    return sqrt(d.x * d.x + d.y * d.y);
+}
+
+// meshWeights()' cell: skipped where its stop square lies outside the unit circle or a corner is
+// missing, else split into m x m samples no further apart than kMeshSplatStep.
+MeshCell meshCell(TracedKern K, MeshKern M, uint cell)
+{
+    MeshCell C;
+    uint side = M.n - 1u;
+    C.ci = cell % side;
+    C.cj = cell / side;
+    C.x0 = -1.0 + float(C.ci) * M.step;
+    C.y0 = -1.0 + float(C.cj) * M.step;
+    float nx = min(max(0.0, C.x0 + M.step), max(C.x0, 0.0));
+    float ny = min(max(0.0, C.y0 + M.step), max(C.y0, 0.0));
+    float3 a = meshVertex(K, M, C.ci, C.cj);
+    float3 b = meshVertex(K, M, C.ci + 1u, C.cj);
+    float3 c = meshVertex(K, M, C.ci, C.cj + 1u);
+    float3 d = meshVertex(K, M, C.ci + 1u, C.cj + 1u);
+    C.p00 = a.xy;
+    C.p10 = b.xy;
+    C.p01 = c.xy;
+    C.p11 = d.xy;
+    float edge = max(max(max(edgeLength(a.xy, b.xy), edgeLength(c.xy, d.xy)), max(edgeLength(a.xy, c.xy), edgeLength(b.xy, d.xy))),
+                     max(edgeLength(a.xy, d.xy), edgeLength(b.xy, c.xy)));
+    bool valid = (nx * nx + ny * ny <= 1.0) && (a.z != 0.0) && (b.z != 0.0) && (c.z != 0.0) && (d.z != 0.0) && isfinite(edge);
+    C.m = valid ? uint(min(1024.0, max(1.0, ceil(edge / kMeshSplatStep)))) : 0u;
+    float4 big = max(abs(float4(a.xy, b.xy)), abs(float4(c.xy, d.xy)));
+    C.scale = max(max(big.x, big.y), max(big.z, big.w));
+    return C;
+}
+
+// meshWeights()' stopValue() of sample (a, b) of the cell under each pass, and where it lands.
+MeshSample meshSample(TracedKern K, MeshKern M, MeshCell C, uint a, uint b)
+{
+    float m = float(C.m);
+    float al = (float(a) + 0.5) / m;
+    float be = (float(b) + 0.5) / m;
+    float sx = C.x0 + al * M.step;
+    float sy = C.y0 + be * M.step;
+    float2 q = K.o * float2(K.c * sx - K.s * sy, K.s * sx + K.c * sy);
+    float rho = sqrt(q.x * q.x + q.y * q.y);
+    float sr = shapeRadius(q);
+    bool inside = slFlag(kSlPolygon) ? (sr <= 1.0) : (rho <= 1.0);
+    float area = 1.0 / (m * m);
+    float textured = area;
+    if (slFlag(kSlTexture))
+    {
+        textured *= textureValue(rho, sr);
+    }
+    float clipped = textured;
+    if (K.rim && (clipped > 0.0))
+    {
+        clipped *= clipValue(K, q);
+    }
+    float mapped = 1.0;
+    if (K.map)
+    {
+        mapped = mapAt(slU(kSlMapOffset) + min(K.group, 3u) * kMapSize * kMapSize, clamp(q.x, -1.0, 1.0), clamp(q.y, -1.0, 1.0));
+    }
+    float front = 1.0;
+    if (K.filter)
+    {
+        float2 g = float2(sx, sy);
+        if (M.feet)
+        {
+            g = bilinear(meshFoot(K, M, C.ci, C.cj), meshFoot(K, M, C.ci + 1u, C.cj), meshFoot(K, M, C.ci, C.cj + 1u),
+                         meshFoot(K, M, C.ci + 1u, C.cj + 1u), al, be);
+        }
+        float scale = 1.0 / max(slF(kSlFilterSize), 1e-6);
+        float ix = K.c * g.x - K.s * g.y;
+        float iy = K.s * g.x + K.c * g.y;
+        front = filterAt(ix * scale + K.parallax.x, iy * scale + K.parallax.y);
+    }
+    MeshSample S;
+    S.p = bilinear(C.p00, C.p10, C.p01, C.p11, al, be);
+    S.v = float4(0.0, 0.0, 0.0, 0.0);
+    S.g = float2(0.0, 0.0);
+    if (inside)
+    {
+        bool extras = K.map || K.filter;
+        S.v = float4(extras ? clipped * mapped * front : clipped, extras ? textured * mapped * front : textured,
+                     extras ? area * mapped * front : area, area);
+        float gauss = slFlag(kSlGaussian) ? gaussAt(rho) : 0.0;
+        S.g = float2(S.v.x * gauss, S.v.y * gauss);
+    }
+    return S;
+}
+
+groupshared uint gsCount[kBuildThreads];
+
+uint groupSumCount(uint tid, uint v)
+{
+    gsCount[tid] = v;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint w = kBuildThreads / 2; w > 0; w >>= 1)
+    {
+        if (tid < w)
+        {
+            gsCount[tid] += gsCount[tid + w];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint r = gsCount[0];
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
+
+float2 groupMax(uint tid, float2 v)
+{
+    gsSum[tid] = v.x;
+    gsSumX[tid] = v.y;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint w = kBuildThreads / 2; w > 0; w >>= 1)
+    {
+        if (tid < w)
+        {
+            gsSum[tid] = max(gsSum[tid], gsSum[tid + w]);
+            gsSumX[tid] = max(gsSumX[tid], gsSumX[tid + w]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float2 r = float2(gsSum[0], gsSumX[0]);
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
+
+// buildTraced()'s reach of the mesh, its cap to kMaxRadius and the window; identity when the mesh
+// reaches no half pixel.
+MeshKern meshSetUp(TracedKern K, uint tid)
+{
+    MeshKern M = meshBase(K);
+    float2 reach = float2(0.0, 0.0);
+    for (uint r = 0; r < kMeshVertexRounds; ++r)
+    {
+        uint v = r * kBuildThreads + tid;
+        if (v < M.n * M.n)
+        {
+            float3 p = meshVertex(K, M, v % M.n, v / M.n);
+            if (p.z != 0.0)
+            {
+                reach = max(reach, abs(p.xy));
+            }
+        }
+    }
+    reach = groupMax(tid, reach);
+    if (!(max(reach.x, reach.y) >= 0.5))
+    {
+        M.state = kMeshIdentity;
+    }
+    int capX = int(slU(kSlCapX));
+    int capY = int(slU(kSlCapY));
+    float drawn = min(max(reach.x, reach.y), float(max(capX, capY)));
+    M.cap = (drawn > kMaxRadius) ? kMaxRadius / drawn : 1.0;
+    M.hx = clamp(capX, 0, int(ceil(min(reach.x * M.cap, 1e9))));
+    M.hy = clamp(capY, 0, int(ceil(min(reach.y * M.cap, 1e9))));
+    return M;
+}
+
+// The samples of every cell the mesh draws.
+uint meshSamples(TracedKern K, MeshKern M, uint tid)
+{
+    uint cells = (M.n - 1u) * (M.n - 1u);
+    uint count = 0;
+    for (uint r = 0; r < kMeshCellRounds; ++r)
+    {
+        uint cell = r * kBuildThreads + tid;
+        if (cell < cells)
+        {
+            MeshCell C = meshCell(K, M, cell);
+            count += C.m * C.m;
+        }
+    }
+    return groupSumCount(tid, count);
+}
+
+uint meshHeaderAt(uint k)
+{
+    return tp.meshOffset + k * kMeshHeaderFloats;
+}
+
+uint meshPartAt(uint k, uint part)
+{
+    return tp.meshOffset + tp.count * kMeshHeaderFloats + (k * kMeshParts + part) * kMeshPartFloats;
+}
+
+uint tilesAcross(int h)
+{
+    return (uint(2 * h + 1) + kMeshTile - 1u) / kMeshTile;
+}
+
+float positive(float v)
+{
+    return (v > 0.0) ? v : 0.0;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_sums(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint k = group.y;
+    uint part = group.x;
+    uint tid = local.x;
+    if (kernelWanted(k) && (part < kMeshParts))
+    {
+        TracedKern K = setUpKernel(k);
+        if (K.path == kPathMesh)
+        {
+            MeshKern M = meshSetUp(K, tid);
+            uint samples = meshSamples(K, M, tid);
+            Compensated s0 = compensated();
+            Compensated s1 = compensated();
+            Compensated s2 = compensated();
+            Compensated s3 = compensated();
+            Compensated g0 = compensated();
+            Compensated g1 = compensated();
+            if ((M.state == kMeshDraw) && (samples <= kMeshSampleBudget))
+            {
+                uint cells = (M.n - 1u) * (M.n - 1u);
+                for (uint i = 0; i < kMeshCellsPerPart; ++i)
+                {
+                    uint cell = part * kMeshCellsPerPart + i;
+                    if (cell < cells)
+                    {
+                        MeshCell C = meshCell(K, M, cell);
+                        uint mm = C.m * C.m;
+                        for (uint j = tid; j < mm; j += kBuildThreads)
+                        {
+                            MeshSample S = meshSample(K, M, C, j % C.m, j / C.m);
+                            s0 = added(s0, positive(S.v.x));
+                            s1 = added(s1, positive(S.v.y));
+                            s2 = added(s2, positive(S.v.z));
+                            s3 = added(s3, positive(S.v.w));
+                            g0 = added(g0, (S.v.x > 0.0) ? S.g.x : 0.0);
+                            g1 = added(g1, (S.v.y > 0.0) ? S.g.y : 0.0);
+                        }
+                    }
+                }
+            }
+            float3 a = groupSum(tid, float3(s0.sum, s1.sum, s2.sum));
+            float3 b = groupSum(tid, float3(s3.sum, g0.sum, g1.sum));
+            if (tid == 0)
+            {
+                uint at = meshPartAt(k, part);
+                workBuf[at] = a.x;
+                workBuf[at + 1] = a.y;
+                workBuf[at + 2] = a.z;
+                workBuf[at + 3] = b.x;
+                workBuf[at + 4] = b.y;
+                workBuf[at + 5] = b.z;
+            }
+        }
+    }
+}
+
+// The header zdefocus_traced_mesh_splat and _finish read: the state, the window, the pass that
+// draws, its whole stop's sum and its Gaussian's (0 for no mix), and the mesh's cap. The first
+// pass whose stop passes any light draws, as buildTraced() falls back.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_pass(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint k = group.y;
+    uint tid = local.x;
+    if (kernelWanted(k))
+    {
+        TracedKern K = setUpKernel(k);
+        if (K.path == kPathMesh)
+        {
+            MeshKern M = meshSetUp(K, tid);
+            uint samples = meshSamples(K, M, tid);
+            if (tid == 0)
+            {
+                uint state = M.state;
+                if ((state == kMeshDraw) && ((M.hx > kMaxHalo) || (M.hy > kMaxHalo) || (samples > kMeshSampleBudget)))
+                {
+                    state = kMeshHost;
+                }
+                if ((state == kMeshDraw)
+                    && ((kSlotHeader + uint(2 * M.hx + 1) * uint(2 * M.hy + 1) > tp.slotStride) || (tilesAcross(M.hx) * tilesAcross(M.hy) > tp.meshTiles)))
+                {
+                    state = kMeshHost;
+                }
+                uint pass = 0;
+                float sum = 0.0;
+                float gaussSum = 0.0;
+                if (state == kMeshDraw)
+                {
+                    Compensated s0 = compensated();
+                    Compensated s1 = compensated();
+                    Compensated s2 = compensated();
+                    Compensated s3 = compensated();
+                    Compensated g0 = compensated();
+                    Compensated g1 = compensated();
+                    for (uint i = 0; i < kMeshParts; ++i)
+                    {
+                        uint at = meshPartAt(k, i);
+                        s0 = added(s0, workBuf[at]);
+                        s1 = added(s1, workBuf[at + 1]);
+                        s2 = added(s2, workBuf[at + 2]);
+                        s3 = added(s3, workBuf[at + 3]);
+                        g0 = added(g0, workBuf[at + 4]);
+                        g1 = added(g1, workBuf[at + 5]);
+                    }
+                    if (s0.sum > 0.0)
+                    {
+                        sum = s0.sum;
+                        gaussSum = g0.sum;
+                    }
+                    else if (K.rim && (s1.sum > 0.0))
+                    {
+                        pass = 1;
+                        sum = s1.sum;
+                        gaussSum = g1.sum;
+                    }
+                    else if ((slFlag(kSlTexture) || slFlag(kSlGaussian)) && (s2.sum > 0.0))
+                    {
+                        pass = 2;
+                        sum = s2.sum;
+                    }
+                    else if ((K.map || K.filter) && (s3.sum > 0.0))
+                    {
+                        pass = 3;
+                        sum = s3.sum;
+                    }
+                    else
+                    {
+                        state = kMeshIdentity;
+                    }
+                    gaussSum = (slFlag(kSlGaussian) && (gaussSum > 0.0)) ? gaussSum : 0.0;
+                }
+                uint at = meshHeaderAt(k);
+                workBuf[at] = float(state);
+                workBuf[at + 1] = float(M.hx);
+                workBuf[at + 2] = float(M.hy);
+                workBuf[at + 3] = float(pass);
+                workBuf[at + 4] = sum;
+                workBuf[at + 5] = gaussSum;
+                workBuf[at + 6] = M.cap;
+            }
+        }
+    }
+}
+
+groupshared uint gsScan[kBuildThreads];
+groupshared uint gsCellEnd[kBuildThreads];
+groupshared uint gsUnitEnd[kBuildThreads];
+groupshared uint gsUnitCell[kBuildThreads];
+groupshared uint gsUnitBlock[kBuildThreads];
+groupshared float4 gsSamples[kBuildThreads];
+
+// The workgroup's inclusive prefix sums of v.
+uint groupScan(uint tid, uint v)
+{
+    gsScan[tid] = v;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint d = 1; d < kBuildThreads; d <<= 1)
+    {
+        uint add = (tid >= d) ? gsScan[tid - d] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        gsScan[tid] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return gsScan[tid];
+}
+
+// The entry of gsCellEnd or gsUnitEnd, inclusive prefix sums, whose span holds i.
+uint cellHolding(uint i)
+{
+    uint at = 0;
+    [unroll]
+    for (uint step = kBuildThreads / 2; step > 0; step >>= 1)
+    {
+        if (gsCellEnd[at + step - 1u] <= i)
+        {
+            at += step;
+        }
+    }
+    return at;
+}
+
+uint unitHolding(uint i)
+{
+    uint at = 0;
+    [unroll]
+    for (uint step = kBuildThreads / 2; step > 0; step >>= 1)
+    {
+        if (gsUnitEnd[at + step - 1u] <= i)
+        {
+            at += step;
+        }
+    }
+    return at;
+}
+
+// Whether the hull of four points, which holds the bilinear patch between them, meets [lo, hi].
+bool hullMeets(float2 a, float2 b, float2 c, float2 d, float2 lo, float2 hi)
+{
+    float2 low = min(min(a, b), min(c, d));
+    float2 high = max(max(a, b), max(c, d));
+    return (high.x >= lo.x) && (low.x <= hi.x) && (high.y >= lo.y) && (low.y <= hi.y);
+}
+
+// A unit is a kMeshBlockSide square block of a cell's samples, as meshWeights() classifies them.
+uint4 unitSpan(MeshCell C, uint block)
+{
+    uint side = (C.m + kMeshBlockSide - 1u) / kMeshBlockSide;
+    uint a0 = (block % side) * kMeshBlockSide;
+    uint b0 = (block / side) * kMeshBlockSide;
+    return uint4(a0, min(C.m, a0 + kMeshBlockSide), b0, min(C.m, b0 + kMeshBlockSide));
+}
+
+float slack(MeshCell C)
+{
+    return kWindowSlack + 1e-6 * C.scale;
+}
+
+// The tile's weights: per round of cells, the cells whose hull reaches the tile, then their
+// blocks that do, then those blocks' samples, kBuildThreads at a time through groupshared, each
+// thread adding the ones whose tent covers its weight in the samples' order.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_splat(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint k = group.y;
+    uint tile = group.x;
+    uint tid = local.x;
+    if (kernelWanted(k) && (tile < tp.meshTiles))
+    {
+        TracedKern K = setUpKernel(k);
+        uint head = meshHeaderAt(k);
+        bool drawing = (K.path == kPathMesh) && (uint(workBuf[head]) == kMeshDraw);
+        int hx = int(workBuf[head + 1]);
+        int hy = int(workBuf[head + 2]);
+        uint tilesX = tilesAcross(hx);
+        if (drawing && (tile < tilesX * tilesAcross(hy)))
+        {
+            uint pass = uint(workBuf[head + 3]);
+            float sum = workBuf[head + 4];
+            float gaussSum = workBuf[head + 5];
+            MeshKern M = meshBase(K);
+            M.cap = workBuf[head + 6];
+            M.hx = hx;
+            M.hy = hy;
+            int x0 = -hx + int((tile % tilesX) * kMeshTile);
+            int y0 = -hy + int((tile / tilesX) * kMeshTile);
+            int dx = x0 + int(tid % kMeshTile);
+            int dy = y0 + int(tid / kMeshTile);
+            float2 lo = float2(float(x0 - 1), float(y0 - 1));
+            float2 hi = float2(float(min(x0 + int(kMeshTile) - 1, hx) + 1), float(min(y0 + int(kMeshTile) - 1, hy) + 1));
+            Compensated acc = compensated();
+            Compensated gaussAcc = compensated();
+            uint cells = (M.n - 1u) * (M.n - 1u);
+            for (uint r = 0; r < kMeshCellRounds; ++r)
+            {
+                uint units = 0;
+                uint cell = r * kBuildThreads + tid;
+                if (cell < cells)
+                {
+                    MeshCell C = meshCell(K, M, cell);
+                    float e = slack(C);
+                    if ((C.m > 0u) && hullMeets(C.p00, C.p10, C.p01, C.p11, lo - e, hi + e))
+                    {
+                        uint side = (C.m + kMeshBlockSide - 1u) / kMeshBlockSide;
+                        units = side * side;
+                    }
+                }
+                gsCellEnd[tid] = groupScan(tid, units);
+                GroupMemoryBarrierWithGroupSync();
+                uint roundUnits = gsCellEnd[kBuildThreads - 1u];
+                for (uint ub = 0; ub < roundUnits; ub += kBuildThreads)
+                {
+                    uint unit = ub + tid;
+                    uint count = 0;
+                    uint unitCell = 0;
+                    uint unitBlock = 0;
+                    if (unit < roundUnits)
+                    {
+                        uint j = cellHolding(unit);
+                        unitCell = r * kBuildThreads + j;
+                        unitBlock = unit - ((j > 0u) ? gsCellEnd[j - 1u] : 0u);
+                        MeshCell C = meshCell(K, M, unitCell);
+                        uint4 span = unitSpan(C, unitBlock);
+                        float m = float(C.m);
+                        float a0 = float(span.x) / m;
+                        float a1 = float(span.y) / m;
+                        float b0 = float(span.z) / m;
+                        float b1 = float(span.w) / m;
+                        float e = slack(C);
+                        if (hullMeets(bilinear(C.p00, C.p10, C.p01, C.p11, a0, b0), bilinear(C.p00, C.p10, C.p01, C.p11, a1, b0),
+                                      bilinear(C.p00, C.p10, C.p01, C.p11, a0, b1), bilinear(C.p00, C.p10, C.p01, C.p11, a1, b1), lo - e, hi + e))
+                        {
+                            count = (span.y - span.x) * (span.w - span.z);
+                        }
+                    }
+                    uint end = groupScan(tid, count);
+                    gsUnitEnd[tid] = end;
+                    gsUnitCell[tid] = unitCell;
+                    gsUnitBlock[tid] = unitBlock;
+                    GroupMemoryBarrierWithGroupSync();
+                    uint batchSamples = gsUnitEnd[kBuildThreads - 1u];
+                    for (uint sb = 0; sb < batchSamples; sb += kBuildThreads)
+                    {
+                        uint si = sb + tid;
+                        float4 e = float4(0.0, 0.0, 0.0, 0.0);
+                        if (si < batchSamples)
+                        {
+                            uint j = unitHolding(si);
+                            uint at = si - ((j > 0u) ? gsUnitEnd[j - 1u] : 0u);
+                            MeshCell C = meshCell(K, M, gsUnitCell[j]);
+                            uint4 span = unitSpan(C, gsUnitBlock[j]);
+                            uint wide = span.y - span.x;
+                            MeshSample S = meshSample(K, M, C, span.x + at % wide, span.z + at / wide);
+                            float v = (pass == 0u) ? S.v.x : ((pass == 1u) ? S.v.y : ((pass == 2u) ? S.v.z : S.v.w));
+                            float g = (pass == 0u) ? S.g.x : ((pass == 1u) ? S.g.y : 0.0);
+                            e = float4(S.p, positive(v), (v > 0.0) ? g : 0.0);
+                        }
+                        gsSamples[tid] = e;
+                        GroupMemoryBarrierWithGroupSync();
+                        uint batch = min(kBuildThreads, batchSamples - sb);
+                        for (uint i = 0; i < kBuildThreads; ++i)
+                        {
+                            if (i < batch)
+                            {
+                                float4 s = gsSamples[i];
+                                float fx = floor(s.x);
+                                float fy = floor(s.y);
+                                float ax = s.x - fx;
+                                float ay = s.y - fy;
+                                float wx = (float(dx) == fx) ? 1.0 - ax : ((float(dx) == fx + 1.0) ? ax : 0.0);
+                                float wy = (float(dy) == fy) ? 1.0 - ay : ((float(dy) == fy + 1.0) ? ay : 0.0);
+                                if ((wx != 0.0) && (wy != 0.0) && (s.z > 0.0))
+                                {
+                                    acc = added(acc, s.z * wx * wy);
+                                    gaussAcc = added(gaussAcc, s.w * wx * wy);
+                                }
+                            }
+                        }
+                        GroupMemoryBarrierWithGroupSync();
+                    }
+                }
+            }
+            if ((dx <= hx) && (dy <= hy))
+            {
+                float d = slF(kSlDiscMix);
+                float v = (gaussSum > 0.0) ? d * acc.sum / sum + (1.0 - d) * gaussAcc.sum / gaussSum : acc.sum;
+                uint w = uint(2 * hx + 1);
+                uint n = w * uint(2 * hy + 1);
+                uint i = uint(dy + hy) * w + uint(dx + hx);
+                uint at = slFlag(kSlFlip) ? n - 1u - i : i;
+                workBuf[tp.slotOffset + k * tp.slotStride + kSlotHeader + at] = v;
+            }
+        }
+    }
+}
+
+// The splat's weights normalised, with lensCellCentre()'s centre and bounds, or the identity or
+// the host's mark the header calls for.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_mesh_finish(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint k = group.y;
+    uint tid = local.x;
+    if (kernelWanted(k))
+    {
+        TracedKern K = setUpKernel(k);
+        if (K.path == kPathMesh)
+        {
+            uint head = meshHeaderAt(k);
+            uint state = uint(workBuf[head]);
+            int hx = int(workBuf[head + 1]);
+            int hy = int(workBuf[head + 2]);
+            uint slot = tp.slotOffset + k * tp.slotStride;
+            int capX = int(slU(kSlCapX));
+            int capY = int(slU(kSlCapY));
+            if (state == kMeshDraw)
+            {
+                Compensated sum = compensated();
+                Compensated sumX = compensated();
+                Compensated sumY = compensated();
+                int4 bounds = int4(0x7FFFFFFF, -0x7FFFFFFF, 0x7FFFFFFF, -0x7FFFFFFF);
+                int w = 2 * hx + 1;
+                uint n = uint(w) * uint(2 * hy + 1);
+                for (uint i = tid; i < n; i += kBuildThreads)
+                {
+                    int ox = int(i % uint(w)) - hx;
+                    int oy = int(i / uint(w)) - hy;
+                    float v = workBuf[slot + kSlotHeader + i];
+                    sum = added(sum, v);
+                    sumX = added(sumX, v * float(ox));
+                    sumY = added(sumY, v * float(oy));
+                    if (v != 0.0)
+                    {
+                        bounds = int4(min(bounds.x, ox), max(bounds.y, ox), min(bounds.z, oy), max(bounds.w, oy));
+                    }
+                }
+                float3 total = groupSum(tid, float3(sum.sum, sumX.sum, sumY.sum));
+                bounds = groupBounds(tid, bounds);
+                if ((total.x > 0.0) && isfinite(total.x))
+                {
+                    for (uint i = tid; i < n; i += kBuildThreads)
+                    {
+                        workBuf[slot + kSlotHeader + i] = workBuf[slot + kSlotHeader + i] / total.x;
+                    }
+                    if (tid == 0)
+                    {
+                        int4 lohi = int4(min(0, -capX - bounds.x), max(0, capX - bounds.y), min(0, -capY - bounds.z), max(0, capY - bounds.w));
+                        writeHeader(slot, hx, hy, total.y / total.x, total.z / total.x, lohi);
+                    }
+                }
+                else
+                {
+                    state = kMeshIdentity;
+                }
+            }
+            if (tid == 0)
+            {
+                if (state == kMeshIdentity)
+                {
+                    writeHeader(slot, 0, 0, 0.0, 0.0, int4(min(0, -capX), max(0, capX), min(0, -capY), max(0, capY)));
+                    workBuf[slot + kSlotHeader] = 1.0;
+                }
+                else if (state == kMeshHost)
+                {
+                    writeHeader(slot, -1, -1, 0.0, 0.0, int4(0, 0, 0, 0));
+                }
+            }
         }
     }
 }

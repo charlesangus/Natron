@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/TracedGpu.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
@@ -474,55 +475,10 @@ checkLayout(const LensTable& table)
     EXPECT_EQ(&table.gpuLayout(), &layout);
 }
 
-// Mirror zdefocus_traced.slang's slice record, slot and flags.
-const uint32_t kSlRadiusX = 0;
-const uint32_t kSlRadiusY = 1;
-const uint32_t kSlCharacter = 2;
-const uint32_t kSlSoftness = 3;
-const uint32_t kSlInfX = 4;
-const uint32_t kSlInfY = 5;
-const uint32_t kSlCapX = 6;
-const uint32_t kSlCapY = 7;
-const uint32_t kSlFlags = 8;
-const uint32_t kSlBlades = 9;
-const uint32_t kSlRoundness = 10;
-const uint32_t kSlApothem = 11;
-const uint32_t kSlInner = 12;
-const uint32_t kSlDiscMix = 13;
-const uint32_t kSlHoleRadius = 14;
-const uint32_t kSlRingInner = 15;
-const uint32_t kSlRingOuter = 16;
-const uint32_t kSlRingBrightness = 17;
-const uint32_t kSlSpherical = 18;
-const uint32_t kSlGaussScale = 19;
-const uint32_t kSlBlocked = 20;
-const uint32_t kSlMapRead = 21;
-const uint32_t kSlMapOffset = 22;
-const uint32_t kSlFilterShape = 23;
-const uint32_t kSlFilterSize = 24;
-const uint32_t kSlFilterParallax = 25;
-const uint32_t kSlFilterSoftness = 26;
-const uint32_t kSlFilterImage = 27;
-const uint32_t kSlFilterWidth = 28;
-const uint32_t kSlFilterHeight = 29;
-const uint32_t kSlMids = 32;
-const uint32_t kMaxBlades = 16;
-const uint32_t kSliceWords = kSlMids + 2 * kMaxBlades;
+using namespace Natron::TracedGpu;
+using BuildSlice = Natron::TracedGpu::Slice;
+using BuildLayout = Natron::TracedGpu::Layout;
 
-const uint32_t kSlBeyondFocus = 1;
-const uint32_t kSlFlip = 2;
-const uint32_t kSlPolygon = 4;
-const uint32_t kSlHole = 8;
-const uint32_t kSlRing = 16;
-const uint32_t kSlTexture = 32;
-const uint32_t kSlGaussian = 64;
-const uint32_t kSlHost = 128;
-const uint32_t kSlFilterAtStop = 256;
-
-const uint32_t kSlotHeader = 8;
-const uint32_t kSkipCells = 1;
-const uint32_t kBuildThreads = 256;
-const uint32_t kMapFloats = BokehApertureMap::kSize * BokehApertureMap::kSize;
 const float kNaN = std::numeric_limits<float>::quiet_NaN();
 
 // The device draws in float what fromTracedExact() draws in double, from the same lookup: the
@@ -535,30 +491,6 @@ const float kNaN = std::numeric_limits<float>::quiet_NaN();
 // ulps of the CPU's double one. Per weight, 1e-5 would fail at every such flip.
 const double kBuildTolerance = 1e-5;
 
-void
-putFloat(std::vector<uint32_t>* w,
-         size_t at,
-         double v)
-{
-    (*w)[at] = std::bit_cast<uint32_t>((float)v);
-}
-
-double
-unitOr(double v,
-       double fallback)
-{
-    return std::min(1., std::max(0., std::isfinite(v) ? v : fallback));
-}
-
-// What a slice's kernels share: the iris, the traced settings but each kernel's field and chief
-// slope, and the radii.
-struct BuildSlice {
-    BokehShapeParams iris;
-    BokehTracedParams traced;
-    double radiusX = 16.;
-    double radiusY = 16.;
-};
-
 struct BuildCell {
     Query query;
     double fieldX = 0.;
@@ -566,139 +498,6 @@ struct BuildCell {
     double slopeX = 0.;
     double slopeY = 0.;
 };
-
-// Where a slice's data sits in the work buffer: the record at 0, then the iris map's four
-// planes, the front filter's image, the cell mask, and the slots.
-struct BuildLayout {
-    uint32_t mapOffset = 0;
-    uint32_t imageOffset = 0;
-    uint32_t maskOffset = 0;
-    uint32_t slotOffset = 0;
-    uint32_t slotStride = 0;
-    uint32_t words = 0;
-};
-
-bool
-filterImage(const BokehFrontFilter& f)
-{
-    return f.active() && (f.shape == BokehFrontFilter::Shape::Image);
-}
-
-BuildLayout
-buildLayout(const BuildSlice& slice,
-            size_t count,
-            uint32_t slotStride)
-{
-    BuildLayout l;
-    l.mapOffset = kSliceWords;
-    l.imageOffset = l.mapOffset + (slice.iris.mask ? 4 * kMapFloats : 0);
-    const BokehFrontFilter& f = slice.traced.frontFilter;
-    const uint32_t imageFloats = filterImage(f) ? (uint32_t)(f.imageWidth * f.imageHeight) : 0;
-    l.maskOffset = l.imageOffset + imageFloats;
-    l.slotOffset = l.maskOffset + (uint32_t)count;
-    l.slotStride = slotStride;
-    l.words = l.slotOffset + (uint32_t)count * slotStride;
-
-    return l;
-}
-
-// The slice record of makeShapeTest(), makeTexture(), makeApertureExtras() and buildTraced(), as
-// BokehKernel.cpp builds them for a traced kernel, whose spherical aberration is always 0.
-void
-packSlice(const BuildSlice& slice,
-          const BuildLayout& l,
-          std::vector<uint32_t>* work)
-{
-    std::vector<uint32_t>& w = *work;
-    const BokehShapeParams& iris = slice.iris;
-    const BokehTracedParams& t = slice.traced;
-    putFloat(work, kSlRadiusX, slice.radiusX);
-    putFloat(work, kSlRadiusY, slice.radiusY);
-    putFloat(work, kSlCharacter, t.character);
-    putFloat(work, kSlSoftness, t.clipSoftness);
-    putFloat(work, kSlInfX, t.radiusAtInfinityX);
-    putFloat(work, kSlInfY, t.radiusAtInfinityY);
-    w[kSlCapX] = (uint32_t)t.maxHaloX;
-    w[kSlCapY] = (uint32_t)t.maxHaloY;
-    uint32_t flags = (t.beyondFocus ? kSlBeyondFocus : 0) | (t.flipInternals ? kSlFlip : 0);
-
-    const bool polygon = iris.shape == BokehShape::Blades;
-    const int blades = std::max(3, iris.blades);
-    const double roundness = polygon ? unitOr(iris.roundness, 0.) : 1.;
-    const double apothem = polygon ? std::cos(kPi / blades) : 1.;
-    w[kSlBlades] = polygon ? (uint32_t)blades : 0;
-    if (polygon) {
-        flags |= kSlPolygon;
-        flags |= (blades > (int)kMaxBlades) ? kSlHost : 0;
-        const double sector = 2. * kPi / blades;
-        const double angle0 = kPi / 2. + (std::isfinite(iris.rotation) ? iris.rotation : 0.) * kPi / 180.;
-        for (int k = 0; k < std::min(blades, (int)kMaxBlades); ++k) {
-            putFloat(work, kSlMids + 2 * k, std::cos(angle0 + (k + 0.5) * sector));
-            putFloat(work, kSlMids + 2 * k + 1, std::sin(angle0 + (k + 0.5) * sector));
-        }
-    }
-    putFloat(work, kSlRoundness, roundness);
-    putFloat(work, kSlApothem, apothem);
-    putFloat(work, kSlInner, polygon ? (1. - roundness) * apothem + roundness : 1.);
-
-    const double discMix = unitOr(iris.filterShape, 1.);
-    flags |= (discMix < 1.) ? kSlGaussian : 0;
-    putFloat(work, kSlDiscMix, discMix);
-    putFloat(work, kSlGaussScale, 4.5);
-    const double holeSize = std::isfinite(iris.catadioptricSize) ? iris.catadioptricSize : 0.;
-    const bool hole = iris.catadioptric && (holeSize > 0.);
-    flags |= hole ? kSlHole : 0;
-    putFloat(work, kSlHoleRadius, hole ? unitOr(iris.catadioptricSize, 0.) : 0.);
-    const double brightness = std::max(0., std::isfinite(iris.innerBrightness) ? iris.innerBrightness : 1.);
-    const bool ring = brightness != 1.;
-    double ringInner = 0.;
-    double ringOuter = 0.;
-    if (ring) {
-        flags |= kSlRing;
-        const double size = unitOr(iris.innerSize, 0.8);
-        const double feather = unitOr(iris.innerFeather, 0.5);
-        ringInner = (feather < 0.5) ? 2. * feather * size : size;
-        ringOuter = (feather > 0.5) ? size + (2. * feather - 1.) * (1. - size) : size;
-    }
-    flags |= (hole || ring) ? kSlTexture : 0;
-    putFloat(work, kSlRingInner, ringInner);
-    putFloat(work, kSlRingOuter, ringOuter);
-    putFloat(work, kSlRingBrightness, ring ? brightness : 1.);
-    putFloat(work, kSlSpherical, 0.);
-
-    const bool image = iris.shape == BokehShape::Image;
-    flags |= (bokehApertureHasLayers(iris.aperture) && !image) ? kSlHost : 0;
-    uint32_t blocked = 0;
-    uint32_t read = 0;
-    if (iris.mask && !image) {
-        for (int c = 0; c < 4; ++c) {
-            blocked |= iris.mask->blocked[c] ? (1u << c) : 0u;
-            read |= iris.mask->open[c] ? 0u : (1u << c);
-            std::memcpy(w.data() + l.mapOffset + c * kMapFloats, iris.mask->planes[c].data(), kMapFloats * sizeof(float));
-        }
-    }
-    w[kSlBlocked] = blocked;
-    w[kSlMapRead] = read;
-    w[kSlMapOffset] = l.mapOffset;
-
-    const BokehFrontFilter& f = t.frontFilter;
-    uint32_t shape = 0;
-    if (f.active()) {
-        shape = (f.shape == BokehFrontFilter::Shape::Image) ? 1 : ((f.shape == BokehFrontFilter::Shape::Round) ? 2 : 3);
-        flags |= f.atStop ? kSlFilterAtStop : 0;
-    }
-    w[kSlFilterShape] = shape;
-    putFloat(work, kSlFilterSize, f.size);
-    putFloat(work, kSlFilterParallax, f.parallax);
-    putFloat(work, kSlFilterSoftness, f.softness);
-    w[kSlFilterImage] = l.imageOffset;
-    w[kSlFilterWidth] = (uint32_t)f.imageWidth;
-    w[kSlFilterHeight] = (uint32_t)f.imageHeight;
-    if (filterImage(f)) {
-        std::memcpy(w.data() + l.imageOffset, f.image->data(), (size_t)f.imageWidth * f.imageHeight * sizeof(float));
-    }
-    w[kSlFlags] = flags;
-} // packSlice
 
 // The lookup the device wrote, as the KernelLookup fromTracedExact() takes.
 std::unique_ptr<KernelLookup>
@@ -755,22 +554,29 @@ cpuKernel(const BuildSlice& slice,
 // Whether the device leaves the kernel to the host, as zdefocus_traced_build decides it.
 bool
 hostDraws(const BuildSlice& slice,
-          int group,
-          const KernelLookup& lookup)
+          int group)
 {
     const BokehShapeParams& iris = slice.iris;
-    const BokehTracedParams& t = slice.traced;
     const bool image = iris.shape == BokehShape::Image;
     if (iris.mask && !image && iris.mask->blocked[std::clamp(group, 0, 3)]) {
         return false;
     }
-    const double ch = unitOr(t.character, 1.);
     const bool layers = bokehApertureHasLayers(iris.aperture) && !image;
     const bool manyBlades = (iris.shape == BokehShape::Blades) && (iris.blades > (int)kMaxBlades);
-    const bool mesh = lookup.useMesh && (t.radiusAtInfinityX > 0.) && (t.radiusAtInfinityY > 0.)
-        && std::isfinite(slice.radiusX) && std::isfinite(slice.radiusY);
 
-    return (ch <= 0.) || layers || manyBlades || mesh;
+    return layers || manyBlades;
+}
+
+// Whether buildTraced() splats the kernel's spot mesh.
+bool
+meshDraws(const BuildSlice& slice,
+          const KernelLookup& lookup)
+{
+    const BokehTracedParams& t = slice.traced;
+    const double ch = std::isfinite(t.character) ? std::min(1., std::max(0., t.character)) : 1.;
+
+    return (ch > 0.) && lookup.useMesh && (t.radiusAtInfinityX > 0.) && (t.radiusAtInfinityY > 0.) && std::isfinite(slice.radiusX)
+        && std::isfinite(slice.radiusY);
 }
 
 // One device slot against the CPU's kernel and its lensCellCentre().
@@ -857,35 +663,6 @@ download(gpu::GpuRuntime& runtime,
 
     return bool(s);
 }
-
-// Mirrors zdefocus_traced.slang's TracedParams.
-struct TracedParams {
-    uint32_t count = 0;
-    uint32_t tableBase = 0;
-    uint32_t slice = 0;
-    uint32_t flags = 0;
-    uint32_t sliceOffset = 0;
-    uint32_t maskOffset = 0;
-    uint32_t slotOffset = 0;
-    uint32_t slotStride = 0;
-    uint32_t cellColumns = 0;
-    uint32_t cellRows = 0;
-    uint32_t groups = 0;
-    uint32_t groupMask = 0;
-    uint32_t tileOffset = 0;
-    uint32_t tileColumns = 0;
-    uint32_t tileRows = 0;
-    uint32_t tile = 0;
-    uint32_t rangeOffset = 0;
-    int32_t x1 = 0;
-    int32_t x2 = 0;
-    int32_t y1 = 0;
-    int32_t y2 = 0;
-    int32_t iBase = 0;
-    int32_t jBase = 0;
-    uint32_t padding0 = 0;
-};
-static_assert(sizeof(TracedParams) == 96, "TracedParams mirrors the kernel's push constants");
 
 struct GpuStep {
     gpu::GpuKernelId kernel;
@@ -1032,12 +809,13 @@ runBuild(GpuParityRuntime& runtime,
          int groups,
          const std::vector<bool>* marked,
          uint32_t slotStride,
+         uint32_t tiles,
          bool build,
          std::vector<float>* lookups,
          std::vector<uint32_t>* work)
 {
     const uint32_t count = (uint32_t)cells.size();
-    const BuildLayout l = buildLayout(slice, count, slotStride);
+    const BuildLayout l = layout(slice, count, slotStride);
     const float fill = marked ? kNaN : 0.f;
     work->assign(l.words, std::bit_cast<uint32_t>(fill));
     std::fill(work->begin(), work->begin() + l.maskOffset, 0u);
@@ -1062,10 +840,16 @@ runBuild(GpuParityRuntime& runtime,
     p.cellColumns = count / (uint32_t)groups;
     p.cellRows = 1;
     p.groupMask = (1u << groups) - 1u;
+    p.meshOffset = l.meshOffset;
+    p.meshTiles = std::max(1u, tiles);
     std::vector<GpuStep> steps;
     steps.push_back({ gpu::GpuKernelId::zdefocus_traced_lookup, p, { kSlots, count, 1 } });
     if (build) {
         steps.push_back({ gpu::GpuKernelId::zdefocus_traced_build, p, { kBuildThreads, count, 1 } });
+        steps.push_back({ gpu::GpuKernelId::zdefocus_traced_mesh_sums, p, { kMeshParts * kBuildThreads, count, 1 } });
+        steps.push_back({ gpu::GpuKernelId::zdefocus_traced_mesh_pass, p, { kBuildThreads, count, 1 } });
+        steps.push_back({ gpu::GpuKernelId::zdefocus_traced_mesh_splat, p, { p.meshTiles * kBuildThreads, count, 1 } });
+        steps.push_back({ gpu::GpuKernelId::zdefocus_traced_mesh_finish, p, { kBuildThreads, count, 1 } });
     }
 
     return runSteps(runtime, &table, packCells(cells), lookups, work, steps);
@@ -1106,7 +890,8 @@ checkAgainstCpu(const LensTable& table,
 }
 
 // Draws the slice's kernels on the device and holds each to fromTracedExact() of the device's own
-// lookup; with marked, also that the unmarked kernels' lookups and slots are left as NaN.
+// lookup; with marked, also that the unmarked kernels' lookups and slots are left as NaN. With
+// expectMesh, some of the kernels must be spot mesh splats.
 void
 checkBuild(const LensTable& table,
            const BuildSlice& slice,
@@ -1114,7 +899,8 @@ checkBuild(const LensTable& table,
            int groups,
            const char* name,
            const std::vector<bool>* marked = nullptr,
-           int expectHost = -1)
+           int expectHost = -1,
+           bool expectMesh = false)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1127,26 +913,33 @@ checkBuild(const LensTable& table,
     const size_t perGroup = cells.size() / (size_t)groups;
     std::vector<float> lookups;
     std::vector<uint32_t> work;
-    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, kSlotHeader, false, &lookups, &work)) << name;
+    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, kSlotHeader, 0, false, &lookups, &work)) << name;
 
     std::vector<BokehKernel> kernels(cells.size());
     std::vector<int> hosts(cells.size(), 0);
     uint32_t stride = kSlotHeader + 9;
+    uint32_t tiles = 0;
+    int meshes = 0;
     for (size_t k = 0; k < cells.size(); ++k) {
         if (marked && !(*marked)[k]) {
             continue;
         }
         const std::unique_ptr<KernelLookup> lookup = deviceLookup(lookups.data() + k * kLookupFloats);
         const int group = (int)(k / perGroup);
-        hosts[k] = hostDraws(slice, group, *lookup) ? 1 : 0;
+        hosts[k] = hostDraws(slice, group) ? 1 : 0;
+        meshes += (!hosts[k] && meshDraws(slice, *lookup)) ? 1 : 0;
         kernels[k] = cpuKernel(slice, cells[k], group, *lookup);
         if (!hosts[k]) {
             stride = std::max(stride, kSlotHeader + (uint32_t)((2 * kernels[k].haloX() + 3) * (2 * kernels[k].haloY() + 3)));
+            tiles = std::max(tiles, meshTiles(kernels[k].haloX() + 1, kernels[k].haloY() + 1));
         }
     }
-    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, stride, true, &lookups, &work)) << name;
+    if (expectMesh) {
+        EXPECT_GT(meshes, 0) << name << ": no spot mesh kernels";
+    }
+    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, stride, tiles, true, &lookups, &work)) << name;
 
-    const BuildLayout l = buildLayout(slice, cells.size(), stride);
+    const BuildLayout l = layout(slice, cells.size(), stride);
     std::vector<float> slot(stride);
     int failures = 0;
     int drawn = 0;
@@ -1494,8 +1287,134 @@ TEST(LensLookupGpu, ApertureTextureTracedKernelsMatchTheCpu)
     checkBuild(*table, slice, sliceCells(*table, u, 10, 3, true), 3, "petzval100 aperture texture");
 }
 
-// What the device does not draw: spot meshes, the ideal lens at character 0, aperture layers and
-// more blades than the slice record holds.
+// Spot meshes: dgauss50's, near and far of focus, at part character with soft rims, and Lens
+// Colour's three groups capped and flipped.
+TEST(LensLookupGpu, SpotMeshTracedKernelsMatchTheCpu)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 15.;
+    slice.radiusY = 15.;
+    slice.traced.radiusAtInfinityX = 15.;
+    slice.traced.radiusAtInfinityY = 15.;
+    const float near = nearU(*table);
+    slice.traced.beyondFocus = near > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, near, 16, 1, false), 1, "dgauss50 spot mesh near", nullptr, 0, true);
+
+    const float far = farU(*table);
+    slice.traced.beyondFocus = far > 0.f;
+    slice.traced.character = 0.65;
+    slice.traced.clipSoftness = 0.2;
+    slice.radiusX = 17.5;
+    slice.radiusY = 14.;
+    slice.traced.radiusAtInfinityX = 17.5;
+    slice.traced.radiusAtInfinityY = 14.;
+    checkBuild(*table, slice, sliceCells(*table, far, 16, 1, false), 1, "dgauss50 spot mesh far, part character, soft rims", nullptr, 0, true);
+
+    LensTableParams p;
+    p.colour = true;
+    p.quality = LensTableQuality::Draft;
+    p.focalLengthMm = 100.;
+    p.fNumber = 2.8;
+    p.focusDistanceMm = 5000.;
+    const std::shared_ptr<const LensTable> petzval = build(databaseLens("Classic Designs/petzval100"), p);
+    ASSERT_TRUE(petzval != nullptr);
+    BuildSlice colour;
+    colour.radiusX = 16.;
+    colour.radiusY = 16.;
+    colour.traced.radiusAtInfinityX = 16.;
+    colour.traced.radiusAtInfinityY = 16.;
+    const float u = farU(*petzval);
+    colour.traced.beyondFocus = u > 0.f;
+    checkBuild(*petzval, colour, sliceCells(*petzval, u, 10, 3, true), 3, "petzval100 colour spot mesh", nullptr, 0, true);
+    colour.traced.maxHaloX = 9;
+    colour.traced.maxHaloY = 12;
+    colour.traced.flipInternals = true;
+    checkBuild(*petzval, colour, sliceCells(*petzval, u, 10, 3, true), 3, "petzval100 colour spot mesh, capped and flipped", nullptr, 0, true);
+}
+
+// A spot mesh through the front filter: a soft disc with parallax read at each sample's footprint
+// on the front element, a square at the stop, and blades with a ring and a Gaussian mix.
+TEST(LensLookupGpu, SpotMeshFootprintTracedKernelsMatchTheCpu)
+{
+    LensTableParams p;
+    p.colour = true;
+    p.quality = LensTableQuality::Draft;
+    p.focalLengthMm = 100.;
+    p.fNumber = 2.8;
+    p.focusDistanceMm = 5000.;
+    p.frontFootprint = true;
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/petzval100"), p);
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 16.5;
+    slice.radiusY = 16.5;
+    slice.traced.radiusAtInfinityX = 16.5;
+    slice.traced.radiusAtInfinityY = 16.5;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Round;
+    slice.traced.frontFilter.size = 0.8;
+    slice.traced.frontFilter.softness = 0.2;
+    slice.traced.frontFilter.parallax = 0.35;
+    checkBuild(*table, slice, sliceCells(*table, u, 10, 3, true), 3, "petzval100 spot mesh, round front filter at the footprints", nullptr, 0, true);
+
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Square;
+    slice.traced.frontFilter.atStop = true;
+    slice.traced.frontFilter.size = 0.7;
+    slice.traced.frontFilter.softness = 0.1;
+    checkBuild(*table, slice, sliceCells(*table, u, 10, 3, true), 3, "petzval100 spot mesh, square front filter at the stop", nullptr, 0, true);
+
+    slice.traced.frontFilter = BokehFrontFilter();
+    slice.iris.shape = BokehShape::Blades;
+    slice.iris.blades = 6;
+    slice.iris.rotation = 15.;
+    slice.iris.roundness = 0.2;
+    slice.iris.innerBrightness = 0.5;
+    slice.iris.innerSize = 0.6;
+    slice.iris.innerFeather = 0.7;
+    slice.iris.filterShape = 0.6;
+    checkBuild(*table, slice, sliceCells(*table, u, 10, 3, true), 3, "petzval100 spot mesh, textured hexagon, Gaussian mix", nullptr, 0, true);
+}
+
+// The ideal lens at character 0: a plain disc, wider than tall; textured blades with a Gaussian
+// mix; and a front filter with parallax.
+TEST(LensLookupGpu, CharacterZeroTracedKernelsMatchTheCpu)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    const float u = farU(*table);
+    const std::vector<BuildCell> cells = sliceCells(*table, u, 8, 1, false);
+    BuildSlice slice;
+    slice.traced.beyondFocus = u > 0.f;
+    slice.traced.character = 0.;
+    slice.radiusX = 17.25;
+    slice.radiusY = 12.5;
+    checkBuild(*table, slice, cells, 1, "dgauss50 character 0 disc", nullptr, 0);
+
+    slice.iris.shape = BokehShape::Blades;
+    slice.iris.blades = 7;
+    slice.iris.rotation = 20.;
+    slice.iris.roundness = 0.3;
+    slice.iris.innerBrightness = 0.4;
+    slice.iris.innerSize = 0.6;
+    slice.iris.innerFeather = 0.7;
+    slice.iris.catadioptric = true;
+    slice.iris.catadioptricSize = 0.25;
+    slice.iris.filterShape = 0.75;
+    checkBuild(*table, slice, cells, 1, "dgauss50 character 0 textured heptagon", nullptr, 0);
+
+    slice.iris = BokehShapeParams();
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Round;
+    slice.traced.frontFilter.size = 0.8;
+    slice.traced.frontFilter.softness = 0.2;
+    slice.traced.frontFilter.parallax = 0.35;
+    checkBuild(*table, slice, cells, 1, "dgauss50 character 0 round front filter", nullptr, 0);
+}
+
+// What the device does not draw: aperture layers and more blades than the slice record holds, on
+// the lens's own kernels and on spot meshes.
 TEST(LensLookupGpu, HostTracedKernelsAreLeftToTheHost)
 {
     const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
@@ -1504,23 +1423,17 @@ TEST(LensLookupGpu, HostTracedKernelsAreLeftToTheHost)
     const std::vector<BuildCell> cells = sliceCells(*table, u, 12, 1, false);
     BuildSlice slice;
     slice.traced.beyondFocus = u > 0.f;
-    slice.traced.radiusAtInfinityX = 15.;
-    slice.traced.radiusAtInfinityY = 15.;
-    checkBuild(*table, slice, cells, 1, "dgauss50 spot meshes", nullptr, 1);
-
-    slice.traced.radiusAtInfinityX = 0.;
-    slice.traced.radiusAtInfinityY = 0.;
-    slice.traced.character = 0.;
-    checkBuild(*table, slice, cells, 1, "dgauss50 character 0", nullptr, 1);
-
-    slice.traced.character = 1.;
     slice.iris.aperture.gratingStrength = 0.5;
     checkBuild(*table, slice, cells, 1, "dgauss50 aperture layers", nullptr, 1);
+
+    slice.traced.radiusAtInfinityX = 15.;
+    slice.traced.radiusAtInfinityY = 15.;
+    checkBuild(*table, slice, cells, 1, "dgauss50 spot mesh, aperture layers", nullptr, 1);
 
     slice.iris.aperture = Optics::ApertureParams();
     slice.iris.shape = BokehShape::Blades;
     slice.iris.blades = (int)kMaxBlades + 2;
-    checkBuild(*table, slice, cells, 1, "dgauss50 many blades", nullptr, 1);
+    checkBuild(*table, slice, cells, 1, "dgauss50 spot mesh, many blades", nullptr, 1);
 }
 
 // With the cell mask on, only the kernels holding the slice's mark get a lookup and a slot; the

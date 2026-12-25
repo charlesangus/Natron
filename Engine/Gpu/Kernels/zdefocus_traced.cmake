@@ -2,3 +2,7 @@ slang_add_kernel(zdefocus_traced_lookup_test Kernels/zdefocus_traced.slang ENTRY
 slang_add_kernel(zdefocus_traced_lookup Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_lookup REGISTRY NatronGpu FLAGS -fp-mode precise)
 slang_add_kernel(zdefocus_traced_cells Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_cells REGISTRY NatronGpu FLAGS -fp-mode precise)
 slang_add_kernel(zdefocus_traced_build Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_build REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(zdefocus_traced_mesh_sums Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_mesh_sums REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(zdefocus_traced_mesh_pass Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_mesh_pass REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(zdefocus_traced_mesh_splat Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_mesh_splat REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(zdefocus_traced_mesh_finish Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_mesh_finish REGISTRY NatronGpu FLAGS -fp-mode precise)

@@ -7,7 +7,9 @@ Plate; GeoPin into Viewer1. GeoPin starts at a start pose in front of the camera
 three visible faces of the cube are projected through the camera under the start pose and clicked
 to add pins, then each pin is dragged to where its point projects under a known target pose. The
 script checks the solved translate and rotate against the target, the solve status and RMS, the
-keys on the frame, that Delete removes a pin and that Undo brings it back.
+keys on the frame, that Delete removes a pin and that Undo brings it back. Last it moves the view to
+the free camera, checks that the tool stops taking presses, and picks GeoPin's camera in the view
+control's menu to look through it again.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m740-geopin-*.png) and results.txt go
 to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -45,7 +47,7 @@ MIN_PIN_SEPARATION_PX = 24.0
 
 try:
     from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, Qt
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
 
     import guitest as gt
     from guitest import check, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
@@ -148,6 +150,41 @@ try:
         app.clearSelection()
         app.selectNode(node, True)
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+
+    def bar_widget(name):
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        hold(tabs[0])
+        top = tabs[0].findChild(QWidget, "sceneTopBar")
+        if top is None:
+            return None
+        hold(top)
+        found = [w for w in top.findChildren(QWidget) if w.objectName() == name]
+        return hold(found[0]) if found else None
+
+    def view_menu_texts():
+        c = bar_widget("sceneViewControl")
+        menu = c.menu() if c is not None else None
+        if menu is None:
+            return []
+        hold(menu)
+        menu.aboutToShow.emit()
+        return [a.text().replace("&", "") for a in menu.actions()]
+
+    def pick_view(text):
+        c = bar_widget("sceneViewControl")
+        menu = c.menu() if c is not None else None
+        require(menu is not None, "the view control has a menu")
+        hold(menu)
+        menu.aboutToShow.emit()
+        for action in menu.actions():
+            if action.text().replace("&", "") == text:
+                hold(action)
+                action.trigger()
+                QApplication.processEvents()
+                return True
+        return False
 
     def undo_action():
         for win in QApplication.topLevelWidgets():
@@ -351,6 +388,34 @@ try:
         check(all(abs(a - b) < 1e-9 for a, b in zip(restored, solved_t + solved_r)),
               "Undo of the delete leaves the solved transform as it was (%r)" % (restored,))
 
+    def leave_section():
+        section("leave and return")
+        shown = [p for p in pins() if p.get("keyWidget")]
+        require(shown, "a keyed pin shows in the view (%r)" % ([p["id"] for p in pins()],))
+        at = (float(shown[0]["keyWidget"][0]), float(shown[0]["keyWidget"][1]))
+        camera_entry = geopin.getLabel() + " Camera"
+        ok = yield ("until", lambda: camera_entry in view_menu_texts(), POLL_TIMEOUT_S)
+        check(ok, "the view control's menu offers %r (%r)" % (camera_entry, view_menu_texts()))
+        require(pick_view("Free Camera"), "the view control's menu has Free Camera")
+        ok = yield ("until", lambda: not prop("natronGeoPinLookThrough", True) and not prop("natronGeoPinActive", True),
+                    POLL_TIMEOUT_S)
+        check(ok, "after the view leaves GeoPin's camera the tool is inactive (look-through %r, active %r)"
+              % (prop("natronGeoPinLookThrough"), prop("natronGeoPinActive")))
+        count = len(pins())
+        took = bool(call("geoPinPress", bool, at[0], at[1]))
+        if took:
+            call("geoPinRelease", bool)
+        check(not took, "a press on pin %r is not taken in the free view" % (shown[0]["id"],))
+        check(len(pins()) == count, "no pin is added in the free view (%d to %d)" % (count, len(pins())))
+        yield settle()
+        shot("m740-geopin-left.png")
+        require(pick_view(camera_entry), "the view control's menu has %r" % camera_entry)
+        ok = yield ("until", lambda: bool(prop("natronGeoPinLookThrough", False)) and bool(prop("natronGeoPinActive", False)),
+                    POLL_TIMEOUT_S)
+        check(ok, "picking %r looks through GeoPin's camera again and the tool is active" % camera_entry)
+        yield settle()
+        shot("m740-geopin-returned.png")
+
     def steps():
         section("setup")
         require(viewer.connectInput(0, geopin), "connect GeoPin to Viewer input 1")
@@ -383,6 +448,7 @@ try:
 
         ids, solved_t, solved_r = yield from solve_section(frame)
         yield from delete_section(ids, solved_t, solved_r, frame)
+        yield from leave_section()
 
     run(steps())
 except Exception:

@@ -85,6 +85,16 @@ statusName(GeoPinSolveStatus status)
 }
 
 bool
+sameCamera(const GeoPinCamera& a,
+           const GeoPinCamera& b)
+{
+    return (a.worldToCamera == b.worldToCamera) && (a.focalLength == b.focalLength) && (a.horizontalAperture == b.horizontalAperture)
+        && (a.verticalAperture == b.verticalAperture) && (a.horizontalApertureOffset == b.horizontalApertureOffset)
+        && (a.verticalApertureOffset == b.verticalApertureOffset) && (a.imageWidth == b.imageWidth) && (a.imageHeight == b.imageHeight)
+        && (a.pixelAspect == b.pixelAspect);
+}
+
+bool
 solved(GeoPinSolveStatus status)
 {
     return (status == GeoPinSolveStatus::eConverged) || (status == GeoPinSolveStatus::eIterationLimit);
@@ -215,7 +225,7 @@ GeoPinTool::setTarget(const NodePtr& node)
         // The pins, the solved transform and the solved camera also change outside the tool's own
         // gestures, by an undo, the panel or a script, and what the tool shows has to follow. The
         // look-through follows a camera knob mid-gesture too, as a drag solves continuously.
-        const char* const followed[] = { kGeoPinParamPins, kGeoPinParamTranslate, kGeoPinParamRotate, kGeoPinParamScale, kGeoPinParamUniformScale, kGeoPinParamMode, kGeoPinParamCameraTranslate, kGeoPinParamCameraRotate, kGeoPinParamFocalLength };
+        const char* const followed[] = { kGeoPinParamPins, kGeoPinParamTranslate, kGeoPinParamRotate, kGeoPinParamScale, kGeoPinParamUniformScale, kGeoPinParamMode, kGeoPinParamRotateOrder, kGeoPinParamCameraTranslate, kGeoPinParamCameraRotate, kGeoPinParamCameraRotateOrder, kGeoPinParamFocalLength };
         for (const char* name : followed) {
             const KnobIPtr knob = node->getKnobByName(name);
             const KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
@@ -254,6 +264,7 @@ GeoPinTool::endSession()
     _keyRequested = false;
     _setup.reset();
     _wire.reset();
+    _wireCache.reset();
     _wireEdgesDrawn = 0;
     _setupError.clear();
     _lastSolve.reset();
@@ -269,11 +280,19 @@ GeoPinTool::endSession()
     _plateSource.reset();
 
     if (!_lookThroughLabel.empty()) {
-        if (_view->getRenderer().looksThroughExternal(_lookThroughLabel)) {
-            _view->setLookThroughCamera(QString());
+        // A view the user moved off the node's camera is left where they put it.
+        if (looksThrough()) {
+            const std::string previous = _previousLookThrough.value_or(std::string());
+            _view->setLookThroughCamera(QString::fromStdString(previous));
+            if (_previousLockView && !previous.empty()) {
+                _view->setLockView(true);
+            }
         }
         _lookThroughLabel.clear();
     }
+    _previousLookThrough.reset();
+    _previousLockView = false;
+    _lookThroughPublished = false;
     if (_previousDrawMode) {
         if (_view->getRenderer().getDrawMode() == SceneViewportRenderer::eDrawModeWireframe) {
             _view->setDrawMode((SceneViewportRenderer::DrawModeEnum)*_previousDrawMode);
@@ -307,7 +326,31 @@ GeoPinTool::isActive() const
 {
     GeoPinNode* pin = effect();
 
-    return _target.lock() && _setup && (_setup->frame == _frame) && pin && (_setup->mode == pin->getMode());
+    return _target.lock() && _setup && (_setup->frame == _frame) && pin && (_setup->mode == pin->getMode()) && looksThrough();
+}
+
+bool
+GeoPinTool::looksThrough() const
+{
+    return !_lookThroughLabel.empty() && _view->getRenderer().looksThroughExternal(_lookThroughLabel);
+}
+
+QString
+GeoPinTool::lookThroughLabel() const
+{
+    return QString::fromStdString(_lookThroughLabel);
+}
+
+bool
+GeoPinTool::lookThroughAgain()
+{
+    if (!_target.lock() || !_setup || _lookThroughLabel.empty()) {
+        return false;
+    }
+    applyView(true);
+    touched();
+
+    return looksThrough();
 }
 
 bool
@@ -449,7 +492,7 @@ GeoPinTool::onSetupRead()
 }
 
 void
-GeoPinTool::applyView()
+GeoPinTool::applyView(bool force)
 {
     const NodePtr node = _target.lock();
     if (!node || !_setup) {
@@ -483,7 +526,9 @@ GeoPinTool::applyView()
     const bool starting = _lookThroughLabel.empty();
     if (starting) {
         _lookThroughLabel = toolText("%1 Camera").arg(QString::fromStdString(node->getLabel_mt_safe())).toStdString();
-    } else if (!_view->getRenderer().looksThroughExternal(_lookThroughLabel)) {
+        _previousLookThrough = _view->getRenderer().getLookThroughCamera();
+        _previousLockView = _view->isLockView();
+    } else if (!force && !looksThrough()) {
         // Left for another view: following the camera again would undo that.
         return;
     }
@@ -748,7 +793,7 @@ GeoPinTool::move(const QPointF& pos)
         return _queued.has_value();
     }
     const std::optional<std::array<double, 2>> pixel = widgetToPixel(pos + _grabOffset);
-    if (!pixel) {
+    if (!pixel || !looksThrough()) {
         return true;
     }
     for (GeoPinEntry& pin : _working) {
@@ -791,7 +836,7 @@ GeoPinTool::release()
 void
 GeoPinTool::scheduleSolve()
 {
-    if (!_setup || !_setup->solvable) {
+    if (!_setup) {
         return;
     }
     if (_solveRunning) {
@@ -1033,10 +1078,18 @@ GeoPinTool::draw(QPainter& painter)
             _checkQueued = false;
             checkSetup(); }, Qt::QueuedConnection);
     }
+    const bool looking = looksThrough();
+    if (looking != _lookThroughPublished) {
+        _lookThroughPublished = looking;
+        QMetaObject::invokeMethod(this, [this]() { publish(); }, Qt::QueuedConnection);
+    }
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     QString hud;
-    if (!_setup) {
+    if (_setup && !_lookThroughLabel.empty() && !looking) {
+        // Pins placed through another view would land where the node's camera does not see them.
+        hud = toolText("GeoPin: pick %1 in the view menu to place pins").arg(QString::fromStdString(_lookThroughLabel));
+    } else if (!_setup) {
         hud = _setupError.empty() ? toolText("GeoPin: reading the inputs") : toolText("GeoPin: %1").arg(QString::fromStdString(_setupError));
     } else if (_lastSolve && !solved(_lastSolve->result.status) && (_lastSolve->result.status != GeoPinSolveStatus::eCancelled)) {
         hud = toolText("GeoPin: the solve failed (%1)").arg(statusName(_lastSolve->result.status));
@@ -1049,32 +1102,43 @@ GeoPinTool::draw(QPainter& painter)
     const QColor ignored(235, 70, 60);
     const QColor anchorColour(240, 200, 60);
     int wireEdges = 0;
-    if (_setup && _wire && (_setup->mode == eGeoPinModeCamera)) {
-        std::vector<std::optional<QPointF>> points;
-        points.reserve(_wire->points.size());
-        for (const std::array<double, 3>& point : _wire->points) {
-            const std::optional<std::array<double, 2>> pixel = geoPinProject(_setup->camera, point);
-            points.push_back(pixel ? pixelToWidget(*pixel) : std::nullopt);
-        }
-        QPainterPath path;
-        for (const std::array<std::uint32_t, 2>& edge : _wire->edges) {
-            const std::optional<QPointF>& a = points[edge[0]];
-            const std::optional<QPointF>& b = points[edge[1]];
-            if (a && b) {
-                path.moveTo(*a);
-                path.lineTo(*b);
-                ++wireEdges;
+    if (looking && _setup && _wire && (_setup->mode == eGeoPinModeCamera)) {
+        const double dpr = _view->devicePixelRatio();
+        if (!_wireCache || (_wireCache->wire != _wire) || !sameCamera(_wireCache->camera, _setup->camera) || (_wireCache->width != _view->width())
+            || (_wireCache->height != _view->height()) || (_wireCache->devicePixelRatio != dpr)) {
+            WireCache cache;
+            cache.wire = _wire;
+            cache.camera = _setup->camera;
+            cache.width = _view->width();
+            cache.height = _view->height();
+            cache.devicePixelRatio = dpr;
+            std::vector<std::optional<QPointF>> points;
+            points.reserve(_wire->points.size());
+            for (const std::array<double, 3>& point : _wire->points) {
+                const std::optional<std::array<double, 2>> pixel = geoPinProject(_setup->camera, point);
+                points.push_back(pixel ? pixelToWidget(*pixel) : std::nullopt);
             }
+            for (const std::array<std::uint32_t, 2>& edge : _wire->edges) {
+                const std::optional<QPointF>& a = points[edge[0]];
+                const std::optional<QPointF>& b = points[edge[1]];
+                if (a && b) {
+                    cache.path.moveTo(*a);
+                    cache.path.lineTo(*b);
+                    ++cache.edges;
+                }
+            }
+            _wireCache = std::move(cache);
         }
+        wireEdges = _wireCache->edges;
         painter.setPen(QPen(QColor(120, 190, 255, 170), 1.));
         painter.setBrush(Qt::NoBrush);
-        painter.drawPath(path);
+        painter.drawPath(_wireCache->path);
     }
     if (wireEdges != _wireEdgesDrawn) {
         _wireEdgesDrawn = wireEdges;
         _view->setProperty("natronGeoPinWireEdges", _wireEdgesDrawn);
     }
-    if (_setup) {
+    if (_setup && looking) {
         const GeoTransformParams params = currentParams();
         for (const GeoPinEntry& pin : shownPins()) {
             const PinPlace place = placeOf(*_setup, params, pin, _frame);
@@ -1121,7 +1185,7 @@ GeoPinTool::publish()
     _view->setProperty("natronGeoPinNode", node ? QString::fromStdString(node->getScriptName_mt_safe()) : QString());
     _view->setProperty("natronGeoPinActive", isActive());
     _view->setProperty("natronGeoPinError", QString::fromStdString(_setupError));
-    _view->setProperty("natronGeoPinLookThrough", !_lookThroughLabel.empty() && _view->getRenderer().looksThroughExternal(_lookThroughLabel));
+    _view->setProperty("natronGeoPinLookThrough", looksThrough());
     _view->setProperty("natronGeoPinSelected", _selected);
     _view->setProperty("natronGeoPinBusy", isBusy());
     _view->setProperty("natronGeoPinSolving", _solveRunning);

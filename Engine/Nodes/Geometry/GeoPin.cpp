@@ -133,6 +133,28 @@ createButton(GeoPinNode* holder,
     return knob;
 }
 
+KnobChoicePtr
+createRotateOrderKnob(GeoPinNode* holder,
+                      const KnobPagePtr& page,
+                      const QString& label,
+                      const char* name,
+                      const QString& toolTip)
+{
+    KnobChoicePtr knob = AppManager::createKnob<KnobChoice>(holder, label.toStdString());
+    knob->setName(name);
+    knob->setHintToolTip(toolTip.toStdString());
+    std::vector<ChoiceOption> orders;
+    for (const char* order : { "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX" }) {
+        orders.push_back(ChoiceOption(order, order, ""));
+    }
+    knob->populateChoices(orders);
+    knob->setDefaultValue((int)eGeoRotateOrderXYZ);
+    knob->setAnimationEnabled(false);
+    page->addKnob(knob);
+
+    return knob;
+}
+
 bool
 hasKeyAt(const KnobIPtr& knob,
          int dimension,
@@ -619,13 +641,18 @@ GeoPinNode::initializeKnobs()
     _pins = pins;
 
     _solveFrame = createButton(this, page, tr("Solve Frame"), kGeoPinParamSolveFrame,
-                               tr("Solves the transform from the pins keyed at the current frame and keys it there."));
+                               tr("Solves the transform from the pins keyed at the current frame and keys it there; "
+                                  "in Camera mode, Camera Translate, Camera Rotate and, with Solve Focal Length, "
+                                  "Focal Length."));
     _solveKeyedFrames = createButton(this, page, tr("Solve Keyed Frames"), kGeoPinParamSolveKeyedFrames,
-                                     tr("Solves and keys the transform at every frame a pin is keyed at, in order."));
+                                     tr("Solves and keys the transform at every frame a pin is keyed at, in order; "
+                                        "in Camera mode, the camera knobs."));
     _clearPins = createButton(this, page, tr("Clear Pins"), kGeoPinParamClearPins,
-                              tr("Removes every pin. The transform keeps its keys."));
+                              tr("Removes every pin. The transform, or in Camera mode the camera knobs, keep "
+                                 "their keys."));
     _removeKey = createButton(this, page, tr("Remove Key"), kGeoPinParamRemoveKey,
-                              tr("Removes the transform's key and the pins' keys at the current frame."));
+                              tr("Removes the pins' keys at the current frame, and the transform's key there, or "
+                                 "in Camera mode the camera knobs' keys."));
     _exportCamera = createButton(this, page, tr("Export Camera"), kGeoPinParamExportCamera,
                                  tr("Camera mode: makes a USDCamera beside this node with the solved camera keyed on "
                                     "it, at every frame Camera Translate, Camera Rotate or Focal Length is keyed at. "
@@ -644,20 +671,9 @@ GeoPinNode::initializeKnobs()
                                         "on."),
                                      1, 1.);
 
-    KnobChoicePtr rotateOrder = createKnob<KnobChoice>(tr("Rotate Order").toStdString());
-    rotateOrder->setName(kGeoPinParamRotateOrder);
-    rotateOrder->setHintToolTip(tr("The order the three rotations are applied in: XYZ turns about X first, then Y, "
-                                   "then Z.")
-                                    .toStdString());
-    std::vector<ChoiceOption> orders;
-    for (const char* order : { "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX" }) {
-        orders.push_back(ChoiceOption(order, order, ""));
-    }
-    rotateOrder->populateChoices(orders);
-    rotateOrder->setDefaultValue((int)eGeoRotateOrderXYZ);
-    rotateOrder->setAnimationEnabled(false);
-    page->addKnob(rotateOrder);
-    _rotateOrder = rotateOrder;
+    _rotateOrder = createRotateOrderKnob(this, page, tr("Rotate Order"), kGeoPinParamRotateOrder,
+                                         tr("The order Rotate's three rotations are applied in: XYZ turns about X "
+                                            "first, then Y, then Z."));
 
     _pivot = createVectorKnob(this, page, tr("Pivot"), kGeoPinParamPivot,
                               tr("The point the rotation and scale are about. Not solved."), 3, 0.);
@@ -668,9 +684,13 @@ GeoPinNode::initializeKnobs()
                                         3, 0.);
     _cameraRotate = createVectorKnob(this, page, tr("Camera Rotate"), kGeoPinParamCameraRotate,
                                      tr("Camera mode: the camera's rotations about the X, Y and Z axes, in degrees, "
-                                        "applied in the rotate order. Solved. Until it or Camera Translate has a key, "
+                                        "applied in the camera rotate order. Solved. Until it or Camera Translate has a key, "
                                         "the Camera input's camera is used."),
                                      3, 0.);
+    _cameraRotateOrder = createRotateOrderKnob(this, page, tr("Camera Rotate Order"), kGeoPinParamCameraRotateOrder,
+                                               tr("Camera mode: the order Camera Rotate's three rotations are applied "
+                                                  "in: XYZ turns about X first, then Y, then Z. The exported camera "
+                                                  "uses it too."));
     _focalLength = createVectorKnob(this, page, tr("Focal Length"), kGeoPinParamFocalLength,
                                     tr("Camera mode: the camera's focal length, in millimetres, as USDCamera's. "
                                        "Solved when Solve Focal Length is on. Until it has a key, the Camera "
@@ -692,13 +712,13 @@ void
 GeoPinNode::refreshModeKnobs()
 {
     const bool camera = getMode() == eGeoPinModeCamera;
-    const KnobIPtr geometryKnobs[] = { _solveScale.lock(), _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _pivot.lock() };
+    const KnobIPtr geometryKnobs[] = { _solveScale.lock(), _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _rotateOrder.lock(), _pivot.lock() };
     for (const KnobIPtr& knob : geometryKnobs) {
         if (knob) {
             knob->setSecret(camera);
         }
     }
-    const KnobIPtr cameraKnobs[] = { _exportCamera.lock(), _outputCameraPath.lock(), _solveFocalLength.lock(), _cameraTranslate.lock(), _cameraRotate.lock(), _focalLength.lock() };
+    const KnobIPtr cameraKnobs[] = { _exportCamera.lock(), _outputCameraPath.lock(), _solveFocalLength.lock(), _cameraTranslate.lock(), _cameraRotate.lock(), _cameraRotateOrder.lock(), _focalLength.lock() };
     for (const KnobIPtr& knob : cameraKnobs) {
         if (knob) {
             knob->setSecret(!camera);
@@ -779,7 +799,7 @@ GeoPinNode::getCameraParams(double time,
             r[d] = rotate->getValueAtTime(time, d, view);
         }
         GeoRotateOrderEnum order = eGeoRotateOrderXYZ;
-        const int orderValue = valueAt<int>(_rotateOrder, (int)order, time, view);
+        const int orderValue = valueAt<int>(_cameraRotateOrder, (int)order, time, view);
         if ((orderValue >= eGeoRotateOrderXYZ) && (orderValue <= eGeoRotateOrderZYX)) {
             order = (GeoRotateOrderEnum)orderValue;
         }
@@ -1085,7 +1105,6 @@ GeoPinNode::getSetup(double frame,
     if (out.mode == eGeoPinModeCamera) {
         out.camera = cameraOf(out, cameraParams);
     }
-    out.solvable = true;
     *setup = out;
 
     return true;
@@ -1337,7 +1356,7 @@ GeoPinNode::applyCamera(double frame,
         }
     }
     GeoRotateOrderEnum order = eGeoRotateOrderXYZ;
-    const int orderValue = valueAt<int>(_rotateOrder, (int)order, frame, ViewSpec(0));
+    const int orderValue = valueAt<int>(_cameraRotateOrder, (int)order, frame, ViewSpec(0));
     if ((orderValue >= eGeoRotateOrderXYZ) && (orderValue <= eGeoRotateOrderZYX)) {
         order = (GeoRotateOrderEnum)orderValue;
     }
@@ -2017,7 +2036,7 @@ GeoPinNode::exportCamera(NodePtr* created,
         }
     };
 
-    cameraOrder->setValue(valueAt<int>(_rotateOrder, (int)eGeoRotateOrderXYZ, *frames.begin(), ViewSpec(0)));
+    cameraOrder->setValue(valueAt<int>(_cameraRotateOrder, (int)eGeoRotateOrderXYZ, *frames.begin(), ViewSpec(0)));
     for (double frame : frames) {
         for (int d = 0; d < 3; ++d) {
             cameraTranslate->setValueAtTimeFromPlugin(frame, translate->getValueAtTime(frame, d, ViewSpec(0)), ViewSpec::all(), d);

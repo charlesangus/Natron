@@ -597,7 +597,7 @@ TEST_F(GeoPinTest, ExportCameraMatchesTheOutputCamera)
     GeoPinNode* effect = effectOf(_pin);
     ASSERT_TRUE(effect != NULL);
     KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamMode));
-    KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamRotateOrder));
+    KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamCameraRotateOrder));
     KnobDoublePtr cameraTranslate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraTranslate));
     KnobDoublePtr cameraRotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraRotate));
     KnobDoublePtr focalLength = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamFocalLength));
@@ -755,6 +755,56 @@ TEST_F(GeoPinTest, ExportCameraWithoutKeysIsRefused)
     EXPECT_FALSE(error.empty());
     EXPECT_FALSE(bool(exported));
     EXPECT_EQ(nodesBefore, _pin->getGroup()->getNodes().size());
+}
+
+// Each mode reads its own rotate order, so changing one never reinterprets the other mode's keyed angles.
+TEST_F(GeoPinTest, CameraRotateOrderIsApartFromRotateOrder)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamMode));
+    KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamRotateOrder));
+    KnobChoicePtr cameraRotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamCameraRotateOrder));
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamRotate));
+    KnobDoublePtr cameraTranslate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraTranslate));
+    KnobDoublePtr cameraRotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamCameraRotate));
+    ASSERT_TRUE(mode && rotateOrder && cameraRotateOrder && rotate && cameraTranslate && cameraRotate);
+
+    EXPECT_FALSE(rotateOrder->getIsSecret());
+    EXPECT_TRUE(cameraRotateOrder->getIsSecret());
+    mode->setValue((int)eGeoPinModeCamera);
+    EXPECT_TRUE(rotateOrder->getIsSecret());
+    EXPECT_FALSE(cameraRotateOrder->getIsSecret());
+
+    const double frame = 1.;
+    const std::array<double, 3> angles = { 20., -35., 50. };
+    for (int d = 0; d < 3; ++d) {
+        rotate->setValueAtTimeFromPlugin(frame, angles[d], ViewSpec::all(), d);
+        cameraTranslate->setValueAtTimeFromPlugin(frame, 0.5 * d, ViewSpec::all(), d);
+        cameraRotate->setValueAtTimeFromPlugin(frame, angles[d], ViewSpec::all(), d);
+    }
+    const GeoPinCameraParams before = effect->getCameraParams(frame, ViewSpec(0));
+    ASSERT_TRUE(before.cameraToWorld.has_value());
+    const GeoRotateOrderEnum geometryOrder = effect->getTransformParams(frame, ViewSpec(0)).rotateOrder;
+
+    rotateOrder->setValue((int)eGeoRotateOrderZYX);
+    const GeoPinCameraParams afterGeometryOrder = effect->getCameraParams(frame, ViewSpec(0));
+    ASSERT_TRUE(afterGeometryOrder.cameraToWorld.has_value());
+    for (std::size_t i = 0; i < before.cameraToWorld->size(); ++i) {
+        EXPECT_EQ((*before.cameraToWorld)[i], (*afterGeometryOrder.cameraToWorld)[i]) << "matrix " << i;
+    }
+
+    cameraRotateOrder->setValue((int)eGeoRotateOrderYZX);
+    EXPECT_EQ(eGeoRotateOrderZYX, effect->getTransformParams(frame, ViewSpec(0)).rotateOrder);
+    EXPECT_NE(geometryOrder, effect->getTransformParams(frame, ViewSpec(0)).rotateOrder);
+    const GeoPinCameraParams afterCameraOrder = effect->getCameraParams(frame, ViewSpec(0));
+    ASSERT_TRUE(afterCameraOrder.cameraToWorld.has_value());
+    double largest = 0.;
+    for (std::size_t i = 0; i < before.cameraToWorld->size(); ++i) {
+        largest = std::max(largest, std::fabs((*before.cameraToWorld)[i] - (*afterCameraOrder.cameraToWorld)[i]));
+    }
+    EXPECT_GT(largest, 1e-3);
 }
 
 // Six pins placed where the lens sees them, then dragged one at a time, in steps, to where a moved

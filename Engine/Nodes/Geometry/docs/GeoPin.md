@@ -33,15 +33,27 @@ With **Solve Scale** on and three or more pins, **Uniform Scale** is solved inst
 
 Solves key **Translate** and **Rotate**, and **Uniform Scale** when **Solve Scale** is on. **Scale** and **Pivot** are never solved: **Scale** applies to the surface before the solved pose, and rotation is about **Pivot**.
 
-**Mode** chooses what a solve moves: in **Geometry** mode, the geometry moves through a fixed camera; in **Camera** mode, the camera moves about the geometry where the Source puts it. Only the knobs of the active mode are shown. Each mode keeps its own keys, so switching modes loses neither.
+**Mode** chooses what a solve moves: in **Geometry** mode, the geometry moves through a fixed camera; in **Camera** mode, the camera moves about the geometry where the Source puts it. Only the knobs of the active mode are shown. Each mode keeps its own keys and its own rotate order, so switching modes loses neither.
+
+## In the viewer
+
+While the node's settings panel is open and the viewer shows the 3D view, the view looks through the node's camera, in Geometry mode the Camera input's camera and in Camera mode the solved one, draws the scene as wireframe and shows the Plate input behind it. The pins draw over the plate: a filled marker where a pin is keyed at the current frame, a cross where its point projects, and a line between the two. A pin the solve cannot use is red.
+
+- A click on the surface adds a pin keyed where it was clicked.
+- A drag of a pin keys it where it is dropped, and solves the frame as it goes.
+- **Delete** removes the selected pin.
+
+Each click or drag, and each removal, is one undo step. In Camera mode the Source surface also draws as wireframe through the solved camera, so the points to pin show over the plate, and the view follows the camera as a drag solves it.
+
+Navigating the view leaves the node's camera, and pins can no longer be placed or dragged until the view looks through it again: pick the node's camera, named after the node, in the view control's menu or the Look Through menu. Closing the panel while the view still looks through the node's camera puts back the camera the view looked through before; the draw mode and the plate come back too. When a texture paint or GeoAttribPaint panel is opened after the GeoPin panel, that tool takes the view instead, until the GeoPin panel is brought forward again.
 
 ## Camera mode
 
-A solve keys **Camera Translate** and **Camera Rotate**, the camera's position and rotations in world space, applied in **Rotate Order**. With **Solve Focal Length** on, it keys **Focal Length** too, in millimetres, as USDCamera's is. The focal length needs four or more pins keyed at the frame; with fewer the solve holds it, and its report says so. One pin moves the camera across the view, two add its turn and distance, three or more give its full rotation and position.
+A solve keys **Camera Translate** and **Camera Rotate**, the camera's position and rotations in world space, applied in **Camera Rotate Order**. With **Solve Focal Length** on, it keys **Focal Length** too, in millimetres, as USDCamera's is. The focal length needs four or more pins keyed at the frame; with fewer the solve holds it, and its report says so. One pin moves the camera across the view, two add its turn and distance, three or more give its full rotation and position.
 
-Until **Camera Translate** or **Camera Rotate** has a key, the camera's placement comes from the Camera input, and the first solve starts from it. Until **Focal Length** has a key, the focal length does too. **Solve Frame**, **Solve Keyed Frames** and **Remove Key** work on the camera knobs in this mode. In the viewer, the Source surface draws as wireframe through the solved camera, so the points to pin show over the plate; a drag of a pin solves the camera and the view follows the solved camera.
+Until **Camera Translate** or **Camera Rotate** has a key, the camera's placement comes from the Camera input, and the first solve starts from it. Until **Focal Length** has a key, the focal length does too. **Solve Frame**, **Solve Keyed Frames** and **Remove Key** work on the camera knobs in this mode, and **Clear Pins** leaves their keys.
 
-**Export Camera** makes a USDCamera beside the node with the solved camera on it: translate, rotate and, once solved, focal length keyed at every frame Camera Translate, Camera Rotate or Focal Length is keyed at. The aperture, aperture offsets, clipping and, while Focal Length has no keys, focal length of the Camera input's camera are keyed at every whole frame of the project range, or set once when they do not change, so it matches the camera the node outputs. The new node takes the node's Rotate Order. One undo removes it. It is refused, and nothing is made, while Camera Translate and Camera Rotate have no keys.
+**Export Camera** makes a USDCamera beside the node with the solved camera on it: translate, rotate and, once solved, focal length keyed at every frame Camera Translate, Camera Rotate or Focal Length is keyed at. The aperture, aperture offsets, clipping and, while Focal Length has no keys, focal length of the Camera input's camera are keyed at every whole frame of the project range, or set once when they do not change, so it matches the camera the node outputs. The new node takes the node's Camera Rotate Order. One undo removes it. It is refused, and nothing is made, while Camera Translate and Camera Rotate have no keys.
 
 The output is a USD scene holding a single camera, at **Output Camera Path**, whatever the Source is. Its placement and focal length come from the camera knobs, interpolating between solved frames, and its aperture, aperture offsets and clipping range from the Camera input's camera at each frame.
 

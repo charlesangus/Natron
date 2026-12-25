@@ -1701,8 +1701,15 @@ ViewerTab::createSceneViewport()
         return getSceneViewedNode();
     });
     _imp->sceneViewport->setPlateViewerNode(node->getNode());
-    // The texture paint node whose settings panel was opened last, unless a GeoAttribPaint panel was opened after it.
-    const std::function<NodePtr()> paintNode = [this]() -> NodePtr {
+    // Texture paint, GeoAttribPaint and GeoPin each take the view's presses and set what it shows,
+    // so only the one whose settings panel was opened last is live.
+    enum SceneToolEnum {
+        eSceneToolNone,
+        eSceneToolTexturePaint,
+        eSceneToolAttribPaint,
+        eSceneToolGeoPin,
+    };
+    const std::function<NodePtr(SceneToolEnum)> sceneToolNode = [this](SceneToolEnum wanted) -> NodePtr {
         Gui* gui = getGui();
         if (!gui) {
             return NodePtr();
@@ -1712,56 +1719,28 @@ ViewerTab::createSceneViewport()
             NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
             NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
             NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
-            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
-                return NodePtr();
+            if (!panelNode || !panelNode->isActivated()) {
+                continue;
             }
-            if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
-                return panelNode;
+            SceneToolEnum kind = eSceneToolNone;
+            if (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT) {
+                kind = eSceneToolAttribPaint;
+            } else if (panelNode->getPluginID() == PLUGINID_NATRON_GEOPIN) {
+                kind = eSceneToolGeoPin;
+            } else if (dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
+                kind = eSceneToolTexturePaint;
+            }
+            if (kind != eSceneToolNone) {
+                return (kind == wanted) ? panelNode : NodePtr();
             }
         }
 
         return NodePtr();
     };
+    const std::function<NodePtr()> paintNode = [sceneToolNode]() { return sceneToolNode(eSceneToolTexturePaint); };
     _imp->sceneViewport->setPaintNodeProvider(paintNode);
-    // The GeoAttribPaint whose settings panel was opened last, unless a texture paint panel was opened after it.
-    _imp->sceneViewport->setAttribPaintNodeProvider([this]() -> NodePtr {
-        Gui* gui = getGui();
-        if (!gui) {
-            return NodePtr();
-        }
-        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
-        for (DockablePanel* dockable : panels) {
-            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
-            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
-            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
-            if (panelNode && panelNode->isActivated() && dynamic_cast<TexturePaintBase*>(panelNode->getEffectInstance().get())) {
-                return NodePtr();
-            }
-            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOATTRIBPAINT)) {
-                return panelNode;
-            }
-        }
-
-        return NodePtr();
-    });
-    // The GeoPin whose settings panel was opened last.
-    _imp->sceneViewport->setGeoPinNodeProvider([this]() -> NodePtr {
-        Gui* gui = getGui();
-        if (!gui) {
-            return NodePtr();
-        }
-        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
-        for (DockablePanel* dockable : panels) {
-            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
-            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
-            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
-            if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_GEOPIN)) {
-                return panelNode;
-            }
-        }
-
-        return NodePtr();
-    });
+    _imp->sceneViewport->setAttribPaintNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolAttribPaint); });
+    _imp->sceneViewport->setGeoPinNodeProvider([sceneToolNode]() { return sceneToolNode(eSceneToolGeoPin); });
     if (Gui* gui = getGui()) {
         if (GuiAppInstancePtr guiApp = gui->getApp()) {
             QObject::connect(guiApp.get(), &GuiAppInstance::panelForegroundChanged, _imp->sceneViewport, &SceneViewport::refreshAttribPaintTarget, Qt::UniqueConnection);

@@ -26864,6 +26864,26 @@ SceneViewport::populateRendererMenu(QMenu* renderers)
     }
 } // populateRendererMenu
 
+namespace {
+// The GeoPin node's camera, which is no prim of the stage, so that a view navigated off it can
+// look through it again.
+void
+addGeoPinCameraAction(QMenu* menu,
+                      QActionGroup* group,
+                      GeoPinTool* tool)
+{
+    const QString label = tool ? tool->lookThroughLabel() : QString();
+    if (label.isEmpty()) {
+        return;
+    }
+    QAction* action = menu->addAction(label);
+    action->setCheckable(true);
+    action->setChecked(tool->looksThrough());
+    action->setActionGroup(group);
+    QObject::connect(action, &QAction::triggered, tool, [tool]() { tool->lookThroughAgain(); });
+}
+} // anonymous namespace
+
 void
 SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
 {
@@ -26897,6 +26917,7 @@ SceneViewport::populateLookThroughMenu(QMenu* lookThrough)
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(lookThrough, cameras, _imp->geoPin.get());
     // Looking through a camera and locking to it in one pick.
     if (paths.size() > 1) {
         lookThrough->addSeparator();
@@ -26949,7 +26970,8 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
         setViewMode(SceneViewportRenderer::eViewModePerspective);
     });
     const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
-    if (!paths.empty()) {
+    const bool geoPinCamera = _imp->geoPin && !_imp->geoPin->lookThroughLabel().isEmpty();
+    if (!paths.empty() || geoPinCamera) {
         menu->addSeparator();
     }
     for (const std::string& path : paths) {
@@ -26962,6 +26984,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
             setLookThroughCamera(qpath);
         });
     }
+    addGeoPinCameraAction(menu, views, _imp->geoPin.get());
     menu->addSeparator();
     for (const ViewModeEntry& entry : kViewModes) {
         if (entry.mode == SceneViewportRenderer::eViewModePerspective) {

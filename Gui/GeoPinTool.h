@@ -39,6 +39,7 @@
 #include <QtCore/QPointF>
 #include <QtCore/QString>
 #include <QtCore/QVariant>
+#include <QtGui/QPainterPath>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Geometry/GeoPin.h"
@@ -57,7 +58,8 @@ class SceneViewport;
  * the node's camera with its Plate input as the plate and draws wireframe; a click on the surface
  * adds a pin keyed where it was clicked, a drag of a pin keys it where it is dropped and solves the
  * frame as it goes, Delete removes the selected pin. Each press to release, and each removal, is
- * one undo step. Main thread.
+ * one undo step. Navigating the view leaves the node's camera and takes the tool out of play until
+ * lookThroughAgain(); ending the session puts back the camera looked through before. Main thread.
  *
  * The inputs are read and the solves run on worker threads, so a slow Source or a long solve never
  * holds the view: a drag solves again with the latest pins once the solve under way ends, and a
@@ -86,8 +88,18 @@ public:
 
     NodePtr target() const;
 
-    // A node is followed and its inputs read: presses on the surface or on pins are taken.
+    // A node is followed, its inputs read and its camera looked through: presses on the surface
+    // or on pins are taken.
     bool isActive() const;
+
+    // Whether the view looks through the node's camera.
+    bool looksThrough() const;
+
+    // The name the view looks through the node's camera under; empty before it first does.
+    QString lookThroughLabel() const;
+
+    // Looks through the node's camera again after the view left it. False when it cannot.
+    bool lookThroughAgain();
 
     // A press is held, or its last solve is under way and its undo step not yet made.
     bool isBusy() const;
@@ -176,7 +188,8 @@ private:
     void checkSetup();
     void requestSetup();
     void onSetupRead();
-    void applyView();
+    // Looks through the node's camera; unless force, only when the session starts or still does.
+    void applyView(bool force = false);
     void applyPlate();
     void scheduleSolve();
     void startSolve();
@@ -214,9 +227,26 @@ private:
     bool _checkQueued = false;
     QFutureWatcher<SetupRead>* _setupWatcher = nullptr;
 
-    // The look-through label the view was given, and the draw mode it had before.
+    // The look-through label the view was given, and the camera, camera lock and draw mode it had
+    // before.
     std::string _lookThroughLabel;
+    std::optional<std::string> _previousLookThrough;
+    bool _previousLockView = false;
     std::optional<int> _previousDrawMode;
+    bool _lookThroughPublished = false;
+
+    // The Camera mode wire as last projected: rebuilt only when the wire, the camera or the view's
+    // size changes, so repaints between solves draw it without projecting every point.
+    struct WireCache {
+        std::shared_ptr<const GeoPinWire> wire;
+        GeoPinCamera camera;
+        int width = 0;
+        int height = 0;
+        double devicePixelRatio = 1.;
+        QPainterPath path;
+        int edges = 0;
+    };
+    std::optional<WireCache> _wireCache;
     NodeWPtr _plateSource;
     bool _plateOverridden = false;
 

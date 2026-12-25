@@ -68,6 +68,7 @@
 #define kGeoPinParamSolveFocalLength "solveFocalLength"
 #define kGeoPinParamCameraTranslate "cameraTranslate"
 #define kGeoPinParamCameraRotate "cameraRotate"
+#define kGeoPinParamCameraRotateOrder "cameraRotateOrder"
 #define kGeoPinParamFocalLength "focalLength"
 
 #define kGeoPinInputSource 0
@@ -113,7 +114,6 @@ struct GeoPinSetup {
     std::array<double, 2> clippingRange { 1., 1e6 };
     // The Source surface pins are anchored on, before the transform.
     GeoDetailConstPtr surface;
-    bool solvable = false;
 };
 
 /**
@@ -206,9 +206,11 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOPIN,
         .label = "GeoPin",
-        .description = "Align geometry to a plate with pins: pin points of the surface to where they sit in the plate "
-                       "seen through the camera, and solve the transform that brings them there, keyed per frame. "
-                       "Takes native geometry or a USD scene, where the transform is appended to the chosen prim.",
+        .description = "Align geometry, or a camera, to a plate with pins: pin points of the surface to where they sit "
+                       "in the plate seen through the camera, and solve what brings them there, keyed per frame. "
+                       "In Geometry mode the solve moves the geometry, native or a USD scene, where the transform is "
+                       "appended to the chosen prim. In Camera mode it moves the camera about the geometry, and the "
+                       "output is a USD scene holding the solved camera, which Export Camera can copy to a USDCamera.",
         .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -530,6 +532,7 @@ private:
     KnobBoolWPtr _solveFocalLength;
     KnobDoubleWPtr _cameraTranslate;
     KnobDoubleWPtr _cameraRotate;
+    KnobChoiceWPtr _cameraRotateOrder;
     KnobDoubleWPtr _focalLength;
 
     mutable std::mutex _reportLock;

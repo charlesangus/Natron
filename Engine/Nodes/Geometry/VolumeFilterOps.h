@@ -92,8 +92,8 @@ struct VolumeFilterExec {
     // Null filters every grid on the CPU. The caller keeps it alive and its device from being
     // recreated for the whole call.
     gpu::GpuRuntime* runtime = nullptr;
-    // With a runtime, grids below kGpuRegionMinPixels active voxels go to the GPU too.
-    bool gpuAnySize = false;
+    // Which grids go to the runtime, by volumeFilterGridWantsGpu().
+    VolumeFilterUseGpuEnum useGpu = eVolumeFilterUseGpuAuto;
 };
 
 /**
@@ -113,13 +113,15 @@ struct VolumeFilterGpu {
 
 /**
  * @brief Picks where the grids that @p params selects in @p detail filter under @p mode, holding a
- * runtime when one of them wants the GPU (volumeFilterGridWantsGpu()) and one is available. With
+ * runtime when one of them wants the GPU (volumeFilterGridWantsGpu()) and one is available, and
+ * none when the settings filter nothing (see volumeFilterApply(); @p sharpen null for a blur). With
  * mode On and no usable GPU, a warning goes to @p notes. @p aborted (may be empty) stops a wait for
  * the GPU to start.
  **/
 VolumeFilterGpu volumeFilterChooseGpu(VolumeFilterUseGpuEnum mode,
                                       const GeoDetail& detail,
                                       const VolumeFilterParams& params,
+                                      const VolumeSharpenParams* sharpen,
                                       const std::function<bool()>& aborted,
                                       VDBNotes* notes);
 
@@ -132,8 +134,8 @@ VolumeFilterGpu volumeFilterChooseGpu(VolumeFilterUseGpuEnum mode,
  * leaves every grid as it is. SDFs, other value types and grids with no active voxels are left as
  * they are, the first two with a note in @p notes (may be null). False with @p error set for bad
  * settings or an empty mask range, and with @p error "aborted" when exec.aborted stops it. A
- * failure or an abort replaces no grid. With exec.runtime, each grid it wants
- * (exec.gpuAnySize, else kGpuRegionMinPixels active voxels) filters on the GPU; a grid the GPU
+ * failure or an abort replaces no grid. With exec.runtime, each grid that
+ * volumeFilterGridWantsGpu() picks under exec.useGpu filters on the GPU; a grid the GPU
  * fails on, for lack of memory or otherwise, filters on the CPU instead, with a note.
  **/
 bool volumeFilterApply(GeoDetailBuilder& builder,

@@ -140,36 +140,6 @@ latticeTiles(const SparseTileField& field,
     return velocity ? field.velocityTileCount() : field.tileCount();
 }
 
-// Pool threads may not see the render state the check reads, so only the starting thread runs it
-// and the others stop on the flag it raises.
-class AbortPoll {
-public:
-    explicit AbortPoll(const SparseTileAbortCheck& check)
-        : _check(check)
-        , _caller(std::this_thread::get_id())
-    {
-    }
-
-    bool stopped()
-    {
-        if (_stopped.load(std::memory_order_relaxed)) {
-            return true;
-        }
-        if (_check && (std::this_thread::get_id() == _caller) && _check()) {
-            _stopped.store(true, std::memory_order_relaxed);
-
-            return true;
-        }
-
-        return false;
-    }
-
-private:
-    const SparseTileAbortCheck& _check;
-    const std::thread::id _caller;
-    std::atomic<bool> _stopped { false };
-};
-
 void
 blurPass(const SparseTileField& field,
          bool velocity,
@@ -179,7 +149,7 @@ blurPass(const SparseTileField& field,
          const float* background,
          int axis,
          const std::vector<float>& weights,
-         AbortPoll& poll)
+         SparseTileAbortPoll& poll)
 {
     const SparseTileTopology& topology = velocity ? field.velocityTopology() : field.topology();
     const int n = (static_cast<int>(weights.size()) - 1) / 2;
@@ -231,7 +201,7 @@ blurOnce(const SparseTileField& field,
          const float* background,
          const std::array<std::vector<float>, 3>& weights,
          std::vector<float>& scratch,
-         AbortPoll& poll)
+         SparseTileAbortPoll& poll)
 {
     const std::size_t count = latticeTiles(field, velocity) * kVoxels * static_cast<std::size_t>(stride);
     scratch.resize(count);
@@ -331,7 +301,7 @@ sparseTileBlur(const SparseTileField& field,
     if (const char* p = strideProblem(stride)) {
         throw std::invalid_argument(p);
     }
-    AbortPoll poll(aborted);
+    SparseTileAbortPoll poll(aborted);
     if (poll.stopped()) {
         return false;
     }
@@ -362,7 +332,7 @@ sparseTileSharpen(const SparseTileField& field,
     if (const char* p = strideProblem(stride)) {
         throw std::invalid_argument(p);
     }
-    AbortPoll poll(aborted);
+    SparseTileAbortPoll poll(aborted);
     if (poll.stopped()) {
         return false;
     }

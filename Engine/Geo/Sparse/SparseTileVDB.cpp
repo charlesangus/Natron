@@ -364,38 +364,6 @@ buildGrid(std::size_t count,
     return grid;
 }
 
-void
-toFloats(float v,
-         float* out)
-{
-    out[0] = v;
-}
-
-void
-toFloats(double v,
-         float* out)
-{
-    out[0] = static_cast<float>(v);
-}
-
-void
-toFloats(const openvdb::Vec3f& v,
-         float* out)
-{
-    out[0] = v[0];
-    out[1] = v[1];
-    out[2] = v[2];
-}
-
-void
-toFloats(const openvdb::Vec3d& v,
-         float* out)
-{
-    out[0] = static_cast<float>(v[0]);
-    out[1] = static_cast<float>(v[1]);
-    out[2] = static_cast<float>(v[2]);
-}
-
 template <typename GridT>
 void
 activeIndexTiles(const GridT& grid,
@@ -459,46 +427,53 @@ importActiveIndexValues(SparseTileField& field,
         float* tile = dst + static_cast<std::size_t>(slot) * kSparseTileVoxels * width;
         for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
             if (leaf.isValueOn(n)) {
-                toFloats(leaf.getValue(n), tile + static_cast<std::size_t>(n) * width);
+                sparseTileValueToFloats(leaf.getValue(n), tile + static_cast<std::size_t>(n) * width);
             }
         } }, 2);
 
+    struct TileFill {
+        std::int32_t slot;
+        openvdb::CoordBBox box;
+        float value[3];
+    };
+    std::vector<TileFill> fills;
     auto it = grid.tree().cbeginValueOn();
     it.setMaxDepth(it.getLeafDepth() - 1);
     for (; it; ++it) {
-        float value[3] = { 0.f, 0.f, 0.f };
-        toFloats(*it, value);
-        const openvdb::CoordBBox box = it.getBoundingBox();
-        const SparseTileCoord lo = sparseTileOfVoxel(box.min().x(), box.min().y(), box.min().z());
-        const SparseTileCoord hi = sparseTileOfVoxel(box.max().x(), box.max().y(), box.max().z());
+        TileFill fill { -1, it.getBoundingBox(), { 0.f, 0.f, 0.f } };
+        sparseTileValueToFloats(*it, fill.value);
+        const SparseTileCoord lo = sparseTileOfVoxel(fill.box.min().x(), fill.box.min().y(), fill.box.min().z());
+        const SparseTileCoord hi = sparseTileOfVoxel(fill.box.max().x(), fill.box.max().y(), fill.box.max().z());
         for (std::int64_t tx = lo.x; tx <= hi.x; ++tx) {
             for (std::int64_t ty = lo.y; ty <= hi.y; ++ty) {
                 for (std::int64_t tz = lo.z; tz <= hi.z; ++tz) {
-                    const SparseTileCoord c { static_cast<std::int32_t>(tx), static_cast<std::int32_t>(ty), static_cast<std::int32_t>(tz) };
-                    const std::int32_t slot = topology.slotOf(c);
-                    if (slot < 0) {
-                        continue;
-                    }
-                    float* tile = dst + static_cast<std::size_t>(slot) * kSparseTileVoxels * width;
-                    const std::int64_t base[3] = { tx * kSparseTileDim, ty * kSparseTileDim, tz * kSparseTileDim };
-                    for (int x = 0; x < kSparseTileDim; ++x) {
-                        for (int y = 0; y < kSparseTileDim; ++y) {
-                            for (int z = 0; z < kSparseTileDim; ++z) {
-                                const openvdb::Coord ijk(static_cast<openvdb::Int32>(base[0] + x), static_cast<openvdb::Int32>(base[1] + y), static_cast<openvdb::Int32>(base[2] + z));
-                                if (!box.isInside(ijk)) {
-                                    continue;
-                                }
-                                float* voxel = tile + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z)) * width;
-                                for (std::size_t c3 = 0; c3 < width; ++c3) {
-                                    voxel[c3] = value[c3];
-                                }
-                            }
-                        }
+                    fill.slot = topology.slotOf({ static_cast<std::int32_t>(tx), static_cast<std::int32_t>(ty), static_cast<std::int32_t>(tz) });
+                    if (fill.slot >= 0) {
+                        fills.push_back(fill);
                     }
                 }
             }
         }
     }
+    geoParallelFor(fills.size(), [&](std::size_t f) {
+        const TileFill& fill = fills[f];
+        const SparseTileCoord c = topology.coordOf(fill.slot);
+        const openvdb::Coord origin(c.x << kSparseTileLog2, c.y << kSparseTileLog2, c.z << kSparseTileLog2);
+        const bool whole = fill.box.isInside(openvdb::CoordBBox(origin, origin.offsetBy(kSparseTileDim - 1)));
+        float* tile = dst + static_cast<std::size_t>(fill.slot) * kSparseTileVoxels * width;
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    if (!whole && !fill.box.isInside(origin.offsetBy(x, y, z))) {
+                        continue;
+                    }
+                    float* voxel = tile + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z)) * width;
+                    for (std::size_t c3 = 0; c3 < width; ++c3) {
+                        voxel[c3] = fill.value[c3];
+                    }
+                }
+            }
+        } }, 2);
 }
 
 float*
@@ -516,6 +491,38 @@ vectorDataOf(SparseTileField& field,
 }
 
 } // anonymous namespace
+
+void
+sparseTileValueToFloats(float v,
+                        float* out)
+{
+    out[0] = v;
+}
+
+void
+sparseTileValueToFloats(double v,
+                        float* out)
+{
+    out[0] = static_cast<float>(v);
+}
+
+void
+sparseTileValueToFloats(const openvdb::Vec3f& v,
+                        float* out)
+{
+    out[0] = v[0];
+    out[1] = v[1];
+    out[2] = v[2];
+}
+
+void
+sparseTileValueToFloats(const openvdb::Vec3d& v,
+                        float* out)
+{
+    out[0] = static_cast<float>(v[0]);
+    out[1] = static_cast<float>(v[1]);
+    out[2] = static_cast<float>(v[2]);
+}
 
 std::shared_ptr<openvdb::math::Transform>
 sparseTileFieldTransform(const SparseTileField& field)

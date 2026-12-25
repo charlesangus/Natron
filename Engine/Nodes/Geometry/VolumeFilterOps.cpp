@@ -165,38 +165,28 @@ struct ValueTraits;
 template <>
 struct ValueTraits<float> {
     static constexpr int kWidth = 1;
-    static void toFloats(float v, float* out) { out[0] = v; }
+    static void toFloats(float v, float* out) { sparseTileValueToFloats(v, out); }
     static float fromFloats(const float* v) { return v[0]; }
 };
 
 template <>
 struct ValueTraits<double> {
     static constexpr int kWidth = 1;
-    static void toFloats(double v, float* out) { out[0] = static_cast<float>(v); }
+    static void toFloats(double v, float* out) { sparseTileValueToFloats(v, out); }
     static double fromFloats(const float* v) { return double(v[0]); }
 };
 
 template <>
 struct ValueTraits<openvdb::Vec3f> {
     static constexpr int kWidth = 3;
-    static void toFloats(const openvdb::Vec3f& v, float* out)
-    {
-        out[0] = v[0];
-        out[1] = v[1];
-        out[2] = v[2];
-    }
+    static void toFloats(const openvdb::Vec3f& v, float* out) { sparseTileValueToFloats(v, out); }
     static openvdb::Vec3f fromFloats(const float* v) { return openvdb::Vec3f(v[0], v[1], v[2]); }
 };
 
 template <>
 struct ValueTraits<openvdb::Vec3d> {
     static constexpr int kWidth = 3;
-    static void toFloats(const openvdb::Vec3d& v, float* out)
-    {
-        out[0] = static_cast<float>(v[0]);
-        out[1] = static_cast<float>(v[1]);
-        out[2] = static_cast<float>(v[2]);
-    }
+    static void toFloats(const openvdb::Vec3d& v, float* out) { sparseTileValueToFloats(v, out); }
     static openvdb::Vec3d fromFloats(const float* v) { return openvdb::Vec3d(double(v[0]), double(v[1]), double(v[2])); }
 };
 
@@ -378,7 +368,13 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
     }
 
     const typename GridT::Ptr result = grid->deepCopy();
+    if (aborted && aborted()) {
+        return FilterOutcome::eAborted;
+    }
     result->tree().voxelizeActiveTiles(true);
+    if (aborted && aborted()) {
+        return FilterOutcome::eAborted;
+    }
     const bool grow = !sharpen;
     const SparseTileTopology& topology = field.topology();
     std::vector<LeafT*> leafOfSlot(field.tileCount(), nullptr);
@@ -395,7 +391,11 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
     // in the field until a leaf is made for them.
     std::vector<char> needsLeaf(field.tileCount(), 0);
     const openvdb::math::Transform& transform = grid->transform();
+    SparseTileAbortPoll poll(aborted);
     field.forEachTile([&](std::int32_t slot) {
+        if (poll.stopped()) {
+            return;
+        }
         const std::size_t at = static_cast<std::size_t>(slot);
         LeafT* leaf = leafOfSlot[at];
         float* tile = data + at * kSparseTileVoxels * width;
@@ -436,6 +436,9 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
             needsLeaf[at] = 1;
         }
     });
+    if (poll.stopped()) {
+        return FilterOutcome::eAborted;
+    }
 
     std::vector<std::int32_t> grown;
     for (std::size_t slot = 0; slot < needsLeaf.size(); ++slot) {
@@ -446,6 +449,9 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
         }
     }
     geoParallelFor(grown.size(), [&](std::size_t g) {
+        if (poll.stopped()) {
+            return;
+        }
         const std::size_t at = static_cast<std::size_t>(grown[g]);
         LeafT* leaf = leafOfSlot[at];
         const float* tile = data + at * kSparseTileVoxels * width;
@@ -455,6 +461,9 @@ filterGrid(const GeoVDBGridBaseConstPtr& base,
                 leaf->setValueOn(n, Traits::fromFloats(value));
             }
         } }, 2);
+    if (poll.stopped()) {
+        return FilterOutcome::eAborted;
+    }
 
     *out = result;
 
@@ -485,6 +494,15 @@ filterAnyGrid(const GeoVDBGridBaseConstPtr& grid,
     return filterGrid<openvdb::Vec3dGrid>(grid, params, sharpen, mask, aborted, runtime, fallback, out, error);
 }
 
+// Rebuilding a grid is not free of change: double grids round through float, so settings that
+// filter nothing leave every grid untouched.
+bool
+filtersNothing(const VolumeFilterParams& params,
+               const VolumeSharpenParams* sharpen)
+{
+    return (params.radius == 0.) || (params.iterations == 0) || (sharpen && (sharpen->amount == 0.));
+}
+
 } // anonymous namespace
 
 bool
@@ -502,11 +520,12 @@ VolumeFilterGpu
 volumeFilterChooseGpu(VolumeFilterUseGpuEnum mode,
                       const GeoDetail& detail,
                       const VolumeFilterParams& params,
+                      const VolumeSharpenParams* sharpen,
                       const std::function<bool()>& aborted,
                       VDBNotes* notes)
 {
     VolumeFilterGpu choice;
-    if ((mode == eVolumeFilterUseGpuOff) || (params.radius == 0.) || (params.iterations == 0)) {
+    if ((mode == eVolumeFilterUseGpuOff) || filtersNothing(params, sharpen)) {
         return choice;
     }
     bool wanted = false;
@@ -589,9 +608,7 @@ volumeFilterApply(GeoDetailBuilder& builder,
     if (params.useAlphaMask && !(params.minMaskCutoff < params.maxMaskCutoff)) {
         return vdbFail(error, "Min Mask Cutoff must be below Max Mask Cutoff.");
     }
-    // Rebuilding a grid is not free of change: double grids round through float, so settings that
-    // filter nothing leave every grid untouched.
-    if ((params.radius == 0.) || (params.iterations == 0) || (sharpen && (sharpen->amount == 0.))) {
+    if (filtersNothing(params, sharpen)) {
         return true;
     }
     const SparseTileAbortCheck& aborted = exec.aborted;
@@ -622,8 +639,7 @@ volumeFilterApply(GeoDetailBuilder& builder,
         if (activeVoxels == 0) {
             continue;
         }
-        const bool wantsGpu = exec.gpuAnySize || ((double)activeVoxels >= kGpuRegionMinPixels);
-        gpu::GpuRuntime* runtime = wantsGpu ? exec.runtime : nullptr;
+        gpu::GpuRuntime* runtime = volumeFilterGridWantsGpu(exec.useGpu, static_cast<std::size_t>(activeVoxels)) ? exec.runtime : nullptr;
         GeoVDBGridBaseConstPtr filtered;
         GpuFallback fallback;
         FilterOutcome outcome = FilterOutcome::eFailed;

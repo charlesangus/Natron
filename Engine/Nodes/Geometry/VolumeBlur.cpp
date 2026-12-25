@@ -116,9 +116,9 @@ VolumeBlur::renderGeometry(const GeoRenderActionArgs& args,
         try {
             VolumeFilterExec exec;
             exec.aborted = [this] { return aborted(); };
-            const VolumeFilterGpu held = volumeFilterChooseGpu(useGpu, detail.detail(), params, exec.aborted, &notes);
+            const VolumeFilterGpu held = volumeFilterChooseGpu(useGpu, detail.detail(), params, nullptr, exec.aborted, &notes);
             exec.runtime = held.runtime;
-            exec.gpuAnySize = (useGpu == eVolumeFilterUseGpuOn);
+            exec.useGpu = useGpu;
 
             return apply(detail, params, mask.get(), &notes, error, exec) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {

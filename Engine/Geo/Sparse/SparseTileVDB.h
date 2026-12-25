@@ -44,6 +44,8 @@ OPENVDB_USE_VERSION_NAMESPACE
 namespace OPENVDB_VERSION_NAME {
     namespace math {
         class Transform;
+        template <typename T>
+        class Vec3;
     }
 }
 }
@@ -126,6 +128,19 @@ bool sparseTileImportVelocity(SparseTileField& field,
 // active values are read, voxels and active tiles alike, so an inactive voxel reads as the field's
 // background whatever it holds. Values round to float. Both fail with @p error set for a null grid
 // or another value type.
+
+/**
+ * @brief A grid value as the field holds it: one float for a scalar, three for a vector, rounded to
+ * float. Shared by the import and by writers back into a grid, so both round alike.
+ **/
+void sparseTileValueToFloats(float v,
+                             float* out);
+void sparseTileValueToFloats(double v,
+                             float* out);
+void sparseTileValueToFloats(const openvdb::math::Vec3<float>& v,
+                             float* out);
+void sparseTileValueToFloats(const openvdb::math::Vec3<double>& v,
+                             float* out);
 
 /** @brief Appends, sorted and unique, the tiles that hold the grid's active values. */
 bool sparseTileActiveIndexTiles(const GeoVDBGridBaseConstPtr& grid,

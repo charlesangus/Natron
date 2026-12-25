@@ -29,7 +29,9 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <functional>
+#include <thread>
 #include <vector>
 
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -102,6 +104,39 @@ std::array<int, 3> sparseTileFilterReach(const SparseTileBlurSettings& settings)
  * passes and once per tile that thread filters, so it may read that thread's render state.
  **/
 typedef std::function<bool()> SparseTileAbortCheck;
+
+/**
+ * @brief Runs a SparseTileAbortCheck from parallel work. Pool threads may not see the render state
+ * the check reads, so only the thread that built the poll runs it, and the others stop on the flag
+ * it raises. The check must outlive the poll.
+ **/
+class SparseTileAbortPoll {
+public:
+    explicit SparseTileAbortPoll(const SparseTileAbortCheck& check)
+        : _check(check)
+        , _caller(std::this_thread::get_id())
+    {
+    }
+
+    bool stopped()
+    {
+        if (_stopped.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        if (_check && (std::this_thread::get_id() == _caller) && _check()) {
+            _stopped.store(true, std::memory_order_relaxed);
+
+            return true;
+        }
+
+        return false;
+    }
+
+private:
+    const SparseTileAbortCheck& _check;
+    const std::thread::id _caller;
+    std::atomic<bool> _stopped { false };
+};
 
 /**
  * @brief Blurs @p data, @p stride (1 or 3) interleaved floats per voxel of the scalar lattice

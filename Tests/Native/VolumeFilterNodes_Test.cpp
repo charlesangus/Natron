@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <iostream>
 #include <memory>
@@ -122,9 +123,9 @@ expectedDelta(const SparseTileBlurSettings& s,
     return out;
 }
 
-// Peak resident set size of this process in bytes, or 0 when /proc cannot be read.
+// A size line of /proc/self/status such as "VmHWM: %zu kB", in bytes, or 0 when it cannot be read.
 std::size_t
-peakResidentBytes()
+statusBytes(const char* format)
 {
     std::FILE* f = std::fopen("/proc/self/status", "r");
 
@@ -134,7 +135,7 @@ peakResidentBytes()
     char line[256];
     std::size_t kb = 0;
     while (std::fgets(line, sizeof(line), f)) {
-        if (std::sscanf(line, "VmHWM: %zu kB", &kb) == 1) {
+        if (std::sscanf(line, format, &kb) == 1) {
             break;
         }
     }
@@ -143,17 +144,31 @@ peakResidentBytes()
     return kb * 1024;
 }
 
-// Sets the peak resident set size back to the current one (Linux 4.0 and later). When it fails the
-// peak keeps what came before, so the growth measured over it can only be smaller than the real one.
-void
+std::size_t
+peakResidentBytes()
+{
+    return statusBytes("VmHWM: %zu kB");
+}
+
+std::size_t
+residentBytes()
+{
+    return statusBytes("VmRSS: %zu kB");
+}
+
+// Sets the peak resident set size back to the current one (Linux 4.0 and later); false when the
+// kernel refused the write.
+bool
 resetPeakResident()
 {
     std::FILE* f = std::fopen("/proc/self/clear_refs", "w");
 
-    if (f) {
-        std::fputs("5", f);
-        std::fclose(f);
+    if (!f) {
+        return false;
     }
+    const bool written = (std::fputs("5", f) >= 0);
+
+    return (std::fclose(f) == 0) && written;
 }
 
 float
@@ -292,7 +307,7 @@ expectGpuMatchesCpu(gpu::GpuRuntime& runtime,
     const GeoDetail cpu = filtered(input, params, sharpen, mask, VolumeFilterExec(), nullptr);
     VolumeFilterExec exec;
     exec.runtime = &runtime;
-    exec.gpuAnySize = anySize;
+    exec.useGpu = anySize ? eVolumeFilterUseGpuOn : eVolumeFilterUseGpuAuto;
     VDBNotes notes;
     const GeoDetail onGpu = filtered(input, params, sharpen, mask, exec, &notes);
     // A grid that fell back to the CPU leaves a note, and would match without testing the GPU.
@@ -634,15 +649,27 @@ TEST(VolumeFilterNodesTest, BlurPeakMemoryIsAboutOneCopy)
     params.radius = 1.;
     std::string error;
     GeoDetailBuilder b(input);
-    resetPeakResident();
+    ASSERT_TRUE(resetPeakResident()) << "/proc/self/clear_refs does not reset the peak resident size here";
+    const std::size_t resident = residentBytes();
     const std::size_t before = peakResidentBytes();
+    ASSERT_GT(resident, 0u) << "VmRSS is unreadable";
+    ASSERT_GT(before, 0u) << "VmHWM is unreadable";
+    // A peak left far above the resident size means the reset was ignored, and growth measured
+    // over it would hide what the filter allocates.
+    ASSERT_LE(before, resident + (gridBytes >> 4)) << "VmHWM " << (before >> 20) << " MB stayed above VmRSS " << (resident >> 20)
+                                                   << " MB after clear_refs, so the peak cannot be measured";
     ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
     const std::size_t peak = peakResidentBytes();
-    ASSERT_GT(before, 0u);
-    const double ratio = double(peak - before) / double(gridBytes);
-    std::cout << "[ peak     ] VolumeBlur peak growth " << ((peak - before) >> 20) << " MB over a " << (gridBytes >> 20)
+    ASSERT_GE(peak, before);
+    const std::size_t growth = peak - before;
+    const double ratio = double(growth) / double(gridBytes);
+    std::cout << "[ peak     ] VolumeBlur peak growth " << (growth >> 20) << " MB over a " << (gridBytes >> 20)
               << " MB grid, " << ratio << "x" << std::endl;
-    EXPECT_LE(ratio, 2.6);
+    RecordProperty("peak_growth_ratio", std::to_string(ratio));
+    // The tile field alone holds as many floats as the grid, so less growth than half the grid
+    // means the measurement missed the filter's allocations.
+    ASSERT_GE(growth, gridBytes / 2) << "measured growth " << (growth >> 20) << " MB is too small to be real";
+    EXPECT_LE(ratio, 2.6) << "peak growth ratio " << ratio;
 
     const GeoDetail out = b.finish();
     const openvdb::FloatGrid::ConstPtr blurred = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(out, "density"));
@@ -670,16 +697,30 @@ TEST(VolumeFilterNodesTest, CpuAbortReplacesNothing)
     EXPECT_EQ(findVDB(firstOut, "a"), GeoVDBGridBaseConstPtr(a));
     EXPECT_EQ(findVDB(firstOut, "c"), GeoVDBGridBaseConstPtr(c));
 
-    int calls = 0;
-    VolumeFilterExec midway;
-    midway.aborted = [&] { return ++calls > 2; };
-    GeoDetailBuilder second(input);
-    error.clear();
-    EXPECT_FALSE(VolumeBlur::apply(second, params, nullptr, nullptr, &error, midway));
-    EXPECT_EQ(error, "aborted");
-    const GeoDetail secondOut = second.finish();
-    EXPECT_EQ(findVDB(secondOut, "a"), GeoVDBGridBaseConstPtr(a));
-    EXPECT_EQ(findVDB(secondOut, "c"), GeoVDBGridBaseConstPtr(c));
+    // Every check up to the last, which comes after "a" was filtered and while "c" is, stops it.
+    bool finished = false;
+    int failures = 0;
+    for (int limit = 0; (limit < 100000) && !finished; ++limit) {
+        int calls = 0;
+        VolumeFilterExec midway;
+        midway.aborted = [&] { return ++calls > limit; };
+        GeoDetailBuilder second(input);
+        error.clear();
+        finished = VolumeBlur::apply(second, params, nullptr, nullptr, &error, midway);
+        const GeoDetail secondOut = second.finish();
+        if (finished) {
+            EXPECT_NE(findVDB(secondOut, "a"), GeoVDBGridBaseConstPtr(a)) << limit;
+            EXPECT_NE(findVDB(secondOut, "c"), GeoVDBGridBaseConstPtr(c)) << limit;
+            break;
+        }
+        ++failures;
+        EXPECT_EQ(error, "aborted") << limit;
+        EXPECT_EQ(findVDB(secondOut, "a"), GeoVDBGridBaseConstPtr(a)) << limit;
+        EXPECT_EQ(findVDB(secondOut, "c"), GeoVDBGridBaseConstPtr(c)) << limit;
+    }
+    EXPECT_TRUE(finished);
+    // The first two checks come before any grid, so more failures than that reached the grids.
+    EXPECT_GT(failures, 2);
 
     VolumeSharpenParams sharpen;
     sharpen.filter = params;
@@ -780,52 +821,99 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
     if (!createRuntime(rt)) {
         return;
     }
+    gpu::GpuRuntime& runtime = rt->runtime();
     const GeoVDBGridBaseConstPtr density = seamFloat();
     const GeoVDBGridBaseConstPtr vel = seamVector();
     const GeoDetail input = detailWith({ { "density", density }, { "vel", vel } });
     VolumeFilterParams params;
     params.radius = 2.;
     params.iterations = 2;
-
-    // The first two checks come before any grid; later ones land in the GPU recording, the submit
-    // and the second grid.
-    int abortedOnGpu = 0;
-    for (int limit = 0; limit < 24; ++limit) {
-        int calls = 0;
-        VolumeFilterExec exec;
-        exec.runtime = &rt->runtime();
-        exec.aborted = [&] { return ++calls > limit; };
-        GeoDetailBuilder b(input);
-        std::string error;
-        const bool ok = VolumeBlur::apply(b, params, nullptr, nullptr, &error, exec);
-        const GeoDetail out = b.finish();
-        if (ok) {
-            EXPECT_NE(findVDB(out, "density"), density) << limit;
-            EXPECT_NE(findVDB(out, "vel"), vel) << limit;
-            break;
-        }
-        EXPECT_EQ(error, "aborted") << limit;
-        EXPECT_EQ(findVDB(out, "density"), density) << limit;
-        EXPECT_EQ(findVDB(out, "vel"), vel) << limit;
-        if (limit >= 2) {
-            ++abortedOnGpu;
-        }
-    }
-    EXPECT_GT(abortedOnGpu, 0);
-
     VolumeSharpenParams sharpen;
     sharpen.filter = params;
-    int calls = 0;
-    VolumeFilterExec exec;
-    exec.runtime = &rt->runtime();
-    exec.aborted = [&] { return ++calls > 2; };
-    GeoDetailBuilder b(input);
-    std::string error;
-    EXPECT_FALSE(VolumeSharpen::apply(b, sharpen, nullptr, nullptr, &error, exec));
-    EXPECT_EQ(error, "aborted");
-    const GeoDetail out = b.finish();
-    EXPECT_EQ(findVDB(out, "density"), density);
-    EXPECT_EQ(findVDB(out, "vel"), vel);
+
+    // Filters with an abort check that stops at check limit + 1 (never when limit is negative).
+    // busy gets, per check, whether device buffers were live then; stoppedOnGpu whether they were
+    // when it stopped.
+    const auto run = [&](const VolumeSharpenParams* sharpening,
+                         int limit,
+                         VDBNotes* notes,
+                         std::vector<char>* busy,
+                         bool* stoppedOnGpu,
+                         std::string* error,
+                         GeoDetail* out) -> bool {
+        const std::uint64_t liveBefore = runtime.pool().stats().liveBytes;
+        int calls = 0;
+        VolumeFilterExec exec;
+        exec.runtime = &runtime;
+        exec.aborted = [&] {
+            const bool live = runtime.pool().stats().liveBytes > liveBefore;
+            if (busy) {
+                busy->push_back(live ? 1 : 0);
+            }
+            if ((limit >= 0) && (++calls > limit)) {
+                *stoppedOnGpu = live;
+
+                return true;
+            }
+
+            return false;
+        };
+        GeoDetailBuilder b(input);
+        const bool ok = sharpening ? VolumeSharpen::apply(b, *sharpening, nullptr, notes, error, exec)
+                                   : VolumeBlur::apply(b, params, nullptr, notes, error, exec);
+        *out = b.finish();
+        EXPECT_EQ(liveBefore, runtime.pool().stats().liveBytes) << "device buffers left behind, limit " << limit;
+
+        return ok;
+    };
+
+    const VolumeSharpenParams* const modes[] = { nullptr, &sharpen };
+    for (const VolumeSharpenParams* mode : modes) {
+        const std::string label = mode ? "sharpen" : "blur";
+        // A run never stopped shows which checks come while the GPU holds a grid; with no fallback
+        // note, both grids went to the GPU.
+        std::vector<char> busy;
+        VDBNotes notes;
+        bool unused = false;
+        std::string error;
+        GeoDetail out;
+        ASSERT_TRUE(run(mode, -1, &notes, &busy, &unused, &error, &out)) << label << ": " << error;
+        EXPECT_TRUE(notes.warnings.empty()) << label << ": " << (notes.warnings.empty() ? std::string() : notes.warnings.front());
+        EXPECT_TRUE(notes.info.empty()) << label << ": " << (notes.info.empty() ? std::string() : notes.info.front());
+        EXPECT_NE(findVDB(out, "density"), density) << label;
+        EXPECT_NE(findVDB(out, "vel"), vel) << label;
+
+        std::vector<int> onGpu;
+        for (std::size_t i = 0; i < busy.size(); ++i) {
+            if (busy[i]) {
+                onGpu.push_back(static_cast<int>(i));
+            }
+        }
+        ASSERT_FALSE(onGpu.empty()) << label << ": no abort check came while the GPU held a grid";
+        // Waiting on a submit polls an unknown number of times, so only a spread of them is tried.
+        std::vector<int> limits;
+        const std::size_t step = std::max<std::size_t>(1, onGpu.size() / 32);
+        for (std::size_t i = 0; i < onGpu.size(); i += step) {
+            limits.push_back(onGpu[i]);
+        }
+        limits.push_back(0);
+        limits.push_back(static_cast<int>(busy.size()) - 1);
+
+        int stoppedOnGpuCount = 0;
+        for (int limit : limits) {
+            bool stoppedOnGpu = false;
+            std::string abortError;
+            GeoDetail aborted;
+            EXPECT_FALSE(run(mode, limit, nullptr, nullptr, &stoppedOnGpu, &abortError, &aborted)) << label << " " << limit;
+            EXPECT_EQ(abortError, "aborted") << label << " " << limit;
+            EXPECT_EQ(findVDB(aborted, "density"), density) << label << " " << limit;
+            EXPECT_EQ(findVDB(aborted, "vel"), vel) << label << " " << limit;
+            if (stoppedOnGpu) {
+                ++stoppedOnGpuCount;
+            }
+        }
+        EXPECT_GT(stoppedOnGpuCount, 0) << label;
+    }
 #endif
 }
 
@@ -838,13 +926,13 @@ TEST(VolumeFilterNodesTest, UseGpuPicksGridsBySize)
 
     const GeoDetail input = detailWith({ { "density", seamFloat() } });
     VDBNotes notes;
-    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), std::function<bool()>(), &notes);
+    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), nullptr, std::function<bool()>(), &notes);
     EXPECT_TRUE(off.runtime == nullptr);
     EXPECT_TRUE(off.hold == nullptr);
     EXPECT_TRUE(notes.warnings.empty());
 
     const GeoDetail small = detailWith({ { "density", fog({ { openvdb::Coord(3, 4, 5), 2.f } }) } });
-    const VolumeFilterGpu autoSmall = volumeFilterChooseGpu(eVolumeFilterUseGpuAuto, small, VolumeFilterParams(), std::function<bool()>(), &notes);
+    const VolumeFilterGpu autoSmall = volumeFilterChooseGpu(eVolumeFilterUseGpuAuto, small, VolumeFilterParams(), nullptr, std::function<bool()>(), &notes);
     EXPECT_TRUE(autoSmall.runtime == nullptr);
     EXPECT_TRUE(notes.warnings.empty());
 }
@@ -901,13 +989,21 @@ TEST_F(VolumeFilterNodeTest, UseGpuDefaultsToAutoAndOffKeepsTheCpu)
 
     const GeoDetail input = detailWith({ { "density", seamFloat() } });
     VDBNotes offNotes;
-    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), std::function<bool()>(), &offNotes);
+    const VolumeFilterGpu off = volumeFilterChooseGpu(eVolumeFilterUseGpuOff, input, VolumeFilterParams(), nullptr, std::function<bool()>(), &offNotes);
     EXPECT_TRUE(off.runtime == nullptr);
     EXPECT_TRUE(offNotes.warnings.empty());
 
     // On either holds a runtime or says why the CPU filters instead.
     VDBNotes onNotes;
-    const VolumeFilterGpu on = volumeFilterChooseGpu(eVolumeFilterUseGpuOn, input, VolumeFilterParams(), std::function<bool()>(), &onNotes);
+    const VolumeFilterGpu on = volumeFilterChooseGpu(eVolumeFilterUseGpuOn, input, VolumeFilterParams(), nullptr, std::function<bool()>(), &onNotes);
     EXPECT_TRUE((on.runtime != nullptr) || !onNotes.warnings.empty());
     EXPECT_EQ(on.runtime != nullptr, on.hold != nullptr);
+
+    VolumeSharpenParams still;
+    still.amount = 0.;
+    VDBNotes stillNotes;
+    const VolumeFilterGpu none = volumeFilterChooseGpu(eVolumeFilterUseGpuOn, input, still.filter, &still, std::function<bool()>(), &stillNotes);
+    EXPECT_TRUE(none.runtime == nullptr);
+    EXPECT_TRUE(none.hold == nullptr);
+    EXPECT_TRUE(stillNotes.warnings.empty());
 }

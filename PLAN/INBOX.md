@@ -265,3 +265,11 @@ F52 - Geometry Groups And Cleanup ship gate (run 51695440665, 3e8a8589d5, main m
 - **from:** natron-executor-6
 
 M294 - ZDefocus Engine Revisit gate25 (run 51695666510, ef6674a90f, main merged), `--record-goldens` step: `USDRenderMoonRayMtlxSurfacesTest.GoldenGltfRendersAtDefaultsAndPerLobe` failed (trace Tests/Scene/USDRenderMoonRayMtlx_Test.cpp:747 MoonRayMtlxGltfGlass, an `Expected: true` check). The normal ctest run passed 1740/1740, including this test, so it fails only in golden-recording mode. Not ZDefocus code. The same recording also rewrote 87 USDRender goldens (discarded).
+
+### 2026-12-25 — test-failure: M294 VM run 3 (4K abort batching, traced timeout)
+
+- **type:** test-failure
+- **refs:** M294
+- **from:** natron-executor-6
+
+VM run 3 (RTX 3060, 19 cores, gate25 build ef6674a90f; .local/vast/runs/cloud-gpu-20261225T044936Z): `NativeZDefocusGpuTest.FourKWide22AbortStopsBeforeTheNextSlice` failed at NativeZDefocusGpu_Test.cpp:1238 (largestBatchWork 20300083200 vs bound 268435456: a command buffer held a whole gather). FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu passed in 35 s (was a 60 s hang). 4K traced-lens bench timed out at 900 s with no frame on both GPU and CPU. Thin-lens 4K: branch GPU 4.2 s vs main 7.1 s, CPU 7.2 s vs 11.9 s.

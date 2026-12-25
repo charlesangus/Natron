@@ -36,8 +36,12 @@ try:
 
     from guitest import check, finish, plugin_problem, require, run, section, shot, viewer_up, widgets_of
 
-    def visible_one(class_name):
-        found = [w for w in widgets_of(class_name) if w.isVisible()]
+    def visible_one(key):
+        """A visible widget of a class, or of the object name after "#" for classes without a meta-object of their own."""
+        if key.startswith("#"):
+            found = [w for w in QApplication.allWidgets() if w.objectName() == key[1:] and w.isVisible()]
+        else:
+            found = [w for w in widgets_of(key) if w.isVisible()]
         return found[0] if found else None
 
     def overflow_button(bar):
@@ -98,13 +102,13 @@ try:
             viewer = app.createNode("Viewer")
         require(viewer is not None, "a Viewer exists")
         require(viewer.connectInput(0, sphere), "connect the Viewer to the GeoPrimitive")
-        ok = yield ("until", lambda: viewer_up() and visible_one("SceneDisplayBar") is not None, STARTUP_TIMEOUT_S)
+        ok = yield ("until", lambda: viewer_up() and visible_one("#sceneDisplayBar") is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer and its display bar are up")
         yield ("sleep", SETTLE_MS)
 
         def parts():
             tab = visible_one("ViewerTab")
-            return tab, visible_one("SceneDisplayBar"), visible_one("SceneToolBar")
+            return tab, visible_one("#sceneDisplayBar"), visible_one("#sceneToolBar")
 
         section("default layout")
         tab, display, tools = parts()

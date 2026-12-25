@@ -34,11 +34,11 @@ PROPERTIES_RATIO = (0.30, 0.40)
 HALF_RATIO = (0.45, 0.55)
 
 PANELS = (
-    ("properties", "PropertiesBinWrapper"),
+    ("properties", "#propertiesBinWrapper"),
     ("sceneGraph", "SceneGraphPanel"),
     ("geometrySpreadsheet", "GeoSpreadsheetPanel"),
     ("curveEditor", "CurveEditor"),
-    ("dopeSheetEditor", "DopeSheetEditor"),
+    ("dopeSheetEditor", "#dopeSheetEditor"),
     ("scriptEditor", "ScriptEditor"),
     ("progress", "ProgressPanel"),
     ("assetGallery", "AssetGalleryPanel"),
@@ -103,12 +103,18 @@ try:
         found = [w for w in pane.findChildren(QWidget) if class_name(w) == "TabWidgetHeader"]
         return found[0] if found else None
 
+    def widgets_matching(key):
+        """Widgets of a class, or of the object name after "#" for classes without a meta-object of their own."""
+        if key.startswith("#"):
+            return [w for w in QApplication.allWidgets() if w.objectName() == key[1:]]
+        return widgets_of(key)
+
     def panel_in(pane, cls):
-        found = [w for w in widgets_of(cls) if w.isVisible() and pane.isAncestorOf(w)]
+        found = [w for w in widgets_matching(cls) if w.isVisible() and pane.isAncestorOf(w)]
         return found[0] if found else None
 
     def visible_one(cls):
-        found = [w for w in widgets_of(cls) if w.isVisible()]
+        found = [w for w in widgets_matching(cls) if w.isVisible()]
         return found[0] if found else None
 
     def policy_bits(policy):
@@ -162,7 +168,7 @@ try:
         check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
 
     def steps():
-        ok = yield ("until", lambda: viewer_up() and visible_one("PropertiesBinWrapper") is not None, STARTUP_TIMEOUT_S)
+        ok = yield ("until", lambda: viewer_up() and visible_one("#propertiesBinWrapper") is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer and the properties bin are up")
         yield ("sleep", SETTLE_MS)
 
@@ -176,7 +182,7 @@ try:
             check(not shown, "the header of pane %s shows no tab scroll buttons" % pane.objectName())
         window = QApplication.activeWindow() or visible_one("ViewerTab").window()
         report("NOTE window %dx%d" % (window.width(), window.height()))
-        props = visible_one("PropertiesBinWrapper")
+        props = visible_one("#propertiesBinWrapper")
         graph = visible_one("NodeGraph")
         viewer = visible_one("ViewerTab")
         require(props is not None and graph is not None and viewer is not None,

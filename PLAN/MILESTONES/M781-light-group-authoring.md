@@ -40,12 +40,12 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 
 ## Phase 781.2: Authoring
 
-- [ ] M781.P2.T1 — Light Group knob on USDLight
+- [x] M781.P2.T1 — Light Group knob on USDLight
   - files: `Engine/Nodes/Scene/USDLight.{h,cpp}`, `Tests/Scene/USDLight_Test.cpp`
   - approach: A `lightGroup` string knob ("Light Group") after the common inputs, on every type, authoring `inputs:lightgroup` and `inputs:cycles:lightgroup` when non-empty, plus the MoonRay attribute from P1.T1 if it differs. Write them through one function, which M1051 - Lights Through Integrations later moves into the renderers' integrations. Not animatable.
   - verify: ctest USDLight: empty authors nothing; a name authors the attribute(s); a Cycles render with two grouped lights gives two `cycles:lightgroup:*` layers that sum to the beauty's direct light.
   - size: M
-- [ ] M781.P2.T2 — Stage light groups in the USDRenderSettings AOV checklist
+- [x] M781.P2.T2 — Stage light groups in the USDRenderSettings AOV checklist
   - files: `Engine/Nodes/Scene/USDRenderSettings.{h,cpp}`, `Engine/Nodes/Scene/docs/USDRenderSettings.md`, `Tests/Scene/USDRenderSettings_Test.cpp` (or the existing render settings test)
   - approach: Find where M256 fills the per-renderer AOV checklist. Add a "Light Groups" sub-list per renderer, filled from the distinct group attributes on the input stage's lights (and geometry primvars), listed off the UI thread with a generation counter as other stage listings do. Ticking one authors a RenderVar: Cycles `cycles:lightgroup:<g>`, Utility `lightgroup:<g>`, MoonRay the LPE from P1.T1. A ticked group missing from the stage stays listed, marked missing.
   - verify: ctest: two groups on the input list per renderer; ticking authors the right RenderVar per renderer; a removed group stays ticked and marked missing.

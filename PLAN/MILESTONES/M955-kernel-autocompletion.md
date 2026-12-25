@@ -43,7 +43,7 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
   - verify: gtest table of (text with cursor marker, expected kind of site, expected first candidates): `rem|` → `removepoint`; `v@C|` → `Cd`; `ch("a|` → `amp`; `// rem|` → none; `@opinput1_|` → second-input attributes.
   - size: M
 
-- [ ] M955.P2.T2 — Completion popup in KernelCodeEdit
+- [x] M955.P2.T2 — Completion popup in KernelCodeEdit (74d07be596)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`
   - approach: a `QCompleter` over a model fed by `KernelCompletion`, popup styled like the expression dialog's completer (`Gui/EditExpressionDialog.cpp`), auto-trigger rules from Scope In, Ctrl+Space, Tab/Enter accept with the insert rules, Esc close; works identically in the pop-out window.
   - verify: `Tests/gui/m955_kernel_completion.py` (new): in a GeoWrangle on cooked input with `Cd`, type `rem`, check the popup's first row and accept it (text becomes `removepoint(`); type `v@` and check `Cd` is offered; type `ch("` after creating parameter `amp` and check `amp`. Screenshot of each popup.
@@ -57,3 +57,4 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
 
 - 2026-12-24 — Claim-time overlap: P1.T1 takes the `Engine/Kernel/KernelDiagnostics.h` option, not `Engine/EffectInstance.h`, because M492 - Image-Driven Warp Providers is editing `EffectInstance.h`. `Gui/CMakeLists.txt` globs its sources, so it needs no edit. The VolumeWrangle overlap with M825 - Icons For Remaining Native Nodes is a single `.icon` line.
 - 2026-12-24 — P1.T1: both queries are virtuals on `KernelSourceDiagnoser`, the pointer `KernelCodeEdit` already holds. GeoWrangle and ParticleWrangle record inputs 0 and 1 across all four classes, even when the compile fails. VolumeWrangle input 0 is the union of the last cook's grids, and input 1 the default selection's grids. The Code node reports its declared inputs then outputs on input 0.
+- 2026-12-24 — P2.T2: the popup is a non-focusing tool-tip `QTreeWidget` (`kernelCompletionPopup`), modelled on `CompleterLineEdit`. The expression dialog includes `QCompleter` but never uses it. Each editor, inline and pop-out, owns its own popup. Ctrl+Space and the popup keys are claimed through `ShortcutOverride`. An accepted function inserts `name(` without a closing paren, ready for M956 signature help.

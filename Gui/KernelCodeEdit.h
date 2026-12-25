@@ -273,6 +273,7 @@ Q_SIGNALS:
 
 protected:
     virtual bool event(QEvent* e) OVERRIDE FINAL;
+    virtual bool eventFilter(QObject* watched, QEvent* e) OVERRIDE FINAL;
     virtual void changeEvent(QEvent* e) OVERRIDE FINAL;
     virtual void resizeEvent(QResizeEvent* e) OVERRIDE FINAL;
     virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;

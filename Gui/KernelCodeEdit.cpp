@@ -317,6 +317,20 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     _completionPopup->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     _completionPopup->setTextElideMode(Qt::ElideRight);
     _completionPopup->header()->setStretchLastSection(true);
+    const auto followAnchor = [this]() {
+        if (!_completionPopup->isVisible()) {
+            return;
+        }
+        QTextCursor anchor = textCursor();
+        anchor.setPosition(qBound(0, _completionBegin, document()->characterCount() - 1));
+        if (viewport()->rect().contains(cursorRect(anchor).bottomLeft())) {
+            placeCompletionPopup();
+        } else {
+            hideCompletion();
+        }
+    };
+    QObject::connect(verticalScrollBar(), &QScrollBar::valueChanged, this, followAnchor);
+    QObject::connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, followAnchor);
     QObject::connect(_completionPopup, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
         _completionPopup->setCurrentItem(item);
         acceptCompletion();
@@ -607,8 +621,9 @@ KernelCodeEdit::event(QEvent* e)
     if (e->type() == QEvent::ShortcutOverride) {
         const QKeyEvent* key = static_cast<QKeyEvent*>(e);
         const bool completionKey = (modCASIsControl(key) && key->key() == Qt::Key_Space)
-            || (_completionPopup->isVisible() && key->modifiers() == Qt::NoModifier
+            || (_completionPopup->isVisible() && (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier
                 && (key->key() == Qt::Key_Escape || key->key() == Qt::Key_Tab
+                    || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter
                     || key->key() == Qt::Key_Up || key->key() == Qt::Key_Down
                     || key->key() == Qt::Key_PageUp || key->key() == Qt::Key_PageDown));
         if (completionKey || isFindKey(key)) {
@@ -619,6 +634,18 @@ KernelCodeEdit::event(QEvent* e)
     }
 
     return LineNumberedPlainTextEdit::event(e);
+}
+
+bool
+KernelCodeEdit::eventFilter(QObject* watched,
+                            QEvent* e)
+{
+    // The popup is its own top-level window, so moving the editor's window leaves it behind.
+    if (watched == window() && _completionPopup->isVisible() && (e->type() == QEvent::Move || e->type() == QEvent::Resize)) {
+        hideCompletion();
+    }
+
+    return LineNumberedPlainTextEdit::eventFilter(watched, e);
 }
 
 bool
@@ -1451,6 +1478,7 @@ KernelCodeEdit::requestCompletion(bool explicitRequest)
     _completionPopup->setFixedSize(total + frame + scrollBar, rows * rowHeight + frame);
     _completionPopup->setUpdatesEnabled(true);
     placeCompletionPopup();
+    window()->installEventFilter(this);
     _completionPopup->show();
     _completionPopup->raise();
 }

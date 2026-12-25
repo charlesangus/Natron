@@ -86,6 +86,9 @@ GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
                                              double time,
                                              ViewIdx view);
 
+/** @brief The script names of the user parameters ch functions can read, without evaluating any of them. */
+std::vector<std::string> geoWrangleParameterNames(const KnobHolder& holder);
+
 /** @brief The name, kernel type and class of each attribute detail holds that a kernel can read. */
 std::vector<KernelInputAttribute> geoDetailInputAttributes(const GeoDetail& detail);
 
@@ -211,6 +214,13 @@ public:
 protected:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
 
+    /** @brief Replaces the recorded input attribute names and types with those of first and second (null for none). */
+    void recordInputAttributes(const GeoDetail* first,
+                               const GeoDetail* second) const;
+
+    /** @brief Replaces only the first input's recorded attributes, for a cook that never sees the second. */
+    void recordFirstInputAttributes(const GeoDetail& first) const;
+
     /** @brief The snippet a new node starts with. */
     virtual std::string defaultSnippet() const
     {
@@ -275,7 +285,7 @@ private:
 
     // Names and types of the inputs of the last cook, never the geometry.
     mutable std::mutex _inputAttributesLock;
-    std::array<std::vector<KernelInputAttribute>, 2> _inputAttributes;
+    mutable std::array<std::vector<KernelInputAttribute>, 2> _inputAttributes;
 
     GeoWrangleCookError _cookError;
 };

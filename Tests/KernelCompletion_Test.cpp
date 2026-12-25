@@ -143,7 +143,8 @@ const Case kCases[] = {
     { "s = \"rem|", false, KernelCompletionSite::eString, {} },
     { "s = \"rem|", true, KernelCompletionSite::eString, { "removepoint" } },
     { "foo(\"a|", false, KernelCompletionSite::eString, {} },
-    { "@opinput1_|", false, KernelCompletionSite::eSecondInputAttribute, { "mass", "tag" } },
+    { "@opinput1_|", false, KernelCompletionSite::eSecondInputAttribute, { "Cd", "mass", "N", "P", "tag" } },
+    { "@opinput1_P|", false, KernelCompletionSite::eSecondInputAttribute, { "P" } },
     { "f@opinput1_ma|", false, KernelCompletionSite::eSecondInputAttribute, { "mass" } },
     { "v.rem|", false, KernelCompletionSite::eNone, {} },
 };

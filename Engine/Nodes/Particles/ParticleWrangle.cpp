@@ -25,6 +25,8 @@
 
 #include "ParticleWrangle.h"
 
+#include "Engine/Geo/ParticleGpuState.h"
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -111,6 +113,9 @@ ParticleWrangle::recordGpuForm(ParticleGpuState& state,
                                bool byPassCache,
                                std::string* error) const
 {
+    // Only the particles are described here: the Second input is evaluated inside the form, and its last CPU table stays.
+    recordFirstInputAttributes(state.source());
+
     return _gpuForm.recordGpuForm(state, context, time, view, byPassCache, error);
 }
 

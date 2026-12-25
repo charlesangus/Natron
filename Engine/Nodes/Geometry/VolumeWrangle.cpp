@@ -342,12 +342,7 @@ VolumeWrangle::kernelInputAttributes(int input) const
 std::vector<std::string>
 VolumeWrangle::kernelParameterNames() const
 {
-    std::vector<std::string> names;
-    for (const auto& entry : geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0))) {
-        names.push_back(entry.first);
-    }
-
-    return names;
+    return geoWrangleParameterNames(*this);
 }
 
 Route

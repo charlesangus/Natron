@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <unordered_set>
 #include <utility>
 
 NATRON_NAMESPACE_ENTER
@@ -54,7 +55,6 @@ struct LexicalState {
     std::size_t stringBegin = 0;
 };
 
-// The lexical state at cursor, found by scanning from the start of the text.
 LexicalState
 scanState(const std::string& text, std::size_t cursor)
 {
@@ -111,7 +111,6 @@ isParameterReader(const std::string& name)
     return false;
 }
 
-// True when the string opened at quoteBegin is the first argument of a ch* call.
 bool
 isFirstChArgument(const std::string& text, std::size_t quoteBegin)
 {
@@ -179,7 +178,6 @@ signatureOf(const KernelCatalogueFunction& fn, const KernelCatalogueOverload& o)
     return s + ")";
 }
 
-// Fills the candidates whose name matches prefix, prefix matches before substring matches.
 class Ranker {
 public:
     explicit Ranker(const std::string& prefix)
@@ -200,12 +198,14 @@ public:
         if (at == std::string::npos) {
             return;
         }
-        for (const Entry& e : _entries) {
-            // The same name on several attribute classes stays as separate rows so each class shows.
-            if (e.candidate.name == candidate.name && e.candidate.kind == candidate.kind
-                && e.candidate.detail == candidate.detail) {
-                return;
-            }
+        // The same name on several attribute classes stays as separate rows so each class shows.
+        std::string key = candidate.name;
+        key += '\0';
+        key += char(candidate.kind);
+        key += '\0';
+        key += candidate.detail;
+        if (!_seen.insert(std::move(key)).second) {
+            return;
         }
         _entries.push_back({ std::move(candidate), std::move(name), at != 0 });
     }
@@ -235,6 +235,7 @@ private:
 
     std::string _prefix;
     std::vector<Entry> _entries;
+    std::unordered_set<std::string> _seen;
 };
 
 KernelCompletionCandidate
@@ -299,14 +300,14 @@ addInputAttributes(Ranker& ranker, const std::vector<KernelInputAttribute>& attr
 }
 
 void
-addAttributes(Ranker& ranker, const KernelCompletionSources& s)
+addAttributes(Ranker& ranker, const KernelCompletionSources& s, const std::vector<KernelInputAttribute>& input)
 {
     // The input's own entries come first so that a name it shares with a standard
     // attribute keeps the class the input reports.
-    addInputAttributes(ranker, s.input0);
+    addInputAttributes(ranker, input);
     if (s.catalogue) {
         for (const KernelCatalogueAttribute& a : s.catalogue->attributes()) {
-            const bool shadowed = std::any_of(s.input0.begin(), s.input0.end(), [&](const KernelInputAttribute& in) {
+            const bool shadowed = std::any_of(input.begin(), input.end(), [&](const KernelInputAttribute& in) {
                 return in.name == a.name && in.attributeClass != KernelAttributeClass::eVariable;
             });
             if (shadowed) {
@@ -382,7 +383,7 @@ kernelComplete(const std::string& text,
             result.prefixBegin = wordBegin + prefixLen;
             result.prefixEnd = cursor;
             Ranker ranker(text.substr(result.prefixBegin, cursor - result.prefixBegin));
-            addInputAttributes(ranker, sources.input1);
+            addAttributes(ranker, sources, sources.input1);
             result.candidates = ranker.take();
             return result;
         }
@@ -390,7 +391,7 @@ kernelComplete(const std::string& text,
         result.prefixBegin = wordBegin;
         result.prefixEnd = cursor;
         Ranker ranker(word);
-        addAttributes(ranker, sources);
+        addAttributes(ranker, sources, sources.input0);
         result.candidates = ranker.take();
         return result;
     }

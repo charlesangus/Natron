@@ -281,6 +281,24 @@ geoWrangleReadParameters(const KnobHolder& holder,
     return parameters;
 }
 
+std::vector<std::string>
+geoWrangleParameterNames(const KnobHolder& holder)
+{
+    std::vector<std::string> names;
+    for (const KnobIPtr& knob : holder.getKnobs_mt_safe()) {
+        if (!knob || !knob->isUserKnob()) {
+            continue;
+        }
+        const KnobI* raw = knob.get();
+        if (dynamic_cast<const KnobParametric*>(raw) || dynamic_cast<const KnobDoubleBase*>(raw) || dynamic_cast<const KnobInt*>(raw)
+            || dynamic_cast<const KnobChoice*>(raw) || dynamic_cast<const KnobBool*>(raw) || dynamic_cast<const KnobString*>(raw)) {
+            names.push_back(knob->getName());
+        }
+    }
+
+    return names;
+}
+
 GeoWrangle::GeoWrangle(NodePtr node)
     : NativeEffectBase(node)
     , _cookError(this, [this]() { return captureCompile(); })
@@ -521,12 +539,7 @@ GeoWrangle::kernelInputAttributes(int input) const
 std::vector<std::string>
 GeoWrangle::kernelParameterNames() const
 {
-    std::vector<std::string> names;
-    for (const auto& entry : geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0))) {
-        names.push_back(entry.first);
-    }
-
-    return names;
+    return geoWrangleParameterNames(*this);
 }
 
 Route
@@ -537,6 +550,8 @@ GeoWrangle::route(double time,
     if (snippet && !isBlank(snippet->getValue())) {
         return Route::none();
     }
+    // The pass-through does not cook, so an older input's table would otherwise outlive it.
+    recordInputAttributes(nullptr, nullptr);
     // renderGeometry(), which clears a compile error once the snippet compiles, does not run.
     _cookError.forget();
     clearPersistentMessage(false);
@@ -576,18 +591,8 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     const GeoAttribClassEnum cls = setup.runOver;
     const GeoDetailConstPtr source = args.getInputDetail(0);
     const GeoDetailConstPtr second = args.getInputDetail(1);
-    {
-        // Recorded before the compile check so completion still sees the input while the snippet is broken.
-        std::array<std::vector<KernelInputAttribute>, 2> table;
-        if (source) {
-            table[0] = geoDetailInputAttributes(*source);
-        }
-        if (second) {
-            table[1] = geoDetailInputAttributes(*second);
-        }
-        std::lock_guard<std::mutex> lock(_inputAttributesLock);
-        _inputAttributes = std::move(table);
-    }
+    // Recorded before the compile check so completion still sees the input while the snippet is broken.
+    recordInputAttributes(source.get(), second.get());
     if (!compiled->program) {
         const std::string message = setup.compileError;
         _cookError.post(message, true, getContextFreeRenderHash());
@@ -623,6 +628,29 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = outcome.detail;
 
     return eStatusOK;
+}
+
+void
+GeoWrangle::recordFirstInputAttributes(const GeoDetail& first) const
+{
+    std::vector<KernelInputAttribute> table = geoDetailInputAttributes(first);
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes[0] = std::move(table);
+}
+
+void
+GeoWrangle::recordInputAttributes(const GeoDetail* first,
+                                  const GeoDetail* second) const
+{
+    std::array<std::vector<KernelInputAttribute>, 2> table;
+    if (first) {
+        table[0] = geoDetailInputAttributes(*first);
+    }
+    if (second) {
+        table[1] = geoDetailInputAttributes(*second);
+    }
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes = std::move(table);
 }
 
 GeoWrangleCookError::Compile

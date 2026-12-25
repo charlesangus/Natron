@@ -82,6 +82,7 @@
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ScaleSliderQWidget.h"
 #include "Gui/SceneBreadcrumbBar.h"
 #include "Gui/SceneDisplayBar.h"
@@ -523,9 +524,11 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     /*1st row of buttons*/
 
-    _imp->firstSettingsRow = new QWidget(this);
-    _imp->firstRowLayout = new QHBoxLayout(_imp->firstSettingsRow);
-    _imp->firstSettingsRow->setLayout(_imp->firstRowLayout);
+    // The settings rows and the player row keep their controls' sizes and are cut off at the
+    // tab's edge, so their widths never set how narrow the viewer pane can be.
+    ClippingRow* firstRow = new ClippingRow(this);
+    _imp->firstSettingsRow = firstRow;
+    _imp->firstRowLayout = new QHBoxLayout(firstRow->content());
     _imp->firstRowLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
                                              TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
     _imp->firstRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
@@ -823,9 +826,9 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->firstRowLayout->addStretch();
 
     /*2nd row of buttons*/
-    _imp->secondSettingsRow = new QWidget(this);
-    _imp->secondRowLayout = new QHBoxLayout(_imp->secondSettingsRow);
-    _imp->secondSettingsRow->setLayout(_imp->secondRowLayout);
+    ClippingRow* secondRow = new ClippingRow(this);
+    _imp->secondSettingsRow = secondRow;
+    _imp->secondRowLayout = new QHBoxLayout(secondRow->content());
     _imp->secondRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     _imp->secondRowLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
                                               TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
@@ -1089,11 +1092,11 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     /*=============================================*/
 
     /*Player buttons*/
-    _imp->playerButtonsContainer = new QWidget(this);
-    _imp->playerLayout = new QHBoxLayout(_imp->playerButtonsContainer);
+    ClippingRow* playerRow = new ClippingRow(this);
+    _imp->playerButtonsContainer = playerRow;
+    _imp->playerLayout = new QHBoxLayout(playerRow->content());
     _imp->playerLayout->setSpacing(0);
     _imp->playerLayout->setContentsMargins(0, 0, 0, 0);
-    _imp->playerButtonsContainer->setLayout(_imp->playerLayout);
 
     _imp->currentFrameBox = new SpinBox(_imp->playerButtonsContainer, SpinBox::eSpinBoxTypeInt);
     _imp->currentFrameBox->setValue(0);

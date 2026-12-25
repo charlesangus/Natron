@@ -208,6 +208,12 @@ OverflowBar::addWidget(QWidget* widget,
     entry.widget = widget;
     entry.action = standIn;
     entry.fixedInPlace = !standIn;
+    if (standIn) {
+        QObject::connect(standIn, &QAction::changed, this, [this]() {
+            updateGeometry();
+            relayout();
+        });
+    }
     appendEntry(entry);
 }
 
@@ -306,7 +312,7 @@ OverflowBar::isPresent(const Entry& entry) const
     if (!entry.widget) {
         return false;
     }
-    if (entry.kind == eEntryKindButton && entry.action) {
+    if ((entry.kind == eEntryKindButton || entry.kind == eEntryKindWidget) && entry.action) {
         return entry.action->isVisible();
     }
 
@@ -582,6 +588,61 @@ OverflowBar::rebuildMenu()
         _overflowMenu->removeAction(listed.back());
         delete listed.back();
     }
+}
+
+ClippingRow::ClippingRow(QWidget* parent)
+    : QWidget(parent)
+    , _content(0)
+{
+    _content = new QWidget(this);
+}
+
+ClippingRow::~ClippingRow()
+{
+}
+
+QWidget*
+ClippingRow::content() const
+{
+    return _content;
+}
+
+QSize
+ClippingRow::sizeHint() const
+{
+    return _content->sizeHint().expandedTo(_content->minimumSizeHint());
+}
+
+QSize
+ClippingRow::minimumSizeHint() const
+{
+    return QSize(0, std::max(0, _content->minimumSizeHint().height()));
+}
+
+void
+ClippingRow::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    placeContent();
+}
+
+bool
+ClippingRow::event(QEvent* e)
+{
+    // Without a QLayout, the content asks for a new size through this event.
+    if (e->type() == QEvent::LayoutRequest) {
+        updateGeometry();
+        placeContent();
+    }
+
+    return QWidget::event(e);
+}
+
+void
+ClippingRow::placeContent()
+{
+    const QSize minimum = _content->minimumSizeHint();
+    _content->setGeometry(0, 0, std::max(width(), minimum.width()), std::max(height(), minimum.height()));
 }
 
 NATRON_NAMESPACE_EXIT

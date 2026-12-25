@@ -30,6 +30,7 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QToolButton>
+#include <QWidgetAction>
 
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
@@ -38,22 +39,102 @@
 #include "Gui/Button.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/Label.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+
+// The Max Samples box as the overflow menu shows it: a box of its own that edits the bar's box.
+class MaxSamplesStandIn
+    : public QWidgetAction {
+public:
+    MaxSamplesStandIn(SpinBox* box,
+                      const QString& label,
+                      QObject* parent)
+        : QWidgetAction(parent)
+        , _box(box)
+    {
+        setText(label);
+    }
+
+protected:
+    QWidget* createWidget(QWidget* parent) override
+    {
+        QWidget* row = new QWidget(parent);
+        QHBoxLayout* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1), TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1));
+        layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+        layout->addWidget(new Label(text(), row));
+        SpinBox* copy = new SpinBox(row, SpinBox::eSpinBoxTypeInt);
+        copy->setMinimum(0);
+        if (_box) {
+            copy->setValue(_box->value());
+            copy->setMinimumWidth(_box->minimumWidth());
+            copy->setToolTip(_box->toolTip());
+        }
+        layout->addWidget(copy);
+        QPointer<SpinBox> box(_box);
+        QObject::connect(copy, &SpinBox::valueChanged, row, [box](double value) {
+            if (box) {
+                box->setValue(value);
+                // setValue() is silent, and the viewer applies an edit only on the box's signal.
+                Q_EMIT box->valueChanged(value);
+            }
+        });
+
+        return row;
+    }
+
+private:
+    QPointer<SpinBox> _box;
+};
+
+// A plain menu entry standing in for a checkable text button: it shows the button's state and clicks it.
+QWidgetAction*
+makeButtonStandIn(Button* button,
+                  QObject* parent)
+{
+    QWidgetAction* item = new QWidgetAction(parent);
+    item->setText(button->text());
+    item->setToolTip(button->toolTip());
+    item->setCheckable(true);
+    QPointer<Button> target(button);
+    QObject::connect(item, &QAction::triggered, button, [target]() {
+        if (target) {
+            target->click();
+        }
+    });
+
+    return item;
+}
+} // namespace
+
 SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
+    , _viewport()
+    , _bar(0)
+    , _maxSamples(0)
+    , _maxSamplesItem(0)
+    , _refinementPausedItem(0)
+    , _renderEverythingItem(0)
+    , _refineSamplesItem(0)
+    , _toolOptions(0)
+    , _toolOptionsLayout(0)
 {
     setObjectName(QString::fromUtf8("sceneTopBar"));
-    // At least the buttons' height whatever is shown, so hiding controls never moves the view.
-    setMinimumHeight(TO_DPIY(SceneBar::kBarSize + 2));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     QHBoxLayout* layout = new QHBoxLayout(this);
     layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1), TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1));
+
+    _bar = new OverflowBar(Qt::Horizontal, this);
+    _bar->setObjectName(QString::fromUtf8("sceneTopBarControls"));
+    _bar->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->addWidget(_bar);
 
     typedef void (SceneViewport::*Populate)(QMenu*);
     const struct
@@ -69,7 +150,7 @@ SceneTopBar::SceneTopBar(QWidget* parent)
           &SceneViewport::populateClippingMenu },
     };
     for (int i = 0; i < 3; ++i) {
-        QToolButton* button = SceneBar::makeIconButton(this, menus[i].name, menus[i].icon, false);
+        QToolButton* button = SceneBar::makeIconButton(_bar, menus[i].name, menus[i].icon, false);
         button->setToolTip(menus[i].tip);
         button->setPopupMode(QToolButton::InstantPopup);
         QMenu* menu = new QMenu(button);
@@ -81,27 +162,33 @@ SceneTopBar::SceneTopBar(QWidget* parent)
             }
         });
         _menus[i] = button;
-        layout->addWidget(button);
+        _bar->addButton(button);
     }
 
-    layout->addWidget(SceneBar::makeSeparator(this, false));
+    _bar->addSeparator();
 
     const QString maxSamplesTt = NATRON_NAMESPACE::convertFromPlainText(tr("The samples per pixel the renderer refines the 3D view to; "
                                                                            "0 uses the renderer's default. MoonRay renders a square number "
                                                                            "of samples, the next one up when this is not one. A change restarts the render."),
                                                                         NATRON_NAMESPACE::WhiteSpaceNormal);
-    _maxSamplesLabel = new Label(tr("Max Samples"), this);
-    _maxSamplesLabel->setToolTip(maxSamplesTt);
-    layout->addWidget(_maxSamplesLabel);
-    _maxSamples = new SpinBox(this, SpinBox::eSpinBoxTypeInt);
+    QWidget* maxSamplesGroup = new QWidget(_bar);
+    QHBoxLayout* maxSamplesLayout = new QHBoxLayout(maxSamplesGroup);
+    maxSamplesLayout->setContentsMargins(0, 0, 0, 0);
+    maxSamplesLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    Label* maxSamplesLabel = new Label(tr("Max Samples"), maxSamplesGroup);
+    maxSamplesLabel->setToolTip(maxSamplesTt);
+    maxSamplesLayout->addWidget(maxSamplesLabel);
+    _maxSamples = new SpinBox(maxSamplesGroup, SpinBox::eSpinBoxTypeInt);
     _maxSamples->setObjectName(QString::fromUtf8(kViewerParamMaxSamples));
     _maxSamples->setMinimum(0);
     _maxSamples->setValue(0);
     _maxSamples->setMinimumWidth(_maxSamples->fontMetrics().horizontalAdvance(QString::fromUtf8("1048576")) + TO_DPIX(24));
     _maxSamples->setToolTip(maxSamplesTt);
-    layout->addWidget(_maxSamples);
+    maxSamplesLayout->addWidget(_maxSamples);
+    _maxSamplesItem = new MaxSamplesStandIn(_maxSamples, maxSamplesLabel->text(), this);
+    _bar->addWidget(maxSamplesGroup, _maxSamplesItem);
 
-    _refinementPaused = new Button(tr("Pause"), this);
+    _refinementPaused = new Button(tr("Pause"), _bar);
     _refinementPaused->setObjectName(QString::fromUtf8(kViewerParamRefinementPaused));
     _refinementPaused->setFocusPolicy(Qt::NoFocus);
     _refinementPaused->setCheckable(true);
@@ -110,9 +197,10 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _refinementPaused->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Holds the refinement at its current samples; "
                                                                             "releasing it continues from them. Edits wait until it is released."),
                                                                          NATRON_NAMESPACE::WhiteSpaceNormal));
-    layout->addWidget(_refinementPaused);
+    _refinementPausedItem = makeButtonStandIn(_refinementPaused, this);
+    _bar->addWidget(_refinementPaused, _refinementPausedItem);
 
-    _renderEverything = new Button(tr("Render Everything"), this);
+    _renderEverything = new Button(tr("Render Everything"), _bar);
     _renderEverything->setObjectName(QString::fromUtf8(kViewerParamRenderEverything));
     _renderEverything->setFocusPolicy(Qt::NoFocus);
     _renderEverything->setCheckable(true);
@@ -121,17 +209,29 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _renderEverything->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Renders the whole scene, ignoring the draw states, and loads every payload. "
                                                                             "Turning it off brings the draw states back and unloads nothing."),
                                                                          NATRON_NAMESPACE::WhiteSpaceNormal));
-    layout->addWidget(_renderEverything);
+    _renderEverythingItem = makeButtonStandIn(_renderEverything, this);
+    _bar->addWidget(_renderEverything, _renderEverythingItem);
 
-    _refineSamples = new Label(QString(), this);
+    _refineSamples = new Label(QString(), _bar);
     _refineSamples->setObjectName(QString::fromUtf8("refineSamples"));
     _refineSamples->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("The samples per pixel of the frame shown, against the cap."),
                                                                       NATRON_NAMESPACE::WhiteSpaceNormal));
-    layout->addWidget(_refineSamples);
+    _refineSamplesItem = new QWidgetAction(this);
+    _refineSamplesItem->setEnabled(false);
+    _bar->addWidget(_refineSamples, _refineSamplesItem);
 
-    _toolOptions = new QWidget(this);
+    // The menu's copies of the buttons' states and of the samples text are read as it opens.
+    QObject::connect(_bar->overflowMenu(), &QMenu::aboutToShow, this, [this]() {
+        _refinementPausedItem->setChecked(_refinementPaused->isChecked());
+        _renderEverythingItem->setChecked(_renderEverything->isChecked());
+        _refineSamplesItem->setText(_refineSamples->text());
+    });
+
+    // Tool options are knob widgets the menu cannot copy, so they clip rather than fold.
+    ClippingRow* toolOptions = new ClippingRow(this);
+    _toolOptions = toolOptions;
     _toolOptions->setObjectName(QString::fromUtf8("sceneToolOptions"));
-    _toolOptionsLayout = new QHBoxLayout(_toolOptions);
+    _toolOptionsLayout = new QHBoxLayout(toolOptions->content());
     _toolOptionsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
     _toolOptionsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     layout->addWidget(_toolOptions);
@@ -139,6 +239,18 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _toolOptions->hide();
 
     setActive(false, false);
+}
+
+QSize
+SceneTopBar::sizeHint() const
+{
+    return QWidget::sizeHint().expandedTo(QSize(0, TO_DPIY(SceneBar::kBarSize + 2)));
+}
+
+QSize
+SceneTopBar::minimumSizeHint() const
+{
+    return QWidget::minimumSizeHint().expandedTo(QSize(0, TO_DPIY(SceneBar::kBarSize + 2)));
 }
 
 void
@@ -181,10 +293,9 @@ SceneTopBar::setActive(bool shown,
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
-    _maxSamplesLabel->setVisible(progressive);
-    _maxSamples->setVisible(progressive);
-    _refinementPaused->setVisible(progressive);
-    _refineSamples->setVisible(progressive);
+    _maxSamplesItem->setVisible(progressive);
+    _refinementPausedItem->setVisible(progressive);
+    _refineSamplesItem->setVisible(progressive);
 }
 
 SpinBox*

@@ -38,11 +38,13 @@
 class QFrame;
 class QHBoxLayout;
 class QToolButton;
+class QWidgetAction;
 
 NATRON_NAMESPACE_ENTER
 
 class Button;
 class Label;
+class OverflowBar;
 class SceneViewport;
 class SpinBox;
 
@@ -82,6 +84,10 @@ public:
 
     void removeToolOptions(QWidget* container);
 
+    // At least the buttons' height whatever is shown, so hiding controls never moves the view.
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -96,9 +102,13 @@ private:
     void refreshView();
 
     QPointer<SceneViewport> _viewport;
+    OverflowBar* _bar;
     QToolButton* _menus[3];
-    Label* _maxSamplesLabel;
     SpinBox* _maxSamples;
+    QWidgetAction* _maxSamplesItem;
+    QWidgetAction* _refinementPausedItem;
+    QWidgetAction* _renderEverythingItem;
+    QWidgetAction* _refineSamplesItem;
     Button* _refinementPaused;
     Button* _renderEverything;
     Label* _refineSamples;

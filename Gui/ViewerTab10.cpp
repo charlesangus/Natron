@@ -35,6 +35,7 @@
 #include <stdexcept>
 
 #include <QApplication>
+#include <QHBoxLayout>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QKeyEvent>
@@ -1380,11 +1381,22 @@ ViewerTab::disconnectViewer()
 QSize
 ViewerTab::minimumSizeHint() const
 {
-    if ( !_imp->playerButtonsContainer->isVisible() ) {
-        return QSize(500, 200);
+    // The rows clip and the side bars fold, so the tab can shrink to the side bars' own minimums
+    // around a view of a few pixels; below the rows' heights the layout squeezes them and they clip.
+    const int view = TO_DPIX(8);
+    int width = view;
+    int height = TO_DPIY(8);
+    for (int i = 0; i < _imp->viewerLayout->count(); ++i) {
+        QWidget* bar = _imp->viewerLayout->itemAt(i)->widget();
+        if (!bar || (bar == _imp->viewerSubContainer) || !bar->isVisibleTo(this)) {
+            continue;
+        }
+        const QSize barMinimum = bar->minimumSizeHint().expandedTo(bar->minimumSize());
+        width += barMinimum.width();
+        height = std::max(height, barMinimum.height());
     }
 
-    return QWidget::minimumSizeHint();
+    return QSize(width, height);
 }
 
 QSize

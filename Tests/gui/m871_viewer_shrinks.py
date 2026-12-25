@@ -1,13 +1,16 @@
-"""The 3D viewer's side bars fold what does not fit behind a "»" button, so the viewer pane can shrink.
+"""The 3D viewer's bars fold what does not fit behind a "»" button and its rows clip, so the viewer pane can shrink.
 
 Graph: a GeoPrimitive into the Viewer, so the display bar's marker toggles are enabled. The script checks:
-  - at the default layout the viewer tab is taller than PANE_HEIGHT and neither side bar shows its "»" button
-    (screenshot m871_default);
+  - at the default layout the viewer tab is taller than PANE_HEIGHT, wider than PANE_WIDTH, and no "»" button
+    shows anywhere in it (screenshot m871_default);
   - with the viewer pane set to PANE_HEIGHT px high through its vertical splitter, the viewer tab is at most
     that high, the display bar shows "»", and the overflow menu lists the Normals toggle among its entries
     (screenshot m871_pane_250);
   - triggering Normals from the overflow menu changes the checked state of the very action the bar's Normals
-    button is driven by, and the button follows; triggering it again restores both.
+    button is driven by, and the button follows; triggering it again restores both;
+  - with the viewer pane set to PANE_WIDTH px wide through its horizontal splitter, the viewer tab is at most
+    that wide (screenshot m871_pane_300w);
+  - with the viewer pane set to MIN_PANE_HEIGHT px high, the viewer tab is at most that high.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -22,6 +25,8 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 800
 PANE_HEIGHT = 250
+PANE_WIDTH = 300
+MIN_PANE_HEIGHT = 120
 SPHERE = 3
 NORMALS_TEXT = "Normals"
 
@@ -45,17 +50,23 @@ try:
     def overflow_menu(bar):
         return bar.findChild(QMenu, "overflowMenu")
 
-    def vertical_splitter_of(tab):
+    def splitter_of(tab, orientation):
         child = tab
         sp = tab.parentWidget()
-        while sp is not None and not (isinstance(sp, QSplitter) and sp.orientation() == Qt.Vertical):
+        while sp is not None and not (isinstance(sp, QSplitter) and sp.orientation() == orientation):
             child = sp
             sp = sp.parentWidget()
         return sp, child
 
     def set_pane_height(tab, target):
+        return set_pane_size(tab, Qt.Vertical, target)
+
+    def set_pane_width(tab, target):
+        return set_pane_size(tab, Qt.Horizontal, target)
+
+    def set_pane_size(tab, orientation, target):
         for _ in range(4):
-            sp, child = vertical_splitter_of(tab)
+            sp, child = splitter_of(tab, orientation)
             if sp is None:
                 return False
             sizes = list(sp.sizes())
@@ -99,8 +110,12 @@ try:
         tab, display, tools = parts()
         require(tab is not None and display is not None and tools is not None, "the viewer tab and both bars are shown")
         check(tab.height() > PANE_HEIGHT, "the viewer tab is taller than %d px by default (%d)" % (PANE_HEIGHT, tab.height()))
+        check(tab.width() > PANE_WIDTH, "the viewer tab is wider than %d px by default (%d)" % (PANE_WIDTH, tab.width()))
         check(not overflow_shown(display), "the display bar shows no » button at the default layout")
         check(not overflow_shown(tools), "the tool bar shows no » button at the default layout")
+        shown = [b.parentWidget().objectName() or b.parentWidget().metaObject().className()
+                 for b in tab.findChildren(QToolButton, "overflowButton") if b.isVisibleTo(tab)]
+        check(not shown, "no » button shows anywhere in the viewer at the default layout (%s)" % ", ".join(shown))
         shot("m871_default.png")
 
         section("shrunk pane")
@@ -131,6 +146,23 @@ try:
             entries[0].trigger()
         yield ("sleep", SETTLE_MS)
         check(action.isChecked() == before and button.isChecked() == before, "triggering it again restores both")
+
+        section("narrow pane")
+        tab = visible_one("ViewerTab")
+        require(tab is not None, "the viewer tab is shown")
+        require(set_pane_width(tab, PANE_WIDTH), "the viewer pane sits in a horizontal splitter")
+        yield ("sleep", SETTLE_MS)
+        tab = visible_one("ViewerTab")
+        require(tab is not None, "the viewer tab is still shown")
+        check(tab.width() <= PANE_WIDTH, "the viewer tab is at most %d px wide (%d)" % (PANE_WIDTH, tab.width()))
+        shot("m871_pane_300w.png")
+
+        section("short pane")
+        require(set_pane_height(tab, MIN_PANE_HEIGHT), "the viewer pane sits in a vertical splitter")
+        yield ("sleep", SETTLE_MS)
+        tab = visible_one("ViewerTab")
+        require(tab is not None, "the viewer tab is still shown")
+        check(tab.height() <= MIN_PANE_HEIGHT, "the viewer tab is at most %d px high (%d)" % (MIN_PANE_HEIGHT, tab.height()))
         finish()
 
     run(steps())

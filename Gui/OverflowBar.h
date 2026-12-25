@@ -95,7 +95,8 @@ public:
     /**
      * @brief Appends widget, at its size hint along the bar, centred across it. standIn is what the
      * overflow menu shows while the widget is folded; it must not use widget itself as its
-     * default widget, since the menu would take the widget from the bar.
+     * default widget, since the menu would take the widget from the bar. Hiding the stand-in
+     * takes the widget off the bar, as hiding an action does its button.
      **/
     void addWidget(QWidget* widget, QWidgetAction* standIn = 0);
 
@@ -159,6 +160,31 @@ private:
     QMenu* _overflowMenu;
     std::vector<int> _hidden;
     bool _relayingOut;
+};
+
+/**
+ * @brief A row that clips its content instead of squeezing it. The content (content(), given its
+ * own layout by the caller) is laid out at least at its minimum size and cut off at the row's edge,
+ * so the row's minimum width is 0 while its height and preferred size are the content's.
+ **/
+class ClippingRow : public QWidget {
+public:
+    explicit ClippingRow(QWidget* parent = 0);
+    virtual ~ClippingRow() OVERRIDE;
+
+    QWidget* content() const;
+
+    virtual QSize sizeHint() const OVERRIDE FINAL;
+    virtual QSize minimumSizeHint() const OVERRIDE FINAL;
+
+protected:
+    virtual void resizeEvent(QResizeEvent* e) OVERRIDE FINAL;
+    virtual bool event(QEvent* e) OVERRIDE FINAL;
+
+private:
+    void placeContent();
+
+    QWidget* _content;
 };
 
 NATRON_NAMESPACE_EXIT

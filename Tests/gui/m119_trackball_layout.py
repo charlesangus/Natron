@@ -1199,6 +1199,11 @@ try:
             yield ("sleep", SETTLE_MS)
             if not check(engaged(), "%s: engaged on gain" % name):
                 continue
+            # Gain was left in S above and Edit Mode restores a knob's last mode; S adds direction
+            # pills that centre the HUD window on the pointer instead of offsetting it.
+            send_key(Qt.Key_C)
+            yield ("sleep", 200)
+            check(hud_mode() == "C", "%s: C puts gain back in C (HUD %r)" % (name, hud_mode_text()))
             before = cursor_name()
             h = hud() if fb == 0 else None
             if fb == 1:

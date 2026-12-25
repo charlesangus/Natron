@@ -200,7 +200,7 @@ protected:
 
             KnobGuiPtr gui = buildRow(knob);
 
-            if (gui && isEditModeKnob(gui.get())) {
+            if (gui && isEditModeKnobIgnoringFolds(gui.get())) {
                 result.push_back(gui.get());
             }
         }
@@ -326,6 +326,24 @@ TEST_F(EditModePieModelTest, ColorCorrectGroupsNest)
             EXPECT_EQ(eEditModeKindColor, group->children[m].editKind);
         }
     }
+}
+
+TEST_F(EditModePieModelTest, HiddenGroupLeavesThePie)
+{
+    NodePtr colorCorrect = create(PLUGINID_NATRON_COLORCORRECT, PLUGIN_MAJOR_NATRON_COLORCORRECT);
+
+    ASSERT_TRUE(bool(colorCorrect));
+
+    KnobIPtr shadows = colorCorrect->getKnobByName(kColorCorrectGroupShadows);
+
+    ASSERT_TRUE(bool(shadows));
+    shadows->setSecret(true);
+
+    const EditModePieEntry root = buildEditModePieTree(eligibleKnobs(colorCorrect));
+
+    expectWellFormed(root);
+    EXPECT_TRUE(findEntry(root, utf8(kColorCorrectGroupShadows), eEditModePieEntryGroup) == nullptr);
+    EXPECT_TRUE(findEntry(root, utf8(kColorCorrectGroupMidtones), eEditModePieEntryGroup) != nullptr);
 }
 
 TEST_F(EditModePieModelTest, ManyKnobsSpillIntoMore)

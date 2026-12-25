@@ -93,8 +93,8 @@ int editModePieMaxWedges();
 EditModePieEntry buildEditModePieTree(const std::vector<KnobGui*>& knobs);
 
 /**
- * @brief The panel's eligible Edit Mode knobs on page, in panel order; every eligible knob when
- * page is null.
+ * @brief The panel's eligible Edit Mode knobs on page, in panel order, counting knobs in folded
+ * groups; every eligible knob when page is null.
  **/
 std::vector<KnobGui*> editModePieKnobsOnPage(DockablePanel* panel, const KnobPagePtr& page);
 

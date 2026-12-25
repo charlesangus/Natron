@@ -269,6 +269,11 @@ try:
     def engaged():
         return QApplication.overrideCursor() is not None
 
+    def value_row_highlighted():
+        # The pie drops the mode's override cursor, so under it the engaged value knob's row
+        # outline is what shows the mode is still on.
+        return first_named("EditModeRowHighlight", True) is not None
+
     def leave():
         if engaged():
             send_key(Qt.Key_Escape)
@@ -480,7 +485,7 @@ try:
             state = pie_state()
             want = state["entries"].index("Rotate") if "Rotate" in state["entries"] else -2
             check(state["current"] == want, "%s: the pie marks Rotate as current (%d, expected %d)" % (tag, state["current"], want))
-            check(engaged(), "%s: the mode stays on while the pie is up" % tag)
+            check(value_row_highlighted(), "%s: the mode stays on while the pie is up (rotate's row keeps its outline)" % tag)
             ok = yield from light("Translate")
             check(ok, "%s: the flick lights Translate" % tag)
             yield from release()

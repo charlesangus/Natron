@@ -277,19 +277,21 @@ std::vector<KnobGui*>
 editModePieKnobsOnPage(DockablePanel* panel,
                        const KnobPagePtr& page)
 {
-    const std::vector<KnobGui*> knobs = orderedEditModeKnobs(panel);
-
-    if (!page) {
-        return knobs;
-    }
-
     std::vector<KnobGui*> result;
 
-    for (std::size_t i = 0; i < knobs.size(); ++i) {
-        KnobIPtr knob = knobs[i]->getKnob();
+    if (!panel) {
+        return result;
+    }
 
-        if (knob && (knob->getTopLevelPage() == page)) {
-            result.push_back(knobs[i]);
+    // Folded groups still count, so the wedges do not move when a group is opened or closed.
+    const KnobsGuiMapping& mapping = panel->getKnobsMapping();
+
+    for (KnobsGuiMapping::const_iterator it = mapping.begin(); it != mapping.end(); ++it) {
+        KnobGui* knobGui = it->second.get();
+        KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
+
+        if (knob && (!page || (knob->getTopLevelPage() == page)) && isEditModeKnobIgnoringFolds(knobGui)) {
+            result.push_back(knobGui);
         }
     }
 

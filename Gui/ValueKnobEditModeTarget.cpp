@@ -136,6 +136,7 @@ public:
     explicit EditModeRowHighlight(QWidget* row)
         : QWidget(row)
     {
+        setObjectName(QString::fromUtf8("EditModeRowHighlight"));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         setAttribute(Qt::WA_NoSystemBackground, true);
         setFocusPolicy(Qt::NoFocus);

@@ -475,7 +475,7 @@ Gui::removeViewerTab(ViewerTab* tab,
         _imp->_activeViewer = 0;
         getApp()->setViewerActiveForRenders(NULL);
     }
-    tab->abortRendering();
+    tab->abortRendering(false);
     NodeGraph* graph = 0;
     NodeGroup* isGrp = 0;
     NodeCollectionPtr collection;

@@ -191,6 +191,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelCatalogue_Test.cpp
     KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
@@ -286,9 +287,9 @@ set(Tests_SOURCES
     PhotoTakes_Test.cpp
     PhotoTemplates_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
-    Ai/OrtLoader_Test.cpp
-    Ai/OrtTelemetry_Test.cpp
     Ai/InferenceSession_Test.cpp
+    Ai/NcnnBackend_Test.cpp
+    Ai/OpenVinoBackend_Test.cpp
     Ai/TiledInference_Test.cpp
     Ai/ModelRegistry_Test.cpp
     Ai/ModelDownloader_Test.cpp
@@ -466,9 +467,6 @@ unset(_natron_mtlx_lib)
 # MtlxParity.cpp probes the X display itself, since MaterialX exits the process without one.
 target_link_libraries(Tests PRIVATE ${X11_LIBRARIES})
 natron_link_embedded_python(Tests)
-# Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
-# executable only exports what a linked library happens to reference unless told to.
-target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
 # TestExitReport.cpp replaces these for the libraries too.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
@@ -521,8 +519,6 @@ target_compile_definitions(Tests
         NATRON_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
         NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
-        # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
-        NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
         NATRON_TESTS_NATRON_MERGE="$<TARGET_FILE:natron-merge>"
 )

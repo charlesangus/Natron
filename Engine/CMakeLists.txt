@@ -46,7 +46,7 @@ file(GLOB_RECURSE NatronEngineNodes_HEADERS Nodes/*.h)
 file(GLOB_RECURSE NatronEngineNodes_SOURCES Nodes/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineNodes_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineNodes_SOURCES})
-# Engine/Ai/ is the ONNX Runtime inference layer the AI nodes share.
+# Engine/Ai/ is the inference layer the AI nodes share, behind InferenceBackend.
 file(GLOB NatronEngineAi_HEADERS Ai/*.h)
 file(GLOB NatronEngineAi_SOURCES Ai/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineAi_HEADERS})
@@ -88,6 +88,10 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
+# multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
+# dialect CMake picks, contracts across statements, so only the flag holds.
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Ai/Segmentation.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its camera menus list the scene inputs' cameras through the USD menu helpers.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
@@ -227,6 +231,12 @@ qt_add_resources(NatronEngine KernelManifest
         "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel.json"
         "${NatronEngine_KERNEL_MANIFEST_DIR}/kernel_layout.json"
 )
+qt_add_resources(NatronEngine KernelCatalogue
+    PREFIX "/Kernel"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Kernel"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/Kernel/KernelCatalogue.json"
+)
 # The nodes whose docs/<PluginID>.md is a user-facing reference rather than a developer note
 # are bundled as :/Docs/Nodes/<PluginID>.md; Node::makeDocumentation appends it to the node's
 # Help page.
@@ -321,13 +331,14 @@ target_link_libraries(NatronEngine
         Freetype::Freetype
         OpenColorIO::OpenColorIO
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
-        onnxruntime::headers
         CDT
         predicates
         # Public: Geo/GeoVDB.h names openvdb's types, and the tests and the GUI include it.
         OpenVDB::openvdb
     PRIVATE
         ${SHIBOKEN_LIB}
+        ncnn
+        openvino::runtime
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core
@@ -448,6 +459,8 @@ target_include_directories(NatronEngine
         ../libs/SequenceParsing
         ../libs/xxhash
         ${X11_INCLUDE_DIR}
+        # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
+        ${NATRON_NCNN_ROOT}/include
 )
 if(NATRON_GPU)
     target_compile_definitions(NatronEngine PUBLIC NATRON_HAVE_GPU=1)

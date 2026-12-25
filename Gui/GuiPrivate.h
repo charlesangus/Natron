@@ -350,6 +350,11 @@ public:
     int currentPanelFocusEventRecursion;
     bool keyPressEventHasVisitedFocusWidget;
     bool keyUpEventHasVisitedFocusWidget;
+    // The viewer the modifier key event Gui is handling went through, if any, and that event.
+    ViewerTab* modifierKeyEventViewer;
+    const QKeyEvent* modifierKeyEvent;
+    int modifierKeyEventType;
+    int modifierKeyEventKey;
     bool applicationConsoleVisible;
 
     GuiPrivate(const GuiAppInstancePtr& app,

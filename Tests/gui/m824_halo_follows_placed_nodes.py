@@ -248,7 +248,7 @@ try:
         vp = graph.viewport()
         for etype, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton),
                                (QEvent.MouseButtonDblClick, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
-            QApplication.sendEvent(vp, QMouseEvent(etype, pos, Qt.LeftButton, buttons, Qt.ShiftModifier))
+            QApplication.sendEvent(vp, QMouseEvent(etype, QPointF(pos), vp.mapToGlobal(QPointF(pos)), Qt.LeftButton, buttons, Qt.ShiftModifier))
         QApplication.processEvents()
 
     def steps():

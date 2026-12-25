@@ -233,7 +233,7 @@ Gui::abortProject(bool quitApp,
     // stop viewers before anything else
     std::list<ViewerTab*> viewers = getViewersList();
     for (std::list<ViewerTab*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
-        (*it)->abortRendering();
+        (*it)->abortRendering(false);
     }
 
     // A joined client's work is in the host's project, so there is nothing of its own to save.

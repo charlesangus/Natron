@@ -1,0 +1,111 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_SceneDrop_h
+#define Engine_Nodes_Scene_SceneDrop_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <limits>
+
+#include "Engine/Nodes/Scene/SceneRayCaster.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Global/GlobalDefines.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Settles prims or instances onto the surfaces below them, without physics: each target
+ * moves along a direction until it first touches the meshes a SceneRayCaster hits, then optionally
+ * turns so that its up axis follows the surface normal. Targets never collide with one another.
+ *
+ * Matrices are row-vector Gf matrices, a point being placed by p * world.
+ **/
+namespace SceneDrop {
+enum DirectionEnum {
+    eDirectionNegativeYWorld = 0,
+    eDirectionNegativeZWorld,
+    eDirectionNegativeXWorld,
+    // Opposite the target's Up Axis, as its world matrix turns it.
+    eDirectionDownLocalAxis,
+    eDirectionCustom
+};
+
+enum ContactEnum {
+    // The target's bounds touch the surface; a target with empty bounds falls back to its pivot.
+    eContactBoundsBottom = 0,
+    // The origin of the target's local space lands on the surface.
+    eContactPivot
+};
+
+struct Options {
+    DirectionEnum direction = eDirectionNegativeYWorld;
+    // In world space; need not be normalized.
+    PXR_NS::GfVec3d customDirection { 0., -1., 0. };
+    ContactEnum contact = eContactBoundsBottom;
+    bool alignToNormal = false;
+    // In the target's local space.
+    PXR_NS::GfVec3d upAxis { 0., 1., 0. };
+    // 0 keeps the target's orientation, 1 turns its up axis onto the surface normal.
+    double alignAmount = 1.;
+    // Along the surface normal, after the target touches it.
+    double offset = 0.;
+    // Rays start above the top of the target's bounds, so that a target already sunk into the
+    // surface rises back onto it.
+    bool searchFromAbove = true;
+    // How far a target may travel to the surface; one that would travel further misses. Zero or
+    // less sets no limit.
+    double maxDistance = std::numeric_limits<double>::infinity();
+};
+
+struct Target {
+    PXR_NS::GfMatrix4d world { 1. };
+    // In the target's local space.
+    PXR_NS::GfRange3d bounds;
+    // Should leave out the target itself, so that it never lands on its own geometry.
+    SceneRayCaster::Filter filter;
+};
+
+struct Result {
+    bool hit = false;
+    // The target's world matrix after the drop; unchanged on a miss.
+    PXR_NS::GfMatrix4d world { 1. };
+    PXR_NS::GfVec3d point { 0., 0., 0. };
+    // Facing against the direction of travel.
+    PXR_NS::GfVec3d normal { 0., 0., 0. };
+};
+
+// The normalized world direction target travels in; zero when the options give none.
+PXR_NS::GfVec3d getDirection(const Options& options,
+                             const PXR_NS::GfMatrix4d& world);
+
+Result drop(const SceneRayCaster& caster,
+            const Target& target,
+            const Options& options);
+} // namespace SceneDrop
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_SceneDrop_h

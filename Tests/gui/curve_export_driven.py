@@ -218,7 +218,7 @@ try:
             translate().setValueAtTime(value, frame, 0)
         S.keys = key_times()
         S.stored = values()
-        ramp = sgu.create(app, "Ramp", 0, -150)
+        ramp = sgu.create(app, "Ramp", 0, -200)
         for name in ("color0", "color1"):
             ramp.getParam(name).set(0.0, 0.0, 0.0, 1.0)
         check(S.transform.connectInput(0, ramp), "the Transform reads a black Ramp")
@@ -252,6 +252,12 @@ try:
         ok = yield ("until", network_line_shown, cp.WAIT_S)
         check(ok, "the Node Graph draws one line from %s to %s (%r)"
               % (S.network.getScriptName(), S.transform.getScriptName(), export_lines()))
+        # The network sits up and to the right so its line meets the Transform's body at a
+        # slant, clear of the Transform's Mask arrow on its right side; the Viewer is below.
+        S.network.setPosition(450, -300)
+        S.viewer.setPosition(0, 200)
+        S.transform.setPosition(0, 0)
+        QApplication.processEvents()
         QMetaObject.invokeMethod(graph, "centerOnAllNodes")
         yield ("sleep", SETTLE_MS)
         gt.shot("curve_export_driven_graph.png")

@@ -90,7 +90,6 @@ struct Coverage {
         return !(*this == other);
     }
 
-    // This and other, enclosed.
     void unite(const Coverage& other);
 };
 
@@ -142,7 +141,7 @@ bool makeRequest(const LensModels::Model& model,
                  Request* request,
                  std::string* error) WARN_UNUSED_RETURN;
 
-// makeRequest() covering the format.
+// The Crop-on request, whose coverage is the format alone.
 bool makeRequest(const LensModels::Model& model,
                  const RectI& format,
                  double pixelAspectRatio,

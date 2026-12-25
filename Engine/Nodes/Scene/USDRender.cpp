@@ -2809,6 +2809,9 @@ USDRender::prepareLiveTextures(ActiveSettings* active,
             if (active->lease.wasAborted()) {
                 return;
             }
+        } else if (!active->lease.getPendingLensMaps().empty()) {
+            // A map evicted or reloaded since loadMaps() resolves without its projection again.
+            setup->lensMapsPending = true;
         }
     }
     if (!borrowError.empty()) {

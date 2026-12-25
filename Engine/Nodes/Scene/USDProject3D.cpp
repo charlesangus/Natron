@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -660,14 +661,16 @@ getLensMapValues(const SceneLensMapBake::Request& request)
  * authored at, as recordLiveTexture() finds them, so that one map serves a lens that does not
  * change while the data window does.
  */
-SceneLensMapBake::Coverage
+bool
 getLensCoverage(const LiveTextureSource& plate,
-                const SceneLayerMemo::Key& layerKey)
+                const SceneLayerMemo::Key& layerKey,
+                const std::function<bool()>& isAborted,
+                SceneLensMapBake::Coverage* coverage)
 {
-    SceneLensMapBake::Coverage coverage;
+    *coverage = SceneLensMapBake::Coverage();
     const NodePtr node = plate.node.lock();
     if (!node || plate.isUdim()) {
-        return coverage;
+        return true;
     }
     SceneLayerEdit range;
     range.firstFrame = layerKey.firstFrame;
@@ -677,6 +680,9 @@ getLensCoverage(const LiveTextureSource& plate,
     recorded.lastFrame = range.lastFrame;
     const std::vector<double> frames = plate.varying ? SceneNodeAuthoring::getSampleFrames(range) : std::vector<double>(1, recorded.getSourceFrame(range.firstFrame));
     for (double frame : frames) {
+        if (isAborted()) {
+            return false;
+        }
         LiveTextureWindow window;
         if (!getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window, &window.pixelAspectRatio)) {
             continue;
@@ -684,10 +690,30 @@ getLensCoverage(const LiveTextureSource& plate,
         double scale[2];
         double translation[2];
         window.getUvTransform(scale, translation);
-        coverage.unite(SceneLensMapBake::makeCoverage(false, scale, translation));
+        coverage->unite(SceneLensMapBake::makeCoverage(false, scale, translation));
     }
 
-    return coverage;
+    return true;
+}
+
+/*
+ * What getLensCoverage() reads changes only with the plate's identity and hash, the frame range,
+ * and the project format an image without one falls back on.
+ */
+U64
+getLensCoverageKey(const LiveTextureSource& plate,
+                   const SceneLayerMemo::Key& layerKey,
+                   const Format& projectFormat)
+{
+    ContentHasher h;
+    SceneNodeAuthoring::appendLiveTextureSource(plate, &h);
+    h.appendDouble(layerKey.firstFrame);
+    h.appendDouble(layerKey.lastFrame);
+    for (int side : { projectFormat.x1, projectFormat.y1, projectFormat.x2, projectFormat.y2 }) {
+        h.appendI64(side);
+    }
+
+    return h.finalize();
 }
 } // anonymous namespace
 
@@ -712,6 +738,11 @@ struct USDProject3D::CameraSamples {
     std::vector<SceneLensMapBake::Request> lensMaps;
     std::vector<std::string> lensMapUris;
     std::vector<std::string> lensWarnings;
+    // Whether the lens maps cover the plate's data windows, with Crop off, and the
+    // getLensCoverageKey() and coverage they were made for.
+    bool lensCoverageRead = false;
+    U64 lensCoverageKey = 0;
+    SceneLensMapBake::Coverage lensCoverage;
 };
 
 // The last material topology built, which only a change to what shapes the networks replaces.
@@ -1189,7 +1220,10 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     // The image's identity and hash, without rendering it: the layer reads nothing else of it.
     LiveTextureSource plate;
     const bool hasPlate = SceneNodeAuthoring::getLiveTextureSource(*this, kUSDProject3DInputImage, kLiveTextureLayer, &plate);
-    const SceneLensMapBake::Coverage lensCoverage = (lensWanted && !crop && hasPlate) ? getLensCoverage(plate, layerKey) : SceneLensMapBake::Coverage();
+    const bool lensCoverageWanted = lensWanted && !crop && hasPlate;
+    Format projectFormat;
+    getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+    const std::function<bool()> isAborted = [this]() { return aborted(); };
 
     ContentHasher keyHasher;
     keyHasher.appendU64(layerKey.nodeDigest);
@@ -1205,9 +1239,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         keyHasher.appendI64(side);
     }
     keyHasher.appendDouble(platePar);
-    for (double side : { lensCoverage.x1, lensCoverage.y1, lensCoverage.x2, lensCoverage.y2 }) {
-        keyHasher.appendDouble(side);
-    }
+    keyHasher.appendBool(lensCoverageWanted);
     // Looking for the first camera searches the scene as the camera input loads it.
     if (cameraPath.empty()) {
         const SceneEvaluationContext& cameraContext = args.getInputContext(kUSDProject3DInputCamera);
@@ -1223,6 +1255,38 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         std::lock_guard<std::mutex> l(_imp->lock);
         if (_imp->samplesValid && (_imp->samplesKey == samplesKey)) {
             samples = _imp->samples;
+        }
+    }
+    // Samples read across a knob or project edit must not serve the new key.
+    const auto keepSamples = [this, &layerKey, samplesKey](const std::shared_ptr<const CameraSamples>& kept) {
+        SceneLayerMemo::Key keyNow;
+        if (getSceneLayerKey(SceneLayerReads(), &keyNow, 0) && (keyNow == layerKey)) {
+            std::lock_guard<std::mutex> l(_imp->lock);
+            _imp->samplesValid = true;
+            _imp->samplesKey = samplesKey;
+            _imp->samples = kept;
+        }
+    };
+    // Reading the data windows can mean reading a file header at every frame of the range: they
+    // are read only for a camera with a lens, and again only when what they come from changes.
+    U64 lensCoverageKey = 0;
+    SceneLensMapBake::Coverage lensCoverage;
+    bool lensCoverageKnown = false;
+    if (samples && samples->lensCoverageRead) {
+        lensCoverageKey = getLensCoverageKey(plate, layerKey, projectFormat);
+        if (lensCoverageKey != samples->lensCoverageKey) {
+            if (!getLensCoverage(plate, layerKey, isAborted, &lensCoverage)) {
+                return eStatusFailed;
+            }
+            lensCoverageKnown = true;
+            if (lensCoverage == samples->lensCoverage) {
+                std::shared_ptr<CameraSamples> rekeyed = std::make_shared<CameraSamples>(*samples);
+                rekeyed->lensCoverageKey = lensCoverageKey;
+                samples = rekeyed;
+                keepSamples(samples);
+            } else {
+                samples.reset();
+            }
         }
     }
     if (!cameraPath.empty() && !(PXR_NS::SdfPath::IsValidPathString(cameraPath) && PXR_NS::SdfPath(cameraPath).IsAbsolutePath() && PXR_NS::SdfPath(cameraPath).IsPrimPath())) {
@@ -1375,6 +1439,17 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             }
             lease.release();
         }
+        if (!lensResolved.empty() && lensCoverageWanted) {
+            if (!lensCoverageKnown) {
+                lensCoverageKey = getLensCoverageKey(plate, layerKey, projectFormat);
+                if (!getLensCoverage(plate, layerKey, isAborted, &lensCoverage)) {
+                    return eStatusFailed;
+                }
+            }
+            computed->lensCoverageRead = true;
+            computed->lensCoverageKey = lensCoverageKey;
+            computed->lensCoverage = lensCoverage;
+        }
         if (!lensResolved.empty()) {
             std::string previousMapKey;
             LensModels::Frame previousMapFrame = lensFormat;
@@ -1426,14 +1501,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             }
         }
         samples = computed;
-        // Samples read across a knob or project edit must not serve the new key.
-        SceneLayerMemo::Key keyNow;
-        if (getSceneLayerKey(SceneLayerReads(), &keyNow, 0) && (keyNow == layerKey)) {
-            std::lock_guard<std::mutex> l(_imp->lock);
-            _imp->samplesValid = true;
-            _imp->samplesKey = samplesKey;
-            _imp->samples = samples;
-        }
+        keepSamples(samples);
     }
 
     ContentHasher facts;
@@ -1461,8 +1529,6 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     if (hasPlate) {
         SceneNodeAuthoring::appendLiveTextureSource(plate, &facts);
         // The texture's window falls back on the project format for an image without one.
-        Format projectFormat;
-        getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
         for (int side : { projectFormat.x1, projectFormat.y1, projectFormat.x2, projectFormat.y2 }) {
             facts.appendI64(side);
         }

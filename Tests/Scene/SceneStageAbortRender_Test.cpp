@@ -342,6 +342,7 @@ TEST_F(USDProject3D_StageAbort, AbortWhileComposingTheCameraReturnsPromptly)
     EXPECT_GE(outcome.buildingAtReturn, 1u) << "the build was over before the render returned: " << SlowPayloads::get().describe();
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, outcome.code);
     expectNoError(projector);
+    expectNoError(render);
 
     ASSERT_TRUE(waitUntil([]() { return SceneQueryPool::instance().getNumBuilding() == 0; })) << "the abandoned build never finished";
     ScenePayload payload;

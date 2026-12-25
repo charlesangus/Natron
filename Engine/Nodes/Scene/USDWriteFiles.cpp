@@ -1250,7 +1250,8 @@ bakeProjections(const PXR_NS::UsdStageRefPtr& scene,
                     }
                     lensMap = loadedMap;
                 }
-                if (crop && ((window[0] < 1.f) || (window[1] < 1.f))) {
+                // Through a lens the coverage test below crops to the format as the render does.
+                if (crop && !lens && ((window[0] < 1.f) || (window[1] < 1.f))) {
                     result->overscan.insert(materialPath.GetString());
                 }
                 if (hasReference) {

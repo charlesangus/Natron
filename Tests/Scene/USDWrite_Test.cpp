@@ -3442,6 +3442,91 @@ TEST_F(USDWriteProjectionTest, AnOverscanPlateBakesUVsSpanningItsFormat)
     EXPECT_EQ(std::make_pair(2400, 1200), sizeOf(tmp.path() + QString::fromUtf8("/scene.usda_textures/Plate1_rgba.exr")));
 }
 
+// Through a lens the baked UVs crop as the render does: with Crop on a point the lens puts beyond
+// the format is off the plate, and no warning claims the export shows the overscan; with Crop off
+// it finds the plate's data there.
+TEST_F(USDWriteProjectionTest, ThroughALensCropDecidesWhetherTheBakedUVsReachTheOverscan)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(plate && card && projector);
+    getKnob<KnobChoice>(plate, kNativeGeneratorParamExtent)->setValue((int)ExtentKnobs::eExtentSize);
+    KnobDouble* bottomLeft = getKnob<KnobDouble>(plate, kNativeGeneratorParamBottomLeft);
+    KnobDouble* size = getKnob<KnobDouble>(plate, kNativeGeneratorParamSize);
+    ASSERT_TRUE(bottomLeft && size);
+    bottomLeft->setValue(-200., ViewSpec::all(), 0);
+    bottomLeft->setValue(-100., ViewSpec::all(), 1);
+    size->setValue(2400., ViewSpec::all(), 0);
+    size->setValue(1200., ViewSpec::all(), 1);
+    // Nearer, so the card reaches a tenth of the frame beyond each of its sides, with vertices
+    // close enough together that some land in the overscan whichever way the lens bends.
+    const double nearer = 1.2;
+    getKnob<KnobDouble>(camera, kSceneParamTranslate)->setValue(50. / 18. / nearer, ViewSpec::all(), 2);
+    getKnob<KnobInt>(card, kUSDCardParamColumns)->setValue(40);
+    getKnob<KnobInt>(card, kUSDCardParamRows)->setValue(20);
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(card, &request));
+    const RectI& format = request.window.format;
+    // The plate's format within its 2400 by 1200 data window, as the exported texture spans it.
+    const double scale[2] = { 2000. / 2400., 1000. / 1200. };
+    const double translation[2] = { 200. / 2400., 100. / 1200. };
+
+    for (const bool crop : { true, false }) {
+        getKnob<KnobBool>(projector, kUSDProject3DParamCrop)->setValue(crop);
+        const QString path = tmp.path() + QString::fromUtf8(crop ? "/cropped.usda" : "/uncropped.usda");
+        NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1)) << messageOf(writer).toStdString();
+        EXPECT_FALSE(writer->hasPersistentMessage()) << crop << ": " << messageOf(writer).toStdString();
+
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+        ASSERT_TRUE(bool(st));
+        PXR_NS::VtVec2fArray uvs;
+        ASSERT_TRUE(st.ComputeFlattened(&uvs));
+        const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+        ASSERT_TRUE(static_cast<bool>(mesh));
+        PXR_NS::VtVec3fArray points;
+        PXR_NS::VtIntArray indices;
+        ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+        ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+        ASSERT_EQ(indices.size(), uvs.size());
+        ASSERT_GT(uvs.size(), (std::size_t)4);
+        const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+
+        std::size_t inOverscan = 0;
+        for (std::size_t i = 0; i < uvs.size(); ++i) {
+            ASSERT_LT((std::size_t)indices[i], points.size());
+            const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+            const double frameX = 0.5 + world[0] * nearer / 2.;
+            const double frameY = 0.5 + world[1] * nearer;
+            LensModels::Sample sample;
+            ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + frameX * format.width(), format.y1 + frameY * format.height(), &sample));
+            const double u = (sample.x - format.x1) / format.width();
+            const double v = (sample.y - format.y1) / format.height();
+            const double low = crop ? 0. : -0.1;
+            const double high = crop ? 1. : 1.1;
+            // On the coverage's border rounding decides which side a vertex is on.
+            const double margin = 1e-4;
+            if ((std::fabs(u - low) < margin) || (std::fabs(u - high) < margin) || (std::fabs(v - low) < margin) || (std::fabs(v - high) < margin)) {
+                continue;
+            }
+            const bool covered = (u >= low) && (u < high) && (v >= low) && (v < high);
+            const double plateU = covered ? u : -16.;
+            const double plateV = covered ? v : -16.;
+            EXPECT_NEAR(plateU * scale[0] + translation[0], uvs[i][0], 1e-4) << crop << ": vertex " << i;
+            EXPECT_NEAR(plateV * scale[1] + translation[1], uvs[i][1], 1e-4) << crop << ": vertex " << i;
+            const bool beyondTheFormat = (u < 0.) || (u >= 1.) || (v < 0.) || (v >= 1.);
+            if (beyondTheFormat && (u >= -0.1) && (u < 1.1) && (v >= -0.1) && (v < 1.1)) {
+                ++inOverscan;
+            }
+        }
+        EXPECT_GT(inOverscan, (std::size_t)0) << crop;
+    }
+}
+
 TEST_F(USDWriteTest, ExportsCarryNoNatronCustomData)
 {
     QTemporaryDir tmp;

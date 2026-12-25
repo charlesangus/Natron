@@ -14,6 +14,8 @@ SETTLE_TIMEOUT_S = 90.0
 WATCHDOG_S = 900
 SETTLE_POLL_MS = 500
 PLAY_MS = 800
+CANCEL_FRAME = 4
+CANCEL_HOLD_MS = 500
 RESPONSIVE_MS = 500
 EARLY_FRAME = 12
 LAST_FRAME = 48
@@ -343,13 +345,18 @@ try:
         py_viewer.seek(1)
         yield ("until", lambda: app.timelineGetTime() == 1, POLL_TIMEOUT_S)
         py_viewer.startForward()
-        yield ("sleep", PLAY_MS)
+        # Pausing on a frame reached, not after a fixed delay: a fast runner plays the whole range in any fixed delay.
+        started_playing = yield ("until", lambda: py_viewer.getCurrentFrame() > CANCEL_FRAME, POLL_TIMEOUT_S)
         yield from responsive("during playback after Reset")
         py_viewer.pause()
         stopped_at = py_viewer.getCurrentFrame()
         report("NOTE playback paused at frame %d" % stopped_at)
+        check(started_playing, "playback advanced past frame %d" % CANCEL_FRAME)
         check(stopped_at < LAST_FRAME, "playback was cancelled before the last frame (frame %d)" % stopped_at)
         yield from responsive("after cancelling playback")
+        yield ("sleep", CANCEL_HOLD_MS)
+        final_at = py_viewer.getCurrentFrame()
+        check(final_at == stopped_at, "playback stayed at frame %d after the pause (frame %d)" % (stopped_at, final_at))
         yield ("sleep", PLAY_MS)
         yield from responsive("a moment after cancelling playback")
 

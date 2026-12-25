@@ -201,12 +201,26 @@ typedef std::array<float, 3> SparseTileVec3f;
 class SparseTileField {
 public:
     /**
+     * @brief Which lattices the field keeps. Without the velocity lattice no velocity tile is ever
+     * active, so velocity reads return the background and velocity writes change nothing.
+     **/
+    enum class Lattices {
+        eScalarAndVelocity,
+        eScalarOnly,
+    };
+
+    /**
      * @brief @p origin is the world position of the centre of index voxel (0, 0, 0). Throws
      * std::invalid_argument unless voxelSize and velocityVoxelScale are positive and finite.
      **/
     SparseTileField(double voxelSize,
                     const SparseTileVec3d& origin,
-                    double velocityVoxelScale = 1.);
+                    double velocityVoxelScale = 1.,
+                    Lattices lattices = Lattices::eScalarAndVelocity);
+
+    Lattices lattices() const { return _lattices; }
+
+    bool hasVelocityLattice() const { return _lattices == Lattices::eScalarAndVelocity; }
 
     double voxelSize() const { return _voxelSize; }
 
@@ -421,6 +435,7 @@ private:
     double _voxelSize;
     SparseTileVec3d _origin;
     double _velocityScale;
+    Lattices _lattices;
     SparseTileTopology _topology;
     SparseTileTopology _velocityTopology;
     std::vector<std::int32_t> _previousSlots;

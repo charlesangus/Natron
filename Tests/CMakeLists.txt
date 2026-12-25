@@ -326,6 +326,7 @@ set(Tests_SOURCES
     Serialization/ProjectEquivalence.cpp
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
+    PyContainerGroup_Test.cpp
     PyLinks_Test.cpp
     PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp

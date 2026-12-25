@@ -169,8 +169,8 @@ def _assign(node, values):
             p.setValue(value)
 
 
-def _create(app, plugin_id):
-    node = app.createNode(plugin_id)
+def _create(app, plugin_id, group=None):
+    node = app.createNode(plugin_id, -1, group)
     if node is None:
         raise RuntimeError("could not create a %s node" % plugin_id)
     return node
@@ -266,8 +266,8 @@ def build_plume(app, spec):
         _assign(assign, [("primPattern", _param(to_usd, "pathPrefix").getValue())])
 
 
-def _cache_after(app, upstream):
-    cache = _create(app, "GeoFileCache")
+def _cache_after(app, upstream, group=None):
+    cache = _create(app, "GeoFileCache", group)
     _connect(cache, 0, upstream)
     _assign(cache, [("filename", "[Project]/geo/%s.v$VER3.$F4.ngeo" % cache.getScriptName())])
     return cache
@@ -326,14 +326,16 @@ def add_collision(app):
 
 
 def add_cache(app):
-    """Inserts a GeoFileCache after the selected PyroSolver, as one undo step: whatever read the
-    solver reads the cache instead."""
+    """Inserts a GeoFileCache after the selected PyroSolver, in the solver's own group, as one undo
+    step: whatever read the solver reads the cache instead."""
     solver = _selected_solver(app, "Cache")
     if solver is None:
         return
+    group = solver.getContainerGroup()
+    collection = app if group is None else group
     name = solver.getScriptName()
     readers = []
-    for node in app.getChildren():
+    for node in collection.getChildren():
         for i in range(node.getMaxInputCount()):
             upstream = node.getInput(i)
             if upstream is not None and upstream.getScriptName() == name:
@@ -343,7 +345,7 @@ def add_cache(app):
         w, h = solver.getSize()
         for node, i in readers:
             node.disconnectInput(i)
-        cache = _cache_after(app, solver)
+        cache = _cache_after(app, solver, group)
         cache.setPosition(x + w * 0.75, y + h * 1.75)
         for node, i in readers:
             _connect(node, i, cache)

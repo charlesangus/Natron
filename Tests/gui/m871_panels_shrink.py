@@ -49,6 +49,8 @@ PANELS = (
     ("assetGallery", "AssetGalleryPanel"),
 )
 
+ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
+
 try:
     from PySide6.QtCore import QMetaObject, QPoint, Qt
     from PySide6.QtWidgets import QApplication, QSizePolicy, QSplitter, QToolButton, QTreeWidget, QWidget
@@ -182,6 +184,24 @@ try:
                                                        viewport.width(), viewport.height()))
         check(viewport.isVisible() and viewport.height() > 0,
               "%s: the tree viewport is visible with a positive height (%d)" % (label, viewport.height()))
+        check(first_row_visible(trees[0]), "%s: the tree shows at least one row (%d rows)" % (label, row_count(trees[0])))
+
+    def row_count(tree):
+        model = tree.model()
+        return model.rowCount() if model is not None else 0
+
+    def first_row_visible(tree):
+        if row_count(tree) == 0 or not tree.viewport().isVisible():
+            return False
+        rect = tree.visualRect(tree.model().index(0, 0))
+        return rect.isValid() and rect.height() > 0 and tree.viewport().rect().intersects(rect)
+
+    def scene_tree_has_rows():
+        panel = panel_in(pane_widget(lower_name_box[0]), "SceneGraphPanel")
+        if panel is None:
+            return False
+        trees = [w for w in panel.findChildren(QWidget) if w.objectName() == "sceneGraphTree"]
+        return bool(trees) and row_count(trees[0]) > 0
 
     def header_overflow_shown(panel):
         shown = []
@@ -193,6 +213,8 @@ try:
                     shown.append(bar.objectName())
         return shown
 
+    lower_name_box = [None]
+
     def scene_graph_squeezed(pane_name):
         width, height = SCENE_GRAPH_SIZE
         pane = pane_widget(pane_name)
@@ -202,6 +224,17 @@ try:
         panel = panel_in(pane, "SceneGraphPanel")
         require(panel is not None, "the scene graph shows at %dx%d" % (width, height))
         label = "sceneGraph at %dx%d" % (width, height)
+        lower_name_box[0] = pane_name
+        scene = app.createNode("USDRead")
+        require(scene is not None, "create a USDRead", plugin_problem("USDRead"))
+        scene.getParam("initialDraw").setValue(3)
+        scene.getParam("filename").setValue(os.path.join(ROOT, "Tests", "fixtures", "sceneKindPayloads", "world.usda"))
+        require(app.getNode("Viewer1").connectInput(0, scene), "connect the Viewer to the USDRead")
+        ok = yield ("until", scene_tree_has_rows, STARTUP_TIMEOUT_S)
+        require(ok, "the scene graph tree lists rows")
+        yield ("sleep", SETTLE_MS)
+        pane = pane_widget(pane_name)
+        panel = panel_in(pane, "SceneGraphPanel")
         report("NOTE %s: pane %dx%d, panel %dx%d" % (label, pane.width(), pane.height(), panel.width(), panel.height()))
         check(inside(panel, pane), "%s: the panel's geometry lies inside the pane" % label)
         check_scene_graph_tree(label, panel)

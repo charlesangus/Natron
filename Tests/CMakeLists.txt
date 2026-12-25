@@ -200,6 +200,7 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobValueOverride_Test.cpp
     KnobExpressionCache_Test.cpp
     KnobExpressionCall_Test.cpp
     KnobExpressionSiblings_Test.cpp

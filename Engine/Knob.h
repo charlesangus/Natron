@@ -306,6 +306,11 @@ public:
         Q_EMIT driverChanged(dimension);
     }
 
+    void s_valueOverrideChanged(int dimension)
+    {
+        Q_EMIT valueOverrideChanged(dimension);
+    }
+
 public Q_SLOTS:
 
     /**
@@ -418,6 +423,10 @@ Q_SIGNALS:
 
     /// Emitted when a driver is set on or removed from the dimension (see KnobHelper::setDriver()).
     void driverChanged(int dimension);
+
+    /// Emitted when a value override is set on, replaced on or removed from the dimension (see
+    /// KnobHelper::setValueOverride()).
+    void valueOverrideChanged(int dimension);
 };
 
 struct KnobChange
@@ -818,16 +827,33 @@ public:
         setExpressionInternal(dimension, expression, hasRetVariable, false, false);
     }
 
+    /**
+     * @brief A user's expression (reason eValueChangedReasonUserEdited or
+     * eValueChangedReasonNatronGuiEdited) is refused on a dimension a value override gives,
+     * see refusesDrivenEdit(); any other is stored.
+     **/
     void setExpression(int dimension,
                        const std::string& expression,
                        bool hasRetVariable,
-                       bool failIfInvalid)
+                       bool failIfInvalid,
+                       Natron::ValueChangedReasonEnum reason = Natron::eValueChangedReasonNatronInternalEdited)
     {
         if (isWriteRefusedByIsolatedJob(this)) {
             return;
         }
+        if (refusesDrivenEdit(dimension, reason)) {
+            return;
+        }
         setExpressionInternal(dimension, expression, hasRetVariable, true, failIfInvalid);
     }
+
+    /**
+     * @brief True when reason is a user's edit (eValueChangedReasonUserEdited,
+     * eValueChangedReasonNatronGuiEdited, or a plug-in's write while its overlay is dragged) of
+     * dimension, or of any dimension for -1, while a value override gives it: the holder is told
+     * through KnobHolder::onDrivenEditRefused() and the caller changes nothing. Main thread.
+     **/
+    virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) = 0;
 
     /**
      * @brief Tries to re-apply invalid expressions, returns true if they are all valid
@@ -2372,6 +2398,34 @@ public:
     bool hasAnimatedDriver() const;
 
     /**
+     * @brief Whether this knob's dimensions take a value override (see KnobValueOverride): those
+     * of Int, Double and Bool knobs.
+     **/
+    bool canHaveValueOverride() const;
+
+    /**
+     * @brief Makes valueOverride give dimension's value at every time, or removes it with a null one.
+     * Keys, expression, driver, link and static value are left as they are and are never written;
+     * nothing of the override is saved. Returns false, changing nothing, for a dimension out of
+     * range or a knob that cannot have one. Main thread.
+     **/
+    bool setValueOverride(int dimension, const KnobValueOverridePtr& valueOverride);
+
+    /**
+     * @brief The override of dimension, null without one. MT-safe.
+     **/
+    KnobValueOverridePtr getValueOverride(int dimension) const;
+    bool hasValueOverrides() const;
+
+    virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief What a refused edit of dimension tells the user: the knob, the node driving it, and
+     * where to edit it instead.
+     **/
+    std::string getDrivenEditMessage(int dimension) const;
+
+    /**
      * @brief The variables the drivers of every dimension read. MT-safe.
      **/
     RenderContextReadSet getDriverReadSet() const;
@@ -2586,6 +2640,7 @@ private:
 
     U64 getOwnDimensionContentHash(int dimension) const;
     U64 getDimensionContentHashRecursive(int dimension, ContentHashPath& path) const;
+    U64 getDimensionContentHashBelowOverride(int dimension, ContentHashPath& path) const;
 
     void setLinkGroupInternal(int dimension, const KnobLinkGroupPtr& group);
     bool linkDimensionTo(int dimension, const KnobIPtr& other, int otherDimension);
@@ -3373,6 +3428,8 @@ private:
 
     bool getValueFromDriver(double time, ViewIdx view, int dimension, bool clamp, T* ret) const;
 
+    bool getValueFromOverride(double time, int dimension, bool clamp, T* ret) const;
+
     bool getValueFromExpression_pod(double time, ViewIdx view, int dimension, bool clamp, double* ret);
 
     // Whether a setValue() held back while the holder renders would set a keyframe once applied.
@@ -3844,6 +3901,13 @@ public:
     virtual bool canHandleEvaluateOnChangeInOtherThread() const { return false; }
 
     virtual bool isDoingInteractAction() const { return false; }
+
+    /**
+     * @brief Told that a user's edit of a dimension of knob was refused because a value override
+     * gives it (see KnobI::refusesDrivenEdit()). Shows KnobHelper::getDrivenEditMessage() in the
+     * status bar. Main thread.
+     **/
+    virtual void onDrivenEditRefused(KnobI* knob, int dimension);
 
     bool isEvaluationBlocked() const;
 

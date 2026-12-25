@@ -71,10 +71,12 @@
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Project.h"
 #include "Engine/PyRFV.h"
 #include "Engine/RFV.h"
@@ -659,6 +661,10 @@ struct KnobHelperPrivate
     std::vector<KnobDriverPtr> drivers;
     // Lets every value read skip the mutex on the many knobs without a driver.
     std::atomic<bool> hasDrivers { false };
+    mutable QMutex valueOverridesMutex; // protects valueOverrides
+    std::vector<KnobValueOverridePtr> valueOverrides;
+    // Lets every value read skip the mutex on the many knobs without an override.
+    std::atomic<bool> hasValueOverrides { false };
     mutable QMutex rfvReadsMutex; // protects the 2 members below
     // What the expressions read of the rfv object (see KnobHelper::getRFVExpressionReads()), and
     // the source registered with those reads, null while they are empty.
@@ -761,6 +767,7 @@ struct KnobHelperPrivate
         mustClearExprResults.resize(dimension);
         expressions.resize(dimension);
         drivers.resize(dimension);
+        valueOverrides.resize(dimension);
         hasModifications.resize(dimension);
         for (int i = 0; i < dimension_; ++i) {
             defaultEnabled[i] = enabled[i] = true;
@@ -1382,12 +1389,33 @@ KnobHelper::setSignalSlotHandler(const KnobSignalSlotHandlerPtr & handler)
     _signalSlotHandler = handler;
 }
 
+namespace {
+// The curve editor and dope sheet are the user's hands on keys; every other curve change is
+// the host's own.
+ValueChangedReasonEnum
+valueReasonOfCurveChange(CurveChangeReason reason)
+{
+    switch (reason) {
+    case eCurveChangeReasonCurveEditor:
+    case eCurveChangeReasonDopeSheet:
+
+        return eValueChangedReasonUserEdited;
+    default:
+
+        return eValueChangedReasonNatronInternalEdited;
+    }
+}
+} // namespace
+
 void
 KnobHelper::deleteValuesAtTime(CurveChangeReason curveChangeReason,
                                const std::list<double>& times,
                                ViewSpec view,
                                int dimension, bool copyCurveValueAtTimeToInternalValue)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -1465,6 +1493,9 @@ KnobHelper::deleteValueAtTime(CurveChangeReason curveChangeReason,
                               ViewSpec view,
                               int dimension, bool copyCurveValueAtTimeToInternalValue)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -1546,6 +1577,9 @@ KnobHelper::moveValuesAtTime(CurveChangeReason reason,
                              double dv,
                              std::vector<KeyFrame>* keyframes)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1645,6 +1679,9 @@ KnobHelper::moveValueAtTime(CurveChangeReason reason,
                             double dv,
                             KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1690,6 +1727,9 @@ KnobHelper::transformValuesAtTime(CurveChangeReason curveChangeReason,
                                   const Transform::Matrix3x3& matrix,
                                   std::vector<KeyFrame>* keyframes)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1813,6 +1853,9 @@ KnobHelper::transformValueAtTime(CurveChangeReason curveChangeReason,
                                  const Transform::Matrix3x3& matrix,
                                  KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1893,6 +1936,9 @@ KnobHelper::setInterpolationAtTime(CurveChangeReason reason,
                                    KeyframeTypeEnum interpolation,
                                    KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1953,6 +1999,9 @@ KnobHelper::setTangentsAtTime(CurveChangeReason reason,
                               const KeyTangents& tangents,
                               KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     assert( QThread::currentThread() == qApp->thread() );
     if ( ( dimension > (int)_imp->curves.size() ) || (dimension < 0) ) {
         throw std::invalid_argument("KnobHelper::setTangentsAtTime(): Dimension out of range");
@@ -2019,6 +2068,9 @@ KnobHelper::removeAnimationWithReason(ViewSpec view,
                                       int dimension,
                                       ValueChangedReasonEnum reason)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -4798,7 +4850,7 @@ static bool
 isKnobValueTimeIndependent(const KnobIPtr& knob)
 {
     KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
-    if (!helper || helper->hasDrivers()) {
+    if (!helper || helper->hasDrivers() || helper->hasValueOverrides()) {
         return false;
     }
     bool hasExpression;
@@ -6821,6 +6873,9 @@ KnobHelper::deleteAnimationConditional(double time,
                                        ValueChangedReasonEnum reason,
                                        bool before)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -9028,6 +9083,25 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
     if ((dimension < 0) || (dimension >= getDimension())) {
         return 0;
     }
+    // The override wins over the link and everything else, but before it has a value the knob
+    // reads as without it, so what lies below still counts.
+    const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+    if (valueOverride) {
+        ContentHasher h;
+        h.appendBool(true);
+        valueOverride->appendContentHash(h);
+        h.appendU64(getDimensionContentHashBelowOverride(dimension, path));
+
+        return h.finalize();
+    }
+
+    return getDimensionContentHashBelowOverride(dimension, path);
+}
+
+U64
+KnobHelper::getDimensionContentHashBelowOverride(int dimension,
+                                                 ContentHashPath& path) const
+{
     std::pair<int, KnobIPtr> master = getMaster(dimension);
     if (master.second && (master.first >= 0) && (master.first < master.second->getDimension())) {
         const KnobHelper* masterHelper = dynamic_cast<const KnobHelper*>(master.second.get());
@@ -9778,6 +9852,127 @@ KnobHelper::setDriver(int dimension,
 }
 
 bool
+KnobHelper::canHaveValueOverride() const
+{
+    return dynamic_cast<const KnobIntBase*>(this) || dynamic_cast<const KnobDoubleBase*>(this) || dynamic_cast<const KnobBoolBase*>(this);
+}
+
+bool
+KnobHelper::setValueOverride(int dimension,
+                             const KnobValueOverridePtr& valueOverride)
+{
+    if ((dimension < 0) || (dimension >= getDimension()) || (valueOverride && !canHaveValueOverride())) {
+        return false;
+    }
+    {
+        KnobContentWrite write;
+        {
+            QMutexLocker k(&_imp->valueOverridesMutex);
+            if (_imp->valueOverrides[dimension] == valueOverride) {
+                return true;
+            }
+            _imp->valueOverrides[dimension] = valueOverride;
+            bool any = false;
+            for (const KnobValueOverridePtr& o : _imp->valueOverrides) {
+                any = any || bool(o);
+            }
+            _imp->hasValueOverrides.store(any);
+        }
+        invalidateContentHash();
+    }
+    checkAnimationLevel(ViewSpec::all(), dimension);
+    evaluateValueChange(dimension, getCurrentTime(), ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    if (_signalSlotHandler) {
+        _signalSlotHandler->s_valueOverrideChanged(dimension);
+    }
+
+    return true;
+}
+
+KnobValueOverridePtr
+KnobHelper::getValueOverride(int dimension) const
+{
+    if (!_imp->hasValueOverrides.load()) {
+        return KnobValueOverridePtr();
+    }
+    QMutexLocker k(&_imp->valueOverridesMutex);
+    if ((dimension < 0) || (dimension >= (int)_imp->valueOverrides.size())) {
+        return KnobValueOverridePtr();
+    }
+
+    return _imp->valueOverrides[dimension];
+}
+
+bool
+KnobHelper::hasValueOverrides() const
+{
+    return _imp->hasValueOverrides.load();
+}
+
+bool
+KnobHelper::refusesDrivenEdit(int dimension,
+                              ValueChangedReasonEnum reason)
+{
+    if (!_imp->hasValueOverrides.load()) {
+        return false;
+    }
+    bool userEdit = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited);
+    if (!userEdit && (reason == eValueChangedReasonPluginEdited)) {
+        // A plug-in's overlay drag writes with the plug-in reason; refusing every plug-in write
+        // would also refuse the plug-in's own bookkeeping of its parameters.
+        KnobHolder* holder = getHolder();
+        userEdit = holder && holder->isDoingInteractAction();
+    }
+    if (!userEdit) {
+        return false;
+    }
+    int refused = -1;
+    {
+        QMutexLocker k(&_imp->valueOverridesMutex);
+        int nDims = (int)_imp->valueOverrides.size();
+        for (int i = 0; i < nDims; ++i) {
+            if (((dimension < 0) || (i == dimension)) && _imp->valueOverrides[i]) {
+                refused = i;
+                break;
+            }
+        }
+    }
+    if (refused < 0) {
+        return false;
+    }
+    KnobHolder* holder = getHolder();
+    if (holder && (QThread::currentThread() == qApp->thread())) {
+        holder->onDrivenEditRefused(this, refused);
+    }
+
+    return true;
+}
+
+std::string
+KnobHelper::getDrivenEditMessage(int dimension) const
+{
+    std::string knobName = getName();
+    std::string driverName;
+    KnobHolder* holder = getHolder();
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+    if (effect && effect->getNode()) {
+        knobName = effect->getNode()->getFullyQualifiedName() + "." + knobName;
+    }
+    if (holder && holder->getApp() && (QThread::currentThread() == qApp->thread())) {
+        CurveNetKnobDrivers* drivers = holder->getApp()->getCurveNetKnobDrivers();
+        NodePtr driver = drivers ? drivers->getDriver(*this, dimension) : NodePtr();
+        if (driver) {
+            driverName = driver->getFullyQualifiedName();
+        }
+    }
+    if (driverName.empty()) {
+        return knobName + " is driven by a network; edit it in the network or turn the export off";
+    }
+
+    return knobName + " is driven by " + driverName + "; edit it in the network or turn the export off";
+}
+
+bool
 KnobHelper::showsKeysOnTimeline() const
 {
     return !getIsSecret() && getIsPersistent() && canAnimate() && !dynamic_cast<const KnobFile*>(this);
@@ -9985,7 +10180,7 @@ KnobHelper::getContentHashDependencies(bool* hasExpression,
             }
         }
     }
-    *readsOutsideKnob = *hasExpression || hasDependencies || hasMaster || hasUnmemoizedContentHash();
+    *readsOutsideKnob = *hasExpression || hasDependencies || hasMaster || hasValueOverrides() || hasUnmemoizedContentHash();
 }
 
 U64
@@ -11864,6 +12059,18 @@ knobDimensionVariesWithTime(KnobIPtr knob,
 }
 } // namespace
 
+void
+KnobHolder::onDrivenEditRefused(KnobI* knob,
+                                int dimension)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob);
+    AppInstancePtr app = getApp();
+    if (!helper || !app) {
+        return;
+    }
+    app->showStatusMessage(QString::fromUtf8(helper->getDrivenEditMessage(dimension).c_str()));
+}
+
 bool
 KnobHolder::getHasAnimation() const
 {
@@ -11874,7 +12081,7 @@ KnobHolder::getHasAnimation() const
         // A driver's variable may be bound to an animated knob, or come from a context that
         // changes with the frame.
         const KnobHelper* helper = dynamic_cast<const KnobHelper*>(it->get());
-        if (helper && helper->hasDrivers()) {
+        if (helper && (helper->hasDrivers() || helper->hasValueOverrides())) {
             return true;
         }
         for (int d = 0; d < (*it)->getDimension(); ++d) {

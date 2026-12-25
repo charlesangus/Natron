@@ -1639,6 +1639,19 @@
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
+        <modify-function signature="getCurveDriver(int)const">
+            <inject-documentation format="target">
+                The fully qualified name of the network node whose exported curve gives the dimension, or None when no curve drives it. This is unrelated to setDriver(), which drives a dimension from a loop variable. A driven dimension reads the curve's value, and setting its value, keys or expression raises RuntimeError: edit the curve in the network or turn its export off.
+            </inject-documentation>
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedParam"/>
+                QString curveDriver = %CPPSELF.%FUNCTION_NAME(%1);
+                if (curveDriver.isEmpty()) {
+                    Py_RETURN_NONE;
+                }
+                return %CONVERTTOPYTHON[QString](curveDriver);
+            </inject-code>
+        </modify-function>
         <modify-function signature="linkTo(Param*,int,int)">
             <inject-documentation format="target">
                 Links this parameter two-way to other, as Paste Link does: an edit of either one reaches the other. This parameter takes other's value, animation and expression. With thisDimension -1 every dimension the two have in common is linked one-to-one, or every dimension of this parameter to otherDimension when that is not -1. Returns False if the types are not compatible or nothing was linked.

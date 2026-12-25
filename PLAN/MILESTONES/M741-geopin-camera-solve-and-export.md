@@ -41,6 +41,7 @@ Code (2026-12-03):
   stream or manipulate at will").
 - 2026-12-24 — Claimed stacked on M740 - GeoPin Object Solve's branch while that milestone is in review/gate (work-ahead rule, user 2026-10-27); its PR is retargeted to the Feature branch once the parent merges there.
 - 2026-12-24 — Output camera path is a new `outputCameraPath` knob (default `/cameras/geopin_cam`); `cameraPath` stays M740's input-camera selector, so the object solve is untouched. Camera mode is solvable in the viewer: `Gui/GeoPinTool` joins P1.T2 so drags key the camera knobs and undo covers them.
+- 2026-12-24: the focal solve's ±10x bound is measured from the Camera input's lens (focalReference), not the seed camera; seeding drag solves from the last result had let focal and depth ratchet ~200x (gate 2). Fixed in 29797567f2 with replayed-drag tests.
 
 ## Phase 741.1: Camera solve
 

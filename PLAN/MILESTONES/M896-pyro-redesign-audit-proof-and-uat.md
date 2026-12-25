@@ -1,6 +1,6 @@
 # M896 - Pyro Redesign Audit, Proof And UAT
 
-Size M. Deps: M885, M886, M887, M889, M890, M891, M892, M893, M894, M895.
+Size M. Deps: M885, M886, M887, M889, M890, M891, M892, M893, M894, M895. T3's UAT doc also covers M960 and M1068.
 
 Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E22 - Simulation And Solvers. Shared design: `PLAN/DECISIONS/2026-12-18-f35-uat-round-1-redesign.md` (supersedes parts of `2026-11-22-vdb-pyro-solver.md`); design calls and full breakdown: `PLAN/DESIGN/2026-12-18-f35-pyro-redesign.md`.
 
@@ -45,10 +45,13 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - **Checkpoints, explicitly:**
       1. Enable with interval 5 and solve to 20.
       2. Read the status line (frame, path, count) and check the files on disk.
-      3. Use Show Checkpoints.
+      3. Check the status line lists the checkpoint frames on disk (Show Checkpoints and its toast were removed by user decision, 2026-12-25).
       4. Purge the cache and request frame 22.
       5. Read the resume note and the cache-line marker.
       6. Edit a microsolver knob: the checkpoints are listed as stale and not resumed.
+    - Each toolset's network is checked by eye here (user, 2026-12-25: no screenshot gate for M895 - Pyro Toolsets).
+    - Cache and Collision toolsets on a PyroSolver inside a Group build inside that Group (M1068 - Pyro Cache Toolset Inside Groups).
+    - VolumeBlur/VolumeSharpen Use Gpu Auto/On/Off give the same result (M960 - Volume Filter Memory And GPU Path).
     - A "Round 2+" section.
   - verify: every round-1 defect in the 2026-12-18 decision has a step that would catch it.
   - size: M

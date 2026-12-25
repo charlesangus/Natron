@@ -293,6 +293,13 @@ public:
     bool applySelectionAction(SelectionActionEnum action,
                               const std::shared_ptr<SceneMenuJob>& job);
 
+    /**
+     * @brief Lists, on a worker, the per-instance attributes of the instancers Instances and
+     * Instancer select on the Scene input, for the menu of the Properties table's Name cells.
+     * Main thread.
+     **/
+    std::shared_ptr<SceneMenuJob> refreshPropertyMenu();
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -313,13 +320,6 @@ private:
 
     // Queues refreshPropertyMenu() to the main thread, once for any number of calls before it runs.
     void schedulePropertyMenuRefresh();
-
-    /**
-     * @brief Lists, on a worker, the per-instance attributes of the instancers Instances and
-     * Instancer select on the Scene input, for the menu of the Properties table's Name cells.
-     * Main thread.
-     **/
-    std::shared_ptr<SceneMenuJob> refreshPropertyMenu();
 
     /**
      * @brief Sets the Type of each Properties row whose Name changed since the last call to the

@@ -29,6 +29,7 @@ Code (2026-12-03, F11 - Texture Painting):
 
 ## Decisions
 
+- 2026-12-25 — UV pin screenshots from gate 2 (before, after, 3D) approved (user: "Screenshots approved").
 - 2026-12-24 — Review round 1 on PR #815 (Claude opus; codex exhausted): 6 findings fixed in 9cc52f5d0c, milestone/m737-uv-pins-and-interactive-flatten. Pins are inert while Enable Pins is off, a new pin is one undo step, and pins draw on cached results. The node's add/move/remove pin API was removed, so the viewer's pin-text helpers are the only edit path.
 - 2026-12-24 — Gate 2 found a stale-pin warning that stays up when Clear Pins lands on a cached result. Fixed in 37951c1d6b, milestone/m737-uv-pins-and-interactive-flatten, by clearing the node's persistent message whenever the pins change. Known gaps: after an undo back to a cached pinned state the warning is missing, and a cache hit after a pin edit also drops the node's other warnings. Both need the framework fix in M1065 - Persistent Messages On Cached Results.
 - 2026-12-24: claimed by natron-executor-1 ahead of M736 - GeoUVEdit Select And Transform merging (user's work-ahead rule); branch milestone/m737-uv-pins-and-interactive-flatten stacks on milestone/m736-geouvedit-select-and-transform and is rebased onto F46 once M736 lands.

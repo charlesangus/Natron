@@ -79,6 +79,13 @@ struct PyroMultigridWalls {
     std::array<int, 3> min { 0, 0, 0 };
     std::array<int, 3> max { 0, 0, 0 };
     std::array<bool, 6> closed { true, true, true, true, true, true };
+    /**
+     * @brief Per closed side, whether a plane cuts the layer of cells just inside it, at index min
+     * or max - 1. Where a cell of that layer is vacuum beside a domain cell inward of it, the face
+     * between them has weight 0, so the domain never reaches vacuum through the cell the plane
+     * cuts. Only the level-0 face weights read it; the coarse levels average those.
+     **/
+    std::array<bool, 6> cut { false, false, false, false, false, false };
 
     bool inside(std::int64_t i,
                 std::int64_t j,
@@ -282,7 +289,9 @@ void pyroMultigridProlongTile(const PyroMultigridLevel& fine,
  * the field's velocity topology, slot for slot. A cell is in the domain when its box overlaps an
  * active scalar tile and, with walls, lies inside them or past a closed side; every other cell is
  * vacuum at pressure 0. A domain cell past a closed side is solid, all its faces closed, so its
- * velocity is reset to 0 rather than left to drift outside the solve.
+ * velocity is reset to 0 rather than left to drift outside the solve; so is the velocity on a face
+ * between two vacuum cells when either lies past a closed side. A face from a domain cell to a
+ * vacuum cell in a layer a plane cuts (PyroMultigridWalls::cut) is closed too.
  *
  * Solids come from a solid-fraction scalar field, a solid distance field or both, sampled at cell
  * centres: a distance d, negative inside, reads as the fraction clamp(0.5 - d / h) of a cell of size

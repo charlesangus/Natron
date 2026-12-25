@@ -619,8 +619,12 @@ void pyro_pressure_velocity(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID
     const int below = cellA(self >> 9, q);
     const uint tm = below >= 0 ? typeA(uint(below)) : kPyroVacuum;
     const uint tc = typeA(self);
-    if (tc == kPyroVacuum && tm == kPyroVacuum)
+    if (tc == kPyroVacuum && tm == kPyroVacuum) {
+        // As on the CPU: a closed wall's face between vacuum cells takes the wall's velocity.
+        if (weightA(a, self) == 0.0)
+            pyroU[self] = pyroB[a * cells + self];
         return;
+    }
     const float pc = tc == kPyroFluid ? pyroA[self] : 0.0;
     const float pm = tm == kPyroFluid ? pyroA[uint(below)] : 0.0;
     pyroU[self] = weightA(a, self) * (pyroU[self] - (pc - pm) / pyroParams.hv) + pyroB[a * cells + self];

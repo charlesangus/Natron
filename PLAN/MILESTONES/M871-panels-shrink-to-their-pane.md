@@ -66,6 +66,12 @@ A panel must respect the pane it sits in and show what it can in the space it is
 
 **Verification gate:** `OverflowBar*` green; both GUI scripts green in one remote GUI gate; the screenshots approved by the user; PR CI green.
 
+- [ ] M871.P3.T3 — Horizontal bars fold into `»` too, and the Scene Graph shrinks properly (user UAT, 2026-12-25)
+  - files: Gui/ViewerTab.cpp, Gui/ClippingRow*, Gui/OverflowBar.*, Gui/SceneGraphPanel.cpp, Gui/ProgressPanel.cpp, Gui/InfoViewerWidget.cpp, Gui/CurveEditor.cpp, Gui/SceneTopBar.cpp, Tests/gui/m871_*.py
+  - approach: The viewer's horizontal rows (the channels/exposure/render rows and the player row) currently just clip at narrow widths. Put them on a horizontal `OverflowBar`, so controls that don't fit fold into a `»` menu like the side bars do, and apply the same treatment to the other `ClippingRow` users where that makes sense. The Scene Graph panel's body is wrapped in a scroll area, so at small sizes it double-scrolls. Let its tree shrink with its own scroll bars, and fold its header row (Pin, viewer combo, filter, selection mode) instead.
+  - verify: gate GUI scripts; the screenshots at 300 px wide show `»` on the horizontal rows; a new Scene Graph shot at about 250x300 is usable
+  - size: L
+
 ## Decisions
 
 - 2026-12-24 — OverflowBar: a widget added without a `QWidgetAction` stand-in cannot fold. It keeps its place and clips, with the entries before it, and only the entries after it fold, so order is preserved. The phase 1 gate (`OverflowBar*` gtest) is batched into the phase 2 remote gate to save a runner cycle.

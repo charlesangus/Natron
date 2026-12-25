@@ -79,3 +79,4 @@ Read on 2026-12-07: M655's code (the script, `tools/icons/`, the `NativeNodes/` 
 ## Decisions
 
 - 2026-12-24 — Freshness check at claim: `KNOWN_MISSING` on the F51 branch holds 37 nodes: the 33 planned, plus Cryptomatte (P1.T5), CardProject25D, USDTexturePaint and USDLayerTexturePaint. P2.T1's strict check needs every one, so P1.T6 covers the last three. M981 - Icons For CardProject25D And Cryptomatte is then fully covered: its two USD settings nodes already have icons, since they are not in `KNOWN_MISSING`. A change-request to cancel it is filed.
+- 2026-12-24 — Gate1 (run 51686470478) showed seven native nodes that had no icon and were never on the allowed-without-icon list: EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear, USDMaterialSettings and USDRenderGeometrySettings. Icons drawn in dcc3475fde in the same monochrome stroked style. Their montages were added to the pending approval question.

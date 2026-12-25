@@ -561,6 +561,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DUVInvertSelection "uvInvertSelection"
 #define kShortcutDescActionViewer3DUVInvertSelection "UV Invert Selection"
 
+#define kShortcutIDActionViewer3DUVRemovePin "uvRemovePin"
+#define kShortcutDescActionViewer3DUVRemovePin "UV Remove Pin"
+
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
 

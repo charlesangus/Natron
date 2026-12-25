@@ -28,7 +28,11 @@
 
 #include "Global/Macros.h"
 
+#include <deque>
 #include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -51,6 +55,7 @@
 #define kGeoUVFlattenParamRectifyGroup "rectifyGroup"
 #define kGeoUVFlattenParamEnablePins "enablePins"
 #define kGeoUVFlattenParamPins "pins"
+#define kGeoUVFlattenParamClearPins "clearPins"
 #define kGeoUVFlattenParamEnableAxisAlignment "enableAxisAlignment"
 #define kGeoUVFlattenParamAlignments "alignments"
 #define kGeoUVFlattenParamEnableLoopStraightening "enableLoopStraightening"
@@ -198,6 +203,61 @@ public:
 
     virtual ~GeoUVFlatten();
 
+    /**
+     * @brief The pins the Pins table holds, in row order. A row that does not parse has primitive
+     * -1, as it has for the cook, which ignores it.
+     **/
+    std::vector<GeoUVFlattenPinSpec> getPins() const;
+
+    // The row of the pin on vertex @p vertex of polygon number @p primitive, the last one when
+    // several rows name it, since the last wins; -1 for none.
+    int findPin(GeoIndex primitive,
+                int vertex) const;
+
+    /**
+     * @brief findPin() for vertex number @p vertex of @p detail, the geometry the pins apply to
+     * (the node's input or output, which share their topology). -1 when @p vertex is not a vertex
+     * of @p detail or no pin names it.
+     **/
+    int findPinAtVertex(const GeoDetail& detail,
+                        GeoIndex vertex) const;
+
+    // Removes every pin as one undoable edit. Main thread.
+    void clearPins();
+
+    // The Pins table, for a view that writes live drags itself.
+    KnobRowTablePtr getPinsKnob() const;
+
+    /**
+     * @brief @p text, a value of the Pins table, with one pin added, moved or removed, without
+     * storing it: the view stores the result itself, so that a gesture is one undo step. @p text
+     * comes back unchanged when the edit does nothing. pinsTextWithPin() moves the pin of a vertex
+     * already pinned rather than adding a second row, and does nothing for a negative number;
+     * *row, when given, is the row pinned, or -1. pinsTextWithMove() moves a Reference UV by the
+     * same offset, so a lone pin's island keeps its turn and scale.
+     **/
+    std::string pinsTextWithPin(const std::string& text,
+                                GeoIndex primitive,
+                                int vertex,
+                                const GeoUV& uv,
+                                int* row) const;
+    std::string pinsTextWithMove(const std::string& text,
+                                 int row,
+                                 const GeoUV& uv) const;
+    std::string pinsTextWithout(const std::string& text,
+                                int row) const;
+
+    std::string getUVAttributeName() const;
+
+    bool arePinsEnabled() const;
+
+    /**
+     * @brief The details recent cooks output that are still alive, newest first; empty before a
+     * cook. A cook the cache answers does not run, so the result shown may be any of them, or none
+     * once the cache has dropped it.
+     **/
+    std::vector<GeoDetailConstPtr> getCookedOutputs() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -214,6 +274,21 @@ private:
     GeoUVFlattenParams readParams(double time,
                                   ViewSpec view) const;
     void updateEnabled();
+    std::list<std::vector<std::string>> pinRows() const;
+    // Stores @p rows as the Pins table in one undoable edit; nothing when they are what is stored.
+    void writePinRows(const std::list<std::vector<std::string>>& rows);
+    KnobRowTablePtr decodePinsText(const std::string& text,
+                                   std::list<std::vector<std::string>>* rows) const;
+    static int findPinRow(const std::list<std::vector<std::string>>& rows,
+                          GeoIndex primitive,
+                          int vertex);
+    static int addPinRow(std::list<std::vector<std::string>>* rows,
+                         GeoIndex primitive,
+                         int vertex,
+                         const GeoUV& uv);
+    static bool movePinRow(std::list<std::vector<std::string>>* rows,
+                           int row,
+                           const GeoUV& uv);
 
     GeoGroupKnobs _group;
     KnobStringWPtr _uvAttribute;
@@ -225,6 +300,7 @@ private:
     KnobStringWPtr _rectifyGroup;
     KnobBoolWPtr _enablePins;
     KnobRowTableWPtr _pins;
+    KnobButtonWPtr _clearPins;
     KnobBoolWPtr _enableAxisAlignment;
     KnobRowTableWPtr _alignments;
     KnobBoolWPtr _enableLoopStraightening;
@@ -237,6 +313,10 @@ private:
     KnobStringWPtr _outputConstrainedIslandsGroup;
     KnobDoubleWPtr _center;
     KnobDoubleWPtr _size;
+    mutable std::mutex _cookMutex;
+    GeoDetailConstPtr _cookOutput;
+    // Weak, so that only the cache decides how long an older output lives.
+    std::deque<std::weak_ptr<const GeoDetail>> _olderCookOutputs;
 };
 
 NATRON_NAMESPACE_EXIT

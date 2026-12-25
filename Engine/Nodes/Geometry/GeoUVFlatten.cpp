@@ -29,15 +29,19 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <span>
 #include <sstream>
@@ -60,6 +64,9 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+// A live drag cooks many times, so this reaches back a few edits, not the whole undo history.
+constexpr std::size_t kGeoUVFlattenOlderCookOutputs = 16;
+
 std::string
 trimmed(const std::string& s)
 {
@@ -72,6 +79,65 @@ trimmed(const std::string& s)
     }
 
     return s.substr(begin, end - begin);
+}
+
+bool
+parseInteger(const std::string& s,
+             long* out)
+{
+    const std::string t = trimmed(s);
+    char* end = nullptr;
+    const long value = std::strtol(t.c_str(), &end, 10);
+    if (t.empty() || !end || (*end != '\0')) {
+        return false;
+    }
+    *out = value;
+
+    return true;
+}
+
+GeoUVFlattenPinSpec
+parsePinRow(const std::vector<std::string>& row)
+{
+    GeoUVFlattenPinSpec pin;
+    long primitive = 0, vertex = 0;
+    if ((row.size() < 3) || !parseInteger(row[0], &primitive) || !parseInteger(row[1], &vertex) || !geoUVFlattenParseUV(row[2], &pin.uv)) {
+        pin.primitive = -1;
+    } else {
+        pin.primitive = (GeoIndex)primitive;
+        pin.vertex = (int)vertex;
+    }
+    if ((row.size() < 4) || !geoUVFlattenParseUV(row[3], &pin.referenceUV)) {
+        pin.referenceUV = pin.uv;
+    }
+
+    return pin;
+}
+
+// The shortest text that reads back as the same doubles, so a stored pin lands exactly.
+std::string
+formatUV(const GeoUV& uv)
+{
+    std::string out;
+    for (std::size_t i = 0; i < 2; ++i) {
+        char buffer[64];
+        const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), uv[i]);
+        if (i > 0) {
+            out += ' ';
+        }
+        out.append(buffer, r.ptr);
+    }
+
+    return out;
+}
+
+std::string
+formatInteger(long value)
+{
+    char buffer[32];
+    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
+
+    return std::string(buffer, r.ptr);
 }
 
 bool
@@ -903,6 +969,13 @@ GeoUVFlatten::initializeKnobs()
                           KnobRowTable::Column { "Vertex", "vertex", "0" },
                           KnobRowTable::Column { "UV", "uv", "0 0" },
                           KnobRowTable::Column { "Reference UV", "referenceUV", "" } });
+    {
+        KnobButtonPtr knob = createKnob<KnobButton>(tr("Clear Pins").toStdString());
+        knob->setName(kGeoUVFlattenParamClearPins);
+        knob->setHintToolTip(tr("Removes every pin.").toStdString());
+        page->addKnob(knob);
+        _clearPins = knob;
+    }
     _enableAxisAlignment = createToggle(tr("Enable Axis Alignment"), kGeoUVFlattenParamEnableAxisAlignment,
                                         tr("Turns every alignment on or off."), true);
     _alignments = createTable(tr("Alignments"), kGeoUVFlattenParamAlignments,
@@ -963,6 +1036,7 @@ GeoUVFlatten::updateEnabled()
     };
     enable(_preserveIslandBoundaryShapes.lock(), !abf);
     enable(_pins.lock(), on(_enablePins));
+    enable(_clearPins.lock(), on(_enablePins));
     enable(_alignments.lock(), on(_enableAxisAlignment));
     enable(_enableLoopStraightening.lock(), abf);
     enable(_straightenings.lock(), abf && on(_enableLoopStraightening));
@@ -984,6 +1058,20 @@ GeoUVFlatten::knobChanged(KnobI* k,
                           double /*time*/,
                           bool /*originatedFromMainThread*/)
 {
+    const KnobButtonPtr clear = _clearPins.lock();
+    if (clear && (k == clear.get())) {
+        clearPins();
+
+        return true;
+    }
+    const KnobRowTablePtr pins = _pins.lock();
+    if (pins && (k == pins.get())) {
+        // A pin edit can return the node to a hash the geometry cache already holds, and a cache
+        // hit skips renderGeometry(), which alone sets and clears the warnings.
+        clearPersistentMessage(false);
+
+        return true;
+    }
     for (const KnobIPtr& knob : { KnobIPtr(_flatteningMethod.lock()), KnobIPtr(_enablePins.lock()), KnobIPtr(_enableAxisAlignment.lock()),
                                   KnobIPtr(_enableLoopStraightening.lock()), KnobIPtr(_enableManualLayout.lock()),
                                   KnobIPtr(_outputSeams.lock()), KnobIPtr(_outputConstrainedIslands.lock()) }) {
@@ -995,6 +1083,237 @@ GeoUVFlatten::knobChanged(KnobI* k,
     }
 
     return false;
+}
+
+std::list<std::vector<std::string>>
+GeoUVFlatten::pinRows() const
+{
+    std::list<std::vector<std::string>> table;
+    if (const KnobRowTablePtr knob = _pins.lock()) {
+        try {
+            knob->getTable(&table);
+        } catch (const std::exception&) {
+            table.clear();
+        }
+    }
+
+    return table;
+}
+
+void
+GeoUVFlatten::writePinRows(const std::list<std::vector<std::string>>& rows)
+{
+    const KnobRowTablePtr knob = _pins.lock();
+    if (!knob) {
+        return;
+    }
+    const std::string text = knob->encodeToKnobTableFormat(rows);
+    if (knob->getValue() == text) {
+        return;
+    }
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOnCreateNewCommand);
+    knob->setValueFromPlugin(text, ViewSpec::all(), 0);
+    setMultipleParamsEditLevel(KnobHolder::eMultipleParamsEditOff);
+}
+
+std::vector<GeoUVFlattenPinSpec>
+GeoUVFlatten::getPins() const
+{
+    std::vector<GeoUVFlattenPinSpec> pins;
+    for (const std::vector<std::string>& row : pinRows()) {
+        pins.push_back(parsePinRow(row));
+    }
+
+    return pins;
+}
+
+int
+GeoUVFlatten::findPin(GeoIndex primitive,
+                      int vertex) const
+{
+    return findPinRow(pinRows(), primitive, vertex);
+}
+
+int
+GeoUVFlatten::findPinAtVertex(const GeoDetail& detail,
+                              GeoIndex vertex) const
+{
+    const GeoIndexMap& vertices = detail.vertexMap();
+    if ((vertex < 0) || (vertex >= vertices.size())) {
+        return -1;
+    }
+    const GeoOffset offset = vertices.offsetFromIndex(vertex);
+    const GeoOffset primitive = detail.vertexPrimitive(offset);
+    if ((primitive < 0) || !detail.primitiveMap().isLive(primitive)) {
+        return -1;
+    }
+    const GeoVertexRange range = detail.primitiveVertices(primitive);
+
+    return findPin(detail.primitiveMap().indexFromOffset(primitive), (int)(offset - range.start));
+}
+
+void
+GeoUVFlatten::clearPins()
+{
+    writePinRows(std::list<std::vector<std::string>>());
+}
+
+std::string
+GeoUVFlatten::pinsTextWithPin(const std::string& text,
+                              GeoIndex primitive,
+                              int vertex,
+                              const GeoUV& uv,
+                              int* row) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+    const int added = addPinRow(&rows, primitive, vertex, uv);
+    if (row) {
+        *row = added;
+    }
+
+    return (knob && (added >= 0)) ? knob->encodeToKnobTableFormat(rows) : text;
+}
+
+std::string
+GeoUVFlatten::pinsTextWithMove(const std::string& text,
+                               int row,
+                               const GeoUV& uv) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+
+    return (knob && movePinRow(&rows, row, uv)) ? knob->encodeToKnobTableFormat(rows) : text;
+}
+
+std::string
+GeoUVFlatten::pinsTextWithout(const std::string& text,
+                              int row) const
+{
+    std::list<std::vector<std::string>> rows;
+    const KnobRowTablePtr knob = decodePinsText(text, &rows);
+    if (!knob || (row < 0) || (row >= (int)rows.size())) {
+        return text;
+    }
+    rows.erase(std::next(rows.begin(), row));
+
+    return knob->encodeToKnobTableFormat(rows);
+}
+
+KnobRowTablePtr
+GeoUVFlatten::decodePinsText(const std::string& text,
+                             std::list<std::vector<std::string>>* rows) const
+{
+    rows->clear();
+    const KnobRowTablePtr knob = _pins.lock();
+    if (knob) {
+        try {
+            knob->decodeFromKnobTableFormat(text, rows);
+        } catch (const std::exception&) {
+            rows->clear();
+        }
+    }
+
+    return knob;
+}
+
+int
+GeoUVFlatten::findPinRow(const std::list<std::vector<std::string>>& rows,
+                         GeoIndex primitive,
+                         int vertex)
+{
+    if (primitive < 0) {
+        return -1;
+    }
+    int found = -1;
+    int row = 0;
+    for (const std::vector<std::string>& cells : rows) {
+        const GeoUVFlattenPinSpec pin = parsePinRow(cells);
+        if ((pin.primitive == primitive) && (pin.vertex == vertex)) {
+            found = row;
+        }
+        ++row;
+    }
+
+    return found;
+}
+
+int
+GeoUVFlatten::addPinRow(std::list<std::vector<std::string>>* rows,
+                        GeoIndex primitive,
+                        int vertex,
+                        const GeoUV& uv)
+{
+    if ((primitive < 0) || (vertex < 0)) {
+        return -1;
+    }
+    const int existing = findPinRow(*rows, primitive, vertex);
+    if (existing >= 0) {
+        movePinRow(rows, existing, uv);
+
+        return existing;
+    }
+    rows->push_back({ formatInteger((long)primitive), formatInteger(vertex), formatUV(uv), std::string() });
+
+    return (int)rows->size() - 1;
+}
+
+bool
+GeoUVFlatten::movePinRow(std::list<std::vector<std::string>>* rows,
+                         int row,
+                         const GeoUV& uv)
+{
+    if ((row < 0) || (row >= (int)rows->size())) {
+        return false;
+    }
+    std::vector<std::string>& cells = *std::next(rows->begin(), row);
+    cells.resize(std::max<std::size_t>(cells.size(), 4));
+    GeoUV from, reference;
+    if (geoUVFlattenParseUV(cells[2], &from) && geoUVFlattenParseUV(cells[3], &reference)) {
+        cells[3] = formatUV({ reference[0] + uv[0] - from[0], reference[1] + uv[1] - from[1] });
+    }
+    cells[2] = formatUV(uv);
+
+    return true;
+}
+
+std::string
+GeoUVFlatten::getUVAttributeName() const
+{
+    const KnobStringPtr knob = _uvAttribute.lock();
+
+    return knob ? trimmed(knob->getValue()) : std::string("uv");
+}
+
+bool
+GeoUVFlatten::arePinsEnabled() const
+{
+    const KnobBoolPtr knob = _enablePins.lock();
+
+    return !knob || knob->getValue();
+}
+
+std::vector<GeoDetailConstPtr>
+GeoUVFlatten::getCookedOutputs() const
+{
+    std::vector<GeoDetailConstPtr> outputs;
+    std::lock_guard<std::mutex> lock(_cookMutex);
+    if (_cookOutput) {
+        outputs.push_back(_cookOutput);
+    }
+    for (const std::weak_ptr<const GeoDetail>& weak : _olderCookOutputs) {
+        if (GeoDetailConstPtr older = weak.lock()) {
+            outputs.push_back(std::move(older));
+        }
+    }
+
+    return outputs;
+}
+
+KnobRowTablePtr
+GeoUVFlatten::getPinsKnob() const
+{
+    return _pins.lock();
 }
 
 StatusEnum
@@ -1024,6 +1343,24 @@ GeoUVFlatten::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK; }, outputDetail, errorMessage);
     if (status != eStatusOK) {
         return status;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_cookMutex);
+        const GeoDetailConstPtr output = outputDetail ? *outputDetail : GeoDetailConstPtr();
+        if (_cookOutput && (_cookOutput != output)) {
+            _olderCookOutputs.push_front(_cookOutput);
+        }
+        _cookOutput = output;
+        _olderCookOutputs.erase(std::remove_if(_olderCookOutputs.begin(), _olderCookOutputs.end(),
+                                               [&output](const std::weak_ptr<const GeoDetail>& weak) {
+                                                   const GeoDetailConstPtr older = weak.lock();
+
+                                                   return !older || (older == output);
+                                               }),
+                                _olderCookOutputs.end());
+        while (_olderCookOutputs.size() > kGeoUVFlattenOlderCookOutputs) {
+            _olderCookOutputs.pop_back();
+        }
     }
     std::vector<std::string> warnings;
     if (report.degenerateFaces > 0) {
@@ -1093,18 +1430,6 @@ GeoUVFlatten::readParams(double time,
 
         return table;
     };
-    auto integer = [](const std::string& s,
-                      long* out) {
-        const std::string t = trimmed(s);
-        char* end = nullptr;
-        const long value = std::strtol(t.c_str(), &end, 10);
-        if (t.empty() || !end || (*end != '\0')) {
-            return false;
-        }
-        *out = value;
-
-        return true;
-    };
     p.group = _group.pattern(time, view);
     p.uvAttribute = trimmed(text(_uvAttribute, p.uvAttribute));
     if (const KnobChoicePtr method = _flatteningMethod.lock()) {
@@ -1117,18 +1442,7 @@ GeoUVFlatten::readParams(double time,
     p.rectifyGroup = text(_rectifyGroup, p.rectifyGroup);
     p.enablePins = toggle(_enablePins, p.enablePins);
     for (const std::vector<std::string>& row : rows(_pins)) {
-        GeoUVFlattenPinSpec pin;
-        long primitive = 0, vertex = 0;
-        if ((row.size() < 3) || !integer(row[0], &primitive) || !integer(row[1], &vertex) || !geoUVFlattenParseUV(row[2], &pin.uv)) {
-            pin.primitive = -1;
-        } else {
-            pin.primitive = (GeoIndex)primitive;
-            pin.vertex = (int)vertex;
-        }
-        if ((row.size() < 4) || !geoUVFlattenParseUV(row[3], &pin.referenceUV)) {
-            pin.referenceUV = pin.uv;
-        }
-        p.pins.push_back(pin);
+        p.pins.push_back(parsePinRow(row));
     }
     p.enableAxisAlignment = toggle(_enableAxisAlignment, p.enableAxisAlignment);
     for (const std::vector<std::string>& row : rows(_alignments)) {

@@ -213,6 +213,30 @@ without(const GeoDetail& input,
     return builder.finish();
 }
 
+// sourceDetail() with primitive group "top" and point group "pin".
+GeoDetail
+groupedDetail()
+{
+    GeoDetailBuilder builder(sourceDetail());
+    GeoElementGroup& top = builder.addGroup(eGeoAttribClassPrimitive, "top");
+    top.add(1);
+    top.add(4);
+    builder.addGroup(eGeoAttribClassPoint, "pin").add(0);
+
+    return builder.finish();
+}
+
+// The input with every attribute but P removed.
+GeoDetail
+onlyPosition(const GeoDetail& input)
+{
+    GeoDetail out = without(input, eGeoAttribClassPoint, { "Cd", "N", "id" });
+    out = without(out, eGeoAttribClassVertex, { "uv" });
+    out = without(out, eGeoAttribClassPrimitive, { "name", "material" });
+
+    return without(out, eGeoAttribClassDetail, { "frame" });
+}
+
 const std::vector<std::string> kNone;
 
 struct PatternCase {
@@ -312,6 +336,34 @@ TEST(GeoAttribDeleteTest, DeleteNonSelectedKeepsOnlyTheMatches)
     expected = without(expected, eGeoAttribClassPrimitive, { "material" });
     expected = without(expected, eGeoAttribClassDetail, { "frame" });
     GeoDetailSame::expectSame(expected, r.detail);
+}
+
+TEST(GeoAttribDeleteTest, GroupsSurviveEveryPattern)
+{
+    const GeoDetail input = groupedDetail();
+    GeoAttribDeleteParams all;
+    for (std::string& pattern : all.patterns) {
+        pattern = "*";
+    }
+    GeoDetailSame::expectSame(onlyPosition(input), run(input, all).detail);
+
+    GeoAttribDeleteParams blankInverted;
+    blankInverted.deleteNonSelected = true;
+    GeoDetailSame::expectSame(onlyPosition(input), run(input, blankInverted).detail);
+}
+
+TEST(GeoAttribDeleteTest, DeletingAGroupNamedAttributeKeepsTheGroup)
+{
+    GeoDetailBuilder builder(groupedDetail());
+    GeoAttributeDesc desc;
+    desc.name = "group_top";
+    desc.storage = eGeoStorageInt32;
+    builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    const GeoDetail input = builder.finish();
+
+    const Result r = run(input, withPattern(eGeoAttribClassPrimitive, "group_*"));
+    EXPECT_EQ((std::vector<std::string> { "group_top" }), r.removed[eGeoAttribClassPrimitive]);
+    GeoDetailSame::expectSame(groupedDetail(), r.detail);
 }
 
 TEST(GeoAttribDeleteTest, PositionSurvivesEveryPattern)

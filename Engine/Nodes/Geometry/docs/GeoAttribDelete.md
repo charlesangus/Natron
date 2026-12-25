@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoAttribDelete removes attributes from the geometry of its Source input by name. Each element class, points, vertices, primitives and the detail, has its own pattern. Element counts, topology, groups and the values of the attributes that remain are unchanged; only the deleted attributes' storage is dropped.
+GeoAttribDelete removes attributes from the geometry of its Source input by name. Each element class, points, vertices, primitives and the detail, has its own pattern. Element counts, topology and the values of the attributes that remain are unchanged; only the deleted attributes' storage is dropped. Groups, shown as `group:<name>` columns and read as `@group_<name>`, are kept: GeoGroup edits them.
 
 P is never deleted. When the point pattern names P on its own, the node shows an info message and leaves it in place. A pattern that matches nothing is not an error: the geometry passes through unchanged. Without geometry on the Source input the node outputs nothing.
 
@@ -18,5 +18,3 @@ P is never deleted. When the point pattern names P on its own, the node shows an
 - **Vertex Attributes** names the vertex attributes to delete.
 - **Primitive Attributes** names the primitive attributes to delete.
 - **Detail Attributes** names the detail attributes to delete.
-
-Groups are not attributes: the node leaves every group as it is.

@@ -249,11 +249,11 @@ namedClass(const GeoDetail& detail,
         }
         const std::string_view group = geoGroupAttributeName(compare.attribute);
         if (!group.empty()) {
-            if (preferred && *preferred != eGeoSelectionClassEdges && namesGroupOf(detail, group, *preferred)) {
+            if (preferred && *preferred != eGeoSelectionClassEdges && detail.findGroup(attribClassOf(*preferred), group)) {
                 return preferred;
             }
-            for (GeoSelectionClassEnum cls : { eGeoSelectionClassPrimitives, eGeoSelectionClassPoints }) {
-                if (namesGroupOf(detail, group, cls)) {
+            for (GeoSelectionClassEnum cls : { eGeoSelectionClassPrimitives, eGeoSelectionClassPoints, eGeoSelectionClassVertices }) {
+                if (detail.findGroup(attribClassOf(cls), group)) {
                     return cls;
                 }
             }

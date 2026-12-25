@@ -1202,8 +1202,7 @@ TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveStopsItAndSolvesTheEditedBody
     EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
     ASSERT_TRUE(body.second->getInput(0) == body.previous);
 
-    // Only second is left in the body.
-    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1);
+    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1) << "only second is left in the body";
     EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
 }
 
@@ -1225,8 +1224,7 @@ TEST_F(GeoSolverTest, DeletingABodyNodeDuringASolveReachesAViewerOfTheBody)
     EXPECT_TRUE(std::find(refreshed.begin(), refreshed.end(), viewer->isEffectViewer()) != refreshed.end());
     ASSERT_TRUE(body.sim->getInput(0) == body.first);
 
-    // Only first is left in the body.
-    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1) << "only first is left in the body";
     EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
     // The viewer shows frame 40's first substep through first, from the kept frame 39 of the
     // edited body: one substep of first's rise of 2 a frame.
@@ -1248,8 +1246,7 @@ TEST_F(GeoSolverTest, DestroyingABodyNodeDuringASolveStopsItAndSolvesTheEditedBo
     EXPECT_FALSE(body.first->isActivated());
     ASSERT_TRUE(body.second->getInput(0) == body.previous);
 
-    // Only second is left in the body.
-    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1);
+    EXPECT_NEAR(39., rise(body.sim, 40.), 1e-1) << "only second is left in the body";
     EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
 }
 
@@ -1296,8 +1293,7 @@ TEST_F(GeoSolverTest, DeletingTheBodyNodeTheViewerShowsDuringASolveSolvesTheEdit
     ASSERT_TRUE(body.sim->getInput(0) == body.first);
     ASSERT_TRUE(viewer->getInput(0) == body.first);
 
-    // Only first is left in the body.
-    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1);
+    EXPECT_NEAR(2. * 39., rise(body.sim, 40.), 1e-1) << "only first is left in the body";
     EXPECT_EQ(std::string(), errorOf(body.sim)) << "after the cut it showed: " << solve.errorAfterEdit;
     EXPECT_NEAR(rise(body.sim, 39.) + 2. / 200., viewed(body.first, 40.), 1e-1);
 }

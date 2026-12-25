@@ -760,3 +760,9 @@ TEST_F(GeoWrangleTest, AWrangleReadsAGroupAnotherWrangleSet)
         EXPECT_FLOAT_EQ((i == 1 || i == 4) ? 1.f : 0.f, mark[i]) << "primitive " << i;
     }
 }
+
+TEST(GeoWrangleGroupTest, AnUnwrittenLaneLeavesASetGroupCallStanding)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "setpointgroup(0, \"pin\", @ptnum, 0); if (@ptnum == 0) i@group_pin = 1;", eGeoAttribClassPoint);
+    EXPECT_EQ((std::vector<int> { 1, 0, 0, 0 }), members(result, eGeoAttribClassPoint, "pin"));
+}

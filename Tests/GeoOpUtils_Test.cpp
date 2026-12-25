@@ -414,3 +414,20 @@ TEST(GeoOpUtils, GuessGroupTypeReadsGroupMembershipTerms)
     ASSERT_TRUE(geoResolveGroupSelection(d, "@group_pin=1", std::nullopt, rules, &selection, &error)) << error;
     EXPECT_EQ(eGeoSelectionClassPoints, selection.groupClass());
 }
+
+TEST(GeoOpUtils, GuessGroupTypeFindsAVertexGroupByItsExactName)
+{
+    GeoDetailBuilder builder;
+    builder.appendPoints(3);
+    const GeoOffset tri[] = { 0, 1, 2 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, tri);
+    builder.addGroup(eGeoAttribClassVertex, "seam").add(0);
+    const GeoDetail d = builder.finish();
+    GeoGroupSelectionRules rules;
+    rules.classes = { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives };
+    rules.fallback = eGeoSelectionClassPoints;
+    GeoGroupSelection selection;
+    std::string error;
+    ASSERT_TRUE(geoResolveGroupSelection(d, "@group_seam=1", std::nullopt, rules, &selection, &error)) << error;
+    EXPECT_EQ(eGeoSelectionClassVertices, selection.groupClass());
+}

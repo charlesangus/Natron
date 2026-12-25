@@ -305,6 +305,12 @@ elementCount(const GeoDetail& detail, GeoAttribClassEnum cls)
     return cls == eGeoAttribClassDetail ? 1 : detail.indexMap(cls).size();
 }
 
+std::int32_t
+membership(const GeoElementGroup* group, GeoOffset offset)
+{
+    return group && offset >= 0 && group->contains(offset) ? 1 : 0;
+}
+
 GeoOffset
 offsetOf(const GeoDetail& detail, GeoAttribClassEnum cls, std::int64_t number)
 {
@@ -651,6 +657,7 @@ private:
     void rayQuery(const KernelCall& call, const CallSite& site);
     void interpolatePrimitive(const KernelCall& call, const CallSite& site);
     GeoKernelEdit& queueEdit(GeoKernelEditKind kind, int lane);
+    void queueSetGroup(int lane, std::int32_t groupId, std::int32_t element, std::int32_t member, std::int32_t mode);
 
     GeoKernelRun& _run;
     std::size_t _item = 0;
@@ -1208,11 +1215,9 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
     const GeoAttribute* a = slot.source.attribute;
 
     if (slot.source.group) {
-        const GeoElementGroup& group = *slot.source.group;
         const int components = kernelComponentCount(type.base);
         for (int l = 0; l < laneCount; ++l) {
-            const GeoOffset offset = sourceOffset(slot.source, first + std::size_t(l));
-            const std::int32_t member = offset >= 0 && group.contains(offset) ? 1 : 0;
+            const std::int32_t member = membership(slot.source.group, sourceOffset(slot.source, first + std::size_t(l)));
             for (int c = 0; c < components; ++c) {
                 if (type.base == B::eInt) {
                     registers.i(b.registers[std::size_t(c)])[l] = c == 0 ? member : 0;
@@ -1338,12 +1343,13 @@ GeoKernelWorker::scatterSlot(std::size_t s, std::size_t first, int laneCount, co
 
     if (slot.groupId >= 0) {
         for (int l = 0; l < laneCount; ++l) {
-            const bool member = type.base == B::eInt ? registers.i(b.registers[0])[l] != 0 : registers.f(b.registers[0])[l] != 0.f;
-            GeoKernelEdit& e = queueEdit(GeoKernelEditKind::eSetGroup, l);
-            e.a = slot.groupId;
-            e.b = clampInt32(_indices[first + std::size_t(l)]);
-            e.c = member ? 1 : 0;
-            e.d = std::int32_t(GeoKernelGroupMode::eSet);
+            const std::int32_t member = (type.base == B::eInt ? registers.i(b.registers[0])[l] != 0 : registers.f(b.registers[0])[l] != 0.f) ? 1 : 0;
+            // Unwritten lanes hold what they gathered; queueing those would grow the queue with the
+            // element count and undo a set*group() call on the same element.
+            if (member == membership(slot.source.group, sourceOffset(slot.source, first + std::size_t(l)))) {
+                continue;
+            }
+            queueSetGroup(l, slot.groupId, clampInt32(_indices[first + std::size_t(l)]), member, std::int32_t(GeoKernelGroupMode::eSet));
         }
         return;
     }
@@ -1413,6 +1419,16 @@ GeoKernelWorker::queueEdit(GeoKernelEditKind kind, int lane)
     e.kind = kind;
     e.element = std::int32_t(_batchFirst + std::size_t(lane));
     return e;
+}
+
+void
+GeoKernelWorker::queueSetGroup(int lane, std::int32_t groupId, std::int32_t element, std::int32_t member, std::int32_t mode)
+{
+    GeoKernelEdit& e = queueEdit(GeoKernelEditKind::eSetGroup, lane);
+    e.a = groupId;
+    e.b = element;
+    e.c = member;
+    e.d = mode;
 }
 
 void
@@ -1538,12 +1554,7 @@ GeoKernelWorker::call(const KernelCall& call)
             if (!call.mask[l]) {
                 continue;
             }
-            std::int32_t member = 0;
-            if (site.group) {
-                const GeoOffset offset = offsetOf(*site.detail, site.cls, elements[l]);
-                member = offset >= 0 && site.group->contains(offset) ? 1 : 0;
-            }
-            resultI[l] = member;
+            resultI[l] = site.group ? membership(site.group, offsetOf(*site.detail, site.cls, elements[l])) : 0;
         }
         return;
     }
@@ -1555,11 +1566,7 @@ GeoKernelWorker::call(const KernelCall& call)
             if (!call.mask[l]) {
                 continue;
             }
-            GeoKernelEdit& e = queueEdit(GeoKernelEditKind::eSetGroup, l);
-            e.a = site.groupId;
-            e.b = elements[l];
-            e.c = values[l];
-            e.d = site.groupMode;
+            queueSetGroup(l, site.groupId, elements[l], values[l], site.groupMode);
             resultI[l] = elements[l];
         }
         return;

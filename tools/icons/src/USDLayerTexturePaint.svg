@@ -1,6 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M3 13h9v8H3z" />
-  <path d="M7 8h6M16 13v8H8" />
-  <path d="M21 3l-6 6" />
-  <path d="M14.5 8.5l1 1 2.5 2.5-3 1-3 .5-.5-3 1-3z" />
+  <clipPath id="brush-gap">
+    <path clip-rule="evenodd" d="M-1 -1H25V25H-1Z M15.69 17.71L25.89 5.93A4.48 4.48 0 1 0 19.57 -0.39L7.79 9.81A5.60 5.60 0 1 0 15.69 17.71Z" />
+  </clipPath>
+  <g clip-path="url(#brush-gap)">
+    <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" />
+    <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" />
+    <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" />
+  </g>
+  <g transform="translate(6.5 -0.2) scale(0.8)" stroke-width="2.5"><path d="m11 10 3 3" /><path d="M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z" /><path d="M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031" /></g>
 </svg>

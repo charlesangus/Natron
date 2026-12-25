@@ -835,7 +835,7 @@ future core work has solid ground to build on.
 | M735 | UV View Display | done | M734, M428, M430 | natron-executor-1 | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | done | M735, M605 | natron-executor-1 | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
 | M737 | UV Pins And Interactive Flatten | done | M736 | natron-executor-1 | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
-| M738 | UV Align Straighten And Snap | doing | M736, M606 | natron-executor-1 | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
+| M738 | UV Align Straighten And Snap | doing | M736, M606 | natron-executor-1 | E28 | F46 | response | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
 | M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
 | M740 | GeoPin Object Solve | done | M739, M605, M726 | natron-executor-1 | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
 | M741 | GeoPin Camera Solve And Export | done | M740 | natron-executor-1 | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
@@ -1241,6 +1241,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M738 - UV Align Straighten And Snap** (natron-executor-1, 2026-12-25): three screenshots from gate 3 (align to U min, straighten evenly, grid snap) were sent in chat. Do you approve them?
 - **M825 - Icons For Remaining Native Nodes** (natron-executor-2, 2026-12-25): the redrawn VDBAnalysis (voxel cube with a magnifier) and the USDTexturePaint and USDLayerTexturePaint icons (paintbrush) were sent in chat. Do you approve them?
 
 - **M478 - Cinema And Vintage Lens Prescriptions** (natron-executor-networked-1, 2026-12-25): run the lens GPU tests on the RX 7900 XTX machine and report the last lines. From the Natron checkout, with a worktree of 0aab21746b at `.worktrees/m478-gpu` (submodules initialised): build `fast --tests` through `tools/ci/local/devshell.sh --gpu`, then run `build/fast/Tests/Tests --gtest_filter='LensTableGpu.*'` with `NATRON_GPU_DEVICE=RADV NATRON_TEST_REQUIRE_GPU=1`. The full command was sent in chat. It is the last check before the merge into F13 - ZDefocus Rework.

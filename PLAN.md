@@ -965,7 +965,7 @@ future core work has solid ground to build on.
 | M899 | Collapsible Viewer Warning Banner | done | - | natron-executor-2 | E10 | F51 | | [M899-collapsible-viewer-warning-banner.md](PLAN/MILESTONES/M899-collapsible-viewer-warning-banner.md) |
 | M900 | Anchor And Link Nodes | done | - | natron-executor-2 | E31 | F53 |  | [M900-anchor-and-link-nodes.md](PLAN/MILESTONES/M900-anchor-and-link-nodes.md) |
 | M901 | Anchor-Aware Copy And Paste | done | M900 | natron-executor-2 | E31 | F53 |  | [M901-anchor-aware-copy-and-paste.md](PLAN/MILESTONES/M901-anchor-aware-copy-and-paste.md) |
-| M902 | Anchor Navigation And History | doing | M900 | natron-executor-2 | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
+| M902 | Anchor Navigation And History | done | M900 | natron-executor-2 | E31 | F53 |  | [M902-anchor-navigation-and-history.md](PLAN/MILESTONES/M902-anchor-navigation-and-history.md) |
 | M903 | Anchors Panel | todo | M902 |  | E31 |  |  | [M903-anchors-panel.md](PLAN/MILESTONES/M903-anchors-panel.md) |
 | M904 | Inputs From Anchors | todo | M900 |  | E31 |  |  | [M904-inputs-from-anchors.md](PLAN/MILESTONES/M904-inputs-from-anchors.md) |
 | M906 | Gate Flakes Round 2 | done | - | natron-executor-4 | E14 |  |  | [M906-gate-flakes-round-2.md](PLAN/MILESTONES/M906-gate-flakes-round-2.md) |

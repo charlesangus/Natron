@@ -296,6 +296,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRenderGeometrySettings.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDInstanceOverlap.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDAssignPrototypes.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDRetimeInstances.md
 )
 # tools/shaders/audit_shader_nodes.py names each shader's page after its plug-in ID.
 file(GLOB NatronEngine_SHADER_NODE_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/shaders/*/*.md")

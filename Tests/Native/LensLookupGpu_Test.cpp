@@ -26,6 +26,9 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +43,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Filter/BokehKernel.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
@@ -80,7 +85,11 @@ const double kTolerance = 1e-6;
 const double kPi = 3.14159265358979323846;
 
 // Mirror zdefocus_traced.slang's query and lookup layout.
-const uint32_t kQueryFloats = 12;
+const uint32_t kQueryFloats = 16;
+const uint32_t kQueryFieldX = 10;
+const uint32_t kQueryFieldY = 11;
+const uint32_t kQuerySlopeX = 12;
+const uint32_t kQuerySlopeY = 13;
 const uint32_t kOutA = 0;
 const uint32_t kOutShift = 4;
 const uint32_t kOutCentroid = 5;
@@ -465,6 +474,366 @@ checkLayout(const LensTable& table)
     EXPECT_EQ(&table.gpuLayout(), &layout);
 }
 
+// Mirror zdefocus_traced.slang's slice record, slot and flags.
+const uint32_t kSlRadiusX = 0;
+const uint32_t kSlRadiusY = 1;
+const uint32_t kSlCharacter = 2;
+const uint32_t kSlSoftness = 3;
+const uint32_t kSlInfX = 4;
+const uint32_t kSlInfY = 5;
+const uint32_t kSlCapX = 6;
+const uint32_t kSlCapY = 7;
+const uint32_t kSlFlags = 8;
+const uint32_t kSlBlades = 9;
+const uint32_t kSlRoundness = 10;
+const uint32_t kSlApothem = 11;
+const uint32_t kSlInner = 12;
+const uint32_t kSlDiscMix = 13;
+const uint32_t kSlHoleRadius = 14;
+const uint32_t kSlRingInner = 15;
+const uint32_t kSlRingOuter = 16;
+const uint32_t kSlRingBrightness = 17;
+const uint32_t kSlSpherical = 18;
+const uint32_t kSlGaussScale = 19;
+const uint32_t kSlBlocked = 20;
+const uint32_t kSlMapRead = 21;
+const uint32_t kSlMapOffset = 22;
+const uint32_t kSlFilterShape = 23;
+const uint32_t kSlFilterSize = 24;
+const uint32_t kSlFilterParallax = 25;
+const uint32_t kSlFilterSoftness = 26;
+const uint32_t kSlFilterImage = 27;
+const uint32_t kSlFilterWidth = 28;
+const uint32_t kSlFilterHeight = 29;
+const uint32_t kSlMids = 32;
+const uint32_t kMaxBlades = 16;
+const uint32_t kSliceWords = kSlMids + 2 * kMaxBlades;
+
+const uint32_t kSlBeyondFocus = 1;
+const uint32_t kSlFlip = 2;
+const uint32_t kSlPolygon = 4;
+const uint32_t kSlHole = 8;
+const uint32_t kSlRing = 16;
+const uint32_t kSlTexture = 32;
+const uint32_t kSlGaussian = 64;
+const uint32_t kSlHost = 128;
+const uint32_t kSlFilterAtStop = 256;
+
+const uint32_t kSlotHeader = 8;
+const uint32_t kSkipCells = 1;
+const uint32_t kBuildThreads = 256;
+const uint32_t kMapFloats = BokehApertureMap::kSize * BokehApertureMap::kSize;
+const float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+// The device draws in float what fromTracedExact() draws in double, from the same lookup: the
+// device's own, read back, so that the build is all that differs. A kernel is held to kBuildTolerance
+// in L1 over the union of the two windows, relative to its total, which bounds the error of every
+// pixel the kernel gathers. Per weight the float draw rounds the map, its inverse and each sample's
+// position by a few float ulps, about 1e-7 of the radius; a supersample that close to an edge or a
+// ring falls on the other side, moving 1/256 of a pixel, about 3e-6 of the total for the radii here
+// (no smaller than 14 pixels), and is rare. The Kahan sums leave the normalisation within a few
+// ulps of the CPU's double one. Per weight, 1e-5 would fail at every such flip.
+const double kBuildTolerance = 1e-5;
+
+void
+putFloat(std::vector<uint32_t>* w,
+         size_t at,
+         double v)
+{
+    (*w)[at] = std::bit_cast<uint32_t>((float)v);
+}
+
+double
+unitOr(double v,
+       double fallback)
+{
+    return std::min(1., std::max(0., std::isfinite(v) ? v : fallback));
+}
+
+// What a slice's kernels share: the iris, the traced settings but each kernel's field and chief
+// slope, and the radii.
+struct BuildSlice {
+    BokehShapeParams iris;
+    BokehTracedParams traced;
+    double radiusX = 16.;
+    double radiusY = 16.;
+};
+
+struct BuildCell {
+    Query query;
+    double fieldX = 0.;
+    double fieldY = 0.;
+    double slopeX = 0.;
+    double slopeY = 0.;
+};
+
+// Where a slice's data sits in the work buffer: the record at 0, then the iris map's four
+// planes, the front filter's image, the cell mask, and the slots.
+struct BuildLayout {
+    uint32_t mapOffset = 0;
+    uint32_t imageOffset = 0;
+    uint32_t maskOffset = 0;
+    uint32_t slotOffset = 0;
+    uint32_t slotStride = 0;
+    uint32_t words = 0;
+};
+
+bool
+filterImage(const BokehFrontFilter& f)
+{
+    return f.active() && (f.shape == BokehFrontFilter::Shape::Image);
+}
+
+BuildLayout
+buildLayout(const BuildSlice& slice,
+            size_t count,
+            uint32_t slotStride)
+{
+    BuildLayout l;
+    l.mapOffset = kSliceWords;
+    l.imageOffset = l.mapOffset + (slice.iris.mask ? 4 * kMapFloats : 0);
+    const BokehFrontFilter& f = slice.traced.frontFilter;
+    const uint32_t imageFloats = filterImage(f) ? (uint32_t)(f.imageWidth * f.imageHeight) : 0;
+    l.maskOffset = l.imageOffset + imageFloats;
+    l.slotOffset = l.maskOffset + (uint32_t)count;
+    l.slotStride = slotStride;
+    l.words = l.slotOffset + (uint32_t)count * slotStride;
+
+    return l;
+}
+
+// The slice record of makeShapeTest(), makeTexture(), makeApertureExtras() and buildTraced(), as
+// BokehKernel.cpp builds them for a traced kernel, whose spherical aberration is always 0.
+void
+packSlice(const BuildSlice& slice,
+          const BuildLayout& l,
+          std::vector<uint32_t>* work)
+{
+    std::vector<uint32_t>& w = *work;
+    const BokehShapeParams& iris = slice.iris;
+    const BokehTracedParams& t = slice.traced;
+    putFloat(work, kSlRadiusX, slice.radiusX);
+    putFloat(work, kSlRadiusY, slice.radiusY);
+    putFloat(work, kSlCharacter, t.character);
+    putFloat(work, kSlSoftness, t.clipSoftness);
+    putFloat(work, kSlInfX, t.radiusAtInfinityX);
+    putFloat(work, kSlInfY, t.radiusAtInfinityY);
+    w[kSlCapX] = (uint32_t)t.maxHaloX;
+    w[kSlCapY] = (uint32_t)t.maxHaloY;
+    uint32_t flags = (t.beyondFocus ? kSlBeyondFocus : 0) | (t.flipInternals ? kSlFlip : 0);
+
+    const bool polygon = iris.shape == BokehShape::Blades;
+    const int blades = std::max(3, iris.blades);
+    const double roundness = polygon ? unitOr(iris.roundness, 0.) : 1.;
+    const double apothem = polygon ? std::cos(kPi / blades) : 1.;
+    w[kSlBlades] = polygon ? (uint32_t)blades : 0;
+    if (polygon) {
+        flags |= kSlPolygon;
+        flags |= (blades > (int)kMaxBlades) ? kSlHost : 0;
+        const double sector = 2. * kPi / blades;
+        const double angle0 = kPi / 2. + (std::isfinite(iris.rotation) ? iris.rotation : 0.) * kPi / 180.;
+        for (int k = 0; k < std::min(blades, (int)kMaxBlades); ++k) {
+            putFloat(work, kSlMids + 2 * k, std::cos(angle0 + (k + 0.5) * sector));
+            putFloat(work, kSlMids + 2 * k + 1, std::sin(angle0 + (k + 0.5) * sector));
+        }
+    }
+    putFloat(work, kSlRoundness, roundness);
+    putFloat(work, kSlApothem, apothem);
+    putFloat(work, kSlInner, polygon ? (1. - roundness) * apothem + roundness : 1.);
+
+    const double discMix = unitOr(iris.filterShape, 1.);
+    flags |= (discMix < 1.) ? kSlGaussian : 0;
+    putFloat(work, kSlDiscMix, discMix);
+    putFloat(work, kSlGaussScale, 4.5);
+    const double holeSize = std::isfinite(iris.catadioptricSize) ? iris.catadioptricSize : 0.;
+    const bool hole = iris.catadioptric && (holeSize > 0.);
+    flags |= hole ? kSlHole : 0;
+    putFloat(work, kSlHoleRadius, hole ? unitOr(iris.catadioptricSize, 0.) : 0.);
+    const double brightness = std::max(0., std::isfinite(iris.innerBrightness) ? iris.innerBrightness : 1.);
+    const bool ring = brightness != 1.;
+    double ringInner = 0.;
+    double ringOuter = 0.;
+    if (ring) {
+        flags |= kSlRing;
+        const double size = unitOr(iris.innerSize, 0.8);
+        const double feather = unitOr(iris.innerFeather, 0.5);
+        ringInner = (feather < 0.5) ? 2. * feather * size : size;
+        ringOuter = (feather > 0.5) ? size + (2. * feather - 1.) * (1. - size) : size;
+    }
+    flags |= (hole || ring) ? kSlTexture : 0;
+    putFloat(work, kSlRingInner, ringInner);
+    putFloat(work, kSlRingOuter, ringOuter);
+    putFloat(work, kSlRingBrightness, ring ? brightness : 1.);
+    putFloat(work, kSlSpherical, 0.);
+
+    const bool image = iris.shape == BokehShape::Image;
+    flags |= (bokehApertureHasLayers(iris.aperture) && !image) ? kSlHost : 0;
+    uint32_t blocked = 0;
+    uint32_t read = 0;
+    if (iris.mask && !image) {
+        for (int c = 0; c < 4; ++c) {
+            blocked |= iris.mask->blocked[c] ? (1u << c) : 0u;
+            read |= iris.mask->open[c] ? 0u : (1u << c);
+            std::memcpy(w.data() + l.mapOffset + c * kMapFloats, iris.mask->planes[c].data(), kMapFloats * sizeof(float));
+        }
+    }
+    w[kSlBlocked] = blocked;
+    w[kSlMapRead] = read;
+    w[kSlMapOffset] = l.mapOffset;
+
+    const BokehFrontFilter& f = t.frontFilter;
+    uint32_t shape = 0;
+    if (f.active()) {
+        shape = (f.shape == BokehFrontFilter::Shape::Image) ? 1 : ((f.shape == BokehFrontFilter::Shape::Round) ? 2 : 3);
+        flags |= f.atStop ? kSlFilterAtStop : 0;
+    }
+    w[kSlFilterShape] = shape;
+    putFloat(work, kSlFilterSize, f.size);
+    putFloat(work, kSlFilterParallax, f.parallax);
+    putFloat(work, kSlFilterSoftness, f.softness);
+    w[kSlFilterImage] = l.imageOffset;
+    w[kSlFilterWidth] = (uint32_t)f.imageWidth;
+    w[kSlFilterHeight] = (uint32_t)f.imageHeight;
+    if (filterImage(f)) {
+        std::memcpy(w.data() + l.imageOffset, f.image->data(), (size_t)f.imageWidth * f.imageHeight * sizeof(float));
+    }
+    w[kSlFlags] = flags;
+} // packSlice
+
+// The lookup the device wrote, as the KernelLookup fromTracedExact() takes.
+std::unique_ptr<KernelLookup>
+deviceLookup(const float* g)
+{
+    std::unique_ptr<KernelLookup> out(new KernelLookup());
+    for (int i = 0; i < 4; ++i) {
+        out->a[i] = g[kOutA + i];
+    }
+    out->shift = g[kOutShift];
+    out->centroid = g[kOutCentroid];
+    out->energy = g[kOutEnergy];
+    out->rim.cx = g[kOutRimCx];
+    out->rim.cuts = g[kOutRimCuts] != 0.f;
+    for (int i = 0; i < Natron::LensTrace::RimOutline::kSamples; ++i) {
+        out->rim.r[i] = g[kOutRimR + i];
+        out->rim.rLow[i] = g[kOutRimRLow + i];
+    }
+    out->nRings = std::clamp((int)g[kOutRings], 0, (int)Natron::LensTrace::TracedKernel::kMaxRings);
+    for (int i = 0; i < out->nRings; ++i) {
+        out->ringS[i] = g[kOutRingS + i];
+        out->ringW[i] = g[kOutRingW + i];
+    }
+    out->ringScale = out->ringS;
+    out->ringWeight = out->ringW;
+    out->useMesh = g[kOutUseMesh] != 0.f;
+    out->meshSize = (int)g[kOutMeshSize];
+    out->useFootprint = g[kOutUseFootprint] != 0.f;
+    out->useSlope = g[kOutUseSlope] != 0.f;
+    std::memcpy(out->mesh, g + kOutMesh, kMeshFloats * sizeof(float));
+    std::memcpy(out->footprint, g + kOutFootprint, kMeshFloats * sizeof(float));
+    std::memcpy(out->slope, g + kOutSlope, kMeshFloats * sizeof(float));
+
+    return out;
+}
+
+BokehKernel
+cpuKernel(const BuildSlice& slice,
+          const BuildCell& cell,
+          int group,
+          const KernelLookup& lookup)
+{
+    BokehShapeParams iris = slice.iris;
+    iris.maskChannel = std::clamp(group, 0, 3);
+    BokehTracedParams traced = slice.traced;
+    traced.fieldX = cell.fieldX;
+    traced.fieldY = cell.fieldY;
+    traced.chiefSlopeX = cell.slopeX;
+    traced.chiefSlopeY = cell.slopeY;
+
+    return BokehKernel::fromTracedExact(lookup, slice.radiusX, slice.radiusY, iris, traced);
+}
+
+// Whether the device leaves the kernel to the host, as zdefocus_traced_build decides it.
+bool
+hostDraws(const BuildSlice& slice,
+          int group,
+          const KernelLookup& lookup)
+{
+    const BokehShapeParams& iris = slice.iris;
+    const BokehTracedParams& t = slice.traced;
+    const bool image = iris.shape == BokehShape::Image;
+    if (iris.mask && !image && iris.mask->blocked[std::clamp(group, 0, 3)]) {
+        return false;
+    }
+    const double ch = unitOr(t.character, 1.);
+    const bool layers = bokehApertureHasLayers(iris.aperture) && !image;
+    const bool manyBlades = (iris.shape == BokehShape::Blades) && (iris.blades > (int)kMaxBlades);
+    const bool mesh = lookup.useMesh && (t.radiusAtInfinityX > 0.) && (t.radiusAtInfinityY > 0.)
+        && std::isfinite(slice.radiusX) && std::isfinite(slice.radiusY);
+
+    return (ch <= 0.) || layers || manyBlades || mesh;
+}
+
+// One device slot against the CPU's kernel and its lensCellCentre().
+int
+checkSlot(const BokehKernel& cpu,
+          int capX,
+          int capY,
+          const float* slot,
+          const std::string& where)
+{
+    if (!(slot[0] >= 0.f) || !(slot[1] >= 0.f)) {
+        ADD_FAILURE() << where << ": not drawn, halo " << slot[0] << " x " << slot[1];
+
+        return 1;
+    }
+    const int hx = (int)slot[0];
+    const int hy = (int)slot[1];
+    int bad = 0;
+    if ((std::abs(hx - cpu.haloX()) > 1) || (std::abs(hy - cpu.haloY()) > 1)) {
+        ADD_FAILURE() << where << ": halo " << hx << " x " << hy << ", the CPU's " << cpu.haloX() << " x " << cpu.haloY();
+
+        return 1;
+    }
+    const int ux = std::max(hx, cpu.haloX());
+    const int uy = std::max(hy, cpu.haloY());
+    double diff = 0.;
+    double total = 0.;
+    for (int dy = -uy; dy <= uy; ++dy) {
+        for (int dx = -ux; dx <= ux; ++dx) {
+            const bool inside = (std::abs(dx) <= hx) && (std::abs(dy) <= hy);
+            const double g = inside ? slot[kSlotHeader + (size_t)(dy + hy) * (2 * hx + 1) + (dx + hx)] : 0.;
+            const double c = cpu.at(dx, dy);
+            if (!std::isfinite(g)) {
+                ++bad;
+            }
+            diff += std::abs(g - c);
+            total += std::abs(c);
+        }
+    }
+    const double relative = total > 0. ? diff / total : diff;
+    if (bad || !(relative <= kBuildTolerance)) {
+        ADD_FAILURE() << where << ": L1 difference " << relative << " of the kernel's total, " << bad << " weights not finite, halo " << hx << " x " << hy;
+
+        return 1;
+    }
+    const LensCellCentre centre = lensCellCentre(cpu.runs(), capX, capY);
+    const double centreTolerance = 2. * kBuildTolerance * (1 + std::max(ux, uy));
+    const int lohi[4] = { centre.loX, centre.hiX, centre.loY, centre.hiY };
+    bool bounds = true;
+    for (int i = 0; i < 4; ++i) {
+        bounds = bounds && (std::abs((int)slot[4 + i] - lohi[i]) <= 1);
+    }
+    if (!(std::abs(slot[2] - centre.x) <= centreTolerance) || !(std::abs(slot[3] - centre.y) <= centreTolerance) || !bounds) {
+        ADD_FAILURE() << where << ": centre " << slot[2] << ", " << slot[3] << " bounds " << slot[4] << " " << slot[5] << " " << slot[6] << " "
+                      << slot[7] << ", the CPU's " << centre.x << ", " << centre.y << " bounds " << lohi[0] << " " << lohi[1] << " " << lohi[2] << " "
+                      << lohi[3];
+
+        return 1;
+    }
+
+    return 0;
+} // checkSlot
+
 #ifdef NATRON_HAVE_GPU
 
 std::span<const std::byte>
@@ -489,45 +858,69 @@ download(gpu::GpuRuntime& runtime,
     return bool(s);
 }
 
-struct TracedTestParams {
+// Mirrors zdefocus_traced.slang's TracedParams.
+struct TracedParams {
     uint32_t count = 0;
     uint32_t tableBase = 0;
+    uint32_t slice = 0;
+    uint32_t flags = 0;
+    uint32_t sliceOffset = 0;
+    uint32_t maskOffset = 0;
+    uint32_t slotOffset = 0;
+    uint32_t slotStride = 0;
+    uint32_t cellColumns = 0;
+    uint32_t cellRows = 0;
+    uint32_t groups = 0;
+    uint32_t groupMask = 0;
+    uint32_t tileOffset = 0;
+    uint32_t tileColumns = 0;
+    uint32_t tileRows = 0;
+    uint32_t tile = 0;
+    uint32_t rangeOffset = 0;
+    int32_t x1 = 0;
+    int32_t x2 = 0;
+    int32_t y1 = 0;
+    int32_t y2 = 0;
+    int32_t iBase = 0;
+    int32_t jBase = 0;
     uint32_t padding0 = 0;
-    uint32_t padding1 = 0;
+};
+static_assert(sizeof(TracedParams) == 96, "TracedParams mirrors the kernel's push constants");
+
+struct GpuStep {
+    gpu::GpuKernelId kernel;
+    TracedParams params;
+    std::array<uint32_t, 3> threads;
 };
 
-// The table's layout and the queries go up through the record context's staged uploads, as a
-// render's would; the lookups come back from a harness buffer.
+// The table's layout, after kTableBase filler words, and the queries go up through the record
+// context's staged uploads, as a render's would; the lookups and the work buffer, bound as both
+// workBuf and workBits, go up and come back through harness buffers. The steps run in order.
 bool
-runGpu(GpuParityRuntime& runtime,
-       const LensTable& table,
-       const std::vector<Query>& queries,
-       std::vector<float>* lookups)
+runSteps(GpuParityRuntime& runtime,
+         const LensTable* table,
+         const std::vector<float>& queries,
+         std::vector<float>* lookups,
+         std::vector<uint32_t>* work,
+         const std::vector<GpuStep>& steps)
 {
     gpu::GpuRuntime& vk = runtime.runtime();
     std::vector<uint32_t> lens(kTableBase, 0x7FC00000u);
-    const std::vector<uint32_t>& words = table.gpuLayout().words;
-    lens.insert(lens.end(), words.begin(), words.end());
-    std::vector<uint32_t> packed(queries.size() * kQueryFloats, 0u);
-    for (size_t i = 0; i < queries.size(); ++i) {
-        const Query& q = queries[i];
-        const float v[kQueryFloats] = { q.u,
-                                        q.rho,
-                                        (float)std::cos((double)q.angle),
-                                        (float)std::sin((double)q.angle),
-                                        q.x,
-                                        q.y,
-                                        (float)q.channel,
-                                        q.stopScale,
-                                        q.frameRadius,
-                                        q.halfTurn ? 1.f : 0.f,
-                                        0.f,
-                                        0.f };
-        std::memcpy(packed.data() + i * kQueryFloats, v, sizeof(v));
+    if (table) {
+        const std::vector<uint32_t>& words = table->gpuLayout().words;
+        lens.insert(lens.end(), words.begin(), words.end());
     }
-    lookups->assign(queries.size() * kLookupFloats, 0.f);
+    std::vector<uint32_t> packed(std::max<size_t>(1, queries.size()), 0u);
+    std::memcpy(packed.data(), queries.data(), queries.size() * sizeof(float));
+    if (lookups->empty()) {
+        lookups->assign(1, 0.f);
+    }
+    if (work->empty()) {
+        work->assign(1, 0u);
+    }
     gpu::GpuBuffer* out = runtime.buffer(0, lookups->size());
-    if (!out) {
+    gpu::GpuBuffer* workBuffer = runtime.buffer(1, work->size());
+    if (!out || !workBuffer) {
         return false;
     }
     std::unique_ptr<gpu::GpuRecordContext> context;
@@ -551,19 +944,137 @@ runGpu(GpuParityRuntime& runtime,
     if (s) {
         s = context->uploadBuffer(*out, 0, std::as_bytes(std::span<const float>(*lookups)));
     }
-    TracedTestParams p;
-    p.count = (uint32_t)queries.size();
-    p.tableBase = kTableBase;
     if (s) {
-        s = context->dispatch(gpu::GpuKernelId::zdefocus_traced_lookup_test, { lensBuffer, queryBuffer, out }, p, { kSlots, (uint32_t)queries.size(), 1 });
+        s = context->uploadBuffer(*workBuffer, 0, bytesOf(*work));
+    }
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const GpuStep& step = steps[i];
+        if (s && (i > 0)) {
+            context->computeBarrier();
+        }
+        if (s) {
+            s = context->dispatch(step.kernel, { lensBuffer, queryBuffer, out, workBuffer, workBuffer }, step.params, step.threads);
+        }
     }
     if (s) {
         s = context->submitAndWait();
     }
     EXPECT_TRUE(bool(s)) << s.message;
     context.reset();
+    std::vector<float> back(work->size());
+    if (!s || !download(vk, *out, lookups) || !download(vk, *workBuffer, &back)) {
+        return false;
+    }
+    std::memcpy(work->data(), back.data(), back.size() * sizeof(float));
 
-    return s && download(vk, *out, lookups);
+    return true;
+}
+
+void
+packQuery(const Query& q,
+          float* v)
+{
+    v[0] = q.u;
+    v[1] = q.rho;
+    v[2] = (float)std::cos((double)q.angle);
+    v[3] = (float)std::sin((double)q.angle);
+    v[4] = q.x;
+    v[5] = q.y;
+    v[6] = (float)q.channel;
+    v[7] = q.stopScale;
+    v[8] = q.frameRadius;
+    v[9] = q.halfTurn ? 1.f : 0.f;
+}
+
+bool
+runGpu(GpuParityRuntime& runtime,
+       const LensTable& table,
+       const std::vector<Query>& queries,
+       std::vector<float>* lookups)
+{
+    std::vector<float> packed(queries.size() * kQueryFloats, 0.f);
+    for (size_t i = 0; i < queries.size(); ++i) {
+        packQuery(queries[i], packed.data() + i * kQueryFloats);
+    }
+    lookups->assign(queries.size() * kLookupFloats, 0.f);
+    GpuStep step { gpu::GpuKernelId::zdefocus_traced_lookup_test, TracedParams(), { kSlots, (uint32_t)queries.size(), 1 } };
+    step.params.count = (uint32_t)queries.size();
+    step.params.tableBase = kTableBase;
+    std::vector<uint32_t> work;
+
+    return runSteps(runtime, &table, packed, lookups, &work, { step });
+}
+
+std::vector<float>
+packCells(const std::vector<BuildCell>& cells)
+{
+    std::vector<float> v(cells.size() * kQueryFloats, 0.f);
+    for (size_t i = 0; i < cells.size(); ++i) {
+        float* q = v.data() + i * kQueryFloats;
+        packQuery(cells[i].query, q);
+        q[kQueryFieldX] = (float)cells[i].fieldX;
+        q[kQueryFieldY] = (float)cells[i].fieldY;
+        q[kQuerySlopeX] = (float)cells[i].slopeX;
+        q[kQuerySlopeY] = (float)cells[i].slopeY;
+    }
+
+    return v;
+}
+
+// Runs the lookups and the build over a slice's cells, groups x (cells / groups) of them, kernel k
+// of group k / (cells / groups). With marked, only the marked kernels are wanted: the mask holds
+// the slice's mark for them and NaN for the rest, and every lookup and slot starts as NaN.
+bool
+runBuild(GpuParityRuntime& runtime,
+         const LensTable& table,
+         const BuildSlice& slice,
+         const std::vector<BuildCell>& cells,
+         int groups,
+         const std::vector<bool>* marked,
+         uint32_t slotStride,
+         bool build,
+         std::vector<float>* lookups,
+         std::vector<uint32_t>* work)
+{
+    const uint32_t count = (uint32_t)cells.size();
+    const BuildLayout l = buildLayout(slice, count, slotStride);
+    const float fill = marked ? kNaN : 0.f;
+    work->assign(l.words, std::bit_cast<uint32_t>(fill));
+    std::fill(work->begin(), work->begin() + l.maskOffset, 0u);
+    packSlice(slice, l, work);
+    const uint32_t sliceIndex = 3;
+    for (uint32_t k = 0; k < count; ++k) {
+        const bool wanted = !marked || (*marked)[k];
+        (*work)[l.maskOffset + k] = std::bit_cast<uint32_t>(wanted ? (float)(sliceIndex + 1) : kNaN);
+    }
+    lookups->assign((size_t)count * kLookupFloats, fill);
+
+    TracedParams p;
+    p.count = count;
+    p.tableBase = kTableBase;
+    p.slice = sliceIndex;
+    p.flags = marked ? kSkipCells : 0;
+    p.sliceOffset = 0;
+    p.maskOffset = l.maskOffset;
+    p.slotOffset = l.slotOffset;
+    p.slotStride = l.slotStride;
+    p.groups = (uint32_t)groups;
+    p.cellColumns = count / (uint32_t)groups;
+    p.cellRows = 1;
+    p.groupMask = (1u << groups) - 1u;
+    std::vector<GpuStep> steps;
+    steps.push_back({ gpu::GpuKernelId::zdefocus_traced_lookup, p, { kSlots, count, 1 } });
+    if (build) {
+        steps.push_back({ gpu::GpuKernelId::zdefocus_traced_build, p, { kBuildThreads, count, 1 } });
+    }
+
+    return runSteps(runtime, &table, packCells(cells), lookups, work, steps);
+}
+
+bool
+isNaN(uint32_t word)
+{
+    return std::isnan(std::bit_cast<float>(word));
 }
 
 #endif // NATRON_HAVE_GPU
@@ -592,6 +1103,151 @@ checkAgainstCpu(const LensTable& table,
     }
     EXPECT_EQ(failures, 0) << name;
 #endif
+}
+
+// Draws the slice's kernels on the device and holds each to fromTracedExact() of the device's own
+// lookup; with marked, also that the unmarked kernels' lookups and slots are left as NaN.
+void
+checkBuild(const LensTable& table,
+           const BuildSlice& slice,
+           const std::vector<BuildCell>& cells,
+           int groups,
+           const char* name,
+           const std::vector<bool>* marked = nullptr,
+           int expectHost = -1)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    ASSERT_EQ(cells.size() % (size_t)groups, 0u);
+    const size_t perGroup = cells.size() / (size_t)groups;
+    std::vector<float> lookups;
+    std::vector<uint32_t> work;
+    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, kSlotHeader, false, &lookups, &work)) << name;
+
+    std::vector<BokehKernel> kernels(cells.size());
+    std::vector<int> hosts(cells.size(), 0);
+    uint32_t stride = kSlotHeader + 9;
+    for (size_t k = 0; k < cells.size(); ++k) {
+        if (marked && !(*marked)[k]) {
+            continue;
+        }
+        const std::unique_ptr<KernelLookup> lookup = deviceLookup(lookups.data() + k * kLookupFloats);
+        const int group = (int)(k / perGroup);
+        hosts[k] = hostDraws(slice, group, *lookup) ? 1 : 0;
+        kernels[k] = cpuKernel(slice, cells[k], group, *lookup);
+        if (!hosts[k]) {
+            stride = std::max(stride, kSlotHeader + (uint32_t)((2 * kernels[k].haloX() + 3) * (2 * kernels[k].haloY() + 3)));
+        }
+    }
+    ASSERT_TRUE(runBuild(*runtime, table, slice, cells, groups, marked, stride, true, &lookups, &work)) << name;
+
+    const BuildLayout l = buildLayout(slice, cells.size(), stride);
+    std::vector<float> slot(stride);
+    int failures = 0;
+    int drawn = 0;
+    int hostCount = 0;
+    for (size_t k = 0; k < cells.size() && failures < 20; ++k) {
+        std::ostringstream where;
+        where << name << " kernel " << k << " (" << cells[k].query << ", field " << cells[k].fieldX << ", " << cells[k].fieldY << ")";
+        const uint32_t* words = work.data() + l.slotOffset + k * stride;
+        if (marked && !(*marked)[k]) {
+            int touched = 0;
+            for (uint32_t i = 0; i < stride; ++i) {
+                touched += isNaN(words[i]) ? 0 : 1;
+            }
+            for (uint32_t i = 0; i < kLookupFloats; ++i) {
+                touched += std::isnan(lookups[k * kLookupFloats + i]) ? 0 : 1;
+            }
+            if (touched) {
+                ADD_FAILURE() << where << ": unmarked, but " << touched << " of its slot's and lookup's floats were written";
+                ++failures;
+            }
+            continue;
+        }
+        std::memcpy(slot.data(), words, stride * sizeof(float));
+        if (hosts[k]) {
+            ++hostCount;
+            if (slot[0] != -1.f) {
+                ADD_FAILURE() << where << ": left to the host, but drawn with halo " << slot[0];
+                ++failures;
+            }
+            continue;
+        }
+        ++drawn;
+        failures += checkSlot(kernels[k], slice.traced.maxHaloX, slice.traced.maxHaloY, slot.data(), where.str());
+    }
+    EXPECT_EQ(failures, 0) << name;
+    if (expectHost >= 0) {
+        EXPECT_EQ(hostCount > 0, expectHost > 0) << name << ": " << hostCount << " kernels left to the host";
+    }
+    EXPECT_GT(drawn + hostCount, 0) << name;
+#endif // ifndef NATRON_HAVE_GPU
+} // checkBuild
+
+// count cells of one slice at u, their fields across the frame in several directions, the
+// lookups' channel each group's; for a field grid table the query's position is the field.
+std::vector<BuildCell>
+sliceCells(const LensTable& table,
+           float u,
+           int perGroup,
+           int groups,
+           bool colour)
+{
+    const double angles[] = { 0., 0.7, kPi / 2., 2.2, -1.9, kPi, -0.35, 1.3 };
+    std::vector<BuildCell> cells;
+    for (int g = 0; g < groups; ++g) {
+        for (int i = 0; i < perGroup; ++i) {
+            BuildCell c;
+            const double angle = angles[(i * 3 + g) % 8];
+            const double field = 0.05 + 0.9 * (double)((i * 5 + g) % perGroup) / std::max(1, perGroup - 1);
+            c.fieldX = field * std::cos(angle);
+            c.fieldY = field * std::sin(angle);
+            c.slopeX = 0.4 * c.fieldX;
+            c.slopeY = 0.4 * c.fieldY;
+            c.query.u = u;
+            c.query.angle = (float)std::atan2(c.fieldY, c.fieldX);
+            c.query.rho = (float)(field * table.rhoAxis().back());
+            c.query.x = (float)c.fieldX;
+            c.query.y = (float)c.fieldY;
+            c.query.channel = colour ? std::min(g, 2) : 1;
+            c.query.stopScale = (i % 3 == 0) ? 0.8125f : 1.f;
+            c.query.frameRadius = (i % 4 == 1) ? (float)field : -1.f;
+            c.query.halfTurn = false;
+            cells.push_back(c);
+        }
+    }
+
+    return cells;
+}
+
+// A u on each side of focus, inside the table's rows.
+float
+nearU(const LensTable& table)
+{
+    const std::vector<double>& axis = table.uAxis();
+    double u = axis.front();
+    for (double v : axis) {
+        u = (v < 0.) ? v : u;
+    }
+
+    return (float)(0.6 * u);
+}
+
+float
+farU(const LensTable& table)
+{
+    const std::vector<double>& axis = table.uAxis();
+    double u = axis.back();
+    for (double v : axis) {
+        u = ((v > 0.) && (v < u)) ? v : u;
+    }
+
+    return (float)(0.6 * u + 0.4 * axis.back());
 }
 
 } // namespace
@@ -667,4 +1323,355 @@ TEST(LensLookupGpu, FieldGridLobesMatchTheCpu)
     ASSERT_TRUE(table != nullptr);
     ASSERT_TRUE(table->fieldGrid());
     checkAgainstCpu(*table, gridQueries(*table), "dgauss50 field grid lobes");
+}
+
+// A slice's traced kernels on both sides of focus, at full and part character, hard and soft rims,
+// round and elliptical radii: the analytic kernel, its rims and rings, and the normalisation.
+TEST(LensLookupGpu, TracedKernelsMatchTheCpu)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 14.5;
+    slice.radiusY = 14.5;
+    const float near = nearU(*table);
+    slice.traced.beyondFocus = near > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, near, 24, 1, false), 1, "dgauss50 near");
+
+    const float far = farU(*table);
+    slice.traced.beyondFocus = far > 0.f;
+    slice.traced.character = 0.65;
+    slice.traced.clipSoftness = 0.2;
+    slice.radiusX = 19.25;
+    slice.radiusY = 16.75;
+    checkBuild(*table, slice, sliceCells(*table, far, 24, 1, false), 1, "dgauss50 far, part character, soft rims");
+}
+
+// Lens Colour's three groups, cut to caps inside the halo and turned half around.
+TEST(LensLookupGpu, PetzvalColourTracedKernelsMatchTheCpu)
+{
+    LensTableParams p;
+    p.colour = true;
+    p.quality = LensTableQuality::Draft;
+    p.focalLengthMm = 100.;
+    p.fNumber = 2.8;
+    p.focusDistanceMm = 5000.;
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/petzval100"), p);
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 17.;
+    slice.radiusY = 17.;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, u, 12, 3, true), 3, "petzval100 colour");
+    slice.traced.maxHaloX = 9;
+    slice.traced.maxHaloY = 12;
+    slice.traced.flipInternals = true;
+    checkBuild(*table, slice, sliceCells(*table, u, 12, 3, true), 3, "petzval100 colour, capped and flipped");
+}
+
+// A field grid table's kernels, turned by each cell's field direction.
+TEST(LensLookupGpu, FieldGridTracedKernelsMatchTheCpu)
+{
+    LensTableParams p = doubleGaussParams(0.05, 0.3);
+    p.fieldGrid = true;
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), p);
+    ASSERT_TRUE(table != nullptr);
+    ASSERT_TRUE(table->fieldGrid());
+    BuildSlice slice;
+    slice.radiusX = 15.5;
+    slice.radiusY = 15.5;
+    const float u = nearU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, u, 20, 1, false), 1, "dgauss50 field grid");
+}
+
+// Blades, rotated and rounded, with a bright ring, a catadioptric hole and a Gaussian mix; and a
+// sharp pentagon mixed further towards the Gaussian.
+TEST(LensLookupGpu, ShapedTracedKernelsMatchTheCpu)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.));
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 18.;
+    slice.radiusY = 18.;
+    slice.iris.shape = BokehShape::Blades;
+    slice.iris.blades = 7;
+    slice.iris.rotation = 20.;
+    slice.iris.roundness = 0.3;
+    slice.iris.innerBrightness = 0.4;
+    slice.iris.innerSize = 0.6;
+    slice.iris.innerFeather = 0.7;
+    slice.iris.catadioptric = true;
+    slice.iris.catadioptricSize = 0.25;
+    slice.iris.filterShape = 0.75;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    slice.traced.clipSoftness = 0.1;
+    checkBuild(*table, slice, sliceCells(*table, u, 16, 1, false), 1, "dgauss50 textured heptagon");
+
+    slice.iris.blades = 5;
+    slice.iris.rotation = -12.;
+    slice.iris.roundness = 0.;
+    slice.iris.innerBrightness = 1.;
+    slice.iris.catadioptric = false;
+    slice.iris.filterShape = 0.4;
+    const float v = nearU(*table);
+    slice.traced.beyondFocus = v > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, v, 16, 1, false), 1, "dgauss50 pentagon, Gaussian mix");
+}
+
+// The front filter: a soft disc with parallax, a square at the stop, and an image wider than tall.
+TEST(LensLookupGpu, FrontFilterTracedKernelsMatchTheCpu)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 16.5;
+    slice.radiusY = 16.5;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Round;
+    slice.traced.frontFilter.size = 0.8;
+    slice.traced.frontFilter.softness = 0.2;
+    slice.traced.frontFilter.parallax = 0.35;
+    checkBuild(*table, slice, sliceCells(*table, u, 16, 1, false), 1, "dgauss50 round front filter");
+
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Square;
+    slice.traced.frontFilter.atStop = true;
+    slice.traced.frontFilter.size = 0.7;
+    slice.traced.frontFilter.softness = 0.1;
+    checkBuild(*table, slice, sliceCells(*table, u, 16, 1, false), 1, "dgauss50 square front filter at the stop");
+
+    const int w = 40;
+    const int h = 24;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((size_t)w * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            (*image)[(size_t)y * w + x] = 0.15f + 0.85f * (float)((x * 7 + y * 3) % 11) / 10.f;
+        }
+    }
+    slice.traced.frontFilter.shape = BokehFrontFilter::Shape::Image;
+    slice.traced.frontFilter.atStop = false;
+    slice.traced.frontFilter.size = 0.9;
+    slice.traced.frontFilter.parallax = 0.2;
+    slice.traced.frontFilter.image = image;
+    slice.traced.frontFilter.imageWidth = w;
+    slice.traced.frontFilter.imageHeight = h;
+    ASSERT_TRUE(slice.traced.frontFilter.active());
+    checkBuild(*table, slice, sliceCells(*table, u, 16, 1, false), 1, "dgauss50 image front filter");
+}
+
+// An aperture texture over Lens Colour's groups: red and green read their planes, blue passes no
+// light, so its kernels are lightless.
+TEST(LensLookupGpu, ApertureTextureTracedKernelsMatchTheCpu)
+{
+    LensTableParams p;
+    p.colour = true;
+    p.quality = LensTableQuality::Draft;
+    p.focalLengthMm = 100.;
+    p.fNumber = 2.8;
+    p.focusDistanceMm = 5000.;
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/petzval100"), p);
+    ASSERT_TRUE(table != nullptr);
+    const int n = 8;
+    std::vector<float> pixels((size_t)n * n * 3);
+    for (int i = 0; i < n * n; ++i) {
+        pixels[(size_t)i * 3] = 0.2f + 0.8f * (float)(i % 5) / 4.f;
+        pixels[(size_t)i * 3 + 1] = 0.1f + 0.9f * (float)((i * 3) % 7) / 6.f;
+        pixels[(size_t)i * 3 + 2] = 0.f;
+    }
+    const std::shared_ptr<const BokehApertureMap> mask = BokehApertureMap::make(Optics::ApertureParams(), pixels.data(), n, n, 3);
+    ASSERT_TRUE(bool(mask));
+    ASSERT_TRUE(mask->blocked[2]);
+    ASSERT_FALSE(mask->blocked[0] || mask->open[0] || mask->blocked[1] || mask->open[1]);
+    BuildSlice slice;
+    slice.radiusX = 16.;
+    slice.radiusY = 16.;
+    slice.iris.mask = mask;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    checkBuild(*table, slice, sliceCells(*table, u, 10, 3, true), 3, "petzval100 aperture texture");
+}
+
+// What the device does not draw: spot meshes, the ideal lens at character 0, aperture layers and
+// more blades than the slice record holds.
+TEST(LensLookupGpu, HostTracedKernelsAreLeftToTheHost)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    const float u = farU(*table);
+    const std::vector<BuildCell> cells = sliceCells(*table, u, 12, 1, false);
+    BuildSlice slice;
+    slice.traced.beyondFocus = u > 0.f;
+    slice.traced.radiusAtInfinityX = 15.;
+    slice.traced.radiusAtInfinityY = 15.;
+    checkBuild(*table, slice, cells, 1, "dgauss50 spot meshes", nullptr, 1);
+
+    slice.traced.radiusAtInfinityX = 0.;
+    slice.traced.radiusAtInfinityY = 0.;
+    slice.traced.character = 0.;
+    checkBuild(*table, slice, cells, 1, "dgauss50 character 0", nullptr, 1);
+
+    slice.traced.character = 1.;
+    slice.iris.aperture.gratingStrength = 0.5;
+    checkBuild(*table, slice, cells, 1, "dgauss50 aperture layers", nullptr, 1);
+
+    slice.iris.aperture = Optics::ApertureParams();
+    slice.iris.shape = BokehShape::Blades;
+    slice.iris.blades = (int)kMaxBlades + 2;
+    checkBuild(*table, slice, cells, 1, "dgauss50 many blades", nullptr, 1);
+}
+
+// With the cell mask on, only the kernels holding the slice's mark get a lookup and a slot; the
+// others' stay NaN.
+TEST(LensLookupGpu, UnmarkedTracedKernelsAreLeftAlone)
+{
+    const std::shared_ptr<const LensTable> table = build(databaseLens("Classic Designs/dgauss50"), doubleGaussParams(0.05, 0.3));
+    ASSERT_TRUE(table != nullptr);
+    BuildSlice slice;
+    slice.radiusX = 15.;
+    slice.radiusY = 15.;
+    const float u = farU(*table);
+    slice.traced.beyondFocus = u > 0.f;
+    const std::vector<BuildCell> cells = sliceCells(*table, u, 8, 3, false);
+    std::vector<bool> marked(cells.size());
+    for (size_t k = 0; k < marked.size(); ++k) {
+        marked[k] = (k * 5) % 3 == 1;
+    }
+    checkBuild(*table, slice, cells, 3, "dgauss50 masked cells", &marked);
+}
+
+// zdefocus_traced_cells against findNeededCells()' loops over one band: needed tiles of the slice's
+// mark, tiles marked by another slice, a sharp group, and cell ranges clamped to the held cells.
+TEST(LensLookupGpu, NeededCellsMatchTheHost)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const int tile = 32;
+    const int x1 = 5;
+    const int x2 = 203;
+    const int y1 = 37;
+    const int y2 = 150;
+    const int tileColumns = (x2 + tile - 1) / tile;
+    const int tileRows = (y2 + tile - 1) / tile;
+    const int groups = 3;
+    const uint32_t groupMask = 0x5;
+    const int iBase = -1;
+    const int jBase = 2;
+    const int cellColumns = 16;
+    const int cellRows = 9;
+    const uint32_t slice = 6;
+    const float mark = (float)(slice + 1);
+    const int nx = x2 - x1;
+    const int ny = y2 - y1;
+    std::vector<int> columnLo(nx), columnHi(nx), rowLo(ny), rowHi(ny);
+    for (int x = x1; x < x2; ++x) {
+        columnLo[x - x1] = std::clamp((int)std::floor(x / 13.7) - 1, iBase - 1, iBase + cellColumns);
+        columnHi[x - x1] = columnLo[x - x1] + 1;
+    }
+    for (int y = y1; y < y2; ++y) {
+        rowLo[y - y1] = (int)std::floor(y / 11.3) - 2;
+        rowHi[y - y1] = rowLo[y - y1] + 1;
+    }
+
+    const uint32_t tileOffset = 0;
+    const uint32_t rangeOffset = tileOffset + (uint32_t)(groups * tileRows * tileColumns);
+    const uint32_t maskOffset = rangeOffset + (uint32_t)(2 * nx + 2 * ny);
+    const uint32_t cells = (uint32_t)(groups * cellRows * cellColumns);
+    std::vector<uint32_t> work(maskOffset + cells, std::bit_cast<uint32_t>(kNaN));
+    std::vector<char> needed((size_t)groups * tileRows * tileColumns, 0);
+    for (int g = 0; g < groups; ++g) {
+        for (int ty = 0; ty < tileRows; ++ty) {
+            for (int tx = 0; tx < tileColumns; ++tx) {
+                const size_t at = ((size_t)g * tileRows + ty) * tileColumns + tx;
+                const int pick = (tx * 3 + ty * 5 + g) % 7;
+                needed[at] = (pick < 3) ? 1 : 0;
+                work[tileOffset + at] = std::bit_cast<uint32_t>((pick < 3) ? mark : ((pick == 3) ? mark - 1.f : 0.f));
+            }
+        }
+    }
+    for (int i = 0; i < nx; ++i) {
+        work[rangeOffset + i] = (uint32_t)columnLo[i];
+        work[rangeOffset + nx + i] = (uint32_t)columnHi[i];
+    }
+    for (int i = 0; i < ny; ++i) {
+        work[rangeOffset + 2 * nx + i] = (uint32_t)rowLo[i];
+        work[rangeOffset + 2 * nx + ny + i] = (uint32_t)rowHi[i];
+    }
+
+    std::vector<char> expected(cells, 0);
+    for (int g = 0; g < groups; ++g) {
+        if (!((groupMask >> g) & 1u)) {
+            continue;
+        }
+        for (int ty = y1 / tile; ty * tile < y2; ++ty) {
+            int jMin = INT_MAX;
+            int jMax = INT_MIN;
+            for (int y = std::max(y1, ty * tile); y < std::min(y2, (ty + 1) * tile); ++y) {
+                jMin = std::min(jMin, rowLo[y - y1]);
+                jMax = std::max(jMax, rowHi[y - y1]);
+            }
+            for (int tx = x1 / tile; tx * tile < x2; ++tx) {
+                if (!needed[((size_t)g * tileRows + ty) * tileColumns + tx]) {
+                    continue;
+                }
+                int iMin = INT_MAX;
+                int iMax = INT_MIN;
+                for (int x = std::max(x1, tx * tile); x < std::min(x2, (tx + 1) * tile); ++x) {
+                    iMin = std::min(iMin, columnLo[x - x1]);
+                    iMax = std::max(iMax, columnHi[x - x1]);
+                }
+                for (int j = std::max(jMin, jBase); j <= std::min(jMax, jBase + cellRows - 1); ++j) {
+                    for (int i = std::max(iMin, iBase); i <= std::min(iMax, iBase + cellColumns - 1); ++i) {
+                        expected[((size_t)g * cellRows + (j - jBase)) * cellColumns + (i - iBase)] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    TracedParams p;
+    p.slice = slice;
+    p.maskOffset = maskOffset;
+    p.cellColumns = (uint32_t)cellColumns;
+    p.cellRows = (uint32_t)cellRows;
+    p.groups = (uint32_t)groups;
+    p.groupMask = groupMask;
+    p.tileOffset = tileOffset;
+    p.tileColumns = (uint32_t)tileColumns;
+    p.tileRows = (uint32_t)tileRows;
+    p.tile = (uint32_t)tile;
+    p.rangeOffset = rangeOffset;
+    p.x1 = x1;
+    p.x2 = x2;
+    p.y1 = y1;
+    p.y2 = y2;
+    p.iBase = iBase;
+    p.jBase = jBase;
+    const uint32_t tilesX = (uint32_t)((x2 - 1) / tile - x1 / tile + 1);
+    const uint32_t tilesY = (uint32_t)((y2 - 1) / tile - y1 / tile + 1);
+    std::vector<float> lookups;
+    ASSERT_TRUE(runSteps(*runtime, nullptr, std::vector<float>(), &lookups, &work, { { gpu::GpuKernelId::zdefocus_traced_cells, p, { tilesX, tilesY, (uint32_t)groups } } }));
+    int wrong = 0;
+    int marks = 0;
+    for (uint32_t c = 0; c < cells; ++c) {
+        const float v = std::bit_cast<float>(work[maskOffset + c]);
+        const bool got = v == mark;
+        marks += expected[c] ? 1 : 0;
+        if ((got != (expected[c] != 0)) || (!got && !std::isnan(v))) {
+            if (++wrong <= 20) {
+                ADD_FAILURE() << "cell " << c << " (group " << c / (cellRows * cellColumns) << ") holds " << v << ", needed " << (int)expected[c];
+            }
+        }
+    }
+    EXPECT_EQ(wrong, 0);
+    EXPECT_GT(marks, 0);
+    EXPECT_LT(marks, (int)cells);
+#endif // ifndef NATRON_HAVE_GPU
 }

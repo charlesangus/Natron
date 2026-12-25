@@ -910,10 +910,16 @@ TracedVertex lookupAt(TracedSetup S, TracedQuery q, uint v)
     return r;
 }
 
-// The test entry's lookups: kQueryFloats per query in, kLookupFloats per lookup out, laid out as
+// The lookups: kQueryFloats per query in, kLookupFloats per lookup out, laid out as
 // LensLookupGpu_Test.cpp reads them. Thread x = 0 writes a lookup's scalars, ring profile and rim;
 // thread x = 1 + v writes mesh vertex v. Fields the lookup does not use are left as they are.
-static const uint kQueryFloats = 12;
+// A query's floats past the lookup's are the build's: BokehTracedParams' field position and chief
+// ray slope.
+static const uint kQueryFloats = 16;
+static const uint kQueryFieldX = 10;
+static const uint kQueryFieldY = 11;
+static const uint kQuerySlopeX = 12;
+static const uint kQuerySlopeY = 13;
 static const uint kOutA = 0;
 static const uint kOutShift = 4;
 static const uint kOutCentroid = 5;
@@ -934,17 +940,53 @@ static const uint kOutFootprint = kOutMesh + 2 * kMeshMax * kMeshMax;
 static const uint kOutSlope = kOutFootprint + 2 * kMeshMax * kMeshMax;
 static const uint kLookupFloats = kOutSlope + 2 * kMeshMax * kMeshMax;
 
-struct TracedTestParams
+// Every entry's push constants. A dispatch's kernels are one band's (group, cell row, cell column)
+// cells, row-major from group 0: kernel k's query, lookup, mask entry and slot are the k-th.
+struct TracedParams
 {
     uint count;
     uint tableBase;
+    uint slice;
+    uint flags;
+    // The slice's record of kSliceWords in workBuf.
+    uint sliceOffset;
+    // Of the band's cell mask in workBuf, one float per kernel.
+    uint maskOffset;
+    // Of kernel 0's slot in workBuf, and the floats between two kernels' slots.
+    uint slotOffset;
+    uint slotStride;
+    uint cellColumns;
+    uint cellRows;
+    uint groups;
+    // The channel groups whose kernels the slice draws, a bit each.
+    uint groupMask;
+    // The needed tiles: tile x tile pixels, tileColumns x tileRows of them per group from
+    // tileOffset in workBuf, marked with the slice's mark.
+    uint tileOffset;
+    uint tileColumns;
+    uint tileRows;
+    uint tile;
+    // In workBits, as ints: per window column x1..x2 the lowest then the highest cell column it
+    // reads, then per band row y1..y2 the lowest then the highest cell row.
+    uint rangeOffset;
+    int x1;
+    int x2;
+    int y1;
+    int y2;
+    // The band's held cell column and row 0.
+    int iBase;
+    int jBase;
     uint padding0;
-    uint padding1;
 };
+
+static const uint kSkipCells = 1;
 
 [[vk::binding(1, 0)]] StructuredBuffer<float> queryBuf;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> lookupBuf;
-[[vk::push_constant]] ConstantBuffer<TracedTestParams> tp;
+[[vk::binding(3, 0)]] RWStructuredBuffer<float> workBuf;
+// workBuf's buffer again, for its words that are ints and offsets.
+[[vk::binding(4, 0)]] RWStructuredBuffer<uint> workBits;
+[[vk::push_constant]] ConstantBuffer<TracedParams> tp;
 
 TracedQuery readQuery(uint i)
 {
@@ -1020,38 +1062,1067 @@ void writeScalars(TracedSetup S, TracedQuery q, uint at)
     }
 }
 
+void lookUp(uint slot, uint query)
+{
+    TracedQuery q = readQuery(query);
+    TracedSetup S = setUp(tp.tableBase, q);
+    uint at = query * kLookupFloats;
+    uint n = S.plain.blk.meshN;
+    if (slot == 0)
+    {
+        writeScalars(S, q, at);
+    }
+    else if (S.use.mesh && (slot - 1 < n * n))
+    {
+        uint v = slot - 1;
+        TracedVertex r = lookupAt(S, q, v);
+        lookupBuf[at + kOutMesh + 2 * v] = r.mesh.x;
+        lookupBuf[at + kOutMesh + 2 * v + 1] = r.mesh.y;
+        if (S.use.footprint)
+        {
+            lookupBuf[at + kOutFootprint + 2 * v] = r.footprint.x;
+            lookupBuf[at + kOutFootprint + 2 * v + 1] = r.footprint.y;
+        }
+        if (S.use.slope)
+        {
+            lookupBuf[at + kOutSlope + 2 * v] = r.slope.x;
+            lookupBuf[at + kOutSlope + 2 * v + 1] = r.slope.y;
+        }
+    }
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zdefocus_traced_lookup_test(uint3 id : SV_DispatchThreadID)
 {
-    uint slot = id.x;
-    uint query = id.y;
-    if ((query < tp.count) && (slot <= kMeshMax * kMeshMax))
+    if ((id.y < tp.count) && (id.x <= kMeshMax * kMeshMax))
     {
-        TracedQuery q = readQuery(query);
-        TracedSetup S = setUp(tp.tableBase, q);
-        uint at = query * kLookupFloats;
-        uint n = S.plain.blk.meshN;
-        if (slot == 0)
+        lookUp(id.x, id.y);
+    }
+}
+
+float cellMark()
+{
+    return float(tp.slice + 1u);
+}
+
+// Whether the band's kernel k is drawn: every one unless the cells are skipped, else the ones
+// zdefocus_traced_cells marked.
+bool kernelWanted(uint k)
+{
+    bool wanted = k < tp.count;
+    if (wanted && ((tp.flags & kSkipCells) != 0u))
+    {
+        wanted = workBuf[tp.maskOffset + k] == cellMark();
+    }
+    return wanted;
+}
+
+// The lookups of the kernels drawn; the others' are left as they are.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void zdefocus_traced_lookup(uint3 id : SV_DispatchThreadID)
+{
+    if ((id.x <= kMeshMax * kMeshMax) && kernelWanted(id.y))
+    {
+        lookUp(id.x, id.y);
+    }
+}
+
+// ZDefocus.cpp's findNeededCells() for one band: thread (x, y, g) is the band's needed tile
+// (x1 / tile + x, y1 / tile + y) of group g, which marks every held cell its pixels read. The
+// host's per-column and per-row cell ranges are the lens's geometry, which no slice changes. Two
+// tiles marking one cell write the same mark.
+static const uint kMaxTile = 64;
+// The most cells a tile's pixels read along an axis: one per pixel, and the blend's next.
+static const uint kMaxTileCells = kMaxTile + 2;
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_traced_cells(uint3 id : SV_DispatchThreadID)
+{
+    int tile = int(min(tp.tile, kMaxTile));
+    int tx = tp.x1 / tile + int(id.x);
+    int ty = tp.y1 / tile + int(id.y);
+    uint g = id.z;
+    bool needed = (tile > 0) && (tx * tile < tp.x2) && (ty * tile < tp.y2) && (g < tp.groups) && (((tp.groupMask >> g) & 1u) != 0u)
+        && (uint(tx) < tp.tileColumns) && (uint(ty) < tp.tileRows);
+    if (needed)
+    {
+        needed = workBuf[tp.tileOffset + (g * tp.tileRows + uint(ty)) * tp.tileColumns + uint(tx)] == cellMark();
+    }
+    if (needed)
+    {
+        uint nx = uint(tp.x2 - tp.x1);
+        uint ny = uint(tp.y2 - tp.y1);
+        int iMin = 0x7FFFFFFF;
+        int iMax = -0x7FFFFFFF;
+        int jMin = 0x7FFFFFFF;
+        int jMax = -0x7FFFFFFF;
+        for (uint t = 0; t < kMaxTile; ++t)
         {
-            writeScalars(S, q, at);
+            int x = tx * tile + int(t);
+            if ((int(t) < tile) && (x >= tp.x1) && (x < tp.x2))
+            {
+                iMin = min(iMin, int(workBits[tp.rangeOffset + uint(x - tp.x1)]));
+                iMax = max(iMax, int(workBits[tp.rangeOffset + nx + uint(x - tp.x1)]));
+            }
+            int y = ty * tile + int(t);
+            if ((int(t) < tile) && (y >= tp.y1) && (y < tp.y2))
+            {
+                jMin = min(jMin, int(workBits[tp.rangeOffset + 2u * nx + uint(y - tp.y1)]));
+                jMax = max(jMax, int(workBits[tp.rangeOffset + 2u * nx + ny + uint(y - tp.y1)]));
+            }
         }
-        else if (S.use.mesh && (slot - 1 < n * n))
+        int j0 = max(jMin, tp.jBase);
+        int j1 = min(jMax, tp.jBase + int(tp.cellRows) - 1);
+        int i0 = max(iMin, tp.iBase);
+        int i1 = min(iMax, tp.iBase + int(tp.cellColumns) - 1);
+        for (uint a = 0; a < kMaxTileCells; ++a)
         {
-            uint v = slot - 1;
-            TracedVertex r = lookupAt(S, q, v);
-            lookupBuf[at + kOutMesh + 2 * v] = r.mesh.x;
-            lookupBuf[at + kOutMesh + 2 * v + 1] = r.mesh.y;
-            if (S.use.footprint)
+            int j = j0 + int(a);
+            if (j <= j1)
             {
-                lookupBuf[at + kOutFootprint + 2 * v] = r.footprint.x;
-                lookupBuf[at + kOutFootprint + 2 * v + 1] = r.footprint.y;
+                for (uint b = 0; b < kMaxTileCells; ++b)
+                {
+                    int i = i0 + int(b);
+                    if (i <= i1)
+                    {
+                        uint cell = (g * tp.cellRows + uint(j - tp.jBase)) * tp.cellColumns + uint(i - tp.iBase);
+                        workBuf[tp.maskOffset + cell] = cellMark();
+                    }
+                }
             }
-            if (S.use.slope)
+        }
+    }
+}
+
+// BokehKernel::fromTracedExact() (Engine/Nodes/Filter/BokehKernel.cpp) of each kernel drawn, one
+// workgroup a kernel, into its slot: kSlotHeader floats of BokehDenseKernel's halo and
+// lensCellCentre(), then the weights, row by row from dy = -haloY. A haloX of -1 is a kernel the
+// device does not draw: the spot mesh's, the ideal lens's at character 0, and every kernel of a
+// slice with kSlHost set (aperture layers, or more blades than kMaxBlades), which the host draws.
+//
+// The slice record, kSliceWords from TracedParams::sliceOffset, holds what BokehShapeParams and
+// BokehTracedParams give every kernel of the slice: radii and caps, makeShapeTest()'s polygon with
+// the directions of its sectors' middles, makeTexture()'s texture, which groups' iris map is
+// blocked or read, and the front filter. Floats are read from workBuf, ints and bits from
+// workBits.
+static const uint kSlRadiusX = 0;
+static const uint kSlRadiusY = 1;
+static const uint kSlCharacter = 2;
+static const uint kSlSoftness = 3;
+static const uint kSlInfX = 4;
+static const uint kSlInfY = 5;
+static const uint kSlCapX = 6;
+static const uint kSlCapY = 7;
+static const uint kSlFlags = 8;
+static const uint kSlBlades = 9;
+static const uint kSlRoundness = 10;
+static const uint kSlApothem = 11;
+static const uint kSlInner = 12;
+static const uint kSlDiscMix = 13;
+static const uint kSlHoleRadius = 14;
+static const uint kSlRingInner = 15;
+static const uint kSlRingOuter = 16;
+static const uint kSlRingBrightness = 17;
+static const uint kSlSpherical = 18;
+static const uint kSlGaussScale = 19;
+static const uint kSlBlocked = 20;
+static const uint kSlMapRead = 21;
+static const uint kSlMapOffset = 22;
+static const uint kSlFilterShape = 23;
+static const uint kSlFilterSize = 24;
+static const uint kSlFilterParallax = 25;
+static const uint kSlFilterSoftness = 26;
+static const uint kSlFilterImage = 27;
+static const uint kSlFilterWidth = 28;
+static const uint kSlFilterHeight = 29;
+static const uint kSlMids = 32;
+static const uint kMaxBlades = 16;
+static const uint kSliceWords = kSlMids + 2 * kMaxBlades;
+
+static const uint kSlBeyondFocus = 1;
+static const uint kSlFlip = 2;
+static const uint kSlPolygon = 4;
+static const uint kSlHole = 8;
+static const uint kSlRing = 16;
+static const uint kSlTexture = 32;
+static const uint kSlGaussian = 64;
+static const uint kSlHost = 128;
+static const uint kSlFilterAtStop = 256;
+
+static const uint kFilterOff = 0;
+static const uint kFilterImage = 1;
+static const uint kFilterRound = 2;
+static const uint kFilterSquare = 3;
+
+// BokehApertureMap::kSize.
+static const uint kMapSize = 256;
+
+static const uint kSlotHeader = 8;
+
+// BokehKernel.cpp's kEdgeSamples, kMaxRadius, kTracedMinThickness.
+static const uint kEdgeSamples = 16;
+static const float kMaxRadius = 1e5;
+static const float kMinThickness = 0.33;
+static const float kPi = 3.14159265358979323846;
+
+// A window whose pixels no uint indexes is not drawn.
+static const int kMaxHalo = 23000;
+
+static const uint kBuildThreads = 256;
+
+static const uint kPathIdentity = 0;
+static const uint kPathLightless = 1;
+static const uint kPathTraced = 2;
+static const uint kPathHost = 3;
+
+float slF(uint i)
+{
+    return workBuf[tp.sliceOffset + i];
+}
+
+uint slU(uint i)
+{
+    return workBits[tp.sliceOffset + i];
+}
+
+bool slFlag(uint bit)
+{
+    return (slU(kSlFlags) & bit) != 0u;
+}
+
+float finiteOr(float v, float fallback)
+{
+    return isfinite(v) ? v : fallback;
+}
+
+// a b - c d, with the rounding of the products cancelled: a thin kernel's determinant is a small
+// difference of large products.
+float diffOfProducts(float a, float b, float c, float d)
+{
+    float cd = c * d;
+    float err = fma(-c, d, cd);
+    return fma(a, b, -cd) + err;
+}
+
+// atan2(y, x) for y >= 0, to a few float ulps of pi: the device's atan2 may be thousands of ulps
+// off, and the rim's radius is read at the angle. Halving to |w| <= tan(pi / 12) keeps the series'
+// first omitted term below 3e-9.
+float atan2Upper(float y, float x)
+{
+    float ax = abs(x);
+    float hi = max(ax, y);
+    float lo = min(ax, y);
+    float z = (hi > 0.0) ? lo / hi : 0.0;
+    bool reduced = z > 0.26794919;
+    float w = reduced ? (z * 1.7320508 - 1.0) / (z + 1.7320508) : z;
+    float w2 = w * w;
+    float a = w * (1.0 + w2 * (-1.0 / 3.0 + w2 * (1.0 / 5.0 + w2 * (-1.0 / 7.0 + w2 * (1.0 / 9.0 + w2 * (-1.0 / 11.0))))));
+    a = reduced ? kPi / 6.0 + a : a;
+    a = (y > ax) ? kPi / 2.0 - a : a;
+    return (x < 0.0) ? kPi - a : a;
+}
+
+// One kernel's map from pixel offsets to the iris's q and what draws it, TracedShape's.
+struct TracedKern
+{
+    uint path;
+    uint lookup;
+    uint group;
+    float4 inv;
+    float2 off;
+    int hx;
+    int hy;
+    int cropX;
+    int cropY;
+    float reach;
+    float sReach;
+    float c;
+    float s;
+    float o;
+    float character;
+    uint rings;
+    bool rim;
+    float rimCx;
+    float rimMin;
+    float rimMax;
+    float rimSlope;
+    float soft;
+    bool map;
+    bool filter;
+    float2 parallax;
+};
+
+// TracedShape::density() and ringEdgeWithin().
+float density(TracedKern K, float s)
+{
+    float d = 0.0;
+    for (uint i = 0; i < kMaxRings; ++i)
+    {
+        if ((i < K.rings) && (s <= lookupBuf[K.lookup + kOutRingS + i]))
+        {
+            d += lookupBuf[K.lookup + kOutRingW + i];
+        }
+    }
+    return K.character * max(0.0, d) + (1.0 - K.character);
+}
+
+bool ringEdgeWithin(TracedKern K, float s0, float s1)
+{
+    bool within = false;
+    for (uint i = 0; i < kMaxRings; ++i)
+    {
+        if (i < K.rings)
+        {
+            float r = lookupBuf[K.lookup + kOutRingS + i];
+            within = within || ((lookupBuf[K.lookup + kOutRingW + i] != 0.0) && (r < 1.0) && (r > s0) && (r < s1));
+        }
+    }
+    return within;
+}
+
+// shapeRadius(): the polygon's boundary along q is apothem / cos of q's angle from its sector's
+// middle, the nearest middle, so q's distance over it needs no angle.
+float shapeRadius(float2 q)
+{
+    float rho = sqrt(q.x * q.x + q.y * q.y);
+    float s = rho;
+    if (slFlag(kSlPolygon) && (rho > 0.0))
+    {
+        uint blades = slU(kSlBlades);
+        float d = -1e30;
+        for (uint i = 0; i < kMaxBlades; ++i)
+        {
+            if (i < blades)
             {
-                lookupBuf[at + kOutSlope + 2 * v] = r.slope.x;
-                lookupBuf[at + kOutSlope + 2 * v + 1] = r.slope.y;
+                d = max(d, q.x * slF(kSlMids + 2 * i) + q.y * slF(kSlMids + 2 * i + 1));
             }
+        }
+        float r = slF(kSlRoundness);
+        s = rho * d / ((1.0 - r) * slF(kSlApothem) * rho + r * d);
+    }
+    return s;
+}
+
+// Texture::value(), changesWithin() and gauss().
+float textureValue(float rho, float s)
+{
+    float t = 1.0;
+    if (slFlag(kSlRing))
+    {
+        float inner = slF(kSlRingInner);
+        float outer = slF(kSlRingOuter);
+        float b = slF(kSlRingBrightness);
+        if (s <= inner)
+        {
+            t = b;
+        }
+        else if (s < outer)
+        {
+            t = b + (1.0 - b) * (s - inner) / (outer - inner);
+        }
+    }
+    float spherical = slF(kSlSpherical);
+    if (spherical != 0.0)
+    {
+        t *= max(0.0, 1.0 + spherical * (2.0 * rho * rho - 1.0));
+    }
+    return (slFlag(kSlHole) && (rho <= slF(kSlHoleRadius))) ? 0.0 : t;
+}
+
+bool straddles(float a, float b, float e)
+{
+    return (a < e) && (b > e);
+}
+
+bool textureChanges(float rho0, float rho1, float s0, float s1)
+{
+    return (slFlag(kSlHole) && straddles(rho0, rho1, slF(kSlHoleRadius)))
+        || (slFlag(kSlRing) && (straddles(s0, s1, slF(kSlRingInner)) || straddles(s0, s1, slF(kSlRingOuter))));
+}
+
+float gaussAt(float rho)
+{
+    return exp(-rho * rho * slF(kSlGaussScale));
+}
+
+// RimOutline::radius() and edge(), through TracedShape::rimEdge(); dist gets q's distance from the
+// outline's centre.
+float rimRadius(TracedKern K, float t, bool lower)
+{
+    float f = clamp(t, 0.0, kPi) * (float(kRimSamples - 1) / kPi);
+    uint i = min(kRimSamples - 2, uint(f));
+    uint at = K.lookup + (lower ? kOutRimRLow : kOutRimR) + i;
+    float a = lookupBuf[at];
+    return a + (f - float(i)) * (lookupBuf[at + 1] - a);
+}
+
+float rimEdge(TracedKern K, float2 q, out float dist)
+{
+    float x = K.character * K.o * (K.c * q.x + K.s * q.y);
+    float y = K.character * K.o * (-K.s * q.x + K.c * q.y);
+    float dx = x - K.rimCx;
+    float dy = abs(y);
+    float r = sqrt(dx * dx + dy * dy);
+    dist = r / K.character;
+    return (rimRadius(K, atan2Upper(dy, dx), y < 0.0) - r) / K.character;
+}
+
+float clipValue(TracedKern K, float2 q)
+{
+    float dist;
+    float e = rimEdge(K, q, dist);
+    return (K.soft <= 0.0) ? ((e >= 0.0) ? 1.0 : 0.0) : clamp(0.5 + e / K.soft, 0.0, 1.0);
+}
+
+// The analytic kernel's setup in buildTraced(): the lens's map relative to the ideal lens, turned
+// to the field's direction and scaled to the radius, thickened to kMinThickness across a line
+// focus, and inverted.
+TracedKern setUpKernel(uint k)
+{
+    TracedKern K;
+    K.path = kPathIdentity;
+    K.lookup = k * kLookupFloats;
+    K.group = k / max(1u, tp.cellRows * tp.cellColumns);
+    K.inv = float4(1.0, 0.0, 0.0, 1.0);
+    K.off = float2(0.0, 0.0);
+    K.hx = 0;
+    K.hy = 0;
+    K.cropX = 0;
+    K.cropY = 0;
+    K.reach = 0.0;
+    K.sReach = 0.0;
+    K.c = 1.0;
+    K.s = 0.0;
+    K.o = slFlag(kSlBeyondFocus) ? -1.0 : 1.0;
+    K.character = clamp(finiteOr(slF(kSlCharacter), 1.0), 0.0, 1.0);
+    K.rings = 0;
+    K.rim = false;
+    K.rimCx = 0.0;
+    K.rimMin = 0.0;
+    K.rimMax = 0.0;
+    K.rimSlope = 0.0;
+    K.soft = max(0.0, finiteOr(slF(kSlSoftness), 0.0));
+    K.map = ((slU(kSlMapRead) >> min(K.group, 3u)) & 1u) != 0u;
+    K.filter = slU(kSlFilterShape) != kFilterOff;
+    K.parallax = float2(0.0, 0.0);
+
+    uint q = k * kQueryFloats;
+    float fx = queryBuf[q + kQueryFieldX];
+    float fy = queryBuf[q + kQueryFieldY];
+    float field = sqrt(finiteOr(fx, 0.0) * finiteOr(fx, 0.0) + finiteOr(fy, 0.0) * finiteOr(fy, 0.0));
+    if (field > 1e-9)
+    {
+        K.c = fx / field;
+        K.s = fy / field;
+    }
+    if (K.filter && !slFlag(kSlFilterAtStop))
+    {
+        float m = -2.0 * slF(kSlFilterParallax) / max(slF(kSlFilterSize), 1e-6);
+        K.parallax = float2(m * queryBuf[q + kQuerySlopeX], m * queryBuf[q + kQuerySlopeY]);
+    }
+
+    float radiusX = slF(kSlRadiusX);
+    float radiusY = slF(kSlRadiusY);
+    float rx = min(kMaxRadius, abs(radiusX));
+    float ry = min(kMaxRadius, abs(radiusY));
+    float infX = finiteOr(slF(kSlInfX), 0.0);
+    float infY = finiteOr(slF(kSlInfY), 0.0);
+    bool mesh = (lookupBuf[K.lookup + kOutUseMesh] != 0.0) && (infX > 0.0) && (infY > 0.0);
+    bool blocked = ((slU(kSlBlocked) >> min(K.group, 3u)) & 1u) != 0u;
+
+    float4 p = float4(0.0, 0.0, 0.0, 0.0);
+    float det = 0.0;
+    if (blocked)
+    {
+        K.path = kPathLightless;
+    }
+    else if ((K.character <= 0.0) || slFlag(kSlHost))
+    {
+        K.path = kPathHost;
+    }
+    else if (isfinite(radiusX) && isfinite(radiusY))
+    {
+        K.path = mesh ? kPathHost : kPathTraced;
+    }
+    if (K.path == kPathTraced)
+    {
+        float ch = K.character;
+        float4 a = float4(finiteOr(lookupBuf[K.lookup + kOutA], -1.0), finiteOr(lookupBuf[K.lookup + kOutA + 1], 0.0),
+                          finiteOr(lookupBuf[K.lookup + kOutA + 2], 0.0), finiteOr(lookupBuf[K.lookup + kOutA + 3], -1.0));
+        float4 l = float4(1.0 - ch, 0.0, 0.0, 1.0 - ch) - ch * a;
+        float c = K.c;
+        float s = K.s;
+        float t0 = c * l.x - s * l.z;
+        float t1 = c * l.y - s * l.w;
+        float t2 = s * l.x + c * l.z;
+        float t3 = s * l.y + c * l.w;
+        p = float4(rx * (t0 * c - t1 * s), rx * (t0 * s + t1 * c), ry * (t2 * c - t3 * s), ry * (t2 * s + t3 * c));
+
+        float e00 = p.x * p.x + p.y * p.y;
+        float e01 = p.x * p.z + p.y * p.w;
+        float e11 = p.z * p.z + p.w * p.w;
+        float mean = 0.5 * (e00 + e11);
+        float hd = 0.5 * (e00 - e11);
+        float spread = sqrt(hd * hd + e01 * e01);
+        float sMax = sqrt(max(0.0, mean + spread));
+        // The product of the singular values is |det|, which loses nothing to mean - spread's
+        // cancellation along a thin line.
+        float sMin = (sMax > 0.0) ? abs(diffOfProducts(p.x, p.w, p.y, p.z)) / sMax : 0.0;
+        if (!(sMax >= 0.5))
+        {
+            K.path = kPathIdentity;
+        }
+        else if (sMin < kMinThickness)
+        {
+            // e00 - (mean + spread), without its cancellation when e00 is the larger.
+            float ux = -e01;
+            float uy = (hd <= 0.0) ? hd - spread : -e01 * e01 / (hd + spread);
+            if (sqrt(ux * ux + uy * uy) < 1e-12 * max(1.0, e00))
+            {
+                ux = (hd >= 0.0) ? -hd - spread : -e01 * e01 / (spread - hd);
+                uy = -e01;
+            }
+            if (sqrt(ux * ux + uy * uy) < 1e-12 * max(1.0, e11))
+            {
+                ux = 0.0;
+                uy = 1.0;
+            }
+            float ul = sqrt(ux * ux + uy * uy);
+            float ax = -uy / ul;
+            float ay = ux / ul;
+            float vx = p.x * ax + p.z * ay;
+            float vy = p.y * ax + p.w * ay;
+            if (sMin > 1e-9)
+            {
+                vx /= sMin;
+                vy /= sMin;
+            }
+            else
+            {
+                float lx = p.x * ux + p.z * uy;
+                float ly = p.y * ux + p.w * uy;
+                float ll = max(1e-30, sqrt(lx * lx + ly * ly));
+                vx = -ly / ll;
+                vy = lx / ll;
+            }
+            float add = kMinThickness - sMin;
+            p += float4(add * ax * vx, add * ax * vy, add * ay * vx, add * ay * vy);
+        }
+        det = diffOfProducts(p.x, p.w, p.y, p.z);
+        if (!(abs(det) > 0.0) || !isfinite(det))
+        {
+            K.path = kPathIdentity;
+        }
+    }
+    if (K.path == kPathTraced)
+    {
+        K.inv = float4(p.w / det, -p.y / det, -p.z / det, p.x / det);
+        float shift = (slFlag(kSlBeyondFocus) ? 1.0 : -1.0) * K.character * finiteOr(lookupBuf[K.lookup + kOutShift], 0.0);
+        K.off = float2(rx * shift * K.c, ry * shift * K.s);
+        K.rings = uint(max(0.0, lookupBuf[K.lookup + kOutRings]));
+        K.rings = min(K.rings, kMaxRings);
+
+        bool finite = isfinite(lookupBuf[K.lookup + kOutRimCx]);
+        float lo = 1e30;
+        float hi = -1e30;
+        float slope = 0.0;
+        for (uint i = 0; i < kRimSamples; ++i)
+        {
+            float r = lookupBuf[K.lookup + kOutRimR + i];
+            float rl = lookupBuf[K.lookup + kOutRimRLow + i];
+            finite = finite && isfinite(r) && isfinite(rl);
+            lo = min(lo, min(r, rl));
+            hi = max(hi, max(r, rl));
+            if (i + 1 < kRimSamples)
+            {
+                slope = max(slope, max(abs(lookupBuf[K.lookup + kOutRimR + i + 1] - r), abs(lookupBuf[K.lookup + kOutRimRLow + i + 1] - rl)));
+            }
+        }
+        K.rim = (lookupBuf[K.lookup + kOutRimCuts] != 0.0) && finite;
+        K.rimCx = lookupBuf[K.lookup + kOutRimCx];
+        K.rimMin = lo;
+        K.rimMax = hi;
+        K.rimSlope = slope * (float(kRimSamples - 1) / kPi);
+
+        K.hx = halo(sqrt(p.x * p.x + p.y * p.y) + abs(K.off.x));
+        K.hy = halo(sqrt(p.z * p.z + p.w * p.w) + abs(K.off.y));
+        K.cropX = clamp(int(slU(kSlCapX)), 0, K.hx);
+        K.cropY = clamp(int(slU(kSlCapY)), 0, K.hy);
+        K.reach = 0.5 * (sqrt(K.inv.x * K.inv.x + K.inv.z * K.inv.z) + sqrt(K.inv.y * K.inv.y + K.inv.w * K.inv.w));
+        K.sReach = K.reach / max(1e-6, slF(kSlInner));
+        if ((K.hx > kMaxHalo) || (K.hy > kMaxHalo))
+        {
+            K.path = kPathHost;
+        }
+    }
+    return K;
+}
+
+// BokehKernel::extent().
+int halo(float radius)
+{
+    int h = 0;
+    if (isfinite(radius) && (radius >= 0.5))
+    {
+        h = max(0, int(ceil(min(radius, kMaxRadius) + 0.5)) - 1);
+    }
+    return h;
+}
+
+float2 toQ(TracedKern K, float2 p)
+{
+    return float2(K.inv.x * p.x + K.inv.y * p.y, K.inv.z * p.x + K.inv.w * p.y);
+}
+
+// tracedWeights()' value of pixel (dx, dy) before the Gaussian's mix: x the disc's, y the
+// Gaussian's. Pixels whose footprint crosses no edge take their centre's value, the others
+// kEdgeSamples^2 samples' mean.
+float2 tracedPixel(TracedKern K, bool clips, bool textured, int dx, int dy)
+{
+    bool clip = clips && K.rim;
+    bool tex = textured && slFlag(kSlTexture);
+    bool gaussian = textured && slFlag(kSlGaussian);
+    float halfSoft = 0.5 * K.soft;
+    float2 p = float2(float(dx), float(dy)) - K.off;
+    float2 q = toQ(K, p);
+    float rho = sqrt(q.x * q.x + q.y * q.y);
+    float2 v = float2(0.0, 0.0);
+    if (rho - K.reach < 1.0)
+    {
+        float s = shapeRadius(q);
+        float s0 = max(0.0, s - K.sReach);
+        float s1 = s + K.sReach;
+        if (s0 < 1.0)
+        {
+            bool even = (s1 <= 1.0) && !ringEdgeWithin(K, s0, s1)
+                && !(textured && textureChanges(max(0.0, rho - K.reach), rho + K.reach, s0, s1));
+            bool dark = false;
+            if (clip)
+            {
+                // TracedShape::rimEdgeWithin().
+                float d;
+                float e = rimEdge(K, q, d);
+                float lo = K.rimMin / K.character - (d + K.reach);
+                float hi = K.rimMax / K.character - max(0.0, d - K.reach);
+                if (d > K.reach)
+                {
+                    float m = K.reach * (1.0 + K.rimSlope / (K.character * (d - K.reach)));
+                    lo = max(lo, e - m);
+                    hi = min(hi, e + m);
+                }
+                dark = hi <= -halfSoft;
+                if (straddles(lo, hi, -halfSoft) || ((halfSoft > 0.0) && straddles(lo, hi, halfSoft)))
+                {
+                    even = false;
+                }
+            }
+            if (!dark && even)
+            {
+                float w = density(K, s) * (tex ? textureValue(rho, s) : 1.0);
+                if (clip)
+                {
+                    w *= clipValue(K, q);
+                }
+                v = float2(w, gaussian ? w * gaussAt(rho) : 0.0);
+            }
+            else if (!dark)
+            {
+                float acc = 0.0;
+                float gaussAcc = 0.0;
+                for (uint j = 0; j < kEdgeSamples; ++j)
+                {
+                    float sy = p.y + ((float(j) + 0.5) / float(kEdgeSamples) - 0.5);
+                    for (uint i = 0; i < kEdgeSamples; ++i)
+                    {
+                        float sx = p.x + ((float(i) + 0.5) / float(kEdgeSamples) - 0.5);
+                        float2 u = toQ(K, float2(sx, sy));
+                        float r = sqrt(u.x * u.x + u.y * u.y);
+                        float f = shapeRadius(u);
+                        if (slFlag(kSlPolygon) ? (f <= 1.0) : (r <= 1.0))
+                        {
+                            float w = density(K, f) * (tex ? textureValue(r, f) : 1.0);
+                            if (clip && (w > 0.0))
+                            {
+                                w *= clipValue(K, u);
+                            }
+                            acc += w;
+                            gaussAcc += gaussian ? w * gaussAt(r) : 0.0;
+                        }
+                    }
+                }
+                float samples = float(kEdgeSamples * kEdgeSamples);
+                v = float2(acc / samples, gaussAcc / samples);
+            }
+        }
+    }
+    return v;
+}
+
+// BokehApertureMap's plane, through Optics::sampleApertureAtStop().
+float mapAt(uint plane, float x, float y)
+{
+    float m = 0.0;
+    if ((abs(x) <= 1.0) && (abs(y) <= 1.0))
+    {
+        float last = float(kMapSize - 1);
+        float px = clamp((x + 1.0) * 0.5 * float(kMapSize) - 0.5, 0.0, last);
+        float py = clamp((y + 1.0) * 0.5 * float(kMapSize) - 0.5, 0.0, last);
+        uint x0 = uint(px);
+        uint y0 = uint(py);
+        uint x1 = min(x0 + 1u, kMapSize - 1u);
+        uint y1 = min(y0 + 1u, kMapSize - 1u);
+        float fx = px - float(x0);
+        float fy = py - float(y0);
+        float a = workBuf[plane + y0 * kMapSize + x0];
+        float b = workBuf[plane + y0 * kMapSize + x1];
+        float c = workBuf[plane + y1 * kMapSize + x0];
+        float d = workBuf[plane + y1 * kMapSize + x1];
+        float bottom = a + (b - a) * fx;
+        float top = c + (d - c) * fx;
+        m = bottom + (top - bottom) * fy;
+    }
+    return m;
+}
+
+float filterEdge(float d)
+{
+    float softness = slF(kSlFilterSoftness);
+    float t = clamp((1.0 - d) / softness, 0.0, 1.0);
+    return (softness > 0.0) ? t * t * (3.0 - 2.0 * t) : ((d <= 1.0) ? 1.0 : 0.0);
+}
+
+float filterImagePixel(int ix, int iy, int width, int height)
+{
+    bool inside = (ix >= 0) && (iy >= 0) && (ix < width) && (iy < height);
+    return inside ? workBuf[slU(kSlFilterImage) + uint(iy) * uint(width) + uint(ix)] : 1.0;
+}
+
+// BokehFrontFilter::at().
+float filterAt(float x, float y)
+{
+    uint shape = slU(kSlFilterShape);
+    float t = 1.0;
+    if (shape == kFilterRound)
+    {
+        t = filterEdge(sqrt(x * x + y * y));
+    }
+    else if (shape == kFilterSquare)
+    {
+        t = filterEdge(max(abs(x), abs(y)));
+    }
+    else if (shape == kFilterImage)
+    {
+        int width = int(slU(kSlFilterWidth));
+        int height = int(slU(kSlFilterHeight));
+        float longer = float(max(width, height));
+        float u = 0.5 * (x + 1.0) * (longer - 1.0) - 0.5 * (longer - float(width));
+        float v = 0.5 * (y + 1.0) * (longer - 1.0) - 0.5 * (longer - float(height));
+        if ((u > -1.0) && (v > -1.0) && (u < float(width)) && (v < float(height)))
+        {
+            int i = int(floor(u));
+            int j = int(floor(v));
+            float fu = u - float(i);
+            float fv = v - float(j);
+            t = (1.0 - fv) * ((1.0 - fu) * filterImagePixel(i, j, width, height) + fu * filterImagePixel(i + 1, j, width, height))
+                + fv * ((1.0 - fu) * filterImagePixel(i, j + 1, width, height) + fu * filterImagePixel(i + 1, j + 1, width, height));
+        }
+    }
+    return t;
+}
+
+// ApertureExtras::at() and frontAt() at pixel (dx, dy)'s q, as applyApertureExtras() reads them:
+// without a mesh's footprints the filter is read at the stop point q = o R s comes from.
+float extrasAt(TracedKern K, int dx, int dy)
+{
+    float2 q = toQ(K, float2(float(dx), float(dy)) - K.off);
+    float t = 1.0;
+    if (K.map)
+    {
+        t = mapAt(slU(kSlMapOffset) + min(K.group, 3u) * kMapSize * kMapSize, clamp(q.x, -1.0, 1.0), clamp(q.y, -1.0, 1.0));
+    }
+    if (K.filter && (t > 0.0))
+    {
+        float hx = K.o * (K.c * q.x + K.s * q.y);
+        float hy = K.o * (-K.s * q.x + K.c * q.y);
+        float scale = 1.0 / max(slF(kSlFilterSize), 1e-6);
+        float ix = K.c * hx - K.s * hy;
+        float iy = K.s * hx + K.c * hy;
+        t *= filterAt(ix * scale + K.parallax.x, iy * scale + K.parallax.y);
+    }
+    return t;
+}
+
+groupshared float gsSum[kBuildThreads];
+groupshared float gsSumX[kBuildThreads];
+groupshared float gsSumY[kBuildThreads];
+groupshared int4 gsBounds[kBuildThreads];
+
+// A float sum compensated for the rounding of each addition, as the CPU sums a kernel in double.
+struct Compensated
+{
+    float sum;
+    float lost;
+};
+
+Compensated compensated()
+{
+    Compensated c;
+    c.sum = 0.0;
+    c.lost = 0.0;
+    return c;
+}
+
+Compensated added(Compensated c, float v)
+{
+    float y = v - c.lost;
+    float t = c.sum + y;
+    Compensated r;
+    r.lost = (t - c.sum) - y;
+    r.sum = t;
+    return r;
+}
+
+// The workgroup's sums of v, pairwise.
+float3 groupSum(uint tid, float3 v)
+{
+    gsSum[tid] = v.x;
+    gsSumX[tid] = v.y;
+    gsSumY[tid] = v.z;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint w = kBuildThreads / 2; w > 0; w >>= 1)
+    {
+        if (tid < w)
+        {
+            gsSum[tid] += gsSum[tid + w];
+            gsSumX[tid] += gsSumX[tid + w];
+            gsSumY[tid] += gsSumY[tid + w];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float3 r = float3(gsSum[0], gsSumX[0], gsSumY[0]);
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
+
+// The workgroup's lowest x, highest y, lowest z and highest w.
+int4 groupBounds(uint tid, int4 v)
+{
+    gsBounds[tid] = v;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint w = kBuildThreads / 2; w > 0; w >>= 1)
+    {
+        if (tid < w)
+        {
+            int4 a = gsBounds[tid];
+            int4 b = gsBounds[tid + w];
+            gsBounds[tid] = int4(min(a.x, b.x), max(a.y, b.y), min(a.z, b.z), max(a.w, b.w));
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    int4 r = gsBounds[0];
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
+
+// The sums of tracedWeights()' disc and Gaussian values over the whole window, and of the extras'
+// scaling of the mixed weights when mixed is set.
+float2 windowSums(TracedKern K, uint tid, bool clips, bool textured, bool mixed, float2 mix)
+{
+    int w = 2 * K.hx + 1;
+    uint n = uint(w) * uint(2 * K.hy + 1);
+    Compensated a = compensated();
+    Compensated b = compensated();
+    for (uint i = tid; i < n; i += kBuildThreads)
+    {
+        int dx = int(i % uint(w)) - K.hx;
+        int dy = int(i / uint(w)) - K.hy;
+        float2 v = tracedPixel(K, clips, textured, dx, dy);
+        if (mixed)
+        {
+            float m = mixedWeight(v, mix);
+            a = added(a, (m != 0.0) ? m * extrasAt(K, dx, dy) : 0.0);
+        }
+        else
+        {
+            a = added(a, v.x);
+            b = added(b, v.y);
+        }
+    }
+    float3 s = groupSum(tid, float3(a.sum, b.sum, 0.0));
+    return s.xy;
+}
+
+// The disc's weight mixed with the Gaussian's: mix is (disc sum, Gaussian sum), x 0 for no mix.
+float mixedWeight(float2 v, float2 mix)
+{
+    float d = slF(kSlDiscMix);
+    return (mix.x > 0.0) ? d * v.x / mix.x + (1.0 - d) * v.y / mix.y : v.x;
+}
+
+void writeHeader(uint at, int hx, int hy, float cx, float cy, int4 lohi)
+{
+    workBuf[at] = float(hx);
+    workBuf[at + 1] = float(hy);
+    workBuf[at + 2] = cx;
+    workBuf[at + 3] = cy;
+    workBuf[at + 4] = float(lohi.x);
+    workBuf[at + 5] = float(lohi.y);
+    workBuf[at + 6] = float(lohi.z);
+    workBuf[at + 7] = float(lohi.w);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void zdefocus_traced_build(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
+{
+    uint k = group.y;
+    uint tid = local.x;
+    // Every thread reads the same mask entry and sets the kernel up alike, so each branch below is
+    // the whole workgroup's.
+    if (kernelWanted(k))
+    {
+        TracedKern K = setUpKernel(k);
+        uint slot = tp.slotOffset + k * tp.slotStride;
+        int capX = int(slU(kSlCapX));
+        int capY = int(slU(kSlCapY));
+        uint need = kSlotHeader + uint(2 * K.cropX + 1) * uint(2 * K.cropY + 1);
+        if ((K.path == kPathTraced) && (need > tp.slotStride))
+        {
+            K.path = kPathHost;
+        }
+
+        // tracedWeights() with the rims, then without, then without the texture, until one draws
+        // anything; then the extras' sum over that. One call site keeps the kernel's code small.
+        bool found = false;
+        bool textured = true;
+        bool clips = true;
+        float2 mix = float2(0.0, 0.0);
+        bool extras = false;
+        for (uint pass = 0; pass < 4; ++pass)
+        {
+            bool run = false;
+            bool passClips = false;
+            bool passTextured = true;
+            if (K.path == kPathTraced)
+            {
+                if (pass == 0)
+                {
+                    run = true;
+                    passClips = true;
+                }
+                else if (pass == 1)
+                {
+                    run = !found && K.rim;
+                }
+                else if (pass == 2)
+                {
+                    run = !found && (slFlag(kSlTexture) || slFlag(kSlGaussian));
+                    passTextured = false;
+                }
+                else if (!found)
+                {
+                    K.path = kPathIdentity;
+                }
+                else
+                {
+                    run = K.map || K.filter;
+                    passClips = clips;
+                    passTextured = textured;
+                }
+            }
+            if (run)
+            {
+                float2 r = windowSums(K, tid, passClips, passTextured, pass == 3, mix);
+                if (pass == 3)
+                {
+                    extras = r.x > 0.0;
+                }
+                else
+                {
+                    found = r.x > 0.0;
+                    clips = passClips;
+                    textured = passTextured;
+                    mix = (passTextured && slFlag(kSlGaussian) && (r.y > 0.0)) ? r : float2(0.0, 0.0);
+                }
+            }
+        }
+
+        // The cropped weights, turned half around for the flip, then normalised; the centre and
+        // bounds lensCellCentre() takes from the normalised kernel's runs.
+        Compensated sum = compensated();
+        Compensated sumX = compensated();
+        Compensated sumY = compensated();
+        int4 bounds = int4(0x7FFFFFFF, -0x7FFFFFFF, 0x7FFFFFFF, -0x7FFFFFFF);
+        bool flip = slFlag(kSlFlip);
+        int w = 2 * K.cropX + 1;
+        uint n = uint(w) * uint(2 * K.cropY + 1);
+        if (K.path == kPathTraced)
+        {
+            for (uint i = tid; i < n; i += kBuildThreads)
+            {
+                int dx = int(i % uint(w)) - K.cropX;
+                int dy = int(i / uint(w)) - K.cropY;
+                float v = mixedWeight(tracedPixel(K, clips, textured, dx, dy), mix);
+                if (extras && (v != 0.0))
+                {
+                    v = v * extrasAt(K, dx, dy);
+                }
+                int ox = flip ? -dx : dx;
+                int oy = flip ? -dy : dy;
+                uint at = flip ? n - 1u - i : i;
+                workBuf[slot + kSlotHeader + at] = v;
+                sum = added(sum, v);
+                sumX = added(sumX, v * float(ox));
+                sumY = added(sumY, v * float(oy));
+                if (v != 0.0)
+                {
+                    bounds = int4(min(bounds.x, ox), max(bounds.y, ox), min(bounds.z, oy), max(bounds.w, oy));
+                }
+            }
+            float3 total = groupSum(tid, float3(sum.sum, sumX.sum, sumY.sum));
+            bounds = groupBounds(tid, bounds);
+            if ((total.x > 0.0) && isfinite(total.x))
+            {
+                for (uint i = tid; i < n; i += kBuildThreads)
+                {
+                    uint at = flip ? n - 1u - i : i;
+                    workBuf[slot + kSlotHeader + at] = workBuf[slot + kSlotHeader + at] / total.x;
+                }
+                if (tid == 0)
+                {
+                    int4 lohi = int4(min(0, -capX - bounds.x), max(0, capX - bounds.y), min(0, -capY - bounds.z), max(0, capY - bounds.w));
+                    writeHeader(slot, K.cropX, K.cropY, total.y / total.x, total.z / total.x, lohi);
+                }
+            }
+            else
+            {
+                K.path = kPathIdentity;
+            }
+        }
+        if (tid == 0)
+        {
+            if (K.path == kPathIdentity)
+            {
+                writeHeader(slot, 0, 0, 0.0, 0.0, int4(min(0, -capX), max(0, capX), min(0, -capY), max(0, capY)));
+                workBuf[slot + kSlotHeader] = 1.0;
+            }
+            else if (K.path == kPathHost)
+            {
+                writeHeader(slot, -1, -1, 0.0, 0.0, int4(0, 0, 0, 0));
+            }
+            else if (K.path == kPathLightless)
+            {
+                writeHeader(slot, 1, 1, 0.0, 0.0, int4(0, 0, 0, 0));
+            }
+        }
+        if ((K.path == kPathLightless) && (tid < 9))
+        {
+            workBuf[slot + kSlotHeader + tid] = 0.0;
         }
     }
 }

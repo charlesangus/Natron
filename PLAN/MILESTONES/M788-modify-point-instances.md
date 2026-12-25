@@ -48,7 +48,7 @@ Code and references (2026-12-05):
   - approach: Convert the selected instances to a points `GeoDetail` (P, orient, scale, protoIndex, id and primvars as attributes), run the native wrangle kernel per point, and read the attributes back.
   - verify: gtest. The snippet `@P.y += @id * 0.1;` raises each instance by its id.
   - size: M
-- [ ] M788.P1.T4 — Recorded edits and viewer Edit mode
+- [x] M788.P1.T4 — Recorded edits and viewer Edit mode
   - files: `Engine/Nodes/Scene/USDModifyPointInstances.{h,cpp}` (edit table knob and API), `Gui/SceneViewport.cpp` (handle on picked instances, Z-drag duplicate, Delete), `Tests/gui/m788_modify_point_instances.py` (new)
   - approach: Store recorded edits in a serialized table knob. Bind the M603 handle to the picked instances' combined pivot when this node is current in Instances mode. A drag appends or updates the edit rows in one undo step, Z-drag records duplicates, and Delete records prunes. Expose a C++ API (`applyInstanceDeltas`) for M786 and M787.
   - verify: Xvfb script. Pick three instances, drag the handle 2 units in X: they move and the rest do not. Save, reload, and they are still moved. Z-drag creates a fourth. Delete hides one. Screenshot.
@@ -65,3 +65,4 @@ Code and references (2026-12-05):
 - 2026-12-05 — Reopens M576 - Point Instance Extract And Prune's "Modify Point Instances: not chosen" (user, grill).
 - 2026-12-05 — All four Modify Using modes: recorded handle edits (Internal SOP), external geometry, uniform values, wrangle snippet (user, grill).
 - 2026-12-24 — T1-T3 landed in 65c568213d on milestone/m788-modify-point-instances (unbuilt; first gate after T4). The edit core lives at Engine/Nodes/Scene/PointInstanceEdit.{h,cpp}, not Engine/Scene/. Modify Using defaults to Recorded Edits (the reference's first option), which is a no-op until T4's table.
+- 2026-12-24 — T4: copy-drag uses Shift held at press, not Z (Z already frames the front view in this viewer). Recorded rows store a full affine delta with the handle-centre pivot baked in rather than separate TRS + pivot. The handle shows when the transform modifies using Recorded Edits; Delete prunes per Prune Method (Hide by default) and switches Prune Method to Recorded Edits in the same undo step.

@@ -251,3 +251,11 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - **from:** natron-executor-6
 
 F52 - Geometry Groups And Cleanup ship gate (run 51695440665, 3e8a8589d5, main merged): m404_geo_solver.py 150/153. `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` (fifth occurrence; see the base-regression change-request above), plus two new GUI-thread stall checks: `[seek] ... never stalls for 100 ms or more (138.2 ms)` and `[cancel] ... (109.6 ms)`. Full ctest 1710/1710, GeoSolverTest 20/20, m874 and m875 GUI green. 12 watchdog stall logs (processes that passed but exited late, e.g. LiveSessionPersonalViewerPeerProcess) in build/remote/release/stall-shard1.
+
+### 2026-12-24 — test-failure: MoonRay glTF glass golden fails while recording
+
+- **type:** test-failure
+- **refs:** M294
+- **from:** natron-executor-6
+
+M294 - ZDefocus Engine Revisit gate25 (run 51695666510, ef6674a90f, main merged), `--record-goldens` step: `USDRenderMoonRayMtlxSurfacesTest.GoldenGltfRendersAtDefaultsAndPerLobe` failed (trace Tests/Scene/USDRenderMoonRayMtlx_Test.cpp:747 MoonRayMtlxGltfGlass, an `Expected: true` check). The normal ctest run passed 1740/1740, including this test, so it fails only in golden-recording mode. Not ZDefocus code. The same recording also rewrote 87 USDRender goldens (discarded).

@@ -234,7 +234,7 @@ def open_panel(name):
 
 def drag(widget, start, end, steps=6):
     def mouse(kind, p, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(p), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(p), widget.mapToGlobal(QPointF(p)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     mouse(QEvent.MouseMove, start, Qt.NoButton, Qt.NoButton)

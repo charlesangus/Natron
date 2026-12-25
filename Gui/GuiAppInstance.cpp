@@ -364,7 +364,7 @@ destroyPreviewNodes(FileDialogPreviewProvider& provider)
     // tab's deletion, so the dialog would keep laying out, and on close delete, a tab its Gui still
     // lists and its viewer effect still draws into.
     if (provider.viewerUI && provider.viewerUI->parentWidget()) {
-        provider.viewerUI->abortRendering();
+        provider.viewerUI->abortRendering(false);
         SequenceFileDialog* dialog = qobject_cast<SequenceFileDialog*>(provider.viewerUI->window());
         if (!dialog || !dialog->releasePreviewViewer()) {
             provider.viewerUI->hide();

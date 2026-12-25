@@ -635,18 +635,30 @@ RotoObjectSelect::addPrompt(double time,
 
         return;
     }
-    if (prompt.kind == Prompt::eBox) {
-        bool boxes = false;
-        try {
-            boxes = (Segmenter::archFromConfig(model->config) == Segmenter::Arch::eSam);
-        } catch (const std::exception& e) {
-            setMessage(e.what());
+    int limit = 0;
+    try {
+        if ((prompt.kind == Prompt::eBox) && (Segmenter::archFromConfig(model->config) != Segmenter::Arch::eSam)) {
+            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
             redraw();
 
             return;
         }
-        if (!boxes) {
-            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
+        limit = Segmenter::userPromptLimit(model->config);
+    } catch (const std::exception& e) {
+        setMessage(e.what());
+        redraw();
+
+        return;
+    }
+    if (limit > 0) {
+        int used = (prompt.kind == Prompt::eBox) ? 2 : 1;
+        if (time == _promptsTime) {
+            for (const Prompt& p : _prompts) {
+                used += (p.kind == Prompt::eBox) ? 2 : 1;
+            }
+        }
+        if (used > limit) {
+            setMessage(SegmentationPrompts::tooManyPromptsMessage(limit));
             redraw();
 
             return;
@@ -688,7 +700,7 @@ RotoObjectSelect::refreshMask()
     std::list<Frame>::iterator frame = std::find_if(_frames.begin(), _frames.end(), [&key](const Frame& f) {
         return f.key == key;
     });
-    const bool cached = (frame != _frames.end()) && _segmenter && (_segmenterModelId == key.modelId) && _segmenter->select(key);
+    const bool cached = (frame != _frames.end()) && segmenterServes(key, *model) && _segmenter->select(key);
     if (!cached) {
         if (_hasFailed && (_failedKey == key)) {
             // The outline of another key must not stay up to be committed over this image.
@@ -772,6 +784,37 @@ RotoObjectSelect::retrace()
     redraw();
 }
 
+namespace {
+
+std::optional<Segmenter::Graphs>
+graphsOf(const ModelKnob::Resolved& model)
+{
+    if (!model.entry) {
+        return std::nullopt;
+    }
+    try {
+        return Segmenter::route(*model.entry, model.files);
+    } catch (const AiError&) {
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
+bool
+RotoObjectSelect::segmenterServes(const SegmentationKey& key,
+                                  const ModelKnob::Resolved& model) const
+{
+    if (!_segmenter || (_segmenterModelId != key.modelId)) {
+        return false;
+    }
+    // Preferences' AI Device, GPU index and Natron's compute GPU feed the graphs' options, and
+    // resolving re-picks the format, so either may have moved since the segmenter was made.
+    const std::optional<Segmenter::Graphs> graphs = graphsOf(model);
+
+    return graphs && (*graphs == _segmenter->graphs());
+}
+
 void
 RotoObjectSelect::requestEncoding(double time,
                                   const SegmentationKey& key,
@@ -783,7 +826,7 @@ RotoObjectSelect::requestEncoding(double time,
     job->time = time;
     job->key = key;
     job->model = model;
-    if (_segmenter && (_segmenterModelId == key.modelId)) {
+    if (segmenterServes(key, model)) {
         job->segmenter = _segmenter;
         job->segmenterModelId = _segmenterModelId;
     }
@@ -921,12 +964,9 @@ RotoObjectSelect::runJob(Job* job)
             return;
         }
 
-        if (!job->segmenter || (job->segmenterModelId != job->key.modelId)) {
-            if (job->model.files.size() < 2) {
-                throw std::runtime_error("The model package lacks its encoder or decoder.");
-            }
-            job->segmenter = std::make_shared<Segmenter>(job->model.files[0], job->model.files[1], job->model.config,
-                                                         AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+        const Segmenter::Graphs graphs = Segmenter::route(*job->model.entry, job->model.files);
+        if (!job->segmenter || (job->segmenterModelId != job->key.modelId) || (job->segmenter->graphs() != graphs)) {
+            job->segmenter = std::make_shared<Segmenter>(graphs, job->model.config);
             job->segmenterModelId = job->key.modelId;
         }
         Job* abortSource = job;

@@ -59,7 +59,7 @@ Code (2026-12-03):
   - verify: GUI script below.
   - size: M
 
-- [ ] M738.P2.T2 — Align, straighten and snap GUI script
+- [x] M738.P2.T2 — Align, straighten and snap GUI script (525c4fe402, milestone/m738-uv-align-straighten-and-snap; runs in the milestone gate)
   - files: `Tests/gui/m738_uv_align_snap.py`
   - approach: align a selection to U min and check equal u values; straighten a loop and check
     collinearity; drag with grid snap on and check the moved UV is on the grid.

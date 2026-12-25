@@ -1,6 +1,12 @@
 ## Pending
 - type: test-failure
   date: 2026-12-25
+  refs: F47
+  from: natron-executor-1
+  body: F47 - Geometry Pin Alignment gate 2 (run 51771670284, 44208ecf73, release, review fixes): Tests/gui/m741_geopin_camera.py failed "[solve] pin 0 is dragged" (132 passed, 1 failed, then the script stopped; 222 checks before the fixes). ctest 1708/0, m739 79/0 and m740 160/0 passed. Likely caused by the new rule that the tool is inactive off the GeoPin camera; being fixed on the Feature branch.
+
+- type: test-failure
+  date: 2026-12-25
   refs: M916
   from: natron-executor-1
   body: Flake or infra. Gate run 51752528876 (M738 - UV Align Straighten And Snap, fast, 222a04b4aa), ctest shard 2 of 2: watchdog reported fatal signal 11 in NatronUtilityPointsScene.PerPointDisplayColorIsAColorPerPoint (TBB cancel_group_execution on the stack), then the step died with exit 137 and gave no result line. Shard 1 856/0 and GUI m738 177/0 passed. M738 does not touch that code.

@@ -337,7 +337,8 @@ public:
      * scene a USDEditTransform in Append mode matching Prim Path. Translate, Rotate, Scale, Uniform
      * Scale and Pivot are copied with their animation, keys and interpolation as they are, and
      * set as constants where they have none; the rotate order is copied too. Fails, making
-     * nothing, with *errorMessage set without a Source, or with a scene and no Prim Path.
+     * nothing, with *errorMessage set outside Geometry mode, without a Source, or with a scene and
+     * no Prim Path. An expression or link is not carried: its value at the current frame is copied.
      * *created gets the new node.
      **/
     bool exportTransform(NodePtr* created,

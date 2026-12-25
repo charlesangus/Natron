@@ -1087,10 +1087,11 @@ TEST_F(GeoPinTest, ExportTransformMatchesTheOutputPrim)
     KnobStringPtr primPath = std::dynamic_pointer_cast<KnobString>(_pin->getKnobByName(kGeoPinParamPrimPath));
     KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamTranslate));
     KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamRotate));
+    KnobDoublePtr scale = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamScale));
     KnobDoublePtr uniformScale = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamUniformScale));
     KnobDoublePtr pivot = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamPivot));
     KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamRotateOrder));
-    ASSERT_TRUE(primPath && translate && rotate && uniformScale && pivot && rotateOrder);
+    ASSERT_TRUE(primPath && translate && rotate && scale && uniformScale && pivot && rotateOrder);
 
     NodePtr exported;
     std::string error;
@@ -1103,6 +1104,8 @@ TEST_F(GeoPinTest, ExportTransformMatchesTheOutputPrim)
     keyVector(translate, 6., { -0.7, 0.2, 1.1 });
     keyVector(rotate, 1., { 12., -18., 7. });
     keyVector(rotate, 6., { -20., 35., 4. });
+    keyVector(scale, 1., { 1.3, 0.8, 1.1 });
+    keyVector(scale, 6., { 0.9, 1.4, 0.6 });
     uniformScale->setValueAtTimeFromPlugin(1., 1.2, ViewSpec::all(), 0);
     uniformScale->setValueAtTimeFromPlugin(6., 0.7, ViewSpec::all(), 0);
     for (int d = 0; d < 3; ++d) {
@@ -1116,9 +1119,11 @@ TEST_F(GeoPinTest, ExportTransformMatchesTheOutputPrim)
     EXPECT_TRUE(exported->getInput(0) == xform);
     KnobStringPtr pattern = std::dynamic_pointer_cast<KnobString>(exported->getKnobByName(kUSDEditTransformParamPrimPattern));
     KnobDoublePtr exportedTranslate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kSceneParamTranslate));
-    ASSERT_TRUE(pattern && exportedTranslate);
+    KnobDoublePtr exportedScale = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kSceneParamScale));
+    ASSERT_TRUE(pattern && exportedTranslate && exportedScale);
     EXPECT_EQ(std::string("/Thing"), pattern->getValue());
     EXPECT_EQ(2, exportedTranslate->getKeyFramesCount(ViewSpec(0), 0));
+    EXPECT_EQ(2, exportedScale->getKeyFramesCount(ViewSpec(0), 1));
 
     const double framesPerSecond = getApp()->getProjectFrameRate();
     for (double frame : { 1., 2.5, 4., 6. }) {

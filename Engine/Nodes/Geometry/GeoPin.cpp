@@ -665,7 +665,8 @@ GeoPinNode::initializeKnobs()
                                        "geometry, or for a USD scene a USDEditTransform appending the transform to "
                                        "the prim at Prim Path. Translate, Rotate, Scale, Uniform Scale and Pivot keep "
                                        "their keys, or their values where they have none, and the rotate order is "
-                                       "copied."));
+                                       "copied. An expression or link is not carried: its value at the current "
+                                       "frame is copied."));
 
     _translate = createVectorKnob(this, page, tr("Translate"), kGeoPinParamTranslate,
                                   tr("The move along the X, Y and Z axes, applied last. Solved."), 3, 0.);

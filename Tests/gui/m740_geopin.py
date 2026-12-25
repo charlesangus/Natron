@@ -8,7 +8,8 @@ three visible faces of the cube are projected through the camera under the start
 to add pins, then each pin is dragged to where its point projects under a known target pose. The
 script checks the solved translate and rotate against the target, the solve status and RMS, the
 keys on the frame, that Delete removes a pin and that Undo brings it back, and that Export Transform
-adds a GeoTransform on the cube keyed with the solved transform. Last it moves the view to
+adds a GeoTransform on the cube keyed with the solved transform, which one Undo removes and Redo
+brings back. Last it moves the view to
 the free camera, checks that the tool stops taking presses, and picks GeoPin's camera in the view
 control's menu to look through it again.
 
@@ -187,7 +188,7 @@ try:
                 return True
         return False
 
-    def undo_action():
+    def edit_action(prefix):
         for win in QApplication.topLevelWidgets():
             if not isinstance(win, QMainWindow) or win.menuBar() is None:
                 continue
@@ -196,9 +197,15 @@ try:
                 if menu is None or not act.text().replace("&", "").lower().startswith("edit"):
                     continue
                 for a in menu.actions():
-                    if a.text().replace("&", "").startswith("Undo"):
+                    if a.text().replace("&", "").startswith(prefix):
                         return hold(a)
         return None
+
+    def undo_action():
+        return edit_action("Undo")
+
+    def redo_action():
+        return edit_action("Redo")
 
     def rotation(degrees):
         """Rotate Order XYZ: about X first, then Y, then Z, for column vectors."""
@@ -418,6 +425,46 @@ try:
               "the exported transform is GeoPin's (%r, GeoPin %r)" % (got, want))
         check(int(param(exported, "rotateOrder").getValue()) == int(param(geopin, "rotateOrder").getValue()),
               "the exported rotate order is GeoPin's")
+        yield settle()
+
+        def exported_nodes():
+            return [hold(n) for n in app.getChildren() if n.getPluginID() == "GeoTransform" and n.getScriptName() not in before]
+
+        action = undo_action()
+        check(action is not None and action.isEnabled(), "the Edit menu offers an enabled Undo after the export (%r)"
+              % (action.text() if action is not None else None,))
+        if action is None or not action.isEnabled():
+            return
+        report("NOTE export undo action %r" % action.text())
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: not exported_nodes(), POLL_TIMEOUT_S)
+        check(ok, "one Undo removes the exported GeoTransform (%r)" % ([n.getScriptName() for n in exported_nodes()],))
+        pin_source = hold(geopin.getInput(0))
+        check(pin_source is not None and pin_source.getScriptName() == cube.getScriptName(),
+              "after the Undo GeoPin's Source still reads the cube")
+
+        action = redo_action()
+        check(action is not None and action.isEnabled(), "the Edit menu offers an enabled Redo after the Undo (%r)"
+              % (action.text() if action is not None else None,))
+        if action is None or not action.isEnabled():
+            return
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: len(exported_nodes()) == 1, POLL_TIMEOUT_S)
+        check(ok, "Redo brings the exported GeoTransform back (%r)" % ([n.getScriptName() for n in exported_nodes()],))
+        if not ok:
+            return
+        redone = exported_nodes()[0]
+        source = hold(redone.getInput(0))
+        check(source is not None and source.getScriptName() == cube.getScriptName(),
+              "the redone GeoTransform reads the cube")
+        r_translate = param(redone, "translate")
+        check(all(r_translate.getKeyIndex(frame, d) >= 0 for d in range(3)),
+              "the redone translate is keyed on frame %r" % frame)
+        redone_t = [float(r_translate.getValueAtTime(frame, d)) for d in range(3)]
+        check(all(abs(a - b) < 1e-9 for a, b in zip(redone_t, want[:3])),
+              "the redone translate is GeoPin's (%r, GeoPin %r)" % (redone_t, want[:3]))
         yield settle()
 
     def leave_section():

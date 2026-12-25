@@ -1406,14 +1406,15 @@ ViewerInstance::initializeKnobs()
                                                              "Input behind the scene, fitted to the camera's film window. The plate's alpha is "
                                                              "respected: where it is transparent the scene's background shows through, so a "
                                                              "plate with alpha 0 shows nothing. A plate with no alpha channel, such as an RGB "
-                                                             "image, is drawn fully opaque."));
+                                                             "image or a two-channel one, is drawn fully opaque. A one-channel plate is an "
+                                                             "alpha image: it is drawn black where its alpha covers."));
     k.plateEnabled = plateEnabled;
 
     KnobChoicePtr plateInput = createViewerKnob<KnobChoice>(this, page, tr("Plate Input"), kViewerParamPlateInput,
                                                             tr("The viewer input whose image is the plate. An input with nothing "
                                                                "connected, or no image at the frame, shows no plate. Its alpha decides where "
-                                                               "the plate covers the background; an image without an alpha channel covers it "
-                                                               "everywhere."));
+                                                               "the plate covers the background; an image without an alpha channel, such as "
+                                                               "RGB or two channels, covers it everywhere. A one-channel image is alpha only."));
     std::vector<ChoiceOption> plateInputs;
     for (int i = 0; i < getNInputs(); ++i) {
         const std::string number = std::to_string(i + 1);
@@ -1424,8 +1425,8 @@ ViewerInstance::initializeKnobs()
 
     KnobDoublePtr plateOpacity = createViewerKnob<KnobDouble>(this, page, tr("Plate Opacity"), kViewerParamPlateOpacity,
                                                               tr("How opaque the plate is behind the scene, from 0, hidden, to 1. It "
-                                                                 "multiplies the plate's own alpha; a plate with no alpha channel is "
-                                                                 "drawn at this opacity everywhere."));
+                                                                 "multiplies the plate's own alpha; a plate with no alpha channel, such "
+                                                                 "as RGB or two channels, is drawn at this opacity everywhere."));
     plateOpacity->setMinimum(0.);
     plateOpacity->setMaximum(1.);
     plateOpacity->setDisplayMinimum(0.);

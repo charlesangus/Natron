@@ -7,8 +7,9 @@ plate button, input choice and opacity slider, the plate's pixels in a screen gr
 binding, the film offset moving the scene and not the plate, the top bar's width, and the plate
 following the frame while an animated Constant, through a wide Blur, is stepped through frames
 faster than a plate fetch finishes, as playback does. Last, the plate's alpha: the Constant with its
-colour's alpha at 0 draws no plate, and the same Constant through a RemoveLayers that drops alpha, an
-RGB image, draws a fully red plate.
+colour's alpha at 0 draws no plate, the same Constant through a RemoveLayers that drops alpha, an
+RGB image, draws a fully red plate, and through a RemoveLayers that keeps only alpha, a one-channel
+alpha image, shows the background at alpha 0 and covers it in black at alpha 1.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m739-*.png) and results.txt go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -429,6 +430,9 @@ try:
         box = red_box(image) if image is not None else None
         check(image is not None and box is None,
               "a Constant plate with alpha 0 draws no plate pixels (red region %r)" % (box,))
+        bg_corner = None
+        if image is not None and before_box is not None:
+            bg_corner = image.pixelColor(before_box[0] + CORNER_INSET, before_box[1] + CORNER_INSET)
         shot("m739-plate-alpha-zero.png")
 
         remove = make("RemoveLayers", 0, 240)
@@ -459,6 +463,39 @@ try:
                   "the RGB plate's corner is fully red (%d, %d, %d; full %r)"
                   % (corner.red(), corner.green(), corner.blue(), full_red))
         shot("m739-plate-rgb.png")
+
+        def alpha_only_corner(alpha, label):
+            fetches = int(prop("natronPlateFetches") or 0)
+            color.set(1.0, 0.0, 0.0, alpha)
+            ok = yield ("until", lambda: int(prop("natronPlateFetches") or 0) > fetches
+                        and prop("natronPlateHasAlpha") is True, POLL_TIMEOUT_S)
+            check(ok, "the alpha-only plate with alpha %g is fetched and drawn by its alpha (has alpha %r)"
+                  % (alpha, prop("natronPlateHasAlpha")))
+            yield settle()
+            yield settle()
+            image = crop()
+            shot("m739-plate-alpha-only-%s.png" % label)
+            if image is None or before_box is None:
+                check(False, "alpha-only plate corner probe (no view or reference box)")
+                return None
+            return image.pixelColor(before_box[0] + CORNER_INSET, before_box[1] + CORNER_INSET)
+
+        param(remove, "operation").setValue(1)
+        fetches_before = int(prop("natronPlateFetches") or 0)
+        color.set(1.0, 0.0, 0.0, 1.0)
+        ok = yield ("until", lambda: int(prop("natronPlateFetches") or 0) > fetches_before, POLL_TIMEOUT_S)
+        check(ok, "the plate is fetched again once the RemoveLayers keeps only alpha")
+        c = yield from alpha_only_corner(0.0, "clear")
+        if c is not None and bg_corner is not None:
+            check(max(abs(c.red() - bg_corner.red()), abs(c.green() - bg_corner.green()),
+                      abs(c.blue() - bg_corner.blue())) <= 8,
+                  "an alpha-only plate with alpha 0 shows the background (%d, %d, %d; background %d, %d, %d)"
+                  % (c.red(), c.green(), c.blue(), bg_corner.red(), bg_corner.green(), bg_corner.blue()))
+        c = yield from alpha_only_corner(1.0, "opaque")
+        if c is not None:
+            check(max(c.red(), c.green(), c.blue()) <= 24,
+                  "an alpha-only plate with alpha 1 covers the film window in black (%d, %d, %d)"
+                  % (c.red(), c.green(), c.blue()))
 
         pick("Free Camera")
         ok = yield ("until", lambda: not prop("natronSceneLookThrough"), POLL_TIMEOUT_S)

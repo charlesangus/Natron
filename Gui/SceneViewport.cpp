@@ -27599,11 +27599,13 @@ SceneViewport::Implementation::fetchPlate(const NodeWPtr& weakSource,
         if (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) {
             fetch.pixelAspect = metadata->getPixelAspectRatio(-1);
         }
-        if (metadata && (metadata->getComponentsType(-1) == eImageComponentsTypeColor)) {
+        if (metadata) {
             // The buffer is RGBA whatever the image held, so its channels are read from what the
-            // source stores: the storage count when it renders wider than its clip advertises.
+            // source stores: the storage count when it renders wider than its clip advertises. One
+            // channel is the alpha layout; two or three hold no alpha, and the 2D viewer shows two
+            // as red and green, opaque.
             const int nComps = (metadata->getOutputStorageNComps() > 0) ? metadata->getOutputStorageNComps() : metadata->getNComps(-1);
-            fetch.hasAlpha = (nComps <= 0) || (nComps >= 4);
+            fetch.hasAlpha = (nComps <= 0) || (nComps == 1) || (nComps >= 4);
         }
     }
 

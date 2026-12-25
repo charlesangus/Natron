@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <string>
 
 #include <QFrame>
 #include <QPair>
@@ -43,10 +44,12 @@
 class QKeyEvent;
 class QTimer;
 class QToolButton;
+class QTreeWidget;
 
 NATRON_NAMESPACE_ENTER
 
 class KernelSourceDiagnoser;
+struct KernelCompletionSources;
 
 /**
  * @brief The editor a kernel-code string knob shows in its panel: a line-numbered monospace code
@@ -311,6 +314,17 @@ private:
     virtual void dragEnterEvent(QDragEnterEvent* e) OVERRIDE FINAL;
     virtual void dragMoveEvent(QDragMoveEvent* e) OVERRIDE FINAL;
     virtual void dropEvent(QDropEvent* e) OVERRIDE FINAL;
+    virtual void hideEvent(QHideEvent* e) OVERRIDE FINAL;
+
+    void handleEditorKey(QKeyEvent* e);
+    bool handleCompletionKey(QKeyEvent* e);
+    void updateCompletionAfterKey(const QKeyEvent* e,
+                                  bool wasShown);
+    void requestCompletion(bool explicitRequest);
+    void refreshCompletionSources();
+    void acceptCompletion();
+    void hideCompletion();
+    void placeCompletionPopup();
 
 private:
     int _animation;
@@ -340,6 +354,13 @@ private:
     bool _findCaseSensitive;
     bool _findBarShown;
     QVector<int> _findMatches;
+    std::string _kernelContext;
+    QTreeWidget* _completionPopup;
+    std::unique_ptr<KernelCompletionSources> _completionSources;
+    bool _completionExplicit;
+    // Document positions of the text an accepted candidate replaces.
+    int _completionBegin;
+    int _completionEnd;
 };
 
 /**

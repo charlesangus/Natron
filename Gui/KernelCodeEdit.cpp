@@ -34,6 +34,8 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QFontDatabase>
 #include <QFuture>
 #include <QFutureWatcher>
+#include <QGuiApplication>
+#include <QHeaderView>
 #include <QHelpEvent>
 #include <QIcon>
 #include <QKeyEvent>
@@ -41,6 +43,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStyle>
@@ -50,18 +53,21 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QTreeWidget>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentRun>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Kernel/KernelCatalogue.h"
 #include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
 
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
+#include "Gui/KernelCompletion.h"
 #include "Gui/KernelSyntaxHighlighter.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobWidgetDnD.h"
@@ -76,6 +82,9 @@ const int kMinDraggedLines = 3;
 const int kHandleHeight = 8;
 const int kMinFontSize = 6;
 const int kMaxFontSize = 48;
+const int kCompletionRows = 10;
+const int kCompletionDetailWidth = 480;
+const int kCompletionColumnPadding = 16;
 
 QList<KernelCodeEdit*>&
 liveEditors()
@@ -225,6 +234,27 @@ findPartner(const QTextDocument* doc,
 }
 
 QString
+completionKindTag(KernelCompletionKind kind)
+{
+    switch (kind) {
+    case KernelCompletionKind::eFunction:
+        return KernelCodeEdit::tr("function");
+    case KernelCompletionKind::eKeyword:
+        return KernelCodeEdit::tr("keyword");
+    case KernelCompletionKind::eType:
+        return KernelCodeEdit::tr("type");
+    case KernelCompletionKind::eVariable:
+        return KernelCodeEdit::tr("variable");
+    case KernelCompletionKind::eAttribute:
+        return KernelCodeEdit::tr("attribute");
+    case KernelCompletionKind::eParameter:
+        return KernelCodeEdit::tr("parameter");
+    }
+
+    return QString();
+}
+
+QString
 leadingWhitespace(const QString& s)
 {
     int n = 0;
@@ -258,12 +288,39 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _diagnosticColumn(0)
     , _findCaseSensitive(false)
     , _findBarShown(false)
+    , _completionPopup(0)
+    , _completionSources(new KernelCompletionSources)
+    , _completionExplicit(false)
+    , _completionBegin(0)
+    , _completionEnd(0)
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
     applyEditorFont();
     const KnobStringPtr stringKnob = knob ? std::dynamic_pointer_cast<KnobString>(knob->getKnob()) : KnobStringPtr();
-    new KernelSyntaxHighlighter(document(), stringKnob ? stringKnob->getKernelContext() : std::string());
+    _kernelContext = stringKnob ? stringKnob->getKernelContext() : std::string();
+    new KernelSyntaxHighlighter(document(), _kernelContext);
+    // A tool-tip window, like the node-name completer's list, shows without taking focus from the
+    // editor, so typing keeps reaching the editor while the list is up.
+    _completionPopup = new QTreeWidget(this);
+    _completionPopup->setObjectName(QString::fromUtf8("kernelCompletionPopup"));
+    _completionPopup->setWindowFlags(Qt::ToolTip);
+    _completionPopup->setAttribute(Qt::WA_ShowWithoutActivating);
+    _completionPopup->setFocusPolicy(Qt::NoFocus);
+    _completionPopup->setColumnCount(3);
+    _completionPopup->setHeaderHidden(true);
+    _completionPopup->setRootIsDecorated(false);
+    _completionPopup->setUniformRowHeights(true);
+    _completionPopup->setAllColumnsShowFocus(true);
+    _completionPopup->setSelectionMode(QAbstractItemView::SingleSelection);
+    _completionPopup->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _completionPopup->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    _completionPopup->setTextElideMode(Qt::ElideRight);
+    _completionPopup->header()->setStretchLastSection(true);
+    QObject::connect(_completionPopup, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
+        _completionPopup->setCurrentItem(item);
+        acceptCompletion();
+    });
     QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
         if (!_settingText) {
             _hasChanged = true;
@@ -347,6 +404,7 @@ KernelCodeEdit::zoomFont(int step)
 void
 KernelCodeEdit::wheelEvent(QWheelEvent* e)
 {
+    hideCompletion();
     if ((e->modifiers() & Qt::ControlModifier) && e->angleDelta().y() != 0) {
         zoomFont(e->angleDelta().y() > 0 ? 1 : -1);
         e->accept();
@@ -546,10 +604,18 @@ bool
 KernelCodeEdit::event(QEvent* e)
 {
     // Without accepting the override the application-level shortcuts for these keys fire instead.
-    if (e->type() == QEvent::ShortcutOverride && isFindKey(static_cast<QKeyEvent*>(e))) {
-        e->accept();
+    if (e->type() == QEvent::ShortcutOverride) {
+        const QKeyEvent* key = static_cast<QKeyEvent*>(e);
+        const bool completionKey = (modCASIsControl(key) && key->key() == Qt::Key_Space)
+            || (_completionPopup->isVisible() && key->modifiers() == Qt::NoModifier
+                && (key->key() == Qt::Key_Escape || key->key() == Qt::Key_Tab
+                    || key->key() == Qt::Key_Up || key->key() == Qt::Key_Down
+                    || key->key() == Qt::Key_PageUp || key->key() == Qt::Key_PageDown));
+        if (completionKey || isFindKey(key)) {
+            e->accept();
 
-        return true;
+            return true;
+        }
     }
 
     return LineNumberedPlainTextEdit::event(e);
@@ -821,6 +887,7 @@ KernelCodeEdit::setReadOnlyNatron(bool ro)
             style()->polish(this);
         }
         if (ro) {
+            hideCompletion();
             _diagnosisTimer->stop();
             ++_diagnosisGeneration;
             _hasDiagnosedText = false;
@@ -997,6 +1064,7 @@ KernelCodeEdit::setCodeText(const QString& text)
     if (text == toPlainText()) {
         return;
     }
+    hideCompletion();
     QTextCursor cursor = textCursor();
     const int selectionStart = cursor.selectionStart();
     const int selectionEnd = cursor.selectionEnd();
@@ -1207,6 +1275,250 @@ void
 KernelCodeEdit::keyPressEvent(QKeyEvent* e)
 {
     _dnd->keyPress(e);
+    if (handleCompletionKey(e)) {
+        e->accept();
+
+        return;
+    }
+    const bool wasShown = _completionPopup->isVisible();
+    handleEditorKey(e);
+    updateCompletionAfterKey(e, wasShown);
+}
+
+bool
+KernelCodeEdit::handleCompletionKey(QKeyEvent* e)
+{
+    if (modCASIsControl(e) && e->key() == Qt::Key_Space) {
+        requestCompletion(true);
+
+        return true;
+    }
+    if (!_completionPopup->isVisible() || (e->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier) {
+        return false;
+    }
+    const int count = _completionPopup->topLevelItemCount();
+    const int current = _completionPopup->indexOfTopLevelItem(_completionPopup->currentItem());
+    int target = -1;
+    switch (e->key()) {
+    case Qt::Key_Tab:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        acceptCompletion();
+
+        return true;
+    case Qt::Key_Escape:
+        hideCompletion();
+
+        return true;
+    case Qt::Key_Up:
+        target = current <= 0 ? count - 1 : current - 1;
+        break;
+    case Qt::Key_Down:
+        target = current + 1 >= count ? 0 : current + 1;
+        break;
+    case Qt::Key_PageUp:
+        target = qMax(current - kCompletionRows, 0);
+        break;
+    case Qt::Key_PageDown:
+        target = qMin(current + kCompletionRows, count - 1);
+        break;
+    default:
+        return false;
+    }
+    if (target >= 0 && target < count) {
+        _completionPopup->setCurrentItem(_completionPopup->topLevelItem(target));
+        _completionPopup->scrollToItem(_completionPopup->currentItem());
+    }
+
+    return true;
+}
+
+void
+KernelCodeEdit::updateCompletionAfterKey(const QKeyEvent* e,
+                                         bool wasShown)
+{
+    switch (e->key()) {
+    case Qt::Key_Shift:
+    case Qt::Key_Control:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+    case Qt::Key_AltGr:
+        return;
+    default:
+        break;
+    }
+    const Qt::KeyboardModifiers typing = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    const QString text = e->text();
+    if (typing == Qt::NoModifier && !text.isEmpty() && text.at(text.size() - 1).isPrint()) {
+        // An explicit list keeps showing every match while the name grows; any other character
+        // falls back to the automatic rules, which close the list where nothing is completed.
+        const bool keepExplicit = wasShown && _completionExplicit && isWordChar(text.at(text.size() - 1));
+        requestCompletion(keepExplicit);
+
+        return;
+    }
+    if (wasShown && typing == Qt::NoModifier && (e->key() == Qt::Key_Backspace || e->key() == Qt::Key_Delete)) {
+        requestCompletion(_completionExplicit);
+
+        return;
+    }
+    hideCompletion();
+}
+
+void
+KernelCodeEdit::refreshCompletionSources()
+{
+    KernelCompletionSources& sources = *_completionSources;
+    sources.catalogue = &KernelCatalogue::instance();
+    sources.contextId = _kernelContext;
+    sources.input0.clear();
+    sources.input1.clear();
+    sources.parameters.clear();
+    if (const std::shared_ptr<const KernelSourceDiagnoser> diagnoser = _diagnoser.lock()) {
+        sources.input0 = diagnoser->kernelInputAttributes(0);
+        sources.input1 = diagnoser->kernelInputAttributes(1);
+        sources.parameters = diagnoser->kernelParameterNames();
+    }
+}
+
+void
+KernelCodeEdit::requestCompletion(bool explicitRequest)
+{
+    if (isReadOnly() || textCursor().hasSelection()) {
+        hideCompletion();
+
+        return;
+    }
+    // The last cook's tables are read once per opening; the list then filters what it read.
+    if (!_completionPopup->isVisible()) {
+        refreshCompletionSources();
+    }
+    const QString text = toPlainText();
+    const int cursor = qBound(0, textCursor().position(), text.size());
+    const QByteArray utf8 = text.toUtf8();
+    const std::size_t cursorByte = std::size_t(text.left(cursor).toUtf8().size());
+    const KernelCompletionResult result = kernelComplete(std::string(utf8.constData(), std::size_t(utf8.size())),
+                                                         cursorByte, *_completionSources, explicitRequest);
+    if (result.candidates.empty()) {
+        hideCompletion();
+
+        return;
+    }
+    _completionExplicit = explicitRequest;
+    _completionBegin = QString::fromUtf8(utf8.constData(), int(result.prefixBegin)).size();
+    _completionEnd = QString::fromUtf8(utf8.constData(), int(result.prefixEnd)).size();
+
+    _completionPopup->setUpdatesEnabled(false);
+    _completionPopup->clear();
+    _completionPopup->setFont(font());
+    const QFontMetrics metrics(font());
+    const QColor dim = palette().color(QPalette::Disabled, QPalette::Text);
+    int widths[3] = { 0, 0, 0 };
+    QList<QTreeWidgetItem*> items;
+    items.reserve(int(result.candidates.size()));
+    for (const KernelCompletionCandidate& candidate : result.candidates) {
+        QTreeWidgetItem* item = new QTreeWidgetItem;
+        const QString name = QString::fromStdString(candidate.name);
+        const QString tag = completionKindTag(candidate.kind);
+        const QString detail = QString::fromStdString(candidate.detail);
+        item->setText(0, name);
+        item->setText(1, tag);
+        item->setText(2, detail);
+        item->setForeground(1, dim);
+        item->setForeground(2, dim);
+        item->setToolTip(2, detail);
+        item->setData(0, Qt::UserRole, QString::fromStdString(candidate.insertText));
+        widths[0] = qMax(widths[0], metrics.horizontalAdvance(name));
+        widths[1] = qMax(widths[1], metrics.horizontalAdvance(tag));
+        widths[2] = qMax(widths[2], metrics.horizontalAdvance(detail));
+        items.append(item);
+    }
+    _completionPopup->addTopLevelItems(items);
+    widths[2] = qMin(widths[2], kCompletionDetailWidth);
+    int total = 0;
+    for (int c = 0; c < 3; ++c) {
+        widths[c] += kCompletionColumnPadding;
+        _completionPopup->setColumnWidth(c, widths[c]);
+        total += widths[c];
+    }
+    _completionPopup->setCurrentItem(_completionPopup->topLevelItem(0));
+    _completionPopup->scrollToTop();
+    const int rows = qMin(_completionPopup->topLevelItemCount(), kCompletionRows);
+    const int rowHeight = qMax(_completionPopup->sizeHintForRow(0), metrics.height());
+    const int frame = 2 * _completionPopup->frameWidth();
+    const bool scrolls = _completionPopup->topLevelItemCount() > kCompletionRows;
+    const int scrollBar = scrolls ? _completionPopup->style()->pixelMetric(QStyle::PM_ScrollBarExtent) : 0;
+    _completionPopup->setFixedSize(total + frame + scrollBar, rows * rowHeight + frame);
+    _completionPopup->setUpdatesEnabled(true);
+    placeCompletionPopup();
+    _completionPopup->show();
+    _completionPopup->raise();
+}
+
+void
+KernelCodeEdit::placeCompletionPopup()
+{
+    QTextCursor anchor = textCursor();
+    anchor.setPosition(qBound(0, _completionBegin, document()->characterCount() - 1));
+    const QRect rect = cursorRect(anchor);
+    QPoint below = viewport()->mapToGlobal(rect.bottomLeft());
+    const QSize size = _completionPopup->size();
+    QScreen* screen = QGuiApplication::screenAt(below);
+    if (!screen) {
+        screen = this->screen();
+    }
+    QPoint pos = below;
+    if (screen) {
+        const QRect area = screen->availableGeometry();
+        if (pos.y() + size.height() > area.bottom()) {
+            pos.setY(viewport()->mapToGlobal(rect.topLeft()).y() - size.height());
+        }
+        pos.setX(qBound(area.left(), pos.x(), qMax(area.left(), area.right() - size.width())));
+    }
+    _completionPopup->move(pos);
+}
+
+void
+KernelCodeEdit::acceptCompletion()
+{
+    QTreeWidgetItem* item = _completionPopup->currentItem();
+    if (!item || isReadOnly()) {
+        hideCompletion();
+
+        return;
+    }
+    const QString insert = item->data(0, Qt::UserRole).toString();
+    const int last = document()->characterCount() - 1;
+    hideCompletion();
+    QTextCursor cursor = textCursor();
+    cursor.beginEditBlock();
+    cursor.setPosition(qBound(0, _completionBegin, last));
+    cursor.setPosition(qBound(0, _completionEnd, last), QTextCursor::KeepAnchor);
+    cursor.insertText(insert);
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    ensureCursorVisible();
+}
+
+void
+KernelCodeEdit::hideCompletion()
+{
+    if (_completionPopup && _completionPopup->isVisible()) {
+        _completionPopup->hide();
+    }
+    _completionExplicit = false;
+}
+
+void
+KernelCodeEdit::hideEvent(QHideEvent* e)
+{
+    hideCompletion();
+    LineNumberedPlainTextEdit::hideEvent(e);
+}
+
+void
+KernelCodeEdit::handleEditorKey(QKeyEvent* e)
+{
     const bool isReturn = (e->key() == Qt::Key_Return) || (e->key() == Qt::Key_Enter);
     if (isReturn && modCASIsControl(e)) {
         commitIfChanged();
@@ -1291,6 +1603,7 @@ void
 KernelCodeEdit::focusOutEvent(QFocusEvent* e)
 {
     _dnd->focusOut();
+    hideCompletion();
     commitIfChanged();
     QPlainTextEdit::focusOutEvent(e);
 }
@@ -1312,6 +1625,7 @@ KernelCodeEdit::leaveEvent(QEvent* e)
 void
 KernelCodeEdit::mousePressEvent(QMouseEvent* e)
 {
+    hideCompletion();
     if (!_dnd->mousePress(e)) {
         QPlainTextEdit::mousePressEvent(e);
     }

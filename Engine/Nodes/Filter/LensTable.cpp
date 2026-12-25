@@ -380,7 +380,7 @@ namespace LensTrace {
 
                 return true;
             };
-            double lastRes = 1e30;
+            double lastRes = 1e30, taken = 1.;
             for (int it = 0; it < 12; ++it) {
                 const double rx = tx - s[0], ry = ty - s[1];
                 const double res = std::fabs(rx) + std::fabs(ry);
@@ -390,7 +390,9 @@ namespace LensTrace {
                 if (res < tol) {
                     return finish();
                 }
-                if (res > 0.5 * lastRes) {
+                // A failed trace halves the step, and on a flat stop that leaves half the residual; judging
+                // against the step taken keeps rounding from deciding whether the search stops.
+                if (res > (1. - 0.5 * taken) * lastRes) {
                     if (fresh || !differences()) {
                         return finish();
                     }
@@ -403,6 +405,7 @@ namespace LensTrace {
                 }
                 double dx = (J[3] * rx - J[1] * ry) / det, dy = (-J[2] * rx + J[0] * ry) / det;
                 bool moved = false;
+                taken = 1.;
                 for (int b = 0; b < 8 && !moved; ++b) {
                     double s2[2], h2[2];
                     std::uint64_t b2 = 0;
@@ -430,6 +433,7 @@ namespace LensTrace {
                     } else {
                         dx *= 0.5;
                         dy *= 0.5;
+                        taken *= 0.5;
                     }
                 }
                 if (!moved) {

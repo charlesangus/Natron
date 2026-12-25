@@ -959,3 +959,74 @@ TEST(LensTable, PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes)
         }
     }
 }
+
+// Two bakes whose field radii differ by rounding only: every lookup has to agree, or the aimed
+// search's stopping test is deciding on the rounding.
+TEST(LensTableFieldGrid, RoundingOnlyDifferenceInFieldRadiusBakesTheSameAnamorphicTable)
+{
+    const Prescription lens = load(kAnamorphic);
+    LensTableParams p = draft();
+    p.fNumber = 8.;
+    p.frontFootprint = true;
+    p.fieldRadiusMm = 4.;
+    const std::shared_ptr<const LensTable> a = build(lens, p);
+    p.fieldRadiusMm = 4. * (1. + 1e-12);
+    const std::shared_ptr<const LensTable> b = build(lens, p);
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+
+    const double field[] = { 0., 0.3, 0.5, 0.75, 1., -0.5, -1. };
+    long compared = 0, validDiffers = 0, nanDiffers = 0, meshApart = 0, footprintApart = 0;
+    double worstMesh = 0., worstFootprint = 0.;
+    for (double u : a->uAxis()) {
+        for (double x : field) {
+            for (double y : field) {
+                TracedKernel ka, kb;
+                a->kernel(u, x, y, 1, &ka);
+                b->kernel(u, x, y, 1, &kb);
+                if (ka.valid != kb.valid) {
+                    ++validDiffers;
+                    continue;
+                }
+                if (!ka.valid) {
+                    continue;
+                }
+                double extent = 0.;
+                for (float m : ka.mesh) {
+                    if (std::isfinite(m)) {
+                        extent = std::max(extent, (double)std::fabs(m));
+                    }
+                }
+                if (ka.mesh.size() != kb.mesh.size() || ka.footprint.size() != kb.footprint.size()) {
+                    ++nanDiffers;
+                    continue;
+                }
+                for (size_t i = 0; i < ka.mesh.size(); ++i) {
+                    if (std::isnan(ka.mesh[i]) != std::isnan(kb.mesh[i])) {
+                        ++nanDiffers;
+                    } else if (std::isfinite(ka.mesh[i]) && std::isfinite(kb.mesh[i])) {
+                        const double d = std::fabs(ka.mesh[i] - kb.mesh[i]) / extent;
+                        worstMesh = std::max(worstMesh, d);
+                        meshApart += d > 1e-3;
+                        ++compared;
+                    }
+                }
+                for (size_t i = 0; i < ka.footprint.size(); ++i) {
+                    if (std::isnan(ka.footprint[i]) != std::isnan(kb.footprint[i])) {
+                        ++nanDiffers;
+                    } else if (std::isfinite(ka.footprint[i]) && std::isfinite(kb.footprint[i])) {
+                        const double d = std::fabs(ka.footprint[i] - kb.footprint[i]);
+                        worstFootprint = std::max(worstFootprint, d);
+                        footprintApart += d > 0.02;
+                        ++compared;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(compared, 10000);
+    EXPECT_EQ(validDiffers, 0) << "kernels valid in one bake only";
+    EXPECT_EQ(nanDiffers, 0) << "vertices missing in one bake only";
+    EXPECT_EQ(meshApart, 0) << "worst mesh difference " << worstMesh << " of the extent";
+    EXPECT_EQ(footprintApart, 0) << "worst footprint difference " << worstFootprint;
+}

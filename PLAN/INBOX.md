@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-24 · flake · refs M906** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes PR CI (run 51679773634, acbca8d69a): debug Test leg timed out ParticleGpuBirthTest (300 s), USDTexturePaintPrepareTest (301 s) and USDTexturePaintTest (600 s); all passed on the serial retry.
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51679769304, eeb9bfce3f): ParticleGpuBirthTest and USDTexturePaintTest failed the parallel run and passed only on the serial retry.
 
 - **2026-12-25 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR CI (run 51679707947, 0aab21746b, debug): `LiveTextureUdimTest` and `Filters/NativeTransformGpuFilterTest` failed and passed on retry.

@@ -834,7 +834,7 @@ future core work has solid ground to build on.
 | M734 | Viewer Camera Controls | done | M602 | natron-executor-2 | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
 | M735 | UV View Display | done | M734, M428, M430 | natron-executor-1 | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | doing | M735, M605 | natron-executor-1 | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
-| M737 | UV Pins And Interactive Flatten | doing | M736 | natron-executor-1 | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
+| M737 | UV Pins And Interactive Flatten | doing | M736 | natron-executor-1 | E28 | F46 | response | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
 | M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
 | M739 | Look-Through Plate Background | done | M734 | natron-executor-1 | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
 | M740 | GeoPin Object Solve | done | M739, M605, M726 | natron-executor-1 | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
@@ -1239,6 +1239,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M737 - UV Pins And Interactive Flatten** (natron-executor-1, 2026-12-24): three UV pin screenshots from gate 2 (pins before the drag, after the drag, the 3D view) were sent in chat. Do you approve them? Fresh screenshots of M736 - GeoUVEdit Select And Transform after its review fixes went out with them; M736 is already approved, so these are for information.
 - **M741 - GeoPin Camera Solve And Export** (natron-executor-1, 2026-12-24): three Camera-mode screenshots from the green gate (pins, solved, after Export Camera) were sent in chat. Do you approve them?
 - **M825 - Icons For Remaining Native Nodes** (natron-executor-2, 2026-12-24): the 24 px and 64 px montages of the 37 new node icons were sent in chat, one file per family. Do you approve them? Known weak spots: Shuffle and ShuffleCopy differ only by three or four channel bars. Cryptomatte is in the stroked style, while the existing keyer icons are filled colour eyedroppers, which M949 - Keyer Node Icons redraws.
 

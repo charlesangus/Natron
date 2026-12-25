@@ -373,6 +373,16 @@ CurveNetExports::removeExporter(const NodePtr& node)
     if (CurveNetKnobDrivers* const knobDrivers = drivers()) {
         knobDrivers->setDriven(node, std::vector<std::pair<KnobIPtr, int>>());
     }
+    // The registry already says nothing drives these dimensions; until the queued recompute their
+    // overrides would otherwise keep giving the exported values.
+    for (std::map<Dimension, Installed>::iterator it = _installed.begin(); it != _installed.end();) {
+        if (it->second.exporter.lock() == node) {
+            clearOverride(it->second, it->first.second);
+            it = _installed.erase(it);
+        } else {
+            ++it;
+        }
+    }
     schedule();
 }
 

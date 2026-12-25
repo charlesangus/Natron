@@ -27,20 +27,23 @@ RENDER_MS = 1500
 FPS = 24.0
 FIRST, LAST = 1, 25
 CURVE = "translate_x"
-AMPLITUDE = 200.0
+AMPLITUDE = 600.0
 KEYS = ((FIRST, 10.0), (LAST, -10.0))
 DRIVEN = 4
 EXPRESSION = 3
 # Half the side of the handle's centre square, in widget pixels.
 HANDLE_PX = 4
-# The handle's circle has a radius of 30 canonical units; a stored position this far off is clear of it.
-APART = 100.0
+# The handle is drawn at a fixed size on screen: its rotation bar reaches 60 widget pixels right of
+# the centre and its skew bar 50 left. A key position this many pixels off is clear of all of it,
+# whatever the viewer's zoom.
+CLEAR_PX = 60 + HANDLE_PX + 6
 DRAG_PX = 40
 BRIGHT = 150
 
 try:
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Q_ARG, Qt, QTimer
-    from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
+    import NatronEngine
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QPoint, QPointF, Q_ARG, Qt, QTimer
+    from PySide6.QtGui import QColor, QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication, QTreeWidget, QWidget
 
     import guitest as gt
@@ -191,8 +194,8 @@ try:
         S.export = sgu.create(app, "curve_Export", 0, -100, S.network)
         S.noise.getParam("curveName").setValue(CURVE)
         S.noise.getParam("amplitude").setValue(AMPLITUDE)
-        # Unscaled, one cell of noise over the range can stay within APART of the keys at every
-        # frame; normalized, its highest and lowest frames sit AMPLITUDE either side of zero.
+        # Unscaled, one cell of noise over the range can stay near the keys at every frame;
+        # normalized, its highest and lowest frames sit AMPLITUDE either side of zero.
         S.noise.getParam("normalize").setValue(True)
         check(cp.connect(S.noise, S.export, "in"), "Export reads Noise")
         S.export.getParam("targets").setValue("Transform1.translate.x")
@@ -221,8 +224,13 @@ try:
         py_viewer = app.getViewer(S.viewer.getScriptName())
         require(py_viewer is not None, "the viewer has a Python handle")
         driven_values = values()
-        apart = [f for f in range(FIRST, LAST + 1) if abs(driven_values[f] - S.stored[f]) >= APART]
-        report("NOTE frames whose driven value is %g from the key value: %r" % (APART, apart))
+        gl = visible_viewer()
+        require(gl is not None, "the viewer is visible")
+
+        def apart_px(f):
+            return abs(handle_point(gl, driven_values[f]).x() - handle_point(gl, S.stored[f]).x())
+        apart = [f for f in range(FIRST, LAST + 1) if apart_px(f) >= CLEAR_PX]
+        report("NOTE frames whose driven handle is %d px from the keyed one: %r" % (CLEAR_PX, apart))
         require(len(apart) >= 2, "two frames put the driven handle clear of the keyed one")
         S.frames = (apart[0], apart[-1])
         for frame in S.frames:
@@ -283,6 +291,31 @@ try:
             return out
         return walk(tree.rootIndex())
 
+    def select_knob_row(tree, knob_label, text):
+        """Makes the row named text under knob_label's row of the Transform the only selected one."""
+        for top in range(tree.topLevelItemCount()):
+            node_item = tree.topLevelItem(top)
+            if node_item.text(0) != S.transform.getLabel():
+                continue
+            for k in range(node_item.childCount()):
+                knob_item = node_item.child(k)
+                if knob_item.text(0) != knob_label:
+                    continue
+                for c in range(knob_item.childCount()):
+                    item = knob_item.child(c)
+                    if item.text(0) == text:
+                        tree.expandItem(node_item)
+                        tree.expandItem(knob_item)
+                        tree.selectionModel().clear()
+                        tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+                        QApplication.processEvents()
+                        return item.isSelected()
+        return False
+
+    def driven_hue():
+        colour = NatronEngine.natron.getSettings().getParam("drivenColor")
+        return QColor.fromRgbF(*[colour.getValue(d) for d in range(3)]).hue()
+
     def state_curve_editor():
         gt.section("curve editor")
         check(cp.make_curve_editor_current(), "brought the curve editor to the front")
@@ -293,11 +326,20 @@ try:
         rows = knob_rows(tree_snapshot(trees[0] if trees else None))
         report("NOTE curve editor rows of Transform1: %r" % rows)
         check(any(text.lower().startswith("translate") for _d, text in rows), "the curve editor lists translate")
-        cp.press_frame_selected()
+        tree = trees[0] if trees else None
+        label = translate().getLabel()
+        selected = tree is not None and select_knob_row(tree, label, "x")
+        check(selected, "selected the %s x row" % label)
         driven_values = values()
         view = cp.sample_view(lambda f: driven_values[f], FIRST, LAST)
-        ok = yield ("until", lambda: cp.draws(view, lambda f: driven_values[f]), cp.WAIT_S)
-        check(ok, "the curve editor plots the driven values")
+        hue = driven_hue()
+
+        def plotted():
+            cp.press_frame_selected()
+            return not cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f])
+        ok = yield ("until", plotted, cp.WAIT_S)
+        missed = cp.misses(cp.grab_plot(), view, hue, lambda f: driven_values[f])
+        check(ok, "the curve editor plots the driven values in the driven colour (frames missed %r)" % (missed,))
         cp.check_fits("curve editor")
         gt.shot("curve_export_driven_curve_editor.png")
 

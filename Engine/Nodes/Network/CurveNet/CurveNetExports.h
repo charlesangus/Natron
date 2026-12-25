@@ -117,7 +117,7 @@ public:
     void setExporter(const NodePtr& node, const Binder& binder);
 
     /**
-     * @brief Stops node exporting.
+     * @brief Stops node exporting. The dimensions it drives give their own values on return.
      **/
     void removeExporter(const NodePtr& node);
 

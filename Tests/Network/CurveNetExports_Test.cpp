@@ -276,6 +276,10 @@ TEST_F(CurveNetExportsTest, OverridesAndRestores)
     ASSERT_TRUE(pumpUntil([&]() { return translateXIs(6.); }));
 
     exports().removeExporter(exporter);
+    // Without the event loop: no reader may see an undriven dimension still giving the export.
+    EXPECT_TRUE(translateXIs(-4.));
+    EXPECT_FALSE(bool(dynamic_cast<KnobHelper*>(translate.get())->getValueOverride(0)));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0)));
     pumpPosted();
     EXPECT_TRUE(translateXIs(-4.));
     EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));

@@ -209,6 +209,8 @@ TEST_F(CurveNetExportTest, InactiveRestoresKeys)
     ASSERT_TRUE(pumpUntil([&]() { return angle->getValueAtTime(10., 0) == 4.; }));
 
     active(exporter)->setValue(false);
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*angle, 0)));
+    EXPECT_EQ(100., angle->getValueAtTime(10., 0));
     pumpPosted();
     EXPECT_EQ(100., angle->getValueAtTime(10., 0));
     EXPECT_EQ(10., angle->getValueAtTime(1., 0));

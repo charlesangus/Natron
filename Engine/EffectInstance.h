@@ -2485,7 +2485,9 @@ public:
      * @brief Lends a pool thread the abort state of the render it works for, read with
      * getAbortState() on the thread running that render. A pool thread is no AbortableThread
      * and the effects it evaluates have no frame args of that render on it, so without this
-     * aborted() there is false until the work returns, however long it runs.
+     * aborted() there is false until the work returns, however long it runs. A scope opened
+     * inside another that lent a different render keeps that render too: aborted() is true when
+     * either has aborted.
      **/
     class InheritedAbortScope {
     public:

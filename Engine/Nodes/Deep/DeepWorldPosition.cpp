@@ -382,8 +382,10 @@ DeepWorldPosition::renderDeep(const DeepRenderActionArgs& args)
     if ((cameraInput->evaluateScene(EvaluateSceneArgs(args.time, args.view), &scene, &error) != eRenderRoIRetCodeOk)
         || !GeoCameraProjection::cameraMatrices(scene, cameraPath ? cameraPath->getValue() : std::string(), args.time,
                                                 getApp()->getProjectFrameRate(), aspect, fitMode ? fitMode->getValue() : 0,
-                                                &cameraToWorld, &cameraToFrame, &usedPath, &error)) {
-        setPersistentMessage(eMessageTypeError, tr("No camera to unproject through: %1 The deep data passes through, with zeros in the Output Layer channels it lacks.").arg(QString::fromStdString(error)).toStdString());
+                                                &cameraToWorld, &cameraToFrame, &usedPath, &error, SceneEvaluationContext::current().loadSet, [this]() { return aborted(); })) {
+        if (!aborted()) {
+            setPersistentMessage(eMessageTypeError, tr("No camera to unproject through: %1 The deep data passes through, with zeros in the Output Layer channels it lacks.").arg(QString::fromStdString(error)).toStdString());
+        }
 
         return renderDeepReshapingChannels(args, input, std::vector<std::string>(), outputChannels(args.time, args.view));
     }

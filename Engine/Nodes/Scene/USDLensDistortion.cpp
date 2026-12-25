@@ -435,7 +435,10 @@ USDLensDistortion::renderScene(const SceneRenderActionArgs& args,
         return eStatusOK;
     }
     if (!lease.isValid()) {
-        lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+        lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage, [this]() { return aborted(); });
+    }
+    if (lease.wasAborted()) {
+        return eStatusFailed;
     }
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {

@@ -31,9 +31,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <mutex>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -47,10 +53,12 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 #include "Tests/Scene/SceneTestAuthoring.h"
+#include "Tests/Scene/SlowScenePayloads.h"
 
 NATRON_NAMESPACE_USING
 
@@ -492,4 +500,323 @@ TEST(SceneQueryPoolLoadSets, AnOnlyRuleUnderEverythingKeepsItsSiblingsUnloaded)
         }
         pool.releaseIdle();
     }
+}
+
+TEST(SceneStageStop, AStopBetweenLoadBatchesLeavesTheAppliedSetAsTheStageHolds)
+{
+    PoolCity city(2, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    stage.sync(city.payload());
+    const SceneLoadSetPtr target = loading({ "/World/Block_0", "/World/Block_1/B_0" });
+
+    int asked = 0;
+    bool stopped = false;
+    stage.applyLoadSet(target, [&asked]() { return ++asked > 1; }, &stopped);
+
+    EXPECT_TRUE(stopped);
+    ASSERT_TRUE(stage.getAppliedLoadSet() != nullptr);
+    ASSERT_TRUE(stage.getLoadSet() != nullptr);
+    EXPECT_TRUE(*stage.getAppliedLoadSet() == *stage.getLoadSet());
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda" }));
+
+    stopped = true;
+    EXPECT_TRUE(stage.applyLoadSet(target, std::function<bool()>(), &stopped));
+    EXPECT_FALSE(stopped);
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda", "b1_0.usda" }));
+}
+
+TEST(SceneStageStop, AStopBeforeSyncLeavesThePayloadUnchanged)
+{
+    PoolCity first(1, 1);
+    PoolCity second(1, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    stage.sync(first.payload());
+    const std::vector<std::string> before = SceneOps::getSubLayerPaths(stage.getPayload());
+
+    bool stopped = false;
+    const ScenePayload other = second.payload();
+    EXPECT_FALSE(stage.sync(other, []() { return true; }, &stopped));
+
+    EXPECT_TRUE(stopped);
+    EXPECT_EQ(SceneOps::getSubLayerPaths(stage.getPayload()), before);
+    EXPECT_FALSE(stage.isSyncedTo(other));
+    EXPECT_TRUE(stage.sync(other));
+    EXPECT_TRUE(stage.isSyncedTo(other));
+}
+
+namespace {
+using namespace SlowSceneTest;
+
+std::function<bool()>
+abortingAt(Clock::time_point when)
+{
+    return [when]() { return Clock::now() >= when; };
+}
+
+bool
+neverAborted()
+{
+    return false;
+}
+
+// Holds the first build that reaches its sync until open(); later builds pass.
+class BuildGate {
+public:
+    std::function<void()> hook()
+    {
+        return [this]() {
+            std::unique_lock<std::mutex> lock(_mutex);
+            if (++_arrived == 1) {
+                _opened.wait(lock, [this]() { return _open; });
+            }
+        };
+    }
+
+    bool isHolding() const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return (_arrived > 0) && !_open;
+    }
+
+    void open()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _open = true;
+        }
+        _opened.notify_all();
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::condition_variable _opened;
+    int _arrived = 0;
+    bool _open = false;
+};
+
+// Opens the gate when it goes, so that a failed assertion does not leave the pool's destructor
+// waiting on a held build.
+class GateOpener {
+public:
+    explicit GateOpener(BuildGate& gate)
+        : _gate(gate)
+    {
+    }
+
+    ~GateOpener()
+    {
+        _gate.open();
+    }
+
+private:
+    BuildGate& _gate;
+};
+} // anonymous namespace
+
+TEST(SceneQueryPoolAbort, AbortReturnsWithinBound)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    const Clock::time_point abortAt = Clock::now() + kAbortAfter;
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(abortAt));
+    const long long latency = toMs(Clock::now() - abortAt);
+
+    EXPECT_TRUE(lease.wasAborted());
+    EXPECT_FALSE(lease.isValid());
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_LE(latency, kCancelBound.count()) << "borrow() returned " << latency << " ms after the abort";
+    EXPECT_EQ(pool.getNumBuilding(), 1u) << "the build was over before the abort: " << slow.describe();
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+}
+
+TEST(SceneQueryPoolAbort, AbandonedBuildIsPooled)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_TRUE(waitUntil([&pool]() { return pool.getNumBuilding() == 0; })) << "the abandoned build never finished";
+    EXPECT_EQ(pool.getNumIdle(), 1u);
+
+    const Clock::time_point start = Clock::now();
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, neverAborted);
+    const long long took = toMs(Clock::now() - start);
+
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_FALSE(lease.wasAborted());
+    EXPECT_TRUE(slow.isComplete(lease.getStage()));
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+    EXPECT_EQ(pool.getNumIdle(), 0u);
+    EXPECT_LT(took, kCancelBound.count()) << "taking the pooled stage took " << took << " ms";
+}
+
+TEST(SceneQueryPoolAbort, LaterBorrowerAdoptsAbandonedBuild)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_EQ(pool.getNumBuilding(), 1u) << "the build was over before the second borrow: " << slow.describe();
+
+    SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &error, neverAborted);
+
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_FALSE(lease.wasAborted());
+    EXPECT_TRUE(slow.isComplete(lease.getStage()));
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+    EXPECT_EQ(pool.getNumBuilding(), 0u);
+}
+
+TEST(SceneQueryPoolAbort, LiveBorrowersBuildInParallel)
+{
+    const SlowPayloads& slow = SlowPayloads::get();
+    ASSERT_GE(toMs(slow.composeTime), kMinCompose.count()) << slow.describe();
+    SceneQueryPool pool(2);
+
+    struct Outcome {
+        bool valid = false;
+        bool complete = false;
+        bool waited = false;
+        PXR_NS::UsdStage* stage = nullptr;
+        std::string error;
+    };
+    Outcome outcomes[2];
+    std::atomic<int> borrowed(0);
+    // Each holds its lease until both have one, so neither can take the other's stage once given back.
+    const std::function<void(Outcome*)> borrowOne = [&pool, &slow, &borrowed](Outcome* outcome) {
+        SceneQueryPool::Lease lease = pool.borrow(slow.payload, SceneLoadSetPtr(), &outcome->error, neverAborted);
+        outcome->valid = lease.isValid();
+        outcome->complete = outcome->valid && slow.isComplete(lease.getStage());
+        outcome->stage = lease.getStage().operator->();
+        ++borrowed;
+        outcome->waited = waitUntil([&borrowed]() { return borrowed.load() == 2; });
+    };
+    std::thread first(borrowOne, &outcomes[0]);
+    // The second borrows while the first build runs, so that it could join it.
+    const bool firstStarted = waitUntil([&pool, &borrowed]() { return (pool.getNumBuilding() == 1) || (borrowed.load() > 0); });
+    const bool firstRunning = firstStarted && (borrowed.load() == 0);
+    std::thread second(borrowOne, &outcomes[1]);
+    bool sawBoth = false;
+    waitUntil([&pool, &borrowed, &sawBoth]() {
+        sawBoth = sawBoth || (pool.getNumBuilding() == 2);
+
+        return sawBoth || (borrowed.load() > 0);
+    });
+    first.join();
+    second.join();
+
+    ASSERT_TRUE(firstRunning) << "the first build was over before the second borrow: " << slow.describe();
+    EXPECT_TRUE(sawBoth) << "the second borrower did not build its own stage while the first built";
+    for (const Outcome& outcome : outcomes) {
+        EXPECT_TRUE(outcome.valid) << outcome.error;
+        EXPECT_TRUE(outcome.complete);
+        EXPECT_TRUE(outcome.waited);
+    }
+    EXPECT_NE(outcomes[0].stage, outcomes[1].stage);
+    EXPECT_EQ(pool.getNumBuildsStarted(), 2u);
+    EXPECT_EQ(pool.getNumIdle(), 2u);
+}
+
+TEST(SceneQueryPoolAbort, AnAbortedBorrowerStartsNoBuild)
+{
+    PoolCity city(1, 2);
+    SceneQueryPool pool(2);
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, []() { return true; });
+        EXPECT_TRUE(lease.wasAborted());
+        EXPECT_FALSE(lease.isValid());
+        EXPECT_TRUE(error.empty()) << error;
+    }
+    EXPECT_EQ(pool.getNumBuildsStarted(), 0u);
+    EXPECT_EQ(pool.getNumBuilding(), 0u);
+    EXPECT_TRUE(city.loadedBuildings().empty());
+
+    PXR_NS::UsdStage* idle = nullptr;
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        idle = lease.getStage().operator->();
+    }
+    // A stage composing the payload already is taken however the borrower stands.
+    SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, []() { return true; });
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_FALSE(lease.wasAborted());
+    EXPECT_EQ(idle, lease.getStage().operator->());
+    EXPECT_EQ(pool.getNumBuildsStarted(), 0u);
+}
+
+TEST(SceneQueryPoolAbort, ABuildAbandonedBeforeReleaseIdleIsNeitherAdoptedNorPooled)
+{
+    PoolCity city(1, 2);
+    BuildGate gate;
+    SceneQueryPool pool(2);
+    const GateOpener opener(gate);
+    pool.setBuildSyncHookForTests(gate.hook());
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_TRUE(waitUntil([&gate]() { return gate.isHolding(); })) << "the abandoned build never reached its sync";
+    pool.releaseIdle();
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, neverAborted);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda" }));
+    }
+    EXPECT_EQ(pool.getNumBuildsStarted(), 2u);
+    EXPECT_EQ(pool.getNumBuilding(), 1u);
+
+    gate.open();
+    ASSERT_TRUE(waitUntil([&pool]() { return pool.getNumBuilding() == 0; })) << "the abandoned build never ended";
+    EXPECT_EQ(pool.getNumBuildsStopped(), 1u) << "the abandoned build was not stopped at its sync";
+    EXPECT_EQ(pool.getNumIdle(), 1u);
+}
+
+TEST(SceneQueryPoolAbort, StopBuildsEndsAnAbandonedBuild)
+{
+    PoolCity city(1, 2);
+    BuildGate gate;
+    SceneQueryPool pool(2);
+    const GateOpener opener(gate);
+    pool.setBuildSyncHookForTests(gate.hook());
+    std::string error;
+
+    {
+        SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, abortingAt(Clock::now() + kAbortAfter));
+        ASSERT_TRUE(lease.wasAborted());
+    }
+    ASSERT_TRUE(waitUntil([&gate]() { return gate.isHolding(); })) << "the abandoned build never reached its sync";
+    EXPECT_FALSE(pool.stopBuilds(0)) << "the held build ended before the gate opened";
+
+    gate.open();
+    EXPECT_TRUE(pool.stopBuilds(-1));
+    EXPECT_EQ(pool.getNumBuildsStopped(), 1u) << "the abandoned build was not stopped at its sync";
+    EXPECT_EQ(pool.getNumBuilding(), 0u);
+    EXPECT_EQ(pool.getNumIdle(), 0u);
+    EXPECT_TRUE(city.loadedBuildings().empty());
+
+    // Built on the calling thread once the builds are stopped.
+    SceneQueryPool::Lease lease = pool.borrow(city.payload(), SceneLoadSetPtr(), &error, neverAborted);
+    ASSERT_TRUE(lease.isValid()) << error;
+    EXPECT_EQ(city.loadedBuildings(), std::vector<std::string>({ "b0_0.usda", "b0_1.usda" }));
+    EXPECT_EQ(pool.getNumBuildsStarted(), 1u);
+    EXPECT_EQ(pool.getNumBuildsStopped(), 1u);
 }

@@ -52,6 +52,7 @@ namespace {
                std::string* usedPath,
                std::string* errorMessage,
                const SceneLoadSetPtr& loadSet,
+               const std::function<bool()>& aborted,
                const CameraBody& body)
     {
         if (scene.isEmpty()) {
@@ -60,10 +61,10 @@ namespace {
             return false;
         }
         const SceneLoadSetPtr cameraLoadSet = cameraPath.empty() ? loadSet : SceneLoadSet::withPaths(loadSet, std::vector<std::string>(1, cameraPath));
-        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, cameraLoadSet, errorMessage);
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, cameraLoadSet, errorMessage, aborted);
         const PXR_NS::UsdStageRefPtr stage = lease.getStage();
         if (!stage) {
-            if (errorMessage->empty()) {
+            if (errorMessage->empty() && !lease.wasAborted()) {
                 *errorMessage = "USD could not compose the camera scene.";
             }
 
@@ -117,9 +118,10 @@ worldToFrame(const ScenePayload& scene,
              std::array<double, 16>* matrix,
              std::string* usedPath,
              std::string* errorMessage,
-             const SceneLoadSetPtr& loadSet)
+             const SceneLoadSetPtr& loadSet,
+             const std::function<bool()>& aborted)
 {
-    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet,
+    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet, aborted,
                       [aspect, matrix, errorMessage](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
                                                      PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum fit) {
                           PXR_NS::GfMatrix4d worldToProjector;
@@ -144,9 +146,10 @@ cameraMatrices(const ScenePayload& scene,
                std::array<double, 16>* cameraToFrame,
                std::string* usedPath,
                std::string* errorMessage,
-               const SceneLoadSetPtr& loadSet)
+               const SceneLoadSetPtr& loadSet,
+               const std::function<bool()>& aborted)
 {
-    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet,
+    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet, aborted,
                       [aspect, cameraToWorld, cameraToFrame, errorMessage](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
                                                                            PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum fit) {
                           PXR_NS::GfMatrix4d worldToProjector;

@@ -43,6 +43,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -948,10 +949,16 @@ EffectInstance::Implementation::aborted(bool isRenderResponseToUserInteraction,
 }
 
 namespace {
-struct InheritedAbort {
+struct LentAbort {
     bool isRenderResponseToUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
+};
+
+struct InheritedAbort : LentAbort {
+    // The renders of enclosing scopes that lent another one: the work in the innermost scope is
+    // done for them too, so it stops when any of them aborts.
+    std::vector<LentAbort> outer;
 };
 
 thread_local InheritedAbort tInheritedAbort;
@@ -964,6 +971,9 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
     , _previousAbortInfo(tInheritedAbort.abortInfo)
     , _previousTreeRoot(tInheritedAbort.treeRoot)
 {
+    if (_previousAbortInfo && (_previousAbortInfo != abortInfo)) {
+        tInheritedAbort.outer.push_back(static_cast<const LentAbort&>(tInheritedAbort));
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = isRenderResponseToUserInteraction;
     tInheritedAbort.abortInfo = abortInfo;
     tInheritedAbort.treeRoot = treeRoot;
@@ -971,6 +981,10 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
 
 EffectInstance::InheritedAbortScope::~InheritedAbortScope()
 {
+    // Scopes nest, so the one the constructor kept is the last kept.
+    if (_previousAbortInfo && (_previousAbortInfo != tInheritedAbort.abortInfo) && !tInheritedAbort.outer.empty()) {
+        tInheritedAbort.outer.pop_back();
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = _previousUserInteraction;
     tInheritedAbort.abortInfo = _previousAbortInfo;
     tInheritedAbort.treeRoot = _previousTreeRoot;
@@ -1025,14 +1039,17 @@ EffectInstance::aborted() const
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
 
-    if (!getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot)) {
-        return false;
+    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
+    if (getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot) && Implementation::aborted(isRenderUserInteraction, abortInfo, treeRoot)) {
+        return true;
+    }
+    for (const LentAbort& outer : tInheritedAbort.outer) {
+        if (Implementation::aborted(outer.isRenderResponseToUserInteraction, outer.abortInfo, outer.treeRoot)) {
+            return true;
+        }
     }
 
-    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
-    return Implementation::aborted(isRenderUserInteraction,
-                                   abortInfo,
-                                   treeRoot);
+    return false;
 } // EffectInstance::aborted
 
 void
@@ -6332,7 +6349,9 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
         *inputView = view;
     }
 
-    if (useIdentityCache && clean.allowsStoreUnder(hash)) {
+    // An answer cut short by an abort (a scene the check composes given up on) holds for this
+    // render only, so it is not kept for the hash.
+    if (useIdentityCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setIdentityResult(hash, time, view, scale.toMipmapLevel(), ret ? *inputNb : kIdentityCacheNotIdentity, *inputView, *inputTime);
     }
 
@@ -6524,7 +6543,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
 
             if ( rod->isNull() ) {
                 // RoD is empty, which means output is black and transparent
-                if (clean.allowsStoreUnder(hash)) {
+                if (clean.allowsStoreUnder(hash) && !aborted()) {
                     _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, RectD());
                 }
 
@@ -6542,7 +6561,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         assert(rod->x1 <= rod->x2 && rod->y1 <= rod->y2);
 
         //if (!isDuringStrokeCreation) {
-        if (clean.allowsStoreUnder(hash)) {
+        if (clean.allowsStoreUnder(hash) && !aborted()) {
             _imp->actionsCache->setRoDResult(hash, time, view, mipmapLevel, *rod);
         }
 
@@ -6597,7 +6616,7 @@ EffectInstance::getFramesNeeded_public(U64 hash,
         }
     }
 
-    if (!bypassCache && clean.allowsStoreUnder(hash)) {
+    if (!bypassCache && clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setFramesNeededResult(hash, time, view, mipmapLevel, framesNeeded);
     }
 
@@ -9576,7 +9595,9 @@ EffectInstance::getMetadataAttempt(double time,
         metadata = isOpenFX() ? getOpenFXMetadataAt(hash, time, view) : deriveMetadataAt(hash, time, view);
     }
     *validated = clean.allowsStoreUnder(hash) && (_imp->actionsCache->getMetadataGeneration() == generation);
-    if (*validated) {
+    // Still valid for this render, but an abort during the derivation may have cut short an
+    // identity check, so the answer is derived again next time rather than kept.
+    if (*validated && !aborted()) {
         _imp->actionsCache->setMetadataResult(hash, time, view, metadata, generation);
     }
 
@@ -9620,7 +9641,7 @@ EffectInstance::getTimeInvariantMetadata()
     } else {
         metadata = deriveTimeInvariantMetadata();
     }
-    if (clean.allowsStoreUnder(hash)) {
+    if (clean.allowsStoreUnder(hash) && !aborted()) {
         _imp->actionsCache->setTimeInvariantMetadataResult(hash, metadata, generation);
     }
 

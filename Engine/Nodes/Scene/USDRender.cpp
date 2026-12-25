@@ -1151,11 +1151,11 @@ USDRender::readActiveSettings(double time,
     auto evaluate = [&](U64 id, const SceneLoadSetPtr& loadSet) {
         return evaluateInput(time, view, id, loadSet, active, error);
     };
-    auto borrowStage = [active, error](const SceneLoadSetPtr& loadSet) {
+    auto borrowStage = [this, active, error](const SceneLoadSetPtr& loadSet) {
         active->lease.release();
-        active->lease = SceneQueryPool::instance().borrow(active->scene, loadSet, error);
+        active->lease = SceneQueryPool::instance().borrow(active->scene, loadSet, error, [this]() { return aborted(); });
         active->stage = active->lease.getStage();
-        if (!active->stage && error->empty()) {
+        if (!active->stage && error->empty() && !active->lease.wasAborted()) {
             *error = tr("USD could not compose the input scene.").toStdString();
         }
 
@@ -1200,10 +1200,10 @@ USDRender::borrowRenderStage(double time,
                              std::string* error) const
 {
     active->lease.release();
-    active->lease = SceneQueryPool::instance().borrow(active->scene, SceneLoadSet::everything(), error);
+    active->lease = SceneQueryPool::instance().borrow(active->scene, SceneLoadSet::everything(), error, [this]() { return aborted(); });
     active->stage = active->lease.getStage();
     if (!active->stage) {
-        if (error->empty()) {
+        if (error->empty() && !active->lease.wasAborted()) {
             *error = tr("USD could not compose the input scene.").toStdString();
         }
 
@@ -2522,7 +2522,7 @@ USDRender::deriveOutputMetadata(double time,
         return metadata;
     }
     // Built off the main thread for the render output, which has no viewer to take a set from.
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), &error);
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), &error, [this]() { return aborted(); });
     PXR_NS::UsdStageRefPtr stage = lease.getStage();
     if (!stage) {
         return metadata;
@@ -3335,6 +3335,11 @@ USDRender::render(const RenderActionArgs& args)
         primIdPlane = primIdPlane || (it->second && (it->first.getLayerID() == "primId"));
     }
     if (!prepareRender(args.time, args.view, args.mappedScale.toMipmapLevel(), primIdPlane, &setup, &error)) {
+        // A cancelled render is no error of the node's.
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
         return fail(error);
     }
     HydraRender::Request& request = setup.request;
@@ -3628,6 +3633,11 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
     RenderSetup setup;
     std::string error;
     if (!prepareRender(args.time, args.view, args.mipmapLevel, false, &setup, &error)) {
+        // A cancelled render is no error of the node's.
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
         return fail(error);
     }
     HydraRender::Request& request = setup.request;

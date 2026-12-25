@@ -1062,9 +1062,12 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 }
                 const SceneLoadSetPtr cameraLoadSet = cameraApart ? SceneLoadSet::withPaths(args.getInputContext(1).loadSet, cameraReach)
                                                                   : (settings.cameraPath.empty() ? context.loadSet : SceneLoadSet::withPaths(context.loadSet, cameraReach));
-                lease = SceneQueryPool::instance().borrow(cameraScene, cameraLoadSet, errorMessage);
+                lease = SceneQueryPool::instance().borrow(cameraScene, cameraLoadSet, errorMessage, [this]() { return aborted(); });
                 stage = lease.getStage();
                 if (!stage) {
+                    if (lease.wasAborted()) {
+                        return eStatusFailed;
+                    }
                     if (errorMessage->empty()) {
                         *errorMessage = tr("USD could not compose the camera scene.").toStdString();
                     }
@@ -1139,7 +1142,10 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
             const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(cameraScene);
             bool lensVaries = false;
             for (double frame : lensFrames) {
-                SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(cameraScene, frame, fps, settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses);
+                SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(cameraScene, frame, fps, settings.cameraPath, settings.lensId, format, (int)settings.fit, &_imp->lenses, [this]() { return aborted(); });
+                if (resolved.aborted) {
+                    return eStatusFailed;
+                }
                 if (resolved.status == SceneLensSource::Resolved::eStatusError) {
                     *errorMessage = lensMessage(resolved.message).toStdString();
                     setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -1191,10 +1197,13 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
         }
         const std::vector<PXR_NS::SdfPath>& found = matches.paths;
         if (!found.empty() && !lease.isValid()) {
-            lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, errorMessage);
+            lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, errorMessage, [this]() { return aborted(); });
         }
         PXR_NS::UsdStageRefPtr stage = lease.getStage();
         if (!found.empty() && !stage) {
+            if (lease.wasAborted()) {
+                return eStatusFailed;
+            }
             if (errorMessage->empty()) {
                 *errorMessage = tr("USD could not compose the input scene.").toStdString();
             }

@@ -513,9 +513,9 @@ TEST_F(USDLensDistortionMapTest, AConnectedSTMapInputAuthorsAResolvableUriThatUs
     NodePtr writer = createWriter(node, path);
     ASSERT_TRUE(bool(writer));
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer));
-    const QString exported = out.filePath(QString::fromUtf8("scene_textures/Constant1_rgba.exr"));
+    const QString exported = out.filePath(QString::fromUtf8("scene.usda_textures/Constant1_rgba.exr"));
     EXPECT_TRUE(QFileInfo::exists(exported)) << exported.toStdString();
-    EXPECT_EQ(std::string("./scene_textures/Constant1_rgba.exr"), writtenMapPath(path, kCamB, kSceneLensAttrUndistortMap));
+    EXPECT_EQ(std::string("./scene.usda_textures/Constant1_rgba.exr"), writtenMapPath(path, kCamB, kSceneLensAttrUndistortMap));
 }
 
 TEST_F(USDLensDistortionMapTest, AnExportedMapReadsBackAsTheLiveImageItWas)
@@ -552,7 +552,7 @@ TEST_F(USDLensDistortionMapTest, AnExportedMapReadsBackAsTheLiveImageItWas)
     ASSERT_TRUE(bool(writer));
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer));
     SceneLensMaps::Request exported;
-    exported.undistortMap = out.filePath(QString::fromUtf8("scene_textures/Constant1_rgba.exr")).toStdString();
+    exported.undistortMap = out.filePath(QString::fromUtf8("scene.usda_textures/Constant1_rgba.exr")).toStdString();
 
     SceneLensMaps::MapConstPtr before, after;
     std::string error;

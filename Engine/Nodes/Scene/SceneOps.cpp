@@ -2730,8 +2730,25 @@ loadChangeReaches(const SceneLoadSet* from,
 
 bool
 applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
-             const SceneLoadSet* loadSet)
+             const SceneLoadSet* loadSet,
+             const std::function<bool()>& stop,
+             bool* stopped)
 {
+    if (stopped) {
+        *stopped = false;
+    }
+    // Each call is a unit that leaves the stage consistent; a stop only ever falls between them.
+    const auto shouldStop = [&stop, stopped]() {
+        if (stop && stop()) {
+            if (stopped) {
+                *stopped = true;
+            }
+
+            return true;
+        }
+
+        return false;
+    };
     if (!stage) {
         return false;
     }
@@ -2754,6 +2771,9 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
     unloads = getOutermost(unloads);
     bool edited = false;
     if (!unloads.empty()) {
+        if (shouldStop()) {
+            return edited;
+        }
         stage->LoadAndUnload(PXR_NS::SdfPathSet(), unloads, PXR_NS::UsdLoadWithDescendants);
         edited = true;
     }
@@ -2814,10 +2834,16 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
             }
         }
         if (!whole.empty()) {
+            if (shouldStop()) {
+                return edited;
+            }
             stage->LoadAndUnload(whole, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithDescendants);
             edited = true;
         }
         if (!alone.empty()) {
+            if (shouldStop()) {
+                return edited;
+            }
             stage->LoadAndUnload(alone, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
             edited = true;
         }
@@ -2842,6 +2868,9 @@ applyLoadSet(const PXR_NS::UsdStageRefPtr& stage,
     }
     reloaded = getOutermost(reloaded);
     if (!reloaded.empty()) {
+        if (shouldStop()) {
+            return edited;
+        }
         stage->LoadAndUnload(PXR_NS::SdfPathSet(), reloaded, PXR_NS::UsdLoadWithDescendants);
         edited = true;
     }

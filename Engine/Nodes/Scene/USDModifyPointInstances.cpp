@@ -26,6 +26,7 @@
 #include "USDModifyPointInstances.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <list>
 #include <locale>
@@ -43,6 +44,7 @@
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoKernelCook.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Scene/InstanceSelector.h"
@@ -52,8 +54,10 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -83,8 +87,17 @@ shouldCheckAbort(std::size_t i)
     return (i & 0xFFFF) == 0;
 }
 
+// Where an instance of the output came from: copy is -1 for the instance itself, the copy's
+// count among those recorded of key, or -2 for a copy the External Geometry placed.
+struct OutputSlot {
+    std::int64_t key = 0;
+    int copy = -1;
+};
+
 struct ModifyPlan {
     std::vector<PIE::InstancerEdit> instancers;
+    // Each edited instancer's output instances at the first edit time, in order.
+    std::map<std::string, std::vector<OutputSlot>> slots;
     std::vector<std::string> warnings;
     bool usesFrames = false;
     U64 digest = 0;
@@ -613,6 +626,15 @@ struct USDModifyPointInstances::Implementation {
     ReadCache readCache;
     GeoKernelCook cook;
 
+    // The Recorded Edits as last parsed, which each cook would otherwise parse again.
+    mutable std::mutex editsMutex;
+    std::string editsText;
+    std::vector<RecordedEdit> edits;
+    std::size_t unreadableEdits = 0;
+
+    mutable std::mutex planMutex;
+    ModifyPlanPtr lastPlan;
+
     // The instances Instances and Instancer select on the Scene input at frame, for the buttons.
     struct SelectedInstancer {
         std::string path;
@@ -741,10 +763,390 @@ USDModifyPointInstances::nodeSpec() const
     return staticNodeSpec<kNodeSpec>();
 }
 
+namespace {
+typedef std::array<double, 16> Matrix16;
+
+const Matrix16 kIdentity16 = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+
+Matrix16
+multiply(const Matrix16& a,
+         const Matrix16& b)
+{
+    Matrix16 out;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            double sum = 0.;
+            for (int k = 0; k < 4; ++k) {
+                sum += a[r * 4 + k] * b[k * 4 + c];
+            }
+            out[r * 4 + c] = sum;
+        }
+    }
+
+    return out;
+}
+
+bool
+isIdentity(const Matrix16& m)
+{
+    for (int i = 0; i < 16; ++i) {
+        if (std::fabs(m[i] - kIdentity16[i]) > 1e-12) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+appendNumber(std::string* out,
+             double value)
+{
+    char buffer[32];
+    // Shortest text that reads back as the same double, whatever the locale.
+    const std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), (value == 0.) ? 0. : value);
+    out->append(buffer, result.ptr);
+}
+
+bool
+readRow(const std::string& text,
+        USDModifyPointInstances::RecordedEdit* edit)
+{
+    std::vector<std::string> tokens;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const std::size_t begin = text.find_first_not_of(" \t\r\n", at);
+        if (begin == std::string::npos) {
+            break;
+        }
+        const std::size_t end = std::min(text.find_first_of(" \t\r\n", begin), text.size());
+        tokens.push_back(text.substr(begin, end - begin));
+        at = end;
+    }
+    if ((tokens.size() != 16) || (tokens[0].empty()) || (tokens[0][0] != '/')) {
+        return false;
+    }
+    edit->instancer = tokens[0];
+    const std::from_chars_result key = std::from_chars(tokens[1].data(), tokens[1].data() + tokens[1].size(), edit->key);
+    if ((key.ec != std::errc()) || (key.ptr != tokens[1].data() + tokens[1].size())) {
+        return false;
+    }
+    if ((tokens[2] != "m") && (tokens[2] != "c")) {
+        return false;
+    }
+    edit->duplicate = tokens[2] == "c";
+    if (tokens[3] == "-") {
+        edit->prune = USDModifyPointInstances::eRecordedPruneNone;
+    } else if (tokens[3] == "h") {
+        edit->prune = USDModifyPointInstances::eRecordedPruneHide;
+    } else if (tokens[3] == "x") {
+        edit->prune = USDModifyPointInstances::eRecordedPruneDelete;
+    } else {
+        return false;
+    }
+    edit->delta = kIdentity16;
+    for (int i = 0; i < 12; ++i) {
+        const std::string& token = tokens[4 + i];
+        double value = 0.;
+        const std::from_chars_result read = std::from_chars(token.data(), token.data() + token.size(), value);
+        if ((read.ec != std::errc()) || (read.ptr != token.data() + token.size()) || !std::isfinite(value)) {
+            return false;
+        }
+        edit->delta[(i / 3) * 4 + (i % 3)] = value;
+    }
+
+    return true;
+}
+} // anonymous namespace
+
+std::string
+USDModifyPointInstances::encodeRecordedEdits(const std::vector<RecordedEdit>& edits)
+{
+    std::string out;
+    for (const RecordedEdit& edit : edits) {
+        if (!out.empty()) {
+            out += ';';
+        }
+        out += edit.instancer;
+        out += ' ';
+        out += std::to_string(edit.key);
+        out += edit.duplicate ? " c " : " m ";
+        out += (edit.prune == eRecordedPruneHide) ? 'h' : (edit.prune == eRecordedPruneDelete) ? 'x'
+                                                                                               : '-';
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                out += ' ';
+                appendNumber(&out, edit.delta[r * 4 + c]);
+            }
+        }
+    }
+
+    return out;
+}
+
+std::vector<USDModifyPointInstances::RecordedEdit>
+USDModifyPointInstances::decodeRecordedEdits(const std::string& text,
+                                             std::size_t* unreadable)
+{
+    std::vector<RecordedEdit> edits;
+    std::size_t bad = 0;
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        std::size_t end = text.find(';', at);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string row = text.substr(at, end - at);
+        if (row.find_first_not_of(" \t\r\n") != std::string::npos) {
+            RecordedEdit edit;
+            if (readRow(row, &edit)) {
+                edits.push_back(std::move(edit));
+            } else {
+                ++bad;
+            }
+        }
+        at = end + 1;
+    }
+    if (unreadable) {
+        *unreadable = bad;
+    }
+
+    return edits;
+}
+
+std::vector<USDModifyPointInstances::RecordedEdit>
+USDModifyPointInstances::mergeInstanceDeltas(const std::vector<RecordedEdit>& edits,
+                                             const std::string& instancer,
+                                             const std::vector<InstanceDelta>& deltas)
+{
+    std::vector<RecordedEdit> out = edits;
+    std::map<std::int64_t, std::size_t> moveRows;
+    std::map<std::int64_t, std::vector<std::size_t>> copyRows;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (out[i].instancer != instancer) {
+            continue;
+        }
+        if (out[i].duplicate) {
+            copyRows[out[i].key].push_back(i);
+        } else {
+            moveRows.emplace(out[i].key, i);
+        }
+    }
+    std::vector<char> dropped(out.size(), 0);
+    const auto copyRow = [&copyRows, &dropped](std::int64_t key,
+                                               int copy) {
+        const std::map<std::int64_t, std::vector<std::size_t>>::const_iterator found = copyRows.find(key);
+        if ((copy < 0) || (found == copyRows.end()) || ((std::size_t)copy >= found->second.size()) || dropped[found->second[(std::size_t)copy]]) {
+            return std::string::npos;
+        }
+
+        return found->second[(std::size_t)copy];
+    };
+    const auto moveRow = [&](std::int64_t key) {
+        std::map<std::int64_t, std::size_t>::const_iterator found = moveRows.find(key);
+        if (found != moveRows.end()) {
+            return found->second;
+        }
+        RecordedEdit edit;
+        edit.instancer = instancer;
+        edit.key = key;
+        out.push_back(edit);
+        dropped.push_back(0);
+        moveRows.emplace(key, out.size() - 1);
+
+        return out.size() - 1;
+    };
+    for (const InstanceDelta& delta : deltas) {
+        switch (delta.kind) {
+        case eInstanceDeltaMove: {
+            const std::size_t row = (delta.copy >= 0) ? copyRow(delta.key, delta.copy) : moveRow(delta.key);
+            if (row != std::string::npos) {
+                out[row].delta = multiply(out[row].delta, delta.delta);
+            }
+            break;
+        }
+        case eInstanceDeltaDuplicate: {
+            Matrix16 placed = delta.delta;
+            if (delta.copy >= 0) {
+                const std::size_t row = copyRow(delta.key, delta.copy);
+                if (row == std::string::npos) {
+                    break;
+                }
+                placed = multiply(out[row].delta, delta.delta);
+            }
+            RecordedEdit edit;
+            edit.instancer = instancer;
+            edit.key = delta.key;
+            edit.duplicate = true;
+            edit.delta = placed;
+            out.push_back(edit);
+            dropped.push_back(0);
+            copyRows[delta.key].push_back(out.size() - 1);
+            break;
+        }
+        case eInstanceDeltaPrune:
+            if (delta.copy >= 0) {
+                const std::size_t row = copyRow(delta.key, delta.copy);
+                if (row != std::string::npos) {
+                    dropped[row] = 1;
+                }
+            } else {
+                out[moveRow(delta.key)].prune = delta.prune;
+            }
+            break;
+        }
+    }
+    std::vector<RecordedEdit> kept;
+    kept.reserve(out.size());
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (dropped[i] || ((out[i].instancer == instancer) && !out[i].duplicate && (out[i].prune == eRecordedPruneNone) && isIdentity(out[i].delta))) {
+            continue;
+        }
+        kept.push_back(std::move(out[i]));
+    }
+
+    return kept;
+} // USDModifyPointInstances::mergeInstanceDeltas
+
+bool
+USDModifyPointInstances::applyInstanceDeltas(const std::string& instancer,
+                                             const std::vector<InstanceDelta>& deltas,
+                                             const std::string& undoText)
+{
+    KnobStringPtr knob = _recordedEdits.lock();
+    if (!knob || deltas.empty()) {
+        return false;
+    }
+    const std::string before = knob->getValue();
+    const std::string after = encodeRecordedEdits(mergeInstanceDeltas(decodeRecordedEdits(before), instancer, deltas));
+    if (after == before) {
+        return false;
+    }
+    commitRecordedEdits(before, after, undoText);
+
+    return true;
+}
+
+bool
+USDModifyPointInstances::applyInstanceDeltas(const std::string& instancer,
+                                             const std::vector<std::int64_t>& keys,
+                                             const std::vector<std::array<double, 16>>& deltas,
+                                             const std::string& undoText)
+{
+    std::vector<InstanceDelta> changes;
+    for (std::size_t i = 0; (i < keys.size()) && (i < deltas.size()); ++i) {
+        InstanceDelta change;
+        change.key = keys[i];
+        change.delta = deltas[i];
+        changes.push_back(change);
+    }
+
+    return applyInstanceDeltas(instancer, changes, undoText);
+}
+
+void
+USDModifyPointInstances::commitRecordedEdits(const std::string& before,
+                                             const std::string& after,
+                                             const std::string& undoText)
+{
+    KnobStringPtr knob = _recordedEdits.lock();
+    KnobBoolPtr addDuplicates = _addDuplicates.lock();
+    KnobChoicePtr pruneMethod = _pruneMethod.lock();
+    if (!knob || !addDuplicates || !pruneMethod) {
+        return;
+    }
+    const auto count = [](const std::string& text,
+                          std::size_t* copies,
+                          std::size_t* prunes) {
+        *copies = 0;
+        *prunes = 0;
+        for (const RecordedEdit& edit : decodeRecordedEdits(text)) {
+            *copies += edit.duplicate ? 1 : 0;
+            *prunes += (edit.prune != eRecordedPruneNone) ? 1 : 0;
+        }
+    };
+    std::size_t copiesBefore = 0, prunesBefore = 0, copiesAfter = 0, prunesAfter = 0;
+    count(before, &copiesBefore, &prunesBefore);
+    count(after, &copiesAfter, &prunesAfter);
+    // Outside the step, so that its undo goes back to before rather than to what a drag wrote.
+    if (knob->getValue() != before) {
+        knob->setValue(before);
+    }
+    const std::string text = undoText.empty() ? tr("Edit instances of %1").arg(QString::fromStdString(getNode()->getLabel())).toStdString() : undoText;
+    UndoStepGuard step(getApp(), text, true);
+    recordKnobEdit(knob);
+    knob->setValue(after);
+    if ((copiesAfter > copiesBefore) && !addDuplicates->getValue()) {
+        recordKnobEdit(addDuplicates);
+        addDuplicates->setValue(true);
+    }
+    if ((prunesAfter > prunesBefore) && (pruneMethod->getValue() != (int)ePruneMethodRecordedEdits)) {
+        recordKnobEdit(pruneMethod);
+        pruneMethod->setValue((int)ePruneMethodRecordedEdits);
+    }
+} // USDModifyPointInstances::commitRecordedEdits
+
+KnobStringPtr
+USDModifyPointInstances::getRecordedEditsKnob() const
+{
+    return _recordedEdits.lock();
+}
+
 std::vector<USDModifyPointInstances::RecordedEdit>
 USDModifyPointInstances::getRecordedEdits() const
 {
-    return std::vector<RecordedEdit>();
+    KnobStringPtr knob = _recordedEdits.lock();
+    const std::string text = knob ? knob->getValue() : std::string();
+    std::lock_guard<std::mutex> lock(_imp->editsMutex);
+    if (text != _imp->editsText) {
+        _imp->edits = decodeRecordedEdits(text, &_imp->unreadableEdits);
+        _imp->editsText = text;
+    }
+
+    return _imp->edits;
+}
+
+bool
+USDModifyPointInstances::resolveOutputInstance(const std::string& instancer,
+                                               std::int64_t index,
+                                               std::int64_t* key,
+                                               int* copy) const
+{
+    std::lock_guard<std::mutex> lock(_imp->planMutex);
+    if (!_imp->lastPlan) {
+        return false;
+    }
+    const std::map<std::string, std::vector<OutputSlot>>::const_iterator found = _imp->lastPlan->slots.find(instancer);
+    if ((found == _imp->lastPlan->slots.end()) || (index < 0) || ((std::size_t)index >= found->second.size()) || (found->second[(std::size_t)index].copy < -1)) {
+        return false;
+    }
+    *key = found->second[(std::size_t)index].key;
+    *copy = found->second[(std::size_t)index].copy;
+
+    return true;
+}
+
+bool
+USDModifyPointInstances::recordsTransforms() const
+{
+    KnobBoolPtr enableTransform = _enableTransform.lock();
+    KnobChoicePtr modifyUsing = _modifyUsing.lock();
+    KnobChoicePtr transformModifyUsing = _transformModifyUsing.lock();
+    if (!enableTransform || !modifyUsing || !transformModifyUsing || !enableTransform->getValue()) {
+        return false;
+    }
+    const int tabValue = transformModifyUsing->getValue();
+    const int mode = (tabValue <= 0) ? modifyUsing->getValue() : (tabValue - 1);
+
+    return mode == (int)eModifyUsingRecordedEdits;
+}
+
+USDModifyPointInstances::PruneMethodEnum
+USDModifyPointInstances::getPruneMethod() const
+{
+    KnobChoicePtr knob = _pruneMethod.lock();
+
+    return knob ? (PruneMethodEnum)knob->getValue() : ePruneMethodDoNothing;
 }
 
 void
@@ -961,6 +1363,16 @@ USDModifyPointInstances::initializeKnobs()
         knob->setDisplayMaximum(1);
         page->addKnob(knob);
         _prune = knob;
+    }
+    {
+        KnobStringPtr knob = createKnob<KnobString>(tr("Recorded Edits"));
+        knob->setName(kUSDModifyPointInstancesParamRecordedEdits);
+        knob->setHintToolTip(tr("The moves, copies and prunes recorded on picked instances in the viewer's Edit mode, "
+                                "one row per instance keyed by its id, or by its index when the instancer has no ids."));
+        knob->setAnimationEnabled(false);
+        knob->setSecret(true);
+        page->addKnob(knob);
+        _recordedEdits = knob;
     }
 
     refreshEnabledKnobs();
@@ -1332,6 +1744,11 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
     const int transformOrderIndex = std::max(0, std::min(5, transformOrderKnob->getValue()));
     const std::string transformOrder = kTransformOrderIds[transformOrderIndex];
     const std::vector<RecordedEdit> recorded = getRecordedEdits();
+    std::size_t unreadableEdits = 0;
+    {
+        std::lock_guard<std::mutex> lock(_imp->editsMutex);
+        unreadableEdits = _imp->unreadableEdits;
+    }
 
     std::vector<PropertyRow> rows;
     {
@@ -1376,7 +1793,12 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
     }
     const bool hasPattern = !PrimSelector::isBlank(pattern);
     const bool hasInstancerPattern = !PrimSelector::isBlank(instancerPattern);
-    if (upstream.isEmpty() || (!hasPattern && !hasInstancerPattern && bracketed.empty())) {
+    if (upstream.isEmpty() || (!hasPattern && !hasInstancerPattern && bracketed.empty() && recorded.empty())) {
+        {
+            std::lock_guard<std::mutex> lock(_imp->planMutex);
+            _imp->lastPlan.reset();
+        }
+
         return passThrough(std::string());
     }
 
@@ -1562,6 +1984,14 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
             }
             readPaths.insert(readPaths.end(), selector.first->prefixes.begin(), selector.first->prefixes.end());
         }
+        // An instancer with recorded edits is edited whether or not it is selected.
+        std::set<std::string> recordedOnly;
+        for (const RecordedEdit& edit : recorded) {
+            if (!entries.count(edit.instancer)) {
+                entries[edit.instancer].path = edit.instancer;
+                recordedOnly.insert(edit.instancer);
+            }
+        }
         if (!lease.isValid()) {
             lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
         }
@@ -1650,7 +2080,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
             fresh->usesFrames = fresh->usesFrames || (editTimes.size() > 1);
 
             InstanceSelector::TimedIds ids;
-            if (!entry.all) {
+            if (!entry.all && !recordedOnly.count(entry.path)) {
                 std::vector<PXR_NS::UsdTimeCode> codes;
                 for (double time : editTimes) {
                     codes.push_back(PXR_NS::UsdTimeCode(time));
@@ -1671,6 +2101,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                 }
             }
             std::size_t missingRecorded = 0;
+            std::vector<OutputSlot> firstSlots;
 
             PIE::EditCollector collector;
             for (std::size_t timeIndex = 0; timeIndex < editTimes.size(); ++timeIndex) {
@@ -2076,16 +2507,23 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                 std::vector<std::size_t> geometrySources;
                 std::vector<GeoOffset> geometryPoints;
                 std::vector<std::size_t> recordedSources;
-                std::vector<PXR_NS::GfMatrix4d> recordedDeltas;
+                struct RecordedCopy {
+                    PXR_NS::GfMatrix4d delta;
+                    std::int64_t key = 0;
+                    int ordinal = 0;
+                };
+                std::vector<RecordedCopy> recordedCopies;
                 if (addDuplicates && geometryTransforms) {
                     geometrySources = transformMatch.extraInstances;
                     geometryPoints = transformMatch.extraPoints;
                 }
                 if (addDuplicates) {
+                    std::map<std::int64_t, int> ordinals;
                     for (const RecordedEdit* edit : recordedHere) {
                         if (!edit->duplicate) {
                             continue;
                         }
+                        const int ordinal = ordinals[edit->key]++;
                         const std::size_t index = keyIndex.find(edit->key);
                         if (index == PIE::KeyIndex::npos) {
                             continue;
@@ -2097,7 +2535,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                             }
                         }
                         recordedSources.push_back(index);
-                        recordedDeltas.push_back(delta);
+                        recordedCopies.push_back(RecordedCopy { delta, edit->key, ordinal });
                     }
                 }
 
@@ -2127,7 +2565,20 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                         paired->resize(kept);
                     };
                     keepLive(&geometrySources, &geometryPoints);
-                    keepLive(&recordedSources, &recordedDeltas);
+                    keepLive(&recordedSources, &recordedCopies);
+                }
+                if (timeIndex == 0) {
+                    for (std::size_t i = 0; i < keys.size(); ++i) {
+                        if (erased.empty() || !erased[i]) {
+                            firstSlots.push_back(OutputSlot { keys[i], -1 });
+                        }
+                    }
+                    for (std::size_t source : geometrySources) {
+                        firstSlots.push_back(OutputSlot { (std::int64_t)source, -2 });
+                    }
+                    for (const RecordedCopy& copy : recordedCopies) {
+                        firstSlots.push_back(OutputSlot { copy.key, copy.ordinal });
+                    }
                 }
                 if (!geometrySources.empty()) {
                     const std::size_t first = PIE::duplicate(&arrays, geometrySources);
@@ -2149,6 +2600,11 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                     for (std::size_t k = 0; k < copies.size(); ++k) {
                         copies[k] = first + k;
                     }
+                    std::vector<PXR_NS::GfMatrix4d> recordedDeltas;
+                    recordedDeltas.reserve(recordedCopies.size());
+                    for (const RecordedCopy& copy : recordedCopies) {
+                        recordedDeltas.push_back(copy.delta);
+                    }
                     PIE::transformInstances(&arrays, copies, recordedDeltas);
                 }
 
@@ -2160,6 +2616,7 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
                          .arg(QString::fromStdString(entry.path))
                          .toStdString());
             }
+            fresh->slots[entry.path] = std::move(firstSlots);
             const bool hasExtent = PXR_NS::UsdGeomPointInstancer(prim).GetExtentAttr().HasAuthoredValue();
             PIE::InstancerEdit edit = collector.finish(instancerPath, hasExtent);
             if (!edit.attributes.empty() || edit.authorsInvisibleIds) {
@@ -2181,8 +2638,15 @@ USDModifyPointInstances::renderScene(const SceneRenderActionArgs& args,
             _imp->readCache.store(readKey, plan);
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(_imp->planMutex);
+        _imp->lastPlan = plan;
+    }
 
     std::string warning;
+    if (unreadableEdits) {
+        warning = tr("%1 recorded edit rows could not be read and are ignored.").arg((qulonglong)unreadableEdits).toStdString();
+    }
     for (const std::string& sentence : plan->warnings) {
         if (!warning.empty()) {
             warning += '\n';

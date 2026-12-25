@@ -73,6 +73,7 @@
 #define kUSDModifyPointInstancesParamProperties "properties"
 #define kUSDModifyPointInstancesParamPruneMethod "pruneMethod"
 #define kUSDModifyPointInstancesParamPrune "prune"
+#define kUSDModifyPointInstancesParamRecordedEdits "recordedEdits"
 
 // The columns of the Properties table, by tag.
 #define kUSDModifyPointInstancesPropertyEnable "enable"
@@ -133,6 +134,30 @@ public:
         RecordedPruneEnum prune = eRecordedPruneNone;
     };
 
+    enum InstanceDeltaKindEnum {
+        eInstanceDeltaMove = 0,
+        eInstanceDeltaDuplicate,
+        eInstanceDeltaPrune
+    };
+
+    /**
+     * @brief One change applyInstanceDeltas() records on one instance, or on one of its copies.
+     * Move composes delta after what is already recorded; Duplicate records a new copy moved by
+     * delta from where the instance (or the copy) is; Prune records prune on the instance, and
+     * removes a copy.
+     **/
+    struct InstanceDelta {
+        // The instance's id when the instancer authors ids, else its index.
+        std::int64_t key = 0;
+        // Which of the copies recorded of key, counted in the order they were recorded, or -1 for
+        // the instance itself.
+        int copy = -1;
+        InstanceDeltaKindEnum kind = eInstanceDeltaMove;
+        // In the instancer's space, as RecordedEdit::delta.
+        std::array<double, 16> delta = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+        RecordedPruneEnum prune = eRecordedPruneHide;
+    };
+
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
         InputSpec { .label = "External Geometry", .kind = eDataKindGeometry, .optional = true },
@@ -170,6 +195,69 @@ public:
     // How many times the instances were read from a stage, for tests.
     U64 getReadCount() const;
 
+    /**
+     * @brief The text the Recorded Edits knob saves: one row per instance moved or pruned, one per
+     * copy, separated by ';'. A row is the instancer path, the key, m (the instance) or c (a copy),
+     * - h or x (no prune, hide, delete) and the first three columns of the delta's four rows.
+     **/
+    static std::string encodeRecordedEdits(const std::vector<RecordedEdit>& edits);
+
+    // The rows of text; what is not a row is left out and counted in unreadable.
+    static std::vector<RecordedEdit> decodeRecordedEdits(const std::string& text,
+                                                         std::size_t* unreadable = nullptr);
+
+    /**
+     * @brief edits with deltas recorded on the instances of instancer. Rows left with no move and
+     * no prune are dropped; new copies are added after every other row, in the order of deltas.
+     **/
+    static std::vector<RecordedEdit> mergeInstanceDeltas(const std::vector<RecordedEdit>& edits,
+                                                         const std::string& instancer,
+                                                         const std::vector<InstanceDelta>& deltas);
+
+    /**
+     * @brief Records deltas on the instances of instancer in one undo step, turning on Add
+     * Duplicates when a copy is recorded and setting Prune Method to Recorded Edits when a prune
+     * is. Main thread. False when nothing changed.
+     **/
+    bool applyInstanceDeltas(const std::string& instancer,
+                             const std::vector<InstanceDelta>& deltas,
+                             const std::string& undoText = std::string());
+
+    // Moves the instances keys of instancer, each by its delta.
+    bool applyInstanceDeltas(const std::string& instancer,
+                             const std::vector<std::int64_t>& keys,
+                             const std::vector<std::array<double, 16>>& deltas,
+                             const std::string& undoText = std::string());
+
+    /**
+     * @brief Sets the Recorded Edits from before to after in one undo step, with the Add
+     * Duplicates and Prune Method changes applyInstanceDeltas() makes. A drag that wrote its moves
+     * as it went passes the edits it started from as before. Main thread.
+     **/
+    void commitRecordedEdits(const std::string& before,
+                             const std::string& after,
+                             const std::string& undoText = std::string());
+
+    KnobStringPtr getRecordedEditsKnob() const;
+
+    // The edits recorded on the node, applied when a Modify Using or Prune Method is Recorded Edits.
+    std::vector<RecordedEdit> getRecordedEdits() const;
+
+    /**
+     * @brief The key, and the copy or -1, of the instance at index of instancer in the node's
+     * output at the project's first frame, as its last cook made it. False when the cook did not
+     * edit instancer, or the instance is a copy placed by the External Geometry.
+     **/
+    bool resolveOutputInstance(const std::string& instancer,
+                               std::int64_t index,
+                               std::int64_t* key,
+                               int* copy) const;
+
+    // Whether the transforms come from the recorded edits.
+    bool recordsTransforms() const;
+
+    PruneMethodEnum getPruneMethod() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -184,9 +272,6 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void refreshEnabledKnobs();
-
-    // The edits recorded on the node, applied when a Modify Using or Prune Method is Recorded Edits.
-    std::vector<RecordedEdit> getRecordedEdits() const;
 
     enum PivotActionEnum {
         ePivotActionMoveCentroidToOrigin = 0,
@@ -231,6 +316,7 @@ private:
     KnobRowTableWPtr _properties;
     KnobChoiceWPtr _pruneMethod;
     KnobIntWPtr _prune;
+    KnobStringWPtr _recordedEdits;
     PrimPatternCache _instanceMatches;
     PrimPatternCache _instancerMatches;
     std::unique_ptr<Implementation> _imp;

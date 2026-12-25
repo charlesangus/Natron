@@ -59,6 +59,30 @@ With External Geometry, each matched instance takes its point's `P`, its `orient
 (or a frame from `N` and `up`), its `scale` times `pscale`, and `v`, `w` and `accel`
 as velocities, angular velocities and accelerations.
 
+## Recorded Edits and Edit mode
+
+Recorded edits are moves, copies and prunes made on picked instances in the 3D
+viewer. They are saved with the project and need no Instances or Instancer: an
+instancer with recorded edits is edited whether or not it is selected.
+
+Open the node's settings, turn the viewer's selection level to Instances and pick
+instances. With the transform modified using Recorded Edits, the transform handle
+stands at the centre of the picked instances:
+
+- Dragging it moves, turns or scales them about that centre, as one undo step. The
+  viewer shows the node's output as the drag goes.
+- Holding Shift as the drag starts records a copy of each picked instance, moved by
+  the drag, and turns Add Duplicates on; the instances themselves stay.
+- Delete or Backspace prunes the picked instances, as one undo step: deletes them
+  when Prune Method is Delete, else hides them, and sets Prune Method to Recorded
+  Edits. Pruning a recorded copy removes it.
+
+Each edit is kept by instance: by its id when the instancer authors `ids`, so it
+follows the instance when the input reorders its instances, else by its index. A
+move is applied after the instance's own transform at every frame, so it rides on
+an animated instancer. Edits that name instances the input does not have are kept
+and counted in a warning.
+
 ## Snippet
 
 Each selected instance is a point carrying `@P`, `@orient`, `@scale`, `@protoIndex`,

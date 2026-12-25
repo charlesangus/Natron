@@ -24,6 +24,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -524,4 +525,188 @@ TEST_F(USDModifyPointInstancesTest, SnippetRaisesEachInstanceByItsID)
         EXPECT_NEAR((double)i, positions[i][0], 1e-5) << i;
         EXPECT_NEAR(0.1 * (double)(5 + i), positions[i][1], 1e-5) << i;
     }
+}
+
+namespace {
+USDModifyPointInstances*
+editorOf(const NodePtr& node)
+{
+    USDModifyPointInstances* editor = node ? dynamic_cast<USDModifyPointInstances*>(node->getEffectInstance().get()) : nullptr;
+    EXPECT_TRUE(editor != nullptr);
+
+    return editor;
+}
+
+std::array<double, 16>
+translation(double x,
+            double y,
+            double z)
+{
+    return { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, y, z, 1. };
+}
+} // anonymous namespace
+
+TEST_F(USDModifyPointInstancesTest, RecordedEditsRoundTripThroughTheirText)
+{
+    std::vector<USDModifyPointInstances::RecordedEdit> edits(3);
+    edits[0].instancer = "/World/inst";
+    edits[0].key = 7;
+    edits[0].delta = translation(0.1, -2.5, 1e-9);
+    edits[0].prune = USDModifyPointInstances::eRecordedPruneHide;
+    edits[1].instancer = "/World/inst";
+    edits[1].key = 7;
+    edits[1].duplicate = true;
+    edits[1].delta = { 0., 1., 0., 0., -1. / 3., 0., 0., 0., 0., 0., 2., 0., 4., 5., 6., 1. };
+    edits[2].instancer = "/World/many";
+    edits[2].key = 123456789012345;
+    edits[2].prune = USDModifyPointInstances::eRecordedPruneDelete;
+
+    const std::string text = USDModifyPointInstances::encodeRecordedEdits(edits);
+    std::size_t unreadable = 99;
+    const std::vector<USDModifyPointInstances::RecordedEdit> decoded = USDModifyPointInstances::decodeRecordedEdits(text, &unreadable);
+    EXPECT_EQ(0u, unreadable);
+    ASSERT_EQ(edits.size(), decoded.size());
+    for (std::size_t i = 0; i < edits.size(); ++i) {
+        EXPECT_EQ(edits[i].instancer, decoded[i].instancer) << i;
+        EXPECT_EQ(edits[i].key, decoded[i].key) << i;
+        EXPECT_EQ(edits[i].duplicate, decoded[i].duplicate) << i;
+        EXPECT_EQ(edits[i].prune, decoded[i].prune) << i;
+        for (int k = 0; k < 16; ++k) {
+            EXPECT_EQ(edits[i].delta[k], decoded[i].delta[k]) << i << " " << k;
+        }
+    }
+    EXPECT_EQ(text, USDModifyPointInstances::encodeRecordedEdits(decoded));
+
+    USDModifyPointInstances::decodeRecordedEdits("not a row;" + text + ";/World/inst x m - 1", &unreadable);
+    EXPECT_EQ(2u, unreadable);
+
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    setString(node, kUSDModifyPointInstancesParamRecordedEdits, text);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    EXPECT_EQ(3u, editor->getRecordedEdits().size());
+}
+
+TEST_F(USDModifyPointInstancesTest, ApplyInstanceDeltasMovesOnlyTheGivenInstances)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/many", { 2, 5, 7 }, { translation(2., 0., 0.), translation(2., 0., 0.), translation(2., 0., 0.) }));
+    // A second move of the same instance composes with the first, in the same row.
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/many", { 7 }, { translation(0., 1., 0.) }));
+    EXPECT_EQ(3u, editor->getRecordedEdits().size());
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NE((int)eMessageTypeError, messageOf(node).first) << messageOf(node).second;
+    const PXR_NS::VtVec3fArray positions = positionsOf(stage, "/World/many");
+    ASSERT_EQ(10u, positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        const bool moved = (i == 2) || (i == 5) || (i == 7);
+        EXPECT_NEAR((double)i + (moved ? 2. : 0.), positions[i][0], 1e-5) << i;
+        EXPECT_NEAR((i == 7) ? 1. : 0., positions[i][1], 1e-5) << i;
+    }
+    const PXR_NS::VtVec3fArray untouched = positionsOf(stage, "/World/inst");
+    ASSERT_EQ(5u, untouched.size());
+    EXPECT_FLOAT_EQ(1.f, untouched[1][0]);
+}
+
+TEST_F(USDModifyPointInstancesTest, ApplyInstanceDeltasRecordsCopiesAndPrunes)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    USDModifyPointInstances::InstanceDelta copy;
+    copy.key = 3;
+    copy.kind = USDModifyPointInstances::eInstanceDeltaDuplicate;
+    copy.delta = translation(0., 0., 5.);
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/many", std::vector<USDModifyPointInstances::InstanceDelta> { copy }));
+    USDModifyPointInstances::InstanceDelta prune;
+    prune.key = 6;
+    prune.kind = USDModifyPointInstances::eInstanceDeltaPrune;
+    prune.prune = USDModifyPointInstances::eRecordedPruneHide;
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/inst", std::vector<USDModifyPointInstances::InstanceDelta> { prune }));
+    const KnobBoolPtr addDuplicates = knobOf<KnobBool>(node, kUSDModifyPointInstancesParamAddDuplicates);
+    ASSERT_TRUE(addDuplicates != nullptr);
+    EXPECT_TRUE(addDuplicates->getValue());
+    EXPECT_EQ((int)USDModifyPointInstances::ePruneMethodRecordedEdits, (int)editor->getPruneMethod());
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::VtVec3fArray positions = positionsOf(stage, "/World/many");
+    ASSERT_EQ(11u, positions.size());
+    EXPECT_NEAR(3., positions[10][0], 1e-5);
+    EXPECT_NEAR(5., positions[10][2], 1e-5);
+    EXPECT_NEAR(0., positions[3][2], 1e-5);
+    std::int64_t key = 0;
+    int copyOf = -1;
+    ASSERT_TRUE(editor->resolveOutputInstance("/World/many", 10, &key, &copyOf));
+    EXPECT_EQ(3, key);
+    EXPECT_EQ(0, copyOf);
+    PXR_NS::VtInt64Array invisible;
+    instancerOf(stage, "/World/inst").GetInvisibleIdsAttr().Get(&invisible, PXR_NS::UsdTimeCode(1.));
+    EXPECT_EQ((std::vector<std::int64_t> { 6 }), std::vector<std::int64_t>(invisible.cbegin(), invisible.cend()));
+
+    // Pruning the copy removes it.
+    USDModifyPointInstances::InstanceDelta pruneCopy;
+    pruneCopy.key = 3;
+    pruneCopy.copy = 0;
+    pruneCopy.kind = USDModifyPointInstances::eInstanceDeltaPrune;
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/many", std::vector<USDModifyPointInstances::InstanceDelta> { pruneCopy }));
+    EXPECT_EQ(10u, positionsOf(composed(node), "/World/many").size());
+}
+
+TEST_F(USDModifyPointInstancesTest, RecordedEditsKeyedByIdFollowTheirInstanceThroughAReorder)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/inst", { 7 }, { translation(0., 10., 0.) }));
+
+    std::string reordered = kScene;
+    const std::string ids = "int64[] ids = [5, 6, 7, 8, 9]";
+    const std::string positions = "point3f[] positions = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 0)]";
+    reordered.replace(reordered.find(ids), ids.size(), "int64[] ids = [7, 9, 5, 8, 6]");
+    reordered.replace(reordered.find(positions), positions.size(), "point3f[] positions = [(2, 0, 0), (4, 0, 0), (0, 0, 0), (3, 0, 0), (1, 0, 0)]");
+    NodePtr other = readUsda(reordered);
+    ASSERT_TRUE(other != nullptr);
+    ASSERT_TRUE(node->replaceInput(other, 0));
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::VtInt64Array outIds;
+    instancerOf(stage, "/World/inst").GetIdsAttr().Get(&outIds, PXR_NS::UsdTimeCode(1.));
+    const PXR_NS::VtVec3fArray moved = positionsOf(stage, "/World/inst");
+    ASSERT_EQ(5u, outIds.size());
+    ASSERT_EQ(5u, moved.size());
+    for (std::size_t i = 0; i < moved.size(); ++i) {
+        EXPECT_NEAR((outIds[i] == 7) ? 10. : 0., moved[i][1], 1e-5) << outIds[i];
+        EXPECT_NEAR((double)(outIds[i] - 5), moved[i][0], 1e-5) << outIds[i];
+    }
+}
+
+TEST_F(USDModifyPointInstancesTest, RecordedEditsOnMissingIndicesWarnAndAreKept)
+{
+    NodePtr node = modify(readUsda(kScene));
+    ASSERT_TRUE(node != nullptr);
+    USDModifyPointInstances* editor = editorOf(node);
+    ASSERT_TRUE(editor != nullptr);
+    EXPECT_TRUE(editor->applyInstanceDeltas("/World/many", { 1, 42 }, { translation(1., 0., 0.), translation(1., 0., 0.) }));
+
+    const PXR_NS::UsdStageRefPtr stage = composed(node);
+    ASSERT_TRUE(bool(stage));
+    const std::pair<int, std::string> message = messageOf(node);
+    EXPECT_EQ((int)eMessageTypeWarning, message.first) << message.second;
+    EXPECT_NE(std::string::npos, message.second.find("they are kept")) << message.second;
+    const PXR_NS::VtVec3fArray positions = positionsOf(stage, "/World/many");
+    ASSERT_EQ(10u, positions.size());
+    EXPECT_NEAR(2., positions[1][0], 1e-5);
+    const KnobStringPtr knob = editor->getRecordedEditsKnob();
+    ASSERT_TRUE(knob != nullptr);
+    EXPECT_NE(std::string::npos, knob->getValue().find("/World/many 42 m")) << knob->getValue();
 }

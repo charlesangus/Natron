@@ -1447,6 +1447,9 @@ public:
      **/
     void setInstanceIndexFrame(double frame);
 
+    // The time code setInstanceIndexFrame() counts instance indices at. Any thread.
+    double getInstanceIndexTimeCode() const;
+
     /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of

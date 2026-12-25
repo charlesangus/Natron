@@ -867,8 +867,8 @@ future core work has solid ground to build on.
 | M783 | Scene Ray Cast | done | - | natron-executor-7 | E30 |  | | [M783-scene-ray-cast.md](PLAN/MILESTONES/M783-scene-ray-cast.md) |
 | M784 | Viewer Instance Picking | done | M576 | natron-executor-5 | E30 | F50 | | [M784-viewer-instance-picking.md](PLAN/MILESTONES/M784-viewer-instance-picking.md) |
 | M785 | Viewer Surface Snapping | done | - | natron-executor-5 | E30 | F50 | | [M785-viewer-surface-snapping.md](PLAN/MILESTONES/M785-viewer-surface-snapping.md) |
-| M786 | Drop To Surface | todo | M783, M576, M788 |  | E30 | F50 | | [M786-drop-to-surface.md](PLAN/MILESTONES/M786-drop-to-surface.md) |
-| M787 | Align And Distribute | todo | M784, M788 |  | E30 | F50 | | [M787-align-and-distribute.md](PLAN/MILESTONES/M787-align-and-distribute.md) |
+| M786 | Drop To Surface | doing | M783, M576, M788 | natron-executor-5 | E30 | F50 | | [M786-drop-to-surface.md](PLAN/MILESTONES/M786-drop-to-surface.md) |
+| M787 | Align And Distribute | doing | M784, M788 | natron-executor-5 | E30 | F50 | | [M787-align-and-distribute.md](PLAN/MILESTONES/M787-align-and-distribute.md) |
 | M788 | Modify Point Instances | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M788-modify-point-instances.md](PLAN/MILESTONES/M788-modify-point-instances.md) |
 | M789 | Paint Instances Brush Set | todo | M584, M788 |  | E30 | F50 | | [M789-paint-instances-brush-set.md](PLAN/MILESTONES/M789-paint-instances-brush-set.md) |
 | M790 | Assign Prototypes | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |

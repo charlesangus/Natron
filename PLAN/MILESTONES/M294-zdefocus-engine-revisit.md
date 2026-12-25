@@ -175,12 +175,12 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: convolve a padded block (per EdgeMode) with one dense kernel by real pocketfft; output covers the cell's blend region widened by the kernel's move bounds; one kernel spectrum serves all planes; per-thread reused scratch.
   - verify: matches `bokehGatherRow` over exact runs to 1e-6 relative for every EdgeMode, odd/asymmetric/off-centre kernels, frame-edge blocks; orientation pinned.
   - size: L
-- [ ] M294.P8.T4 — CPU FFT gather path in ZDefocus
+- [x] M294.P8.T4 — CPU FFT gather path in ZDefocus (24e239bf1e; gate27 pending)
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/LensAberration.{h,cpp}`, `Engine/Nodes/Filter/docs/ZDefocus.md`
   - approach: per slice take the FFT path above a kernel-extent / runs×pixels threshold (test hook forces it); no run table there; per needed cell and group run T3 then blend exactly as `lensBlendGatherRow` (same weights and whole-pixel moves); band by band; cancel per cell; stats gain fft fields; docs note Kernel Precision applies below the threshold.
   - verify: with FFT forced every NativeZDefocus traced test passes; a new test matches the run gather over exact runs to 1e-6.
   - size: L
-- [ ] M294.P8.T5 — CPU abort, memory and goldens checkpoint
+- [x] M294.P8.T5 — CPU abort, memory and goldens checkpoint (24e239bf1e; gate27 pending)
   - files: `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/fixtures/native-golden/ZDefocus/ZDefocus_traced_*`
   - approach: CPU 4K Wide22 Max Size 256 abort test on the FFT path (`abortToEndMs < 2000`); peak FFT scratch ≤ threads × one block set; re-record moved goldens with reasons.
   - verify: remote gate green with `--record-goldens`.

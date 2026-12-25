@@ -78,7 +78,6 @@
 #define kPyroSolverParamCheckpointTrailLength "checkpointTrailLength"
 #define kPyroSolverParamCheckpointInterval "checkpointInterval"
 #define kPyroSolverParamCheckpointStatus "checkpointStatus"
-#define kPyroSolverParamShowCheckpoints "showCheckpoints"
 
 #define kPyroSolverParamLimitMaximumSize "limitMaximumSize"
 #define kPyroSolverParamSize "size"
@@ -499,14 +498,14 @@ private:
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
 
-    // Sets Checkpoint Status from the last checkpoint written and the files on disk, listing the
-    // folder on a worker. Main thread only.
+    // Sets Checkpoint Status from the last checkpoint written and the files on disk, each matched
+    // against currentCheckpointIdentity(), listing the folder on a worker. Main thread only.
     void refreshCheckpointStatus();
+    // Has the main thread refresh Checkpoint Status, coalescing requests made before it does. MT-safe.
+    void queueCheckpointStatusRefresh();
     // Records the checkpoint just written and has the main thread refresh Checkpoint Status. MT-safe.
     void noteCheckpointWritten(int frame,
                                const std::string& path);
-    // Lists the checkpoint files on a worker and posts the listing as a notification from the main thread. Main thread only.
-    void showCheckpoints();
     void noteResumed(const GeoSimSeries& series,
                      int frame);
     void forgetResumed();
@@ -587,7 +586,6 @@ private:
     KnobIntWPtr _checkpointTrailLength;
     KnobIntWPtr _checkpointInterval;
     KnobStringWPtr _checkpointStatus;
-    KnobButtonWPtr _showCheckpoints;
 
     struct AdvectSchemeKnobs {
         KnobChoiceWPtr scheme;

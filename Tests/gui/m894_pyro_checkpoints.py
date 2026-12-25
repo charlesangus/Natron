@@ -28,7 +28,6 @@ SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
-TOAST_TIMEOUT_MS = 600000
 
 try:
     import faulthandler
@@ -37,7 +36,6 @@ try:
     from PySide6.QtWidgets import QLabel, QLineEdit, QScrollArea
 
     import guitest as gt
-    import notification_common as nc
     from guitest import OUT, check, plugin_problem, report, require, run, section, shot, widgets_of
 
     _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
@@ -101,7 +99,6 @@ try:
     require(py_viewer is not None, "the viewer has a Python handle")
     bypass = param(forces, "disableNode")
     status = param(solver, "checkpointStatus")
-    show_button = param(solver, "showCheckpoints")
 
     def view():
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
@@ -155,26 +152,6 @@ try:
     def line_at_most(frame):
         got = cached_frames()
         return all(f <= frame for f in got)
-
-    def listing_texts():
-        """The checkpoint listings on the solver's notification cards, oldest first."""
-        title = solver.getLabel()
-        texts = [c["notificationMessage"] or "" for c in nc.cards() if c["notificationTitle"] == title]
-        return [t for t in texts if "Checkpoints in " in t]
-
-    def listing():
-        """The newest checkpoint listing Show Checkpoints posted, or empty while none is up."""
-        texts = listing_texts()
-        return texts[-1] if texts else ""
-
-    def close_listings():
-        title = solver.getLabel()
-        for _ in range(10):
-            if not nc.press_in_card(title, "notificationToastClose"):
-                break
-            yield ("sleep", 100)
-        ok = yield ("until", lambda: not listing_texts(), POLL_TIMEOUT_S)
-        check(ok, "the listing cards close (%r)" % (nc.titles(),))
 
     def node_graph():
         views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
@@ -260,8 +237,6 @@ try:
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
         ok = yield ("until", lambda: view() is not None and timeline() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view and the timeline are up")
-        require(nc.main_window() is not None, "the main window has its notification button")
-        nc.set_timeouts(TOAST_TIMEOUT_MS, TOAST_TIMEOUT_MS)
         yield from show(1, connected_ms)
         ok = yield ("until", lambda: "none on disk" in status_text(), POLL_TIMEOUT_S)
         check(ok, "Checkpoint Status starts with none on disk (%r)" % status_text())
@@ -280,19 +255,6 @@ try:
               "the folder holds the trail (%r)" % (on_disk,))
         yield from grab_status_panel("m894_pyro_checkpoints_status.png")
 
-        section("listing")
-        show_button.trigger()
-        ok = yield ("until", lambda: bool(listing()), POLL_TIMEOUT_S)
-        check(ok, "Show Checkpoints posts a listing notification (cards %r)" % (nc.titles(),))
-        text = listing()
-        for frame in (WRITTEN_FRAME - INTERVAL, WRITTEN_FRAME):
-            check(("frame %d, " % frame) in text, "the listing has frame %d (%r)" % (frame, text))
-        check(text.count(", matching: ") == TRAIL_LENGTH, "both files match the simulation (%r)" % text)
-        check("Checkpoints in " not in note(), "the listing stays off the node's message (%r)" % note())
-        report("NOTE listing: %r" % text)
-        yield ("sleep", SETTLE_MS)
-        shot("m894_pyro_checkpoints_listing.png")
-
         section("stale")
         # Frame 1 is before the first checkpoint is due, so no solve here reads or writes one. The
         # scene at frame 1 comes out the same either way, so the view skips the refresh; no wait for it.
@@ -300,16 +262,17 @@ try:
         bypass.setValue(True)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "bypassing the PyroMerge drops the frames solved in memory (%r)" % cached_frames())
-        yield ("sleep", SETTLE_MS)
-        show_button.trigger()
-        ok = yield ("until", lambda: ", stale: " in listing(), POLL_TIMEOUT_S)
-        text = listing()
-        check(ok and text.count(", stale: ") == TRAIL_LENGTH and ", matching: " not in text,
-              "with the PyroMerge bypassed every file is listed stale (%r)" % (listing_texts(),))
-        yield from close_listings()
+        stale = "%d on disk (frames %d, %d), stale: the solve changed since they were written" % (
+            TRAIL_LENGTH, WRITTEN_FRAME - INTERVAL, WRITTEN_FRAME)
+        ok = yield ("until", lambda: status_text().endswith(stale), POLL_TIMEOUT_S)
+        check(ok, "with the PyroMerge bypassed Checkpoint Status calls every file stale (%r)" % status_text())
+        check("stale" not in note(), "the staleness stays off the node's message (%r)" % note())
+        report("NOTE stale status: %r" % status_text())
         bypass.setValue(False)
         ok = yield ("until", lambda: line_at_most(1), POLL_TIMEOUT_S)
         check(ok, "lifting the bypass brings back none of the frames solved before it (%r)" % cached_frames())
+        ok = yield ("until", lambda: "stale" not in status_text() and "on disk (frames" in status_text(), POLL_TIMEOUT_S)
+        check(ok, "lifting the bypass makes the files match again (%r)" % status_text())
         yield ("sleep", SETTLE_MS)
 
         section("resume")

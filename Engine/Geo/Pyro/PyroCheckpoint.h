@@ -208,15 +208,17 @@ struct PyroCheckpointWritten {
 
 /**
  * @brief The one-line status of the checkpoints of @p settings: the last one written and the frames
- * on disk, e.g. "Last written: frame 20 → /sim/pyro.v1.0020.ngeo; 2 on disk (frames 15, 20)", or
- * "none on disk" when the folder holds none or does not exist. Reads only the folder's file names.
+ * on disk, each matched against @p identity as pyroListCheckpoints() does, e.g.
+ * "Last written: frame 20 → /sim/pyro.v1.0020.ngeo; 2 on disk (frames 15, 20)". It ends in
+ * ", stale: the solve changed since they were written" when none of them can be resumed from, else
+ * names the stale and unreadable frames, as in "3 on disk (frames 5, 10, 15); stale: frame 10;
+ * unreadable: frame 15", and says "none on disk" when the folder holds none or does not exist.
+ * Stops listing once @p aborted returns true.
  **/
 std::string pyroCheckpointStatus(const PyroCheckpointSettings& settings,
-                                 const PyroCheckpointWritten& last) WARN_UNUSED_RETURN;
-
-/** @brief @p files, as pyroListCheckpoints() gives them, one line each: frame, size, matching or stale, path. */
-std::string pyroCheckpointListing(const PyroCheckpointSettings& settings,
-                                  const std::vector<PyroCheckpointFile>& files) WARN_UNUSED_RETURN;
+                                 const PyroCheckpointWritten& last,
+                                 U64 identity,
+                                 const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

@@ -665,7 +665,9 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
 
     KnobStringPtr status = geoAddStringKnob(this, page, labelOf(kPyroSolverParamCheckpointStatus), kPyroSolverParamCheckpointStatus,
                                             tr("The last checkpoint this session wrote, and the checkpoint frames in Checkpoint "
-                                               "Folder under the current Base Name and Version.")
+                                               "Folder under the current Base Name and Version. Frames saved by another "
+                                               "simulation, or by this one before an edit to the solve, are reported stale "
+                                               "and are never resumed from.")
                                                 .toStdString(),
                                             "none on disk");
     status->setAsLabel();
@@ -673,16 +675,6 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
     status->setIsPersistent(false);
     (void)group->addKnob(status);
     _checkpointStatus = status;
-
-    KnobButtonPtr show = geoAddKnob<KnobButton>(this, page, labelOf(kPyroSolverParamShowCheckpoints), kPyroSolverParamShowCheckpoints,
-                                                tr("Lists every checkpoint file in Checkpoint Folder under the current Base Name and "
-                                                   "Version, with its frame, its size and whether it matches the simulation as it is "
-                                                   "set up now. Stale files are never resumed from.")
-                                                    .toStdString());
-    show->setEvaluateOnChange(false);
-    show->setHashExempt(true);
-    (void)group->addKnob(show);
-    _showCheckpoints = show;
 } // PyroSolver::initializeCheckpointKnobs
 
 void
@@ -1854,12 +1846,6 @@ PyroSolver::knobChanged(KnobI* k,
             return true;
         }
     }
-    const KnobButtonPtr show = _showCheckpoints.lock();
-    if (show && (k == show.get())) {
-        showCheckpoints();
-
-        return true;
-    }
     const KnobIPtr checkpointNaming[] = {
         _saveCheckpoints.lock(),
         _checkpointBaseName.lock(),
@@ -2692,6 +2678,7 @@ PyroSolver::onNodeHashChanged(U64 hash)
     // An Export Fields edit changes the output but keeps every solved frame.
     if (solveChanged) {
         GeoSolverWalks::notifyKeptFramesChanged(0);
+        queueCheckpointStatusRefresh();
     }
 }
 
@@ -2724,8 +2711,9 @@ PyroSolver::refreshCheckpointStatus()
         last = _lastCheckpoint;
     }
     const PyroCheckpointSettings settings = readSettings().checkpoints;
+    const U64 identity = currentCheckpointIdentity();
     if (!QCoreApplication::instance()) {
-        const std::string text = pyroCheckpointStatus(settings, last);
+        const std::string text = pyroCheckpointStatus(settings, last, identity);
         if (status->getValue() != text) {
             (void)status->setValue(text);
         }
@@ -2735,9 +2723,11 @@ PyroSolver::refreshCheckpointStatus()
     const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(status.get());
     const EffectInstanceWPtr weakSelf = shared_from_this();
     const KnobI* key = status.get();
-    // The folder can be slow or remote.
-    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, last]() {
-        const std::string text = pyroCheckpointStatus(settings, last);
+    // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
+    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, last, identity]() {
+        const std::string text = pyroCheckpointStatus(settings, last, identity, [job]() {
+            return job->load();
+        });
         if (job->load() || !QCoreApplication::instance()) {
             return;
         }
@@ -2764,15 +2754,22 @@ PyroSolver::noteCheckpointWritten(int frame,
         _lastCheckpoint.frame = frame;
         _lastCheckpoint.path = path;
     }
+    queueCheckpointStatusRefresh();
+}
+
+void
+PyroSolver::queueCheckpointStatusRefresh()
+{
     QCoreApplication* app = QCoreApplication::instance();
-    if (!app) {
+    // A hash change can reach a solver no shared pointer owns yet, or any longer.
+    const EffectInstanceWPtr weakSelf = weak_from_this();
+    if (!app || weakSelf.expired()) {
         return;
     }
     // Queued even from the main thread, so no knob is set in the middle of a solve.
     if (_checkpointStatusQueued.exchange(true)) {
         return;
     }
-    const EffectInstanceWPtr weakSelf = shared_from_this();
     QMetaObject::invokeMethod(app, [weakSelf]() {
             const EffectInstancePtr self = weakSelf.lock();
             if (PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get())) {
@@ -2790,48 +2787,6 @@ PyroSolver::currentCheckpointIdentity() const
     }
 
     return pyroCheckpointIdentity(hash, _renderedContextKey, _renderedView);
-}
-
-void
-PyroSolver::showCheckpoints()
-{
-    const KnobButtonPtr button = _showCheckpoints.lock();
-    if (!button) {
-        return;
-    }
-    cancelBackgroundJob(button.get());
-    const PyroCheckpointSettings settings = readSettings().checkpoints;
-    const U64 identity = currentCheckpointIdentity();
-    const NodePtr thisNode = getNode();
-    const std::string title = thisNode ? thisNode->getLabel_mt_safe() : getScriptName_mt_safe();
-    if (!QCoreApplication::instance()) {
-        Notifications::info(title, pyroCheckpointListing(settings, pyroListCheckpoints(settings, identity)));
-
-        return;
-    }
-    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(button.get());
-    const EffectInstanceWPtr weakSelf = shared_from_this();
-    const KnobI* key = button.get();
-    // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
-    QThreadPool::globalInstance()->start([weakSelf, key, job, settings, identity, title]() {
-        const std::vector<PyroCheckpointFile> files = pyroListCheckpoints(settings, identity, [job]() {
-            return job->load();
-        });
-        if (job->load() || !QCoreApplication::instance()) {
-            return;
-        }
-        const std::string listing = pyroCheckpointListing(settings, files);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, title, listing]() {
-            const EffectInstancePtr self = weakSelf.lock();
-            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (!solver || job->load() || !solver->endBackgroundJob(key, job)) {
-                return;
-            }
-            const NodePtr node = solver->getNode();
-            if (node && !node->isBeingDestroyed() && node->isActivated()) {
-                Notifications::info(title, listing);
-            } }, Qt::QueuedConnection);
-    });
 }
 
 void
@@ -3277,10 +3232,16 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     series.hash = solveHash();
     series.contextKey = getCurrentRenderContextKey();
     series.view = (int)args.view;
+    bool renderedChanged = false;
     {
         std::lock_guard<std::mutex> lock(_outputMutex);
+        renderedChanged = (_renderedContextKey != series.contextKey) || (_renderedView != series.view);
         _renderedContextKey = series.contextKey;
         _renderedView = series.view;
+    }
+    // The checkpoints' identity includes the render context, so which of them are stale may change.
+    if (renderedChanged) {
+        queueCheckpointStatusRefresh();
     }
     // An edit anywhere above makes a new series; what the old one solved is of no further use. A
     // render started before the edit would forget the new one's instead.

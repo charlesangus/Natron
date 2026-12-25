@@ -222,12 +222,11 @@ TEST(PyroCheckpointFiles, AMissingFolderHasNoneOnDisk)
     ASSERT_TRUE(dir.isValid());
     PyroCheckpointSettings s = settingsIn(dir);
     s.folder = dir.path().toStdString() + "/missing";
-    EXPECT_EQ(std::string("None written yet; none on disk"), pyroCheckpointStatus(s, PyroCheckpointWritten()));
+    EXPECT_EQ(std::string("None written yet; none on disk"), pyroCheckpointStatus(s, PyroCheckpointWritten(), 1));
     EXPECT_TRUE(pyroListCheckpoints(s, 1).empty());
-    EXPECT_NE(std::string::npos, pyroCheckpointListing(s, pyroListCheckpoints(s, 1)).find("No checkpoints named pyro.v1."));
 }
 
-TEST(PyroCheckpointFiles, TheListingTellsMatchingFromStaleAndUnreadable)
+TEST(PyroCheckpointFiles, TheStatusTellsMatchingFromStaleAndUnreadable)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -257,17 +256,20 @@ TEST(PyroCheckpointFiles, TheListingTellsMatchingFromStaleAndUnreadable)
     EXPECT_EQ(PyroCheckpointFileState::eUnreadable, files[2].state);
     EXPECT_FALSE(files[2].error.empty());
 
-    const std::string listing = pyroCheckpointListing(s, files);
-    EXPECT_NE(std::string::npos, listing.find("frame 5, ")) << listing;
-    EXPECT_NE(std::string::npos, listing.find(", matching: " + pyroCheckpointPath(s, 5))) << listing;
-    EXPECT_NE(std::string::npos, listing.find(", stale: " + pyroCheckpointPath(s, 10))) << listing;
-    EXPECT_NE(std::string::npos, listing.find(", unreadable (")) << listing;
-
     PyroCheckpointWritten last;
     last.written = true;
     last.frame = 10;
     last.path = pyroCheckpointPath(s, 10);
-    EXPECT_EQ("Last written: frame 10 \u2192 " + last.path + "; 3 on disk (frames 5, 10, 15)", pyroCheckpointStatus(s, last));
+    EXPECT_EQ("Last written: frame 10 \u2192 " + last.path + "; 3 on disk (frames 5, 10, 15); stale: frame 10; unreadable: frame 15",
+              pyroCheckpointStatus(s, last, 0x11ULL));
+    EXPECT_EQ("Last written: frame 10 \u2192 " + last.path + "; 3 on disk (frames 5, 10, 15); stale: frames 5, 10; unreadable: frame 15",
+              pyroCheckpointStatus(s, last, 0x33ULL));
+
+    ASSERT_TRUE(std::filesystem::remove(pyroCheckpointPath(s, 15)));
+    EXPECT_EQ("Last written: frame 10 \u2192 " + last.path + "; 2 on disk (frames 5, 10); stale: frame 10", pyroCheckpointStatus(s, last, 0x11ULL));
+    EXPECT_EQ("Last written: frame 10 \u2192 " + last.path + "; 2 on disk (frames 5, 10), stale: the solve changed since they were written",
+              pyroCheckpointStatus(s, last, 0x33ULL));
+    EXPECT_EQ(std::string("None written yet; 2 on disk (frames 5, 10); stale: frame 5"), pyroCheckpointStatus(s, PyroCheckpointWritten(), 0x22ULL));
 }
 
 TEST(PyroCheckpointFiles, AFileStampedWithoutTilesIsListedUnreadable)
@@ -673,6 +675,12 @@ TEST_F(PyroCheckpointTest, ACheckpointOfAnotherSimulationIsIgnored)
     (void)solvedAt(node, 4.);
     EXPECT_EQ(7u, pyro->getSolvedFrameCount()) << "the checkpoint at frame 2 was resumed from";
     expectCheckpointIgnoredNote(node);
+    KnobStringPtr status = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kPyroSolverParamCheckpointStatus));
+    ASSERT_TRUE(status != NULL);
+    // The solve started over and replaced frame 2's checkpoint with its own.
+    const std::string text = statusOnceItHolds(status, "Last written: frame 4 ");
+    EXPECT_NE(std::string::npos, text.find("/pyro.v1.0004.ngeo; 2 on disk (frames 2, 4)")) << text;
+    EXPECT_EQ(std::string::npos, text.find("stale")) << text;
 }
 
 TEST_F(PyroCheckpointTest, TheStatusNamesTheLastCheckpointAndTheTrail)
@@ -707,6 +715,8 @@ TEST_F(PyroCheckpointTest, AMicrosolverEditListsEveryCheckpointStale)
     saveCheckpointsTo(node, dir, 0);
     const std::shared_ptr<PyroSolver> pyro = solver(node);
     ASSERT_TRUE(pyro != NULL);
+    KnobStringPtr status = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kPyroSolverParamCheckpointStatus));
+    ASSERT_TRUE(status != NULL);
     (void)solvedAt(node, 6.);
     PyroCheckpointSettings s = settingsIn(dir);
     s.trailLength = 0;
@@ -715,6 +725,9 @@ TEST_F(PyroCheckpointTest, AMicrosolverEditListsEveryCheckpointStale)
     for (const PyroCheckpointFile& file : before) {
         EXPECT_EQ(PyroCheckpointFileState::eMatching, file.state) << file.path << " " << file.error;
     }
+    const std::string matching = statusOnceItHolds(status, "Last written: frame 6 ");
+    EXPECT_NE(std::string::npos, matching.find("/pyro.v1.0006.ngeo; 3 on disk (frames 2, 4, 6)")) << matching;
+    EXPECT_EQ(std::string::npos, matching.find("stale")) << matching;
 
     NodePtr push = node->getInput(kForcesInput);
     ASSERT_TRUE(push != NULL);
@@ -726,11 +739,11 @@ TEST_F(PyroCheckpointTest, AMicrosolverEditListsEveryCheckpointStale)
     for (const PyroCheckpointFile& file : after) {
         EXPECT_EQ(PyroCheckpointFileState::eStale, file.state) << file.path << " " << file.error;
     }
-    const std::string listing = pyroCheckpointListing(s, after);
-    EXPECT_EQ(std::string::npos, listing.find("matching")) << listing;
+    const std::string stale = statusOnceItHolds(status, "stale");
+    EXPECT_NE(std::string::npos, stale.find("/pyro.v1.0006.ngeo; 3 on disk (frames 2, 4, 6), stale: the solve changed since they were written")) << stale;
 }
 
-TEST_F(PyroCheckpointTest, BeforeAnyRenderTheListingMatchesWhatTheSolverResumesFrom)
+TEST_F(PyroCheckpointTest, BeforeAnyRenderTheStatusMatchesWhatTheSolverResumesFrom)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -752,6 +765,9 @@ TEST_F(PyroCheckpointTest, BeforeAnyRenderTheListingMatchesWhatTheSolverResumesF
     for (const PyroCheckpointFile& file : listed) {
         EXPECT_EQ(PyroCheckpointFileState::eMatching, file.state) << file.path << " " << file.error;
     }
+    KnobStringPtr status = std::dynamic_pointer_cast<KnobString>(reopened->getKnobByName(kPyroSolverParamCheckpointStatus));
+    ASSERT_TRUE(status != NULL);
+    EXPECT_EQ(std::string("None written yet; 2 on disk (frames 2, 4)"), statusOnceItHolds(status, "None written yet; 2 on disk (frames 2, 4)"));
 
     (void)solvedAt(reopened, 5.);
     EXPECT_EQ(1u, again->getSolvedFrameCount()) << "only frame 5 should be solved";
@@ -812,7 +828,6 @@ TEST_F(PyroCheckpointTest, CheckpointKnobsLeaveTheSolveHashAlone)
         { kPyroSolverParamCheckpointTrailLength, "Checkpoint Trail Length" },
         { kPyroSolverParamCheckpointInterval, "Checkpoint Interval" },
         { kPyroSolverParamCheckpointStatus, "Checkpoint Status" },
-        { kPyroSolverParamShowCheckpoints, "Show Checkpoints" },
     };
     for (const auto& pair : labels) {
         KnobIPtr knob = node->getKnobByName(pair[0]);

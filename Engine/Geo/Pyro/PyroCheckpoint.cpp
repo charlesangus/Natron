@@ -199,25 +199,6 @@ readStamps(const std::string& path,
     return true;
 }
 
-std::string
-sizeText(std::uintmax_t bytes)
-{
-    static const char* const units[] = { "KB", "MB", "GB", "TB" };
-    if (bytes < 1024) {
-        return std::to_string(bytes) + " B";
-    }
-    double value = (double)bytes / 1024.;
-    std::size_t unit = 0;
-    while ((value >= 1024.) && (unit + 1 < sizeof(units) / sizeof(units[0]))) {
-        value /= 1024.;
-        ++unit;
-    }
-    char text[32];
-    std::snprintf(text, sizeof(text), "%.1f %s", value, units[unit]);
-
-    return text;
-}
-
 } // anonymous namespace
 
 U64
@@ -470,7 +451,9 @@ pyroListCheckpoints(const PyroCheckpointSettings& settings,
 
 std::string
 pyroCheckpointStatus(const PyroCheckpointSettings& settings,
-                     const PyroCheckpointWritten& last)
+                     const PyroCheckpointWritten& last,
+                     U64 identity,
+                     const std::function<bool()>& aborted)
 {
     std::string status;
     if (!settings.save) {
@@ -481,46 +464,46 @@ pyroCheckpointStatus(const PyroCheckpointSettings& settings,
     } else {
         status += "None written yet";
     }
-    const std::vector<int> frames = settings.folder.empty() ? std::vector<int>() : pyroCheckpointFrames(settings);
-    if (frames.empty()) {
+    const std::vector<PyroCheckpointFile> files = settings.folder.empty() ? std::vector<PyroCheckpointFile>() : pyroListCheckpoints(settings, identity, aborted);
+    if (files.empty()) {
         return status + "; none on disk";
     }
-    status += "; " + std::to_string(frames.size()) + " on disk (frames ";
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        status += (i ? ", " : "") + std::to_string(frames[i]);
-    }
-
-    return status + ")";
-}
-
-std::string
-pyroCheckpointListing(const PyroCheckpointSettings& settings,
-                      const std::vector<PyroCheckpointFile>& files)
-{
-    if (settings.folder.empty()) {
-        return "No Checkpoint Folder is set.";
-    }
-    if (files.empty()) {
-        return "No checkpoints named " + filePrefix(settings) + "<frame>" + fileSuffix() + " in " + settings.folder + ".";
-    }
-    std::string listing = "Checkpoints in " + settings.folder + ":";
+    std::vector<int> stale;
+    std::vector<int> unreadable;
     for (const PyroCheckpointFile& file : files) {
-        listing += "\nframe " + std::to_string(file.frame) + ", " + sizeText(file.bytes) + ", ";
-        switch (file.state) {
-        case PyroCheckpointFileState::eMatching:
-            listing += "matching";
-            break;
-        case PyroCheckpointFileState::eStale:
-            listing += "stale";
-            break;
-        case PyroCheckpointFileState::eUnreadable:
-            listing += "unreadable (" + file.error + ")";
-            break;
+        if (file.state == PyroCheckpointFileState::eStale) {
+            stale.push_back(file.frame);
+        } else if (file.state == PyroCheckpointFileState::eUnreadable) {
+            unreadable.push_back(file.frame);
         }
-        listing += ": " + file.path;
+    }
+    const auto frameList = [](const std::vector<int>& frames) {
+        std::string text;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            text += (i ? ", " : "") + std::to_string(frames[i]);
+        }
+
+        return text;
+    };
+    const auto framesText = [&frameList](const std::vector<int>& frames) {
+        return std::string(frames.size() == 1 ? "frame " : "frames ") + frameList(frames);
+    };
+    std::vector<int> all;
+    for (const PyroCheckpointFile& file : files) {
+        all.push_back(file.frame);
+    }
+    status += "; " + std::to_string(files.size()) + " on disk (frames " + frameList(all) + ")";
+    if (stale.size() == files.size()) {
+        return status + (files.size() == 1 ? ", stale: the solve changed since it was written" : ", stale: the solve changed since they were written");
+    }
+    if (!stale.empty()) {
+        status += "; stale: " + framesText(stale);
+    }
+    if (!unreadable.empty()) {
+        status += "; unreadable: " + framesText(unreadable);
     }
 
-    return listing;
+    return status;
 }
 
 NATRON_NAMESPACE_EXIT

@@ -1,0 +1,6 @@
+slang_add_kernel(zdefocus_fft_lines_256 Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_lines REGISTRY NatronGpu FLAGS -DFFT_N=256)
+slang_add_kernel(zdefocus_fft_lines_512 Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_lines REGISTRY NatronGpu FLAGS -DFFT_N=512)
+slang_add_kernel(zdefocus_fft_lines_1024 Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_lines REGISTRY NatronGpu FLAGS -DFFT_N=1024)
+slang_add_kernel(zdefocus_fft_split Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_split REGISTRY NatronGpu)
+slang_add_kernel(zdefocus_fft_merge Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_merge REGISTRY NatronGpu)
+slang_add_kernel(zdefocus_fft_multiply Kernels/zdefocus_fft.slang ENTRY zdefocus_fft_multiply REGISTRY NatronGpu)

@@ -297,3 +297,4 @@ Decisions (user, 2026-12-24): whole-node viewer inputs; colours fixed per name a
   - verify: Phase 488.7 gate list passes.
   - size: M
 - 2026-12-24 — UAT round 3 (user): accepted, with one last fix and no further UAT: new nodes are placed left to right, following the flow, in every port-style graph (curve networks and the other port-style network graphs), not top to bottom.
+- 2026-12-24 — Shipped: PR #763 squash-merged into feature/f32-channel-networks as 860714d232 (gate 28 green, PR CI 51694578577 green).

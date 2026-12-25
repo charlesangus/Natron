@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <initializer_list>
 #include <iterator>
@@ -63,6 +64,9 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+// A live drag cooks many times, so this reaches back a few edits, not the whole undo history.
+constexpr std::size_t kGeoUVFlattenOlderCookOutputs = 16;
+
 std::string
 trimmed(const std::string& s)
 {
@@ -1148,46 +1152,6 @@ GeoUVFlatten::findPinAtVertex(const GeoDetail& detail,
     return findPin(detail.primitiveMap().indexFromOffset(primitive), (int)(offset - range.start));
 }
 
-int
-GeoUVFlatten::addPin(GeoIndex primitive,
-                     int vertex,
-                     const GeoUV& uv)
-{
-    std::list<std::vector<std::string>> rows = pinRows();
-    const int row = addPinRow(&rows, primitive, vertex, uv);
-    if (row >= 0) {
-        writePinRows(rows);
-    }
-
-    return row;
-}
-
-bool
-GeoUVFlatten::movePin(int row,
-                      const GeoUV& uv)
-{
-    std::list<std::vector<std::string>> rows = pinRows();
-    if (!movePinRow(&rows, row, uv)) {
-        return false;
-    }
-    writePinRows(rows);
-
-    return true;
-}
-
-bool
-GeoUVFlatten::removePin(int row)
-{
-    std::list<std::vector<std::string>> rows = pinRows();
-    if ((row < 0) || (row >= (int)rows.size())) {
-        return false;
-    }
-    rows.erase(std::next(rows.begin(), row));
-    writePinRows(rows);
-
-    return true;
-}
-
 void
 GeoUVFlatten::clearPins()
 {
@@ -1321,12 +1285,29 @@ GeoUVFlatten::getUVAttributeName() const
     return knob ? trimmed(knob->getValue()) : std::string("uv");
 }
 
-GeoDetailConstPtr
-GeoUVFlatten::getCookedOutput() const
+bool
+GeoUVFlatten::arePinsEnabled() const
 {
-    std::lock_guard<std::mutex> lock(_cookMutex);
+    const KnobBoolPtr knob = _enablePins.lock();
 
-    return _cookOutput;
+    return !knob || knob->getValue();
+}
+
+std::vector<GeoDetailConstPtr>
+GeoUVFlatten::getCookedOutputs() const
+{
+    std::vector<GeoDetailConstPtr> outputs;
+    std::lock_guard<std::mutex> lock(_cookMutex);
+    if (_cookOutput) {
+        outputs.push_back(_cookOutput);
+    }
+    for (const std::weak_ptr<const GeoDetail>& weak : _olderCookOutputs) {
+        if (GeoDetailConstPtr older = weak.lock()) {
+            outputs.push_back(std::move(older));
+        }
+    }
+
+    return outputs;
 }
 
 KnobRowTablePtr
@@ -1365,7 +1346,21 @@ GeoUVFlatten::renderGeometry(const GeoRenderActionArgs& args,
     }
     {
         std::lock_guard<std::mutex> lock(_cookMutex);
-        _cookOutput = outputDetail ? *outputDetail : GeoDetailConstPtr();
+        const GeoDetailConstPtr output = outputDetail ? *outputDetail : GeoDetailConstPtr();
+        if (_cookOutput && (_cookOutput != output)) {
+            _olderCookOutputs.push_front(_cookOutput);
+        }
+        _cookOutput = output;
+        _olderCookOutputs.erase(std::remove_if(_olderCookOutputs.begin(), _olderCookOutputs.end(),
+                                               [&output](const std::weak_ptr<const GeoDetail>& weak) {
+                                                   const GeoDetailConstPtr older = weak.lock();
+
+                                                   return !older || (older == output);
+                                               }),
+                                _olderCookOutputs.end());
+        while (_olderCookOutputs.size() > kGeoUVFlattenOlderCookOutputs) {
+            _olderCookOutputs.pop_back();
+        }
     }
     std::vector<std::string> warnings;
     if (report.degenerateFaces > 0) {

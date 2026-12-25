@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2753,9 +2754,13 @@ private:
     bool refreshUVPins();
     // The row of the pin drawn under the widget pixel, or -1.
     int uvPinAtPixel(const QPointF& pos) const;
-    // Pins the vertex picked at (u, v), or picks the pin already on it; the row, or -1.
-    int pinUVVertexAt(double u, double v);
-    bool beginUVPinDrag(const QPointF& pos, int row);
+    /**
+     * Pins the vertex picked at (u, v), or picks the pin already on it; the row, or -1. A new pin
+     * is one undo step, unless @p added is given: then it is written as a live value, *added
+     * gets the table as it was, and the drag begun on it commits both as one step.
+     **/
+    int pinUVVertexAt(double u, double v, std::optional<std::string>* added = nullptr);
+    bool beginUVPinDrag(const QPointF& pos, int row, const std::string* before = nullptr);
     void dragUVPin(const QPointF& pos);
     void endUVPinDrag(bool cancel);
     bool writeUVPinDrag(bool commit);

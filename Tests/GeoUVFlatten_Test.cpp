@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -506,6 +507,43 @@ protected:
         return node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
     }
 
+    // Stores @p text in the Pins table as the viewer does; whether it changed the table.
+    static bool store(GeoUVFlatten* effect,
+                      const std::string& text)
+    {
+        KnobRowTablePtr knob = effect->getPinsKnob();
+        if (!knob || (knob->getValue() == text)) {
+            return false;
+        }
+        knob->setValue(text);
+
+        return true;
+    }
+
+    static int addPin(GeoUVFlatten* effect,
+                      GeoIndex primitive,
+                      int vertex,
+                      const GeoUV& uv)
+    {
+        int row = -2;
+        store(effect, effect->pinsTextWithPin(effect->getPinsKnob()->getValue(), primitive, vertex, uv, &row));
+
+        return row;
+    }
+
+    static bool movePin(GeoUVFlatten* effect,
+                        int row,
+                        const GeoUV& uv)
+    {
+        return store(effect, effect->pinsTextWithMove(effect->getPinsKnob()->getValue(), row, uv));
+    }
+
+    static bool removePin(GeoUVFlatten* effect,
+                          int row)
+    {
+        return store(effect, effect->pinsTextWithout(effect->getPinsKnob()->getValue(), row));
+    }
+
     GeoDetailConstPtr pull(const NodePtr& node)
     {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
@@ -570,11 +608,17 @@ TEST_F(GeoUVFlattenNodeTest, PinEditsAddMoveRemoveAndClear)
 {
     GeoUVFlatten* effect = effectOf(_flatten);
     ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(effect->getPinsKnob() != NULL);
     EXPECT_EQ(-1, effect->findPin(0, 0));
-    EXPECT_EQ(0, effect->addPin(0, 0, { 0.25, 0.5 }));
-    EXPECT_EQ(1, effect->addPin(0, 2, { 0.75, 0.125 }));
-    EXPECT_EQ(0, effect->addPin(0, 0, { 0.3, 0.6 }));
-    EXPECT_EQ(-1, effect->addPin(-1, 0, { 0., 0. }));
+    EXPECT_EQ(0, addPin(effect, 0, 0, { 0.25, 0.5 }));
+    EXPECT_EQ(1, addPin(effect, 0, 2, { 0.75, 0.125 }));
+    EXPECT_EQ(0, addPin(effect, 0, 0, { 0.3, 0.6 }));
+    const std::string twoPins = effect->getPinsKnob()->getValue();
+    int row = 7;
+    EXPECT_EQ(twoPins, effect->pinsTextWithPin(twoPins, -1, 0, { 0., 0. }, &row));
+    EXPECT_EQ(-1, row);
+    EXPECT_EQ(twoPins, effect->pinsTextWithPin(twoPins, 0, -1, { 0., 0. }, &row));
+    EXPECT_EQ(-1, row);
     std::vector<GeoUVFlattenPinSpec> pins = effect->getPins();
     ASSERT_EQ(2u, pins.size());
     EXPECT_EQ(0, pins[0].primitive);
@@ -601,16 +645,18 @@ TEST_F(GeoUVFlattenNodeTest, PinEditsAddMoveRemoveAndClear)
     ASSERT_EQ(2u, rows.size());
     rows.front()[3] = "0.4 0.6";
     knob->setTable(rows);
-    EXPECT_TRUE(effect->movePin(0, { 0.5, 0.7 }));
+    EXPECT_TRUE(movePin(effect, 0, { 0.5, 0.7 }));
     pins = effect->getPins();
     EXPECT_EQ(0.5, pins[0].uv[0]);
     EXPECT_EQ(0.7, pins[0].uv[1]);
     EXPECT_NEAR(0.6, pins[0].referenceUV[0], 1e-12);
     EXPECT_NEAR(0.7, pins[0].referenceUV[1], 1e-12);
-    EXPECT_FALSE(effect->movePin(2, { 0., 0. }));
+    EXPECT_FALSE(movePin(effect, 2, { 0., 0. }));
+    EXPECT_FALSE(movePin(effect, -1, { 0., 0. }));
 
-    EXPECT_TRUE(effect->removePin(0));
-    EXPECT_FALSE(effect->removePin(1));
+    EXPECT_TRUE(removePin(effect, 0));
+    EXPECT_FALSE(removePin(effect, 1));
+    EXPECT_FALSE(removePin(effect, -1));
     pins = effect->getPins();
     ASSERT_EQ(1u, pins.size());
     EXPECT_EQ(2, pins[0].vertex);
@@ -632,8 +678,9 @@ TEST_F(GeoUVFlattenNodeTest, PinsChangeTheCookedUVAndSurviveSaveAndLoad)
     const GeoUV freeFirst = cornerUV(*unpinned, 0, 0);
     EXPECT_GT(std::fabs(freeFirst[0] - first[0]) + std::fabs(freeFirst[1] - first[1]), 1e-3);
 
-    ASSERT_EQ(0, effect->addPin(0, 0, first));
-    ASSERT_EQ(1, effect->addPin(0, 2, second));
+    ASSERT_TRUE(effect->getPinsKnob() != NULL);
+    ASSERT_EQ(0, addPin(effect, 0, 0, first));
+    ASSERT_EQ(1, addPin(effect, 0, 2, second));
     const GeoDetailConstPtr pinned = pull(_flatten);
     ASSERT_TRUE(pinned != NULL);
     for (int k = 0; k < 2; ++k) {
@@ -681,8 +728,9 @@ TEST_F(GeoUVFlattenNodeTest, AStalePinIsDroppedWithAWarning)
     EXPECT_TRUE(persistentMessage(_flatten).empty()) << persistentMessage(_flatten);
 
     const GeoIndex missing = unpinned->primitiveMap().size();
-    ASSERT_EQ(0, effect->addPin(missing, 0, { 0.9, 0.9 }));
-    ASSERT_EQ(1, effect->addPin(0, 99, { 0.1, 0.1 }));
+    ASSERT_TRUE(effect->getPinsKnob() != NULL);
+    ASSERT_EQ(0, addPin(effect, missing, 0, { 0.9, 0.9 }));
+    ASSERT_EQ(1, addPin(effect, 0, 99, { 0.1, 0.1 }));
     const GeoDetailConstPtr out = pull(_flatten);
     ASSERT_TRUE(out != NULL);
     const std::string message = persistentMessage(_flatten);
@@ -696,4 +744,48 @@ TEST_F(GeoUVFlattenNodeTest, AStalePinIsDroppedWithAWarning)
     EXPECT_TRUE(persistentMessage(_flatten).empty()) << persistentMessage(_flatten);
     pull(_flatten);
     EXPECT_TRUE(persistentMessage(_flatten).empty()) << persistentMessage(_flatten);
+}
+
+TEST_F(GeoUVFlattenNodeTest, EnablePinsIsReadForTheViewer)
+{
+    GeoUVFlatten* effect = effectOf(_flatten);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_TRUE(effect->arePinsEnabled());
+    KnobBoolPtr enable = std::dynamic_pointer_cast<KnobBool>(_flatten->getKnobByName(kGeoUVFlattenParamEnablePins));
+    ASSERT_TRUE(enable != NULL);
+    enable->setValue(false);
+    EXPECT_FALSE(effect->arePinsEnabled());
+    enable->setValue(true);
+    EXPECT_TRUE(effect->arePinsEnabled());
+}
+
+TEST_F(GeoUVFlattenNodeTest, AResultServedAgainIsAmongTheCookedOutputs)
+{
+    GeoUVFlatten* effect = effectOf(_flatten);
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(effect->getPinsKnob() != NULL);
+    ASSERT_EQ(0, addPin(effect, 0, 0, { 0.2, 0.3 }));
+    ASSERT_EQ(1, addPin(effect, 0, 2, { 0.45, 0.6 }));
+    const std::string pinned = effect->getPinsKnob()->getValue();
+    const GeoDetailConstPtr first = pull(_flatten);
+    ASSERT_TRUE(first != NULL);
+    std::vector<GeoDetailConstPtr> cooks = effect->getCookedOutputs();
+    ASSERT_FALSE(cooks.empty());
+    EXPECT_EQ(first, cooks.front());
+
+    ASSERT_TRUE(movePin(effect, 1, { 0.7, 0.8 }));
+    const GeoDetailConstPtr moved = pull(_flatten);
+    ASSERT_TRUE(moved != NULL);
+    EXPECT_TRUE(first != moved);
+    cooks = effect->getCookedOutputs();
+    ASSERT_FALSE(cooks.empty());
+    EXPECT_EQ(moved, cooks.front());
+
+    ASSERT_TRUE(store(effect, pinned));
+    const GeoDetailConstPtr again = pull(_flatten);
+    ASSERT_TRUE(again != NULL);
+    cooks = effect->getCookedOutputs();
+    EXPECT_TRUE(std::find(cooks.begin(), cooks.end(), again) != cooks.end());
+    EXPECT_NEAR(0.2, cornerUV(*again, 0, 0)[0], 1e-6);
+    EXPECT_NEAR(0.3, cornerUV(*again, 0, 0)[1], 1e-6);
 }

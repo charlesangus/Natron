@@ -13695,8 +13695,8 @@ uvEditPicker(UVEditMesh* mesh,
     return *mesh->picker;
 }
 
-// A pin drawn: its row, the polygon and place in it the row names, that vertex's number and
-// point number, the uv the cook gave it and the uv the row asks for.
+// Keeps the cooked uv apart from the row's target, so that a pin the cook has not yet reached
+// draws a line to where it is going.
 struct UVPinMarker {
     int row = -1;
     GeoIndex primitive = -1;
@@ -15779,12 +15779,14 @@ struct SceneViewport::Implementation {
     NodeWPtr uvPinCheckedViewed;
     NodeWPtr uvPinCheckedNode;
     std::string uvPinCheckedAttribute;
-    bool uvPinShownAgrees = false;
+    GeoDetailConstPtr uvPinAgreeingDetail;
     int uvPinSelected = -1;
     int uvPinDrag = -1;
     bool uvPinDragChanged = false;
     bool uvPinWriteOwed = false;
     std::string uvPinBaseText;
+    std::string uvPinStartText;
+    bool uvPinAdded = false;
     QPointF uvPinPressPos;
     std::array<double, 2> uvPinStart { 0., 0. };
     std::array<double, 2> uvPinTarget { 0., 0. };
@@ -26631,7 +26633,8 @@ SceneViewport::event(QEvent* e)
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
             || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
-            || (_imp->uvMode && !_imp->uvPinNode.expired() && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()))
+            || (_imp->uvMode && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()) && (_imp->uvPinDrag < 0) && refreshUVPins()
+                && ((uvPinAtPixel(QPointF(mapFromGlobal(QCursor::pos()))) >= 0) || (_imp->uvPinSelected >= 0)))
             || (_imp->uvMode && !_imp->uvEditNode.expired()
                 && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0)
                     || matchesKeyBinding(kShortcutIDActionViewer3DUVPickVertices, k->modifiers(), k->key())
@@ -28305,12 +28308,13 @@ SceneViewport::uvMousePress(QMouseEvent* e)
         }
     } else if ((e->button() == Qt::LeftButton) && (_imp->uvPinDrag < 0) && refreshUVPins()) {
         int row = uvPinAtPixel(e->position());
+        std::optional<std::string> before;
         if (row < 0) {
             const SceneUVView& view = _imp->uvView;
             const double scale = std::max(1e-12, view.getPixelsPerUnit());
-            row = pinUVVertexAt(view.getCentreU() + (e->position().x() - width() * 0.5) / scale, view.getCentreV() - (e->position().y() - height() * 0.5) / scale);
+            row = pinUVVertexAt(view.getCentreU() + (e->position().x() - width() * 0.5) / scale, view.getCentreV() - (e->position().y() - height() * 0.5) / scale, &before);
         }
-        if ((row < 0) || !beginUVPinDrag(e->position(), row)) {
+        if ((row < 0) || !beginUVPinDrag(e->position(), row, before ? &*before : nullptr)) {
             if (_imp->uvPinSelected >= 0) {
                 _imp->uvPinSelected = -1;
                 publishUVPinState();
@@ -29112,27 +29116,37 @@ SceneViewport::refreshUVPins()
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
     const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
     GeoDetailConstPtr detail;
-    if (effect && shown) {
+    // With Enable Pins off the cook ignores the table, so a pin placed or dragged would do nothing.
+    if (effect && shown && effect->arePinsEnabled()) {
         const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
         if (viewed == node) {
             detail = shown;
         } else if (viewed) {
-            // The pins are drawn on the flatten's own last cook, and only while the view below
-            // shows that cook's uvs unchanged, so that a pin sits on the corner seen.
-            const GeoDetailConstPtr cooked = effect->getCookedOutput();
+            // The pins are drawn on one of the flatten's recent cooks, and only while the view
+            // below shows that cook's uvs unchanged, so that a pin sits on the corner seen. An
+            // older cook counts too, as the cache serves one again after an undo.
+            const std::vector<GeoDetailConstPtr> cooks = effect->getCookedOutputs();
+            const GeoDetailConstPtr newest = cooks.empty() ? GeoDetailConstPtr() : cooks.front();
             const std::string attribute = effect->getUVAttributeName();
-            if (cooked && ((cooked != _imp->uvPinCheckedDetail) || (shown != _imp->uvPinShownDetail) || (viewed != _imp->uvPinCheckedViewed.lock()) || (node != _imp->uvPinCheckedNode.lock()) || (attribute != _imp->uvPinCheckedAttribute))) {
-                _imp->uvPinCheckedDetail = cooked;
+            if (newest && ((newest != _imp->uvPinCheckedDetail) || (shown != _imp->uvPinShownDetail) || (viewed != _imp->uvPinCheckedViewed.lock()) || (node != _imp->uvPinCheckedNode.lock()) || (attribute != _imp->uvPinCheckedAttribute))) {
+                _imp->uvPinCheckedDetail = newest;
                 _imp->uvPinShownDetail = shown;
                 _imp->uvPinCheckedViewed = viewed;
                 _imp->uvPinCheckedNode = node;
                 _imp->uvPinCheckedAttribute = attribute;
-                _imp->uvPinShownAgrees = viewed->hashDependsOn(node.get(), nullptr, 0)
-                    && (GeoUVEdit::topologyFingerprint(*cooked) == GeoUVEdit::topologyFingerprint(*shown))
-                    && uvAttributesAgree(*cooked, *shown, attribute);
+                _imp->uvPinAgreeingDetail.reset();
+                if (viewed->hashDependsOn(node.get(), nullptr, 0)) {
+                    const std::uint64_t shownTopology = GeoUVEdit::topologyFingerprint(*shown);
+                    for (const GeoDetailConstPtr& cooked : cooks) {
+                        if ((GeoUVEdit::topologyFingerprint(*cooked) == shownTopology) && uvAttributesAgree(*cooked, *shown, attribute)) {
+                            _imp->uvPinAgreeingDetail = cooked;
+                            break;
+                        }
+                    }
+                }
             }
-            if (cooked && _imp->uvPinShownAgrees) {
-                detail = cooked;
+            if (newest && _imp->uvPinAgreeingDetail) {
+                detail = _imp->uvPinAgreeingDetail;
             } else if ((_imp->uvPinDrag >= 0) && _imp->uvPinMesh && (node == _imp->uvPinNode.lock())) {
                 // A drag writes pins ahead of the cooks; it carries on over the last cook that
                 // agreed, as it does over the shown one when the flatten itself is viewed.
@@ -29202,7 +29216,8 @@ SceneViewport::uvPinAtPixel(const QPointF& pos) const
 
 int
 SceneViewport::pinUVVertexAt(double u,
-                             double v)
+                             double v,
+                             std::optional<std::string>* added)
 {
     if (!refreshUVPins()) {
         return -1;
@@ -29244,7 +29259,10 @@ SceneViewport::pinUVVertexAt(double u,
     if (row < 0) {
         return -1;
     }
-    if (text != old) {
+    if (added && (text != old)) {
+        *added = old;
+        knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+    } else if (text != old) {
         applySceneStringEdit(node, knob, old, text, _imp->undoHistory.data(), tr("Pin a vertex of %1").arg(QString::fromUtf8(node->getLabel().c_str())));
     }
     refreshUVPins();
@@ -29254,7 +29272,8 @@ SceneViewport::pinUVVertexAt(double u,
 
 bool
 SceneViewport::beginUVPinDrag(const QPointF& pos,
-                              int row)
+                              int row,
+                              const std::string* before)
 {
     const NodePtr node = _imp->uvPinNode.lock();
     GeoUVFlatten* effect = node ? dynamic_cast<GeoUVFlatten*>(node->getEffectInstance().get()) : nullptr;
@@ -29267,7 +29286,9 @@ SceneViewport::beginUVPinDrag(const QPointF& pos,
     _imp->uvPinDrag = row;
     _imp->uvPinDragChanged = false;
     _imp->uvPinWriteOwed = false;
-    _imp->uvPinBaseText = knob->getValue();
+    _imp->uvPinStartText = knob->getValue();
+    _imp->uvPinBaseText = before ? *before : _imp->uvPinStartText;
+    _imp->uvPinAdded = (_imp->uvPinBaseText != _imp->uvPinStartText);
     _imp->uvPinPressPos = pos;
     _imp->uvPinStart = { pins[std::size_t(row)].uv[0], pins[std::size_t(row)].uv[1] };
     _imp->uvPinTarget = _imp->uvPinStart;
@@ -29306,12 +29327,15 @@ SceneViewport::endUVPinDrag(bool cancel)
     _imp->componentWriteTimer->stop();
     if (cancel) {
         _imp->uvPinDragChanged = false;
+        _imp->uvPinStartText = _imp->uvPinBaseText;
     }
     // Also when nothing changed, as Escape does, to take back what the drag wrote.
     writeUVPinDrag(true);
     _imp->uvPinDrag = -1;
     _imp->uvPinWriteOwed = false;
+    _imp->uvPinAdded = false;
     _imp->uvPinBaseText.clear();
+    _imp->uvPinStartText.clear();
     publishUVPinState();
     update();
 }
@@ -29325,8 +29349,8 @@ SceneViewport::writeUVPinDrag(bool commit)
     if (!knob || (_imp->uvPinDrag < 0)) {
         return false;
     }
-    const std::string text = _imp->uvPinDragChanged ? effect->pinsTextWithMove(_imp->uvPinBaseText, _imp->uvPinDrag, GeoUV { _imp->uvPinTarget[0], _imp->uvPinTarget[1] })
-                                                    : _imp->uvPinBaseText;
+    const std::string text = _imp->uvPinDragChanged ? effect->pinsTextWithMove(_imp->uvPinStartText, _imp->uvPinDrag, GeoUV { _imp->uvPinTarget[0], _imp->uvPinTarget[1] })
+                                                    : _imp->uvPinStartText;
     if (!commit || (text == _imp->uvPinBaseText)) {
         if (knob->getValue() != text) {
             knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
@@ -29335,7 +29359,7 @@ SceneViewport::writeUVPinDrag(bool commit)
         return false;
     }
     applySceneStringEdit(node, knob, _imp->uvPinBaseText, text, _imp->undoHistory.data(),
-                         tr("Move a pin of %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+                         (_imp->uvPinAdded ? tr("Pin a vertex of %1") : tr("Move a pin of %1")).arg(QString::fromUtf8(node->getLabel().c_str())));
 
     return true;
 }

@@ -12,6 +12,9 @@ uvPinVertexUVs(). Checks:
     position, the other pin stays put and the other vertices moved;
   - Edit > Undo takes back the drag and the uvs return to those from before it;
   - Delete with the pointer on a pin removes that pin only;
+  - a press on an unpinned vertex and a drag pin it and move it, and one undo takes back both;
+    Escape during such a drag takes back the new pin too;
+  - with Enable Pins off the view edits and draws no pins, and a click on a vertex adds none;
   - in the 3D view the remaining pin is drawn as a marker on the mesh.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m737-uv-pins-*.png) and results.txt go
@@ -360,6 +363,53 @@ try:
         check(ok, "Delete removes one pin (%r)" % (pins(),))
         left = pins()
         check(len(left) == 1 and int(left[0][3]) == int(pin_a[3]), "the pin left is the first one (%r)" % (left,))
+
+        section("Press and drag a new pin")
+        one_pin_text = pins_text()
+        anchor = pins()[0]
+        candidates = [(n, uv) for n, uv in enumerate(vertex_uvs()) if uv is not None and n != int(anchor[3])]
+        require(candidates, "an unpinned vertex has a uv")
+        fresh = max(candidates, key=lambda e: math.hypot(e[1][0] - anchor[4], e[1][1] - anchor[5]))
+        fresh_at = to_pixel(*fresh[1])
+        fresh_offset = to_pixel(fresh[1][0] + DRAG_UV[0], fresh[1][1] + DRAG_UV[1]) - fresh_at
+        fresh_path = [fresh_at + fresh_offset * (float(i) / DRAG_STEPS) for i in range(DRAG_STEPS + 1)]
+        drag_path(fresh_path)
+        ok = yield ("until", lambda: len(pins()) == 2 and idle(), POLL_TIMEOUT_S)
+        check(ok, "a press on an unpinned vertex and a drag pin it (%r)" % (pins(),))
+        added = [p for p in pins() if int(p[3]) != int(anchor[3])]
+        check(len(added) == 1 and abs(added[0][6] - fresh[1][0] - DRAG_UV[0]) < DROP_TOLERANCE
+              and abs(added[0][7] - fresh[1][1] - DRAG_UV[1]) < DROP_TOLERANCE,
+              "the new pin's target is where the drag ended (%r from %r)" % (added, fresh[1]))
+        check(edit_undo(), "Edit > Undo is available after the press and drag")
+        ok = yield ("until", lambda: pins_text() == one_pin_text and idle(), POLL_TIMEOUT_S)
+        check(ok, "one undo takes back both the new pin and its move (%r)" % (pins_text(),))
+
+        section("Escape")
+        mouse(QEvent.MouseButtonPress, fresh_path[0], Qt.LeftButton, Qt.LeftButton)
+        QApplication.processEvents()
+        for p in fresh_path[1:]:
+            mouse(QEvent.MouseMove, p, Qt.NoButton, Qt.LeftButton)
+            QApplication.processEvents()
+        check(pins_text() != one_pin_text, "the press on an unpinned vertex wrote a pin")
+        key(Qt.Key_Escape)
+        mouse(QEvent.MouseButtonRelease, fresh_path[-1], Qt.LeftButton, Qt.NoButton)
+        QApplication.processEvents()
+        ok = yield ("until", lambda: pins_text() == one_pin_text and idle(), POLL_TIMEOUT_S)
+        check(ok, "Escape takes back the new pin as well as its move (%r)" % (pins_text(),))
+        check(len(pins()) == 1, "one pin is left after Escape (%r)" % (pins(),))
+
+        section("Enable Pins off")
+        enable_pins = param(flatten, "enablePins")
+        enable_pins.setValue(False)
+        ok = yield ("until", lambda: prop("natronSceneUVPinNode") == "" and idle(), POLL_TIMEOUT_S)
+        check(ok, "with Enable Pins off the view edits no pins (%r)" % (prop("natronSceneUVPinNode"),))
+        check(not pins(), "with Enable Pins off no pin is drawn (%r)" % (pins(),))
+        click(fresh_at)
+        yield settle()
+        check(pins_text() == one_pin_text, "a click on a vertex with Enable Pins off adds no pin (%r)" % (pins_text(),))
+        enable_pins.setValue(True)
+        ok = yield ("until", lambda: prop("natronSceneUVPinNode") == flatten.getScriptName() and len(pins()) == 1 and idle(), POLL_TIMEOUT_S)
+        check(ok, "turning Enable Pins back on shows the pin again (%r)" % (pins(),))
 
         section("3D markers")
         pick_view("Free Camera")

@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <deque>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -220,26 +222,6 @@ public:
     int findPinAtVertex(const GeoDetail& detail,
                         GeoIndex vertex) const;
 
-    /**
-     * @brief Pins vertex @p vertex of polygon number @p primitive at @p uv as one undoable edit,
-     * returning its row. A vertex already pinned has its pin moved, as by movePin(), instead of
-     * gaining a second row. -1, storing nothing, for a negative number. Main thread.
-     **/
-    int addPin(GeoIndex primitive,
-               int vertex,
-               const GeoUV& uv);
-
-    /**
-     * @brief Moves the pin of row @p row to @p uv as one undoable edit. A Reference UV moves by the
-     * same offset, so a lone pin's island keeps its turn and scale. False for no such row. Main
-     * thread.
-     **/
-    bool movePin(int row,
-                 const GeoUV& uv);
-
-    // Removes row @p row as one undoable edit; false for no such row. Main thread.
-    bool removePin(int row);
-
     // Removes every pin as one undoable edit. Main thread.
     void clearPins();
 
@@ -247,9 +229,12 @@ public:
     KnobRowTablePtr getPinsKnob() const;
 
     /**
-     * @brief What addPin(), movePin() and removePin() would make of @p text, a value of the Pins
-     * table, without storing it, for a view that writes the table itself. @p text comes back
-     * unchanged when the edit does nothing. *row, when given, is the row pinned, or -1.
+     * @brief @p text, a value of the Pins table, with one pin added, moved or removed, without
+     * storing it: the view stores the result itself, so that a gesture is one undo step. @p text
+     * comes back unchanged when the edit does nothing. pinsTextWithPin() moves the pin of a vertex
+     * already pinned rather than adding a second row, and does nothing for a negative number;
+     * *row, when given, is the row pinned, or -1. pinsTextWithMove() moves a Reference UV by the
+     * same offset, so a lone pin's island keeps its turn and scale.
      **/
     std::string pinsTextWithPin(const std::string& text,
                                 GeoIndex primitive,
@@ -262,14 +247,16 @@ public:
     std::string pinsTextWithout(const std::string& text,
                                 int row) const;
 
-    // The name UV Attribute holds, trimmed.
     std::string getUVAttributeName() const;
 
+    bool arePinsEnabled() const;
+
     /**
-     * @brief The detail the last cook output, or null before one. A cook the cache answers does
-     * not run, so this can be an older output.
+     * @brief The details recent cooks output that are still alive, newest first; empty before a
+     * cook. A cook the cache answers does not run, so the result shown may be any of them, or none
+     * once the cache has dropped it.
      **/
-    GeoDetailConstPtr getCookedOutput() const;
+    std::vector<GeoDetailConstPtr> getCookedOutputs() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -328,6 +315,8 @@ private:
     KnobDoubleWPtr _size;
     mutable std::mutex _cookMutex;
     GeoDetailConstPtr _cookOutput;
+    // Weak, so that only the cache decides how long an older output lives.
+    std::deque<std::weak_ptr<const GeoDetail>> _olderCookOutputs;
 };
 
 NATRON_NAMESPACE_EXIT

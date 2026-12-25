@@ -62,6 +62,8 @@ Code and references (2026-12-05):
 **Verification gate:** CI green. Release gate green with `--gui` running `Tests/gui/m788_modify_point_instances.py`. The audit table is in the PR body. A screenshot is collected for F50 - Set Dressing Tools' UAT.
 
 ## Decisions
+
+- 2026-12-25 — Viewer screenshot m788-viewer-modified-instances.png approved (user). Final PR CI on #818.
 - 2026-12-05 — Reopens M576 - Point Instance Extract And Prune's "Modify Point Instances: not chosen" (user, grill).
 - 2026-12-05 — All four Modify Using modes: recorded handle edits (Internal SOP), external geometry, uniform values, wrangle snippet (user, grill).
 - 2026-12-24 — T1-T3 landed in 65c568213d on milestone/m788-modify-point-instances (unbuilt; first gate after T4). The edit core lives at Engine/Nodes/Scene/PointInstanceEdit.{h,cpp}, not Engine/Scene/. Modify Using defaults to Recorded Edits (the reference's first option), which is a no-op until T4's table.

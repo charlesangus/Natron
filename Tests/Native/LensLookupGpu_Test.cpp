@@ -957,7 +957,7 @@ checkBuild(const LensTable& table,
                 touched += std::isnan(lookups[k * kLookupFloats + i]) ? 0 : 1;
             }
             if (touched) {
-                ADD_FAILURE() << where << ": unmarked, but " << touched << " of its slot's and lookup's floats were written";
+                ADD_FAILURE() << where.str() << ": unmarked, but " << touched << " of its slot's and lookup's floats were written";
                 ++failures;
             }
             continue;
@@ -966,7 +966,7 @@ checkBuild(const LensTable& table,
         if (hosts[k]) {
             ++hostCount;
             if (slot[0] != -1.f) {
-                ADD_FAILURE() << where << ": left to the host, but drawn with halo " << slot[0];
+                ADD_FAILURE() << where.str() << ": left to the host, but drawn with halo " << slot[0];
                 ++failures;
             }
             continue;

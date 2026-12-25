@@ -264,6 +264,10 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
   **refs:** M788
   **body:** Tests/gui/m788_modify_point_instances.py "the handle stands at the picked instances' centre" (gate 7, run 51752187309) read the transform frame before the viewer repainted after the third pick: `natronSceneTransformFrame` is published only from paintGL while `natronSceneSelection` updates on click, so the wait on "translate handle present" passed on the stale two-pick frame (0, 1.25, 0). Fixed in the script (96e650b693) by waiting for the frame origin to reach the expected centre. Other GUI scripts that read viewer handle/frame properties right after a selection change may have the same race.
 
+- **type:** flake
+  **refs:** M487
+  **body:** M487 gate 6 (run 51760580465, milestone/m487-curve-export at 9642e7d7f0), two failures in code M487 doesn't touch: (1) GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed and stayed failed on rerun — Tests/GeoDisplayMarkers_Test.cpp:1200 `reads.load() >= 50`, actual 15 (a load-dependent read-count threshold on a shared runner); (2) LiveTextureUdimTest failed once and passed on retry.
+
 
 ## Applied
 

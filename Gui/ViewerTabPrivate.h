@@ -134,6 +134,8 @@ struct ViewerTabPrivate
     SceneToolBar* sceneToolBar;
     SceneDisplayBar* sceneDisplayBar;
     SceneTopBar* sceneTopBar;
+    // The side bars were shown and their room has not been asked for yet.
+    bool sceneBarsRoomPending;
     // The top bar's progressive render controls, kept here for the slots that read them.
     SpinBox* maxSamplesBox;
     Button* refinementPausedButton;

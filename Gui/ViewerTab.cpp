@@ -2432,6 +2432,9 @@ ViewerTab::refreshSceneRenderRow()
         // paints it, comes before any repaint asked for after this (SceneViewport::setRendererId()).
         _imp->mainLayout->activate();
         _imp->viewerLayout->activate();
+        if (showTool || showDisplay) {
+            requestRoomForSceneBars();
+        }
     }
 }
 

@@ -68,6 +68,7 @@ ViewerTabPrivate::ViewerTabPrivate(ViewerTab* publicInterface,
     , sceneToolBar(NULL)
     , sceneDisplayBar(NULL)
     , sceneTopBar(NULL)
+    , sceneBarsRoomPending(false)
     , maxSamplesBox(NULL)
     , refinementPausedButton(NULL)
     , renderEverythingButton(NULL)

@@ -25,6 +25,7 @@
 
 #include "Splitter.h"
 
+#include <algorithm>
 #include <cassert>
 #include <stdexcept>
 
@@ -33,16 +34,24 @@ NATRON_NAMESPACE_ENTER
 Splitter::Splitter(QWidget* parent)
     : QSplitter(parent)
     , _lock()
+    , _sizesKept(false)
 {
     setMouseTracking(true);
+    QObject::connect(this, &QSplitter::splitterMoved, this, [this](int, int) {
+        _sizesKept = true;
+    });
 }
 
 Splitter::Splitter(Qt::Orientation orientation,
-                   QWidget * parent)
+                   QWidget* parent)
     : QSplitter(orientation, parent)
     , _lock()
+    , _sizesKept(false)
 {
     setMouseTracking(true);
+    QObject::connect(this, &QSplitter::splitterMoved, this, [this](int, int) {
+        _sizesKept = true;
+    });
 }
 
 void
@@ -81,6 +90,7 @@ Splitter::restoreNatron(const QString & serialization)
         s[0] = s[1] = mean;
     }
     setSizes(s);
+    _sizesKept = true;
 }
 
 QByteArray
@@ -140,6 +150,46 @@ Splitter::getChildren_mt_safe(std::list<QWidget*> & children) const
 
     for (int i = 0; i < count(); ++i) {
         children.push_back( widget(i) );
+    }
+}
+
+void
+Splitter::offerRoom(QWidget* child,
+                    int extra)
+{
+    QMutexLocker l(&_lock);
+
+    if (_sizesKept) {
+        return;
+    }
+    _sizesKept = true;
+    const int index = indexOf(child);
+    if ((index < 0) || (extra <= 0)) {
+        return;
+    }
+    QList<int> s = sizes();
+    const bool vertical = orientation() == Qt::Vertical;
+    int given = 0;
+    // Nearest neighbours give first, so the widgets far from child keep their sizes when they can.
+    for (int distance = 1; (given < extra) && (distance < s.size()); ++distance) {
+        for (int other = index - distance; other <= index + distance; other += 2 * distance) {
+            if ((other < 0) || (other >= s.size()) || (given >= extra)) {
+                continue;
+            }
+            QWidget* w = widget(other);
+            if (!w || w->isHidden() || (s[other] <= 0)) {
+                continue;
+            }
+            const QSize minimum = w->minimumSizeHint().expandedTo(w->minimumSize());
+            const int spare = s[other] - (vertical ? minimum.height() : minimum.width());
+            const int taken = std::min(std::max(0, spare), extra - given);
+            s[other] -= taken;
+            given += taken;
+        }
+    }
+    if (given > 0) {
+        s[index] += given;
+        setSizes(s);
     }
 }
 

@@ -63,8 +63,11 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGui.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/RenderStatsDialog.h"
+#include "Gui/SceneDisplayBar.h"
+#include "Gui/SceneToolBar.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
+#include "Gui/Splitter.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/TimeLineGui.h"
@@ -1333,8 +1336,51 @@ ViewerTab::event(QEvent* e)
     if ((e->type() == QEvent::ShortcutOverride) && claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
+    // Bars shown while the tab was hidden, or a tab moved into a new layout's pane, get their
+    // room once the tab is on screen.
+    if ((e->type() == QEvent::Show) && _imp->sceneToolBar && _imp->sceneDisplayBar
+        && (_imp->sceneToolBar->isVisibleTo(this) || _imp->sceneDisplayBar->isVisibleTo(this))) {
+        requestRoomForSceneBars();
+    }
 
     return QWidget::event(e);
+}
+
+void
+ViewerTab::requestRoomForSceneBars()
+{
+    _imp->sceneBarsRoomPending = true;
+    QTimer::singleShot(0, this, [this]() {
+        makeRoomForSceneBars();
+    });
+}
+
+void
+ViewerTab::makeRoomForSceneBars()
+{
+    if (!_imp->sceneBarsRoomPending || !isVisible() || (height() <= 0)) {
+        return;
+    }
+    _imp->sceneBarsRoomPending = false;
+    int missing = 0;
+    const QWidget* bars[] = { _imp->sceneToolBar, _imp->sceneDisplayBar };
+    for (const QWidget* bar : bars) {
+        if (bar && bar->isVisibleTo(this)) {
+            missing = std::max(missing, bar->sizeHint().height() - bar->height());
+        }
+    }
+    QWidget* child = this;
+    QWidget* parent = parentWidget();
+    while (parent) {
+        Splitter* splitter = dynamic_cast<Splitter*>(parent);
+        if (splitter && (splitter->orientation() == Qt::Vertical)) {
+            splitter->offerRoom(child, missing);
+
+            return;
+        }
+        child = parent;
+        parent = parent->parentWidget();
+    }
 }
 
 bool

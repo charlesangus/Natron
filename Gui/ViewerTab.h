@@ -716,6 +716,13 @@ private:
     void extendSceneContextMenu(QMenu* menu);
     // Builds the 3D view and its tools, hidden, unless they exist.
     void createSceneViewport();
+    /**
+     * @brief Once the layout has run, asks the nearest vertical splitter holding this tab for the
+     * height the shown side bars need to list every button, so a pane the user never sized opens
+     * with them unfolded. Waits for the tab to be shown if it is not.
+     **/
+    void requestRoomForSceneBars();
+    void makeRoomForSceneBars();
 
     // Shows the viewer node's knobs in the widgets and in the GL viewer, with no widget signal.
     void refreshFromViewerKnob(const std::string& name);

@@ -2,8 +2,9 @@
 
 The script checks:
   - at the default layout the properties pane takes about 35% of the window width and the viewer and node graph
-    panes about half of their column each; the properties bin, node graph and viewer each fill their pane below
-    its header; the exact sizes are reported as NOTE lines (screenshot m871_panels_default);
+    panes half of their column each, as no 3D side bars show to grow the viewer pane; the properties bin, node
+    graph and viewer each fill their pane below its header; the exact sizes are reported as NOTE lines
+    (screenshot m871_panels_default);
   - no pane header shows tab scroll buttons at the default layout;
   - a Roto node's settings, opened in the properties bin, show the layer tree at least ROTO_TREE_HEIGHT px high and
     as tall as its preferred height;
@@ -31,7 +32,7 @@ GROWN_HEIGHT = 360
 TOLERANCE = 2
 ROTO_TREE_HEIGHT = 350
 PROPERTIES_RATIO = (0.30, 0.40)
-HALF_RATIO = (0.45, 0.55)
+HALF_RATIO = (0.49, 0.51)
 
 PANELS = (
     ("properties", "#propertiesBinWrapper"),

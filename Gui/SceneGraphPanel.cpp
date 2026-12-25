@@ -100,6 +100,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneGraphUnfolder.h"
 #include "Gui/SceneNodeStageSource.h"
@@ -2403,7 +2404,8 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     , _imp(new Implementation(this, gui))
 {
     setObjectName(QString::fromUtf8("sceneGraph"));
-    QVBoxLayout* layout = new QVBoxLayout(this);
+    // Its rows, toolbar and both views stack taller than a short pane, so they scroll there.
+    QVBoxLayout* layout = new QVBoxLayout(makeScrollingPanelBody(this));
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
 

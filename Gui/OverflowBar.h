@@ -187,6 +187,15 @@ private:
     QWidget* _content;
 };
 
+/**
+ * @brief Fills panel with a frameless, resizable scroll area and returns the widget the panel's
+ * content goes in, to be given its own layout by the caller. While the panel is at least as large
+ * as the content's minimum, the content fills it as it would without the scroll area; below that
+ * the content scrolls, so the panel's minimum size is the scroll area's. The scroll area leaves
+ * key presses to the panel, so shortcuts the panel handles still reach it.
+ **/
+QWidget* makeScrollingPanelBody(QWidget* panel);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Gui_OverflowBar_h

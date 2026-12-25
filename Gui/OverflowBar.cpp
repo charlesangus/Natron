@@ -32,10 +32,13 @@
 #include <QtCore/QMargins>
 #include <QtCore/QRect>
 #include <QtGui/QAction>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QResizeEvent>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QScrollArea>
 #include <QtWidgets/QToolButton>
+#include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QWidgetAction>
 
 #include "Engine/AppManager.h"
@@ -643,6 +646,42 @@ ClippingRow::placeContent()
 {
     const QSize minimum = _content->minimumSizeHint();
     _content->setGeometry(0, 0, std::max(width(), minimum.width()), std::max(height(), minimum.height()));
+}
+
+namespace {
+class PanelScrollArea : public QScrollArea {
+public:
+    explicit PanelScrollArea(QWidget* parent)
+        : QScrollArea(parent)
+    {
+    }
+
+protected:
+    // QAbstractScrollArea takes the arrow and page keys a child leaves, which would keep them from
+    // the panel's own shortcut handling.
+    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL
+    {
+        e->ignore();
+    }
+};
+}
+
+QWidget*
+makeScrollingPanelBody(QWidget* panel)
+{
+    QVBoxLayout* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    PanelScrollArea* scroll = new PanelScrollArea(panel);
+    scroll->setObjectName(QString::fromUtf8("panelScrollArea"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    QWidget* body = new QWidget(scroll);
+    body->setObjectName(QString::fromUtf8("panelBody"));
+    scroll->setWidget(body);
+    layout->addWidget(scroll);
+
+    return body;
 }
 
 NATRON_NAMESPACE_EXIT

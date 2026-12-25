@@ -58,18 +58,18 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 #include "Engine/Utils.h" // convertFromPlainText
 
+#include "Gui/Button.h"
 #include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/Label.h"
-#include "Gui/ProgressTaskInfo.h"
-#include "Gui/GuiAppInstance.h"
-#include "Gui/Button.h"
-#include "Gui/Menu.h"
 #include "Gui/LogWindow.h"
+#include "Gui/Menu.h"
 #include "Gui/NodeGui.h"
+#include "Gui/OverflowBar.h"
+#include "Gui/ProgressTaskInfo.h"
 #include "Gui/TableModelView.h"
-
 
 #define COL_TIME_REMAINING 4
 #define COL_LAST 7
@@ -155,8 +155,9 @@ ProgressPanel::ProgressPanel(Gui* gui)
     _imp->mainLayout = new QVBoxLayout(this);
     _imp->mainLayout->setContentsMargins(0, 0, 0, 0);
     _imp->mainLayout->setSpacing(0);
-    _imp->headerContainer = new QWidget(this);
-    _imp->headerLayout = new QHBoxLayout(_imp->headerContainer);
+    ClippingRow* headerRow = new ClippingRow(this);
+    _imp->headerContainer = headerRow;
+    _imp->headerLayout = new QHBoxLayout(headerRow->content());
     _imp->headerLayout->setSpacing(0);
     // _imp->headerLayout->setContentsMargins(0, 0, 0, 0);
     _imp->mainLayout->addWidget(_imp->headerContainer);

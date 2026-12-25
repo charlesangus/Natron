@@ -56,6 +56,7 @@
 #ifdef NATRON_HAVE_GPU
 #include "Native/NativeGpuParity.h"
 
+#include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
 
@@ -832,12 +833,13 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
     sharpen.filter = params;
 
     // Filters with an abort check that stops at check limit + 1 (never when limit is negative).
-    // busy gets, per check, whether device buffers were live then; stoppedOnGpu whether they were
-    // when it stopped.
+    // busy gets, per check, whether device buffers were live then; fired whether the run reached
+    // check limit + 1, and stoppedOnGpu whether device buffers were live when it stopped.
     const auto run = [&](const VolumeSharpenParams* sharpening,
                          int limit,
                          VDBNotes* notes,
                          std::vector<char>* busy,
+                         bool* fired,
                          bool* stoppedOnGpu,
                          std::string* error,
                          GeoDetail* out) -> bool {
@@ -851,7 +853,10 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
                 busy->push_back(live ? 1 : 0);
             }
             if ((limit >= 0) && (++calls > limit)) {
-                *stoppedOnGpu = live;
+                if (!*fired) {
+                    *stoppedOnGpu = live;
+                }
+                *fired = true;
 
                 return true;
             }
@@ -862,6 +867,11 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
         const bool ok = sharpening ? VolumeSharpen::apply(b, *sharpening, nullptr, notes, error, exec)
                                    : VolumeBlur::apply(b, params, nullptr, notes, error, exec);
         *out = b.finish();
+        if (!ok) {
+            // A stop while waiting on a submit leaves that command buffer running, and what it uses goes back to
+            // the pool only once it has finished and been reaped.
+            runtime.device().finishRetiring();
+        }
         EXPECT_EQ(liveBefore, runtime.pool().stats().liveBytes) << "device buffers left behind, limit " << limit;
 
         return ok;
@@ -874,10 +884,11 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
         // note, both grids went to the GPU.
         std::vector<char> busy;
         VDBNotes notes;
+        bool unusedFired = false;
         bool unused = false;
         std::string error;
         GeoDetail out;
-        ASSERT_TRUE(run(mode, -1, &notes, &busy, &unused, &error, &out)) << label << ": " << error;
+        ASSERT_TRUE(run(mode, -1, &notes, &busy, &unusedFired, &unused, &error, &out)) << label << ": " << error;
         EXPECT_TRUE(notes.warnings.empty()) << label << ": " << (notes.warnings.empty() ? std::string() : notes.warnings.front());
         EXPECT_TRUE(notes.info.empty()) << label << ": " << (notes.info.empty() ? std::string() : notes.info.front());
         EXPECT_NE(findVDB(out, "density"), density) << label;
@@ -890,7 +901,8 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
             }
         }
         ASSERT_FALSE(onGpu.empty()) << label << ": no abort check came while the GPU held a grid";
-        // Waiting on a submit polls an unknown number of times, so only a spread of them is tried.
+        // Waiting on a submit polls an unknown number of times, so only a spread of them is tried, and a run
+        // that polls fewer times than the one above may finish before its limit.
         std::vector<int> limits;
         const std::size_t step = std::max<std::size_t>(1, onGpu.size() / 32);
         for (std::size_t i = 0; i < onGpu.size(); i += step) {
@@ -901,10 +913,16 @@ TEST(VolumeFilterNodesTest, GpuAbortReplacesNothing)
 
         int stoppedOnGpuCount = 0;
         for (int limit : limits) {
+            bool fired = false;
             bool stoppedOnGpu = false;
             std::string abortError;
             GeoDetail aborted;
-            EXPECT_FALSE(run(mode, limit, nullptr, nullptr, &stoppedOnGpu, &abortError, &aborted)) << label << " " << limit;
+            const bool ok = run(mode, limit, nullptr, nullptr, &fired, &stoppedOnGpu, &abortError, &aborted);
+            if (!fired) {
+                EXPECT_TRUE(ok) << label << " " << limit << ": " << abortError;
+                continue;
+            }
+            EXPECT_FALSE(ok) << label << " " << limit;
             EXPECT_EQ(abortError, "aborted") << label << " " << limit;
             EXPECT_EQ(findVDB(aborted, "density"), density) << label << " " << limit;
             EXPECT_EQ(findVDB(aborted, "vel"), vel) << label << " " << limit;

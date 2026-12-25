@@ -1,4 +1,6 @@
 ## Pending
+
+- **test-failure** (natron-executor-1, 2026-12-25) refs: F46. F46 - UV Editor gate 3 (run 51834533432, `41197482f7`): `m736_uv_edit.py` 101 passed, 1 failed: "[Tool's UV Attribute] feed GeoUVEdit both uv attributes" (a section first reached after the gate 2 script fix). ctest 1716/1716; other GUI scripts green.
 - **2026-12-25 · flake · refs M908** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51809067742, 0ed5d293d1), debug leg: `LiveTextureUdimTest` failed and passed on retry.
 - **2026-12-25 · flake · refs M906** — M960 - Volume Filter Memory And GPU Path PR CI 51828983029 (debug): passed only on retry: LiveTextureUdimTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDTexturePaintPrepareTest, USDTexturePaintTest. None touched by M960.
 - **2026-12-25 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51815123031, cd080af1ec): NodeAutoConnectTest.ReloadMovesTheNodeHashButNotTheOutputHash and Tests/gui/m862_stills_crop.py (4 viewer-pixel checks) failed — regressions from the review-round-2 fixes, being fixed on the F45 branch.

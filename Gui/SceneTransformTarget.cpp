@@ -62,6 +62,39 @@ PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_ENTER
 
 bool
+computeSceneWorldDelta(const double from[16],
+                       const double to[16],
+                       double delta[16])
+{
+    double determinant = 0.;
+    const GfMatrix4d inverse = SceneTransformWidget::loadMatrix(from).GetInverse(&determinant);
+
+    if (determinant == 0.) {
+        return false;
+    }
+    SceneTransformWidget::storeMatrix(inverse * SceneTransformWidget::loadMatrix(to), delta);
+
+    return true;
+}
+
+bool
+computeSceneInstanceDelta(const double instancerWorld[16],
+                          const double worldDelta[16],
+                          double local[16])
+{
+    const GfMatrix4d world = SceneTransformWidget::loadMatrix(instancerWorld);
+    double determinant = 0.;
+    const GfMatrix4d inverse = world.GetInverse(&determinant);
+
+    if (determinant == 0.) {
+        return false;
+    }
+    SceneTransformWidget::storeMatrix(world * SceneTransformWidget::loadMatrix(worldDelta) * inverse, local);
+
+    return true;
+}
+
+bool
 SceneTransformRecorder::commit(const SceneTransformDrag& drag)
 {
     _last = drag;

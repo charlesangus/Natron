@@ -201,6 +201,21 @@ struct SceneKnobEdit {
     bool hadKey = false;
 };
 
+/**
+ * @brief The world change delta that takes a prim placed by from to to, both Gf matrices stored
+ * row by row, as SceneTransformDrag applies it: to = from * delta, so delta = from^-1 * to.
+ * False, leaving delta alone, when from cannot be inverted.
+ **/
+bool computeSceneWorldDelta(const double from[16], const double to[16], double delta[16]);
+
+/**
+ * @brief The world change delta of an instance taken into the space of its instancer, placed in
+ * the world by instancerWorld, as USDModifyPointInstances records it after the instance's own
+ * transform: instancerWorld * delta * instancerWorld^-1. False when instancerWorld cannot be
+ * inverted.
+ **/
+bool computeSceneInstanceDelta(const double instancerWorld[16], const double worldDelta[16], double local[16]);
+
 // The edit of knob's dimension to value at frame.
 SceneKnobEdit makeSceneKnobEdit(const KnobDoublePtr& knob, int dimension, double frame, double value);
 

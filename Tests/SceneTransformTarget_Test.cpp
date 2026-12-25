@@ -332,3 +332,72 @@ TEST_F(SceneTransformTargetTest, ADragOfOneAmountKeepsTheTableEmpty)
     expectAt("/World/B", 100., 4., 0.);
     expectAt("/World/C", 100., 1., 0.);
 }
+
+namespace {
+PXR_NS::GfMatrix4d
+placed(double angle,
+       const PXR_NS::GfVec3d& axis,
+       const PXR_NS::GfVec3d& translation)
+{
+    PXR_NS::GfMatrix4d m(1.);
+    m.SetRotate(PXR_NS::GfRotation(axis, angle));
+    m.SetTranslateOnly(translation);
+
+    return m;
+}
+
+void
+expectMatricesNear(const PXR_NS::GfMatrix4d& expected,
+                   const PXR_NS::GfMatrix4d& actual)
+{
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expected[r][c], actual[r][c], 1e-9) << "at row " << r << ", column " << c;
+        }
+    }
+}
+} // anonymous namespace
+
+TEST(SceneDropDeltaTest, TheWorldDeltaTakesTheOldWorldToTheNew)
+{
+    const PXR_NS::GfMatrix4d from = placed(30., PXR_NS::GfVec3d(0., 1., 0.), PXR_NS::GfVec3d(2., 5., -1.));
+    const PXR_NS::GfMatrix4d to = placed(75., PXR_NS::GfVec3d(1., 0., 0.), PXR_NS::GfVec3d(2., 0.5, -1.));
+    double fromValues[16];
+    double toValues[16];
+    double delta[16];
+    SceneTransformWidget::storeMatrix(from, fromValues);
+    SceneTransformWidget::storeMatrix(to, toValues);
+
+    ASSERT_TRUE(computeSceneWorldDelta(fromValues, toValues, delta));
+    // A drag moves each prim's world W to W * delta.
+    expectMatricesNear(to, from * SceneTransformWidget::loadMatrix(delta));
+}
+
+TEST(SceneDropDeltaTest, AFlatWorldHasNoDelta)
+{
+    PXR_NS::GfMatrix4d flat(1.);
+    flat.SetScale(PXR_NS::GfVec3d(1., 0., 1.));
+    double fromValues[16];
+    double toValues[16];
+    double delta[16];
+    SceneTransformWidget::storeMatrix(flat, fromValues);
+    SceneTransformWidget::storeMatrix(PXR_NS::GfMatrix4d(1.), toValues);
+
+    EXPECT_FALSE(computeSceneWorldDelta(fromValues, toValues, delta));
+}
+
+TEST(SceneDropDeltaTest, TheInstanceDeltaMovesTheInstanceAsTheWorldDeltaDoes)
+{
+    const PXR_NS::GfMatrix4d instancerWorld = placed(45., PXR_NS::GfVec3d(0., 0., 1.), PXR_NS::GfVec3d(-3., 1., 4.));
+    const PXR_NS::GfMatrix4d instanceLocal = placed(10., PXR_NS::GfVec3d(0., 1., 0.), PXR_NS::GfVec3d(1., 2., 3.));
+    const PXR_NS::GfMatrix4d worldDelta = placed(0., PXR_NS::GfVec3d(0., 1., 0.), PXR_NS::GfVec3d(0., -2.5, 0.));
+    double instancerValues[16];
+    double deltaValues[16];
+    double local[16];
+    SceneTransformWidget::storeMatrix(instancerWorld, instancerValues);
+    SceneTransformWidget::storeMatrix(worldDelta, deltaValues);
+
+    ASSERT_TRUE(computeSceneInstanceDelta(instancerValues, deltaValues, local));
+    // A recorded move turns the instance's transform L into L * local, in its instancer's space.
+    expectMatricesNear(instanceLocal * instancerWorld * worldDelta, instanceLocal * SceneTransformWidget::loadMatrix(local) * instancerWorld);
+}

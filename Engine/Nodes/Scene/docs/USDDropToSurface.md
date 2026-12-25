@@ -57,3 +57,9 @@ When neither what drops nor what it lands on may vary over time, the drop is sol
 - Nothing is authored for a prim or instance that misses with Leave In Place.
 
 A warning lists how many of the dropped prims and instances found no surface, and patterns that match nothing.
+
+## Dropping the selection in the 3D view
+
+**Drop Selection To Surface** (End, also in the 3D view's right-click menu and the transform handle's menu) drops the prims and instances selected in the 3D view once, at the current frame, as this node does with its default values: down the world's −Y, the bounds bottom touching the shown scene, searching from above, without turning and without a maximum distance. The ground is the shown scene apart from what is dropped.
+
+The result is one undo step, with no USDDropToSurface node added. Selected prims are moved like a drag of the transform handle, so each one's move is stored in a USDEditTransform. Selected instances are moved in the Recorded Edits of the USDModifyPointInstances node whose settings are open; with none open, nothing is dropped and the view says that one is needed. Whatever finds no surface stays in place, and the view says how many missed.

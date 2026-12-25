@@ -410,12 +410,18 @@ TEST_F(CurveNetReadPinsTest, ReadAgainNeverRepeatsASerial)
     const U64 firstSet = pins().pin(node)->serial;
     handle.reset();
 
+    // The set cooked meanwhile is pinned again at once, under a serial of its own.
     handle = pins().acquire(node, reader);
     const CurveNetReadPins::PinConstPtr again = pins().pin(node);
-    EXPECT_FALSE(bool(again->set));
+    ASSERT_TRUE(bool(again->set));
+    EXPECT_EQ(node->getContentHash(), again->cookHash);
     EXPECT_NE(firstEmpty, again->serial);
     EXPECT_NE(firstSet, again->serial);
-    ASSERT_TRUE(pumpUntil([&]() { return calls > 1; }));
+    EXPECT_EQ(1, calls);
+
+    gainOf(node)->setValue(2.);
+    ASSERT_TRUE(pumpUntil([&]() { return (calls > 1) && isIdle(node); }));
+    EXPECT_EQ(2., pinnedSample(node));
     const U64 secondSet = pins().pin(node)->serial;
     EXPECT_NE(firstEmpty, secondSet);
     EXPECT_NE(firstSet, secondSet);

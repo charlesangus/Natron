@@ -154,7 +154,62 @@ Acceptance sketch:
   - verify: numbers recorded in ## Decisions; no timing gate.
   - size: M
 
-**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU.
+## Phase 294.8: FFT gather for big traced kernels
+
+Above a size threshold, traced slices gather by FFT. Each lens cell × colour group is convolved with its exact dense kernel (user, 2026-12-25), on the CPU first, then on the GPU with kernels built there from the baked lens table. Everything else stays as it is.
+
+- [ ] M294.P8.T1 — Vendor pocketfft
+  - files: `libs/pocketfft/{pocketfft_hdronly.hpp,LICENSE,VERSION}`, `Engine/CMakeLists.txt`, `tools/license/components/README.md`, `tools/license/components/LICENSE-pocketfft.txt`
+  - approach: header-only C++ pocketfft (BSD-3) from mreineck/pocketfft `cpp` branch at a pinned commit; VERSION like `libs/xxhash/VERSION`; README entry with licence, path, commit.
+  - verify: syntax-check on a TU that includes it; licence entry present.
+  - size: M
+- [ ] M294.P8.T2 — Exact dense traced kernels in the cache
+  - files: `Engine/Nodes/Filter/LensAberration.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.{h,cpp}`, `Tests/Native/BokehKernel_Test.cpp`
+  - approach: `BokehRunCache::tracedDense()` returns `fromTracedExact` weights with halo and cell centre; same key as `tracedRuns` minus Kernel Precision; build-once, cancellable, failed builds not kept.
+  - verify: dense equals `fromTracedExact`; concurrent requests build once; a cancelled wait returns.
+  - size: M
+- [ ] M294.P8.T3 — CPU cell convolution primitive
+  - files: new `Engine/Nodes/Filter/BokehFft.{h,cpp}`, new `Tests/Native/BokehFft_Test.cpp`, CMake lists
+  - approach: convolve a padded block (per EdgeMode) with one dense kernel by real pocketfft; output covers the cell's blend region widened by the kernel's move bounds; one kernel spectrum serves all planes; per-thread reused scratch.
+  - verify: matches `bokehGatherRow` over exact runs to 1e-6 relative for every EdgeMode, odd/asymmetric/off-centre kernels, frame-edge blocks; orientation pinned.
+  - size: L
+- [ ] M294.P8.T4 — CPU FFT gather path in ZDefocus
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/LensAberration.{h,cpp}`, `Engine/Nodes/Filter/docs/ZDefocus.md`
+  - approach: per slice take the FFT path above a kernel-extent / runs×pixels threshold (test hook forces it); no run table there; per needed cell and group run T3 then blend exactly as `lensBlendGatherRow` (same weights and whole-pixel moves); band by band; cancel per cell; stats gain fft fields; docs note Kernel Precision applies below the threshold.
+  - verify: with FFT forced every NativeZDefocus traced test passes; a new test matches the run gather over exact runs to 1e-6.
+  - size: L
+- [ ] M294.P8.T5 — CPU abort, memory and goldens checkpoint
+  - files: `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/fixtures/native-golden/ZDefocus/ZDefocus_traced_*`
+  - approach: CPU 4K Wide22 Max Size 256 abort test on the FFT path (`abortToEndMs < 2000`); peak FFT scratch ≤ threads × one block set; re-record moved goldens with reasons.
+  - verify: remote gate green with `--record-goldens`.
+  - size: M
+- [ ] M294.P8.T6 — Slang FFT kernels
+  - files: new `Engine/Gpu/Kernels/zdefocus_fft.{slang,cmake}`, new `Tests/Native/ZDefocusFftGpu_Test.cpp`
+  - approach: Stockham radix-4/2 in groupshared memory, one entry per size via `-DFFT_N` (compile-time loop bounds), row/column passes, two real planes per complex, pointwise multiply; twiddles from `sincos`; no early returns in helpers, no push-constant loop bounds (lavapipe pitfalls).
+  - verify: forward/inverse and convolution match pocketfft to 1e-5 on lavapipe (PR CI) and the GPU host.
+  - size: L
+- [ ] M294.P8.T7 — Lens table lookup on the GPU
+  - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, new `Engine/Gpu/Kernels/zdefocus_traced.{slang,cmake}`, GPU test
+  - approach: upload the baked LensTable once per table hash; port `lookup`/`lookupAtAngle` with lobes, stopScale and coverage.
+  - verify: GPU lookups equal the CPU's to 1e-6 for dgauss50, petzval colour and a pupil-phase table.
+  - size: L
+- [ ] M294.P8.T8 — Dense traced kernels built on the GPU
+  - files: `Engine/Gpu/Kernels/zdefocus_traced.slang`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (shared constants only), GPU test
+  - approach: port `buildTraced` (analytic and mesh splat paths, rim, rings, texture, character, normalise) writing dense kernels to scratch; a GPU needed-cells pass over the `zdefocus_needed` marks masks unused cells; no readback.
+  - verify: per-kernel match with `fromTracedExact` to 1e-5; unmarked cells untouched.
+  - size: L
+- [ ] M294.P8.T9 — GPU FFT gather wired into recordPassesGpu
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
+  - approach: threshold slices skip the run table and estimate; per cell batch build kernels, FFT, multiply, inverse, blend with the same moves; scratch within `maxScratchBytes()`; batches charged N²logN under the command-buffer cap; stats gain fft fields.
+  - verify: traced CPU/GPU parity tests pass (tolerance re-recorded with a reason if needed); abort tests keep `largestBatchWork < 9 * kBatchWork` and `abortToEndMs < 2000`.
+  - size: L
+- [ ] M294.P8.T10 — Re-record and bench
+  - files: `Tests/fixtures/native-golden/ZDefocus/*`, `tools/bench/zdefocus_focus_rack.py`
+  - approach: re-record moved goldens and tolerances; VM run 5: 4K traced GPU and CPU, branch vs main in one sitting.
+  - verify: remote gate green; VM numbers and fft stats in ## Decisions; no timing gate.
+  - size: M
+
+**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU. Phase 294.8: BokehFft and ZDefocusFftGpu green; a 4K traced frame finishes on GPU and CPU on the VM; abort bounds hold on both paths.
 
 ## Decisions
 

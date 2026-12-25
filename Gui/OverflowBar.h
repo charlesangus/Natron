@@ -82,11 +82,14 @@ public:
     /**
      * @brief Appends a button made elsewhere (SceneBar::makeIconButton, for instance). In the
      * overflow menu it is its default action if it has one, else a submenu if it has a menu, else
-     * an entry that clicks it and mirrors its checked state.
+     * an entry that clicks it and mirrors its checked and enabled state. An icon-only button's
+     * entry is named by the text before the first ':' of its tooltip.
+     *
+     * A button with a default action leaves the bar while that action is hidden. The bar shows and
+     * hides every other button itself, so callers must not hide one: the next layout shows it again.
      **/
     void addButton(QToolButton* button);
 
-    // Appends a line across the bar.
     QFrame* addSeparator();
 
     // Appends a gap that takes the space the entries leave over; stretches share it equally.
@@ -100,7 +103,6 @@ public:
      **/
     void addWidget(QWidget* widget, QWidgetAction* standIn = 0);
 
-    // The button made for action by addActionButton(), or null.
     QToolButton* buttonForAction(const QAction* action) const;
 
     QToolButton* overflowButton() const;
@@ -131,17 +133,21 @@ private:
         QPointer<QAction> action;
         // A widget without a stand-in: it cannot move to the menu.
         bool fixedInPlace;
+        // The action's visibility as last seen, so that only a change of it relays the bar out.
+        bool visible;
 
         Entry()
             : kind(eEntryKindStretch)
             , widget()
             , action()
             , fixedInPlace(false)
+            , visible(true)
         {
         }
     };
 
     void appendEntry(const Entry& entry);
+    void watchVisibility(QAction* action);
     bool isPresent(const Entry& entry) const;
     int lengthOf(const Entry& entry) const;
     int thicknessOf(const Entry& entry) const;

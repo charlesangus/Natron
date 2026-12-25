@@ -35,6 +35,7 @@
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QToolButton>
+#include <QtWidgets/QWidgetAction>
 
 #include <gtest/gtest.h>
 
@@ -211,4 +212,116 @@ TEST(OverflowBar, ButtonWithMenuFoldsAsSubmenu)
     EXPECT_TRUE(listed[0] == withMenu);
     EXPECT_TRUE(listed[0]->menu() == menu);
     EXPECT_TRUE(listed[1] == last);
+}
+
+namespace {
+QToolButton*
+makeSquareButton(OverflowBar& bar)
+{
+    QToolButton* button = new QToolButton(&bar);
+    const QSize size = bar.overflowButton()->minimumSize();
+    button->setFixedSize(size);
+
+    return button;
+}
+} // namespace
+
+TEST(OverflowBar, AddedButtonsFoldByKind)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize size = bar.overflowButton()->minimumSize();
+    ASSERT_GT(size.width(), 0);
+
+    QToolButton* first = makeSquareButton(bar);
+    first->setText(QString::fromUtf8("first"));
+    bar.addButton(first);
+
+    QToolButton* withAction = makeSquareButton(bar);
+    QAction* action = new QAction(QString::fromUtf8("toggle"), &bar);
+    action->setCheckable(true);
+    withAction->setDefaultAction(action);
+    bar.addButton(withAction);
+
+    QToolButton* withMenu = makeSquareButton(bar);
+    QMenu* menu = new QMenu(withMenu);
+    menu->addAction(QString::fromUtf8("inner"));
+    withMenu->setMenu(menu);
+    withMenu->setToolTip(QString::fromUtf8("<p>Pivot: where the handles sit.</p><p><b>Keyboard shortcut: P</b></p>"));
+    withMenu->setEnabled(false);
+    bar.addButton(withMenu);
+
+    QToolButton* mirrored = makeSquareButton(bar);
+    mirrored->setCheckable(true);
+    mirrored->setToolTip(QString::fromUtf8("Grid: shows the grid."));
+    bar.addButton(mirrored);
+
+    EXPECT_TRUE(bar.buttonForAction(action) == withAction);
+
+    bar.show();
+    const int full = bar.sizeHint().width();
+    EXPECT_EQ(4 * size.width(), full);
+    bar.resize(2 * size.width(), size.height());
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_FALSE(withAction->isVisible());
+    EXPECT_TRUE(bar.overflowButton()->isVisible());
+
+    std::vector<QAction*> listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_TRUE(listed[0] == action);
+    EXPECT_TRUE(listed[1]->menu() == menu);
+    EXPECT_EQ(QString::fromUtf8("Pivot"), listed[1]->text());
+    EXPECT_FALSE(listed[1]->isEnabled());
+    EXPECT_EQ(QString::fromUtf8("Grid"), listed[2]->text());
+    EXPECT_TRUE(listed[2]->isCheckable());
+    EXPECT_FALSE(listed[2]->isChecked());
+
+    listed[2]->trigger();
+    EXPECT_TRUE(mirrored->isChecked());
+    Q_EMIT bar.overflowMenu()->aboutToShow();
+    listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_TRUE(listed[2]->isChecked());
+
+    // Hiding a button's default action takes the button off the bar.
+    bar.resize(full, size.height());
+    EXPECT_TRUE(withAction->isVisible());
+    action->setVisible(false);
+    EXPECT_FALSE(withAction->isVisible());
+    EXPECT_EQ(3 * size.width(), bar.sizeHint().width());
+    action->setVisible(true);
+    EXPECT_TRUE(withAction->isVisible());
+    EXPECT_EQ(full, bar.sizeHint().width());
+}
+
+TEST(OverflowBar, WidgetWithoutStandInKeepsItsPlace)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize size = bar.overflowButton()->minimumSize();
+
+    QAction* before = new QAction(QString::fromUtf8("before"), &bar);
+    bar.addActionButton(before);
+    QWidget* fixed = new QWidget(&bar);
+    fixed->setFixedSize(size);
+    bar.addWidget(fixed);
+    QWidget* movable = new QWidget(&bar);
+    movable->setFixedSize(size);
+    QWidgetAction* standIn = new QWidgetAction(&bar);
+    standIn->setText(QString::fromUtf8("movable"));
+    bar.addWidget(movable, standIn);
+    QAction* after = new QAction(QString::fromUtf8("after"), &bar);
+    bar.addActionButton(after);
+
+    bar.show();
+    // Room for one entry and the overflow button: the fixed widget keeps its place anyway.
+    bar.resize(2 * size.width(), size.height());
+    EXPECT_TRUE(bar.buttonForAction(before)->isVisible());
+    EXPECT_TRUE(fixed->isVisible());
+    EXPECT_FALSE(movable->isVisible());
+    EXPECT_FALSE(bar.buttonForAction(after)->isVisible());
+
+    const std::vector<QAction*> listed = listedActions(bar);
+    ASSERT_EQ(2u, listed.size());
+    EXPECT_TRUE(listed[0] == standIn);
+    EXPECT_TRUE(listed[1] == after);
+    EXPECT_EQ(2, bar.hiddenEntryCount());
 }

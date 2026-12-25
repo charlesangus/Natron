@@ -34,6 +34,8 @@
 #include <QtGui/QAction>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QResizeEvent>
+#include <QtGui/QTextDocument>
+#include <QtGui/QTextDocumentFragment>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QScrollArea>
@@ -65,8 +67,21 @@ labelOf(const QToolButton* button)
     if (!button->text().isEmpty()) {
         return button->text();
     }
-    if (!button->toolTip().isEmpty()) {
-        return button->toolTip();
+    // Icon buttons are named only by their tooltips, which may be rich text and run to several
+    // sentences; a menu draws its text plain, so the entry takes the tooltip's leading name.
+    const QString rawTip = button->toolTip();
+    const QString tip = (Qt::mightBeRichText(rawTip) ? QTextDocumentFragment::fromHtml(rawTip).toPlainText() : rawTip).simplified();
+    if (!tip.isEmpty()) {
+        const int colon = tip.indexOf(QChar::fromLatin1(':'));
+        if (colon > 0) {
+            return tip.left(colon).trimmed();
+        }
+        const int stop = tip.indexOf(QString::fromUtf8(". "));
+        if (stop > 0) {
+            return tip.left(stop);
+        }
+
+        return tip;
     }
 
     return button->objectName();
@@ -154,11 +169,7 @@ OverflowBar::addActionButton(QAction* action)
     if (action->menu()) {
         button->setPopupMode(QToolButton::InstantPopup);
     }
-    // A hidden action leaves the bar, and a shown one comes back.
-    QObject::connect(action, &QAction::changed, this, [this]() {
-        updateGeometry();
-        relayout();
-    });
+    watchVisibility(action);
 
     Entry entry;
     entry.kind = eEntryKindButton;
@@ -176,6 +187,10 @@ OverflowBar::addButton(QToolButton* button)
     Entry entry;
     entry.kind = eEntryKindButton;
     entry.widget = button;
+    if (button->defaultAction()) {
+        entry.action = button->defaultAction();
+        watchVisibility(button->defaultAction());
+    }
     appendEntry(entry);
 }
 
@@ -212,10 +227,7 @@ OverflowBar::addWidget(QWidget* widget,
     entry.action = standIn;
     entry.fixedInPlace = !standIn;
     if (standIn) {
-        QObject::connect(standIn, &QAction::changed, this, [this]() {
-            updateGeometry();
-            relayout();
-        });
+        watchVisibility(standIn);
     }
     appendEntry(entry);
 }
@@ -302,8 +314,34 @@ void
 OverflowBar::appendEntry(const Entry& entry)
 {
     _entries.push_back(entry);
+    _entries.back().visible = !entry.action || entry.action->isVisible();
     updateGeometry();
     relayout();
+}
+
+void
+OverflowBar::watchVisibility(QAction* action)
+{
+    // QAction::changed also fires for check, enable, text and icon changes, none of which moves an
+    // entry; a relayout on each would re-run the layouts up the chain for every toggle.
+    QObject::connect(action, &QAction::changed, this, [this]() {
+        bool moved = false;
+        for (std::size_t i = 0; i < _entries.size(); ++i) {
+            Entry& entry = _entries[i];
+            if (!entry.action) {
+                continue;
+            }
+            const bool visible = entry.action->isVisible();
+            if (visible != entry.visible) {
+                entry.visible = visible;
+                moved = true;
+            }
+        }
+        if (moved) {
+            updateGeometry();
+            relayout();
+        }
+    });
 }
 
 bool
@@ -432,7 +470,6 @@ OverflowBar::relayout()
         }
     }
 
-    // How many of the present entries stay on the bar.
     std::size_t shown = present.size();
     const bool fits = contentLength() <= available;
     if (!fits) {
@@ -565,10 +602,13 @@ OverflowBar::rebuildMenu()
                 _overflowMenu->addAction(button->defaultAction());
             } else if (button->menu()) {
                 QAction* item = new QAction(button->icon(), labelOf(button), _overflowMenu);
+                item->setToolTip(button->toolTip());
+                item->setEnabled(button->isEnabled());
                 item->setMenu(button->menu());
                 _overflowMenu->addAction(item);
             } else {
                 QAction* item = new QAction(button->icon(), labelOf(button), _overflowMenu);
+                item->setToolTip(button->toolTip());
                 item->setCheckable(button->isCheckable());
                 item->setChecked(button->isChecked());
                 item->setEnabled(button->isEnabled());

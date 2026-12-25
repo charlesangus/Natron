@@ -32,14 +32,8 @@
 NATRON_NAMESPACE_ENTER
 
 Splitter::Splitter(QWidget* parent)
-    : QSplitter(parent)
-    , _lock()
-    , _sizesKept(false)
+    : Splitter(Qt::Horizontal, parent)
 {
-    setMouseTracking(true);
-    QObject::connect(this, &QSplitter::splitterMoved, this, [this](int, int) {
-        _sizesKept = true;
-    });
 }
 
 Splitter::Splitter(Qt::Orientation orientation,

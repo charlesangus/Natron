@@ -4,7 +4,8 @@ Graph: a GeoPrimitive into the Viewer, so the display bar's marker toggles are e
   - at the default layout the viewer tab is taller than PANE_HEIGHT, wider than PANE_WIDTH, and no "»" button
     shows anywhere in it (screenshot m871_default);
   - with the viewer pane set to PANE_HEIGHT px high through its vertical splitter, the viewer tab is at most
-    that high, the display bar shows "»", and the overflow menu lists the Normals toggle among its entries
+    that high, the display bar shows "»", the overflow menu lists the Normals toggle among its entries, and
+    every folded entry of either bar has a short plain-text label, not a rich-text tooltip
     (screenshot m871_pane_250);
   - triggering Normals from the overflow menu changes the checked state of the very action the bar's Normals
     button is driven by, and the button follows; triggering it again restores both;
@@ -27,6 +28,7 @@ SETTLE_MS = 800
 PANE_HEIGHT = 250
 PANE_WIDTH = 300
 MIN_PANE_HEIGHT = 120
+MAX_ENTRY_TEXT = 40
 SPHERE = 3
 NORMALS_TEXT = "Normals"
 
@@ -129,6 +131,15 @@ try:
         tab, display, tools = parts()
         check(tab.height() <= PANE_HEIGHT, "the viewer tab is at most %d px high (%d)" % (PANE_HEIGHT, tab.height()))
         check(overflow_shown(display), "the display bar shows its » button at %d px" % PANE_HEIGHT)
+        for name, bar in (("display", display), ("tool", tools)):
+            bar_menu = overflow_menu(bar)
+            if bar_menu is None or not overflow_shown(bar):
+                continue
+            bar_menu.aboutToShow.emit()
+            texts = [a.text() for a in bar_menu.actions() if not a.isSeparator()]
+            check(bool(texts), "the %s bar's overflow menu lists entries" % name)
+            raw = [t for t in texts if "<" in t or len(t) > MAX_ENTRY_TEXT]
+            check(not raw, "the %s bar's overflow entries have short plain labels (%s)" % (name, " | ".join(raw)))
         shot("m871_pane_250.png")
 
         section("overflow menu shares state")

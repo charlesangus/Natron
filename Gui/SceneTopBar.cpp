@@ -227,15 +227,19 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         _refineSamplesItem->setText(_refineSamples->text());
     });
 
-    // Tool options are knob widgets the menu cannot copy, so they clip rather than fold.
+    // Tool options are knob widgets the menu cannot copy, so they clip rather than fold. Ignoring
+    // their width hint gives them only the room the bar leaves, so they clip before the bar folds;
+    // the content's trailing stretch keeps the options at their own widths in that room, and in place
+    // of a stretch after the row, which would halve that room.
     ClippingRow* toolOptions = new ClippingRow(this);
     _toolOptions = toolOptions;
     _toolOptions->setObjectName(QString::fromUtf8("sceneToolOptions"));
+    _toolOptions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     _toolOptionsLayout = new QHBoxLayout(toolOptions->content());
     _toolOptionsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
     _toolOptionsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    _toolOptionsLayout->addStretch(1);
     layout->addWidget(_toolOptions);
-    layout->addStretch();
     _toolOptions->hide();
 
     setActive(false, false);
@@ -341,9 +345,10 @@ SceneTopBar::addToolOptions(QWidget* container,
             name->setText(scriptName);
         });
     }
-    _toolOptionsLayout->addWidget(entry.divider);
-    _toolOptionsLayout->addWidget(entry.name);
-    _toolOptionsLayout->addWidget(container);
+    const int end = _toolOptionsLayout->count() - 1;
+    _toolOptionsLayout->insertWidget(end, entry.divider);
+    _toolOptionsLayout->insertWidget(end + 1, entry.name);
+    _toolOptionsLayout->insertWidget(end + 2, container);
     _toolOptionsEntries.push_back(entry);
     container->installEventFilter(this);
     refreshToolOptions();

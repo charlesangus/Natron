@@ -4918,7 +4918,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const auto charged = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY, uint64_t work) {
         return pass(kernel, p, threadsX, threadsY) && (bool)ctx.chargeWork(work);
     };
-    const uint64_t outPixels = (uint64_t)base.outWidth * base.outHeight;
     std::vector<uint64_t> compositeTaps(sliceList.size(), 1);
     uint64_t recordingWork = pixels * (5 + ((snap || unmix) ? 10 : 0) + (unmix ? 10 : 0));
     for (std::size_t k = 0; k < sliceList.size(); ++k) {

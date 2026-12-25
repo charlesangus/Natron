@@ -652,6 +652,43 @@ void lensBlendGatherRow(const LensAberration& lens,
                         LensBlendScratch* scratch,
                         float* dst);
 
+/**
+ * @brief What lensBlendRow() reads a cell's kernel through: into dst[0 .. x2 - x1), the gather of
+ * group's kernel of cell (i, j) at row y - dy, pixel x read at x - moveX[x - x1].
+ **/
+using LensBlendGather = std::function<void(int i, int j, int dy, int x1, int x2, const int* moveX, float* dst)>;
+
+/**
+ * @brief lensBlendGatherRow() with each cell's gather read through gather, which may use
+ * scratch's acc but nothing else of it: the same cells, moves and weights.
+ **/
+void lensBlendRow(const LensAberration& lens,
+                  const LensBandRuns& runs,
+                  const LensBand& band,
+                  int group,
+                  int originX,
+                  int originY,
+                  int y,
+                  int x1,
+                  int x2,
+                  LensBlendScratch* scratch,
+                  const LensBlendGather& gather,
+                  float* dst);
+
+/**
+ * @brief The smallest rect of area's pixels holding every pixel of band's rows that
+ * lensBlendRow() reads cell (i, j)'s gather for, empty when it reads none: area at the tables'
+ * coordinates, originX, originY their (0, 0) at the render's scale.
+ **/
+RectI lensBlendCellRect(const LensAberration& lens,
+                        const LensBandRuns& runs,
+                        const LensBand& band,
+                        int i,
+                        int j,
+                        int originX,
+                        int originY,
+                        const RectI& area) WARN_UNUSED_RETURN;
+
 /// The width, in cells, of the strip across each cell edge in which lensBlendGatherRow() blends.
 constexpr double kLensBlendBand = 0.4;
 

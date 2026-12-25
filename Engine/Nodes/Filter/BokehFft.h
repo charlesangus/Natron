@@ -45,6 +45,26 @@ NATRON_NAMESPACE_ENTER
  **/
 RectI bokehFftMovedRect(const RectI& blend, const LensCellCentre& centre) WARN_UNUSED_RETURN;
 
+/// What BokehKernel::runs() gives of the same weights: each row's spans of one nonzero weight.
+std::vector<BokehRun> bokehDenseRuns(const BokehDenseKernel& kernel) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The side of the square blocks a gather of a kernel 2 halo + 1 pixels across cuts an
+ * output of extent pixels into: twice the kernel or more, so that the transform's overlap stays
+ * below about half of it, and never past extent.
+ **/
+int bokehFftBlockSide(int extent, int halo) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The estimated cost, per output pixel and plane, of the FFT gather over blocks of
+ * blockWidth x blockHeight with a kernel of the halos, in the units of one run that
+ * bokehGatherRow() reads per pixel, the spectrum's own transform shared over a few planes.
+ **/
+double bokehFftCostPerPixel(int blockWidth, int blockHeight, int haloX, int haloY) WARN_UNUSED_RETURN;
+
+/// The bytes of BokehFftScratch's buffers that a block of outWidth x outHeight with the halos needs.
+std::size_t bokehFftBlockBytes(int outWidth, int outHeight, int haloX, int haloY) WARN_UNUSED_RETURN;
+
 /**
  * @brief The FFT plans and buffers of the FFT gather, kept by one worker across blocks: a plan is
  * built once per transform length and the buffers keep their room, so that a block of a size seen
@@ -115,6 +135,28 @@ public:
                   float* dst,
                   std::size_t dstStride) const;
 
+    /**
+     * @brief convolve() of the plane whose pixels are the differences of the width x height
+     * prefix table tables, (width + 1) doubles a row as bokehPrefixRow() writes them: what
+     * bokehGatherRow() reads of the same table, Stretch's edge pixels among them.
+     **/
+    void convolvePrefix(const double* tables,
+                        int width,
+                        int height,
+                        const RectI& out,
+                        EdgeMode edgeMode,
+                        BokehFftScratch* scratch,
+                        float* dst,
+                        std::size_t dstStride) const;
+
+    /// The transform's size for a block of outWidth x outHeight with the halos.
+    static void transformSize(int outWidth,
+                              int outHeight,
+                              int haloX,
+                              int haloY,
+                              int* nx,
+                              int* ny);
+
     int transformWidth() const
     {
         return _nx;
@@ -126,8 +168,21 @@ public:
     }
 
 private:
+    template <typename Value>
+    void convolveWith(const Value& value,
+                      int width,
+                      int height,
+                      const RectI& out,
+                      EdgeMode edgeMode,
+                      BokehFftScratch* scratch,
+                      float* dst,
+                      std::size_t dstStride) const;
+
     int _haloX = 0;
     int _haloY = 0;
+    // The sum of the weights' magnitudes, which bounds what the transform's rounding leaves where
+    // the true gather is 0.
+    double _sumAbs = 0.;
     int _outWidth = 0;
     int _outHeight = 0;
     int _nx = 0;

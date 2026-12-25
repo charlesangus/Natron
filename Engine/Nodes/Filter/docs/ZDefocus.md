@@ -483,7 +483,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre; lobes keep their angle |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
-| `kernelPrecision` | Kernel Precision | Accurate | Traced lenses: Accurate keeps the faint tails of aberrated or Pupil Phase bokeh, at up to several times the gather time on the most irregular kernels; Fast rounds the weights more coarsely, which gathers faster but loses part of the kernel's asymmetric shift and spread |
+| `kernelPrecision` | Kernel Precision | Accurate | Traced lenses: Accurate keeps the faint tails of aberrated or Pupil Phase bokeh, at up to several times the gather time on the most irregular kernels; Fast rounds the weights more coarsely, which gathers faster but loses part of the kernel's asymmetric shift and spread. It only applies to kernels small enough to use the run gather: larger ones gather by FFT on the CPU over their exact weights |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights |
 | `highlightGain` | Highlight Gain | 1 | Factor on the highlights' excess over the threshold, 1 to 1000 |
 | `highlightGamma` | Highlight Gamma | 1 | The power the highlights' excess over the threshold is raised to before the gain, 0.1 to 10 |
@@ -506,6 +506,19 @@ Notes:
 - Highlight boost lifts the values above `highlightThreshold` before the defocus, and the Focal
   Plane output marks the regions in front of, in and behind the focus.
 - There is no deep input.
+
+CPU: a traced lens gathers each slice's cell kernels over the runs of their weights, as Kernel
+Precision rounds them, while that is the cheaper way. Where the estimated cost of an FFT
+convolution with the kernel's exact weights is lower, per slice and channel group, judged on the
+cell at the format's centre so that every region of a frame decides alike, it gathers each needed
+cell by FFT over the pixels that read it, in blocks a little over twice the kernel across, then
+blends the cells with the same weights and whole-pixel moves as the run gather. The two agree to
+about 1e-6 of the kernel's light. Cells are held one band at a time and every worker keeps one
+set of transform buffers, so memory stays bounded whatever the bokeh's size, and a render stops
+between cells. `NATRON_ZDEFOCUS_FFT=always` or `never` forces the choice; the
+`NATRON_ZDEFOCUS_STATS` CPU line reports `fft_slices`, `fft_cells`, `fft_ms` (summed over
+threads), `fft_bytes` (the transform buffers held at the end), `fft_scratches` and
+`fft_block_bytes` (the largest block's buffers).
 
 GPU: every output and every kernel (Disc, Blades and Image, the lens aberrations, the Aperture and
 FrontFilter inputs, and traced lenses at either Kernel Precision) runs on the GPU in float,

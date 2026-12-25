@@ -35,6 +35,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -58,7 +60,9 @@
 #include "RenderBothWays.h"
 #include "ofxNatron.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
@@ -90,7 +94,10 @@
 #include "Engine/Optics/ZemaxParser.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RectD.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -208,6 +215,130 @@ goldenVariant(const std::string& name,
     return v;
 }
 
+// Sets the FFT gather's mode and whether traced kernels gather over their exact weights, and puts
+// both back on leaving the scope.
+class FftModeGuard {
+public:
+    explicit FftModeGuard(ZDefocusFftMode mode,
+                          bool exactRuns = false)
+        : _mode(ZDefocus::fftMode())
+        , _exact(ZDefocus::exactTracedRuns())
+    {
+        ZDefocus::setFftMode(mode);
+        ZDefocus::setExactTracedRuns(exactRuns);
+    }
+
+    ~FftModeGuard()
+    {
+        ZDefocus::setFftMode(_mode);
+        ZDefocus::setExactTracedRuns(_exact);
+    }
+
+    FftModeGuard(const FftModeGuard&) = delete;
+    FftModeGuard& operator=(const FftModeGuard&) = delete;
+
+private:
+    ZDefocusFftMode _mode;
+    bool _exact;
+};
+
+bool
+fourKRequested()
+{
+    const char* v = std::getenv("NATRON_ZDEFOCUS_4K");
+
+    return v && (std::string(v) == "1");
+}
+
+struct AbortedCpuRender {
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+    bool fired = false;
+    double abortToEndMs = 0.;
+    std::string error;
+};
+
+/**
+ * @brief Renders the RGBA plane of `node` over `window` through renderRoI on this thread, with the
+ * cache bypassed, and aborts the render from another thread once `trigger` first answers true.
+ * abortToEndMs is the time from the abort to renderRoI's return.
+ **/
+AbortedCpuRender
+renderAbortedWhen(const NodePtr& node,
+                  const RectI& window,
+                  const std::function<bool()>& trigger)
+{
+    AbortedCpuRender result;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    ParallelRenderArgsSetter frameArgs(kTime,
+                                       ViewIdx(0),
+                                       false /*isRenderUserInteraction*/,
+                                       false /*isSequential*/,
+                                       abortInfo,
+                                       node,
+                                       0 /*textureIndex*/,
+                                       node->getApp()->getTimeLine().get(),
+                                       NodePtr(),
+                                       false /*isAnalysis*/,
+                                       false /*draftMode*/,
+                                       RenderStatsPtr());
+    EffectInstancePtr effect = node->getEffectInstance();
+    const RectD canonicalWindow = window.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    FrameRequestMap request;
+    if (EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0 /*mipmapLevel*/, canonicalWindow, node, request) == eStatusFailed) {
+        result.error = "request pass failed";
+
+        return result;
+    }
+    frameArgs.updateNodesRequest(request);
+
+    std::list<ImageLayerDesc> components;
+    components.push_back(ImageLayerDesc::getRGBAComponents());
+    EffectInstance::RenderRoIArgs args(kTime,
+                                       RenderScale::fromMipmapLevel(0),
+                                       0 /*mipmapLevel*/,
+                                       ViewIdx(0),
+                                       true /*byPassCache*/,
+                                       window,
+                                       RectD(),
+                                       components,
+                                       eImageBitDepthFloat,
+                                       false /*calledFromGetImage*/,
+                                       0 /*caller*/,
+                                       eStorageModeRAM,
+                                       kTime);
+
+    std::atomic<bool> finished { false };
+    std::atomic<bool> fired { false };
+    std::chrono::steady_clock::time_point firedAt;
+    std::thread watcher([&]() {
+        while (!finished.load()) {
+            if (trigger()) {
+                firedAt = std::chrono::steady_clock::now();
+                fired.store(true);
+                abortInfo->setAborted();
+
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    try {
+        result.code = effect->renderRoI(args, &planes);
+    } catch (const std::exception& e) {
+        result.code = EffectInstance::eRenderRoIRetCodeFailed;
+        result.error = std::string("renderRoI threw: ") + e.what();
+    }
+    const std::chrono::steady_clock::time_point endedAt = std::chrono::steady_clock::now();
+    finished.store(true);
+    watcher.join();
+    result.fired = fired.load();
+    if (result.fired) {
+        result.abortToEndMs = std::chrono::duration<double, std::milli>(endedAt - firedAt).count();
+    }
+
+    return result;
+}
 } // namespace
 
 class NativeZDefocusTest
@@ -376,6 +507,33 @@ protected:
     bool setSmallFilmBack(const NodePtr& zdefocus)
     {
         return setTracedDoubleGauss(zdefocus) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 0.5 }) && setKnobValues(zdefocus, kZDefocusParamMaxSize, { 40. }) && setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }) && setKnobValues(zdefocus, kZDefocusParamLayers, { 8. });
+    }
+
+    /**
+     * Depth in alpha: far behind the focus, then boxes just behind, just in front of and far in
+     * front of it, through the small film back. Sets source, when given, to the image defocused.
+     **/
+    NodePtr makeSmallFilmBackScene(NodePtr* source = nullptr)
+    {
+        NodePtr image = makeConstant(kWindow, { 0.2, 0.4, 0.6, 2. });
+        image = makeBoxOver(image, RectI(8, 6, 30, 20), { 0.9, 0.7, 0.2, 0.52 });
+        image = makeBoxOver(image, RectI(36, 10, 58, 30), { 0.1, 0.8, 0.5, 0.48 });
+        image = makeBoxOver(image, RectI(20, 26, 40, 42), { 3., 2., 1., 0.3 });
+        image = makeBoxOver(image, RectI(50, 40, 51, 41), { 8., 8., 8., 2. });
+        if (source) {
+            *source = image;
+        }
+        EXPECT_TRUE(bool(image));
+        if (!image) {
+            return image;
+        }
+        NodePtr zdefocus = makeZDefocus(image, std::string(kNatronColorViewRGBA) + ".A", 0.5, 0.);
+        EXPECT_TRUE(bool(zdefocus));
+        if (zdefocus) {
+            EXPECT_TRUE(setSmallFilmBack(zdefocus));
+        }
+
+        return zdefocus;
     }
 };
 
@@ -2204,21 +2362,16 @@ TEST_F(NativeZDefocusSmallFilmBackTest, TracedHaloHoldsEveryKernelAndIsNotMuchWi
 // traced lens whose halo follows its slices' kernels, with capped slices on both sides of focus.
 TEST_F(NativeZDefocusSmallFilmBackTest, TracedLensRegionIndependence)
 {
-    // Depth in alpha: far behind the focus, then boxes just behind, just in front of and far in
-    // front of it.
-    NodePtr source = makeConstant(kWindow, { 0.2, 0.4, 0.6, 2. });
-    source = makeBoxOver(source, RectI(8, 6, 30, 20), { 0.9, 0.7, 0.2, 0.52 });
-    source = makeBoxOver(source, RectI(36, 10, 58, 30), { 0.1, 0.8, 0.5, 0.48 });
-    source = makeBoxOver(source, RectI(20, 26, 40, 42), { 3., 2., 1., 0.3 });
-    source = makeBoxOver(source, RectI(50, 40, 51, 41), { 8., 8., 8., 2. });
-    ASSERT_TRUE(bool(source));
-    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 0.);
+    NodePtr source;
+    NodePtr zdefocus = makeSmallFilmBackScene(&source);
     ASSERT_TRUE(bool(zdefocus));
-    ASSERT_TRUE(setSmallFilmBack(zdefocus));
 
     RenderedPlane full;
     ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
     EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    // The FFT gather's blocks follow the window, so its rounding does too: there a window only
+    // matches the whole frame to within float rounding.
+    const bool byFft = ZDefocus::lastFftStats().cells > 0;
     RenderedPlane input;
     ASSERT_TRUE(renderRGBA(source, kWindow, &input));
     EXPECT_GT(countDiffering(input.pixels, full.pixels), 0u) << "the lens defocuses the image";
@@ -2230,13 +2383,75 @@ TEST_F(NativeZDefocusSmallFilmBackTest, TracedLensRegionIndependence)
         for (int y = window.y1; y < window.y2; ++y) {
             for (int x = window.x1; x < window.x2; ++x) {
                 for (int c = 0; c < 4; ++c) {
-                    if (pixelAt(part, x, y, c) != pixelAt(full, x, y, c)) {
+                    const float got = pixelAt(part, x, y, c);
+                    const float want = pixelAt(full, x, y, c);
+                    const bool same = byFft ? (std::fabs(got - want) <= 1e-6 * std::max(1.f, std::fabs(want))) : (got == want);
+                    if (!same) {
                         ++differing;
                     }
                 }
             }
         }
         EXPECT_EQ(0u, differing) << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
+    }
+}
+
+// Gathered by FFT, the traced kernels give what their exact weights give gathered over runs.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedFftGatherMatchesTheExactRuns)
+{
+    NodePtr zdefocus = makeSmallFilmBackScene();
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane runs;
+    {
+        FftModeGuard overRuns(ZDefocusFftMode::Never, true);
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &runs));
+        EXPECT_EQ(0u, ZDefocus::lastFftStats().cells);
+    }
+    RenderedPlane fft;
+    ZDefocusFftStats stats;
+    {
+        FftModeGuard byFft(ZDefocusFftMode::Always);
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &fft));
+        stats = ZDefocus::lastFftStats();
+    }
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(stats.slices, 0u);
+    EXPECT_GT(stats.cells, 0u);
+    EXPECT_GT(stats.scratches, 0u);
+    EXPECT_LE(stats.scratches, (std::size_t)std::max(1, appPTR->getStableNCPUsForEffect()));
+    EXPECT_GT(stats.blockBytes, 0u);
+    EXPECT_LE(stats.bytes, stats.scratches * stats.blockBytes);
+
+    ASSERT_EQ(runs.pixels.size(), fft.pixels.size());
+    std::size_t differing = 0;
+    double worst = 0.;
+    for (std::size_t i = 0; i < runs.pixels.size(); ++i) {
+        const double want = runs.pixels[i];
+        const double error = std::fabs((double)fft.pixels[i] - want) / std::max(1., std::fabs(want));
+        worst = std::max(worst, error);
+        differing += (error <= 1e-6) ? 0 : 1;
+    }
+    EXPECT_EQ(0u, differing) << "worst relative error " << worst;
+}
+
+TEST(NativeZDefocusFftChoiceTest, FollowsTheModeAndTheCost)
+{
+    {
+        FftModeGuard automatic(ZDefocusFftMode::Auto);
+        EXPECT_TRUE(ZDefocus::useFftGather(100., 50.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., 100.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., 150.));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., std::numeric_limits<double>::infinity()));
+        EXPECT_FALSE(ZDefocus::useFftGather(100., std::numeric_limits<double>::quiet_NaN()));
+    }
+    {
+        FftModeGuard always(ZDefocusFftMode::Always);
+        EXPECT_TRUE(ZDefocus::useFftGather(1., 1e9));
+    }
+    {
+        FftModeGuard never(ZDefocusFftMode::Never);
+        EXPECT_FALSE(ZDefocus::useFftGather(1e9, 1.));
     }
 }
 
@@ -2862,6 +3077,101 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
             checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
         }
     }
+}
+
+// The Double-Gauss case of GoldenTracedLens with every traced kernel gathered by FFT.
+TEST_F(NativeZDefocusTest, GoldenTracedLensFft)
+{
+    GpuPlacementOffGuard cpuOnly;
+    FftModeGuard byFft(ZDefocusFftMode::Always);
+
+    ProjectPtr project = getApp()->getProject();
+    project->reset(false, true);
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceNoise(source, true);
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 2., 0., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50")));
+
+    checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_dgauss50Fft_rgba_s1", 0);
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    EXPECT_GT(ZDefocus::lastFftStats().cells, 0u) << "the render gathered nothing by FFT";
+}
+
+/**
+ * Opt-in with NATRON_ZDEFOCUS_4K=1: a 4K CPU render through the Wide-angle 22 mm at f/2 on a 24 mm
+ * film back, Max Size 256, whose largest kernels gather by FFT, stops soon after an abort that
+ * comes once it has gathered a cell; and a clean render of part of it holds no more FFT scratch
+ * than one block set per thread.
+ **/
+TEST_F(NativeZDefocusTest, FourKWide22FftAbortsFastWithBoundedScratch)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    GpuPlacementOffGuard cpuOnly;
+    FftModeGuard automatic(ZDefocusFftMode::Auto);
+    const int kWidth = 3840;
+    const int kHeight = 2160;
+    setFormat(kWidth, kHeight);
+    const RectI frame(0, 0, kWidth, kHeight);
+    // Depth in metres in red, focused at 1 m: a card at 0.1 m whose circle is past Max Size,
+    // small squares at other depths, and a background at 8 m.
+    NodePtr depth = makeConstant(frame, { 8., 8., 8., 1. });
+    depth = makeBoxOver(depth, RectI(900, 500, 2400, 1500), { 0.1, 0.1, 0.1, 1. });
+    depth = makeBoxOver(depth, RectI(300, 300, 324, 324), { 30., 30., 30., 1. });
+    depth = makeBoxOver(depth, RectI(3200, 1700, 3224, 1724), { 0.3, 0.3, 0.3, 1. });
+    depth = makeBoxOver(depth, RectI(2600, 200, 2624, 224), { 2., 2., 2., 1. });
+    ASSERT_TRUE(bool(depth));
+    NodePtr zdefocus = makeZDefocus(depth, std::string(kNatronColorViewRGBA) + ".R", 1., 0., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamSceneUnit, std::string(kZDefocusParamSceneUnitMetres)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft)));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("database")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/wide22")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 22. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 24. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 256. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+
+    const std::uint64_t before = ZDefocus::fftCellsGathered();
+    const AbortedCpuRender aborted = renderAbortedWhen(zdefocus, frame, [before]() {
+        return ZDefocus::fftCellsGathered() > before;
+    });
+    ASSERT_TRUE(aborted.error.empty()) << aborted.error;
+    ASSERT_TRUE(aborted.fired) << "the render gathered no cell by FFT before it ended";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, aborted.code);
+    EXPECT_LT(aborted.abortToEndMs, 2000.);
+
+    // The card's corner, where its widest kernels meet the background's.
+    RenderedPlane part;
+    ASSERT_TRUE(renderRGBA(zdefocus, RectI(2272, 1372, 2528, 1628), &part));
+    const ZDefocusFftStats stats = ZDefocus::lastFftStats();
+    EXPECT_GT(stats.cells, 0u);
+    EXPECT_GT(stats.scratches, 0u);
+    EXPECT_LE(stats.scratches, (std::size_t)std::max(1, appPTR->getStableNCPUsForEffect()));
+    EXPECT_GT(stats.blockBytes, 0u);
+    EXPECT_LE(stats.bytes, stats.scratches * stats.blockBytes);
+    std::cout << "FFT scratch " << stats.bytes << " bytes in " << stats.scratches << " scratches, one block set " << stats.blockBytes << " bytes, abort to end " << aborted.abortToEndMs << " ms\n";
 }
 
 // Each creative term through the 50 mm Double-Gauss at Draft quality, on a 3 x 3 grid of point

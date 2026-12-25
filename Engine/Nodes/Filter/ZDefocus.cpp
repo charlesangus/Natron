@@ -62,6 +62,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/BokehFft.h"
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
@@ -272,6 +273,115 @@ struct ZDefocusStats {
     }
 };
 
+std::atomic<uint64_t> fftCellsSoFar { 0 };
+
+/**
+ * @brief The FFT gather's scratches of one render and what it did with them. A worker takes one
+ * for its run of lines and gives it back after, so that a render builds no more than it runs
+ * workers at once, whatever its blocks; a scratch's buffers only grow, so what they hold at the
+ * end is the most they held.
+ **/
+class ZDefocusFftPool {
+public:
+    static std::shared_ptr<BokehFftScratch> take(const std::shared_ptr<ZDefocusFftPool>& pool)
+    {
+        std::unique_ptr<BokehFftScratch> scratch;
+        {
+            const std::lock_guard<std::mutex> lock(pool->_mutex);
+            if (!pool->_free.empty()) {
+                scratch = std::move(pool->_free.back());
+                pool->_free.pop_back();
+            } else {
+                scratch.reset(new BokehFftScratch());
+                ++pool->_created;
+            }
+        }
+
+        return std::shared_ptr<BokehFftScratch>(scratch.release(), [pool](BokehFftScratch* given) {
+            const std::lock_guard<std::mutex> lock(pool->_mutex);
+            pool->_free.emplace_back(given);
+        });
+    }
+
+    /// A cell gathered since started over blocks of outWidth x outHeight with the halos.
+    void addCell(int outWidth,
+                 int outHeight,
+                 int haloX,
+                 int haloY,
+                 StatsClock::time_point started)
+    {
+        cells.fetch_add(1, std::memory_order_relaxed);
+        fftCellsSoFar.fetch_add(1, std::memory_order_relaxed);
+        int nx = 0;
+        int ny = 0;
+        BokehFftKernel::transformSize(outWidth, outHeight, haloX, haloY, &nx, &ny);
+        const std::size_t block = bokehFftBlockBytes(outWidth, outHeight, haloX, haloY);
+        const std::size_t row = (std::size_t)nx * sizeof(double);
+        raiseTo(&largestRow, row);
+        raiseTo(&largestSpectrum, block - row);
+        ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(StatsClock::now() - started).count(), std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief Once every worker has given its scratch back. A scratch's row and spectrum grow
+     * apart, to the widest block's and the largest block's, so one block set is the sum of those.
+     **/
+    ZDefocusFftStats stats(std::size_t slices) const
+    {
+        ZDefocusFftStats out;
+        const std::lock_guard<std::mutex> lock(_mutex);
+        out.slices = slices;
+        out.cells = (std::size_t)cells.load(std::memory_order_relaxed);
+        out.milliseconds = 1e-6 * (double)ns.load(std::memory_order_relaxed);
+        out.scratches = _created;
+        out.bytes = 0;
+        for (const std::unique_ptr<BokehFftScratch>& scratch : _free) {
+            out.bytes += scratch->bufferBytes();
+        }
+        out.blockBytes = (std::size_t)(largestRow.load(std::memory_order_relaxed) + largestSpectrum.load(std::memory_order_relaxed));
+
+        return out;
+    }
+
+private:
+    std::atomic<uint64_t> cells { 0 };
+    std::atomic<uint64_t> ns { 0 };
+    std::atomic<uint64_t> largestRow { 0 };
+    std::atomic<uint64_t> largestSpectrum { 0 };
+    mutable std::mutex _mutex;
+    std::vector<std::unique_ptr<BokehFftScratch>> _free;
+    std::size_t _created = 0;
+};
+
+/**
+ * @brief The FFT gather of one held cell kernel over the pixels of a band that read it: over
+ * rect, a plane for the weights, then one for each of the job's planes of the kernel's channel
+ * group in their order. Empty where nothing reads it.
+ **/
+struct ZDefocusFftCell {
+    RectI rect;
+    std::vector<float> values;
+
+    void clear()
+    {
+        rect = RectI();
+        std::vector<float>().swap(values);
+    }
+
+    /// Plane slot's value at x, y, 0 outside rect.
+    float at(int slot,
+             int x,
+             int y) const
+    {
+        if ((x < rect.x1) || (x >= rect.x2) || (y < rect.y1) || (y >= rect.y2)) {
+            return 0.f;
+        }
+        const std::size_t w = (std::size_t)rect.width();
+
+        return values[((std::size_t)slot * (std::size_t)rect.height() + (std::size_t)(y - rect.y1)) * w + (std::size_t)(x - rect.x1)];
+    }
+};
+
 BokehShape
 shapeOf(int kernelType)
 {
@@ -341,6 +451,23 @@ struct ZDefocusState {
     std::function<ZDefocusReach(int, int)> lensReach;
     // Null unless NATRON_ZDEFOCUS_STATS is set.
     std::shared_ptr<ZDefocusStats> stats;
+
+    // With a traced lens: slice k's dense kernel for a group and cell; per slice and group,
+    // whether it gathers by FFT rather than over runs; per held kernel of the band being
+    // composited, at LensBandRuns::index(), its FFT gather; and the scratches those take.
+    std::function<BokehRunCache::Dense(int, int, int, int, const std::function<bool()>&)> dense;
+    std::vector<std::vector<unsigned char>> fftGroup;
+    std::vector<ZDefocusFftCell> fftCells;
+    std::shared_ptr<ZDefocusFftPool> fftPool = std::make_shared<ZDefocusFftPool>();
+    // The format's size at the render's scale, which no block outgrows.
+    int formatWidth = 0;
+    int formatHeight = 0;
+
+    bool gathersByFft(int k,
+                      int group) const
+    {
+        return ((std::size_t)k < fftGroup.size()) && fftGroup[(std::size_t)k][(std::size_t)group];
+    }
 
     // Per plane job, for the slice being composited: per scratch row, whether its layer has a
     // value in each tile column, as its prefix tables are built; the tiles it has one in; per
@@ -1284,6 +1411,75 @@ finishWorker(const ZDefocusStatePtr& state)
     };
 }
 
+/**
+ * @brief Into cell, the FFT gather with dense of band b's pixels of the render window that
+ * lensBlendRow() reads cell (i, j)'s kernel of group for, moved as it moves them: the weights,
+ * then each of the job's planes of group. Empty when cancelled.
+ **/
+void
+fftGatherCell(const ZDefocusState& s,
+              int k,
+              const LensBand& b,
+              int group,
+              int i,
+              int j,
+              const BokehDenseKernel& dense,
+              const PassScratch& scratch,
+              const double* tables,
+              BokehFftScratch* fft,
+              const std::function<bool()>& cancelled,
+              ZDefocusFftCell* cell)
+{
+    cell->clear();
+    const LensAberration& lens = *s.sliceLens[(std::size_t)k];
+    const LensBandRuns& band = s.bands[(std::size_t)s.sliceBand[(std::size_t)k]];
+    const RectI area(std::clamp(s.window.x1 - scratch.rect.x1, 0, scratch.width),
+                     std::clamp(std::max(b.y1, s.window.y1) - scratch.rect.y1, 0, scratch.height),
+                     std::clamp(s.window.x2 - scratch.rect.x1, 0, scratch.width),
+                     std::clamp(std::min(b.y2, s.window.y2) - scratch.rect.y1, 0, scratch.height));
+    const RectI blend = lensBlendCellRect(lens, band, b, i, j, scratch.rect.x1, scratch.rect.y1, area);
+    if ((blend.x1 >= blend.x2) || (blend.y1 >= blend.y2)) {
+        return;
+    }
+    const RectI moved = bokehFftMovedRect(blend, dense.centre);
+    // Equal blocks, so that one spectrum serves them all.
+    const int sideX = bokehFftBlockSide(moved.width(), dense.haloX);
+    const int sideY = bokehFftBlockSide(moved.height(), dense.haloY);
+    const int columns = (moved.width() + sideX - 1) / sideX;
+    const int rows = (moved.height() + sideY - 1) / sideY;
+    const int bw = (moved.width() + columns - 1) / columns;
+    const int bh = (moved.height() + rows - 1) / rows;
+    std::vector<const double*> planes(1, tables + (std::size_t)scratch.nPlanes * ZDefocusState::tablePlaneSize(scratch));
+    for (int p = 0; p < scratch.nPlanes; ++p) {
+        if (lens.groupOf(scratch.channelBits[p]) == group) {
+            planes.push_back(tables + (std::size_t)p * ZDefocusState::tablePlaneSize(scratch));
+        }
+    }
+    const StatsClock::time_point started = StatsClock::now();
+    BokehFftKernel kernel;
+    kernel.prepare(dense, bw, bh, fft);
+    const RectI rect(moved.x1, moved.y1, moved.x1 + columns * bw, moved.y1 + rows * bh);
+    const std::size_t w = (std::size_t)rect.width();
+    const std::size_t planeSize = w * (std::size_t)rect.height();
+    std::vector<float> values(planeSize * planes.size());
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < columns; ++c) {
+            // A large kernel's block takes milliseconds a plane.
+            if (cancelled && cancelled()) {
+                return;
+            }
+            const RectI out(rect.x1 + c * bw, rect.y1 + r * bh, rect.x1 + (c + 1) * bw, rect.y1 + (r + 1) * bh);
+            for (std::size_t q = 0; q < planes.size(); ++q) {
+                float* const dst = values.data() + q * planeSize + (std::size_t)(r * bh) * w + (std::size_t)(c * bw);
+                kernel.convolvePrefix(planes[q], scratch.width, scratch.height, out, s.edgeMode, fft, dst, w);
+            }
+        }
+    }
+    cell->rect = rect;
+    cell->values = std::move(values);
+    s.fftPool->addCell(bw, bh, dense.haloX, dense.haloY, started);
+} // fftGatherCell
+
 /// Slice k's kernels for band b, spread over the lines, replacing the band before.
 Worker
 lensBuildWorker(const ZDefocusStatePtr& state,
@@ -1296,10 +1492,14 @@ lensBuildWorker(const ZDefocusStatePtr& state,
         const int nLines = scratch.height;
         const unsigned used = s->lens->groupsOf(scratch.channelBits.data(), scratch.nPlanes);
         const std::function<bool()> cancelled = passCancelled(scratch);
+        const PassScratch* buffers = &scratch;
+        const double* const tables = s->tables.get();
 
         LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
+        // Taken at this run of lines' first FFT cell and given back with the row function.
+        std::shared_ptr<std::shared_ptr<BokehFftScratch>> fft = std::make_shared<std::shared_ptr<BokehFftScratch>>();
 
-        return [s, k, b, bandIndex, nLines, used, cancelled, band](int line) {
+        return [s, k, b, bandIndex, nLines, used, cancelled, band, buffers, tables, fft](int line) {
             ZDefocusStats* const stats = s->stats.get();
             const StatsClock::time_point started = stats ? StatsClock::now() : StatsClock::time_point();
             std::size_t first = 0;
@@ -1315,6 +1515,21 @@ lensBuildWorker(const ZDefocusStatePtr& state,
                 int j = 0;
                 band->item(b, item, &group, &i, &j);
                 const bool skip = s->groupSharp[k][group] || !(used & (1u << group)) || !s->bandCells[bandIndex][item];
+                if (s->gathersByFft(k, group)) {
+                    band->runs[item] = BokehRunCache::Runs();
+                    ZDefocusFftCell* const cell = &s->fftCells[item];
+                    cell->clear();
+                    const BokehRunCache::Dense dense = skip ? BokehRunCache::Dense() : s->dense(k, group, i, j, cancelled);
+                    if (!dense) {
+                        continue;
+                    }
+                    band->centres[item] = dense->centre;
+                    if (!*fft) {
+                        *fft = ZDefocusFftPool::take(s->fftPool);
+                    }
+                    fftGatherCell(*s, k, b, group, i, j, *dense, *buffers, tables, fft->get(), cancelled, cell);
+                    continue;
+                }
                 band->runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j, cancelled);
                 if (stats && band->runs[item]) {
                     stats->addKernel((std::size_t)k, band->runs[item]->size());
@@ -1366,8 +1581,16 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
         const LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
         std::shared_ptr<LensBlendScratch> blend = (band->margin > 0) ? std::make_shared<LensBlendScratch>(n) : std::shared_ptr<LensBlendScratch>();
         const std::function<bool()> cancelled = passCancelled(scratch);
+        // Each plane's slot in its group's FFT cells, after the weights'.
+        std::shared_ptr<std::vector<int>> fftSlot = std::make_shared<std::vector<int>>((std::size_t)scratch.nPlanes, 0);
+        {
+            int ranks[4] = { 1, 1, 1, 1 };
+            for (int p = 0; p < scratch.nPlanes; ++p) {
+                (*fftSlot)[(std::size_t)p] = ranks[s->sliceLens[k]->groupOf(scratch.channelBits[p])]++;
+            }
+        }
 
-        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend, band, cancelled](int line) {
+        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend, band, cancelled, fftSlot](int line) {
             if (x1 == x2) {
                 return;
             }
@@ -1386,6 +1609,13 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
             // Each channel group's coverage of the occlusion group, which its colour is laid with;
             // a lens has at most four groups.
             const float* groupAlpha[4] = {};
+            // Into out, slot's FFT gather of group's kernel of cell (ci, cj) of row yy, each pixel moved as lensBlendRow() moves it.
+            const auto fftRow = [s, b, band](int g, int slot, int ci, int cj, int yy, int xa, int xb, const int* moveX, float* out) {
+                const ZDefocusFftCell& cell = s->fftCells[band->index(b, g, ci, cj)];
+                for (int x = xa; x < xb; ++x) {
+                    out[x - xa] = cell.at(slot, x - moveX[x - xa], yy);
+                }
+            };
             std::size_t first = 0;
             std::size_t end = 0;
             spreadItems(line, height, (std::size_t)(y2 - y1), &first, &end);
@@ -1410,6 +1640,14 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         continue;
                     }
                     gatherNeeded(s->needed[(std::size_t)g], y, x1, x2, a, [&](int xa, int xb) {
+                        if (s->gathersByFft(k, g)) {
+                            const LensBlendGather gather = [&](int ci, int cj, int dy, int ga, int gb, const int* moveX, float* out) {
+                                fftRow(g, 0, ci, cj, y - dy, ga, gb, moveX, out);
+                            };
+                            lensBlendRow(lens, *band, b, g, rx1, buffers->rect.y1, y, xa, xb, blend.get(), gather, a + (xa - x1));
+
+                            return;
+                        }
                         if (blend) {
                             lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)nPlanes * planeSize, width, height, rx1, buffers->rect.y1, y, xa, xb, s->edgeMode, blend.get(), a + (xa - x1));
 
@@ -1437,6 +1675,15 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                         }
                     } else {
                         gatherNeeded(s->needed[(std::size_t)g], y, x1, x2, c, [&](int xa, int xb) {
+                            if (s->gathersByFft(k, g)) {
+                                const int slot = (*fftSlot)[(std::size_t)p];
+                                const LensBlendGather gather = [&](int ci, int cj, int dy, int ga, int gb, const int* moveX, float* out) {
+                                    fftRow(g, slot, ci, cj, y - dy, ga, gb, moveX, out);
+                                };
+                                lensBlendRow(lens, *band, b, g, rx1, buffers->rect.y1, y, xa, xb, blend.get(), gather, c + (xa - x1));
+
+                                return;
+                            }
                             if (blend) {
                                 lensBlendGatherRow(lens, *band, b, g, tables + (std::size_t)p * planeSize, width, height, rx1, buffers->rect.y1, y, xa, xb, s->edgeMode, blend.get(), c + (xa - x1));
 
@@ -1645,6 +1892,13 @@ appendLensComposite(const ZDefocusStatePtr& state,
     LensBandRuns& held = state->bands[(std::size_t)state->sliceBand[k]];
     if (held.runs.empty()) {
         held.reserve(bands);
+    }
+    if ((std::size_t)k < state->fftGroup.size()) {
+        for (unsigned char fft : state->fftGroup[(std::size_t)k]) {
+            if (fft && (state->fftCells.size() < held.runs.size())) {
+                state->fftCells.resize(held.runs.size());
+            }
+        }
     }
     for (std::size_t bi = 0; bi < bands.size(); ++bi) {
         const LensBand& b = bands[bi];
@@ -2787,7 +3041,8 @@ ZDefocus::initializeKnobs()
     precisionKnob->setHintToolTip(tr("Traced lenses: trades the faint tails' share of the shift and spread of aberrated or Pupil Phase bokeh against gather time. "
                                      "Accurate keeps those tails, at up to several times the gather time on the most irregular kernels. "
                                      "Fast rounds the kernel's weights more coarsely, which gathers faster but loses part of that asymmetric shift and spread. "
-                                     "It only affects traced lens kernels."));
+                                     "It only affects traced lens kernels, and only those small enough to gather by their weights' runs: "
+                                     "on the CPU a larger kernel gathers by FFT over its exact weights, which neither setting rounds."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kZDefocusParamKernelPrecisionAccurate, tr("Accurate").toStdString(),
@@ -3549,6 +3804,84 @@ ZDefocus::setTileSkipping(bool skip)
     tileSkippingOn.store(skip, std::memory_order_relaxed);
 }
 
+namespace {
+
+ZDefocusFftMode
+fftModeFromEnvironment()
+{
+    const char* env = std::getenv("NATRON_ZDEFOCUS_FFT");
+    const std::string mode = env ? std::string(env) : std::string();
+    if (mode == "always") {
+        return ZDefocusFftMode::Always;
+    }
+    if (mode == "never") {
+        return ZDefocusFftMode::Never;
+    }
+
+    return ZDefocusFftMode::Auto;
+}
+
+std::atomic<int> fftModeNow { (int)fftModeFromEnvironment() };
+std::atomic<bool> exactTracedRunsOn { false };
+std::mutex lastFftStatsMutex;
+ZDefocusFftStats lastFftStatsSeen;
+
+} // anon namespace
+
+ZDefocusFftMode
+ZDefocus::fftMode()
+{
+    return (ZDefocusFftMode)fftModeNow.load(std::memory_order_relaxed);
+}
+
+void
+ZDefocus::setFftMode(ZDefocusFftMode mode)
+{
+    fftModeNow.store((int)mode, std::memory_order_relaxed);
+}
+
+bool
+ZDefocus::useFftGather(double runs,
+                       double fftCost)
+{
+    switch (fftMode()) {
+    case ZDefocusFftMode::Always:
+        return true;
+    case ZDefocusFftMode::Never:
+        return false;
+    case ZDefocusFftMode::Auto:
+        break;
+    }
+
+    return std::isfinite(fftCost) && (fftCost < runs);
+}
+
+bool
+ZDefocus::exactTracedRuns()
+{
+    return exactTracedRunsOn.load(std::memory_order_relaxed);
+}
+
+void
+ZDefocus::setExactTracedRuns(bool exact)
+{
+    exactTracedRunsOn.store(exact, std::memory_order_relaxed);
+}
+
+ZDefocusFftStats
+ZDefocus::lastFftStats()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastFftStatsSeen;
+}
+
+std::uint64_t
+ZDefocus::fftCellsGathered()
+{
+    return fftCellsSoFar.load(std::memory_order_relaxed);
+}
+
 ZDefocusReach
 ZDefocus::runsReach(const std::vector<BokehRun>& runs)
 {
@@ -3714,6 +4047,20 @@ BokehRunCache::Runs tracedRuns(const LensTrace::LensTable& table,
                                int j,
                                const std::function<bool()>& cancelled = {});
 
+BokehRunCache::Dense tracedDense(const LensTrace::LensTable& table,
+                                 const LensAberration& lens,
+                                 const ZDefocusParams& params,
+                                 const PassContext& context,
+                                 BokehRunCache& cache,
+                                 double cocAtInfinity,
+                                 double coc,
+                                 double infinityScale,
+                                 const std::pair<double, double>& r,
+                                 int group,
+                                 int i,
+                                 int j,
+                                 const std::function<bool()>& cancelled = {});
+
 } // anon namespace
 
 double
@@ -3778,6 +4125,22 @@ ZDefocus::tracedSliceRuns(const ZDefocusParams& params,
                           const std::function<bool()>& cancelled)
 {
     return tracedRuns(table, lens, params, context, cache, tracedCocAtInfinity(params), slice.shapeCoc(), slice.shapeScale, r, group, i, j, cancelled);
+}
+
+BokehRunCache::Dense
+ZDefocus::tracedSliceDense(const ZDefocusParams& params,
+                           const PassContext& context,
+                           const LensTrace::LensTable& table,
+                           const LensAberration& lens,
+                           BokehRunCache& cache,
+                           const ZDefocusSlice& slice,
+                           const std::pair<double, double>& r,
+                           int group,
+                           int i,
+                           int j,
+                           const std::function<bool()>& cancelled)
+{
+    return tracedDense(table, lens, params, context, cache, tracedCocAtInfinity(params), slice.shapeCoc(), slice.shapeScale, r, group, i, j, cancelled);
 }
 
 namespace {
@@ -5179,7 +5542,30 @@ ZDefocus::getRenderContinuation(const RenderContinuationArgs& args,
 
 namespace {
 
-/// The kernel of a traced lens for a slice of signed circle of confusion coc and thin-lens radii r, whose radii at infinity are scaled by infinityScale.
+/// What a traced lens's kernel for a slice of signed circle of confusion coc and thin-lens radii r, whose radii at infinity are scaled by infinityScale, is drawn with.
+struct TracedSliceKernel {
+    double infX = 0.;
+    double infY = 0.;
+    int capX = 0;
+    int capY = 0;
+    double u = 0.;
+
+    TracedSliceKernel(const LensTrace::LensTable& table,
+                      const ZDefocusParams& params,
+                      const PassContext& context,
+                      double cocAtInfinity,
+                      double coc,
+                      double infinityScale,
+                      const std::pair<double, double>& r)
+    {
+        tracedRadiiAtInfinity(cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+        infX *= infinityScale;
+        infY *= infinityScale;
+        ZDefocus::tracedCaps(params, context, &table, coc, r.first, r.second, infinityScale, &capX, &capY);
+        u = tracedRelativeDefocus(cocAtInfinity, coc);
+    }
+};
+
 BokehRunCache::Runs
 tracedRuns(const LensTrace::LensTable& table,
            const LensAberration& lens,
@@ -5195,16 +5581,29 @@ tracedRuns(const LensTrace::LensTable& table,
            int j,
            const std::function<bool()>& cancelled)
 {
-    double infX = 0.;
-    double infY = 0.;
-    tracedRadiiAtInfinity(cocAtInfinity, params.aspectRatio, context, &infX, &infY);
-    infX *= infinityScale;
-    infY *= infinityScale;
-    int capX = 0;
-    int capY = 0;
-    ZDefocus::tracedCaps(params, context, &table, coc, r.first, r.second, infinityScale, &capX, &capY);
+    const TracedSliceKernel k(table, params, context, cocAtInfinity, coc, infinityScale, r);
 
-    return tracedKernelRuns(table, params.traced, lens, params.shape, cache, tracedRelativeDefocus(cocAtInfinity, coc), r.first, r.second, infX, infY, capX, capY, group, i, j, cancelled);
+    return tracedKernelRuns(table, params.traced, lens, params.shape, cache, k.u, r.first, r.second, k.infX, k.infY, k.capX, k.capY, group, i, j, cancelled);
+}
+
+BokehRunCache::Dense
+tracedDense(const LensTrace::LensTable& table,
+            const LensAberration& lens,
+            const ZDefocusParams& params,
+            const PassContext& context,
+            BokehRunCache& cache,
+            double cocAtInfinity,
+            double coc,
+            double infinityScale,
+            const std::pair<double, double>& r,
+            int group,
+            int i,
+            int j,
+            const std::function<bool()>& cancelled)
+{
+    const TracedSliceKernel k(table, params, context, cocAtInfinity, coc, infinityScale, r);
+
+    return tracedKernelDense(table, params.traced, lens, params.shape, cache, k.u, r.first, r.second, k.infX, k.infY, k.capX, k.capY, group, i, j, cancelled);
 }
 
 /**
@@ -5254,9 +5653,22 @@ setUpLens(const ZDefocusParams& params,
 
     const std::vector<std::shared_ptr<const LensAberration>> lenses = sliceLenses(params, context, sliceList, format, (bool)table);
     if (table) {
-        state->kernel = [table, lenses, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
-            return ZDefocus::tracedSliceRuns(params, context, *table, *lenses[k], *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
+        if (ZDefocus::exactTracedRuns()) {
+            state->kernel = [table, lenses, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+                const BokehRunCache::Dense dense = ZDefocus::tracedSliceDense(params, context, *table, *lenses[k], *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
+
+                return dense ? std::make_shared<const std::vector<BokehRun>>(bokehDenseRuns(*dense)) : BokehRunCache::Runs();
+            };
+        } else {
+            state->kernel = [table, lenses, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+                return ZDefocus::tracedSliceRuns(params, context, *table, *lenses[k], *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
+            };
+        }
+        state->dense = [table, lenses, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Dense {
+            return ZDefocus::tracedSliceDense(params, context, *table, *lenses[k], *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
         };
+        state->formatWidth = std::max(1, (int)std::ceil(format.width() * rs.x));
+        state->formatHeight = std::max(1, (int)std::ceil(format.height() * rs.y));
         state->caps = [table, params, context, sliceList, sliceRadii](int k, int group, int* capX, int* capY) {
             ZDefocus::tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), sliceRadii[k][group].first, sliceRadii[k][group].second, sliceList[k].shapeScale, capX, capY);
         };
@@ -5311,6 +5723,67 @@ setUpLens(const ZDefocusParams& params,
     // lens's blend gathers about twice.
     state->lensTaps = (std::size_t)(2 * (2 * haloY + 1)) * (std::size_t)groups * (table ? 2 : 1);
 } // setUpLens
+
+/**
+ * @brief Whether slice k's kernels of group gather by FFT rather than over runs: in Auto, where
+ * ZDefocus::useFftGather() finds it cheaper for the kernel of the cell at the format's centre,
+ * so that every window of a frame chooses alike. The caps, then the dense kernel's rows and taps,
+ * bound the runs, so the runs are only built where those leave it open.
+ **/
+bool
+fftGathers(const ZDefocusState& s,
+           int k,
+           int group,
+           const std::function<bool()>& cancelled)
+{
+    const LensAberration& lens = *s.sliceLens[(std::size_t)k];
+    const int cellWidth = std::max(1, lens.columnStart(1) - lens.columnStart(0));
+    const int cellHeight = std::max(1, lens.rowStart(1) - lens.rowStart(0));
+    // Per pixel a cell's blend reads: the blend spans kLensBlendBand cells past each of the cell's
+    // edges, and its gather the moves on top.
+    const auto cost = [&](int haloX, int haloY, int moveX, int moveY) {
+        const int w = std::min(s.formatWidth, (int)std::ceil((1. + 2. * kLensBlendBand) * cellWidth));
+        const int h = std::min(s.formatHeight, (int)std::ceil((1. + 2. * kLensBlendBand) * cellHeight));
+        const int mw = w + std::max(0, moveX);
+        const int mh = h + std::max(0, moveY);
+
+        return bokehFftCostPerPixel(bokehFftBlockSide(mw, haloX), bokehFftBlockSide(mh, haloY), haloX, haloY) * ((double)mw * mh) / ((double)w * h);
+    };
+    int capX = 0;
+    int capY = 0;
+    s.caps(k, group, &capX, &capY);
+    if (!ZDefocus::useFftGather((2. * capX + 1.) * (2. * capY + 1.), cost(capX, capY, 0, 0))) {
+        return false;
+    }
+    if (ZDefocus::fftMode() == ZDefocusFftMode::Always) {
+        return true;
+    }
+    const BokehRunCache::Dense dense = s.dense(k, group, 0, 0, cancelled);
+    if (!dense) {
+        return false;
+    }
+    const double fft = cost(dense->haloX, dense->haloY, dense->centre.hiX - dense->centre.loX, dense->centre.hiY - dense->centre.loY);
+    const int width = dense->width();
+    std::size_t rows = 0;
+    std::size_t taps = 0;
+    for (std::size_t r = 0; r * (std::size_t)width < dense->weights.size(); ++r) {
+        const std::size_t before = taps;
+        for (int x = 0; x < width; ++x) {
+            taps += (dense->weights[r * (std::size_t)width + (std::size_t)x] != 0.f) ? 1 : 0;
+        }
+        rows += (taps > before) ? 1 : 0;
+    }
+    // Every row with a weight has a run, and no run is shorter than one weight.
+    if (ZDefocus::useFftGather((double)rows, fft)) {
+        return true;
+    }
+    if (!ZDefocus::useFftGather((double)taps, fft)) {
+        return false;
+    }
+    const BokehRunCache::Runs runs = s.kernel(k, group, 0, 0, cancelled);
+
+    return runs && ZDefocus::useFftGather((double)runs->size(), fft);
+} // fftGathers
 
 } // anon namespace
 
@@ -5635,6 +6108,34 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     if (params.fillBehind) {
         setUpFill(sliceList, used, state.get());
     }
+    std::size_t fftSlices = 0;
+    if (state->dense) {
+        const int groups = state->lens->groupCount();
+        state->fftGroup.assign(sliceList.size(), std::vector<unsigned char>((std::size_t)groups, 0));
+        std::vector<std::pair<int, int>> blurred;
+        for (std::size_t k = 0; k < sliceList.size(); ++k) {
+            if (!used[k] || state->layers[k].sharp) {
+                continue;
+            }
+            for (int g = 0; g < groups; ++g) {
+                if (!state->groupSharp[k][(std::size_t)g]) {
+                    blurred.emplace_back((int)k, g);
+                }
+            }
+        }
+        const std::function<bool()> cancelled = [&cancel]() { return cancel.check(); };
+        // Where it is left open, a choice builds a kernel, seconds for the largest.
+        parallelForCancellable((int)blurred.size(), nThreads, cancel, [&](int c) {
+            const std::pair<int, int>& kg = blurred[(std::size_t)c];
+            state->fftGroup[(std::size_t)kg.first][(std::size_t)kg.second] = fftGathers(*state, kg.first, kg.second, cancelled) ? 1 : 0;
+        });
+        if (cancel.check()) {
+            return eStatusOK;
+        }
+        for (const std::vector<unsigned char>& groupsByFft : state->fftGroup) {
+            fftSlices += (std::find(groupsByFft.begin(), groupsByFft.end(), (unsigned char)1) != groupsByFft.end()) ? 1 : 0;
+        }
+    }
     const PassExtent extent = passListExtent(full);
     const Pass& first = full.passes.front();
 
@@ -5646,18 +6147,26 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     appendTracedStagePass(&list, params.traced, stages, geometry, args.roi);
 
     const StatusEnum status = runPassesCpu(*this, plan, args, list);
+    ZDefocusFftStats fftStats;
+    if (state->dense) {
+        fftStats = state->fftPool->stats(fftSlices);
+        const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+        lastFftStatsSeen = fftStats;
+    }
     if (const ZDefocusStats* stats = state->stats.get()) {
         std::size_t usedSlices = 0;
         for (unsigned char u : used) {
             usedSlices += u ? 1 : 0;
         }
-        char line[640];
+        char line[896];
         std::snprintf(line, sizeof(line),
                       "zdefocus device=cpu ok=%d cancelled=%d lens=%s window=%dx%d slices=%zu used=%zu kernels=%llu runs=%llu max_kernel_runs=%llu "
-                      "max_slice_runs=%llu build_cpu_ms=%.3f gather_cpu_ms=%.3f wall_ms=%.3f threads=%d",
+                      "max_slice_runs=%llu build_cpu_ms=%.3f gather_cpu_ms=%.3f fft_slices=%zu fft_cells=%zu fft_ms=%.3f fft_bytes=%zu "
+                      "fft_scratches=%zu fft_block_bytes=%zu wall_ms=%.3f threads=%d",
                       status == eStatusOK ? 1 : 0, cancel.check() ? 1 : 0, lensKind, args.roi.width(), args.roi.height(), sliceList.size(), usedSlices,
                       (unsigned long long)stats->kernels.load(), (unsigned long long)stats->runs.load(), (unsigned long long)stats->maxKernelRuns.load(),
                       (unsigned long long)stats->maxSliceRuns(), 1e-6 * (double)stats->buildNs.load(), 1e-6 * (double)stats->gatherNs.load(),
+                      fftStats.slices, fftStats.cells, fftStats.milliseconds, fftStats.bytes, fftStats.scratches, fftStats.blockBytes,
                       millisecondsSince(renderStarted), nThreads);
         writeStatsLine(line);
     }

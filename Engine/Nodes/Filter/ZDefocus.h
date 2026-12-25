@@ -139,6 +139,30 @@ NATRON_NAMESPACE_ENTER
 struct DefocusKernelImage;
 struct DefocusSideInputs;
 
+/**
+ * @brief Whether a CPU render gathers a traced lens's kernels by FFT: where it is estimated to be
+ * faster than the runs (Auto), or, for tests comparing the two, always or never.
+ **/
+enum class ZDefocusFftMode {
+    Auto,
+    Always,
+    Never
+};
+
+/**
+ * @brief What the FFT gather of one CPU render did: the slices and the cell kernels it gathered,
+ * the milliseconds that took summed over threads, the scratches it built, their bytes at the
+ * most, and the most bytes one block's transform needs.
+ **/
+struct ZDefocusFftStats {
+    std::size_t slices = 0;
+    std::size_t cells = 0;
+    double milliseconds = 0.;
+    std::size_t scratches = 0;
+    std::size_t bytes = 0;
+    std::size_t blockBytes = 0;
+};
+
 /// The Output knob's options, in its order.
 enum class ZDefocusOutput {
     Result,
@@ -494,6 +518,19 @@ public:
                                                int j,
                                                const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
+    /// tracedSliceRuns()'s kernel before Kernel Precision rounds it: tracedKernelDense()'s.
+    static BokehRunCache::Dense tracedSliceDense(const ZDefocusParams& params,
+                                                 const PassContext& context,
+                                                 const LensTrace::LensTable& table,
+                                                 const LensAberration& lens,
+                                                 BokehRunCache& cache,
+                                                 const ZDefocusSlice& slice,
+                                                 const std::pair<double, double>& r,
+                                                 int group,
+                                                 int i,
+                                                 int j,
+                                                 const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
      * Result, or slices to gather, a traced lens's with its table. No halo is too wide: the
@@ -545,6 +582,33 @@ public:
      **/
     static bool tileSkipping() WARN_UNUSED_RETURN;
     static void setTileSkipping(bool skip);
+
+    /**
+     * @brief The FFT gather's mode, Auto unless NATRON_ZDEFOCUS_FFT is "always" or "never" or a
+     * test sets it.
+     **/
+    static ZDefocusFftMode fftMode() WARN_UNUSED_RETURN;
+    static void setFftMode(ZDefocusFftMode mode);
+
+    /**
+     * @brief Whether a traced kernel's gather of fftCost per pixel goes by FFT rather than over
+     * its runs, which read about runs per pixel: in Auto, when fftCost is lower.
+     **/
+    static bool useFftGather(double runs,
+                             double fftCost) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the run gather of a traced kernel reads its exact weights rather than those
+     * Kernel Precision rounds, off unless a test compares it with the FFT gather.
+     **/
+    static bool exactTracedRuns() WARN_UNUSED_RETURN;
+    static void setExactTracedRuns(bool exact);
+
+    /// What the last CPU render that gathered a traced lens did of the FFT gather.
+    static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;
+
+    /// The cell kernels every CPU render has gathered by FFT so far.
+    static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;
 
     /// Whether a render of params reads the Aperture, FrontFilter or, with kernelConnected, Kernel input.
     static bool readsSideInputs(const ZDefocusParams& params,

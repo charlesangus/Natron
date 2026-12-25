@@ -759,21 +759,18 @@ bandWeight(double t)
 } // anon namespace
 
 void
-lensBlendGatherRow(const LensAberration& lens,
-                   const LensBandRuns& runs,
-                   const LensBand& band,
-                   int group,
-                   const double* tables,
-                   int width,
-                   int height,
-                   int originX,
-                   int originY,
-                   int y,
-                   int x1,
-                   int x2,
-                   EdgeMode edgeMode,
-                   LensBlendScratch* scratch,
-                   float* dst)
+lensBlendRow(const LensAberration& lens,
+             const LensBandRuns& runs,
+             const LensBand& band,
+             int group,
+             int originX,
+             int originY,
+             int y,
+             int x1,
+             int x2,
+             LensBlendScratch* scratch,
+             const LensBlendGather& gather,
+             float* dst)
 {
     const int n = x2 - x1;
     if (n <= 0) {
@@ -838,8 +835,7 @@ lensBlendGatherRow(const LensAberration& lens,
             while ((e < n) && (w[e] > 0.f) && std::equal(first, first + 3, k + (std::size_t)e * 3)) {
                 ++e;
             }
-            const std::vector<BokehRun>& kernel = runs.at(band, group, first[0], first[1]);
-            bokehGatherRow(tables, width, height, kernel, y - first[2], x1 + p, x1 + e, edgeMode, scratch->acc.data(), gathered + p, moveX + (std::size_t)q * n + p);
+            gather(first[0], first[1], first[2], x1 + p, x1 + e, moveX + (std::size_t)q * n + p, gathered + p);
             for (int t = p; t < e; ++t) {
                 sum[t] += (double)w[t] * gathered[t];
             }
@@ -849,7 +845,81 @@ lensBlendGatherRow(const LensAberration& lens,
     for (int p = 0; p < n; ++p) {
         dst[p] = (float)sum[p];
     }
-} // lensBlendGatherRow
+} // lensBlendRow
+
+RectI
+lensBlendCellRect(const LensAberration& lens,
+                  const LensBandRuns& runs,
+                  const LensBand& band,
+                  int i,
+                  int j,
+                  int originX,
+                  int originY,
+                  const RectI& area)
+{
+    if ((area.x1 >= area.x2) || (area.y1 >= area.y2)) {
+        return RectI();
+    }
+    const int iLo = runs.cells.i1 - runs.margin;
+    const int iHi = runs.cells.i1 + runs.cells.columns + runs.margin - 2;
+    const int jLo = band.j1 - runs.margin;
+    const int jHi = band.j2 + runs.margin - 2;
+    // As lensBlendRow() picks them: the lower cell weighs 1 - b and the higher b.
+    const auto reads = [](double f, int lo, int hi, int cell) {
+        const int k0 = std::clamp((int)std::floor(f), lo, hi);
+        const double b = bandWeight(std::clamp(f - k0, 0., 1.));
+
+        return ((k0 == cell) && (b < 1.)) || ((k0 + 1 == cell) && (b > 0.));
+    };
+    double fx = 0.;
+    double fy = 0.;
+    int x1 = area.x2;
+    int x2 = area.x1;
+    for (int x = area.x1; x < area.x2; ++x) {
+        lens.gridPosition(originX + x, originY + area.y1, &fx, &fy);
+        if (reads(fx, iLo, iHi, i)) {
+            x1 = std::min(x1, x);
+            x2 = x + 1;
+        }
+    }
+    int y1 = area.y2;
+    int y2 = area.y1;
+    for (int y = std::max(area.y1, band.y1 - originY); y < std::min(area.y2, band.y2 - originY); ++y) {
+        lens.gridPosition(originX + area.x1, originY + y, &fx, &fy);
+        if (reads(fy, jLo, jHi, j)) {
+            y1 = std::min(y1, y);
+            y2 = y + 1;
+        }
+    }
+    if ((x1 >= x2) || (y1 >= y2)) {
+        return RectI();
+    }
+
+    return RectI(x1, y1, x2, y2);
+} // lensBlendCellRect
+
+void
+lensBlendGatherRow(const LensAberration& lens,
+                   const LensBandRuns& runs,
+                   const LensBand& band,
+                   int group,
+                   const double* tables,
+                   int width,
+                   int height,
+                   int originX,
+                   int originY,
+                   int y,
+                   int x1,
+                   int x2,
+                   EdgeMode edgeMode,
+                   LensBlendScratch* scratch,
+                   float* dst)
+{
+    const LensBlendGather gather = [&](int i, int j, int dy, int xa, int xb, const int* moveX, float* out) {
+        bokehGatherRow(tables, width, height, runs.at(band, group, i, j), y - dy, xa, xb, edgeMode, scratch->acc.data(), out, moveX);
+    };
+    lensBlendRow(lens, runs, band, group, originX, originY, y, x1, x2, scratch, gather, dst);
+}
 
 void
 appendLensCellMaps(const LensAberration& lens,

@@ -45,10 +45,6 @@
 NATRON_NAMESPACE_USING
 NATRON_PYTHON_NAMESPACE_USING
 
-/*
- * Effect.getContainerGroup() from Python. Python's assert raises, so a script that fails a check makes
- * interpretPythonScript() report the AssertionError with its message.
- */
 class PyContainerGroupTest
     : public BaseTest {
 protected:

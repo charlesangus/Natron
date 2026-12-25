@@ -29,7 +29,8 @@ Checks:
     reconnected;
   - inside a Group, getContainerGroup() names the Group (None at the root), and Cache on the Group's PyroSolver
     creates its GeoFileCache in the Group, between the solver and the Group's reader, leaving a root solver of the
-    same name and its reader alone; one undo removes it.
+    same name and its reader alone, under a file name that a root cache of the same name does not share; Collision
+    on that solver builds its collider network in the Group too; one undo removes each.
 Screenshots of the viewer on each toolset's USDAssignMaterial at frame LAST_FRAME: m895_pyro_toolsets_<name>.png for
 smoke, fire, explosion, color_smoke, collision (the Smoke with its collider) and cache (the same after Cache).
 
@@ -804,6 +805,12 @@ try:
             check(input_name(inner_reader, 0) == name_of(new_cache),
                   "what read the solver inside %s reads the new GeoFileCache" % group.getLabel())
             check(input_name(root_reader, 0) == name_of(root_solver), "the root GeoFileCache still reads the root PyroSolver")
+            cache_file = param(new_cache, "filename").getValue()
+            root_file = "[Project]/geo/%s.v$VER3.$F4.ngeo" % new_cache.getScriptName()
+            wanted = "[Project]/geo/%s.%s.v$VER3.$F4.ngeo" % (group.getScriptName(), new_cache.getScriptName())
+            check(cache_file == wanted and cache_file != root_file,
+                  "the GeoFileCache inside %s writes %s, apart from a root cache named %s (got %r)"
+                  % (group.getLabel(), wanted, new_cache.getScriptName(), cache_file))
 
             label = TOOLSETS["cache"][1]
             text = undo_text()
@@ -816,6 +823,42 @@ try:
             check(ok, "one undo removes the GeoFileCache Cache made inside %s" % group.getLabel())
             check(input_name(inner_reader, 0) == name_of(inner_solver),
                   "undoing Cache inside %s reconnects the GeoFileCache to the solver" % group.getLabel())
+
+        gui_app.clearSelection(group)
+        gui_app.selectNode(inner_solver, True)
+        QApplication.processEvents()
+        root_before = node_names()
+        group_before = group_names(group)
+        del toolset_errors[:]
+        gui_app.createNodeInGraph(TOOLSETS["collision"][0])
+        check(not toolset_errors, "the Collision toolset builds inside %s without raising%s"
+              % (group.getLabel(), (": " + toolset_errors[-1]) if toolset_errors else ""))
+        gt.close_all_panels()
+        collision_made = sorted(group_names(group) - group_before)
+        check(node_names() == root_before, "Collision inside %s creates nothing at the root (got %r)"
+              % (group.getLabel(), sorted(node_names() - root_before)))
+        collision_plugins = sorted(group.getNode(n).getPluginID() for n in collision_made if group.getNode(n) is not None)
+        check(collision_plugins == ["GeoPrimitive", "GeoTransform", "VDBFromPolygons"],
+              "Collision inside %s builds a cube, a GeoTransform and a VDBFromPolygons there (got %r)"
+              % (group.getLabel(), collision_plugins))
+        collider = inner_solver.getInput(COLLISION_INPUT)
+        check(collider is not None and collider.getPluginID() == "VDBFromPolygons" and name_of(collider) in collision_made,
+              "the solver inside %s collides with the VDBFromPolygons built there (got %r)"
+              % (group.getLabel(), name_of(collider)))
+        check(root_solver.getInput(COLLISION_INPUT) is None, "Collision inside %s leaves the root PyroSolver alone"
+              % group.getLabel())
+        if collision_made:
+            label = TOOLSETS["collision"][1]
+            text = undo_text()
+            check(label in text, "the Edit menu's Undo names %s inside %s (got %r)" % (label, group.getLabel(), text))
+            a = undo_action()
+            require(a is not None and a.isEnabled(), "an enabled Undo action is in the Edit menu")
+            a.trigger()
+            QApplication.processEvents()
+            ok = yield ("until", lambda: not (set(collision_made) & group_names(group)), POLL_TIMEOUT_S)
+            check(ok, "one undo removes the Collision network made inside %s" % group.getLabel())
+            check(inner_solver.getInput(COLLISION_INPUT) is None,
+                  "undoing Collision inside %s empties the solver's Collision input" % group.getLabel())
         gui_app.clearSelection(group)
         yield from focus_graph()
         for node in (root_reader, root_solver, group):

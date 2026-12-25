@@ -412,3 +412,5 @@ User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes ar
 - **from:** natron-executor-6
 
 M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): ctest 1745/1746. NativeZDefocusGpuTest hit the 300 s ctest timeout, then failed on rerun (first build with the GPU FFT gather). LensLookupGpu, failing at gate29, now passes. Under diagnosis.
+
+- **2026-12-25 · test-failure · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions (0aab21746b, fast, RADV on an RX 7900 XTX, run by the user): `LensTableGpu.AnamorphicFieldGridMatchesTheCpuBake` and `LensTableGpu.PupilTermsMatchTheCpuBake` failed, the other 3 `LensTableGpu` tests passed. All 5 pass on lavapipe in PR CI. Being diagnosed on the lane.

@@ -77,8 +77,11 @@ enum Direction {
     eDirectionRedistort
 };
 
+/// How a lens's maps hold positions.
 enum MapType {
+    // Red and green hold positions normalised over the reference format.
     eMapTypeSTMap = 0,
+    // Red and green hold displacements from the pixel's centre in reference pixels, times idistortScale.
     eMapTypeIDistort
 };
 

@@ -1161,7 +1161,8 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                     computed->lensWarnings.push_back(resolved.message);
                 }
                 if (!lensSamples.empty() && (resolved.status != lensSamples.front().status)) {
-                    *errorMessage = lensMessage(tr("The lens has no map at frame %1.").arg(frame).toStdString()).toStdString();
+                    const bool mapEnds = (lensSamples.front().status == SceneLensSource::Resolved::eStatusMaps) && !modelled && !mapped;
+                    *errorMessage = lensMessage((mapEnds ? tr("The lens has no map at frame %1.") : tr("The lens changes between a model, maps and none at frame %1.")).arg(frame).toStdString()).toStdString();
                     setPersistentMessage(eMessageTypeError, *errorMessage);
 
                     return eStatusFailed;
@@ -1260,10 +1261,16 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
             projected.push_back(std::move(work));
         }
 
-        // Every mesh at one frame before the next frame, so that only one frame's lens map is held
-        // and none is loaded twice.
-        SceneLensMaps::MapConstPtr loadedMap;
-        const SceneLensSource::Resolved* loadedLens = nullptr;
+        // A lens map can take as long to load as a live map takes to render, so the stage goes back
+        // to the pool first: the points the map moves wait in UVs not yet inverted.
+        struct MapPending {
+            std::size_t mesh = 0;
+            std::size_t sample = 0;
+            const SceneLensSource::Resolved* lens = nullptr;
+            std::vector<PXR_NS::GfVec2d> uvs;
+            std::vector<bool> behind;
+        };
+        std::vector<MapPending> mapPending;
         for (std::size_t f = 0; f < frames.size(); ++f) {
             const double frame = frames[f];
             if (std::none_of(projected.begin(), projected.end(), [f](const ProjectedMesh& work) { return !work.malformed && (work.animated || (f == 0)); })) {
@@ -1273,24 +1280,9 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 return eStatusFailed;
             }
             const SceneLensSource::Resolved* lens = lensSamples.empty() ? nullptr : &lensSamples[std::min(f, lensSamples.size() - 1)];
-            if (lens && (lens->status == SceneLensSource::Resolved::eStatusMaps) && (!loadedMap || !isSameMap(*lens, *loadedLens))) {
-                const SceneEvaluationContext::Scope scope(*lensContext);
-                std::string mapError;
-                loadedMap.reset();
-                const SceneLensMaps::Status loaded = SceneLensMaps::load(lens->maps, SceneLensMaps::eDirectionUndistort, [this]() { return aborted(); }, &loadedMap, &mapError);
-                if (loaded == SceneLensMaps::eStatusAborted) {
-                    return eStatusFailed;
-                }
-                if (loaded != SceneLensMaps::eStatusLoaded) {
-                    *errorMessage = lensMessage(mapError).toStdString();
-                    setPersistentMessage(eMessageTypeError, *errorMessage);
-
-                    return eStatusFailed;
-                }
-                loadedLens = lens;
-            }
-            const SceneLensMaps::Map* const lensMap = loadedMap.get();
-            for (ProjectedMesh& work : projected) {
+            const bool lensMapped = lens && (lens->status == SceneLensSource::Resolved::eStatusMaps);
+            for (std::size_t m = 0; m < projected.size(); ++m) {
+                ProjectedMesh& work = projected[m];
                 if (work.malformed || (!work.animated && (f > 0))) {
                     continue;
                 }
@@ -1302,7 +1294,6 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 bool& malformed = work.malformed;
                 const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(upstream, frame, fps));
                 const CameraSample& camera = cameraSamples[(cameraSamples.size() == 1) ? 0 : std::min(f, cameraSamples.size() - 1)];
-                const LensModels::Frame lensMapFrame = lensMap ? SceneLensMaps::getFormatFrame(lens->maps, lensMap->window, lens->frame) : LensModels::Frame();
                 const bool lensActive = lens && (lens->status == SceneLensSource::Resolved::eStatusModel);
                 PXR_NS::VtVec3fArray points;
                 PXR_NS::VtIntArray counts;
@@ -1327,6 +1318,7 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 std::vector<PXR_NS::GfVec3d> world(points.size());
                 PXR_NS::VtVec2fArray values(points.size());
                 std::vector<bool> pointBehind(points.size(), false);
+                std::vector<PXR_NS::GfVec2d> lensUVs(lensMapped ? points.size() : 0);
                 std::vector<unsigned int> outcodes(points.size(), 0);
                 for (std::size_t i = 0; i < points.size(); ++i) {
                     world[i] = toWorld.Transform(PXR_NS::GfVec3d(points[i]));
@@ -1344,16 +1336,15 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                             ++computed->pointsUndistorted;
                         }
                     }
-                    if (lensMap && !isBehind) {
-                        if (!sampleUndistortMap(*lensMap, lensMapFrame, settings.formatWidth, settings.formatHeight, &uv)) {
-                            ++computed->pointsUndistorted;
+                    if (lensMapped) {
+                        lensUVs[i] = uv;
+                    } else {
+                        if (settings.invertU) {
+                            uv[0] = 1. - uv[0];
                         }
-                    }
-                    if (settings.invertU) {
-                        uv[0] = 1. - uv[0];
-                    }
-                    if (settings.invertV) {
-                        uv[1] = 1. - uv[1];
+                        if (settings.invertV) {
+                            uv[1] = 1. - uv[1];
+                        }
                     }
                     values[i] = PXR_NS::GfVec2f(uv);
                     pointBehind[i] = isBehind;
@@ -1417,8 +1408,60 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
                 if (animated) {
                     uvs.frames.push_back(frame);
                 }
+                if (lensMapped) {
+                    MapPending pending;
+                    pending.mesh = m;
+                    pending.sample = uvs.values.size();
+                    pending.lens = lens;
+                    pending.uvs = std::move(lensUVs);
+                    pending.behind = std::move(pointBehind);
+                    mapPending.push_back(std::move(pending));
+                }
                 uvs.values.push_back(values);
                 uvs.indices.push_back(indices);
+            }
+        }
+        lease.release();
+
+        // In frame order, so that only one frame's lens map is held and none is loaded twice.
+        SceneLensMaps::MapConstPtr loadedMap;
+        const SceneLensSource::Resolved* loadedLens = nullptr;
+        for (const MapPending& pending : mapPending) {
+            ProjectedMesh& work = projected[pending.mesh];
+            if (work.malformed) {
+                continue;
+            }
+            const SceneLensSource::Resolved& lens = *pending.lens;
+            if (!loadedMap || !isSameMap(lens, *loadedLens)) {
+                const SceneEvaluationContext::Scope scope(*lensContext);
+                std::string mapError;
+                loadedMap.reset();
+                const SceneLensMaps::Status loaded = SceneLensMaps::load(lens.maps, SceneLensMaps::eDirectionUndistort, [this]() { return aborted(); }, &loadedMap, &mapError);
+                if (loaded == SceneLensMaps::eStatusAborted) {
+                    return eStatusFailed;
+                }
+                if (loaded != SceneLensMaps::eStatusLoaded) {
+                    *errorMessage = lensMessage(mapError).toStdString();
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                loadedLens = &lens;
+            }
+            const LensModels::Frame lensMapFrame = SceneLensMaps::getFormatFrame(lens.maps, loadedMap->window, lens.frame);
+            PXR_NS::VtVec2fArray& values = work.uvs.values[pending.sample];
+            for (std::size_t i = 0; i < pending.behind.size(); ++i) {
+                PXR_NS::GfVec2d uv = pending.uvs[i];
+                if (!pending.behind[i] && !sampleUndistortMap(*loadedMap, lensMapFrame, settings.formatWidth, settings.formatHeight, &uv)) {
+                    ++computed->pointsUndistorted;
+                }
+                if (settings.invertU) {
+                    uv[0] = 1. - uv[0];
+                }
+                if (settings.invertV) {
+                    uv[1] = 1. - uv[1];
+                }
+                values[i] = PXR_NS::GfVec2f(uv);
             }
         }
         for (ProjectedMesh& work : projected) {
@@ -1431,7 +1474,6 @@ USDProjectUV::renderScene(const SceneRenderActionArgs& args,
             computed->meshes.push_back(std::move(work.uvs));
         }
         projected.clear();
-        lease.release();
 
         ContentHasher digest;
         SceneNodeAuthoring::appendUpstreamMetadata(upstream, &digest);

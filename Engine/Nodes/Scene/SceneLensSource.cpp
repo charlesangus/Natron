@@ -297,7 +297,7 @@ resolveInput(const EffectInstancePtr& sceneInput,
 {
     Resolved resolved;
     if (!sceneInput) {
-        passThrough("Model Source is Scene, but the Scene input is not connected.", &resolved);
+        passThrough("The Scene input is not connected.", &resolved);
 
         return resolved;
     }

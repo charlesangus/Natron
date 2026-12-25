@@ -832,7 +832,7 @@ makeRequest(const SceneLens::LensSample& sample,
 
     request.undistortMap = sample.undistortMap;
     request.redistortMap = sample.redistortMap;
-    request.mapType = (sample.mapType == SceneLens::eMapTypeIDistort) ? eMapTypeIDistort : eMapTypeSTMap;
+    request.mapType = sample.mapType;
     request.idistortScale = sample.idistortScale;
     request.pixelAspectRatio = sample.pixelAspectRatio;
     request.frame = frame;

@@ -1203,9 +1203,12 @@ LensDistortion::sceneModel(double time,
         // Posting here would withdraw the error of a map that could not be read.
         _sceneMaps = true;
         break;
-    case SceneLensSource::Resolved::eStatusPassThrough:
-        postSceneMessage(eMessageTypeWarning, tr("%1 The Source passes through.").arg(QString::fromStdString(resolved.message)).toStdString());
+    case SceneLensSource::Resolved::eStatusPassThrough: {
+        const QString why = getInput(kLensDistortionInputScene) ? QString::fromStdString(resolved.message)
+                                                                : tr("Model Source is Scene, but the Scene input is not connected.");
+        postSceneMessage(eMessageTypeWarning, tr("%1 The Source passes through.").arg(why).toStdString());
         break;
+    }
     case SceneLensSource::Resolved::eStatusError:
         // An aborted evaluation has no message: the render replacing it posts its own.
         if (!resolved.message.empty()) {

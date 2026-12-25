@@ -96,9 +96,8 @@ Controls:
   USDRender.
 - Use Frame Hold, Frame Hold: project through the camera as it is at Frame Hold on
   every frame. The image still plays.
-- Lens: the lens the projection follows. Default is the camera's own lens, the
-  one the camera's Lens Name names; the menu also lists the camera's other lenses by
-  name. None projects through the ideal camera, with no distortion. With a lens the
+- Lens: the lens the projection follows. Default is the camera's first lens; the
+  menu also lists the camera's other lenses by name. None projects through the ideal camera, with no distortion. With a lens the
   projection is the plate as a camera with that lens saw it: points of the scene fall
   where the lens put them on the plate, and where the lens has no position for a point,
   or puts it beyond the plate, the surface shows what lies outside the plate. A camera

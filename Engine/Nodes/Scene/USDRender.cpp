@@ -2802,7 +2802,14 @@ USDRender::prepareLiveTextures(ActiveSettings* active,
         if (setup->lensMapsPending) {
             return;
         }
-        (void)borrowRenderStage(time, active, &borrowError);
+        // Without the stage the setup lacks its projections' lens maps, which a kept setup reused
+        // for the same scene would never read again.
+        if (!borrowRenderStage(time, active, &borrowError)) {
+            setup->lensMapsPending = true;
+            if (active->lease.wasAborted()) {
+                return;
+            }
+        }
     }
     if (!borrowError.empty()) {
         setup->projectionWarning = borrowError;

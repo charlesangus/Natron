@@ -230,6 +230,9 @@ struct ParamDef {
     unsigned models;
 };
 
+/// One value per Param and dimension.
+using ParamValues = std::array<std::array<double, 2>, eParamCount>;
+
 /// One definition per Param, indexed by it.
 const std::array<ParamDef, eParamCount>& paramDefs();
 

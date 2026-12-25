@@ -40,6 +40,11 @@ the first camera is used. `lens` (Lens) picks which lens of that camera is read:
 camera's first lens, None distorts nothing and passes the Source through, and a lens added to the
 camera appears by name.
 
+The lens spans the reference format, not the camera's aperture. The projection nodes (USDProject3D,
+USDProjectUV, CardProject25D) span it over the aperture as their Fit Mode places it on the plate, so
+the same lens can give them a different model when the aperture's aspect ratio differs from the
+reference format's.
+
 With Model Source set to Scene the Model knob and the parameters are disabled and show the scene's
 values at the current frame, so the shown values follow the timeline. A knob that is keyed or has
 an expression keeps its keys or expression and does not show the scene's value. Switching back to

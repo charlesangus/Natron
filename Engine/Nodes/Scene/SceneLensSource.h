@@ -45,15 +45,15 @@
 #include "Engine/ViewIdx.h"
 #include "Global/GlobalDefines.h"
 
-// Free of USD, so that an image node can take its lens model from a scene input.
+// Free of USD, so that an image node can take its lens model from a scene input. resolveOnStage(),
+// which takes a composed stage, is declared in SceneLens.h.
 
 NATRON_NAMESPACE_ENTER
 
 class ScenePayload;
 
 namespace SceneLensSource {
-/// One value per LensModelParams::Param and dimension.
-using ParamValues = std::array<std::array<double, 2>, LensModelParams::eParamCount>;
+using ParamValues = LensModelParams::ParamValues;
 
 /// The menu ids of a lens menu's Default and None entries, which every lens menu starts with.
 std::string defaultLensId();

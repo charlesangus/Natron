@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/Nodes/Transform/LensModels.h"
@@ -108,13 +109,9 @@ std::vector<PXR_NS::SdfPath> appendBaseTargets(const PXR_NS::UsdPrim& camera);
 std::vector<MenuEntry> menuEntries(const PXR_NS::UsdStageRefPtr& stage,
                                    const PXR_NS::SdfPath& camera);
 
-/// How a lens's maps hold positions.
-enum MapType {
-    // Red and green hold positions normalised over the reference format.
-    eMapTypeSTMap = 0,
-    // Red and green hold displacements from the pixel's centre in reference pixels, times idistortScale.
-    eMapTypeIDistort
-};
+using MapType = SceneLensMaps::MapType;
+using SceneLensMaps::eMapTypeIDistort;
+using SceneLensMaps::eMapTypeSTMap;
 
 /// The schema token of type.
 const char* mapTypeToken(MapType type);
@@ -130,7 +127,7 @@ struct LensSample {
     PXR_NS::SdfPath lens;
     LensModels::ModelType model = LensModels::eModelNuke;
     // Per LensModelParams::Param, both dimensions; a one-dimensional parameter repeats its value.
-    std::array<std::array<double, 2>, LensModelParams::eParamCount> params {};
+    LensModelParams::ParamValues params {};
     bool useCameraIntrinsics = false;
     // The pixels of the camera's full aperture; 0 when unauthored, which skips the aspect check.
     int referenceWidth = 0;
@@ -169,8 +166,7 @@ bool resolve(const PXR_NS::UsdStageRefPtr& stage,
              std::string* warning,
              std::string* error) WARN_UNUSED_RETURN;
 
-/// One value per LensModelParams::Param and dimension, as LensSample::params holds them.
-using ParamValues = std::array<std::array<double, 2>, LensModelParams::eParamCount>;
+using ParamValues = LensModelParams::ParamValues;
 
 /**
  * @brief The parameters buildModel() builds an active sample's model from over @p frame. With

@@ -54,6 +54,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
@@ -62,6 +63,7 @@
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
+#include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "Tests/Scene/SlowScenePayloads.h"
@@ -310,6 +312,42 @@ TEST_F(LensDistortion_StageAbort, AbortWhileComposingKeepsNoIdentityAnswer)
     int inputNb = -1;
     EXPECT_TRUE(effect->isIdentity_public(true, effect->getRenderHash(), 1., RenderScale::identity, RectI(0, 0, kWidth, kHeight), ViewIdx(0), &inputTime, &inputView, &inputNb));
     EXPECT_EQ(kLensDistortionInputSource, inputNb);
+}
+
+class USDProject3D_StageAbort
+    : public SceneStageAbortRenderTest {
+};
+
+// A render aborted while the projector's camera stage is built returns within the bound, and the
+// projector posts no error and keeps no failure: once the build is done its scene evaluates.
+TEST_F(USDProject3D_StageAbort, AbortWhileComposingTheCameraReturnsPromptly)
+{
+    NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr reader = createSlowReader();
+    NodePtr projector = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECT3D));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(plate != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(projector != nullptr);
+    ASSERT_TRUE(render != nullptr);
+    connectNodes(plate, projector, kUSDProject3DInputImage, true);
+    connectNodes(reader, projector, kUSDProject3DInputCamera, true);
+    ASSERT_TRUE(setKnobValue(projector, kUSDProject3DParamCameraPath, std::string("/World/Cam")));
+    connectNodes(projector, render, 0, true);
+
+    const AbortOutcome outcome = renderAbortedDuringBuild(render);
+
+    ASSERT_TRUE(outcome.abortedFirst) << "the render returned without waiting on a stage build: " << SlowPayloads::get().describe();
+    EXPECT_LE(outcome.latencyMs, kCancelBound.count()) << "the render returned " << outcome.latencyMs << " ms after the abort";
+    EXPECT_GE(outcome.buildingAtReturn, 1u) << "the build was over before the render returned: " << SlowPayloads::get().describe();
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, outcome.code);
+    expectNoError(projector);
+
+    ASSERT_TRUE(waitUntil([]() { return SceneQueryPool::instance().getNumBuilding() == 0; })) << "the abandoned build never finished";
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, projector->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    expectNoError(projector);
 }
 
 class SceneStageAbort_InheritedScope

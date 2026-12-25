@@ -59,13 +59,13 @@ Acceptance sketch:
 
 ## Phase 1.2: GPU path
 
-- [ ] M960.P2.T1 — Run VolumeBlur and VolumeSharpen on the GPU with CPU fallback
+- [x] M960.P2.T1 — Run VolumeBlur and VolumeSharpen on the GPU with CPU fallback
   - files: Engine/Nodes/Geometry/VolumeFilterOps.{h,cpp}, Engine/Nodes/Geometry/VolumeBlur.cpp, Engine/Nodes/Geometry/VolumeSharpen.cpp
   - approach: Add a `Use GPU` knob (Auto/On/Off, same labels, default and tooltip pattern as PyroSolver's) to VolumeBlur and VolumeSharpen; Off = CPU, On = GPU whenever available regardless of size (still falling back), Auto = size threshold. `VolumeFilterExec` (added in P1.T3) gains `gpu::GpuRuntime* runtime` (null = CPU). Nodes get the runtime like PyroSolver::chooseGpu (PyroSolver.cpp:2871): `appPTR->getGpuContext()`, `isAvailable`, `holdRuntime` for the cook. Per grid ≥ kGpuRegionMinPixels voxels: `SparseTileFieldGpu::upload`, `newRecordContext`, `setAbortCheck`, record blur/sharpen with explicit ping-pong scratch, `submitAndWait(timeout, aborted)`, `download`. Any non-abort failure (incl. `isOutOfDeviceMemory`) re-runs that grid on CPU from the intact host field. Release device buffers on every path; check abort between grids; add a node note when a grid fell back. No slang changes expected; if one is needed, avoid early returns in inlined helpers and push-constant loops with variable-index array fills (lavapipe).
   - verify: existing VolumeFilterNodesTest.* pass with null runtime; `SparseTileFilter.GpuMatchesCpu` passes.
   - size: L
 
-- [ ] M960.P2.T2 — CPU/GPU parity and abort tests for the volume filters
+- [x] M960.P2.T2 — CPU/GPU parity and abort tests for the volume filters
   - files: Tests/Native/VolumeFilterNodes_Test.cpp
   - approach: Mirror SparseTileFilter_Test.cpp:454: `createRuntime(rt)`, return if it fails (no GTEST_SKIP). Run VolumeBlur/VolumeSharpen apply with and without runtime on seam-crossing grids above the GPU threshold: float box and gaussian ×2 iterations, Vec3f, double, sharpen with threshold, alpha mask. Compare active topology and values, worst relative error < 1e-5 (1e-3 floor). TEST or INSTANTIATE_TEST_CASE_P; no ASSERT_TRUE on a pointer.
   - verify: new VolumeFilterNodesTest.GpuBlurMatchesCpu, GpuSharpenMatchesCpu, GpuAbortReplacesNothing pass on CI lavapipe; all other VolumeFilterNodesTest.* pass.
@@ -78,3 +78,4 @@ Acceptance sketch:
 - 2026-12-24: CPU abort hook included in this milestone (not a follow-up), per the standing rule that every render path cancels promptly.
 - 2026-12-25: Use GPU knob Auto/On/Off on VolumeBlur and VolumeSharpen, like PyroSolver (user, 2026-12-25).
 - 2026-12-25: Phase 1.1 in 2b29495df9 (milestone/m960-volume-filter-memory-and-gpu-path). Test suite is `SparseTileField`, not `SparseTileFieldTest`; extra test SparseTileVDBTest.ScalarOnlyFieldRefusesVelocity. Sharpen still peaks ~3× (its own blurred copy); only blur is bounded.
+- 2026-12-25: Phase 1.2 in 5c34c0043f. Knob script name `useGpu`, label "Use Gpu" (matches PyroSolver). Grid size for Auto = activeVoxelCount() vs kGpuRegionMinPixels. Blur uses sparseTileBlurGpu's context-allocated ping-pong buffers (one record context per grid). Extra tests: VolumeFilterNodesTest.UseGpuPicksGridsBySize, VolumeFilterNodeTest.UseGpuDefaultsToAutoAndOffKeepsTheCpu. Gate 1 (51798779968, P1 only) cancelled as superseded.

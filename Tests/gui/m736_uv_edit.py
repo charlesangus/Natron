@@ -486,6 +486,7 @@ try:
         require(project2.connectInput(0, project), "connect the second GeoUVProject")
         param(project2, "UVAttribute").setValue("uv2")
         param(project2, "projection").setValue(ORTHOGRAPHIC)
+        edit.disconnectInput(0)
         require(edit.connectInput(0, project2), "feed GeoUVEdit both uv attributes")
         choice = param(edit, "UVAttribute")
 

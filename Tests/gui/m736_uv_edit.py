@@ -464,6 +464,7 @@ try:
         check(call("uvSelectAt", 0.25, 0.25, "replace"), "a click is still taken by GeoUVEdit")
 
         section("Panel open, view not fed")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, project), "view GeoUVProject, upstream of GeoUVEdit")
         ok = yield ("until", lambda: prop("natronSceneUVEditNode") == "" and prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
         check(ok, "the view does not edit a GeoUVEdit it does not show (%r)" % (prop("natronSceneUVEditNode"),))
@@ -475,6 +476,7 @@ try:
         QApplication.processEvents()
         message = str(prop("natronSceneTransformMessage", ""))
         check("not upstream" in message, "a click says why it edits nothing (%r)" % (message,))
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, edit), "view GeoUVEdit again")
         ok = yield ("until", lambda: prop("natronSceneUVEditNode") == edit.getScriptName(), POLL_TIMEOUT_S)
         check(ok, "editing resumes once GeoUVEdit is viewed again (%r)" % (prop("natronSceneUVEditNode"),))

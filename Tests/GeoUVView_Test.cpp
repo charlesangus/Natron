@@ -591,7 +591,9 @@ TEST(GeoUVPicker, IslandsReadTheAttributeThePickerResolved)
     EXPECT_EQ(7u, geoExtractUVView(detail).segmentCount());
     const GeoUVPicker picker(detail);
     EXPECT_TRUE(picker.onPoints());
-    EXPECT_EQ(Indices({ 0, 1 }), picker.pickIsland(0.25, 0.25).elements);
+    EXPECT_EQ(Indices({ 0 }), picker.pickIsland(0.25, 0.25).elements);
+    EXPECT_EQ(Indices({ 0 }), picker.pickIsland(0.75, 0.25).elements);
+    EXPECT_EQ(Indices({ 0 }), picker.selectBox(eGeoUVComponentIslands, -0.1, -0.1, 1.1, 0.6).elements);
 }
 
 TEST(GeoUVPicker, EmptyWithoutTheAttribute)

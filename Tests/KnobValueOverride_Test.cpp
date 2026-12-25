@@ -295,10 +295,11 @@ TEST_F(KnobValueOverrideTest, UserEditRefusedKeysUntouched)
               multiply->setValueAtTime(3., 0.9, ViewSpec::all(), 0, eValueChangedReasonUserEdited));
     EXPECT_EQ(KnobHelper::eValueChangedReturnCodeNothingChanged,
               multiply->setValue(0.9, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL));
-    multiply->deleteValueAtTime(eCurveChangeReasonCurveEditor, 1., ViewSpec::all(), 0, false);
+    const KnobIPtr asKnob = multiply;
+    asKnob->deleteValueAtTime(eCurveChangeReasonCurveEditor, 1., ViewSpec::all(), 0, false);
     EXPECT_FALSE(multiply->moveValueAtTime(eCurveChangeReasonDopeSheet, 5., ViewSpec::all(), 0, 1., 0., NULL));
     EXPECT_FALSE(multiply->setInterpolationAtTime(eCurveChangeReasonCurveEditor, ViewSpec::all(), 0, 1., eKeyframeTypeConstant, NULL));
-    multiply->removeAnimationWithReason(ViewSpec::all(), 0, eValueChangedReasonUserEdited);
+    asKnob->deleteAnimationAfterTime(0., ViewSpec::all(), 0, eValueChangedReasonUserEdited);
 
     EXPECT_EQ(2, multiply->getKeyFramesCount(ViewIdx(0), 0));
     EXPECT_EQ(hash, multiply->getContentHash());

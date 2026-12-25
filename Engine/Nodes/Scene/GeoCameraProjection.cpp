@@ -162,6 +162,52 @@ cameraMatrices(const ScenePayload& scene,
                       });
 }
 
+bool
+pinholeCamera(const ScenePayload& scene,
+              const std::string& cameraPath,
+              double frame,
+              double framesPerSecond,
+              GeoPinCamera* camera,
+              std::string* usedPath,
+              std::string* errorMessage,
+              const SceneLoadSetPtr& loadSet,
+              std::array<double, 2>* clippingRange)
+{
+    return withCamera(scene, cameraPath, frame, framesPerSecond, (int)HydraRender::eFitModeFill, usedPath, errorMessage, loadSet,
+                      [camera, errorMessage, clippingRange](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
+                                                            PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum /*fit*/) {
+                          const PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(path));
+                          if (!usdCamera) {
+                              *errorMessage = "\"" + path.GetString() + "\" is not a camera.";
+
+                              return false;
+                          }
+                          const PXR_NS::GfCamera gf = usdCamera.GetCamera(time);
+                          if (gf.GetProjection() != PXR_NS::GfCamera::Perspective) {
+                              *errorMessage = "\"" + path.GetString() + "\" is not a perspective camera.";
+
+                              return false;
+                          }
+                          // Gf matrices act on row vectors; GeoMatrix4 acts on column vectors.
+                          const PXR_NS::GfMatrix4d worldToCamera = gf.GetTransform().GetInverse();
+                          for (int r = 0; r < 4; ++r) {
+                              for (int c = 0; c < 4; ++c) {
+                                  camera->worldToCamera[(std::size_t)(r * 4 + c)] = worldToCamera[c][r];
+                              }
+                          }
+                          camera->focalLength = gf.GetFocalLength();
+                          camera->horizontalAperture = gf.GetHorizontalAperture();
+                          camera->horizontalApertureOffset = gf.GetHorizontalApertureOffset();
+                          camera->verticalApertureOffset = gf.GetVerticalApertureOffset();
+                          if (clippingRange) {
+                              const PXR_NS::GfRange1f clipping = gf.GetClippingRange();
+                              *clippingRange = { clipping.GetMin(), clipping.GetMax() };
+                          }
+
+                          return true;
+                      });
+}
+
 std::vector<std::string>
 cameraPaths(const ScenePayload& scene,
             const SceneLoadSetPtr& loadSet)

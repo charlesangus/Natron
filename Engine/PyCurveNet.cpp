@@ -153,9 +153,13 @@ namespace {
 
         const AppInstancePtr app = location.node->getApp();
         CurveNetReadPins* const pins = app ? app->getCurveNetReadPins() : nullptr;
-        CurveNetReadPins::PinConstPtr pin = pins ? pins->pinForRender(location.node) : CurveNetReadPins::PinConstPtr();
-        if (!pin && pins) {
-            pin = pins->pin(location.node);
+        // The pin, not the node's current hash, is what the reading knob's hash folds: waiting for
+        // a newer set would cache its values under the hash of the pinned one.
+        CurveNetReadPins::PinConstPtr pin = pins ? pins->pin(location.node) : CurveNetReadPins::PinConstPtr();
+        if (pin && !pin->set) {
+            if (const CurveNetReadPins::PinConstPtr waited = pins->pinForRender(location.node)) {
+                pin = waited;
+            }
         }
         if (!pin || !pin->set) {
             return PyFloat_FromDouble(defaultValueOf(location.node));

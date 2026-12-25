@@ -78,7 +78,8 @@ struct CurveNetKnobPath {
  * nearest group with a node of that path wins, whether or not that node has the parameter.
  * "app." in front looks in the project only.
  *
- * Main thread only.
+ * Main thread only, except enclosingGroup(), enclosingNetwork(), scopes() and findNode(), which
+ * curveNet() calls on render threads: they read the node graph under its own locks only.
  **/
 namespace CurveNetKnobPaths {
 /// Whether text holds * or ?.

@@ -71,12 +71,13 @@ class CurveNetKnobDrivers;
  *  - Nothing is saved: the exporters register again after a load.
  *
  * Renders
- *  - A dimension driven by an export reads the set its exporter published for its current hash. A
- *    render thread reading it before that set is published waits for it, giving up as soon as the
- *    render is aborted, and a failed cook aborts the render. Elsewhere it reads the last published
- *    set, or the knob's own value before the first.
- *  - waitForDrivenValues() makes the main thread wait for every exporter before a render that it
- *    then blocks on starts.
+ *  - A dimension driven by an export reads the last set its exporter published, the one its hash
+ *    folds, and takes the next one when the main thread swaps the pin. A render thread reading it
+ *    before the first set is published waits for the set of the exporter's current hash, giving
+ *    up as soon as the render is aborted, and a failed cook aborts the render. Elsewhere it reads
+ *    the knob's own value before the first set.
+ *  - waitForDrivenValues() makes the main thread wait for every exporter, and every node read
+ *    through curveNet(), before a render that it then blocks on starts.
  *
  * Main thread only.
  **/
@@ -135,9 +136,16 @@ public:
     void clear();
 
     /**
-     * @brief Runs the event loop, with Python released, until every exporter's set is published
-     * for its current hash or failed, or isAborted. False when one failed, with its message in
-     * *error, or when aborted.
+     * @brief Asks for a recompute because a dimension may have come to depend on a network, for
+     * a refusal to show as soon as an exported dimension depends on its own exporter.
+     **/
+    void refreshAll();
+
+    /**
+     * @brief Runs the event loop, with Python released and user input held off, until the set of every
+     * node read, by an exporter or through curveNet(), is published for its current hash or
+     * failed, or isAborted. False when one failed, with its message in *error, or when aborted.
+     * A wait of several seconds logs the nodes still cooking.
      **/
     bool waitForDrivenValues(const std::function<bool()>& isAborted,
                              std::string* error = nullptr);

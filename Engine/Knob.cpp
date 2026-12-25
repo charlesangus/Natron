@@ -76,6 +76,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
@@ -3750,6 +3751,11 @@ KnobHelper::addCurveNetRead(int dimension,
     }
     clearExpressionsResults(dimension);
     invalidateContentHash();
+    // The read may close a loop through other knobs back to an exporter, which only the exports'
+    // own walk finds.
+    if (CurveNetExports* const exports = app->getCurveNetExports()) {
+        exports->refreshAll();
+    }
 }
 
 void

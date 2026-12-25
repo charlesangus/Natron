@@ -387,11 +387,13 @@ class DrivenValueReader
       public AbortableThread {
 public:
     DrivenValueReader(const KnobIPtr& knob,
-                      const AbortableRenderInfoPtr& render)
+                      const AbortableRenderInfoPtr& render,
+                      int dimension = 0)
         : QThread()
         , AbortableThread(this)
         , _knob(knob)
         , _render(render)
+        , _dimension(dimension)
     {
     }
 
@@ -401,12 +403,13 @@ private:
     virtual void run() OVERRIDE FINAL
     {
         setAbortInfo(false, _render, EffectInstancePtr());
-        _value.store(dynamic_cast<KnobDouble*>(_knob.get())->getValueAtTime(3., 0));
+        _value.store(dynamic_cast<KnobDouble*>(_knob.get())->getValueAtTime(3., _dimension));
         clearAbortInfo();
     }
 
     const KnobIPtr _knob;
     const AbortableRenderInfoPtr _render;
+    const int _dimension;
     std::atomic<double> _value { -1. };
 };
 
@@ -439,10 +442,22 @@ TEST_F(CurveNetExportsTest, InteractiveRenderWaitsForFirstCookAndCancelsPromptly
     ASSERT_TRUE(pumpUntil([&]() { return waiting.isFinished(); }));
     EXPECT_EQ(7., waiting.value());
 
+    // Once a set is pinned a render reads it, the one the knob's hash folds, without waiting for
+    // the edit's.
     gainOf(exporter)->setValue(11.);
     exports().flush();
+    DrivenValueReader pinned(translate, AbortableRenderInfo::create(true, 0));
+    pinned.start();
+    ASSERT_TRUE(pinned.wait(5000));
+    EXPECT_EQ(7., pinned.value());
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(11.); }));
+
+    const NodePtr second = makeExporter("Second", 5.);
+    ASSERT_TRUE(bool(second));
+    exportTo(second, { std::make_pair(translate, 1) });
+    exports().flush();
     const AbortableRenderInfoPtr render = AbortableRenderInfo::create(true, 0);
-    DrivenValueReader cancelled(translate, render);
+    DrivenValueReader cancelled(translate, render, 1);
     cancelled.start();
     // Without the event loop nothing publishes, so only the abort can end the wait.
     QThread::msleep(50);
@@ -452,5 +467,47 @@ TEST_F(CurveNetExportsTest, InteractiveRenderWaitsForFirstCookAndCancelsPromptly
     render->setAborted();
     ASSERT_TRUE(cancelled.wait(5000));
     EXPECT_LT(sinceAbort.elapsed(), 500);
-    pumpUntil([&]() { return translateXIs(11.); });
+    ASSERT_TRUE(pumpUntil([&]() { return translateKnob()->getValueAtTime(3., 1) == 5.; }));
+}
+
+TEST_F(CurveNetExportsTest, FirstCookWaitFollowsAnEditMeanwhile)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    exports().flush();
+
+    DrivenValueReader waiting(translate, AbortableRenderInfo::create(true, 0));
+    waiting.start();
+    QThread::msleep(20);
+    gainOf(exporter)->setValue(9.);
+    ASSERT_TRUE(pumpUntil([&]() { return waiting.isFinished(); }));
+    EXPECT_EQ(9., waiting.value());
+}
+
+// A render reading a set cooked before the export stopped must not find its frames again under
+// the hash of a fresh export of the same node.
+TEST_F(CurveNetExportsTest, ExportedAgainNeverRepeatsAHash)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    exports().flush();
+    const U64 firstEmpty = translate->getDimensionContentHash(0);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+    pumpPosted();
+    const U64 firstSet = translate->getDimensionContentHash(0);
+
+    exports().removeExporter(exporter);
+    pumpPosted();
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    exports().flush();
+    const U64 againEmpty = translate->getDimensionContentHash(0);
+    EXPECT_NE(firstEmpty, againEmpty);
+    EXPECT_NE(firstSet, againEmpty);
+    ASSERT_TRUE(pumpUntil([&]() { return translateXIs(7.); }));
+    pumpPosted();
+    const U64 againSet = translate->getDimensionContentHash(0);
+    EXPECT_NE(firstEmpty, againSet);
+    EXPECT_NE(firstSet, againSet);
 }

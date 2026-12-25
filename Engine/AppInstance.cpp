@@ -2431,8 +2431,9 @@ AppInstance::startWritersRendering(RenderModeEnum mode,
         const ProjectPtr project = getProject();
         const bool ready = _imp->curveNetExports->waitForDrivenValues([project]() { return project->isProjectClosing(); }, &error);
         if (!ready) {
-            appPTR->writeToErrorLog_mt_safe(tr("Render"), QDateTime::currentDateTime(),
-                                            tr("Nothing was rendered: the curves that drive parameters failed to cook. %1").arg(QString::fromUtf8(error.c_str())));
+            const QString message = error.empty() ? tr("Nothing was rendered: the wait for the curves that drive parameters was cancelled.")
+                                                  : tr("Nothing was rendered: the curves that drive parameters failed to cook. %1").arg(QString::fromUtf8(error.c_str()));
+            appPTR->writeToErrorLog_mt_safe(tr("Render"), QDateTime::currentDateTime(), message);
             appPTR->setRenderFailed();
 
             return;

@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
@@ -66,7 +67,8 @@ public:
         /// The content hash of the node that set was cooked for, 0 without a set.
         U64 cookHash = 0;
 
-        /// Counts the sets the pin held, from 0 for none: it moves whenever set does.
+        /// Never the same for two pins with different sets, even across nodes and across a node
+        /// read again after nobody read it; 0 only for a node nobody reads.
         U64 serial = 0;
 
         /// Why the last cook failed, empty when it did not; set stays the last good one.
@@ -148,6 +150,11 @@ public:
     PinConstPtr pin(const NodePtr& node) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Every node somebody reads. Main thread.
+     **/
+    std::vector<NodePtr> readNodes() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Waits until the pin of node holds the set cooked for hash, or the node failed to cook
      * for it, polling isAborted every few milliseconds meanwhile. A failure's message goes to error.
      * Any thread but the main one, which publishes the pins; called there it only checks once and
@@ -161,13 +168,19 @@ public:
     /**
      * @brief On a render thread, the pin of node holding the set cooked for the node's current
      * content hash, waited for with Python released until it is published or the render is
-     * aborted. A failed cook aborts the render: a frame made of values the node would not give is
-     * wrong. Null when the calling thread renders nothing, or the render is aborted first, or the
+     * aborted. The hash is read again while waiting, so an edit of the node meanwhile makes it
+     * wait for the set of the edited node. A failed cook aborts the render: a frame made of
+     * values the node would not give is wrong. Null when the calling thread renders nothing, or the render is aborted first, or the
      * cook failed, or nobody reads the node. Any thread.
      **/
     PinConstPtr pinForRender(const NodePtr& node) const WARN_UNUSED_RETURN;
 
 private:
+    WaitResult waitUntilCooked(const NodePtr& node,
+                               const std::function<U64()>& hashNow,
+                               const std::function<bool()>& isAborted,
+                               std::string* error = nullptr) const;
+
     const std::shared_ptr<Implementation> _imp;
 };
 

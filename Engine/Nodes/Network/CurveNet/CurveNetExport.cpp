@@ -193,7 +193,8 @@ CurveNetExport::knobChanged(KnobI* k,
         return handled;
     }
     if (k == getAttributeKnob(kCurveNetExportParamTargets).get()) {
-        // An edit of a target comes here too.
+        // The targets' read dependencies also bring their edits here; refresh() resolves again only
+        // when the text or a path changed, so those cost nothing.
         refresh();
 
         return true;

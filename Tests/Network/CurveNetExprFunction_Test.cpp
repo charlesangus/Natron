@@ -52,6 +52,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Transform/Transform.h"
@@ -513,4 +514,34 @@ TEST_F(CurveNetExprFunctionTest, ClearExpressionReleasesPin)
     pumpPosted();
     EXPECT_EQ(cleared, translate->getDimensionContentHash(1));
     EXPECT_EQ(0., y(3.));
+}
+
+TEST_F(CurveNetExprFunctionTest, BlockingRenderWaitCoversCurveNetSources)
+{
+    setExpression(translate, 1, "curveNet(\"Net/Gen/out\")");
+    ASSERT_EQ(1u, readsOf(translate, 1).size());
+
+    const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    std::string error;
+    ASSERT_TRUE(exports().waitForDrivenValues([limit]() { return std::chrono::steady_clock::now() > limit; }, &error)) << error;
+    const CurveNetReadPins::PinConstPtr pin = getApp()->getCurveNetReadPins()->pin(gen);
+    ASSERT_TRUE(bool(pin->set));
+    EXPECT_EQ(gen->getContentHash(), pin->cookHash);
+}
+
+TEST_F(CurveNetExprFunctionTest, ReadThroughAnotherKnobRefusedAtTheEdit)
+{
+    const KnobIPtr rotate = move->getKnobByName(kTransformNodeParamRotate);
+    ASSERT_TRUE(bool(rotate));
+    setExpression(translate, 0, "thisNode.rotate.get()");
+    exportTo(gen, translate, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return x(3.) == 2.; }));
+    pumpPosted();
+    ASSERT_TRUE(bool(exports().getExporter(*translate, 0)));
+
+    setExpression(rotate, 0, "curveNet(\"Net/Gen/out\")");
+    pumpPosted();
+    EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
+    const std::string message = exports().getMessage(gen);
+    EXPECT_NE(std::string::npos, message.find("cycle")) << message;
 }

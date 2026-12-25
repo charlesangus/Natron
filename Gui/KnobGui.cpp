@@ -627,15 +627,22 @@ KnobGui::createAnimationMenu(QMenu* menu,
     bool isAppKnob = knob->getHolder() && knob->getHolder()->getApp();
 
     int drivenDimension = -1;
+    bool anyTargetUndriven = false;
     for (int i = 0; i < nDims; ++i) {
-        if (((dimension == -1) || (dimension == i)) && isDimensionDriven(knob, i)) {
+        if ((dimension != -1) && (dimension != i)) {
+            continue;
+        }
+        if (!isDimensionDriven(knob, i)) {
+            anyTargetUndriven = true;
+        } else if (drivenDimension == -1) {
             drivenDimension = i;
-            break;
         }
     }
-    // The engine refuses these edits on a driven dimension; offering them would only fail.
+    const bool everyTargetDriven = (drivenDimension != -1) && !anyTargetUndriven;
+    // The engine refuses these edits per driven dimension: one aimed at all dimensions still
+    // reaches the undriven ones, so only a menu with nothing left to edit offers none.
     const bool knobEnabled = isEnabled;
-    if (drivenDimension != -1) {
+    if (everyTargetDriven) {
         isEnabled = false;
     }
 

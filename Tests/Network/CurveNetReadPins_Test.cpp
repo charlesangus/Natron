@@ -245,13 +245,14 @@ TEST_F(CurveNetReadPinsTest, EmptyUntilFirstPublish)
     pin = pins().pin(node);
     EXPECT_FALSE(bool(pin->set));
     EXPECT_EQ(0u, pin->cookHash);
-    EXPECT_EQ(0u, pin->serial);
+    const U64 emptySerial = pin->serial;
+    EXPECT_NE(0u, emptySerial);
 
     ASSERT_TRUE(pumpUntil([&]() { return calls > 0; }));
     pin = pins().pin(node);
     ASSERT_TRUE(bool(pin->set));
     EXPECT_EQ(node->getContentHash(), pin->cookHash);
-    EXPECT_EQ(1u, pin->serial);
+    EXPECT_GT(pin->serial, emptySerial);
     EXPECT_TRUE(pin->error.empty());
     EXPECT_EQ(1., pinnedSample(node));
     EXPECT_EQ(1, calls);
@@ -276,7 +277,7 @@ TEST_F(CurveNetReadPinsTest, SwapsOnPublishAndInvalidatesReaders)
 
     ASSERT_TRUE(pumpUntil([&]() { return (firstCalls > 0) && (secondCalls > 0) && isIdle(node); }));
     const CurveNetReadPins::PinConstPtr before = pins().pin(node);
-    EXPECT_EQ(1u, before->serial);
+    EXPECT_NE(0u, before->serial);
     EXPECT_EQ(1, effectOf(node)->cooks.load());
 
     gainOf(node)->setValue(3.);
@@ -288,7 +289,7 @@ TEST_F(CurveNetReadPinsTest, SwapsOnPublishAndInvalidatesReaders)
     EXPECT_NE(before, after);
     EXPECT_EQ(hash, after->cookHash);
     EXPECT_NE(before->cookHash, after->cookHash);
-    EXPECT_EQ(2u, after->serial);
+    EXPECT_GT(after->serial, before->serial);
     EXPECT_EQ(3., pinnedSample(node));
     // The pin that was read stays as it was.
     EXPECT_EQ(1., before->set->curve(0).samples().front());
@@ -392,6 +393,33 @@ TEST_F(CurveNetReadPinsTest, ConcurrentPinReadDuringSwap)
         ASSERT_TRUE(found != gainOfHash.end());
         EXPECT_EQ(found->second, value.sample);
     }
+}
+
+// Frames cached while a node was read before are keyed on the serial of the pin read then: a pin
+// made when the node is read again must not repeat it.
+TEST_F(CurveNetReadPinsTest, ReadAgainNeverRepeatsASerial)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+
+    int calls = 0;
+    const CurveNetReadPins::ReaderPtr reader = counter(&calls);
+    HandlePtr handle = pins().acquire(node, reader);
+    const U64 firstEmpty = pins().pin(node)->serial;
+    ASSERT_TRUE(pumpUntil([&]() { return (calls > 0) && isIdle(node); }));
+    const U64 firstSet = pins().pin(node)->serial;
+    handle.reset();
+
+    handle = pins().acquire(node, reader);
+    const CurveNetReadPins::PinConstPtr again = pins().pin(node);
+    EXPECT_FALSE(bool(again->set));
+    EXPECT_NE(firstEmpty, again->serial);
+    EXPECT_NE(firstSet, again->serial);
+    ASSERT_TRUE(pumpUntil([&]() { return calls > 1; }));
+    const U64 secondSet = pins().pin(node)->serial;
+    EXPECT_NE(firstEmpty, secondSet);
+    EXPECT_NE(firstSet, secondSet);
+    EXPECT_NE(again->serial, secondSet);
 }
 
 TEST_F(CurveNetReadPinsTest, HandleDropUnsubscribes)

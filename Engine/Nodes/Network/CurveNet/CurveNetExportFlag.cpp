@@ -42,7 +42,8 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 const char* const kExportHint = "Drive parameters of the node Export Prefix names with the curves of this node: each curve "
                                 "drives the dimension named as Fetch Knob names it, so translate_x drives translate.x.";
 const char* const kExportPrefixHint = "The node whose parameters Export drives, found as the node of a Fetch Knob path: beside "
-                                      "this node first, then in each group around it; app. in front looks in the project only.";
+                                      "this node first, then in each group around it; app. in front looks in the project only. "
+                                      "The path is kept as written: after renaming that node or a group around it, update it.";
 const char* const kProjectPrefix = "app.";
 
 bool

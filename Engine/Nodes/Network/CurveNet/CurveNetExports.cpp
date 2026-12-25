@@ -31,6 +31,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QThread>
 #include <QTimer>
@@ -56,6 +57,9 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 // Short enough that a cancelled command-line render returns promptly, long enough not to spin.
 const int kWaitSliceMs = 5;
+
+// Long enough that an ordinary first cook says nothing.
+const qint64 kWaitLogMs = 5000;
 
 bool
 onMainThread()
@@ -134,8 +138,10 @@ findCurve(const CurveNetSampleSet& set,
 }
 
 /**
- * @brief Gives a dimension the value of an exported curve, from the pin it was made with or, on a
- * render thread that finds it outdated, from the pin it waited for.
+ * @brief Gives a dimension the value of an exported curve from the pin it was made with, whose
+ * cook hash and serial its hash folds. Only while that pin holds no set does a render thread wait,
+ * for the set of the exporter's current hash: the empty pin's serial is used by no other pin, so
+ * the frames cached under it are found by no override made later.
  **/
 class ExportOverride
     : public KnobValueOverride {
@@ -158,8 +164,10 @@ public:
                          double* out) const OVERRIDE FINAL
     {
         CurveNetReadPins::PinConstPtr pin = _pin;
-        if (const CurveNetReadPins::PinConstPtr waited = waitIfRendering()) {
-            pin = waited;
+        if (!pin->set) {
+            if (const CurveNetReadPins::PinConstPtr waited = waitIfRendering()) {
+                pin = waited;
+            }
         }
         if (!pin->set) {
             return false;
@@ -676,12 +684,14 @@ CurveNetExports::waitForDrivenValues(const std::function<bool()>& isAborted,
         return true;
     }
     const PythonUnlockedWhileWaiting unlocked;
+    QElapsedTimer waited;
+    waited.start();
+    bool logged = false;
     for (;;) {
         flush();
-        bool ready = true;
-        for (const std::pair<const Node* const, std::unique_ptr<Exporter>>& entry : _exporters) {
-            const NodePtr node = entry.second->node.lock();
-            if (!node || deletedAncestor(node)) {
+        std::vector<NodePtr> pending;
+        for (const NodePtr& node : readPins->readNodes()) {
+            if (deletedAncestor(node)) {
                 continue;
             }
             const U64 hash = node->getContentHash();
@@ -696,17 +706,36 @@ CurveNetExports::waitForDrivenValues(const std::function<bool()>& isAborted,
 
                 return false;
             }
-            ready = false;
+            pending.push_back(node);
         }
-        if (ready && !_due) {
+        if (pending.empty() && !_due) {
             return true;
         }
-        if (isAborted && isAborted()) {
+        if ((isAborted && isAborted()) || QCoreApplication::closingDown()) {
             return false;
         }
+        if (!logged && (waited.elapsed() >= kWaitLogMs)) {
+            logged = true;
+            std::string names;
+            for (const NodePtr& node : pending) {
+                names += (names.empty() ? "" : ", ") + node->getFullyQualifiedName();
+            }
+            const std::string message = names.empty() ? std::string("Waiting for the curve exports to be applied before rendering")
+                                                      : "Waiting for " + names + " to cook before rendering";
+            appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Curve Network"), QDateTime::currentDateTime(), QString::fromStdString(message));
+        }
+        // User input would edit the project the render is about to read.
         QEventLoop loop;
         QTimer::singleShot(kWaitSliceMs, &loop, &QEventLoop::quit);
-        loop.exec();
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+}
+
+void
+CurveNetExports::refreshAll()
+{
+    if (!_exporters.empty()) {
+        schedule();
     }
 }
 

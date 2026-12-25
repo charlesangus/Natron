@@ -67,6 +67,25 @@ onMainThread()
 // Short enough that an aborted render returns promptly, long enough not to spin.
 const std::chrono::milliseconds kAbortPollInterval(5);
 
+// Shared by every node, so that a pin made again for a node nobody read meanwhile never repeats
+// the serial, and so the content hash, of one it replaced.
+U64
+nextSerial()
+{
+    static std::atomic<U64> last { 0 };
+
+    return ++last;
+}
+
+CurveNetReadPins::PinConstPtr
+freshEmptyPin()
+{
+    std::shared_ptr<CurveNetReadPins::Pin> pin = std::make_shared<CurveNetReadPins::Pin>();
+    pin->serial = nextSerial();
+
+    return pin;
+}
+
 } // namespace
 
 struct CurveNetReadPins::Entry {
@@ -85,7 +104,7 @@ struct CurveNetReadPins::Entry {
     CurveNetDemand demand;
 
     Entry()
-        : pin(emptyPin())
+        : pin(freshEmptyPin())
     {
     }
 
@@ -164,7 +183,7 @@ struct CurveNetReadPins::Implementation {
         if (published.set && ((published.set != current->set) || (published.hash != current->cookHash))) {
             next->set = published.set;
             next->cookHash = published.hash;
-            ++next->serial;
+            next->serial = nextSerial();
             newSet = true;
         }
         // A failure is kept while the node cooks again: it stands for its own hash only.
@@ -336,11 +355,35 @@ CurveNetReadPins::pin(const NodePtr& node) const
     return entry ? PinConstPtr(entry->pin.load()) : emptyPin();
 }
 
+std::vector<NodePtr>
+CurveNetReadPins::readNodes() const
+{
+    std::vector<NodePtr> nodes;
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    nodes.reserve(_imp->entries.size());
+    for (const std::pair<const NodeWPtr, Implementation::EntryPtr>& entry : _imp->entries) {
+        if (const NodePtr node = entry.second->node.lock()) {
+            nodes.push_back(node);
+        }
+    }
+
+    return nodes;
+}
+
 CurveNetReadPins::WaitResult
 CurveNetReadPins::waitFor(const NodePtr& node,
                           U64 hash,
                           const std::function<bool()>& isAborted,
                           std::string* error) const
+{
+    return waitUntilCooked(node, [hash]() { return hash; }, isAborted, error);
+}
+
+CurveNetReadPins::WaitResult
+CurveNetReadPins::waitUntilCooked(const NodePtr& node,
+                                  const std::function<U64()>& hashNow,
+                                  const std::function<bool()>& isAborted,
+                                  std::string* error) const
 {
     // Kept alive should the pins be destroyed meanwhile.
     const std::shared_ptr<Implementation> imp = _imp;
@@ -352,6 +395,7 @@ CurveNetReadPins::waitFor(const NodePtr& node,
         if (!entry) {
             return WaitResult::eUnread;
         }
+        const U64 hash = hashNow();
         const PinConstPtr current = entry->pin.load();
         if (current->set && (current->cookHash == hash)) {
             return WaitResult::eReady;
@@ -384,9 +428,8 @@ CurveNetReadPins::pinForRender(const NodePtr& node) const
     if (!node || !thread || !thread->getAbortInfo(&userInteraction, &abortInfo, &root) || !abortInfo) {
         return PinConstPtr();
     }
-    const U64 hash = node->getContentHash();
     const PinConstPtr now = pin(node);
-    if (now->set && (now->cookHash == hash)) {
+    if (now->set && (now->cookHash == node->getContentHash())) {
         return now;
     }
 
@@ -394,7 +437,9 @@ CurveNetReadPins::pinForRender(const NodePtr& node) const
     {
         // A cook may evaluate Python expressions.
         const PythonUnlockedWhileWaiting unlocked;
-        result = waitFor(node, hash, [&abortInfo]() { return abortInfo->isAborted(); });
+        // The hash is read again each time: after an edit meanwhile the one read first is never
+        // cooked, and only the abort would end the wait.
+        result = waitUntilCooked(node, [&node]() { return node->getContentHash(); }, [&abortInfo]() { return abortInfo->isAborted(); });
     }
     switch (result) {
     case WaitResult::eReady:

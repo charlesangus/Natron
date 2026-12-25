@@ -446,7 +446,8 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
     RectD plotBounds;
     for (U32 i = 0; i < curvesToFrame.size(); ++i) {
         const CurveGuiPtr& c = curvesToFrame[i];
-        // A driven knob curve draws its override's plot over its own keys, so both are framed.
+        // Only a driven knob curve or a network curve has plot bounds: its plot is drawn over any
+        // keys it has, so both are framed. Other curves are framed by their keys alone.
         RectD bounds;
         if (finitePlotBounds(*c, &bounds)) {
             if (hasPlotBounds) {

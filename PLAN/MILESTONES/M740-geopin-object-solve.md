@@ -48,6 +48,8 @@ Code (2026-12-03):
 
 ## Decisions
 
+- 2026-12-25 (user, F47 UAT round 1): add an Export Transform button in Geometry mode, the counterpart of Export Camera. It bakes the solved transform onto a GeoTransform for native geometry, or onto a USD transform node for a USD Source. Added on the F47 branch before the Feature merges.
+
 - 2026-12-03 — Keyframed pin alignment, no automatic tracking yet (user).
 - 2026-12-03 — Geometry or camera solve, optional focal (user).
 - 2026-12-03 — Polymorphic: native geometry or USD prim (user).

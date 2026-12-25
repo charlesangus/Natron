@@ -43,9 +43,8 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 // Lays its items out left to right at their size hints, starting a new row when the next one would
-// not fit, and centres each item vertically in its row. An item wider than a row gets one of its own,
-// narrowed down to the row's width but no further than its minimum size. The layout's minimum width
-// is its widest item's minimum, so a row of controls in it never forces its parent wider than that.
+// not fit, and centres each item vertically in its row. Its minimum width is its widest item's, so
+// a row of controls in it never forces its parent wider than that.
 class FlowLayout
     : public QLayout {
 public:
@@ -120,7 +119,7 @@ public:
         QSize size;
         for (int i = 0; i < _items.size(); ++i) {
             if (!_items[i]->isEmpty()) {
-                size = size.expandedTo(QSize(_items[i]->minimumSize().width(), _items[i]->sizeHint().height()));
+                size = size.expandedTo(_items[i]->sizeHint());
             }
         }
         const QMargins margins = contentsMargins();
@@ -129,14 +128,6 @@ public:
     }
 
 private:
-    static QSize fitted(const QLayoutItem* item,
-                        int rowWidth)
-    {
-        const QSize hint = item->sizeHint();
-
-        return QSize(std::max(item->minimumSize().width(), std::min(hint.width(), rowWidth)), hint.height());
-    }
-
     int arrange(const QRect& rect,
                 bool apply) const
     {
@@ -152,7 +143,7 @@ private:
                 if (_items[end]->isEmpty()) {
                     continue;
                 }
-                const QSize hint = fitted(_items[end], rect.width());
+                const QSize hint = _items[end]->sizeHint();
                 if ((x > rect.x()) && (x + hint.width() > rect.right() + 1)) {
                     break;
                 }
@@ -170,7 +161,7 @@ private:
                         if (_items[i]->isEmpty()) {
                             continue;
                         }
-                        const QSize hint = fitted(_items[i], rect.width());
+                        const QSize hint = _items[i]->sizeHint();
                         _items[i]->setGeometry(QRect(QPoint(x, y + (rowHeight - hint.height()) / 2), hint));
                         x += hint.width() + _hSpacing;
                     }

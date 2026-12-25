@@ -503,6 +503,47 @@ TEST(OverflowBar, SpacingSitsOnlyBetweenEntries)
     EXPECT_EQ(1, bar.hiddenEntryCount());
 }
 
+TEST(OverflowBar, SectionHeadingDoesNotEndTheBar)
+{
+    OverflowBar bar(Qt::Horizontal);
+    bar.setSpacing(0);
+    bar.setOverflowButtonSize(QSize(kRowHeight, kRowHeight));
+    QToolButton* first = new QToolButton();
+    first->setFixedSize(kRowHeight, kRowHeight);
+    bar.addButton(first);
+    QFrame* heading = new QFrame();
+    heading->setFixedSize(kRowHeight, kRowHeight);
+    QAction* headingStandIn = new QAction(&bar);
+    headingStandIn->setSeparator(true);
+    bar.addWidget(heading, headingStandIn);
+    QToolButton* second = new QToolButton();
+    second->setFixedSize(kRowHeight, kRowHeight);
+    second->setText(QString::fromUtf8("second"));
+    bar.addButton(second);
+    QToolButton* third = new QToolButton();
+    third->setFixedSize(kRowHeight, kRowHeight);
+    third->setText(QString::fromUtf8("third"));
+    bar.addButton(third);
+
+    // Room for the first button and the heading, but the heading's buttons all fold, so it goes too.
+    bar.show();
+    bar.resize(3 * kRowHeight, kRowHeight);
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_FALSE(heading->isVisible());
+    EXPECT_FALSE(second->isVisible());
+    EXPECT_TRUE(bar.overflowButton()->isVisible());
+    Q_EMIT bar.overflowMenu()->aboutToShow();
+    const QList<QAction*> items = bar.overflowMenu()->actions();
+    ASSERT_EQ(2, items.size());
+    EXPECT_FALSE(items[0]->isSeparator());
+    EXPECT_FALSE(items[1]->isSeparator());
+
+    bar.resize(4 * kRowHeight, kRowHeight);
+    EXPECT_TRUE(heading->isVisible());
+    EXPECT_TRUE(third->isVisible());
+    EXPECT_FALSE(bar.overflowButton()->isVisible());
+}
+
 TEST(OverflowBar, OverflowButtonTakesTheSizeSet)
 {
     OverflowBar bar(Qt::Horizontal);

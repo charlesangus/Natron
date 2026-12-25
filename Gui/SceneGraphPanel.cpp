@@ -2403,8 +2403,8 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     , _imp(new Implementation(this, gui))
 {
     setObjectName(QString::fromUtf8("sceneGraph"));
-    // Each row folds or wraps what does not fit, and the views scroll themselves, so a small pane
-    // squeezes the panel instead of scrolling it.
+    // The toolbar folds what does not fit, the status label wraps, and the views scroll themselves,
+    // so a small pane squeezes the panel instead of scrolling it.
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
@@ -2485,8 +2485,8 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
                                            "loaded stays."));
     _imp->cancelLoadsButton->setEnabled(false);
 
-    // Every command shares one row that folds its trailing entries into a "»" menu: rows that
-    // wrapped instead took the height the tree needs in a short pane.
+    // Every command shares one row that folds its trailing entries into a "»" menu, so a short pane
+    // keeps its height for the tree.
     const int buttonSpacing = 2;
     const int groupGap = 12;
     OverflowBar* toolbar = new OverflowBar(Qt::Horizontal, this);

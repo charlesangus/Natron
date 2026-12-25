@@ -496,28 +496,13 @@ class SpinBoxStandIn
     : public QWidgetAction {
 public:
     SpinBoxStandIn(SpinBox* box,
-                   SpinBox::SpinBoxTypeEnum type,
                    const QString& label,
                    OverflowBar* bar)
         : QWidgetAction(bar)
         , _box(box)
         , _enabler()
-        , _type(type)
-        , _hasMinimum(false)
-        , _minimum(0.)
     {
         setText(label);
-        // A menu keeps the widget it made while the folded entries stay the same, so the copies
-        // are brought up to date each time the menu opens.
-        QObject::connect(bar->overflowMenu(), &QMenu::aboutToShow, this, [this]() {
-            refreshCopies();
-        });
-    }
-
-    void setMinimum(double minimum)
-    {
-        _hasMinimum = true;
-        _minimum = minimum;
     }
 
     void setEnabler(QAbstractButton* enabler)
@@ -533,23 +518,23 @@ protected:
         layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1), TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1));
         layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
         layout->addWidget(new Label(text(), row));
-        SpinBox* copy = new SpinBox(row, _type);
-        if (_hasMinimum) {
-            copy->setMinimum(_minimum);
+        SpinBox* copy = new SpinBox(row);
+        if (_box) {
+            copy->copyStepsAndRangeFrom(*_box);
         }
         if (_enabler) {
             QCheckBox* enable = new QCheckBox(row);
             enable->setToolTip(_enabler->toolTip());
             layout->addWidget(enable);
             QPointer<QAbstractButton> enabler(_enabler);
-            QPointer<SpinBox> box(_box);
-            QPointer<SpinBox> copied(copy);
-            QObject::connect(enable, &QCheckBox::clicked, row, [enabler, box, copied]() {
+            QPointer<QWidget> shown(row);
+            // Toggling the enabler can change the box's value as well as its state.
+            QObject::connect(enable, &QCheckBox::clicked, row, [this, enabler, shown]() {
                 if (enabler) {
                     enabler->click();
                 }
-                if (box && copied) {
-                    copied->setEnabled(box->isEnabled());
+                if (shown) {
+                    refreshCopy(shown);
                 }
             });
         }
@@ -559,11 +544,12 @@ protected:
             copy->setToolTip(_box->toolTip());
         }
         QPointer<SpinBox> box(_box);
-        QObject::connect(copy, &SpinBox::valueChanged, row, [box](double value) {
-            if (box) {
-                box->setValue(value);
-                // setValue() is silent, and the viewer applies an edit only on the box's signal.
-                Q_EMIT box->valueChanged(value);
+        QPointer<SpinBox> source(copy);
+        QObject::connect(copy, &SpinBox::valueChanged, row, [box, source](double value) {
+            if (box && source) {
+                // The viewer applies an edit only on the box's signal, and merges a gesture's
+                // steps into one undo entry by the key the box reports.
+                box->setValueAsEdit(value, source->getGestureKey());
             }
         });
         refreshCopy(row);
@@ -589,32 +575,39 @@ private:
         }
     }
 
-    void refreshCopies()
-    {
-        const QList<QWidget*> rows = createdWidgets();
-        for (int i = 0; i < rows.size(); ++i) {
-            refreshCopy(rows[i]);
-        }
-    }
-
     QPointer<SpinBox> _box;
     QPointer<QAbstractButton> _enabler;
-    SpinBox::SpinBoxTypeEnum _type;
-    bool _hasMinimum;
-    double _minimum;
 };
 
 QAction*
 makeComboStandIn(ComboBox* combo,
                  const QString& label,
-                 QObject* parent)
+                 OverflowBar* bar)
 {
     QPointer<ComboBox> target(combo);
+    QAction* action = makeChoiceStandIn(label, [target]() { return target ? target->itemTexts() : QStringList(); }, [target]() { return target ? target->activeIndex() : -1; }, [target](int index) {
+                                            if (target) {
+                                                target->setCurrentIndex(index);
+                                            } }, bar);
+    // The combo ignores picks while it or the item is disabled, so the menu offers neither.
+    QPointer<QAction> folded(action);
+    QObject::connect(bar->overflowMenu(), &QMenu::aboutToShow, action, [target, folded]() {
+        if (target && folded) {
+            folded->setEnabled(target->getEnabled_natron());
+        }
+    });
+    QMenu* menu = action->menu();
+    QObject::connect(menu, &QMenu::aboutToShow, menu, [target, menu]() {
+        if (!target) {
+            return;
+        }
+        const QList<QAction*> items = menu->actions();
+        for (int i = 0; i < items.size(); ++i) {
+            items[i]->setEnabled(target->isItemEnabled(i));
+        }
+    });
 
-    return makeChoiceStandIn(label, [target]() { return target ? target->itemTexts() : QStringList(); }, [target]() { return target ? target->activeIndex() : -1; }, [target](int index) {
-                                 if (target) {
-                                     target->setCurrentIndex(index);
-                                 } }, parent);
+    return action;
 }
 
 // Widgets that only make sense side by side, such as a label and the box it names, fold as one.
@@ -700,9 +693,8 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     // The settings rows and the player row fold the controls that do not fit into a "»" menu, so
     // their widths never set how narrow the viewer pane can be.
     _imp->firstSettingsRow = new QWidget(this);
-    _imp->firstRowBar = makeRowBar(_imp->firstSettingsRow, QString::fromUtf8("viewerFirstRow"), rowMargins, rowSpacing, buttonSize);
+    OverflowBar* firstBar = makeRowBar(_imp->firstSettingsRow, QString::fromUtf8("viewerFirstRow"), rowMargins, rowSpacing, buttonSize);
     _imp->mainLayout->addWidget(_imp->firstSettingsRow);
-    OverflowBar* firstBar = _imp->firstRowBar;
 
     QIcon view3DIcon;
     appPTR->getIcon(NATRON_PIXMAP_3D_GROUPING, pixmapIconSize, &view3DIcon);
@@ -988,8 +980,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     /*2nd row of buttons*/
     _imp->secondSettingsRow = new QWidget(this);
-    _imp->secondRowBar = makeRowBar(_imp->secondSettingsRow, QString::fromUtf8("viewerSecondRow"), rowMargins, rowSpacing, buttonSize);
-    OverflowBar* secondBar = _imp->secondRowBar;
+    OverflowBar* secondBar = makeRowBar(_imp->secondSettingsRow, QString::fromUtf8("viewerSecondRow"), rowMargins, rowSpacing, buttonSize);
     _imp->mainLayout->addWidget(_imp->secondSettingsRow);
 
     QIcon gainIc;
@@ -1015,7 +1006,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     QObject::connect( _imp->gainSlider, SIGNAL(editingFinished(bool)), this, SLOT(onGainSliderEditingFinished(bool)) );
     _imp->gainSlider->setToolTip(gainTt);
     secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gainBox << _imp->gainSlider, rowSpacing),
-                         new SpinBoxStandIn(_imp->gainBox, SpinBox::eSpinBoxTypeDouble, tr("Gain"), secondBar));
+                         new SpinBoxStandIn(_imp->gainBox, tr("Gain"), secondBar));
 
     _imp->applyCameraExposureButton = new Button(tr("Cam Exp"), _imp->secondSettingsRow);
     _imp->applyCameraExposureButton->setObjectName(QString::fromUtf8(kViewerParamApplyCameraExposure));
@@ -1075,7 +1066,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->gammaSlider->setToolTip(gammaTt);
     QObject::connect( _imp->gammaSlider, SIGNAL(positionChanged(double)), this, SLOT(onGammaSliderValueChanged(double)) );
     secondBar->addWidget(makeRowGroup(QList<QWidget*>() << _imp->gammaBox << _imp->gammaSlider, rowSpacing),
-                         new SpinBoxStandIn(_imp->gammaBox, SpinBox::eSpinBoxTypeDouble, tr("Gamma"), secondBar));
+                         new SpinBoxStandIn(_imp->gammaBox, tr("Gamma"), secondBar));
 
     _imp->viewerDisplay = new ComboBox(_imp->secondSettingsRow);
     _imp->viewerDisplay->setToolTip(QString::fromUtf8("<p><b>") + tr("Display:") + QString::fromUtf8("</b></p><p>") + tr("The display device the image is shown on, from the project's OpenColorIO config. "
@@ -1260,8 +1251,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     /*Player buttons*/
     _imp->playerButtonsContainer = new QWidget(this);
-    _imp->playerBar = makeRowBar(_imp->playerButtonsContainer, QString::fromUtf8("viewerPlayerRow"), QMargins(), 0, buttonSize);
-    OverflowBar* playerBar = _imp->playerBar;
+    OverflowBar* playerBar = makeRowBar(_imp->playerButtonsContainer, QString::fromUtf8("viewerPlayerRow"), QMargins(), 0, buttonSize);
 
     _imp->currentFrameBox = new SpinBox(_imp->playerButtonsContainer, SpinBox::eSpinBoxTypeInt);
     _imp->currentFrameBox->setValue(0);
@@ -1538,7 +1528,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                             "<p>" + tr("Press %2 to activate and drag a new region.").toStdString() + "</p>", _imp->enableViewerRoI);
 
     playerBar->addButton(_imp->playBackInputButton, tr("Set In Point"));
-    playerBar->addWidget(_imp->playBackInputSpinbox, new SpinBoxStandIn(_imp->playBackInputSpinbox, SpinBox::eSpinBoxTypeInt, tr("In Point"), playerBar));
+    playerBar->addWidget(_imp->playBackInputSpinbox, new SpinBoxStandIn(_imp->playBackInputSpinbox, tr("In Point"), playerBar));
 
     playerBar->addStretch();
 
@@ -1548,8 +1538,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
         fpsLayout->addSpacing(TO_DPIX(5));
         fpsLayout->addWidget(_imp->canEditFpsLabel);
         fpsLayout->addWidget(_imp->fpsBox);
-        SpinBoxStandIn* fpsItem = new SpinBoxStandIn(_imp->fpsBox, SpinBox::eSpinBoxTypeDouble, tr("Frame Rate"), playerBar);
-        fpsItem->setMinimum(kViewerMinimumFps);
+        SpinBoxStandIn* fpsItem = new SpinBoxStandIn(_imp->fpsBox, tr("Frame Rate"), playerBar);
         fpsItem->setEnabler(_imp->canEditFpsBox);
         playerBar->addWidget(fpsGroup, fpsItem);
     }
@@ -1563,7 +1552,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     playerBar->addButton(_imp->firstFrame_Button, tr("First Frame"));
     playerBar->addButton(_imp->play_Backward_Button, tr("Play Backward"));
-    playerBar->addWidget(_imp->currentFrameBox, new SpinBoxStandIn(_imp->currentFrameBox, SpinBox::eSpinBoxTypeInt, tr("Current Frame"), playerBar));
+    playerBar->addWidget(_imp->currentFrameBox, new SpinBoxStandIn(_imp->currentFrameBox, tr("Current Frame"), playerBar));
     playerBar->addButton(_imp->play_Forward_Button, tr("Play Forward"));
     playerBar->addButton(_imp->lastFrame_Button, tr("Last Frame"));
 
@@ -1579,14 +1568,14 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     playerBar->addSpacing(TO_DPIX(10));
 
     playerBar->addButton(_imp->previousIncrement_Button, tr("Previous Increment"));
-    playerBar->addWidget(_imp->incrementSpinBox, new SpinBoxStandIn(_imp->incrementSpinBox, SpinBox::eSpinBoxTypeInt, tr("Frame Increment"), playerBar));
+    playerBar->addWidget(_imp->incrementSpinBox, new SpinBoxStandIn(_imp->incrementSpinBox, tr("Frame Increment"), playerBar));
     playerBar->addButton(_imp->nextIncrement_Button, tr("Next Increment"));
     playerBar->addSpacing(TO_DPIX(10));
 
     playerBar->addStretch();
     playerBar->addStretch();
 
-    playerBar->addWidget(_imp->playBackOutputSpinbox, new SpinBoxStandIn(_imp->playBackOutputSpinbox, SpinBox::eSpinBoxTypeInt, tr("Out Point"), playerBar));
+    playerBar->addWidget(_imp->playBackOutputSpinbox, new SpinBoxStandIn(_imp->playBackOutputSpinbox, tr("Out Point"), playerBar));
     playerBar->addButton(_imp->playBackOutputButton, tr("Set Out Point"));
 
     /*=================================================*/

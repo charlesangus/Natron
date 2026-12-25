@@ -351,7 +351,7 @@ try:
         yield from expect("both set", {A: ("hide", "viewer", "", False), B: ("bbox", "viewer", "", False)})
         button = panel().findChild(QToolButton, "sceneGraphResetDrawStates")
         require(button is not None and button.isEnabled(), "the panel has a Reset to Graph button")
-        # A narrow panel folds the button into the toolbar's » menu, whose entry clicks it.
+        # A narrow panel folds the button into the toolbar's » menu; folded, it is clicked directly, as that entry does.
         if button.isVisible():
             QTest.mouseClick(button, Qt.LeftButton)
         else:

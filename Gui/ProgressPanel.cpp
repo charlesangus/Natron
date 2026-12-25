@@ -84,7 +84,6 @@ struct ProgressPanelPrivate
 {
     QVBoxLayout* mainLayout;
     QWidget* headerContainer;
-    OverflowBar* headerBar;
     QCheckBox* queueTasksCheckbox;
     QCheckBox* removeTasksAfterFinishCheckbox;
     TableModel* model;
@@ -100,7 +99,6 @@ struct ProgressPanelPrivate
     ProgressPanelPrivate()
         : mainLayout(0)
         , headerContainer(0)
-        , headerBar(0)
         , queueTasksCheckbox(0)
         , removeTasksAfterFinishCheckbox(0)
         , model(0)
@@ -158,10 +156,10 @@ ProgressPanel::ProgressPanel(Gui* gui)
     _imp->headerContainer = new QWidget(this);
     QHBoxLayout* headerLayout = new QHBoxLayout(_imp->headerContainer);
     headerLayout->setSpacing(0);
-    _imp->headerBar = new OverflowBar(Qt::Horizontal, _imp->headerContainer);
-    _imp->headerBar->setObjectName(QString::fromUtf8("progressPanelHeader"));
-    _imp->headerBar->setCentresAcross(false);
-    headerLayout->addWidget(_imp->headerBar);
+    OverflowBar* headerBar = new OverflowBar(Qt::Horizontal, _imp->headerContainer);
+    headerBar->setObjectName(QString::fromUtf8("progressPanelHeader"));
+    headerBar->setCentresAcross(false);
+    headerLayout->addWidget(headerBar);
     _imp->mainLayout->addWidget(_imp->headerContainer);
 
 
@@ -169,20 +167,20 @@ ProgressPanel::ProgressPanel(Gui* gui)
     _imp->queueTasksCheckbox->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("When checked, renders will be queued in the Progress Panel and will start only when all other prior renders are done. This does not apply to other tasks such as Tracking or analysis."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _imp->queueTasksCheckbox->setChecked( appPTR->getCurrentSettings()->isRenderQueuingEnabled() );
     QObject::connect( _imp->queueTasksCheckbox, SIGNAL(stateChanged(int)), this, SLOT(onQueueRendersCheckboxChecked()) );
-    _imp->headerBar->addButton(_imp->queueTasksCheckbox);
+    headerBar->addButton(_imp->queueTasksCheckbox);
 
-    _imp->headerBar->addSpacing(TO_DPIX(20));
+    headerBar->addSpacing(TO_DPIX(20));
 
     _imp->removeTasksAfterFinishCheckbox = new QCheckBox(tr("Remove Finished Tasks"), _imp->headerContainer);
     _imp->removeTasksAfterFinishCheckbox->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("When checked, finished tasks that can be paused"  " will be automatically removed from the task list when they are finished. When unchecked, the tasks may be restarted."), NATRON_NAMESPACE::WhiteSpaceNormal) );
     _imp->removeTasksAfterFinishCheckbox->setChecked(false);
-    _imp->headerBar->addButton(_imp->removeTasksAfterFinishCheckbox);
+    headerBar->addButton(_imp->removeTasksAfterFinishCheckbox);
 
-    _imp->headerBar->addStretch();
+    headerBar->addStretch();
     {
         // The "»" button is no taller than the check boxes, so the header keeps its height.
         const int height = _imp->queueTasksCheckbox->sizeHint().height();
-        _imp->headerBar->setOverflowButtonSize(QSize(height, height));
+        headerBar->setOverflowButtonSize(QSize(height, height));
     }
 
     _imp->view = new TableView(this);

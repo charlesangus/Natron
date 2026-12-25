@@ -70,7 +70,6 @@ namespace SceneSelectionActions {
 class ReselectSession;
 }
 
-class OverflowBar;
 class SceneBreadcrumbBar;
 class SceneDisplayBar;
 class SceneToolBar;
@@ -129,8 +128,7 @@ struct ViewerTabPrivate
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/
-    QWidget* firstSettingsRow, *secondSettingsRow;
-    OverflowBar *firstRowBar, *secondRowBar;
+    QWidget *firstSettingsRow, *secondSettingsRow;
     // The 3D view's bars: tools on the left, display on the right, menus and render controls on top.
     SceneToolBar* sceneToolBar;
     SceneDisplayBar* sceneDisplayBar;
@@ -206,7 +204,6 @@ struct ViewerTabPrivate
 
     /*TimeLine buttons*/
     QWidget* playerButtonsContainer;
-    OverflowBar* playerBar;
     SpinBox* currentFrameBox;
     Button* firstFrame_Button;
     Button* previousKeyFrame_Button;

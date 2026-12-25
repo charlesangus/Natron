@@ -770,10 +770,12 @@ OverflowBar::relayout()
                 shown = k + 1;
             }
         }
-        // A separator or a gap would only end the bar next to the overflow button.
+        // A separator, a gap or a widget that folds as a separator (a section's heading) would only
+        // end the bar next to the overflow button.
         while (shown > 0) {
-            const EntryKindEnum kind = _entries[present[shown - 1]].kind;
-            if (kind != eEntryKindSeparator && kind != eEntryKindStretch && kind != eEntryKindSpacing) {
+            const Entry& last = _entries[present[shown - 1]];
+            const bool separates = last.kind == eEntryKindSeparator || (last.kind == eEntryKindWidget && last.action && last.action->isSeparator());
+            if (!separates && last.kind != eEntryKindStretch && last.kind != eEntryKindSpacing) {
                 break;
             }
             --shown;

@@ -464,7 +464,7 @@ try:
         button = panel().findChild(QToolButton, "sceneGraphResetDrawStates")
         require(button is not None and button.isEnabled(), "the panel has a Reset to Graph button")
         before = posted()
-        # A narrow panel folds the button into the toolbar's » menu, whose entry clicks it.
+        # A narrow panel folds the button into the toolbar's » menu; folded, it is clicked directly, as that entry does.
         if button.isVisible():
             QTest.mouseClick(button, Qt.LeftButton)
         else:

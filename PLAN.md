@@ -1129,6 +1129,8 @@ future core work has solid ground to build on.
 | M1065 | Persistent Messages On Cached Results | todo |  |  |  |  |  | [M1065-persistent-messages-on-cached-results.md](PLAN/MILESTONES/M1065-persistent-messages-on-cached-results.md) |
 | M1066 | Scene Lens Consumer Helpers | todo |  |  |  |  |  | [M1066-scene-lens-consumer-helpers.md](PLAN/MILESTONES/M1066-scene-lens-consumer-helpers.md) |
 | M1067 | Kernel Node Naming And Creation Fixes | doing | - | natron-executor-6 | E9 |  |  | [M1067-kernel-node-naming-and-creation-fixes.md](PLAN/MILESTONES/M1067-kernel-node-naming-and-creation-fixes.md) |
+| M1068 | Pyro Cache Toolset Inside Groups | doing | M895 | natron-executor-8 | E22 | F35 |  | [M1068-pyro-cache-toolset-inside-groups.md](PLAN/MILESTONES/M1068-pyro-cache-toolset-inside-groups.md) |
+| M1069 | Shared GPU Runtime Acquisition | todo |  |  |  |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |
 
 # Epics
 
@@ -1382,5 +1384,3 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-| M1068 | Pyro Cache Toolset Inside Groups | doing | M895 | natron-executor-8 | E22 | F35 |  | [M1068-pyro-cache-toolset-inside-groups.md](PLAN/MILESTONES/M1068-pyro-cache-toolset-inside-groups.md) |
-| M1069 | Shared GPU Runtime Acquisition | todo |  |  |  |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |

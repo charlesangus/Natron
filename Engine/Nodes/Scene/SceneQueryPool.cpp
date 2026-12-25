@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
+#include <optional>
 #include <thread>
 
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -138,24 +140,39 @@ SceneQueryPool::instance()
 SceneQueryPool::SceneQueryPool(std::size_t capacity)
     : _capacity(std::max<std::size_t>(1, capacity))
     , _numBuildsStarted(0)
+    , _generation(0)
     , _shuttingDown(false)
 {
 }
 
 SceneQueryPool::~SceneQueryPool()
 {
+    stopBuilds(-1);
+}
+
+bool
+SceneQueryPool::stopBuilds(int waitMs)
+{
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _shuttingDown = true;
     }
-    std::list<Worker> workers;
-    {
-        std::lock_guard<std::mutex> lock(_workersMutex);
-        workers.swap(_workers);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, waitMs));
+    std::lock_guard<std::mutex> lock(_workersMutex);
+    for (std::list<Worker>::iterator it = _workers.begin(); it != _workers.end();) {
+        while (!it->done->load() && ((waitMs < 0) || (std::chrono::steady_clock::now() < deadline))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (it->done->load()) {
+            it->thread.join();
+            it = _workers.erase(it);
+        } else {
+            // Left running: the process pool is never destroyed, so the worker outlives no state of it.
+            ++it;
+        }
     }
-    for (Worker& worker : workers) {
-        worker.thread.join();
-    }
+
+    return _workers.empty();
 }
 
 namespace {
@@ -193,6 +210,7 @@ makeStage(const SceneLoadSetPtr& loadSet)
 }
 
 const char* const kStageError = "Could not open a USD stage.";
+const char* const kBuildError = "Composing the scene failed.";
 } // anonymous namespace
 
 struct SceneQueryPool::Build {
@@ -203,6 +221,8 @@ struct SceneQueryPool::Build {
     std::string errorMessage;
     // Borrowers waiting on the build that have not aborted.
     int waiters = 0;
+    // The pool's generation when the build started.
+    U64 generation = 0;
     bool done = false;
 };
 
@@ -263,6 +283,8 @@ SceneQueryPool::borrow(const ScenePayload& payload,
     }
 
     const SceneLoadSetPtr loadSet = getIncluded(requested);
+    // Asked outside the pool's mutex: it can take a render's locks.
+    const bool abortedOnEntry = aborted && aborted();
     // Before the pool's mutex: a writer waiting for readers to drain blocks this, and must not
     // be waiting on a reader that waits on this mutex.
     lease._read.reset(new SceneWriteBarrier::ReadScope);
@@ -273,11 +295,17 @@ SceneQueryPool::borrow(const ScenePayload& payload,
         std::lock_guard<std::mutex> lock(_mutex);
         bool exact = false;
         const std::list<std::unique_ptr<SceneStage>>::iterator closest = findClosestIdle(payload, loadSet, &exact);
-        if (!aborted || exact) {
+        // The same stack can differ in metadata or projections, whose sync would edit the stage here.
+        const bool ready = exact && (*closest)->isSyncedTo(payload);
+        if (!aborted || ready) {
+            lease._stage = takeIdle(closest);
+        } else if (abortedOnEntry) {
+            lease._aborted = true;
+        } else if (_shuttingDown) {
             lease._stage = takeIdle(closest);
         } else {
             for (const std::shared_ptr<Build>& candidate : _building) {
-                if ((candidate->waiters == 0) && candidate->payload.isSameStack(payload) && isSameLoadSet(candidate->loadSet, loadSet)) {
+                if ((candidate->waiters == 0) && (candidate->generation == _generation) && candidate->payload.isSameStack(payload) && isSameLoadSet(candidate->loadSet, loadSet)) {
                     build = candidate;
                     break;
                 }
@@ -286,6 +314,7 @@ SceneQueryPool::borrow(const ScenePayload& payload,
                 build = std::make_shared<Build>();
                 build->payload = payload;
                 build->loadSet = loadSet;
+                build->generation = _generation;
                 build->stage = takeIdle(closest);
                 _building.push_back(build);
                 ++_numBuildsStarted;
@@ -295,14 +324,32 @@ SceneQueryPool::borrow(const ScenePayload& payload,
         }
     }
 
+    if (lease._aborted) {
+        lease.release();
+
+        return lease;
+    }
+
+    if (startBuild) {
+        try {
+            startWorker([this, build]() { runBuild(build); });
+        } catch (const std::exception&) {
+            // No thread to build on: no other borrower can have joined a build it waits on, so it
+            // is taken back and synced here.
+            std::lock_guard<std::mutex> lock(_mutex);
+            _building.remove(build);
+            --_numBuildsStarted;
+            build->done = true;
+            lease._stage = std::move(build->stage);
+            build.reset();
+        }
+    }
+
     if (build) {
         {
             // The worker takes its own ReadScope, which a writer pending on this thread's scope
             // would otherwise hold off for good.
             SceneWriteBarrier::WaitScope waiting;
-            if (startBuild) {
-                startWorker([this, build]() { runBuild(build); });
-            }
             for (;;) {
                 // Before the wait: a borrower aborted already must not sit out a poll interval.
                 if (aborted()) {
@@ -355,25 +402,39 @@ SceneQueryPool::borrow(const ScenePayload& payload,
 void
 SceneQueryPool::runBuild(const std::shared_ptr<Build>& build)
 {
-    SceneWriteBarrier::ReadScope read;
-    // Only while the pool closes: an abandoned build otherwise finishes, so the stage is reused.
-    const std::function<bool()> stop = [this, build]() {
-        std::lock_guard<std::mutex> lock(_mutex);
-
-        return _shuttingDown && (build->waiters == 0);
-    };
+    // Held until the stage is in a list: a writer that starts after it must see the stage.
+    std::optional<SceneWriteBarrier::ReadScope> read;
     std::unique_ptr<SceneStage> stage = std::move(build->stage);
     bool stopped = false;
+    bool valid = false;
+    std::string failure;
 
-    if (!stage) {
-        stage = makeStage(build->loadSet);
-    }
-    const bool valid = stage->isValid();
-    if (valid) {
-        stage->sync(build->payload, stop, &stopped);
-        if (!stopped && !isSameLoadSet(getIncluded(stage->getAppliedLoadSet()), build->loadSet)) {
-            stage->applyLoadSet(build->loadSet, stop, &stopped);
+    // An exception would otherwise leave the thread and end the process, and its waiters would wait for good.
+    try {
+        read.emplace();
+        // An abandoned build otherwise finishes, so the stage is reused.
+        const std::function<bool()> stop = [this, build]() {
+            std::lock_guard<std::mutex> lock(_mutex);
+
+            return _shuttingDown || ((build->generation != _generation) && (build->waiters == 0));
+        };
+        if (!stage) {
+            stage = makeStage(build->loadSet);
         }
+        valid = stage->isValid();
+        if (valid) {
+            stage->sync(build->payload, stop, &stopped);
+            if (!stopped && !isSameLoadSet(getIncluded(stage->getAppliedLoadSet()), build->loadSet)) {
+                stage->applyLoadSet(build->loadSet, stop, &stopped);
+            }
+        }
+    } catch (const std::exception& e) {
+        failure = e.what();
+        if (failure.empty()) {
+            failure = kBuildError;
+        }
+    } catch (...) {
+        failure = kBuildError;
     }
 
     std::unique_ptr<SceneStage> dropped;
@@ -381,11 +442,13 @@ SceneQueryPool::runBuild(const std::shared_ptr<Build>& build)
         std::lock_guard<std::mutex> lock(_mutex);
         build->done = true;
         _building.remove(build);
-        if (!valid || stopped) {
-            build->errorMessage = valid ? "The scene query pool is shutting down." : kStageError;
+        if (!failure.empty() || !valid || stopped) {
+            build->errorMessage = !failure.empty() ? failure : (valid ? "The scene query pool is shutting down." : kStageError);
             dropped = std::move(stage);
         } else if (build->waiters > 0) {
             build->stage = std::move(stage);
+        } else if (_shuttingDown || (build->generation != _generation)) {
+            dropped = std::move(stage);
         } else {
             // Under the lock that takes it out of _building, so that it is always in one list or the other.
             dropped = pushIdle(std::move(stage));
@@ -412,13 +475,18 @@ SceneQueryPool::startWorker(const std::function<void()>& job)
         }
     }
     const std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
-    Worker worker;
-    worker.done = done;
-    worker.thread = std::thread([job, done]() {
-        job();
-        *done = true;
-    });
-    _workers.push_back(std::move(worker));
+    // Listed before the thread starts, so that nothing can throw between its start and its listing.
+    _workers.emplace_back();
+    _workers.back().done = done;
+    try {
+        _workers.back().thread = std::thread([job, done]() {
+            job();
+            *done = true;
+        });
+    } catch (...) {
+        _workers.pop_back();
+        throw;
+    }
 }
 
 std::unique_ptr<SceneStage>
@@ -456,6 +524,7 @@ SceneQueryPool::releaseIdle()
     {
         std::lock_guard<std::mutex> lock(_mutex);
         dropped.swap(_idle);
+        ++_generation;
     }
     if (!dropped.empty()) {
         SceneTeardown::release(std::move(dropped));
@@ -497,6 +566,12 @@ void
 releaseIdleQueryStages()
 {
     SceneQueryPool::instance().releaseIdle();
+}
+
+bool
+stopQueryBuilds(int waitMs)
+{
+    return SceneQueryPool::instance().stopBuilds(waitMs);
 }
 } // namespace SceneCaches
 

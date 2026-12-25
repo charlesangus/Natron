@@ -43,6 +43,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -948,10 +949,16 @@ EffectInstance::Implementation::aborted(bool isRenderResponseToUserInteraction,
 }
 
 namespace {
-struct InheritedAbort {
+struct LentAbort {
     bool isRenderResponseToUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
+};
+
+struct InheritedAbort : LentAbort {
+    // The renders of enclosing scopes that lent another one: the work in the innermost scope is
+    // done for them too, so it stops when any of them aborts.
+    std::vector<LentAbort> outer;
 };
 
 thread_local InheritedAbort tInheritedAbort;
@@ -964,6 +971,9 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
     , _previousAbortInfo(tInheritedAbort.abortInfo)
     , _previousTreeRoot(tInheritedAbort.treeRoot)
 {
+    if (_previousAbortInfo && (_previousAbortInfo != abortInfo)) {
+        tInheritedAbort.outer.push_back(static_cast<const LentAbort&>(tInheritedAbort));
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = isRenderResponseToUserInteraction;
     tInheritedAbort.abortInfo = abortInfo;
     tInheritedAbort.treeRoot = treeRoot;
@@ -971,6 +981,10 @@ EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseTo
 
 EffectInstance::InheritedAbortScope::~InheritedAbortScope()
 {
+    // Scopes nest, so the one the constructor kept is the last kept.
+    if (_previousAbortInfo && (_previousAbortInfo != tInheritedAbort.abortInfo) && !tInheritedAbort.outer.empty()) {
+        tInheritedAbort.outer.pop_back();
+    }
     tInheritedAbort.isRenderResponseToUserInteraction = _previousUserInteraction;
     tInheritedAbort.abortInfo = _previousAbortInfo;
     tInheritedAbort.treeRoot = _previousTreeRoot;
@@ -1025,14 +1039,17 @@ EffectInstance::aborted() const
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
 
-    if (!getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot)) {
-        return false;
+    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
+    if (getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot) && Implementation::aborted(isRenderUserInteraction, abortInfo, treeRoot)) {
+        return true;
+    }
+    for (const LentAbort& outer : tInheritedAbort.outer) {
+        if (Implementation::aborted(outer.isRenderResponseToUserInteraction, outer.abortInfo, outer.treeRoot)) {
+            return true;
+        }
     }
 
-    // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
-    return Implementation::aborted(isRenderUserInteraction,
-                                   abortInfo,
-                                   treeRoot);
+    return false;
 } // EffectInstance::aborted
 
 void

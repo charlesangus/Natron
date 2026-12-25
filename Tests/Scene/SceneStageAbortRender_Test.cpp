@@ -311,3 +311,43 @@ TEST_F(LensDistortion_StageAbort, AbortWhileComposingKeepsNoIdentityAnswer)
     EXPECT_TRUE(effect->isIdentity_public(true, effect->getRenderHash(), 1., RenderScale::identity, RectI(0, 0, kWidth, kHeight), ViewIdx(0), &inputTime, &inputView, &inputNb));
     EXPECT_EQ(kLensDistortionInputSource, inputNb);
 }
+
+class SceneStageAbort_InheritedScope
+    : public SceneStageAbortRenderTest {
+};
+
+// Work in a scope lent by a nested render is done for the enclosing render too, so it sees that
+// render abort.
+TEST_F(SceneStageAbort_InheritedScope, AnInnerScopeSeesTheEnclosingRendersAbort)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(node != nullptr);
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const AbortableRenderInfoPtr outer = AbortableRenderInfo::create(true, 0);
+    const AbortableRenderInfoPtr inner = AbortableRenderInfo::create(true, 0);
+    bool beforeAbort = true;
+    bool inInner = false;
+    bool inOuter = false;
+    bool outside = true;
+
+    // Not an AbortableThread, as a pool thread is not.
+    std::thread worker([&]() {
+        {
+            const EffectInstance::InheritedAbortScope outerScope(false, outer, EffectInstancePtr());
+            {
+                const EffectInstance::InheritedAbortScope innerScope(false, inner, EffectInstancePtr());
+                beforeAbort = effect->aborted();
+                outer->setAborted();
+                inInner = effect->aborted();
+            }
+            inOuter = effect->aborted();
+        }
+        outside = effect->aborted();
+    });
+    worker.join();
+
+    EXPECT_FALSE(beforeAbort);
+    EXPECT_TRUE(inInner);
+    EXPECT_TRUE(inOuter);
+    EXPECT_FALSE(outside);
+}

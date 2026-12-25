@@ -945,6 +945,10 @@ AppManager::~AppManager()
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
     setTeardownStage("waiting for the scene workers");
     SceneWorker::joinAll(5000);
+    // A stage built for a render that was cancelled still composes on its own thread, unlike
+    // the render threads waited for above.
+    setTeardownStage("stopping the scene query builds");
+    SceneCaches::stopQueryBuilds(5000);
 
     // What the closed projects let go of still uses OpenUSD, the caches and the plug-ins' libraries.
     setTeardownStage("closing the released scenes");

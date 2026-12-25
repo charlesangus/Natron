@@ -132,20 +132,34 @@ public:
      * difference. A stage borrowed again with the set it was given back with loads nothing.
      *
      * With an empty aborted, the stage is synced on the calling thread. Otherwise an idle stage
-     * that already composes payload with the same set is taken at once, and any other is built on
-     * a worker thread while the caller waits, asking aborted every few milliseconds. Once it
-     * answers true, borrow() returns an invalid lease whose wasAborted() is true, with
+     * that is synced to payload with the same set already is taken at once, and any other is
+     * built on a worker thread while the caller waits, asking aborted every few milliseconds. Once
+     * it answers true, borrow() returns an invalid lease whose wasAborted() is true, with
      * *errorMessage untouched, and the build goes on: its stage joins the idle ones when done. A
      * borrower takes over a build of the same stack and set only when every borrower waiting on
-     * it has aborted, so live borrowers of one key still build in parallel.
+     * it has aborted, so live borrowers of one key still build in parallel. A borrower aborted
+     * already when it calls starts no build. After stopBuilds(), stages are synced on the calling
+     * thread again.
      **/
     Lease borrow(const ScenePayload& payload,
                  const SceneLoadSetPtr& loadSet,
                  std::string* errorMessage,
                  const std::function<bool()>& aborted = std::function<bool()>());
 
-    // Drops every idle stage, and the layers only they kept open.
+    /**
+     * @brief Drops every idle stage, and the layers only they kept open. A build started before
+     * that no borrower waits on any more stops at its next checkpoint, and its stage is dropped
+     * rather than made idle, as is the stage of one that finishes anyway.
+     **/
     void releaseIdle();
+
+    /**
+     * @brief Stops every build at its next checkpoint, a borrower still waiting on one getting an
+     * error, and waits up to waitMs (for good when negative) for the worker threads to end.
+     * Whether they all did. borrow() builds on the calling thread from then on. For the end of the
+     * process, before OpenUSD and SceneTeardown go away; the destructor does it too.
+     **/
+    bool stopBuilds(int waitMs);
 
     std::size_t getNumIdle() const;
 
@@ -189,6 +203,8 @@ private:
     std::list<std::unique_ptr<SceneStage>> _idle;
     std::list<std::shared_ptr<Build>> _building;
     U64 _numBuildsStarted;
+    // Advanced by releaseIdle(): a build started under an older generation composes layers that were let go of.
+    U64 _generation;
     bool _shuttingDown;
     // Taken alone, never with _mutex held.
     std::mutex _workersMutex;

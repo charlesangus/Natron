@@ -172,7 +172,7 @@ try:
         return QPointF(graph.mapFromScene(QPointF(scene_pt[0], scene_pt[1])))
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, modifiers))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers))
         QApplication.processEvents()
 
     def press(widget, pos, button=Qt.LeftButton, modifiers=Qt.NoModifier):

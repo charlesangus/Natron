@@ -25,11 +25,13 @@
 
 #include "ModelColourspace.h"
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
 #include <QCoreApplication>
 
+#include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/ProjectColorManagement.h"
@@ -55,26 +57,85 @@ candidateNames(AiColourSpace space)
 
     return {};
 }
+
+// The ACES 2.0 SDR output transform for a 100-nit Rec.709 display: a tone scale and a gamut
+// compression into the display's gamut, both built to be inverted, so display light within 0 to 1
+// maps back to the scene values it came from.
+const char* const kToneMapBuiltin = "ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0";
+const char* const kAcesToXyzBuiltin = "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD";
+const char* const kBuiltinAces = "ACES2065-1";
+
+// Appends to group the conversion from space to ACES2065-1, or with toAces false the one back.
+// The config's scene interchange role names ACES2065-1 when it has one; without it OpenColorIO
+// identifies space against its built-in config, and throws when it cannot.
+void
+appendAcesConversion(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
+                     const std::string& space,
+                     bool toAces,
+                     const OCIO_NAMESPACE::GroupTransformRcPtr& group)
+{
+    if (config->hasRole(OCIO_NAMESPACE::ROLE_INTERCHANGE_SCENE)) {
+        OCIO_NAMESPACE::ColorSpaceTransformRcPtr transform = OCIO_NAMESPACE::ColorSpaceTransform::Create();
+        transform->setSrc(toAces ? space.c_str() : OCIO_NAMESPACE::ROLE_INTERCHANGE_SCENE);
+        transform->setDst(toAces ? OCIO_NAMESPACE::ROLE_INTERCHANGE_SCENE : space.c_str());
+        group->appendTransform(transform);
+
+        return;
+    }
+    const boost_adaptbx::floating_point::FpTrapGuard fpGuard;
+    const OCIO_NAMESPACE::ConstProcessorRcPtr processor = toAces ? OCIO_NAMESPACE::Config::GetProcessorToBuiltinColorSpace(config, space.c_str(), kBuiltinAces)
+                                                                 : OCIO_NAMESPACE::Config::GetProcessorFromBuiltinColorSpace(kBuiltinAces, config, space.c_str());
+    group->appendTransform(processor->createGroupTransform());
+}
 } // anonymous namespace
 
 void
 ModelColourspaceKnobs::create(KnobHolder* holder,
                               const KnobPagePtr& page,
-                              const ModelSpace& modelSpace)
+                              const ModelSpace& modelSpace,
+                              RangeEnum range)
 {
     _modelSpace = modelSpace;
+    _range = range;
 
     OcioSpaceKnobs::Description description;
     description.name = kModelColourspaceParam;
     description.label = QCoreApplication::translate("ModelColourspaceKnobs", "Model Colourspace");
-    description.hint = QCoreApplication::translate("ModelColourspaceKnobs", "The OpenColorIO colourspace the model runs in: the image is converted from the working "
-                                                                            "space into it, the model runs, and its output is converted back. Pick the space the model "
-                                                                            "was trained in: sRGB Encoded Rec.709 for the sRGB models, Linear Rec.2020 for the linear "
-                                                                            "ones. Project default follows the selected model; its label shows the colourspace it "
-                                                                            "currently stands for. Nothing else is done to the values, so keeping them in the range "
-                                                                            "the model expects is up to you.");
+    if (range == eRangeToneMapped) {
+        description.hint = QCoreApplication::translate("ModelColourspaceKnobs", "The OpenColorIO colourspace the model runs in: the image is converted from the working "
+                                                                                "space into it, the model runs, and its output is converted back. Pick the space the "
+                                                                                "model was trained in: sRGB Encoded Rec.709 for the sRGB models. Project default follows "
+                                                                                "the selected model; its label shows the colourspace it currently stands for. With Tone "
+                                                                                "Map on, the tone-mapped display light is what is converted into it. Values outside 0 "
+                                                                                "to 1 in it are clamped before the model runs.");
+    } else {
+        description.hint = QCoreApplication::translate("ModelColourspaceKnobs", "The OpenColorIO colourspace the model runs in: the image is converted from the working "
+                                                                                "space into it, the model runs, and its output is converted back. Pick the space the model "
+                                                                                "was trained in: sRGB Encoded Rec.709 for the sRGB models, Linear Rec.2020 for the linear "
+                                                                                "ones. Project default follows the selected model; its label shows the colourspace it "
+                                                                                "currently stands for. Nothing else is done to the values, so keeping them in the range "
+                                                                                "the model expects is up to you.");
+    }
     description.defaultHint = QCoreApplication::translate("ModelColourspaceKnobs", "The colourspace the selected model was trained in, following the model as it changes.");
     _ocio.addSpace(holder, page, description, [this]() { return automaticSpace(); });
+
+    if (range == eRangeToneMapped) {
+        KnobBoolPtr toneMap = AppManager::createKnob<KnobBool>(holder, QCoreApplication::translate("ModelColourspaceKnobs", "Tone Map").toStdString());
+        toneMap->setName(kModelColourspaceParamToneMap);
+        toneMap->setHintToolTip(QCoreApplication::translate("ModelColourspaceKnobs", "Compresses the image into the 0 to 1 range the models were trained on before they "
+                                                                                     "run, and expands their output back. The ACES 2.0 SDR output transform for a 100-nit "
+                                                                                     "Rec.709 display maps any scene-linear value, including highlights far above 1 and "
+                                                                                     "colours outside Rec.709, into display light, and its exact inverse maps the result "
+                                                                                     "back to the working space. Colours in range and in gamut come back as they were; "
+                                                                                     "highlights brighter than about 100 and colours outside Rec.709 come back compressed. "
+                                                                                     "Off, the image is converted straight into Model Colourspace. Either way, values "
+                                                                                     "outside 0 to 1 in Model Colourspace are clamped: the models produce false colours "
+                                                                                     "from them.")
+                                    .toStdString());
+        toneMap->setDefaultValue(true);
+        _ocio.addKnob(page, toneMap);
+        _toneMap = toneMap;
+    }
 }
 
 void
@@ -124,7 +185,66 @@ ModelColourspaceKnobs::space() const
 ModelColourspaceKnobs::Conversion
 ModelColourspaceKnobs::conversion(double time) const
 {
-    return conversionBetween(std::string(), std::string(), time);
+    Conversion result = toneMapped(time) ? toneMappedConversion(time) : conversionBetween(std::string(), std::string(), time);
+    result.clamp = (_range == eRangeToneMapped);
+
+    return result;
+}
+
+bool
+ModelColourspaceKnobs::toneMapped(double time) const
+{
+    KnobBoolPtr toneMap = _toneMap.lock();
+
+    return toneMap && toneMap->getValueAtTime(time);
+}
+
+ModelColourspaceKnobs::Conversion
+ModelColourspaceKnobs::toneMappedConversion(double time) const
+{
+    Conversion result;
+    const std::string target = _ocio.spaceOrWorking(0);
+    ProjectColorManagementPtr colorManagement = _ocio.colorManagement();
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement ? colorManagement->getConfig() : OCIO_NAMESPACE::ConstConfigRcPtr();
+    if (!config) {
+        result.error = QCoreApplication::translate("ModelColourspaceKnobs", "Tone Map: no OpenColorIO config is loaded.").toStdString();
+
+        return result;
+    }
+
+    // The display light the output transform leaves, in CIE XYZ, is taken back to ACES2065-1 as
+    // if it were scene light, so the model space receives it as any space of the config would.
+    OCIO_NAMESPACE::GroupTransformRcPtr group = OCIO_NAMESPACE::GroupTransform::Create();
+    try {
+        appendAcesConversion(config, _ocio.workingSpace(), true, group);
+        OCIO_NAMESPACE::BuiltinTransformRcPtr toneMap = OCIO_NAMESPACE::BuiltinTransform::Create();
+        toneMap->setStyle(kToneMapBuiltin);
+        group->appendTransform(toneMap);
+        OCIO_NAMESPACE::BuiltinTransformRcPtr fromXyz = OCIO_NAMESPACE::BuiltinTransform::Create();
+        fromXyz->setStyle(kAcesToXyzBuiltin);
+        fromXyz->setDirection(OCIO_NAMESPACE::TRANSFORM_DIR_INVERSE);
+        group->appendTransform(fromXyz);
+        appendAcesConversion(config, target, false, group);
+    } catch (const OCIO_NAMESPACE::Exception& e) {
+        result.error = QCoreApplication::translate("ModelColourspaceKnobs", "Tone Map: cannot relate the working space and Model Colourspace \"%1\" to ACES2065-1: %2")
+                           .arg(QString::fromStdString(target), QString::fromUtf8(e.what()))
+                           .toStdString();
+
+        return result;
+    }
+
+    result.toModel = _ocio.processor(group, time);
+    if (result.toModel.error.empty()) {
+        OCIO_NAMESPACE::GroupTransformRcPtr inverse = std::dynamic_pointer_cast<OCIO_NAMESPACE::GroupTransform>(group->createEditableCopy());
+        inverse->setDirection(OCIO_NAMESPACE::TRANSFORM_DIR_INVERSE);
+        result.fromModel = _ocio.processor(inverse, time);
+    }
+    const std::string& error = result.toModel.error.empty() ? result.fromModel.error : result.toModel.error;
+    if (!error.empty()) {
+        result.error = QCoreApplication::translate("ModelColourspaceKnobs", "Model Colourspace \"%1\": %2").arg(QString::fromStdString(target), QString::fromStdString(error)).toStdString();
+    }
+
+    return result;
 }
 
 ModelColourspaceKnobs::Conversion
@@ -202,6 +322,20 @@ ModelColourspaceKnobs::apply(const OcioProcessor& processor,
     // One row of count pixels: PackedImageDesc takes long dimensions.
     OCIO_NAMESPACE::PackedImageDesc image(rgb, (long)count, 1, 3);
     processor.cpu->apply(image);
+}
+
+void
+ModelColourspaceKnobs::toModel(const Conversion& conversion,
+                               float* rgb,
+                               std::size_t count)
+{
+    apply(conversion.toModel, rgb, count);
+    if (!conversion.clamp || !rgb) {
+        return;
+    }
+    for (float* v = rgb; v != rgb + count * 3; ++v) {
+        *v = (*v > 0.f) ? std::min(*v, 1.f) : 0.f;
+    }
 }
 
 NATRON_NAMESPACE_EXIT

@@ -1,0 +1,5 @@
+# Every GUI-thread stall over 60 ms goes to natron.log, on the clock of the phase NOTEs. No stack
+# sampling: its signals would land on the threads whose stalls the script measures. Add
+# NATRON_STALL_STACKS=main or all locally to see what a stall waits on.
+NATRON_STALL_LOG=stderr
+NATRON_STALL_THRESHOLD_MS=60

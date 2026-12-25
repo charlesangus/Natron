@@ -388,7 +388,7 @@ try:
     def send_mouse(etype, pos, button, buttons):
         graph = root_graph()
         require(graph is not None, "a visible node graph")
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos[0], pos[1]), button, buttons,
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos[0], pos[1]), graph.viewport().mapToGlobal(QPointF(pos[0], pos[1])), button, buttons,
                                                              Qt.NoModifier))
         QApplication.processEvents()
 

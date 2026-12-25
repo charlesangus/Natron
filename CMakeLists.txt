@@ -219,16 +219,47 @@ endif()
 find_package(lensfun CONFIG REQUIRED PATHS "${NATRON_LENSFUN_ROOT}" NO_DEFAULT_PATH)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_LENSFUN_ROOT}/lib/cmake/lensfun/lensfunConfig.cmake")
 
-# ONNX Runtime is unpacked by tools/ci/local/fetch-assets.sh. Only its C API headers are used at
-# build time: Engine/Ai dlopen()s the library, which tools/release/stage-bundle.sh ships.
-set(NATRON_ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/onnxruntime" CACHE PATH "The ONNX Runtime release fetch-assets.sh unpacks")
-if(NOT EXISTS "${NATRON_ONNXRUNTIME_ROOT}/include/onnxruntime_c_api.h")
-    message(FATAL_ERROR "ONNX Runtime is not unpacked at ${NATRON_ONNXRUNTIME_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+# glslang and ncnn are built static by tools/ci/local/fetch-assets.sh, and ncnn is built against
+# that glslang, so the process holds exactly one. ncnn's config file needs the Threads target
+# defined before it is read.
+set(NATRON_GLSLANG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/glslang" CACHE PATH "The glslang install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang/glslang-config.cmake")
+    message(FATAL_ERROR "glslang is not installed at ${NATRON_GLSLANG_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
 endif()
-add_library(onnxruntime::headers INTERFACE IMPORTED GLOBAL)
-set_target_properties(onnxruntime::headers PROPERTIES
-    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include"
-    INTERFACE_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include")
+find_package(glslang 16.6.0 EXACT CONFIG REQUIRED PATHS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang" NO_DEFAULT_PATH)
+find_package(Threads REQUIRED)
+set(NATRON_NCNN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/ncnn" CACHE PATH "The ncnn install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")
+    message(FATAL_ERROR "ncnn is not installed at ${NATRON_NCNN_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+find_package(ncnn CONFIG REQUIRED PATHS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn" NO_DEFAULT_PATH)
+
+# OpenVINO is shared and built against the image's oneTBB (fetch-assets.sh), so the config must
+# resolve the same TBB rather than hunt for another.
+set(NATRON_OPENVINO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/openvino" CACHE PATH "The OpenVINO install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_OPENVINO_ROOT}/runtime/cmake/OpenVINOConfig.cmake")
+    message(FATAL_ERROR "OpenVINO is not installed at ${NATRON_OPENVINO_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+if(NOT TBB_DIR)
+    foreach(tbb_candidate /usr/local/lib64/cmake/TBB /usr/local/lib/cmake/TBB)
+        if(EXISTS "${tbb_candidate}/TBBConfig.cmake")
+            set(TBB_DIR "${tbb_candidate}" CACHE PATH "oneTBB package the OpenVINO build used")
+            break()
+        endif()
+    endforeach()
+endif()
+if(TBB_DIR AND EXISTS "${TBB_DIR}/TBBConfigVersion.cmake" AND EXISTS "${NATRON_OPENVINO_ROOT}/.natron-openvino-pin")
+    file(READ "${NATRON_OPENVINO_ROOT}/.natron-openvino-pin" openvino_pin)
+    string(REGEX MATCH "tbb=([^ \n]+)" openvino_pin_tbb "${openvino_pin}")
+    set(openvino_tbb_version "${CMAKE_MATCH_1}")
+    file(STRINGS "${TBB_DIR}/TBBConfigVersion.cmake" tbb_version_line REGEX "^set\\(PACKAGE_VERSION \"")
+    string(REGEX MATCH "\"([^\"]*)\"" tbb_version_match "${tbb_version_line}")
+    set(tbb_found_version "${CMAKE_MATCH_1}")
+    if(openvino_tbb_version AND NOT tbb_found_version STREQUAL openvino_tbb_version)
+        message(FATAL_ERROR "OpenVINO at ${NATRON_OPENVINO_ROOT} was built against oneTBB ${openvino_tbb_version}, but TBB_DIR ${TBB_DIR} is oneTBB ${tbb_found_version}. Point TBB_DIR at the oneTBB OpenVINO was built with, or rebuild it with tools/ci/local/fetch-assets.sh.")
+    endif()
+endif()
+find_package(OpenVINO CONFIG REQUIRED COMPONENTS Runtime ONNX PATHS "${NATRON_OPENVINO_ROOT}/runtime/cmake" NO_DEFAULT_PATH)
 
 get_target_property(PYSIDE_INCLUDE_DIRS PySide6::pyside6 INTERFACE_INCLUDE_DIRECTORIES)
 set(QTCORE_INCLUDE_DIRS ${Qt6Core_INCLUDE_DIRS})

@@ -129,14 +129,15 @@ FIRE = {
 }
 
 # The source burns for frames 1 to 3 only, so the expansion throws out one burst rather than a
-# steady jet.
+# steady jet. Its short-lived flame turns into density for a few frames where the Fire's burns for
+# the whole shot, so only a large emission scale makes the burst read denser than a fire.
 EXPLOSION = {
     "label": "Explosion",
     "source": _source_rows([(ATTRIBUTE_FLAME, 1.0), (ATTRIBUTE_TEMPERATURE, 2.5)]),
     "rasterize": "flame temperature",
     "solver": _solver_sources(_FIRE_SOURCES, Keys((1, True), (4, False)))
     + [("createFlameField", True), ("flameLifespan", 0.2), ("addExpansion", True), ("flameExpansionRate", 7.0),
-       ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 2.0)]
+       ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 6.0)]
     + _exports(["density", "temperature", "vel", "flame"]),
     "forces": [("PyroBuoyancy", []), ("PyroDissipate", _HEAT_DISSIPATE), ("PyroDisturb", [("amount", 4.0)]),
                ("PyroShred", [("amount", 1.0)]), ("PyroSharpen", [("fields", "density vel")])],

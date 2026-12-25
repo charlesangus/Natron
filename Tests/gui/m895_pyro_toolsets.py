@@ -440,7 +440,8 @@ try:
         param(write, "firstFrame").setValue(frame)
         param(write, "lastFrame").setValue(frame)
         started = time.monotonic()
-        app.render(write, frame, frame)
+        # Blocking, so the render has finished before the next knob change or render starts.
+        app.renderBlocking(write, frame, frame)
         state = {"stats": {}, "error": None}
 
         def written():
@@ -514,6 +515,8 @@ try:
 
     def screenshot(key):
         yield ("sleep", SETTLE_MS)
+        modal = QApplication.activeModalWidget()
+        require(modal is None, "no modal dialog is open for the %s screenshot (%r)" % (key, modal.windowTitle() if modal else None))
         shot("m895_pyro_toolsets_%s.png" % key)
 
     # ---- the Edit menu's undo

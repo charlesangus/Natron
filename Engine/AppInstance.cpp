@@ -196,6 +196,9 @@ public:
 
     //When a node tree is created
     int _creatingTree;
+
+    // The toolset scripts running, each of which also counts in _creatingGroup and _creatingTree.
+    int _runningToolsets;
     mutable QMutex draftEditsMutex;
     std::list<NodeWPtr> draftEdits;
     mutable QMutex renderQueueMutex;
@@ -290,6 +293,7 @@ public:
         , _creatingInternalNode(false)
         , _creatingNodeQueue()
         , _creatingTree(0)
+        , _runningToolsets(0)
         , renderQueueMutex()
         , renderQueue()
         , activeRenders()
@@ -571,8 +575,16 @@ AppInstance::getRecordingUndoRecorder() const
     if (!_imp->undoRecorder || (QThread::currentThread() != qApp->thread())) {
         return std::shared_ptr<UndoRecorderI>();
     }
-    if (_imp->replayingUndo || isCreatingNodeTree() || isCreatingPythonGroup()) {
+    if (_imp->replayingUndo) {
         return std::shared_ptr<UndoRecorderI>();
+    }
+    {
+        // A toolset's network is the user's edit, unlike a loaded project or a PyPlug's contents;
+        // anything those build from within a toolset still counts beyond the toolset's own share.
+        QMutexLocker k(&_imp->creatingGroupMutex);
+        if ((_imp->_creatingTree > _imp->_runningToolsets) || (_imp->_creatingGroup > _imp->_runningToolsets)) {
+            return std::shared_ptr<UndoRecorderI>();
+        }
     }
     if (_imp->_currentProject && (_imp->_currentProject->isLoadingProject() || _imp->_currentProject->isProjectClosing())) {
         return std::shared_ptr<UndoRecorderI>();
@@ -1294,9 +1306,13 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
         std::string err;
         std::string output;
         // The nodes a group's script builds undo with the container's creation, not one by one. A
-        // toolset has no container, so its nodes are recorded into the creation's step instead.
+        // toolset has no container, so its nodes are recorded into the creation's step instead,
+        // which needs the recorder to tell its build from a PyPlug's.
         std::unique_ptr<UndoSuppressGuard> noUndo;
-        if (!istoolsetScript) {
+        std::unique_ptr<FlagIncrementer> runningToolset;
+        if (istoolsetScript) {
+            runningToolset.reset(new FlagIncrementer(&_imp->_runningToolsets, &_imp->creatingGroupMutex));
+        } else {
             noUndo.reset(new UndoSuppressGuard(shared_from_this()));
         }
         if ( !NATRON_PYTHON_NAMESPACE::interpretPythonScript(ss.str(), &err, &output) ) {

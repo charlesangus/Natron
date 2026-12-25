@@ -195,7 +195,7 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: upload the baked LensTable once per table hash; port `lookup`/`lookupAtAngle` with lobes, stopScale and coverage.
   - verify: GPU lookups equal the CPU's to 1e-6 for dgauss50, petzval colour and a pupil-phase table.
   - size: L
-- [ ] M294.P8.T8 — Dense traced kernels built on the GPU
+- [x] M294.P8.T8 — Dense traced kernels built on the GPU (6560d4d5d1, d753b20a06; aperture layers stay host-built)
   - files: `Engine/Gpu/Kernels/zdefocus_traced.slang`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (shared constants only), GPU test
   - approach: port `buildTraced` (analytic and mesh splat paths, rim, rings, texture, character, normalise) writing dense kernels to scratch; a GPU needed-cells pass over the `zdefocus_needed` marks masks unused cells; no readback.
   - verify: per-kernel match with `fromTracedExact` to 1e-5; unmarked cells untouched.

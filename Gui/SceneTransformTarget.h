@@ -254,7 +254,10 @@ void applySceneStringEdit(const NodePtr& node,
  * USDEditTransform; the USDEditTransform whose panel is open; or one at the end of the viewed
  * branch (unless the open or viewed one already matches exactly the dragged prims). A
  * USDEditTransform it creates goes after the viewed node, its pattern naming the prims, in the
- * same undo step as the edit, and its settings panel opens so that the next drag edits it.
+ * same undo step as the edit, and its settings panel opens so that the next drag edits it. A
+ * USDEditTransform keeps its shared transform for a drag with one delta; when per-prim deltas
+ * move its prims' ops by different amounts, each prim's op goes into its Prim Transforms table,
+ * and a prim already in the table always has its entry moved. Keying keys those entries too.
  **/
 class SceneTransformPolicyTarget
     : public SceneTransformTarget {

@@ -34,6 +34,34 @@ A pattern that matches nothing passes the input scene through unchanged and sets
 a warning on the node. A pattern entry that is not an absolute path sets a node
 error and the scene action fails.
 
+## Per-prim transforms
+
+One node can move each prim it matches by a different amount. The hidden Prim
+Transforms parameter holds a table keyed by prim path; a matched prim with an
+entry gets the entry's matrix as its op in place of the one Translate, Rotate,
+Scale and Pivot make. The entry is that op itself, in the same space: the prim's
+local space after its existing ops in Append mode, world space in Replace mode.
+Prims without an entry use the shared values exactly as before, and entries for
+prims the pattern does not match are ignored. Entries are keyed by path, so a
+renamed prim loses its entry.
+
+The 3D viewer writes the table when one edit moves several prims by different
+amounts that one set of shared values cannot express (dropping a selection onto
+a surface, aligning, distributing): every dragged prim gets an entry, each moved
+exactly by its own amount, in one undoable edit. A drag of one amount changes the
+shared values as before, and moves the entry of each dragged prim that has one.
+
+An entry is either one matrix, authored as a default value, or keys at frames,
+authored as a time sample at every frame of the project range. Between keys the
+rotation is interpolated along the shortest turn and the rest of the matrix
+linearly; before the first key and after the last the nearest key holds. A prim
+gets an entry with keys when the shared values are animated (keyed at their keys
+and the edited frame) or when the viewer's Key Transform keys it.
+
+Each row of the saved text is the prim path, `-` for a single matrix or the
+key's frame, and the first three columns of the matrix's four rows, as twelve
+numbers; rows are separated by `;`.
+
 ## Viewport handles
 
 While the node's settings panel is open, the 3D viewer draws handles on the first

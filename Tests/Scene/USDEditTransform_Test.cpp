@@ -33,6 +33,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -46,6 +47,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -91,6 +93,36 @@ getOpOrder(const PXR_NS::UsdStageRefPtr& stage,
     EXPECT_TRUE(PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).GetXformOpOrderAttr().Get(&order)) << path;
 
     return order;
+}
+
+USDEditTransform::Matrix16
+translation16(double x,
+              double y,
+              double z)
+{
+    PXR_NS::GfMatrix4d m(1.);
+
+    m.SetTranslate(PXR_NS::GfVec3d(x, y, z));
+    USDEditTransform::Matrix16 ret;
+    const double* data = m.GetArray();
+    for (std::size_t i = 0; i < ret.size(); ++i) {
+        ret[i] = data[i];
+    }
+
+    return ret;
+}
+
+USDEditTransform::PrimTransform
+staticEntry(const char* path,
+            const USDEditTransform::Matrix16& matrix)
+{
+    USDEditTransform::PrimTransform entry;
+
+    entry.path = path;
+    entry.keys.resize(1);
+    entry.keys[0].matrix = matrix;
+
+    return entry;
 }
 } // anonymous namespace
 
@@ -330,4 +362,184 @@ TEST_F(USDEditTransformTest, PatternsSelectPrimsThroughPathExpressions)
     EXPECT_TRUE(paths.empty());
     EXPECT_FALSE(SceneOps::selectPrims(stage, "World/Geo", &paths, &error));
     EXPECT_FALSE(error.empty());
+}
+
+TEST_F(USDEditTransformTest, PrimTransformsSurviveEncodingExactly)
+{
+    std::vector<USDEditTransform::PrimTransform> entries;
+    PXR_NS::GfMatrix4d turned(1.);
+    turned.SetRotate(PXR_NS::GfRotation(PXR_NS::GfVec3d(1., 2., 3.), 37.));
+    turned.SetTranslateOnly(PXR_NS::GfVec3d(0.1, -1. / 3., 1e-17));
+    USDEditTransform::Matrix16 odd;
+    for (std::size_t i = 0; i < odd.size(); ++i) {
+        odd[i] = turned.GetArray()[i];
+    }
+    entries.push_back(staticEntry("/World/A", odd));
+    USDEditTransform::PrimTransform animated;
+    animated.path = "/World/B";
+    animated.animated = true;
+    USDEditTransform::setPrimTransformKey(&animated, 11., translation16(0., 10., 0.));
+    USDEditTransform::setPrimTransformKey(&animated, 1., translation16(0., 0., 0.));
+    entries.push_back(animated);
+
+    const std::string text = USDEditTransform::encodePrimTransforms(entries);
+    std::size_t unreadable = 99;
+    const std::vector<USDEditTransform::PrimTransform> decoded = USDEditTransform::decodePrimTransforms(text, &unreadable);
+    EXPECT_EQ((std::size_t)0, unreadable);
+    ASSERT_EQ((std::size_t)2, decoded.size());
+    EXPECT_EQ(std::string("/World/A"), decoded[0].path);
+    EXPECT_FALSE(decoded[0].animated);
+    ASSERT_EQ((std::size_t)1, decoded[0].keys.size());
+    EXPECT_TRUE(odd == decoded[0].keys[0].matrix);
+    EXPECT_EQ(std::string("/World/B"), decoded[1].path);
+    EXPECT_TRUE(decoded[1].animated);
+    ASSERT_EQ((std::size_t)2, decoded[1].keys.size());
+    EXPECT_EQ(1., decoded[1].keys[0].frame);
+    EXPECT_EQ(11., decoded[1].keys[1].frame);
+    EXPECT_EQ(text, USDEditTransform::encodePrimTransforms(decoded));
+
+    // Between keys the matrix is interpolated; outside them the nearest key holds.
+    EXPECT_NEAR(5., USDEditTransform::evaluatePrimTransform(decoded[1], 6.)[13], 1e-12);
+    EXPECT_NEAR(10., USDEditTransform::evaluatePrimTransform(decoded[1], 20.)[13], 1e-12);
+    EXPECT_NEAR(0., USDEditTransform::evaluatePrimTransform(decoded[1], -3.)[13], 1e-12);
+
+    // A row that does not parse is counted and skipped.
+    const std::vector<USDEditTransform::PrimTransform> partial = USDEditTransform::decodePrimTransforms(text + ";World/C - 1 2", &unreadable);
+    EXPECT_EQ((std::size_t)1, unreadable);
+    EXPECT_EQ((std::size_t)2, partial.size());
+    EXPECT_TRUE(USDEditTransform::decodePrimTransforms("", &unreadable).empty());
+    EXPECT_EQ((std::size_t)0, unreadable);
+}
+
+TEST_F(USDEditTransformTest, APrimWithAnEntryTakesItsOwnMatrix)
+{
+    buildGraph();
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/*");
+    getDoubleKnob(_transform, kSceneParamTranslate)->setValue(1., ViewSpec::all(), 2);
+    std::vector<USDEditTransform::PrimTransform> entries;
+    entries.push_back(staticEntry("/World/A", translation16(0., 7., 0.)));
+    entries.push_back(staticEntry("/World/Nowhere", translation16(9., 9., 9.)));
+    setString(_transform, kUSDEditTransformParamPrimTransforms, USDEditTransform::encodePrimTransforms(entries));
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_transform));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(_transform->hasPersistentMessage());
+    // A's entry acts in A's local space, scaled by 2, in place of the shared move along Z.
+    for (double frame : { 1., 6., 11. }) {
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfVec3d a = worldTranslation(stage, "/World/A", frame);
+        EXPECT_NEAR(100. + _aTranslate->getValueAtTime(frame, 0), a[0], 1e-6);
+        EXPECT_NEAR(14., a[1], 1e-6);
+        EXPECT_NEAR(0., a[2], 1e-6);
+        // B has no entry and takes the shared values.
+        const PXR_NS::GfVec3d b = worldTranslation(stage, "/World/B", frame);
+        EXPECT_NEAR(100., b[0], 1e-6);
+        EXPECT_NEAR(3., b[1], 1e-6);
+        EXPECT_NEAR(1., b[2], 1e-6);
+    }
+    // A single matrix authors no time samples.
+    const PXR_NS::UsdAttribute op = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).GetAttribute(PXR_NS::TfToken(opName()));
+    EXPECT_TRUE(op.HasAuthoredValue());
+    EXPECT_EQ((std::size_t)0, op.GetNumTimeSamples());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Nowhere")).IsValid());
+
+    // In Replace mode an entry places its prim in world space.
+    setMode("replace");
+    stage = SceneOps::compose(evaluate(_transform));
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::GfVec3d a = worldTranslation(stage, "/World/A", 6.);
+    EXPECT_NEAR(0., a[0], 1e-6);
+    EXPECT_NEAR(7., a[1], 1e-6);
+    EXPECT_NEAR(0., a[2], 1e-6);
+    EXPECT_NEAR(1., worldTranslation(stage, "/World/B", 6.)[2], 1e-6);
+    EXPECT_NEAR(0., worldTranslation(stage, "/World/B", 6.)[1], 1e-6);
+}
+
+TEST_F(USDEditTransformTest, AnAnimatedEntryAuthorsTimeSamples)
+{
+    buildGraph();
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/A /World/B");
+    setMode("replace");
+    USDEditTransform::PrimTransform animated;
+    animated.path = "/World/A";
+    animated.animated = true;
+    USDEditTransform::setPrimTransformKey(&animated, 1., translation16(0., 0., 0.));
+    USDEditTransform::setPrimTransformKey(&animated, 11., translation16(0., 10., 0.));
+    setString(_transform, kUSDEditTransformParamPrimTransforms,
+              USDEditTransform::encodePrimTransforms(std::vector<USDEditTransform::PrimTransform>(1, animated)));
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(_transform));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_LT((std::size_t)1, stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).GetAttribute(PXR_NS::TfToken(opName())).GetNumTimeSamples());
+    EXPECT_EQ((std::size_t)0, stage->GetPrimAtPath(PXR_NS::SdfPath("/World/B")).GetAttribute(PXR_NS::TfToken(opName())).GetNumTimeSamples());
+    for (double frame : { 1., 6., 11. }) {
+        SCOPED_TRACE(frame);
+        EXPECT_NEAR(frame - 1., worldTranslation(stage, "/World/A", frame)[1], 1e-6);
+    }
+}
+
+TEST_F(USDEditTransformTest, AnEmptyTableChangesNothing)
+{
+    buildGraph();
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/*");
+    getDoubleKnob(_transform, kSceneParamTranslate)->setValue(2., ViewSpec::all(), 0);
+    const ScenePayload before = evaluate(_transform);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(before);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::GfMatrix4d shared = SceneNodeAuthoring::composeTransformMatrix(PXR_NS::GfVec3d(2., 0., 0.), PXR_NS::GfVec3d(0.),
+                                                                                 PXR_NS::GfVec3d(1.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    for (const char* path : { "/World/A", "/World/B" }) {
+        SCOPED_TRACE(path);
+        PXR_NS::GfMatrix4d authored;
+        ASSERT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(path)).GetAttribute(PXR_NS::TfToken(opName())).Get(&authored));
+        EXPECT_TRUE(PXR_NS::GfIsClose(shared, authored, 1e-12));
+    }
+
+    // An edit of the table re-authors the layer; clearing it gives back the same scene.
+    setString(_transform, kUSDEditTransformParamPrimTransforms,
+              USDEditTransform::encodePrimTransforms(std::vector<USDEditTransform::PrimTransform>(1, staticEntry("/World/B", translation16(0., 0., 4.)))));
+    const ScenePayload edited = evaluate(_transform);
+    EXPECT_NE(before.getStackHash(), edited.getStackHash());
+    stage = SceneOps::compose(edited);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(4., worldTranslation(stage, "/World/B", 1.)[2], 1e-6);
+    setString(_transform, kUSDEditTransformParamPrimTransforms, "");
+    EXPECT_EQ(before.getStackHash(), evaluate(_transform).getStackHash());
+}
+
+TEST_F(USDEditTransformTest, PrimTransformsSurviveSaveAndLoad)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGraph();
+    setString(_transform, kUSDEditTransformParamPrimPattern, "/World/*");
+    std::vector<USDEditTransform::PrimTransform> entries;
+    entries.push_back(staticEntry("/World/A", translation16(0., 7., 0.)));
+    entries.push_back(staticEntry("/World/B", translation16(0., 0., -2.5)));
+    const std::string text = USDEditTransform::encodePrimTransforms(entries);
+    setString(_transform, kUSDEditTransformParamPrimTransforms, text);
+    const std::string name = _transform->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("primTransforms.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    _world.reset();
+    _a.reset();
+    _b.reset();
+    _transform.reset();
+    _aTranslate = NULL;
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    KnobString* table = dynamic_cast<KnobString*>(loaded->getKnobByName(kUSDEditTransformParamPrimTransforms).get());
+    ASSERT_TRUE(table != NULL);
+    EXPECT_EQ(text, table->getValue());
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(loaded));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_NEAR(14., worldTranslation(stage, "/World/A", 1.)[1], 1e-6);
+    EXPECT_NEAR(-2.5, worldTranslation(stage, "/World/B", 1.)[2], 1e-6);
 }

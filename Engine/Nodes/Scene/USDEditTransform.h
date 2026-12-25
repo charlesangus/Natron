@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -50,6 +51,7 @@
 #define kUSDEditTransformParamMode "mode"
 #define kUSDEditTransformParamPivot "pivot"
 #define kUSDEditTransformParamCentrePivot "centrePivot"
+#define kUSDEditTransformParamPrimTransforms "primTransforms"
 
 NATRON_NAMESPACE_ENTER
 
@@ -112,6 +114,10 @@ private:
  * existing ops and the parent transform. The op scales, turns and moves about a pivot in the
  * op's input space; nothing is authored to the XformCommonAPI pivot. A pattern that matches no
  * prim leaves the scene as it is and sets a node warning.
+ *
+ * A matched prim with an entry in the Prim Transforms table gets the entry's matrix as its op in
+ * place of the one the translate, rotate, scale and pivot knobs make, in the same space and op
+ * order, so one node can move several prims by different amounts.
  **/
 class USDEditTransform
     : public NativeEffectBase {
@@ -144,10 +150,72 @@ public:
         .primPathKnobTakesPattern = true,
     };
 
+    // A Gf (row-vector) matrix, row by row.
+    typedef std::array<double, 16> Matrix16;
+
+    struct PrimTransformKey {
+        double frame = 0.;
+        Matrix16 matrix = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+    };
+
+    /**
+     * @brief The op matrix of one prim, replacing the shared one: a single matrix (one key, its
+     * frame unused) or, when animated, keys at frames in increasing order.
+     **/
+    struct PrimTransform {
+        std::string path;
+        bool animated = false;
+        std::vector<PrimTransformKey> keys;
+    };
+
     static EffectInstance* BuildEffect(NodePtr node)
     {
         return new USDEditTransform(node);
     }
+
+    /**
+     * @brief The text the Prim Transforms knob saves: one row per static entry or per key of an
+     * animated one, separated by ';'. A row is the prim path, - (static) or the key's frame, and
+     * the first three columns of the matrix's four rows.
+     **/
+    static std::string encodePrimTransforms(const std::vector<PrimTransform>& entries);
+
+    // The entries of text; rows that do not read are left out and counted in unreadable.
+    static std::vector<PrimTransform> decodePrimTransforms(const std::string& text,
+                                                           std::size_t* unreadable = nullptr);
+
+    /**
+     * @brief entry's matrix at frame. Between two keys the rotation is slerped and translation
+     * and the rest of the matrix are interpolated linearly; outside the keys the nearest holds.
+     **/
+    static Matrix16 evaluatePrimTransform(const PrimTransform& entry,
+                                          double frame);
+
+    /**
+     * @brief Sets entry to matrix at frame: the key at frame of an animated entry, added if
+     * missing, or the single matrix of a static one.
+     **/
+    static void setPrimTransformKey(PrimTransform* entry,
+                                    double frame,
+                                    const Matrix16& matrix);
+
+    // The entry for path in entries, or null.
+    static PrimTransform* findPrimTransform(std::vector<PrimTransform>* entries,
+                                            const std::string& path);
+
+    KnobStringPtr getPrimTransformsKnob() const;
+
+    std::vector<PrimTransform> getPrimTransforms() const;
+
+    // The op matrix the translate, rotate, scale and pivot knobs make at frame.
+    Matrix16 getSharedMatrixAt(double frame) const;
+
+    /**
+     * @brief A new entry for path holding what the shared knobs make: keyed at frame and at every
+     * key of the shared knobs when they are animated, else static at frame's value.
+     **/
+    PrimTransform seedPrimTransform(const std::string& path,
+                                    double frame) const;
 
     explicit USDEditTransform(NodePtr node);
 
@@ -240,6 +308,7 @@ private:
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _pivot;
     KnobButtonWPtr _centrePivot;
+    KnobStringWPtr _primTransforms;
     SceneTransformKnobs _transform;
 };
 

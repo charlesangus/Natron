@@ -55,6 +55,7 @@
 #include "Engine/ViewIdx.h"
 
 #include "Serialization/NodeSerialization.h"
+#include "Serialization/Yaml/ClipboardYaml.h"
 
 NATRON_NAMESPACE_USING
 
@@ -96,14 +97,27 @@ protected:
         return getApp()->getProject()->connectNodes(0, input, output);
     }
 
-    // What the node graph's paste and duplicate do with a copied node, short of restoring its
-    // connections.
-    NodePtr pasteCopyOf(const NodePtr& source)
+    static Serialization::NodeSerializationPtr serialize(const NodePtr& source)
     {
         Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
         source->toSerialization(serialization.get());
 
-        CreateNodeArgs args(serialization->pluginID, source->getGroup());
+        return serialization;
+    }
+
+    // What the node graph's paste and duplicate do with a copied node, short of restoring its
+    // connections.
+    NodePtr pasteCopyOf(const NodePtr& source)
+    {
+        return pasteSerialization(serialize(source), source->getGroup(), false);
+    }
+
+    NodePtr pasteSerialization(const Serialization::NodeSerializationPtr& serialization,
+                               const NodeCollectionPtr& group,
+                               bool freshAnchorId)
+    {
+        CreateNodeArgs args(serialization->pluginID, group);
+        args.setProperty<bool>(kCreateNodeArgsPropFreshAnchorId, freshAnchorId);
         args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, serialization);
         args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMajorVersion, 0);
         args.setProperty<int>(kCreateNodeArgsPropPluginVersion, serialization->pluginMinorVersion, 1);
@@ -796,4 +810,212 @@ TEST_F(AnchorLinkTest, ALinkPastedWithoutALiveAnchorStaysOrphaned)
     EXPECT_FALSE(Link::reconnectToAnchor(copy));
     EXPECT_TRUE(copy->getRealInput(0) == nullptr);
     EXPECT_EQ(QString::fromUtf8("Anchor Plate no longer exists"), persistentMessage(copy));
+}
+
+TEST_F(AnchorLinkTest, ACopiedAnchorTakesAFreshIdEvenWhenItsOriginalIsGone)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(anchor, nullptr);
+    const std::string id = stringKnob(anchor, kAnchorParamAnchorId);
+    const Serialization::NodeSerializationPtr copied = serialize(anchor);
+    EXPECT_EQ(id, Anchor::serializedId(*copied));
+    anchor->deactivate();
+
+    NodePtr pasted = pasteSerialization(copied, getApp()->getProject(), true);
+    ASSERT_NE(pasted, nullptr);
+    EXPECT_FALSE(stringKnob(pasted, kAnchorParamAnchorId).empty());
+    EXPECT_NE(id, stringKnob(pasted, kAnchorParamAnchorId));
+}
+
+TEST_F(AnchorLinkTest, ACopiedAnchorAndItsLinkShareTheFreshId)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+
+    NodePtr anchorCopy = pasteSerialization(serialize(anchor), getApp()->getProject(), true);
+    NodePtr linkCopy = pasteSerialization(serialize(link), getApp()->getProject(), true);
+    ASSERT_NE(anchorCopy, nullptr);
+    ASSERT_NE(linkCopy, nullptr);
+    ASSERT_TRUE(connect(anchorCopy, linkCopy));
+    EXPECT_NE(stringKnob(anchor, kAnchorParamAnchorId), stringKnob(anchorCopy, kAnchorParamAnchorId));
+    EXPECT_EQ(stringKnob(anchorCopy, kAnchorParamAnchorId), stringKnob(linkCopy, kAnchorParamAnchorId));
+    EXPECT_EQ(anchor, link->getRealInput(0));
+}
+
+TEST_F(AnchorLinkTest, ACutAnchorPastedBackKeepsItsIdAndItsLinksFindItByThatId)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    const std::string id = stringKnob(anchor, kAnchorParamAnchorId);
+
+    const Serialization::NodeSerializationPtr cut = serialize(anchor);
+    anchor->deactivate();
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    // Only the ID can match, so the adoption below is by ID.
+    setStringKnob(link, kLinkParamAnchorName, "SomethingElse");
+
+    NodePtr pasted = pasteSerialization(cut, getApp()->getProject(), false);
+    ASSERT_NE(pasted, nullptr);
+    EXPECT_EQ(id, stringKnob(pasted, kAnchorParamAnchorId));
+    EXPECT_EQ(pasted, link->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkPastedAloneFallsBackToTheAnchorName)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+
+    NodePtr copy = pasteCopyOf(link);
+    ASSERT_NE(copy, nullptr);
+    setStringKnob(copy, kAnchorParamAnchorId, "an-id-from-another-project");
+    EXPECT_TRUE(Link::reconnectToAnchor(copy));
+    EXPECT_EQ(anchor, copy->getRealInput(0));
+    EXPECT_EQ(stringKnob(anchor, kAnchorParamAnchorId), stringKnob(copy, kAnchorParamAnchorId));
+    EXPECT_FALSE(copy->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkPastedAlonePrefersTheAnchorIdToTheName)
+{
+    NodePtr plate = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr other = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(plate, nullptr);
+    ASSERT_NE(other, nullptr);
+    ASSERT_NE(link, nullptr);
+    plate->setScriptName("Plate");
+    other->setScriptName("Other");
+    ASSERT_TRUE(connect(plate, link));
+
+    NodePtr copy = pasteCopyOf(link);
+    ASSERT_NE(copy, nullptr);
+    setStringKnob(copy, kAnchorParamAnchorId, stringKnob(other, kAnchorParamAnchorId));
+    EXPECT_TRUE(Link::reconnectToAnchor(copy));
+    EXPECT_EQ(other, copy->getRealInput(0));
+}
+
+TEST_F(AnchorLinkTest, ALinkPastedIntoAGroupFindsNoAnchorOutsideIt)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    NodePtr groupNode = createAtRoot(PLUGINID_NATRON_GROUP);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_NE(groupNode, nullptr);
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance());
+    ASSERT_TRUE(group != nullptr);
+    ASSERT_TRUE(connect(anchor, link));
+
+    NodePtr copy = pasteSerialization(serialize(link), group, false);
+    ASSERT_NE(copy, nullptr);
+    EXPECT_FALSE(Link::reconnectToAnchor(copy));
+    EXPECT_TRUE(copy->getRealInput(0) == nullptr);
+}
+
+TEST_F(AnchorLinkTest, ALocalLinkPastedAloneReconnectsToItsSourceByName)
+{
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(local, nullptr);
+    ASSERT_NE(link, nullptr);
+    ASSERT_TRUE(connect(source, local));
+
+    NodePtr copy = pasteCopyOf(local);
+    ASSERT_NE(copy, nullptr);
+    EXPECT_FALSE(Link::reconnectToSource(copy, "NoSuchNode"));
+    EXPECT_FALSE(Link::reconnectToSource(link, source->getScriptName()));
+    EXPECT_TRUE(Link::reconnectToSource(copy, source->getScriptName()));
+    EXPECT_EQ(source, copy->getRealInput(0));
+    EXPECT_FALSE(Link::reconnectToSource(copy, source->getScriptName()));
+}
+
+TEST_F(AnchorLinkTest, ALocalLinkWhoseSourceIsMissingWarnsUntilConnected)
+{
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(local, nullptr);
+    source->setScriptName("Plate");
+
+    Link* effect = dynamic_cast<Link*>(local->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    effect->warnSourceMissing("Gone");
+    EXPECT_EQ(QString::fromUtf8("Source Gone no longer exists"), persistentMessage(local));
+
+    source->deactivate();
+    EXPECT_FALSE(Link::reconnectToSource(local, "Plate"));
+    source->activate();
+    EXPECT_TRUE(Link::reconnectToSource(local, "Plate"));
+    EXPECT_FALSE(local->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkMadeFromACopiedAnchorConnectsToIt)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    const Serialization::NodeSerializationPtr copied = serialize(anchor);
+
+    Link* effect = dynamic_cast<Link*>(link->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    Link::OrphanState state;
+    state.anchorId = Anchor::serializedId(*copied);
+    state.anchorName = copied->scriptName;
+    effect->restoreOrphan(state);
+    EXPECT_TRUE(Link::reconnectToAnchor(link));
+    EXPECT_EQ(anchor, link->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALinkMadeFromAnAnchorThatIsNotHereStaysAnOrphan)
+{
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(link, nullptr);
+
+    Link* effect = dynamic_cast<Link*>(link->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    Link::OrphanState state;
+    state.anchorId = "an-id-from-another-project";
+    state.anchorName = "Plate";
+    effect->restoreOrphan(state);
+    EXPECT_FALSE(Link::reconnectToAnchor(link));
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+    EXPECT_EQ(std::string("an-id-from-another-project"), stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_EQ(QString::fromUtf8("Anchor Plate no longer exists"), persistentMessage(link));
+}
+
+TEST(AnchorClipboard, TheCutFlagAndSourceGroupSurviveTheClipboardText)
+{
+    Serialization::ClipboardSerialization clipboard;
+    clipboard.sourceProject = "project";
+    clipboard.sourceGroup = "Group1.Inner";
+    clipboard.cut = true;
+    clipboard.nodes.push_back(std::make_shared<Serialization::NodeSerialization>());
+    clipboard.nodes.front()->pluginID = PLUGINID_NATRON_ANCHOR;
+    clipboard.nodes.front()->scriptName = "Plate";
+
+    const Serialization::ClipboardSerialization decoded = Serialization::decodeClipboardYaml(Serialization::encodeClipboardYaml(clipboard));
+    EXPECT_TRUE(decoded.cut);
+    EXPECT_EQ(std::string("Group1.Inner"), decoded.sourceGroup);
+
+    clipboard.cut = false;
+    clipboard.sourceGroup.clear();
+    const Serialization::ClipboardSerialization copied = Serialization::decodeClipboardYaml(Serialization::encodeClipboardYaml(clipboard));
+    EXPECT_FALSE(copied.cut);
+    EXPECT_TRUE(copied.sourceGroup.empty());
 }

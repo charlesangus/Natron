@@ -1,0 +1,4 @@
+upstream: https://github.com/mreineck/pocketfft
+branch: cpp
+commit: 2b80f5e8f323e5c5f5aa8f4f579265d9c364728d
+sha256(pocketfft_hdronly.h): c24d4e4ad1bc3a4b58fe658b90f3675588d5cb73787fb728e439fa1135c1fe5d

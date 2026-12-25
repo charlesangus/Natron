@@ -446,6 +446,7 @@ target_include_directories(NatronEngine
         ../libs/Eigen3
         ../libs/SequenceParsing
         ../libs/xxhash
+        ../libs/pocketfft
         ${X11_INCLUDE_DIR}
 )
 if(NATRON_GPU)

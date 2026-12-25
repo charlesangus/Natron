@@ -26,21 +26,28 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/BokehKernel.h"
+#include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
 
@@ -2219,4 +2226,239 @@ TEST(BokehKernel, TracedQuantisationChoosesAsTheFullSearch)
     // The spread must reach kernels the search rounds, not only ones it keeps exact.
     EXPECT_GT(rounded, 0);
     std::printf("%d of %d traced kernels rounded\n", rounded, compared);
+}
+
+namespace {
+
+LensAberration
+denseCells()
+{
+    LensAberrationParams params;
+    params.perCell = true;
+    params.cellSize = kLensCellSize;
+    params.coverage = 1.;
+
+    return LensAberration(params, RectI(0, 0, 400, 300), 1., 1., 1.);
+}
+
+BokehRunCache::TracedKey
+denseTestKey(uint64_t table)
+{
+    BokehRunCache::TracedKey key;
+    key.table = table;
+    key.u = -0.5;
+    key.rho = 0.9;
+    key.traced.radiusAtInfinityX = 6.;
+    key.traced.radiusAtInfinityY = 6.;
+
+    return key;
+}
+
+BokehDenseKernel
+oneTap()
+{
+    BokehDenseKernel dense;
+    dense.weights.assign(1, 1.f);
+
+    return dense;
+}
+
+} // anonymous namespace
+
+// A cell's dense kernel is fromTracedExact() of the cell's own lookup, unrounded, with the centre
+// its exact runs give, and Kernel Precision, which only rounds runs, does not change it.
+TEST(TracedDenseKernel, IsFromTracedExactOfTheCellsLookup)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    const LensAberration cells = denseCells();
+    const TracedLensSettings settings {};
+    const BokehShapeParams shape {};
+    const int group = 1;
+    const int i = 3;
+    const int j = -2;
+    const double u = -0.5;
+    const double radius = 8.;
+    const double infinity = 16.;
+    const int cap = 40;
+    BokehRunCache cache;
+    const BokehRunCache::Dense dense = tracedKernelDense(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, cap, cap, group, i, j);
+    ASSERT_TRUE(bool(dense));
+
+    const double stopScale = tracedStopScale(*table, settings);
+    double px = 0.;
+    double py = 0.;
+    cells.cellPosition(i, j, &px, &py);
+    const double frameRadius = std::hypot(px, py);
+    px /= tracedDesqueeze(*table, settings);
+    LensTrace::LobeLookup lobes;
+    lobes.frameRadius = frameRadius;
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    if (table->fieldGrid()) {
+        table->lookup(u, px, py, 1, lookup.get(), lobes);
+    } else {
+        table->lookupAtAngle(u, std::min(1., std::hypot(px, py)), 1, std::atan2(py, px), lookup.get(), lobes);
+    }
+    for (double& a : lookup->a) {
+        a *= stopScale;
+    }
+    lookup->shift *= stopScale;
+    BokehShapeParams iris = shape;
+    iris.maskChannel = group;
+    BokehTracedParams traced;
+    traced.character = settings.character;
+    traced.clipSoftness = settings.clipSoftness;
+    traced.fieldX = px;
+    traced.fieldY = py;
+    traced.beyondFocus = false;
+    traced.radiusAtInfinityX = stopScale * infinity;
+    traced.radiusAtInfinityY = stopScale * infinity;
+    traced.maxHaloX = cap;
+    traced.maxHaloY = cap;
+    const BokehKernel exact = BokehKernel::fromTracedExact(*lookup, radius, radius, iris, traced);
+
+    EXPECT_EQ(exact.haloX(), dense->haloX);
+    EXPECT_EQ(exact.haloY(), dense->haloY);
+    EXPECT_TRUE(exact.weights() == dense->weights);
+    const LensCellCentre centre = lensCellCentre(exact.runs(), cap, cap);
+    EXPECT_EQ(centre.x, dense->centre.x);
+    EXPECT_EQ(centre.y, dense->centre.y);
+    EXPECT_EQ(centre.loX, dense->centre.loX);
+    EXPECT_EQ(centre.hiX, dense->centre.hiX);
+    EXPECT_EQ(centre.loY, dense->centre.loY);
+    EXPECT_EQ(centre.hiY, dense->centre.hiY);
+
+    const std::size_t builds = cache.buildCount();
+    TracedLensSettings fast = settings;
+    fast.fastKernels = true;
+    EXPECT_EQ(dense, tracedKernelDense(*table, fast, cells, shape, cache, u, radius, radius, infinity, infinity, cap, cap, group, i, j));
+    EXPECT_EQ(builds, cache.buildCount());
+}
+
+// Tiles asking for one dense kernel at once build it once and all get that build; a dense kernel
+// and the runs of the same key are kept apart.
+TEST(TracedDenseKernel, ConcurrentRequestsBuildOnce)
+{
+    BokehRunCache cache;
+    const BokehRunCache::TracedKey key = denseTestKey(1);
+    std::atomic<int> calls(0);
+    const auto build = [&calls]() {
+        ++calls;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        return oneTap();
+    };
+
+    const int count = 8;
+    std::vector<BokehRunCache::Dense> got(count);
+    std::vector<std::thread> tiles;
+    for (int t = 0; t < count; ++t) {
+        tiles.emplace_back([&, t] {
+            got[t] = cache.tracedDense(BokehShapeParams(), 3., 3., key, build);
+        });
+    }
+    for (std::thread& t : tiles) {
+        t.join();
+    }
+    EXPECT_EQ(1, calls.load());
+    EXPECT_EQ(1u, cache.buildCount());
+    for (const BokehRunCache::Dense& dense : got) {
+        EXPECT_TRUE(bool(dense));
+        EXPECT_EQ(got[0], dense);
+    }
+
+    BokehRunCache::TracedKey other = key;
+    other.table = 2;
+    EXPECT_NE(cache.tracedDense(BokehShapeParams(), 3., 3., other, build), got[0]);
+    other = key;
+    other.traced.fastRounding = !key.traced.fastRounding;
+    EXPECT_EQ(cache.tracedDense(BokehShapeParams(), 3., 3., other, build), got[0]);
+    EXPECT_EQ(2, calls.load());
+
+    const BokehRunCache::Runs runs = cache.tracedRuns(BokehShapeParams(), 3., 3., key, []() {
+        return std::vector<BokehRun>(1, BokehRun());
+    });
+    EXPECT_TRUE(bool(runs));
+    EXPECT_EQ(3u, cache.buildCount());
+    EXPECT_EQ(cache.tracedDense(BokehShapeParams(), 3., 3., key, build), got[0]);
+    EXPECT_EQ(2, calls.load());
+}
+
+// A dense build that throws leaves nothing behind, so that the next request builds again.
+TEST(TracedDenseKernel, AFailedBuildIsNotKept)
+{
+    BokehRunCache cache;
+    const BokehRunCache::TracedKey key = denseTestKey(4);
+    bool threw = false;
+    try {
+        (void)cache.tracedDense(BokehShapeParams(), 3., 3., key, []() -> BokehDenseKernel {
+            throw std::bad_alloc();
+        });
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
+    const BokehRunCache::Dense dense = cache.tracedDense(BokehShapeParams(), 3., 3., key, oneTap);
+    EXPECT_TRUE(bool(dense));
+    EXPECT_EQ(1u, cache.buildCount());
+}
+
+// A request waiting on another's build of its dense kernel returns null once cancelled, while the
+// build goes on and still lands in the cache for the next request.
+TEST(TracedDenseKernel, AWaitingRequestReturnsWhenCancelled)
+{
+    struct Shared {
+        BokehRunCache cache;
+        BokehRunCache::TracedKey key;
+        std::atomic<bool> building { false };
+        std::atomic<bool> release { false };
+        std::atomic<bool> builderDone { false };
+        std::atomic<bool> waiterDone { false };
+        BokehRunCache::Dense built, waited;
+    };
+    const std::shared_ptr<Shared> sh = std::make_shared<Shared>();
+    sh->key = denseTestKey(3);
+
+    // Detached, holding the shared state, so that a hang fails the test instead of blocking it.
+    std::thread([sh] {
+        sh->built = sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, [sh]() {
+            sh->building = true;
+            while (!sh->release.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            return oneTap();
+        });
+        sh->builderDone = true;
+    }).detach();
+    const auto until = [](const std::function<bool()>& done) {
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!done() && (std::chrono::steady_clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return done();
+    };
+    Shared* const raw = sh.get();
+    const bool building = until([raw] { return raw->building.load(); });
+    if (building) {
+        std::thread([sh] {
+            const auto rebuild = []() -> BokehDenseKernel {
+                ADD_FAILURE() << "a second build of a kernel already building";
+
+                return oneTap();
+            };
+            sh->waited = sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, rebuild, [] { return true; });
+            sh->waiterDone = true;
+        }).detach();
+    }
+    const bool returned = building && until([raw] { return raw->waiterDone.load(); });
+    sh->release = true;
+    ASSERT_TRUE(building);
+    EXPECT_TRUE(returned) << "the cancelled request still waits on the build";
+    ASSERT_TRUE(until([raw] { return raw->builderDone.load(); }));
+    EXPECT_FALSE(bool(sh->waited));
+    ASSERT_TRUE(bool(sh->built));
+    EXPECT_EQ(sh->cache.tracedDense(BokehShapeParams(), 3., 3., sh->key, oneTap), sh->built);
+    EXPECT_EQ(1u, sh->cache.buildCount());
 }

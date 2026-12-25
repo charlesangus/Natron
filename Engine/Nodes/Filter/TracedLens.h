@@ -420,6 +420,29 @@ BokehRunCache::Runs tracedKernelRuns(const LensTrace::LensTable& table,
                                      const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
 /**
+ * @brief tracedKernelRuns()'s kernel before its weights are rounded, through cache: the dense
+ * weights of BokehKernel::fromTracedExact() with their halo and the centre lensCellCentre() gives
+ * their runs at capX and capY. Settings' Kernel Precision does not change it. Null once cancelled
+ * answers true while another thread builds the same kernel.
+ **/
+BokehRunCache::Dense tracedKernelDense(const LensTrace::LensTable& table,
+                                       const TracedLensSettings& settings,
+                                       const LensAberration& lens,
+                                       const BokehShapeParams& shape,
+                                       BokehRunCache& cache,
+                                       double u,
+                                       double radiusX,
+                                       double radiusY,
+                                       double infX,
+                                       double infY,
+                                       int capX,
+                                       int capY,
+                                       int group,
+                                       int i,
+                                       int j,
+                                       const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
+/**
  * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens
  * settings, the table's focal length, f-number, focus distance and field radius filled in whatever
  * the Lens Model, and its iris and aspect ratio.

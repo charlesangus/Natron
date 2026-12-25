@@ -1060,6 +1060,14 @@ GeoUVFlatten::knobChanged(KnobI* k,
 
         return true;
     }
+    const KnobRowTablePtr pins = _pins.lock();
+    if (pins && (k == pins.get())) {
+        // A pin edit can return the node to a hash the geometry cache already holds, and a cache
+        // hit skips renderGeometry(), which alone sets and clears the warnings.
+        clearPersistentMessage(false);
+
+        return true;
+    }
     for (const KnobIPtr& knob : { KnobIPtr(_flatteningMethod.lock()), KnobIPtr(_enablePins.lock()), KnobIPtr(_enableAxisAlignment.lock()),
                                   KnobIPtr(_enableLoopStraightening.lock()), KnobIPtr(_enableManualLayout.lock()),
                                   KnobIPtr(_outputSeams.lock()), KnobIPtr(_outputConstrainedIslands.lock()) }) {

@@ -693,6 +693,7 @@ TEST_F(GeoUVFlattenNodeTest, AStalePinIsDroppedWithAWarning)
     }
 
     effect->clearPins();
+    EXPECT_TRUE(persistentMessage(_flatten).empty()) << persistentMessage(_flatten);
     pull(_flatten);
     EXPECT_TRUE(persistentMessage(_flatten).empty()) << persistentMessage(_flatten);
 }

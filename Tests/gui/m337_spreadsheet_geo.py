@@ -11,9 +11,10 @@ Checks:
     intrinsic:transform cell holds all 16 values of the matrix;
   - scrubbing the frame on the animated GeoTransform updates P[y], and the column widths, one of
     them set by hand, stay put;
-  - with the grid viewed and one of its prims selected in the Scene Graph panel, the Scene Graph's
-    Spreadsheet tab lists none of the grid's attributes and points to the Geometry Spreadsheet
-    panel, which still lists them;
+  - the Scene Graph panel lists no rows while it follows the viewed grid, since native geometry is
+    not USD until converted; with a GeoToUSD after the grid viewed it lists the converted scene,
+    and its Spreadsheet tab reads the selected converted prim as USD; viewing the grid again, the
+    Geometry Spreadsheet panel still lists its points;
   - following the node selection (geometrySpreadsheetFollow), with the viewer still on the grid,
     the panel lists the selected GeoDelete; selecting the Viewer, which puts out no geometry, keeps
     it; pinned (geometrySpreadsheetPin), selecting the GeoTransform keeps the GeoDelete; unpinned,
@@ -76,10 +77,12 @@ def write_scene(directory):
 
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QModelIndex, Qt
     from PySide6.QtWidgets import QComboBox, QLabel, QTabWidget, QTableView, QToolButton, QTreeView, QWidget
 
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    PRIM_PATH_ROLE = Qt.UserRole + 1
+
+    from guitest import OUT, check, fetch_rows, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     fixture_dir = os.path.realpath(os.path.join(OUT, "m337_spreadsheet_geo"))
     scene_path = write_scene(fixture_dir)
@@ -352,27 +355,58 @@ try:
         require(show_scene_graph_spreadsheet_tab(), "the Scene Graph inspector has a Spreadsheet tab")
         tree = sg_child(QTreeView, "sceneGraphTree")
         require(tree is not None, "the Scene Graph panel has its tree")
-        ok = yield ("until", lambda: tree.model().rowCount() > 0, POLL_TIMEOUT_S)
-        require(ok, "the Scene Graph lists the grid's scene")
+        def follows(node):
+            sg = scene_graph()
+            return (str(sg.property("natronSceneGraphNode") or "") == node.getScriptName()
+                    and not sg.property("natronSceneGraphSwitching"))
+
+        def root_rows():
+            """The tree's top-level rows, asking the model for those it reads lazily."""
+            try:
+                m = hold(tree.model())
+                fetch_rows(m, QModelIndex())
+                return m.rowCount()
+            except RuntimeError:
+                return 0
+
+        ok = yield ("until", lambda: follows(grid), POLL_TIMEOUT_S)
+        require(ok, "the Scene Graph follows the viewed grid (node %r)" % (scene_graph().property("natronSceneGraphNode"),))
+        yield ("sleep", SETTLE_MS)
+        check(root_rows() == 0,
+              "native geometry is not listed in the Scene Graph until converted to USD (got %d rows)" % (root_rows(),))
+
+        to_usd = make("GeoToUSD")
+        to_usd.setPosition(200, 240)
+        require(to_usd.connectInput(0, grid), "connect the GeoToUSD to the grid")
+        view_node(to_usd)
+        ok = yield ("until", lambda: follows(to_usd) and root_rows() > 0, POLL_TIMEOUT_S)
+        if not ok:
+            sg = scene_graph()
+            report("NOTE scene graph panel: %s, root rows %d" % (", ".join(
+                "%s=%r" % (n, sg.property("natronSceneGraph" + n))
+                for n in ("Follow", "Node", "Pinned", "HasScene", "Switching", "ResetCount")), root_rows()))
+        require(ok, "the Scene Graph lists the grid's scene once converted by the GeoToUSD")
+        converted_root = "/" + to_usd.getScriptName()
+        top = str(tree.model().index(0, 0).data(PRIM_PATH_ROLE) or "")
+        check(top == converted_root, "the Scene Graph's top prim is the GeoToUSD's root %r (got %r)" % (converted_root, top))
         tree.setCurrentIndex(tree.model().index(0, 0))
-        path = str(tree.model().index(0, 0).data(Qt.ToolTipRole) or "")
+        path = str(tree.model().index(0, 0).data(PRIM_PATH_ROLE) or "")
         sg_sheet = sg_child(QWidget, SCENE_GRAPH_SPREADSHEET)
         sg_message = sg_child(QLabel, SCENE_GRAPH_SPREADSHEET + "Message")
         require(sg_sheet is not None and sg_message is not None, "the Scene Graph Spreadsheet tab has its table")
-        ok = yield ("until", lambda: bool(sg_inspector_state("Path")) and not sg_inspector_state("Busy")
-                    and sg_message.isVisible(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: sg_inspector_state("Path") == path and not sg_inspector_state("Busy"), POLL_TIMEOUT_S)
         report("NOTE scene graph prim %r, inspector path %r, message %r" % (path, sg_inspector_state("Path"), sg_message.text()))
-        check(ok and "Geometry Spreadsheet" in sg_message.text(),
-              "the Scene Graph Spreadsheet tab points to the Geometry Spreadsheet panel (message %r)" % (sg_message.text(),))
-        sg_table = sg_child(QTableView, SCENE_GRAPH_SPREADSHEET + "Table")
-        sg_headers = [str(sg_table.model().headerData(c, Qt.Horizontal)) for c in range(sg_table.model().columnCount())]
-        check(int(sg_sheet.property("natronGeoSpreadsheetRows")) == 0 and "P[x]" not in sg_headers,
-              "the Scene Graph Spreadsheet tab lists none of the grid's attributes (rows %r, columns %r)"
-              % (sg_sheet.property("natronGeoSpreadsheetRows"), sg_headers))
-        check(show_class("Points") and settled() and int(sheet_state("Rows")) == GRID_COUNTS["Points"]
-              and "P[x]" in headers(),
-              "the Geometry Spreadsheet panel still lists the grid's points (got %r rows)" % (sheet_state("Rows"),))
+        check(ok, "the Scene Graph Spreadsheet tab reads the selected converted prim %r (got %r)" % (path, sg_inspector_state("Path")))
+        # The GeoToUSD puts out a USD scene, so the tab must read it rather than defer to the
+        # Geometry Spreadsheet panel, which lists native geometry only.
+        check(not (sg_message.isVisible() and "Geometry Spreadsheet" in sg_message.text()),
+              "the Scene Graph Spreadsheet tab inspects the converted prim itself (message %r)" % (sg_message.text(),))
         shot("m337-spreadsheet-geo-scene-graph.png")
+        view_node(grid)
+        ok = yield ("until", lambda: shows_counts(GRID_COUNTS), POLL_TIMEOUT_S)
+        check(ok and show_class("Points") and settled() and int(sheet_state("Rows")) == GRID_COUNTS["Points"]
+              and "P[x]" in headers(),
+              "viewing the grid again, the Geometry Spreadsheet panel still lists its points (got %r rows)" % (sheet_state("Rows"),))
 
     def shown_node():
         return str(panel_state("Node") or "")

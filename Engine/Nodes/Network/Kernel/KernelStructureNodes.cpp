@@ -29,6 +29,7 @@
 #include <cctype>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -36,11 +37,16 @@
 #include <QThread>
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
@@ -114,6 +120,36 @@ splitLines(const std::string& text)
     lines.push_back(line);
 
     return lines;
+}
+
+std::string
+codeBody(const std::string& code)
+{
+    std::string body;
+
+    for (const std::string& line : splitLines(code)) {
+        body += line + "\n";
+    }
+    const std::size_t last = body.find_last_not_of(" \t\n");
+
+    return (last == std::string::npos) ? std::string() : body.substr(0, last + 1);
+}
+
+// The innermost kernel graph holding group, which owns the parameters the ch functions read.
+const NetworkBuilder*
+kernelContextBuilder(const NodeCollectionPtr& group)
+{
+    NodeCollectionPtr current = group;
+    while (current) {
+        if (dynamic_cast<const KernelContextProvider*>(current.get())) {
+            return dynamic_cast<const NetworkBuilder*>(current.get());
+        }
+        const NodeGroup* parent = dynamic_cast<const NodeGroup*>(current.get());
+        const NodePtr parentNode = parent ? parent->getNode() : NodePtr();
+        current = parentNode ? parentNode->getGroup() : NodeCollectionPtr();
+    }
+
+    return nullptr;
 }
 
 PortTypeClass
@@ -530,14 +566,7 @@ KernelCodeNode::getCode() const
 std::string
 KernelCodeNode::bodyOf() const
 {
-    std::string body;
-
-    for (const std::string& line : splitLines(getCode())) {
-        body += line + "\n";
-    }
-    const std::size_t last = body.find_last_not_of(" \t\n");
-
-    return (last == std::string::npos) ? std::string() : body.substr(0, last + 1);
+    return codeBody(getCode());
 }
 
 std::vector<std::string>
@@ -647,6 +676,68 @@ KernelCodeNode::expandCode(const std::function<std::string(const std::string&)>&
     return code;
 }
 
+bool
+KernelCodeNode::diagnoseKernelSource(const std::string& source,
+                                     KernelCompileError& error) const
+{
+    const NodePtr node = getNode();
+    const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+    const KernelContext* context = group ? findKernelContext(group) : nullptr;
+    if (!context) {
+        return true;
+    }
+    std::vector<KernelCodePort> inputs;
+    std::vector<KernelCodePort> outputs;
+    readLists(&inputs, &outputs, nullptr);
+
+    // The scope expandCode() makes, with the inputs left unset: the values they read from
+    // upstream do not change what compiles.
+    std::string code = "{\n";
+    for (const KernelCodePort& port : inputs) {
+        code += port.type + " " + port.name + ";\n";
+    }
+    for (const KernelCodePort& port : outputs) {
+        code += port.type + " " + port.name + ";\n";
+    }
+    const int firstLine = 2 + (int)inputs.size() + (int)outputs.size();
+    const std::string body = codeBody(source);
+    const std::vector<std::string> bodyLines = splitLines(body);
+    code += body + "\n}\n";
+
+    const NetworkBuilder* builder = kernelContextBuilder(group);
+    const GeoKernelParameters parameters = builder ? KernelParameterNode::readParameters(*builder, getCurrentTime(), ViewIdx(0)) : GeoKernelParameters();
+    // The domain changes how a program runs, never whether it compiles.
+    const std::unique_ptr<KernelBinding> contextBinding = context->createBinding(0);
+    if (!contextBinding) {
+        return true;
+    }
+    std::optional<GeoKernelBinding> geoBinding;
+    const KernelBinding* binding = contextBinding.get();
+    if (const GeoKernelBinding* geo = dynamic_cast<const GeoKernelBinding*>(contextBinding.get())) {
+        // A context's own binding has no parameters, so every ch function would be unknown.
+        geoBinding.emplace(geo->runOver(), &parameters);
+        binding = &*geoBinding;
+    }
+    KernelProgram program;
+    if (kernelCompile(code, *binding, program, error)) {
+        return true;
+    }
+    const int lastLine = (int)bodyLines.size();
+    const int line = error.line - firstLine + 1;
+    if (line < 1) {
+        error.line = 1;
+        error.column = 1;
+    } else if (line > lastLine) {
+        // Past the code, at the scope's closing brace: an unclosed block or a missing ';'.
+        error.line = std::max(lastLine, 1);
+        error.column = (int)(bodyLines.empty() ? 0 : bodyLines.back().size()) + 1;
+    } else {
+        error.line = line;
+    }
+
+    return false;
+}
+
 KernelNode::UserLines
 KernelCodeNode::userLines() const
 {
@@ -705,6 +796,18 @@ KernelCodeNode::setPortLists(const std::string& inputsText,
         setExtraAttributes(std::move(attributes));
     }
     _outputs.set(std::move(descriptors));
+}
+
+void
+KernelCodeNode::initializeKnobs()
+{
+    KernelNode::initializeKnobs();
+    const NodePtr node = getNode();
+    const KernelContext* context = node ? findKernelContext(*node) : nullptr;
+    const KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelCodeParamCode));
+    if (context && code) {
+        code->setAsKernelCode(kernelCatalogueContextId(*context));
+    }
 }
 
 void

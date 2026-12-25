@@ -29,7 +29,6 @@
 #include <set>
 
 #include <QGuiApplication>
-#include <QPainter>
 #include <QScreen>
 #include <QScrollBar>
 #include <QTextBlock>
@@ -40,8 +39,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
+#include "Engine/Nodes/Network/Kernel/KernelContext.h"
 
 #include "Gui/Gui.h"
+#include "Gui/KernelSyntaxHighlighter.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 
@@ -50,30 +51,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const char* const kDialogObjectName = "kernelCodeDialog";
-
-class KernelCodeGutter
-    : public QWidget {
-public:
-    explicit KernelCodeGutter(KernelCodeEdit* edit)
-        : QWidget(edit)
-        , _edit(edit)
-    {
-    }
-
-    virtual QSize sizeHint() const OVERRIDE FINAL
-    {
-        return QSize(_edit->gutterWidth(), 0);
-    }
-
-protected:
-    virtual void paintEvent(QPaintEvent* event) OVERRIDE FINAL
-    {
-        _edit->paintGutter(event);
-    }
-
-private:
-    KernelCodeEdit* _edit;
-};
 
 NodeGraph*
 findInnerGraph(const NodePtr& graphNode)
@@ -97,11 +74,19 @@ findInnerGraph(const NodePtr& graphNode)
     return nullptr;
 }
 
+std::string
+contextIdOf(const NodePtr& graphNode)
+{
+    const GeoKernelGraph* graph = graphNode ? dynamic_cast<const GeoKernelGraph*>(graphNode->getEffectInstance().get()) : nullptr;
+
+    return graph ? kernelCatalogueContextId(graph->getKernelContext()) : std::string("geometry");
+}
+
 } // namespace
 
-KernelCodeEdit::KernelCodeEdit(QWidget* parent)
-    : QPlainTextEdit(parent)
-    , _gutter(new KernelCodeGutter(this))
+KernelCodeView::KernelCodeView(const std::string& contextId,
+                               QWidget* parent)
+    : LineNumberedPlainTextEdit(parent)
 {
     setReadOnly(true);
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -109,67 +94,16 @@ KernelCodeEdit::KernelCodeEdit(QWidget* parent)
     mono.setFamily(QString::fromUtf8("monospace"));
     mono.setStyleHint(QFont::Monospace);
     setFont(mono);
-    connect(this, &QPlainTextEdit::blockCountChanged, this, &KernelCodeEdit::updateGutterWidth);
-    connect(this, &QPlainTextEdit::updateRequest, this, &KernelCodeEdit::updateGutter);
-    updateGutterWidth();
-}
-
-int
-KernelCodeEdit::gutterWidth() const
-{
-    int digits = 1;
-    for (int n = std::max(1, blockCount()); n >= 10; n /= 10) {
-        ++digits;
-    }
-
-    return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    new KernelSyntaxHighlighter(document(), contextId);
+    // The base class resets the extra selections to the current line on every cursor move.
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() { setExtraSelections(_marks); });
 }
 
 void
-KernelCodeEdit::updateGutterWidth()
+KernelCodeView::setLineMarks(const QList<QTextEdit::ExtraSelection>& marks)
 {
-    setViewportMargins(gutterWidth(), 0, 0, 0);
-}
-
-void
-KernelCodeEdit::updateGutter(const QRect& rect,
-                             int dy)
-{
-    if (dy) {
-        _gutter->scroll(0, dy);
-    } else {
-        _gutter->update(0, rect.y(), _gutter->width(), rect.height());
-    }
-    if (rect.contains(viewport()->rect())) {
-        updateGutterWidth();
-    }
-}
-
-void
-KernelCodeEdit::resizeEvent(QResizeEvent* event)
-{
-    QPlainTextEdit::resizeEvent(event);
-    const QRect cr = contentsRect();
-    _gutter->setGeometry(QRect(cr.left(), cr.top(), gutterWidth(), cr.height()));
-}
-
-void
-KernelCodeEdit::paintGutter(QPaintEvent* event)
-{
-    QPainter painter(_gutter);
-    painter.fillRect(event->rect(), palette().alternateBase());
-    painter.setPen(palette().color(QPalette::Disabled, QPalette::Text));
-    QTextBlock block = firstVisibleBlock();
-    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
-    int bottom = top + qRound(blockBoundingRect(block).height());
-    while (block.isValid() && (top <= event->rect().bottom())) {
-        if (block.isVisible() && (bottom >= event->rect().top())) {
-            painter.drawText(0, top, _gutter->width() - 6, fontMetrics().height(), Qt::AlignRight, QString::number(block.blockNumber() + 1));
-        }
-        block = block.next();
-        top = bottom;
-        bottom = top + qRound(blockBoundingRect(block).height());
-    }
+    _marks = marks;
+    setExtraSelections(_marks);
 }
 
 KernelCodeDialog::KernelCodeDialog(const NodePtr& graphNode,
@@ -177,7 +111,7 @@ KernelCodeDialog::KernelCodeDialog(const NodePtr& graphNode,
     : QDialog(gui)
     , _graphNode(graphNode)
     , _graph(findInnerGraph(graphNode))
-    , _edit(new KernelCodeEdit(this))
+    , _edit(new KernelCodeView(contextIdOf(graphNode), this))
 {
     setObjectName(QString::fromUtf8(kDialogObjectName));
     setWindowTitle(tr("Generated Code - %1").arg(QString::fromUtf8(graphNode->getLabel_mt_safe().c_str())));
@@ -283,7 +217,7 @@ KernelCodeDialog::refresh()
     if (snapshot.errorLine > 0) {
         addLine(snapshot.errorLine, QColor(210, 60, 60, 130));
     }
-    _edit->setExtraSelections(selections);
+    _edit->setLineMarks(selections);
 
     setProperty("highlightedLines", highlighted);
     setProperty("errorLine", snapshot.errorLine);

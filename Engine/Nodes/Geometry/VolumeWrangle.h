@@ -39,8 +39,10 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_VOLUMEWRANGLE "VolumeWrangle"
@@ -63,7 +65,8 @@ inline constexpr InputSpec kVolumeWrangleInputs[] = {
 };
 
 class VolumeWrangle
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public KernelSourceDiagnoser {
 public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_VOLUMEWRANGLE,
@@ -93,6 +96,13 @@ public:
     /** @brief As geoWrangleCreateParameters() for the node's snippet. Main thread only. */
     std::vector<std::string> createParameters();
 
+    /**
+     * @brief Compiles source against each run the last cook made over the input's grids, or,
+     * before any cook or when it bound no grids, against a layout binding every name.
+     **/
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
@@ -115,6 +125,10 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief The GeoWrangleCookError::Capture of this node, against the runs of the last cook. */
+    GeoWrangleCookError::Compile captureCompile() const;
 
     GeoVolumeKernelSelection selection() const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
@@ -135,9 +149,15 @@ private:
     mutable std::mutex _compiledLock;
     mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
 
+    // The runs of the last cook, kept apart from the compile cache so a diagnosis never fills it.
+    mutable std::mutex _cookedLayoutsLock;
+    std::vector<GeoVolumeKernelLayout> _cookedLayouts;
+
     // Bumped by every edit, which stops a run started before it even when the render carries no
     // abort information.
     std::atomic<std::uint64_t> _editGeneration { 0 };
+
+    GeoWrangleCookError _cookError;
 };
 
 NATRON_NAMESPACE_EXIT

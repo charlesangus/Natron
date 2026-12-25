@@ -1,0 +1,1454 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "KernelCodeEdit.h"
+
+CLANG_DIAG_OFF(deprecated)
+CLANG_DIAG_OFF(uninitialized)
+#include <algorithm>
+
+#include <QApplication>
+#include <QFont>
+#include <QFontDatabase>
+#include <QFuture>
+#include <QFutureWatcher>
+#include <QHelpEvent>
+#include <QIcon>
+#include <QKeyEvent>
+#include <QList>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStyle>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextEdit>
+#include <QTimer>
+#include <QToolButton>
+#include <QToolTip>
+#include <QWheelEvent>
+#include <QtConcurrent/QtConcurrentRun>
+CLANG_DIAG_ON(deprecated)
+CLANG_DIAG_ON(uninitialized)
+
+#include "Engine/EffectInstance.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Settings.h"
+
+#include "Gui/GuiApplicationManager.h"
+#include "Gui/GuiMacros.h"
+#include "Gui/KernelSyntaxHighlighter.h"
+#include "Gui/KnobGui.h"
+#include "Gui/KnobWidgetDnD.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const int kIndentWidth = 4;
+const int kMinAutoLines = 8;
+const int kMaxAutoLines = 25;
+const int kMinDraggedLines = 3;
+const int kHandleHeight = 8;
+const int kMinFontSize = 6;
+const int kMaxFontSize = 48;
+
+QList<KernelCodeEdit*>&
+liveEditors()
+{
+    static QList<KernelCodeEdit*> editors;
+
+    return editors;
+}
+
+enum CharClass {
+    eCharCode,
+    eCharString,
+    eCharComment
+};
+
+// Mirrors the highlighter's lexing of one line: strings end at the end of the line, comments are
+// // or a block, and startsInComment says the line opens inside a block comment.
+QVector<char>
+classifyLine(const QString& text,
+             bool startsInComment)
+{
+    const int size = text.size();
+    QVector<char> classes(size, eCharCode);
+    int i = 0;
+
+    if (startsInComment) {
+        int end = text.indexOf(QLatin1String("*/"));
+        end = end < 0 ? size : end + 2;
+        while (i < end) {
+            classes[i++] = eCharComment;
+        }
+    }
+    while (i < size) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char('/') && i + 1 < size && text.at(i + 1) == QLatin1Char('/')) {
+            while (i < size) {
+                classes[i++] = eCharComment;
+            }
+        } else if (c == QLatin1Char('/') && i + 1 < size && text.at(i + 1) == QLatin1Char('*')) {
+            int end = text.indexOf(QLatin1String("*/"), i + 2);
+            end = end < 0 ? size : end + 2;
+            while (i < end) {
+                classes[i++] = eCharComment;
+            }
+        } else if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+            classes[i++] = eCharString;
+            while (i < size) {
+                const QChar d = text.at(i);
+                classes[i++] = eCharString;
+                if (d == c) {
+                    break;
+                }
+                if (d == QLatin1Char('\\') && i < size) {
+                    classes[i++] = eCharString;
+                }
+            }
+        } else {
+            ++i;
+        }
+    }
+
+    return classes;
+}
+
+bool
+startsInComment(const QTextBlock& block)
+{
+    return KernelSyntaxHighlighter::endsInComment(block.previous());
+}
+
+QVector<char>
+classifyBlock(const QTextBlock& block)
+{
+    return classifyLine(block.text(), startsInComment(block));
+}
+
+QChar
+partnerOf(QChar c)
+{
+    switch (c.unicode()) {
+    case '(':
+        return QLatin1Char(')');
+    case '[':
+        return QLatin1Char(']');
+    case '{':
+        return QLatin1Char('}');
+    case ')':
+        return QLatin1Char('(');
+    case ']':
+        return QLatin1Char('[');
+    case '}':
+        return QLatin1Char('{');
+    default:
+        return QChar();
+    }
+}
+
+bool
+isOpener(QChar c)
+{
+    return c == QLatin1Char('(') || c == QLatin1Char('[') || c == QLatin1Char('{');
+}
+
+bool
+isCloser(QChar c)
+{
+    return c == QLatin1Char(')') || c == QLatin1Char(']') || c == QLatin1Char('}');
+}
+
+bool
+isWordChar(QChar c)
+{
+    return c.isLetterOrNumber() || c == QLatin1Char('_');
+}
+
+// The position of the bracket matching the one at pos, or -1. Only the lines between the two are
+// classified, so the cost follows the distance to the partner, not the document.
+int
+findPartner(const QTextDocument* doc,
+            int pos)
+{
+    QTextBlock block = doc->findBlock(pos);
+    const QChar bracket = doc->characterAt(pos);
+    const QChar partner = partnerOf(bracket);
+    const int step = isOpener(bracket) ? 1 : -1;
+    int depth = 0;
+    int column = pos - block.position();
+
+    while (block.isValid()) {
+        const QString text = block.text();
+        const QVector<char> classes = classifyBlock(block);
+        for (int i = column; i >= 0 && i < text.size(); i += step) {
+            if (classes.at(i) != eCharCode) {
+                continue;
+            }
+            if (text.at(i) == bracket) {
+                ++depth;
+            } else if (text.at(i) == partner && --depth == 0) {
+                return block.position() + i;
+            }
+        }
+        block = step > 0 ? block.next() : block.previous();
+        column = step > 0 ? 0 : block.length() - 2;
+    }
+
+    return -1;
+}
+
+QString
+leadingWhitespace(const QString& s)
+{
+    int n = 0;
+    while (n < s.size() && (s.at(n) == QLatin1Char(' ') || s.at(n) == QLatin1Char('\t'))) {
+        ++n;
+    }
+
+    return s.left(n);
+}
+}
+
+KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
+                               QWidget* parent)
+    : LineNumberedPlainTextEdit(parent)
+    , _animation(0)
+    , _readOnlyNatron(false)
+    , _dirty(false)
+    , _hasChanged(false)
+    , _settingText(false)
+    , _mirroring(false)
+    , _explicitHeight(0)
+    , _notifiedHeight(0)
+    , _expandButton(0)
+    , _matchedBracket(-1)
+    , _matchedPartner(-1)
+    , _dnd(KnobWidgetDnD::create(knob, 0, this))
+    , _diagnosisTimer(new QTimer(this))
+    , _diagnosisGeneration(0)
+    , _hasDiagnosedText(false)
+    , _diagnosticLine(0)
+    , _diagnosticColumn(0)
+    , _findCaseSensitive(false)
+    , _findBarShown(false)
+{
+    setObjectName(QString::fromUtf8("kernelCodeEdit"));
+    setLineWrapMode(QPlainTextEdit::NoWrap);
+    applyEditorFont();
+    const KnobStringPtr stringKnob = knob ? std::dynamic_pointer_cast<KnobString>(knob->getKnob()) : KnobStringPtr();
+    new KernelSyntaxHighlighter(document(), stringKnob ? stringKnob->getKernelContext() : std::string());
+    QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!_settingText) {
+            _hasChanged = true;
+            Q_EMIT userTextChanged();
+        }
+        // A diagnosis still running was started for the text before this change.
+        ++_diagnosisGeneration;
+        if (_mirroring) {
+            _diagnosisTimer->stop();
+        } else {
+            startDiagnosisTimer();
+        }
+    });
+    _diagnosisTimer->setSingleShot(true);
+    _diagnosisTimer->setInterval(300);
+    QObject::connect(_diagnosisTimer, &QTimer::timeout, this, [this]() {
+        runDiagnosis();
+    });
+    if (knob) {
+        if (KnobIPtr k = knob->getKnob()) {
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(k->getHolder());
+            if (const KernelSourceDiagnoser* diagnoser = dynamic_cast<const KernelSourceDiagnoser*>(effect)) {
+                _diagnoser = std::shared_ptr<const KernelSourceDiagnoser>(effect->shared_from_this(), diagnoser);
+            }
+        }
+    }
+    QObject::connect(this, &QPlainTextEdit::blockCountChanged, this, [this]() {
+        updateHeight();
+    });
+    QObject::connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+        updateBracketMatch();
+        if (!_findPattern.isEmpty()) {
+            Q_EMIT findStateChanged();
+        }
+    });
+    QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!_findPattern.isEmpty()) {
+            recomputeFindMatches();
+        }
+    });
+    liveEditors().append(this);
+    updateHeight();
+}
+
+KernelCodeEdit::~KernelCodeEdit()
+{
+    liveEditors().removeAll(this);
+}
+
+int
+KernelCodeEdit::sharedFontSize()
+{
+    QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+
+    return settings.value(QString::fromUtf8("KernelCodeEdit/fontSize"), 0).toInt();
+}
+
+void
+KernelCodeEdit::setSharedFontSize(int size)
+{
+    QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+    const QString key = QString::fromUtf8("KernelCodeEdit/fontSize");
+
+    if (size <= 0) {
+        settings.remove(key);
+    } else {
+        settings.setValue(key, qBound(kMinFontSize, size, kMaxFontSize));
+    }
+    const QList<KernelCodeEdit*> editors = liveEditors();
+    for (KernelCodeEdit* editor : editors) {
+        editor->applyEditorFont();
+    }
+}
+
+void
+KernelCodeEdit::zoomFont(int step)
+{
+    setSharedFontSize(qBound(kMinFontSize, font().pointSize() + step, kMaxFontSize));
+}
+
+void
+KernelCodeEdit::wheelEvent(QWheelEvent* e)
+{
+    if ((e->modifiers() & Qt::ControlModifier) && e->angleDelta().y() != 0) {
+        zoomFont(e->angleDelta().y() > 0 ? 1 : -1);
+        e->accept();
+
+        return;
+    }
+    LineNumberedPlainTextEdit::wheelEvent(e);
+}
+
+void
+KernelCodeEdit::updateBracketMatch()
+{
+    QList<QTextEdit::ExtraSelection> selections = extraSelections();
+    const QTextCursor cursor = textCursor();
+    const QTextBlock block = cursor.block();
+    const QString blockText = block.text();
+    const int column = cursor.positionInBlock();
+
+    _matchedBracket = -1;
+    _matchedPartner = -1;
+    if (!cursor.hasSelection() && !blockText.isEmpty()) {
+        const QVector<char> classes = classifyBlock(block);
+        const int candidates[2] = { column - 1, column };
+        for (int candidate : candidates) {
+            if (candidate < 0 || candidate >= blockText.size() || classes.at(candidate) != eCharCode) {
+                continue;
+            }
+            const QChar c = blockText.at(candidate);
+            if (!isOpener(c) && !isCloser(c)) {
+                continue;
+            }
+            const int partner = findPartner(document(), block.position() + candidate);
+            if (partner >= 0) {
+                _matchedBracket = block.position() + candidate;
+                _matchedPartner = partner;
+                break;
+            }
+        }
+    }
+    for (int start : _findMatches) {
+        QTextEdit::ExtraSelection selection;
+        selection.format.setBackground(QColor(150, 120, 40));
+        selection.cursor = textCursor();
+        selection.cursor.setPosition(start);
+        selection.cursor.setPosition(start + _findPattern.size(), QTextCursor::KeepAnchor);
+        selections.append(selection);
+    }
+    if (_errorRange.hasSelection()) {
+        QTextEdit::ExtraSelection selection;
+        selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+        selection.format.setUnderlineColor(QColor(235, 60, 60));
+        selection.cursor = _errorRange;
+        selections.append(selection);
+    }
+    if (_matchedBracket >= 0) {
+        const int positions[2] = { _matchedBracket, _matchedPartner };
+        for (int p : positions) {
+            QTextEdit::ExtraSelection selection;
+            selection.format.setBackground(QColor(70, 110, 160));
+            selection.format.setFontWeight(QFont::Bold);
+            selection.cursor = textCursor();
+            selection.cursor.setPosition(p);
+            selection.cursor.setPosition(p + 1, QTextCursor::KeepAnchor);
+            selections.append(selection);
+        }
+    }
+    setExtraSelections(selections);
+}
+
+void
+KernelCodeEdit::recomputeFindMatches()
+{
+    _findMatches.clear();
+    if (!_findPattern.isEmpty()) {
+        const QString text = toPlainText();
+        const Qt::CaseSensitivity cs = _findCaseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        int from = 0;
+        while ((from = text.indexOf(_findPattern, from, cs)) >= 0) {
+            _findMatches.append(from);
+            from += _findPattern.size();
+        }
+    }
+    highlightCurrentLine();
+    updateBracketMatch();
+    Q_EMIT findStateChanged();
+}
+
+void
+KernelCodeEdit::setFindPattern(const QString& pattern,
+                               bool caseSensitive)
+{
+    _findPattern = pattern;
+    _findCaseSensitive = caseSensitive;
+    recomputeFindMatches();
+}
+
+int
+KernelCodeEdit::findCurrentIndex() const
+{
+    const QTextCursor cursor = textCursor();
+
+    if (!cursor.hasSelection() || cursor.selectionEnd() - cursor.selectionStart() != _findPattern.size()) {
+        return 0;
+    }
+    const int idx = _findMatches.indexOf(cursor.selectionStart());
+
+    return idx + 1;
+}
+
+bool
+KernelCodeEdit::findNext(bool forward)
+{
+    if (_findMatches.isEmpty()) {
+        return false;
+    }
+    const QTextCursor current = textCursor();
+    int target = -1;
+    if (forward) {
+        for (int start : _findMatches) {
+            if (start >= current.selectionEnd()) {
+                target = start;
+                break;
+            }
+        }
+        if (target < 0) {
+            target = _findMatches.first();
+        }
+    } else {
+        for (int i = _findMatches.size() - 1; i >= 0; --i) {
+            if (_findMatches.at(i) + _findPattern.size() <= current.selectionStart()) {
+                target = _findMatches.at(i);
+                break;
+            }
+        }
+        if (target < 0) {
+            target = _findMatches.last();
+        }
+    }
+    QTextCursor cursor = current;
+    cursor.setPosition(target);
+    cursor.setPosition(target + _findPattern.size(), QTextCursor::KeepAnchor);
+    setTextCursor(cursor);
+    ensureCursorVisible();
+
+    return true;
+}
+
+bool
+KernelCodeEdit::replaceCurrent(const QString& replacement)
+{
+    if (isReadOnly()) {
+        return false;
+    }
+    bool replaced = false;
+    if (findCurrentIndex() > 0) {
+        QTextCursor cursor = textCursor();
+        cursor.insertText(replacement);
+        setTextCursor(cursor);
+        replaced = true;
+    }
+    findNext(true);
+
+    return replaced;
+}
+
+int
+KernelCodeEdit::replaceAll(const QString& replacement)
+{
+    if (isReadOnly() || _findMatches.isEmpty()) {
+        return 0;
+    }
+    const QVector<int> matches = _findMatches;
+    const int length = _findPattern.size();
+    QTextCursor cursor(document());
+    cursor.beginEditBlock();
+    for (int i = matches.size() - 1; i >= 0; --i) {
+        cursor.setPosition(matches.at(i));
+        cursor.setPosition(matches.at(i) + length, QTextCursor::KeepAnchor);
+        cursor.insertText(replacement);
+    }
+    cursor.endEditBlock();
+
+    return matches.size();
+}
+
+bool
+KernelCodeEdit::isFindKey(const QKeyEvent* e) const
+{
+    if (modCASIsControl(e) && (e->key() == Qt::Key_F || e->key() == Qt::Key_H)) {
+        return true;
+    }
+
+    return _findBarShown && e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier;
+}
+
+bool
+KernelCodeEdit::event(QEvent* e)
+{
+    // Without accepting the override the application-level shortcuts for these keys fire instead.
+    if (e->type() == QEvent::ShortcutOverride && isFindKey(static_cast<QKeyEvent*>(e))) {
+        e->accept();
+
+        return true;
+    }
+
+    return LineNumberedPlainTextEdit::event(e);
+}
+
+bool
+KernelCodeEdit::autoCloseOnKey(const QString& typed)
+{
+    if (isReadOnly() || typed.size() != 1) {
+        return false;
+    }
+    const QChar c = typed.at(0);
+    QTextCursor cursor = textCursor();
+    const QString blockText = cursor.block().text();
+    const int column = cursor.positionInBlock();
+    const QChar next = column < blockText.size() ? blockText.at(column) : QChar();
+    const QChar prev = column > 0 ? blockText.at(column - 1) : QChar();
+
+    if (isCloser(c) && !cursor.hasSelection() && next == c) {
+        cursor.movePosition(QTextCursor::Right);
+        setTextCursor(cursor);
+
+        return true;
+    }
+    if (cursor.hasSelection()) {
+        return false;
+    }
+    const QVector<char> classes = classifyLine(blockText, startsInComment(cursor.block()));
+    const bool inComment = column > 0 ? classes.at(column - 1) == eCharComment : startsInComment(cursor.block());
+    if (inComment) {
+        return false;
+    }
+    if (c == QLatin1Char('"')) {
+        int quotes = 0;
+        for (int i = 0; i < column; ++i) {
+            if (blockText.at(i) == QLatin1Char('\\')) {
+                ++i;
+            } else if (blockText.at(i) == QLatin1Char('"')) {
+                ++quotes;
+            }
+        }
+        const bool insideString = (quotes % 2) == 1;
+        if (insideString) {
+            if (next == c) {
+                cursor.movePosition(QTextCursor::Right);
+                setTextCursor(cursor);
+
+                return true;
+            }
+
+            return false;
+        }
+        if (isWordChar(prev) || isWordChar(next) || prev == c) {
+            return false;
+        }
+    } else if (isOpener(c)) {
+        if (!next.isNull() && !next.isSpace() && !isCloser(next) && next != QLatin1Char(';') && next != QLatin1Char(',')) {
+            return false;
+        }
+        if (column > 0 && classes.at(column - 1) == eCharString) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    const QString closer = c == QLatin1Char('"') ? typed : QString(partnerOf(c));
+    cursor.beginEditBlock();
+    cursor.insertText(typed + closer);
+    cursor.movePosition(QTextCursor::Left);
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+
+    return true;
+}
+
+bool
+KernelCodeEdit::deleteEmptyPair()
+{
+    QTextCursor cursor = textCursor();
+    if (isReadOnly() || cursor.hasSelection()) {
+        return false;
+    }
+    const QString blockText = cursor.block().text();
+    const int column = cursor.positionInBlock();
+    if (column == 0 || column >= blockText.size()) {
+        return false;
+    }
+    const QChar open = blockText.at(column - 1);
+    const QChar close = blockText.at(column);
+    const bool pair = (isOpener(open) && partnerOf(open) == close) || (open == QLatin1Char('"') && close == open);
+    if (!pair) {
+        return false;
+    }
+    cursor.beginEditBlock();
+    cursor.deleteChar();
+    cursor.deletePreviousChar();
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+
+    return true;
+}
+
+void
+KernelCodeEdit::toggleLineComment()
+{
+    if (isReadOnly()) {
+        return;
+    }
+    QTextCursor cursor = textCursor();
+    QTextBlock first = document()->findBlock(cursor.selectionStart());
+    QTextBlock last = document()->findBlock(cursor.selectionEnd());
+    // A selection that ends at the very start of a line does not take that line.
+    if (cursor.hasSelection() && last != first && cursor.selectionEnd() == last.position()) {
+        last = last.previous();
+    }
+    const QString marker = QString::fromUtf8("//");
+    bool anyUncommented = false;
+    int minIndent = -1;
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        if (!t.trimmed().isEmpty()) {
+            const int indent = leadingWhitespace(t).size();
+            if (!t.mid(indent).startsWith(marker)) {
+                anyUncommented = true;
+            }
+            minIndent = minIndent < 0 ? indent : qMin(minIndent, indent);
+        }
+        if (b == last) {
+            break;
+        }
+    }
+    if (minIndent < 0) {
+        return;
+    }
+    const int firstPos = first.position();
+    int lastEnd = 0;
+    cursor.beginEditBlock();
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        if (!t.trimmed().isEmpty()) {
+            QTextCursor edit(b);
+            if (anyUncommented) {
+                edit.setPosition(b.position() + minIndent);
+                edit.insertText(QString::fromUtf8("// "));
+            } else {
+                const int indent = leadingWhitespace(t).size();
+                const int remove = t.mid(indent).startsWith(QString::fromUtf8("// ")) ? 3 : 2;
+                edit.setPosition(b.position() + indent);
+                edit.setPosition(b.position() + indent + remove, QTextCursor::KeepAnchor);
+                edit.removeSelectedText();
+            }
+        }
+        if (b == last) {
+            lastEnd = b.position() + b.length() - 1;
+            break;
+        }
+    }
+    cursor.endEditBlock();
+    QTextCursor selection = textCursor();
+    selection.setPosition(firstPos);
+    selection.setPosition(lastEnd, QTextCursor::KeepAnchor);
+    setTextCursor(selection);
+}
+
+void
+KernelCodeEdit::applyEditorFont()
+{
+    Settings* s = appPTR->getCurrentSettings().get();
+    const int shared = sharedFontSize();
+    const int pointSize = shared > 0 ? shared : s->getSEFontSize();
+    QFont font(QString::fromUtf8(s->getSEFontFamily().c_str()), pointSize);
+
+    font.setStyleHint(QFont::Monospace);
+    if (!font.exactMatch()) {
+        // The system fixed font carries its own size, which would discard the zoom level.
+        font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setPointSize(pointSize);
+    }
+    setFont(font);
+    setTabStopDistance(kIndentWidth * fontMetrics().horizontalAdvance(QLatin1Char(' ')));
+    updateHeight();
+}
+
+int
+KernelCodeEdit::minimumAutoLines()
+{
+    return kMinAutoLines;
+}
+
+int
+KernelCodeEdit::maximumAutoLines()
+{
+    return kMaxAutoLines;
+}
+
+int
+KernelCodeEdit::autoHeight() const
+{
+    const int lines = qBound(kMinAutoLines, blockCount(), kMaxAutoLines);
+
+    // The scroll bar extent is always counted so the height does not jump when a long line makes
+    // the horizontal bar appear.
+    return lines * fontMetrics().lineSpacing() + qRound(2 * document()->documentMargin()) + 2 * frameWidth() + style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+}
+
+void
+KernelCodeEdit::updateHeight()
+{
+    int height = autoHeight();
+
+    if (_explicitHeight > 0) {
+        height = qMax(_explicitHeight, kMinDraggedLines * fontMetrics().lineSpacing() + 2 * frameWidth());
+    }
+    setFixedHeight(height);
+}
+
+void
+KernelCodeEdit::setExplicitHeight(int height)
+{
+    previewExplicitHeight(height);
+    if (_explicitHeight != _notifiedHeight) {
+        _notifiedHeight = _explicitHeight;
+        Q_EMIT explicitHeightChanged(_explicitHeight);
+    }
+}
+
+void
+KernelCodeEdit::previewExplicitHeight(int height)
+{
+    height = qMax(height, 0);
+    if (height == _explicitHeight) {
+        return;
+    }
+    _explicitHeight = height;
+    updateHeight();
+}
+
+void
+KernelCodeEdit::changeEvent(QEvent* e)
+{
+    LineNumberedPlainTextEdit::changeEvent(e);
+    if (e->type() == QEvent::FontChange) {
+        updateHeight();
+    }
+}
+
+void
+KernelCodeEdit::setAnimation(int v)
+{
+    if (v != _animation) {
+        _animation = v;
+        // An unpolished widget gets the new state from its first polish.
+        if (testAttribute(Qt::WA_WState_Polished)) {
+            style()->unpolish(this);
+            style()->polish(this);
+        }
+        update();
+    }
+}
+
+void
+KernelCodeEdit::setReadOnlyNatron(bool ro)
+{
+    QPlainTextEdit::setReadOnly(ro);
+    if (_readOnlyNatron != ro) {
+        _readOnlyNatron = ro;
+        if (testAttribute(Qt::WA_WState_Polished)) {
+            style()->unpolish(this);
+            style()->polish(this);
+        }
+        if (ro) {
+            _diagnosisTimer->stop();
+            ++_diagnosisGeneration;
+            _hasDiagnosedText = false;
+            clearDiagnosis();
+        } else {
+            startDiagnosisTimer();
+        }
+        highlightCurrentLine();
+        updateBracketMatch();
+        update();
+    }
+}
+
+void
+KernelCodeEdit::runDiagnosis()
+{
+    if (isReadOnly()) {
+        return;
+    }
+    if (_diagnoser.expired()) {
+        return;
+    }
+    const quint64 generation = ++_diagnosisGeneration;
+    const QString text = toPlainText();
+    const std::string source = text.toStdString();
+    struct Result {
+        bool clean;
+        KernelCompileError error;
+    };
+    QFutureWatcher<Result>* watcher = new QFutureWatcher<Result>(this);
+    QObject::connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, generation, text]() {
+        const Result result = watcher->result();
+        watcher->deleteLater();
+        if (generation == _diagnosisGeneration) {
+            _diagnosedText = text;
+            _hasDiagnosedText = true;
+            applyDiagnosis(!result.clean, result.error.line, result.error.column, QString::fromStdString(result.error.message));
+            Q_EMIT diagnosisComputed();
+        }
+    });
+    const std::weak_ptr<const KernelSourceDiagnoser> weak = _diagnoser;
+    watcher->setFuture(QtConcurrent::run([weak, source]() {
+        Result result;
+        result.clean = true;
+        if (const std::shared_ptr<const KernelSourceDiagnoser> diagnoser = weak.lock()) {
+            result.clean = diagnoser->diagnoseKernelSource(source, result.error);
+        }
+        return result;
+    }));
+}
+
+void
+KernelCodeEdit::clearDiagnosis()
+{
+    const bool changed = _errorRange.hasSelection() || !_diagnosticStatus.isEmpty();
+    _errorRange = QTextCursor();
+    _diagnosticMessage.clear();
+    _diagnosticStatus.clear();
+    if (changed) {
+        highlightCurrentLine();
+        updateBracketMatch();
+        updateLineNumberGutter();
+        Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+    }
+}
+
+void
+KernelCodeEdit::applyDiagnosis(bool hasError,
+                               int line,
+                               int column,
+                               const QString& message)
+{
+    if (!hasError) {
+        clearDiagnosis();
+
+        return;
+    }
+    const QString previousStatus = _diagnosticStatus;
+    _diagnosticLine = line;
+    _diagnosticColumn = column;
+    QTextDocument* doc = document();
+    const QTextBlock block = doc->findBlockByNumber(std::max(line, 1) - 1);
+    const QTextBlock target = block.isValid() ? block : doc->lastBlock();
+    const int lineLength = target.length() - 1;
+    int start = std::min(std::max(column, 1) - 1, lineLength);
+    if (start >= lineLength && lineLength > 0) {
+        start = lineLength - 1;
+    }
+    int end = start;
+    const QString lineText = target.text();
+    auto isWord = [](QChar c) { return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('@'); };
+    if (start < lineLength) {
+        end = start + 1;
+        if (isWord(lineText.at(start))) {
+            while (end < lineLength && isWord(lineText.at(end))) {
+                ++end;
+            }
+        }
+    }
+    _errorRange = QTextCursor(doc);
+    _errorRange.setPosition(target.position() + start);
+    if (end > start) {
+        _errorRange.setPosition(target.position() + end, QTextCursor::KeepAnchor);
+    }
+    _diagnosticMessage = message;
+    _diagnosticStatus = tr("Line %1, column %2: %3").arg(target.blockNumber() + 1).arg(start + 1).arg(message);
+    highlightCurrentLine();
+    updateBracketMatch();
+    updateLineNumberGutter();
+    if (_diagnosticStatus != previousStatus) {
+        Q_EMIT diagnosticStatusChanged(_diagnosticStatus);
+    }
+}
+
+void
+KernelCodeEdit::startDiagnosisTimer()
+{
+    if (!_diagnoser.expired() && !isReadOnly()) {
+        _diagnosisTimer->start();
+    }
+}
+
+void
+KernelCodeEdit::setDiagnoser(const std::shared_ptr<const KernelSourceDiagnoser>& diagnoser)
+{
+    _diagnoser = diagnoser;
+    startDiagnosisTimer();
+}
+
+void
+KernelCodeEdit::paintLineNumberDecoration(QPainter& painter,
+                                          const QTextBlock& block,
+                                          int top,
+                                          int height,
+                                          int /*areaWidth*/)
+{
+    if (_errorRange.hasSelection() && _errorRange.block() == block) {
+        painter.fillRect(QRect(0, top, 3, height), QColor(235, 60, 60));
+    }
+}
+
+bool
+KernelCodeEdit::viewportEvent(QEvent* e)
+{
+    if (e->type() == QEvent::ToolTip && _errorRange.hasSelection()) {
+        QHelpEvent* help = static_cast<QHelpEvent*>(e);
+        const int hit = cursorForPosition(help->pos()).position();
+        if (hit >= _errorRange.selectionStart() && hit <= _errorRange.selectionEnd()) {
+            QToolTip::showText(help->globalPos(), _diagnosticMessage, this);
+
+            return true;
+        }
+    }
+
+    return LineNumberedPlainTextEdit::viewportEvent(e);
+}
+
+void
+KernelCodeEdit::setDirty(bool b)
+{
+    if (_dirty != b) {
+        _dirty = b;
+        if (testAttribute(Qt::WA_WState_Polished)) {
+            style()->unpolish(this);
+            style()->polish(this);
+        }
+        update();
+    }
+}
+
+void
+KernelCodeEdit::setCodeText(const QString& text)
+{
+    if (text == toPlainText()) {
+        return;
+    }
+    QTextCursor cursor = textCursor();
+    const int selectionStart = cursor.selectionStart();
+    const int selectionEnd = cursor.selectionEnd();
+    const int scroll = verticalScrollBar()->value();
+
+    _settingText = true;
+    setPlainText(text);
+    _settingText = false;
+    _hasChanged = false;
+
+    const int size = text.size();
+    cursor = textCursor();
+    cursor.setPosition(qMin(selectionStart, size));
+    cursor.setPosition(qMin(selectionEnd, size), QTextCursor::KeepAnchor);
+    setTextCursor(cursor);
+    verticalScrollBar()->setValue(scroll);
+}
+
+void
+KernelCodeEdit::mirrorText(const KernelCodeEdit& source)
+{
+    _mirroring = true;
+    setCodeText(source.toPlainText());
+    _mirroring = false;
+    copyDiagnosis(source);
+}
+
+void
+KernelCodeEdit::copyDiagnosis(const KernelCodeEdit& source)
+{
+    // A mark made for any other text would land on the wrong characters.
+    if (!source._hasDiagnosedText || (source._diagnosedText != toPlainText())) {
+        return;
+    }
+    _diagnosedText = source._diagnosedText;
+    _hasDiagnosedText = true;
+    if (source._diagnosticStatus.isEmpty()) {
+        clearDiagnosis();
+    } else {
+        applyDiagnosis(true, source._diagnosticLine, source._diagnosticColumn, source._diagnosticMessage);
+    }
+}
+
+void
+KernelCodeEdit::shareDiagnoses(KernelCodeEdit& first,
+                               KernelCodeEdit& second)
+{
+    KernelCodeEdit* const a = &first;
+    KernelCodeEdit* const b = &second;
+    QObject::connect(a, &KernelCodeEdit::diagnosisComputed, b, [a, b]() { b->copyDiagnosis(*a); });
+    QObject::connect(b, &KernelCodeEdit::diagnosisComputed, a, [a, b]() { a->copyDiagnosis(*b); });
+}
+
+void
+KernelCodeEdit::addExpandButton()
+{
+    if (_expandButton) {
+        return;
+    }
+    _expandButton = new QToolButton(this);
+    _expandButton->setObjectName(QString::fromUtf8("kernelCodeExpand"));
+    _expandButton->setToolTip(tr("Open the editor in its own window."));
+    _expandButton->setAutoRaise(true);
+    _expandButton->setFocusPolicy(Qt::NoFocus);
+    _expandButton->setCursor(Qt::ArrowCursor);
+    const int size = 14;
+    const qreal ratio = devicePixelRatioF();
+    QPixmap pixmap(QSize(size, size) * ratio);
+    pixmap.setDevicePixelRatio(ratio);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPen pen(palette().color(QPalette::Text), 1.4);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(size - 2, 2), QPointF(size - 6, 2));
+        painter.drawLine(QPointF(size - 2, 2), QPointF(size - 2, 6));
+        painter.drawLine(QPointF(size - 2, 2), QPointF(6, size - 6));
+        painter.drawLine(QPointF(2, size - 2), QPointF(2, size - 6));
+        painter.drawLine(QPointF(2, size - 2), QPointF(6, size - 2));
+    }
+    _expandButton->setIcon(QIcon(pixmap));
+    _expandButton->setIconSize(QSize(size, size));
+    QObject::connect(_expandButton, &QToolButton::clicked, this, &KernelCodeEdit::expandRequested);
+    _expandButton->show();
+    positionExpandButton();
+}
+
+void
+KernelCodeEdit::positionExpandButton()
+{
+    if (_expandButton) {
+        const int scrollBar = verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0;
+        _expandButton->move(width() - _expandButton->sizeHint().width() - scrollBar - frameWidth() - 2, frameWidth() + 2);
+        _expandButton->raise();
+    }
+}
+
+void
+KernelCodeEdit::resizeEvent(QResizeEvent* e)
+{
+    LineNumberedPlainTextEdit::resizeEvent(e);
+    positionExpandButton();
+}
+
+void
+KernelCodeEdit::commitIfChanged()
+{
+    if (_hasChanged) {
+        _hasChanged = false;
+        Q_EMIT editingFinished();
+    }
+}
+
+bool
+KernelCodeEdit::autoIndentOnReturn()
+{
+    if (isReadOnly()) {
+        return false;
+    }
+    QTextCursor cursor = textCursor();
+    QTextCursor start(cursor);
+    start.setPosition(cursor.selectionStart());
+    const QString blockText = start.block().text();
+    const int column = start.positionInBlock();
+    const QString before = blockText.left(column);
+    const QString indent = leadingWhitespace(blockText);
+    const bool opensBlock = before.trimmed().endsWith(QLatin1Char('{'));
+
+    QTextCursor end(cursor);
+    end.setPosition(cursor.selectionEnd());
+    const QString after = end.block().text().mid(end.positionInBlock());
+    const bool closesBlock = opensBlock && after.trimmed().startsWith(QLatin1Char('}'));
+
+    cursor.beginEditBlock();
+    cursor.insertText(QLatin1Char('\n') + indent + (opensBlock ? QString(kIndentWidth, QLatin1Char(' ')) : QString()));
+    if (closesBlock) {
+        const int caret = cursor.position();
+        cursor.insertText(QLatin1Char('\n') + indent);
+        cursor.setPosition(caret);
+    }
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    ensureCursorVisible();
+
+    return true;
+}
+
+bool
+KernelCodeEdit::indentOnTab(bool unindent)
+{
+    if (isReadOnly()) {
+        return false;
+    }
+    QTextDocument* doc = document();
+    QTextCursor cursor = textCursor();
+    QTextBlock first = doc->findBlock(cursor.selectionStart());
+    QTextBlock last = doc->findBlock(cursor.selectionEnd());
+    const bool lines = cursor.hasSelection() && first != last;
+    if (!unindent && !lines) {
+        const int column = cursor.selectionStart() - first.position();
+        cursor.insertText(QString(kIndentWidth - column % kIndentWidth, QLatin1Char(' ')));
+        setTextCursor(cursor);
+        ensureCursorVisible();
+
+        return true;
+    }
+    // A selection that ends at the very start of a line does not take that line.
+    if (lines && cursor.selectionEnd() == last.position()) {
+        last = last.previous();
+    }
+    cursor.beginEditBlock();
+    for (QTextBlock b = first; b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        QTextCursor edit(b);
+        if (unindent) {
+            int remove = 0;
+            if (t.startsWith(QLatin1Char('\t'))) {
+                remove = 1;
+            } else {
+                while (remove < kIndentWidth && remove < t.size() && t.at(remove) == QLatin1Char(' ')) {
+                    ++remove;
+                }
+            }
+            if (remove > 0) {
+                edit.setPosition(b.position() + remove, QTextCursor::KeepAnchor);
+                edit.removeSelectedText();
+            }
+        } else if (!t.trimmed().isEmpty()) {
+            edit.insertText(QString(kIndentWidth, QLatin1Char(' ')));
+        }
+        if (b == last) {
+            break;
+        }
+    }
+    cursor.endEditBlock();
+    if (lines) {
+        QTextCursor selection = textCursor();
+        selection.setPosition(first.position());
+        selection.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
+        setTextCursor(selection);
+    }
+
+    return true;
+}
+
+void
+KernelCodeEdit::keyPressEvent(QKeyEvent* e)
+{
+    _dnd->keyPress(e);
+    const bool isReturn = (e->key() == Qt::Key_Return) || (e->key() == Qt::Key_Enter);
+    if (isReturn && modCASIsControl(e)) {
+        commitIfChanged();
+        e->accept();
+
+        return;
+    }
+    if (isReturn && ((e->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) && autoIndentOnReturn()) {
+        e->accept();
+
+        return;
+    }
+    if (isFindKey(e)) {
+        if (e->key() == Qt::Key_Escape) {
+            Q_EMIT findCloseRequested();
+        } else {
+            Q_EMIT findRequested(e->key() == Qt::Key_H);
+        }
+        e->accept();
+
+        return;
+    }
+    if (modCASIsControl(e)) {
+        if (e->key() == Qt::Key_Slash) {
+            toggleLineComment();
+            e->accept();
+
+            return;
+        }
+        if (e->key() == Qt::Key_Equal || e->key() == Qt::Key_Plus) {
+            zoomFont(1);
+            e->accept();
+
+            return;
+        }
+        if (e->key() == Qt::Key_Minus) {
+            zoomFont(-1);
+            e->accept();
+
+            return;
+        }
+    }
+    const Qt::KeyboardModifiers typing = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    const bool isTab = (e->key() == Qt::Key_Tab) || (e->key() == Qt::Key_Backtab);
+    if (isTab && (typing == Qt::NoModifier)
+        && indentOnTab((e->key() == Qt::Key_Backtab) || (e->modifiers() & Qt::ShiftModifier))) {
+        e->accept();
+
+        return;
+    }
+    if (typing == Qt::NoModifier) {
+        if (e->key() == Qt::Key_Backspace && deleteEmptyPair()) {
+            e->accept();
+
+            return;
+        }
+        if (!e->text().isEmpty() && autoCloseOnKey(e->text())) {
+            e->accept();
+
+            return;
+        }
+    }
+    QPlainTextEdit::keyPressEvent(e);
+}
+
+void
+KernelCodeEdit::keyReleaseEvent(QKeyEvent* e)
+{
+    _dnd->keyRelease(e);
+    QPlainTextEdit::keyReleaseEvent(e);
+}
+
+void
+KernelCodeEdit::focusInEvent(QFocusEvent* e)
+{
+    _dnd->focusIn();
+    QPlainTextEdit::focusInEvent(e);
+    Q_EMIT focusEntered();
+}
+
+void
+KernelCodeEdit::focusOutEvent(QFocusEvent* e)
+{
+    _dnd->focusOut();
+    commitIfChanged();
+    QPlainTextEdit::focusOutEvent(e);
+}
+
+void
+KernelCodeEdit::enterEvent(QEnterEvent* e)
+{
+    _dnd->mouseEnter(e);
+    QPlainTextEdit::enterEvent(e);
+}
+
+void
+KernelCodeEdit::leaveEvent(QEvent* e)
+{
+    _dnd->mouseLeave(e);
+    QPlainTextEdit::leaveEvent(e);
+}
+
+void
+KernelCodeEdit::mousePressEvent(QMouseEvent* e)
+{
+    if (!_dnd->mousePress(e)) {
+        QPlainTextEdit::mousePressEvent(e);
+    }
+}
+
+void
+KernelCodeEdit::mouseMoveEvent(QMouseEvent* e)
+{
+    if (!_dnd->mouseMove(e)) {
+        QPlainTextEdit::mouseMoveEvent(e);
+    }
+}
+
+void
+KernelCodeEdit::mouseReleaseEvent(QMouseEvent* e)
+{
+    _dnd->mouseRelease(e);
+    QPlainTextEdit::mouseReleaseEvent(e);
+}
+
+void
+KernelCodeEdit::dragEnterEvent(QDragEnterEvent* e)
+{
+    if (!_dnd->dragEnter(e)) {
+        QPlainTextEdit::dragEnterEvent(e);
+    }
+}
+
+void
+KernelCodeEdit::dragMoveEvent(QDragMoveEvent* e)
+{
+    if (!_dnd->dragMove(e)) {
+        QPlainTextEdit::dragMoveEvent(e);
+    }
+}
+
+void
+KernelCodeEdit::dropEvent(QDropEvent* e)
+{
+    if (!_dnd->drop(e)) {
+        QPlainTextEdit::dropEvent(e);
+    }
+}
+
+KernelCodeResizeHandle::KernelCodeResizeHandle(KernelCodeEdit* editor,
+                                               QWidget* parent)
+    : QFrame(parent)
+    , _editor(editor)
+    , _dragging(false)
+    , _pressGlobalY(0)
+    , _pressHeight(0)
+{
+    setObjectName(QString::fromUtf8("kernelCodeResizeHandle"));
+    setCursor(Qt::SizeVerCursor);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setToolTip(tr("Drag to resize the editor. Double-click to size it to its code."));
+}
+
+KernelCodeResizeHandle::~KernelCodeResizeHandle()
+{
+}
+
+int
+KernelCodeResizeHandle::editorHeight() const
+{
+    return _editor->height();
+}
+
+void
+KernelCodeResizeHandle::setEditorHeight(int height)
+{
+    _editor->setExplicitHeight(height);
+}
+
+QSize
+KernelCodeResizeHandle::sizeHint() const
+{
+    return QSize(0, kHandleHeight);
+}
+
+void
+KernelCodeResizeHandle::paintEvent(QPaintEvent* /*e*/)
+{
+    QPainter p(this);
+    const QColor grip = palette().color(QPalette::Mid);
+    const int cx = width() / 2;
+    const int cy = height() / 2;
+
+    p.setPen(grip);
+    p.drawLine(cx - 12, cy - 1, cx + 12, cy - 1);
+    p.drawLine(cx - 12, cy + 1, cx + 12, cy + 1);
+}
+
+void
+KernelCodeResizeHandle::mousePressEvent(QMouseEvent* e)
+{
+    if (e->button() != Qt::LeftButton) {
+        QFrame::mousePressEvent(e);
+
+        return;
+    }
+    _dragging = true;
+    _pressGlobalY = e->globalPosition().toPoint().y();
+    _pressHeight = _editor->height();
+    e->accept();
+}
+
+void
+KernelCodeResizeHandle::mouseMoveEvent(QMouseEvent* e)
+{
+    if (!_dragging) {
+        QFrame::mouseMoveEvent(e);
+
+        return;
+    }
+    _editor->previewExplicitHeight(_pressHeight + e->globalPosition().toPoint().y() - _pressGlobalY);
+    e->accept();
+}
+
+void
+KernelCodeResizeHandle::mouseReleaseEvent(QMouseEvent* e)
+{
+    if (_dragging) {
+        _dragging = false;
+        _editor->setExplicitHeight(_editor->explicitHeight());
+    }
+    QFrame::mouseReleaseEvent(e);
+}
+
+void
+KernelCodeResizeHandle::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    _editor->setExplicitHeight(0);
+    e->accept();
+}
+
+NATRON_NAMESPACE_EXIT
+
+NATRON_NAMESPACE_USING
+#include "moc_KernelCodeEdit.cpp"

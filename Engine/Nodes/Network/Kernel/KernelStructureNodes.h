@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Network/Kernel/KernelNode.h"
 
@@ -125,7 +126,8 @@ void registerKernelStructurePlugins();
  * reported on this node with a line number counted from the code's first line.
  **/
 class KernelCodeNode
-    : public KernelNode {
+    : public KernelNode,
+      public KernelSourceDiagnoser {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {
@@ -153,7 +155,18 @@ public:
 
     virtual bool hasVaryingOutputs() const OVERRIDE;
 
+    /**
+     * @brief Compiles source as this node's code in a scope of its own, as the generated source
+     * runs it, with the inputs and outputs the lists make, against the binding of the graph's
+     * context and the graph's parameters; error lines count from the code's first line. The rest
+     * of the graph is not compiled with it. True when the node is in no kernel graph.
+     **/
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE WARN_UNUSED_RETURN;
+
 protected:
+    virtual void initializeKnobs() OVERRIDE;
+
     virtual void restoreExtraAttributes(const Serialization::NodeSerializationPtr& serialization) OVERRIDE;
 
     virtual bool knobChanged(KnobI* k,

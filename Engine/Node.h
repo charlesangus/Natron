@@ -1350,6 +1350,15 @@ public:
     void setLayoutFromGuiUserColor(bool hasColor, double r, double g, double b);
     void setLayoutFromGuiOverlayColor(bool hasColor, double r, double g, double b);
 
+    /**
+     * @brief The height in pixels the user gave a knob's editor in the settings panel, by knob
+     * script name, saved with the node. Zero means the knob sizes itself.
+     **/
+    int getKnobGuiHeight(const std::string& knobName) const;
+    void setKnobGuiHeight(const std::string& knobName, int height);
+    std::map<std::string, int> getKnobGuiHeights() const;
+    void setKnobGuiHeights(const std::map<std::string, int>& heights);
+
     std::string getKnobChangedCallback() const;
     std::string getInputChangedCallback() const;
 

@@ -253,6 +253,16 @@ namespace YamlDetail {
             if (node.layout.hasOverlayColor) {
                 emitFloatTriple(em, "overlay", node.layout.overlayR, node.layout.overlayG, node.layout.overlayB);
             }
+            if (!node.layout.knobHeights.empty()) {
+                emitKey(em, "knobHeights");
+                em << YAML::Value << YAML::Flow << YAML::BeginMap;
+                for (const std::pair<const std::string, int>& entry : node.layout.knobHeights) {
+                    emitKey(em, entry.first);
+                    em << YAML::Value;
+                    emitInt(em, entry.second);
+                }
+                em << YAML::EndMap;
+            }
             if (!node.knobs.empty()) {
                 emitKey(em, "knobs");
                 em << YAML::Value;
@@ -374,6 +384,12 @@ namespace YamlDetail {
                 data.layout.overlayR = values[0];
                 data.layout.overlayG = values[1];
                 data.layout.overlayB = values[2];
+            }
+            if (YAML::Node heights = reader.get("knobHeights")) {
+                MapReader heightsReader(heights, context + ".knobHeights", warnings);
+                for (const std::pair<std::string, YAML::Node>& entry : heightsReader.entries()) {
+                    data.layout.knobHeights[entry.first] = readInt(entry.second, context + ".knobHeights." + entry.first);
+                }
             }
             if (YAML::Node knobs = reader.get("knobs")) {
                 data.knobs = readKnobMap(knobs, context + ".knobs", warnings);

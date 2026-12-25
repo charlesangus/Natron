@@ -251,7 +251,7 @@ GeoKernelGraph::initializeKnobs()
     KnobStringPtr generatedCode = AppManager::createKnob<KnobString>(this, tr("Generated Code"));
     generatedCode->setName(kGeoKernelGraphParamGeneratedCode);
     generatedCode->setHintToolTip(tr("The code the network generates, for scripts to read.").toStdString());
-    generatedCode->setAsMultiLine();
+    generatedCode->setAsKernelCode(kernelCatalogueContextId(getKernelContext()));
     generatedCode->setAnimationEnabled(false);
     generatedCode->setEvaluateOnChange(false);
     generatedCode->setHashExempt(true);

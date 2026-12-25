@@ -164,6 +164,7 @@ Node::load(const CreateNodeArgs& args)
         if (layout.hasOverlayColor) {
             setOverlayColor(layout.overlayR, layout.overlayG, layout.overlayB);
         }
+        setKnobGuiHeights(layout.knobHeights);
         if (ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(_imp->effect.get())) {
             viewer->refreshLockDecoration();
         }

@@ -174,6 +174,48 @@ Node::setLayoutFromGuiOverlayColor(bool hasColor,
     }
 }
 
+int
+Node::getKnobGuiHeight(const std::string& knobName) const
+{
+    QMutexLocker k(&_imp->layoutMutex);
+    const std::map<std::string, int>::const_iterator it = _imp->knobGuiHeights.find(knobName);
+
+    return it == _imp->knobGuiHeights.end() ? 0 : it->second;
+}
+
+void
+Node::setKnobGuiHeight(const std::string& knobName,
+                       int height)
+{
+    {
+        QMutexLocker k(&_imp->layoutMutex);
+        if (height > 0) {
+            _imp->knobGuiHeights[knobName] = height;
+        } else {
+            _imp->knobGuiHeights.erase(knobName);
+        }
+    }
+    if (GraphEditRecorder::isActive()) {
+        GraphEditRecorder::onNodeLayoutChanged(this);
+    }
+}
+
+std::map<std::string, int>
+Node::getKnobGuiHeights() const
+{
+    QMutexLocker k(&_imp->layoutMutex);
+
+    return _imp->knobGuiHeights;
+}
+
+void
+Node::setKnobGuiHeights(const std::map<std::string, int>& heights)
+{
+    QMutexLocker k(&_imp->layoutMutex);
+
+    _imp->knobGuiHeights = heights;
+}
+
 void
 Node::drawHostOverlay(double time,
                       const RenderScale& renderScale,

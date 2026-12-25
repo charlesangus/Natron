@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,6 +39,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Nodes/Geometry/GeoKernelCook.h"
@@ -91,13 +93,71 @@ GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
 std::vector<std::string> geoWrangleCreateParameters(EffectInstance& effect,
                                                     const std::string& snippet);
 
+/**
+ * @brief The error a wrangle's cook showed on its node, kept with the node hash it describes.
+ *
+ * The geometry cache serves a result cooked before, under its own hash, without a cook, so an
+ * error from another hash would outlive the edit that fixed it, as an undo back to a good snippet
+ * does. When the hash moves, a runtime error is taken back and a compile error is checked again on
+ * a worker thread, whose verdict is applied only while the hash is still the one it checked.
+ **/
+class GeoWrangleCookError {
+public:
+    /**
+     * @brief True when the inputs it was made from compile or the snippet is blank; otherwise
+     * false with the message a cook would show. Runs on a worker thread, after the effect may be
+     * gone, so it holds copies of everything it reads.
+     **/
+    typedef std::function<bool(std::string* message)> Compile;
+
+    /** @brief Reads the node's snippet and parameters and returns their Compile. Main thread only. */
+    typedef std::function<Compile()> Capture;
+
+    GeoWrangleCookError(EffectInstance* effect,
+                        const Capture& capture);
+
+    /** @brief Shows message as the node's error and remembers the hash it describes. */
+    void post(const std::string& message,
+              bool compileError,
+              U64 hash);
+
+    /** @brief Forgets the error without touching the node's message. */
+    void forget();
+
+    /** @brief Call from the effect's onNodeHashChanged(). */
+    void onNodeHashChanged();
+
+private:
+    void takeBack();
+    void startRecheck();
+    void finishRecheck(U64 hash,
+                       bool compiles,
+                       const std::string& message);
+    void applyRecheck(U64 hash,
+                      bool compiles,
+                      const std::string& message);
+
+    EffectInstance* const _effect;
+    const Capture _capture;
+    std::recursive_mutex _lock;
+    std::string _text;
+    U64 _hash = 0;
+    bool _posted = false;
+    bool _compile = false;
+    std::atomic<bool> _refreshPending { false };
+    // Main thread only. One check runs at a time; a hash move during it asks for one more after.
+    bool _recheckRunning = false;
+    bool _recheckAgain = false;
+};
+
 inline constexpr InputSpec kGeoWrangleInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
 };
 
 class GeoWrangle
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public KernelSourceDiagnoser {
 public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOWRANGLE,
@@ -136,6 +196,10 @@ public:
      **/
     std::vector<std::string> createParameters();
 
+    /** @brief Compiles source over the Run Over class with the user parameters, as a cook would. */
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 protected:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
 
@@ -143,6 +207,12 @@ protected:
     virtual std::string defaultSnippet() const
     {
         return std::string();
+    }
+
+    /** @brief The kernel catalogue context the snippet compiles against. */
+    virtual std::string kernelContextId() const
+    {
+        return "geometry";
     }
 
     /** @brief True to hide Run Over and always run over points. */
@@ -178,6 +248,10 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief The GeoWrangleCookError::Capture of this node. */
+    GeoWrangleCookError::Compile captureCompile() const;
 
     GeoAttribClassEnum runOver() const;
     std::shared_ptr<const GeoKernelCook::Compiled> setupKernel(double time,
@@ -190,6 +264,8 @@ private:
     KnobButtonWPtr _createParameters;
 
     GeoKernelCook _cook;
+
+    GeoWrangleCookError _cookError;
 };
 
 NATRON_NAMESPACE_EXIT

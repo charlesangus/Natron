@@ -307,6 +307,9 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
   **body:** Follow-up from M487 - Curve Export And curveNet() review (PR #823, finding 9, deferred): the Export flag's Export Prefix on curve nodes is resolved with CurveNetKnobPaths::findNode on every bind and registers no read dependency, so renaming the target node or the network breaks the binding silently (the Export node follows renames; the flag doesn't). Needs a read-dependency hook in CurveNetNode / CurveKernelGraph so the prefix is rewritten on rename, like expressions. Until then the hint and the node docs say the prefix is kept as written. Suggested new milestone in F32 - Curve Networks: "Export Prefix Follows Renames".
 
 
+### 2026-12-25 — flake-report — refs: M786
+Gate 2 (run 51809785215) of M786 - Drop To Surface: USDDropToSurfaceTest.OnlyTheTopmostMatchedPrimDrops (prim 0.072 below expected) and Viewer3DNavigationPresetTest.DefaultKeyBindingsAreUnambiguous (55 bindings vs 54, from the new End binding) failed both attempts. Both caused by the branch; being fixed in M786.
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

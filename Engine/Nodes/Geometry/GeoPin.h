@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,12 +57,18 @@
 #define kGeoPinParamSolveKeyedFrames "solveKeyedFrames"
 #define kGeoPinParamClearPins "clearPins"
 #define kGeoPinParamRemoveKey "removeKey"
+#define kGeoPinParamExportCamera "exportCamera"
 #define kGeoPinParamTranslate "translate"
 #define kGeoPinParamRotate "rotate"
 #define kGeoPinParamScale "scale"
 #define kGeoPinParamUniformScale "uniformScale"
 #define kGeoPinParamRotateOrder "rotateOrder"
 #define kGeoPinParamPivot "pivot"
+#define kGeoPinParamOutputCameraPath "outputCameraPath"
+#define kGeoPinParamSolveFocalLength "solveFocalLength"
+#define kGeoPinParamCameraTranslate "cameraTranslate"
+#define kGeoPinParamCameraRotate "cameraRotate"
+#define kGeoPinParamFocalLength "focalLength"
 
 #define kGeoPinInputSource 0
 #define kGeoPinInputCamera 1
@@ -96,7 +103,11 @@ struct GeoPinEntry {
  **/
 struct GeoPinSetup {
     double frame = 0.;
+    GeoPinModeEnum mode = eGeoPinModeGeometry;
+    // Projects the solve space onto the plate: in Camera mode, the camera the camera knobs make.
     GeoPinCamera camera;
+    // The Camera input's camera in the solve space, onto the plate.
+    GeoPinCamera inputCamera;
     // From the solve space to world space.
     GeoMatrix4 toWorld = geoMatrixIdentity();
     std::array<double, 2> clippingRange { 1., 1e6 };
@@ -118,8 +129,8 @@ struct GeoPinEditState {
     };
 
     std::string pins;
-    // Translate, rotate, then uniform scale.
-    std::array<Dimension, 7> dimensions;
+    // Translate, rotate, uniform scale, then camera translate, camera rotate and focal length.
+    std::array<Dimension, 14> dimensions;
 
     bool operator==(const GeoPinEditState& other) const;
 };
@@ -151,6 +162,24 @@ private:
     bool _firstRedo = true;
 };
 
+// Line segments between points, as indices into points.
+struct GeoPinWire {
+    std::vector<std::array<double, 3>> points;
+    std::vector<std::array<std::uint32_t, 2>> edges;
+};
+
+/**
+ * @brief The camera knobs at one frame. Each part is empty while its knobs have no keys, so that
+ * the Camera input's camera stands in for it: the transform while neither Camera Translate nor
+ * Camera Rotate is keyed, the focal length while Focal Length is not.
+ **/
+struct GeoPinCameraParams {
+    // From the camera's space to world space, rigid.
+    std::optional<GeoMatrix4> cameraToWorld;
+    // In camera units, as GeoPinCamera's.
+    std::optional<double> focalLength;
+};
+
 /**
  * @brief Pins a piece of geometry to a plate: pins on its surface are given the plate pixels they
  * should land on through a camera, and a solve keys the translate, rotate and, with Solve Scale,
@@ -160,6 +189,10 @@ private:
  * The solve works in the space the transform applies in: world space for native geometry, the
  * prim's space before the appended op for a scene. Scale and pivot are left as they are, with
  * scale applied to the surface before the solved pose.
+ *
+ * In Camera mode the surface stays where Source puts it and a solve keys the camera knobs
+ * instead: Camera Translate, Camera Rotate and, with Solve Focal Length, Focal Length. The node
+ * then outputs a scene holding only the solved camera, at Output Camera Path, whatever Source is.
  **/
 class GeoPinNode
     : public NativeEffectBase {
@@ -207,9 +240,25 @@ public:
     GeoTransformParams getTransformParams(double time,
                                           ViewSpec view) const;
 
+    GeoPinModeEnum getMode() const;
+
+    /**
+     * @brief What poses the surface in a solve: the transform knobs in Geometry mode, and in
+     * Camera mode none, the surface staying where Source puts it.
+     **/
+    GeoTransformParams getSurfaceParams(double time,
+                                        ViewSpec view) const;
+
+    GeoPinCameraParams getCameraParams(double time,
+                                       ViewSpec view) const;
+
+    /** @brief setup's input camera with the parts params holds in place of its own. */
+    static GeoPinCamera cameraOf(const GeoPinSetup& setup,
+                                 const GeoPinCameraParams& params);
+
     /**
      * @brief The camera a solve at frame uses, through which the solve space (see the class
-     * description) projects onto the plate. Fails with *errorMessage set when there is no camera
+     * description) projects onto the plate; in Camera mode, the one the solve starts from. Fails with *errorMessage set when there is no camera
      * or no surface to pin.
      **/
     bool getSolveCamera(double frame,
@@ -219,7 +268,7 @@ public:
 
     /**
      * @brief The surface pins are anchored on at frame, before the transform, as the pose's local
-     * space sees it: scaled by the scale knob about the pivot. A pin whose primitive is not a
+     * space sees it: in Geometry mode, scaled by the scale knob about the pivot. A pin whose primitive is not a
      * polygon of it gets no anchor. Fails as getSolveCamera() does.
      **/
     bool getAnchors(double frame,
@@ -229,10 +278,11 @@ public:
                     std::string* errorMessage);
 
     /**
-     * @brief Solves frame from the pins keyed there and keys the transform at it, as one undo
-     * step. Pins whose primitive is gone are dropped from the table; pins behind the camera are
-     * left out. Both are reported in *report, which is empty when every pin was used. Waits for
-     * the solve: the buttons run theirs with startSolve() instead.
+     * @brief Solves frame from the pins keyed there and keys the transform, or in Camera mode the
+     * camera, at it, as one undo step. Pins whose primitive is gone are dropped from the table;
+     * pins behind the camera are left out. Both are reported in *report, as is a focal length held
+     * for want of pins; *report is empty when every pin was used and everything asked for was
+     * solved. Waits for the solve: the buttons run theirs with startSolve() instead.
      **/
     bool solveFrame(double frame,
                     std::string* report,
@@ -261,23 +311,60 @@ public:
     // As one undo step.
     void clearPins();
 
-    /** @brief Removes the transform's keys and the pins' keys at frame, as one undo step. */
+    /**
+     * @brief Removes the keys at frame of the knobs the mode solves, and the pins' keys, as one
+     * undo step.
+     **/
     void removeKey(double frame);
+
+    /**
+     * @brief Camera mode: makes a USDCamera beside the node whose translate, rotate and, once
+     * keyed, focal length are keyed at every frame the camera knobs are keyed at. The Camera
+     * input's aperture, clipping and, while Focal Length has no keys, focal length are keyed at
+     * every whole frame of the project range, or set when they do not vary, so it carries what
+     * the output camera does. Fails, making nothing, with *errorMessage set when the camera knobs
+     * have no keys, or the Camera input's camera cannot be read. *created gets the new node.
+     **/
+    bool exportCamera(NodePtr* created,
+                      std::string* errorMessage);
 
     /** @brief What the last solve reported, shown as the node's warning until the next one. */
     std::string getSolveReport() const;
     void setSolveReport(const std::string& report);
 
     /**
-     * @brief Reads what a session placing pins at frame needs. Fails with *errorMessage set when
-     * there is no camera or no surface to pin. Evaluates the inputs: off the main thread.
+     * @brief Reads what a session placing pins at frame needs, for mode, with cameraParams in
+     * place of the Camera input's camera in Camera mode. Fails with *errorMessage set when there
+     * is no camera or no surface to pin. Evaluates the inputs and reads no knob that a solve
+     * keys: off the main thread, with mode and cameraParams read on it.
      **/
+    bool getSetup(double frame,
+                  ViewIdx view,
+                  GeoPinModeEnum mode,
+                  const GeoPinCameraParams& cameraParams,
+                  GeoPinSetup* setup,
+                  std::string* errorMessage);
+
+    // getSetup() with the mode and camera knobs as they are at frame.
     bool getSetup(double frame,
                   ViewIdx view,
                   GeoPinSetup* setup,
                   std::string* errorMessage);
 
+    /**
+     * @brief The edges of the polygons of surface that pins can sit on, each once, to draw it
+     * as wireframe. Any thread.
+     **/
+    static GeoPinWire wireOf(const GeoDetail& surface);
+
+    /**
+     * @brief Millimetres per camera unit, a tenth of a scene unit: Focal Length is in millimetres,
+     * as USDCamera's is, while solves and the output camera are in camera units.
+     **/
+    double getMillimetresPerCameraUnit() const;
+
     bool getSolveScale() const;
+    bool getSolveFocalLength() const;
 
     /** @brief The pose the transform knobs hold in params, where a solve starts from. */
     static GeoPinPose poseOf(const GeoTransformParams& params);
@@ -298,13 +385,16 @@ public:
                             std::array<double, 2>* uv);
 
     /**
-     * @brief Solves setup's frame from the pins keyed there, starting from params. *solvedIds gets
-     * the id of each pin of the result's pins, *goneIds those of pins whose primitive is gone.
-     * Reads no knob: safe off the main thread.
+     * @brief Solves setup's frame from the pins keyed there, starting from params and setup's
+     * camera: the pose in Geometry mode, the camera in Camera mode, where solveScale does not
+     * apply and solveFocal asks for the focal length too. *solvedIds gets the id of each pin of
+     * the result's pins, *goneIds those of pins whose primitive is gone. Reads no knob: safe off
+     * the main thread.
      **/
     static GeoPinSolveResult solvePins(const GeoPinSetup& setup,
                                        const GeoTransformParams& params,
                                        bool solveScale,
+                                       bool solveFocal,
                                        const std::vector<GeoPinEntry>& pins,
                                        const std::atomic<bool>* abort,
                                        std::vector<int>* solvedIds,
@@ -315,6 +405,14 @@ public:
                    const GeoTransformParams& params,
                    const GeoPinPose& pose,
                    bool solveScale);
+
+    /**
+     * @brief Keys the camera result solved at frame on the camera knobs, its focal length only when
+     * it was solved. toWorld takes the solve space to world space, as GeoPinSetup's does.
+     **/
+    bool applyCamera(double frame,
+                     const GeoMatrix4& toWorld,
+                     const GeoPinSolveResult& result);
 
     GeoPinEditState getEditState(double frame) const;
     void setEditState(double frame,
@@ -334,6 +432,9 @@ private:
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual DataKindEnum resolveOutputDataKind(bool* isAmbiguous) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool inputParticipatesInDataKindPropagation(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool canRefuseInputKinds() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -359,6 +460,12 @@ private:
                      ViewIdx view,
                      Surface* surface,
                      std::string* errorMessage);
+    bool readInputCamera(double frame,
+                         ViewIdx view,
+                         GeoPinCamera* camera,
+                         std::string* errorMessage,
+                         std::array<double, 2>* clippingRange);
+
     bool readCamera(double frame,
                     ViewIdx view,
                     const Surface& surface,
@@ -367,13 +474,15 @@ private:
                     std::array<double, 2>* clippingRange = nullptr);
     struct FrameSolve;
     struct SolveJob;
-    bool checkSolvable(std::string* errorMessage) const;
     std::set<double> keyedFrames(const std::vector<GeoPinEntry>& pins) const;
     std::vector<GeoPinEditState> getEditStates(const std::vector<double>& frames) const;
     // Reads the inputs and solves: safe off the main thread.
     FrameSolve computeFrame(double frame,
+                            GeoPinModeEnum mode,
                             const GeoTransformParams& params,
+                            const GeoPinCameraParams& cameraParams,
                             bool solveScale,
+                            bool solveFocal,
                             const std::vector<GeoPinEntry>& pins,
                             const std::atomic<bool>* abort);
     bool applyFrameSolve(const FrameSolve& solve,
@@ -396,6 +505,10 @@ private:
     void endJob();
     void showMessages();
     std::string getOpName() const;
+    void refreshModeKnobs();
+    StatusEnum renderCameraScene(const SceneRenderActionArgs& args,
+                                 ScenePayload* outputScene,
+                                 std::string* errorMessage);
 
     KnobChoiceWPtr _mode;
     KnobStringWPtr _primPath;
@@ -406,12 +519,18 @@ private:
     KnobButtonWPtr _solveKeyedFrames;
     KnobButtonWPtr _clearPins;
     KnobButtonWPtr _removeKey;
+    KnobButtonWPtr _exportCamera;
     KnobDoubleWPtr _translate;
     KnobDoubleWPtr _rotate;
     KnobDoubleWPtr _scale;
     KnobDoubleWPtr _uniformScale;
     KnobChoiceWPtr _rotateOrder;
     KnobDoubleWPtr _pivot;
+    KnobStringWPtr _outputCameraPath;
+    KnobBoolWPtr _solveFocalLength;
+    KnobDoubleWPtr _cameraTranslate;
+    KnobDoubleWPtr _cameraRotate;
+    KnobDoubleWPtr _focalLength;
 
     mutable std::mutex _reportLock;
     std::string _solveReport;

@@ -86,6 +86,7 @@ template <typename T>
 bool
 projectCameraSpace(const Intrinsics& in,
                    const T p[3],
+                   const T& focal,
                    double minDepth,
                    T pixel[2])
 {
@@ -93,8 +94,8 @@ projectCameraSpace(const Intrinsics& in,
     if (!(depth >= T(minDepth))) {
         return false;
     }
-    pixel[0] = T(in.halfWidth) + T(in.xPixelsPerFilm) * (T(in.focal) * p[0] / depth - T(in.offsetX));
-    pixel[1] = T(in.halfHeight) + T(in.yPixelsPerFilm) * (T(in.focal) * p[1] / depth - T(in.offsetY));
+    pixel[0] = T(in.halfWidth) + T(in.xPixelsPerFilm) * (focal * p[0] / depth - T(in.offsetX));
+    pixel[1] = T(in.halfHeight) + T(in.yPixelsPerFilm) * (focal * p[1] / depth - T(in.offsetY));
 
     return true;
 }
@@ -144,6 +145,7 @@ struct PinCost {
     bool operator()(const T* const rotation,
                     const T* const translation,
                     const T* const logScale,
+                    const T* const logFocal,
                     T* residual) const
     {
         const T s = ceres::exp(logScale[0]);
@@ -154,7 +156,8 @@ struct PinCost {
                          rotated[1] + T(centre[1]) + translation[1],
                          rotated[2] + T(centre[2]) + translation[2] };
         T pixel[2];
-        if (!projectCameraSpace(in, p, minDepth, pixel)) {
+        const T focal = T(in.focal) * ceres::exp(logFocal[0]);
+        if (!projectCameraSpace(in, p, focal, minDepth, pixel)) {
             return false;
         }
         const T k = T(sqrtWeight / in.focalPixels);
@@ -168,18 +171,24 @@ struct PinCost {
 struct PriorCost {
     double weight;
     double inverseDepth;
+    double rotationCentre[3] = { 0., 0., 0. };
+    double translationCentre[3] = { 0., 0., 0. };
+    double logScaleCentre = 0.;
+    double logFocalCentre = 0.;
 
     template <typename T>
     bool operator()(const T* const rotation,
                     const T* const translation,
                     const T* const logScale,
+                    const T* const logFocal,
                     T* residual) const
     {
         for (int i = 0; i < 3; ++i) {
-            residual[i] = T(weight) * rotation[i];
-            residual[3 + i] = T(weight * inverseDepth) * translation[i];
+            residual[i] = T(weight) * (rotation[i] - T(rotationCentre[i]));
+            residual[3 + i] = T(weight * inverseDepth) * (translation[i] - T(translationCentre[i]));
         }
-        residual[6] = T(weight) * logScale[0];
+        residual[6] = T(weight) * (logScale[0] - T(logScaleCentre));
+        residual[7] = T(weight) * (logFocal[0] - T(logFocalCentre));
 
         return true;
     }
@@ -223,6 +232,16 @@ holdParameters(ceres::Problem& problem,
 #endif
 }
 
+// Bounds the focal solve to a factor of this either way of the reference focal length.
+const double kFocalRange = 10.;
+
+// A prior pulls every parameter it touches, so on its own it biases the well-pinned ones too, and
+// the near-ambiguity between focal length and depth turns that small pull into a visible error.
+// Re-solving with the prior moved to the last solution shrinks the bias along a direction the pins
+// determine with strength s by (w / s)^2 per pass, while a direction the pins leave free (s near
+// zero) keeps what the prior settled.
+const int kPriorRecentringPasses = 3;
+
 void
 fillResiduals(const GeoPinCamera& camera,
               std::span<const GeoPin> pins,
@@ -237,7 +256,7 @@ fillResiduals(const GeoPinCamera& camera,
         GeoPinResidual& out = result.pins[i];
         const std::array<double, 3> p = geoTransformPoint(objectToCamera, pins[i].anchor);
         double pixel[2];
-        if (!projectCameraSpace(in, p.data(), minDepth, pixel)) {
+        if (!projectCameraSpace(in, p.data(), in.focal, minDepth, pixel)) {
             continue;
         }
         out.projected = { pixel[0], pixel[1] };
@@ -285,7 +304,7 @@ geoPinProject(const GeoPinCamera& camera,
     }
     const std::array<double, 3> p = geoTransformPoint(camera.worldToCamera, world);
     double pixel[2];
-    if (!projectCameraSpace(intrinsicsOf(camera), p.data(), minDepth, pixel)) {
+    if (!projectCameraSpace(intrinsicsOf(camera), p.data(), camera.focalLength, minDepth, pixel)) {
         return std::nullopt;
     }
 
@@ -300,6 +319,7 @@ geoPinSolve(const GeoPinCamera& camera,
 {
     GeoPinSolveResult result;
     result.pose = initial;
+    result.camera = camera;
     result.pins.resize(pins.size());
 
     const Mat3 cameraLinear = linearOf(camera.worldToCamera);
@@ -351,6 +371,7 @@ geoPinSolve(const GeoPinCamera& camera,
     double rotation[3] = { 0., 0., 0. };
     double translation[3] = { 0., 0., 0. };
     double logScale[1] = { 0. };
+    double logFocal[1] = { 0. };
 
     ceres::Problem problem;
     for (std::size_t i = 0; i < pins.size(); ++i) {
@@ -368,16 +389,18 @@ geoPinSolve(const GeoPinCamera& camera,
         cost->sqrtWeight = std::sqrt(pins[i].weight);
         cost->minDepth = minDepth;
         cost->in = in;
-        problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PinCost, 2, 3, 3, 1>(cost), nullptr, rotation, translation, logScale);
+        problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PinCost, 2, 3, 3, 1, 1>(cost), nullptr, rotation, translation, logScale, logFocal);
     }
+    PriorCost* prior = nullptr;
     if (options.priorWeight > 0.) {
-        PriorCost* prior = new PriorCost;
+        prior = new PriorCost;
         prior->weight = options.priorWeight;
         prior->inverseDepth = 1. / std::max(-centre.z(), minDepth);
-        problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PriorCost, 7, 3, 3, 1>(prior), nullptr, rotation, translation, logScale);
+        problem.AddResidualBlock(new ceres::AutoDiffCostFunction<PriorCost, 8, 3, 3, 1, 1>(prior), nullptr, rotation, translation, logScale, logFocal);
     }
 
-    const bool scaleFree = options.solveScale && result.usedPins >= 3;
+    const bool cameraMode = options.target == GeoPinSolveTarget::eCameraPose;
+    const bool scaleFree = !cameraMode && options.solveScale && result.usedPins >= 3;
     if (result.usedPins == 1) {
         holdParameters(problem, rotation, 3, { 0, 1, 2 });
         holdParameters(problem, translation, 3, { 2 });
@@ -395,6 +418,20 @@ geoPinSolve(const GeoPinCamera& camera,
     }
     if (!scaleFree) {
         problem.SetParameterBlockConstant(logScale);
+    }
+    const bool focalFree = cameraMode && options.solveFocal && result.usedPins >= kMinPinsForFocal;
+    if (cameraMode && options.solveFocal) {
+        result.focal = focalFree ? GeoPinFocalStatus::eSolved : GeoPinFocalStatus::eHeldNeedsMorePins;
+    }
+    if (focalFree) {
+        const double reference = (std::isfinite(options.focalReference) && (options.focalReference > 0.)) ? std::log(options.focalReference / camera.focalLength) : 0.;
+        const double lower = reference - std::log(kFocalRange);
+        const double upper = reference + std::log(kFocalRange);
+        logFocal[0] = std::min(std::max(logFocal[0], lower), upper);
+        problem.SetParameterLowerBound(logFocal, 0, lower);
+        problem.SetParameterUpperBound(logFocal, 0, upper);
+    } else {
+        problem.SetParameterBlockConstant(logFocal);
     }
 
     AbortCallback abortCallback(options.abort);
@@ -414,6 +451,21 @@ geoPinSolve(const GeoPinCamera& camera,
     ceres::Solver::Summary summary;
     ceres::Solve(solverOptions, &problem, &summary);
     result.iterations = summary.num_successful_steps + summary.num_unsuccessful_steps;
+    bool reachedConvergence = summary.termination_type == ceres::CONVERGENCE;
+    for (int pass = 0; prior && pass < kPriorRecentringPasses && summary.IsSolutionUsable(); ++pass) {
+        if (options.abort && options.abort->load(std::memory_order_relaxed)) {
+            break;
+        }
+        for (int k = 0; k < 3; ++k) {
+            prior->rotationCentre[k] = rotation[k];
+            prior->translationCentre[k] = translation[k];
+        }
+        prior->logScaleCentre = logScale[0];
+        prior->logFocalCentre = logFocal[0];
+        ceres::Solve(solverOptions, &problem, &summary);
+        result.iterations += summary.num_successful_steps + summary.num_unsuccessful_steps;
+        reachedConvergence = reachedConvergence && summary.termination_type == ceres::CONVERGENCE;
+    }
 
     if (options.abort && options.abort->load(std::memory_order_relaxed)) {
         result.status = GeoPinSolveStatus::eCancelled;
@@ -427,7 +479,7 @@ geoPinSolve(const GeoPinCamera& camera,
 
         return result;
     }
-    result.status = summary.termination_type == ceres::CONVERGENCE ? GeoPinSolveStatus::eConverged : GeoPinSolveStatus::eIterationLimit;
+    result.status = reachedConvergence ? GeoPinSolveStatus::eConverged : GeoPinSolveStatus::eIterationLimit;
 
     Mat3 deltaRotation;
     ceres::AngleAxisToRotationMatrix(rotation, ceres::RowMajorAdapter3x3(deltaRotation.data()));
@@ -437,6 +489,24 @@ geoPinSolve(const GeoPinCamera& camera,
     const Mat3 solvedRotation = cameraLinearInverse * deltaRotation * cameraLinear * startRotation;
     const Vec3 startCameraOrigin = cameraLinear * startTranslation + cameraTranslation;
     const Vec3 solvedTranslation = cameraLinearInverse * (deltaScale * (deltaRotation * (startCameraOrigin - centre)) + centre + deltaTranslation - cameraTranslation);
+
+    if (cameraMode) {
+        // The same camera-space change that would move the object moves the camera instead:
+        // worldToCamera becomes delta * worldToCamera, and the object keeps its initial pose.
+        const Mat3 newLinear = deltaRotation * cameraLinear;
+        const Vec3 newTranslation = deltaRotation * (cameraTranslation - centre) + centre + deltaTranslation;
+        result.camera = camera;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                result.camera.worldToCamera[r * 4 + c] = newLinear(r, c);
+            }
+            result.camera.worldToCamera[r * 4 + 3] = newTranslation[r];
+        }
+        result.camera.focalLength = camera.focalLength * std::exp(logFocal[0]);
+        fillResiduals(result.camera, pins, minDepth, result);
+
+        return result;
+    }
 
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {

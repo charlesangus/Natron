@@ -62,6 +62,7 @@ struct GeoPinCamera {
     GeoMatrix4 worldToCamera = geoMatrixIdentity();
     double focalLength = 50.;
     double horizontalAperture = 20.955;
+    double verticalAperture = 15.2908;
     double horizontalApertureOffset = 0.;
     double verticalApertureOffset = 0.;
     int imageWidth = 1920;
@@ -95,6 +96,13 @@ struct GeoPin {
 
 enum class GeoPinSolveTarget {
     eObjectPose,
+    /**
+     * @brief The geometry stays at the initial pose and the camera's worldToCamera is solved;
+     * the result's camera carries it. solveScale does not apply. The pose prior and the degrees
+     * of freedom by pin count are those of the object solve, with the camera turning and moving
+     * the way the object would in the opposite sense.
+     **/
+    eCameraPose,
 };
 
 struct GeoPinSolveOptions {
@@ -113,6 +121,20 @@ struct GeoPinSolveOptions {
      * what they pin down.
      **/
     double priorWeight = 1e-5;
+    /**
+     * @brief Camera target only: also solve the focal length, as a log factor on the camera's
+     * focalLength, under the same prior and bounded to a factor of ten either way of
+     * focalReference. The aperture stays fixed.
+     * Needs at least four used pins; with fewer the focal is held and the result says so.
+     **/
+    bool solveFocal = false;
+    /**
+     * @brief The focal length the solveFocal bound is about; zero or less means the camera's own.
+     * A caller that seeds each solve from the last one's result passes a fixed lens here, so that
+     * the bound stays put rather than moving with each seed. A seed outside the bound starts at
+     * its nearest end.
+     **/
+    double focalReference = 0.;
     int maxIterations = 50;
     /** @brief Pins nearer the camera plane than this, in camera-space units, count as behind it. */
     double minDepth = 1e-6;
@@ -143,9 +165,22 @@ enum class GeoPinSolveStatus {
     eFailed,
 };
 
+enum class GeoPinFocalStatus {
+    /** @brief The focal was not asked for, or the target is the object pose. */
+    eNotSolved,
+    eSolved,
+    /** @brief The focal was asked for but fewer than four pins were used, so it was held ("focal solve needs 4 pins"). */
+    eHeldNeedsMorePins,
+};
+
+constexpr int kMinPinsForFocal = 4;
+
 struct GeoPinSolveResult {
     GeoPinSolveStatus status = GeoPinSolveStatus::eFailed;
     GeoPinPose pose;
+    /** @brief The input camera for the object target; the solved worldToCamera and focalLength for the camera target. */
+    GeoPinCamera camera;
+    GeoPinFocalStatus focal = GeoPinFocalStatus::eNotSolved;
     /** @brief One per input pin, in order. */
     std::vector<GeoPinResidual> pins;
     int usedPins = 0;

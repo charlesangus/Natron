@@ -487,3 +487,197 @@ TEST(GeoPinSolve, UnusableCameraIsReported)
     const std::vector<GeoPin> pins(3);
     EXPECT_EQ(geoPinSolve(camera, pins, GeoPinPose()).status, GeoPinSolveStatus::eInvalidCamera);
 }
+
+namespace {
+
+GeoPinCamera
+cameraWithPose(const GeoPinCamera& base,
+               const Vec3& eye,
+               const Vec3& target,
+               double focal)
+{
+    GeoPinCamera camera = lookAtCamera(eye, target);
+    camera.focalLength = focal;
+    camera.horizontalAperture = base.horizontalAperture;
+    camera.imageWidth = base.imageWidth;
+    camera.imageHeight = base.imageHeight;
+
+    return camera;
+}
+
+void
+expectCameraNear(const GeoPinCamera& actual,
+                 const GeoPinCamera& expected,
+                 double tolerance)
+{
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(actual.worldToCamera[r * 4 + c], expected.worldToCamera[r * 4 + c], tolerance) << "matrix " << r << "," << c;
+        }
+    }
+}
+
+} // anon namespace
+
+TEST(GeoPinSolve, CameraSolveRecoversPoseAndFocalFromSixPins)
+{
+    for (unsigned seed = 1; seed <= 8; ++seed) {
+        std::mt19937 rng(seed);
+        const GeoPinCamera base = standardCamera();
+        const GeoPinCamera truth = cameraWithPose(base, { 1.5 + 0.3 * seed, 2. - 0.2 * seed, 9. }, { 0.1, -0.2, 0. }, 42.);
+        const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+        const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 6));
+
+        GeoPinCamera start = cameraWithPose(base, { 1.2, 2.3, 9.4 }, { 0., 0., 0. }, 35.);
+        GeoPinSolveOptions options;
+        options.target = GeoPinSolveTarget::eCameraPose;
+        options.solveFocal = true;
+        const GeoPinSolveResult result = geoPinSolve(start, pins, object, options);
+        EXPECT_EQ(result.focal, GeoPinFocalStatus::eSolved) << "seed " << seed;
+        EXPECT_EQ(result.freeParameters, 6);
+        expectCameraNear(result.camera, truth, 1e-6);
+        EXPECT_NEAR(result.camera.focalLength / 42., 1., 1e-3) << "seed " << seed;
+        expectPoseNear(result.pose, object, 0.);
+        EXPECT_LT(result.rmsError, 1e-5);
+    }
+}
+
+TEST(GeoPinSolve, CameraSolveHoldsTheFocalWithThreePins)
+{
+    std::mt19937 rng(5);
+    const GeoPinCamera base = standardCamera();
+    const GeoPinCamera truth = cameraWithPose(base, { 2., 1.5, 9. }, { 0., 0., 0. }, base.focalLength);
+    const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+    const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 3));
+
+    GeoPinSolveOptions options;
+    options.target = GeoPinSolveTarget::eCameraPose;
+    options.solveFocal = true;
+    const GeoPinSolveResult result = geoPinSolve(base, pins, object, options);
+    EXPECT_EQ(result.focal, GeoPinFocalStatus::eHeldNeedsMorePins);
+    EXPECT_EQ(result.camera.focalLength, base.focalLength);
+    EXPECT_EQ(result.freeParameters, 6);
+    EXPECT_LT(result.rmsError, 1e-3);
+}
+
+TEST(GeoPinSolve, CameraSolveWithoutFocalLeavesItAlone)
+{
+    std::mt19937 rng(9);
+    const GeoPinCamera base = standardCamera();
+    const GeoPinCamera truth = cameraWithPose(base, { 2.5, 1., 8.5 }, { 0., 0., 0. }, base.focalLength);
+    const GeoPinPose object = randomPose(rng, 0.4, 0.3);
+    const std::vector<GeoPin> pins = pinsFor(truth, object, randomAnchors(rng, 5));
+
+    GeoPinSolveOptions options;
+    options.target = GeoPinSolveTarget::eCameraPose;
+    const GeoPinSolveResult result = geoPinSolve(base, pins, object, options);
+    EXPECT_EQ(result.focal, GeoPinFocalStatus::eNotSolved);
+    EXPECT_EQ(result.camera.focalLength, base.focalLength);
+    expectCameraNear(result.camera, truth, 1e-6);
+}
+
+namespace {
+
+// A camera placed like a USDCamera: at eye, turned by X then Y then Z rotations in degrees.
+GeoPinCamera
+eulerCamera(const Vec3& eye,
+            const Vec3& degrees,
+            double focal)
+{
+    const double r[3] = { degrees[0] * M_PI / 180., degrees[1] * M_PI / 180., degrees[2] * M_PI / 180. };
+    const Mat3 x = { 1., 0., 0., 0., std::cos(r[0]), -std::sin(r[0]), 0., std::sin(r[0]), std::cos(r[0]) };
+    const Mat3 y = { std::cos(r[1]), 0., std::sin(r[1]), 0., 1., 0., -std::sin(r[1]), 0., std::cos(r[1]) };
+    const Mat3 z = { std::cos(r[2]), -std::sin(r[2]), 0., std::sin(r[2]), std::cos(r[2]), 0., 0., 0., 1. };
+    const Mat3 worldToCamera = transposed(multiply(multiply(z, y), x));
+    GeoPinCamera camera;
+    for (int i = 0; i < 3; ++i) {
+        double t = 0.;
+        for (int j = 0; j < 3; ++j) {
+            camera.worldToCamera[i * 4 + j] = worldToCamera[i * 3 + j];
+            t += worldToCamera[i * 3 + j] * eye[j];
+        }
+        camera.worldToCamera[i * 4 + 3] = -t;
+    }
+    camera.focalLength = focal;
+    camera.horizontalAperture = 0.36;
+    camera.imageWidth = 1920;
+    camera.imageHeight = 1080;
+
+    return camera;
+}
+
+} // anon namespace
+
+// Pins dragged one at a time from where the lens sees them to where a moved, zoomed camera does,
+// solving at every drag step from an earlier result. Part-way, the pins disagree and a flatter
+// perspective fits them best, so each solve pushes the focal length to its bound; the bound has to
+// stay about the lens for the last, consistent drag to find the camera.
+TEST(GeoPinSolve, CameraSolveSeededFromEarlierSolvesKeepsTheLensRange)
+{
+    const Vec3 anchors[6] = { { 0.3, -0.3, 0.5 }, { -0.25, 0.3, 0.5 }, { 0.2, 0.5, -0.25 }, { -0.1, 0.5, 0. }, { 0.5, -0.3, -0.2 }, { 0.5, 0.25, 0.3 } };
+    const GeoPinCamera lens = eulerCamera({ 2., 2., 6. }, { -17.6, 18.4, 0. }, 0.5);
+    const GeoPinCamera truth = eulerCamera({ 2.5, 1.6, 6.3 }, { -14., 22., 4. }, 0.425);
+    const GeoPinPose object;
+    const int steps = 6;
+    for (bool fromGestureStart : { false, true }) {
+        std::vector<GeoPin> pins(6);
+        std::vector<std::array<double, 2>> starts(6);
+        std::vector<std::array<double, 2>> targets(6);
+        for (int i = 0; i < 6; ++i) {
+            const std::optional<std::array<double, 2>> start = geoPinProject(lens, anchors[i]);
+            const std::optional<std::array<double, 2>> target = geoPinProject(truth, anchors[i]);
+            ASSERT_TRUE(start.has_value() && target.has_value());
+            starts[i] = *start;
+            targets[i] = *target;
+            pins[i].anchor = anchors[i];
+            pins[i].pixel = *start;
+        }
+        GeoPinSolveOptions options;
+        options.target = GeoPinSolveTarget::eCameraPose;
+        options.solveFocal = true;
+        options.focalReference = lens.focalLength;
+        GeoPinCamera seed = lens;
+        GeoPinSolveResult result;
+        for (int i = 0; i < 6; ++i) {
+            const GeoPinCamera gestureStart = seed;
+            for (int step = 1; step <= steps; ++step) {
+                const double a = double(step) / steps;
+                pins[i].pixel = { starts[i][0] + a * (targets[i][0] - starts[i][0]), starts[i][1] + a * (targets[i][1] - starts[i][1]) };
+                result = geoPinSolve(fromGestureStart ? gestureStart : seed, pins, object, options);
+                ASSERT_TRUE((result.status == GeoPinSolveStatus::eConverged) || (result.status == GeoPinSolveStatus::eIterationLimit))
+                    << "pin " << i << " step " << step;
+                EXPECT_LE(result.camera.focalLength, 10. * lens.focalLength * (1. + 1e-9)) << "pin " << i << " step " << step;
+                EXPECT_GE(result.camera.focalLength, 0.1 * lens.focalLength * (1. - 1e-9)) << "pin " << i << " step " << step;
+                seed = result.camera;
+            }
+        }
+        EXPECT_EQ(result.status, GeoPinSolveStatus::eConverged) << "from gesture start " << fromGestureStart;
+        EXPECT_LT(result.rmsError, 1e-4) << "from gesture start " << fromGestureStart;
+        EXPECT_NEAR(result.camera.focalLength / truth.focalLength, 1., 1e-4) << "from gesture start " << fromGestureStart;
+        expectCameraNear(result.camera, truth, 1e-4);
+    }
+}
+
+// A seed whose focal length is already past the bound about the reference starts at the bound.
+TEST(GeoPinSolve, CameraSolveClampsASeedOutsideTheLensRange)
+{
+    const Vec3 anchors[6] = { { 0.3, -0.3, 0.5 }, { -0.25, 0.3, 0.5 }, { 0.2, 0.5, -0.25 }, { -0.1, 0.5, 0. }, { 0.5, -0.3, -0.2 }, { 0.5, 0.25, 0.3 } };
+    const GeoPinCamera truth = eulerCamera({ 2.5, 1.6, 6.3 }, { -14., 22., 4. }, 0.425);
+    std::vector<GeoPin> pins(6);
+    for (int i = 0; i < 6; ++i) {
+        const std::optional<std::array<double, 2>> pixel = geoPinProject(truth, anchors[i]);
+        ASSERT_TRUE(pixel.has_value());
+        pins[i].anchor = anchors[i];
+        pins[i].pixel = *pixel;
+    }
+    GeoPinCamera seed = truth;
+    seed.focalLength = 50.;
+    GeoPinSolveOptions options;
+    options.target = GeoPinSolveTarget::eCameraPose;
+    options.solveFocal = true;
+    options.focalReference = 0.5;
+    const GeoPinSolveResult result = geoPinSolve(seed, pins, GeoPinPose(), options);
+    ASSERT_NE(result.status, GeoPinSolveStatus::eFailed);
+    EXPECT_LE(result.camera.focalLength, 5. * (1. + 1e-9));
+    EXPECT_GE(result.camera.focalLength, 0.05 * (1. - 1e-9));
+}

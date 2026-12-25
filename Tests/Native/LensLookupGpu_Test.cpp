@@ -485,11 +485,15 @@ const float kNaN = std::numeric_limits<float>::quiet_NaN();
 // device's own, read back, so that the build is all that differs. A kernel is held to kBuildTolerance
 // in L1 over the union of the two windows, relative to its total, which bounds the error of every
 // pixel the kernel gathers. Per weight the float draw rounds the map, its inverse and each sample's
-// position by a few float ulps, about 1e-7 of the radius; a supersample that close to an edge or a
-// ring falls on the other side, moving 1/256 of a pixel, about 3e-6 of the total for the radii here
-// (no smaller than 14 pixels), and is rare. The Kahan sums leave the normalisation within a few
-// ulps of the CPU's double one. Per weight, 1e-5 would fail at every such flip.
+// position by a few float ulps, about 1e-7 of the radius. The Kahan sums leave the normalisation
+// within a few ulps of the CPU's double one. Per weight, 1e-5 would fail at every flip below.
 const double kBuildTolerance = 1e-5;
+// Supersamples per side of an edge pixel, as BokehKernel.cpp's and zdefocus_traced.slang's
+// kEdgeSamples. A supersample within those ulps of an edge or a ring falls on the other side, which
+// moves 1 / kEdgeSamples^2 of its pixel's weight, and the normalisation moves the same again over
+// the rest. That is a share of the kernel's total set by its heaviest weight, not by the slice's
+// radius: a far kernel of a 15 pixel slice can draw only 6 x 5 pixels, where one flip is 8e-5.
+const int kEdgeSamples = 16;
 
 struct BuildCell {
     Query query;
@@ -604,6 +608,7 @@ checkSlot(const BokehKernel& cpu,
     const int uy = std::max(hy, cpu.haloY());
     double diff = 0.;
     double total = 0.;
+    double heaviest = 0.;
     for (int dy = -uy; dy <= uy; ++dy) {
         for (int dx = -ux; dx <= ux; ++dx) {
             const bool inside = (std::abs(dx) <= hx) && (std::abs(dy) <= hy);
@@ -614,16 +619,18 @@ checkSlot(const BokehKernel& cpu,
             }
             diff += std::abs(g - c);
             total += std::abs(c);
+            heaviest = std::max(heaviest, std::abs(c));
         }
     }
     const double relative = total > 0. ? diff / total : diff;
-    if (bad || !(relative <= kBuildTolerance)) {
-        ADD_FAILURE() << where << ": L1 difference " << relative << " of the kernel's total, " << bad << " weights not finite, halo " << hx << " x " << hy;
+    const double flip = total > 0. ? 2. * heaviest / total / (kEdgeSamples * kEdgeSamples) : 0.;
+    if (bad || !(relative <= kBuildTolerance + flip)) {
+        ADD_FAILURE() << where << ": L1 difference " << relative << " of the kernel's total, bound " << kBuildTolerance + flip << ", " << bad << " weights not finite, halo " << hx << " x " << hy;
 
         return 1;
     }
     const LensCellCentre centre = lensCellCentre(cpu.runs(), capX, capY);
-    const double centreTolerance = 2. * kBuildTolerance * (1 + std::max(ux, uy));
+    const double centreTolerance = (2. * kBuildTolerance + flip) * (1 + std::max(ux, uy));
     const int lohi[4] = { centre.loX, centre.hiX, centre.loY, centre.hiY };
     bool bounds = true;
     for (int i = 0; i < 4; ++i) {
@@ -894,7 +901,7 @@ checkAgainstCpu(const LensTable& table,
 // expectMesh, some of the kernels must be spot mesh splats.
 void
 checkBuild(const LensTable& table,
-           const BuildSlice& slice,
+           const BuildSlice& given,
            const std::vector<BuildCell>& cells,
            int groups,
            const char* name,
@@ -908,6 +915,16 @@ checkBuild(const LensTable& table,
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
         return;
+    }
+    // BokehTracedParams' INT_MAX caps are no render's: a render caps at tracedExtent(), at most
+    // its lens-less one. At INT_MAX the slot header's float bounds cannot hold lensCellCentre()'s
+    // -capX - minX, and capX - maxX overflows.
+    BuildSlice slice = given;
+    if (slice.traced.maxHaloX == std::numeric_limits<int>::max()) {
+        slice.traced.maxHaloX = BokehKernel::tracedExtent(slice.radiusX, std::numeric_limits<double>::infinity(), 1.);
+    }
+    if (slice.traced.maxHaloY == std::numeric_limits<int>::max()) {
+        slice.traced.maxHaloY = BokehKernel::tracedExtent(slice.radiusY, std::numeric_limits<double>::infinity(), 1.);
     }
     ASSERT_EQ(cells.size() % (size_t)groups, 0u);
     const size_t perGroup = cells.size() / (size_t)groups;

@@ -567,3 +567,43 @@ TEST(SparseTileField, FaceTilesFollowTheVelocityLattice)
     EXPECT_GE(coarse.velocityTopology().slotOf({ 1, 0, 0 }), 0);
     EXPECT_TRUE(coarse.setVelocityValue(0, kSparseTileDim, 0, 0, 1.f));
 }
+
+TEST(SparseTileField, ScalarOnlyFieldHoldsNoVelocity)
+{
+    SparseTileField field(1., { 0., 0., 0. }, 1., SparseTileField::Lattices::eScalarOnly);
+    EXPECT_FALSE(field.hasVelocityLattice());
+    const int density = field.addScalarField("density", 0.f);
+    const int colour = field.addVectorField("colour", { 0.f, 0.f, 0.f });
+    field.setVelocityBackground({ -1.f, -2.f, -3.f });
+    const std::vector<SparseTileCoord> tiles = tileBlock(0, 1);
+    field.setActiveTiles(tiles);
+    field.addTiles({ { 2, 0, 0 } });
+
+    const std::size_t tileCount = tiles.size() + 1;
+    ASSERT_EQ(field.tileCount(), tileCount);
+    EXPECT_EQ(field.velocityTileCount(), 0u);
+    EXPECT_TRUE(field.velocityTopology().empty());
+    EXPECT_TRUE(field.velocityCoreTiles().empty());
+    EXPECT_TRUE(field.velocityPreviousSlots().empty());
+
+    const std::size_t dataBytes = tileCount * kSparseTileVoxels * (1 + 3) * sizeof(float);
+    const std::size_t tableBytes = tileCount * (sizeof(SparseTileCoord) + kSparseTileNeighbourCount * sizeof(std::int32_t));
+    EXPECT_EQ(field.byteSize(), dataBytes + tableBytes);
+
+    EXPECT_FALSE(field.setVelocityValue(0, 3, 3, 3, 1.f));
+    EXPECT_EQ(field.velocityValue(1, 3, 3, 3), -2.f);
+    const SparseTileVec3f sampled = field.sampleVelocity({ 4., 4., 4. });
+    EXPECT_EQ(sampled[0], -1.f);
+    EXPECT_EQ(sampled[1], -2.f);
+    EXPECT_EQ(sampled[2], -3.f);
+
+    EXPECT_TRUE(field.setScalarValue(density, 3, 3, 3, 0.5f));
+    EXPECT_TRUE(field.setVectorValue(colour, 20, 3, 3, { 1.f, 2.f, 3.f }));
+    EXPECT_EQ(field.scalarValue(density, 3, 3, 3), 0.5f);
+    EXPECT_EQ(field.vectorValue(colour, 20, 3, 3)[2], 3.f);
+
+    SparseTileField both(1., { 0., 0., 0. });
+    EXPECT_TRUE(both.hasVelocityLattice());
+    both.setActiveTiles(tiles);
+    EXPECT_GT(both.velocityTileCount(), 0u);
+}

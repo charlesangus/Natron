@@ -40,9 +40,10 @@ VolumeSharpen::apply(GeoDetailBuilder& builder,
                      const VolumeSharpenParams& params,
                      const GeoDetail* mask,
                      VDBNotes* notes,
-                     std::string* error)
+                     std::string* error,
+                     const VolumeFilterExec& exec)
 {
-    return volumeFilterApply(builder, params.filter, &params, mask, notes, error);
+    return volumeFilterApply(builder, params.filter, &params, mask, notes, error, exec);
 }
 
 VolumeSharpen::VolumeSharpen(NodePtr node)
@@ -97,6 +98,7 @@ VolumeSharpen::initializeKnobs()
         _threshold = knob;
     }
     _filter.createMask(this, page);
+    _filter.createUseGpu(this, page);
     _filter.updateVisibility();
 }
 
@@ -141,10 +143,17 @@ VolumeSharpen::renderGeometry(const GeoRenderActionArgs& args,
 {
     const VolumeSharpenParams params = readParams(args.time, args.view);
     const GeoDetailConstPtr mask = args.getInputDetail(1);
+    const VolumeFilterUseGpuEnum useGpu = _filter.readUseGpu();
     VDBNotes notes;
     const StatusEnum status = renderGeometryFromInput(args, 0, [&](GeoDetailBuilder& detail, std::string* error) {
         try {
-            return apply(detail, params, mask.get(), &notes, error) ? eStatusOK : eStatusFailed;
+            VolumeFilterExec exec;
+            exec.aborted = [this] { return aborted(); };
+            const VolumeFilterGpu held = volumeFilterChooseGpu(useGpu, detail.detail(), params.filter, &params, exec.aborted, &notes);
+            exec.runtime = held.runtime;
+            exec.useGpu = useGpu;
+
+            return apply(detail, params, mask.get(), &notes, error, exec) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             if (error) {
                 *error = e.what();

@@ -29,3 +29,4 @@ Grids of float or double numbers, and of float or double vectors, are blurred. S
 - **Invert Alpha Mask** blurs where the mask is low instead of where it is high. Off by default.
 - **Min Mask Cutoff** is the mask value at or below which voxels keep the input's values. 0 by default.
 - **Max Mask Cutoff** is the mask value at or above which voxels take the blurred values fully; values between the cutoffs blend smoothly. It must be above Min Mask Cutoff, or the node shows an error. 1 by default.
+- **Use Gpu** says where to filter. **Auto** uses the GPU for grids of 65536 active voxels or more, **On** always uses it when there is one and warns when there is none, **Off** never does. A grid the GPU cannot hold, or fails on, is filtered on the CPU with a note. Default Auto.

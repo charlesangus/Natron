@@ -44,6 +44,8 @@ OPENVDB_USE_VERSION_NAMESPACE
 namespace OPENVDB_VERSION_NAME {
     namespace math {
         class Transform;
+        template <typename T>
+        class Vec3;
     }
 }
 }
@@ -114,11 +116,46 @@ bool sparseTileImportTiles(SparseTileField& field,
  * @brief Reads a Vec3f staggered grid into the velocity lattice, whose tiles are those the scalar
  * active set implies; it never changes the active set. A grid on the lattice writes only the
  * voxels it has leaves for. Any other grid is sampled at every face of every velocity tile,
- * reading its background wherever it has no value there.
+ * reading its background wherever it has no value there. Fails for a field without the velocity
+ * lattice.
  **/
 bool sparseTileImportVelocity(SparseTileField& field,
                               const GeoVDBGridBaseConstPtr& grid,
                               std::string* error);
+
+// Active values in index space. A Float, Double, Vec3f or Vec3d grid is read as if its index space
+// were the field's, whatever its transform: grid voxel (i, j, k) is field voxel (i, j, k). Only
+// active values are read, voxels and active tiles alike, so an inactive voxel reads as the field's
+// background whatever it holds. Values round to float. Both fail with @p error set for a null grid
+// or another value type.
+
+/**
+ * @brief A grid value as the field holds it: one float for a scalar, three for a vector, rounded to
+ * float. Shared by the import and by writers back into a grid, so both round alike.
+ **/
+void sparseTileValueToFloats(float v,
+                             float* out);
+void sparseTileValueToFloats(double v,
+                             float* out);
+void sparseTileValueToFloats(const openvdb::math::Vec3<float>& v,
+                             float* out);
+void sparseTileValueToFloats(const openvdb::math::Vec3<double>& v,
+                             float* out);
+
+/** @brief Appends, sorted and unique, the tiles that hold the grid's active values. */
+bool sparseTileActiveIndexTiles(const GeoVDBGridBaseConstPtr& grid,
+                                std::vector<SparseTileCoord>& tiles,
+                                std::string* error);
+
+/**
+ * @brief Writes the grid's active values into a scalar field (Float, Double) or vector field (Vec3f,
+ * Vec3d), leaving the active set as it is: values in tiles the field does not hold are dropped, and
+ * voxels the grid has no active value for keep theirs. Also fails for an out of range field index.
+ **/
+bool sparseTileImportActiveIndexValues(SparseTileField& field,
+                                       int fieldIndex,
+                                       const GeoVDBGridBaseConstPtr& grid,
+                                       std::string* error);
 
 // Export. One grid per field on the field's lattice, never null.
 
@@ -134,8 +171,8 @@ GeoVDBGridBaseConstPtr sparseTileExportVelocity(const SparseTileField& field);
 
 /**
  * @brief Reads every field of @p field that @p detail has a VDB primitive named after: scalar
- * and vector fields by their own names, velocity by @p velocityName. The first primitive of a
- * name wins; fields with no primitive are left alone.
+ * and vector fields by their own names, velocity by @p velocityName when the field has the velocity
+ * lattice. The first primitive of a name wins; fields with no primitive are left alone.
  **/
 bool sparseTileImportFromDetail(SparseTileField& field,
                                 const GeoDetail& detail,
@@ -143,8 +180,8 @@ bool sparseTileImportFromDetail(SparseTileField& field,
                                 const std::string& velocityName = kSparseTileVelocityGridName);
 
 /**
- * @brief Appends one VDB primitive per scalar field, then per vector field, then the velocity,
- * named after them; returns their offsets in that order.
+ * @brief Appends one VDB primitive per scalar field, then per vector field, then the velocity when
+ * the field has the velocity lattice, named after them; returns their offsets in that order.
  **/
 std::vector<GeoOffset> sparseTileExportToDetail(const SparseTileField& field,
                                                 GeoDetailBuilder& builder,

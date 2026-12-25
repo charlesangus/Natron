@@ -223,3 +223,19 @@ TEST(SparseTileVDBTest, CoarserVelocityGridIsSampledAtEveryFace)
         EXPECT_NEAR(field.velocityValue(a, -2, -2, -2), float(a + 1), 1e-5);
     }
 }
+
+TEST(SparseTileVDBTest, ScalarOnlyFieldRefusesVelocity)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3fGrid::Ptr vel = openvdb::Vec3fGrid::create(openvdb::Vec3f(0.f, 0.f, 0.f));
+    vel->setTransform(openvdb::math::Transform::createLinearTransform(kVoxel));
+    vel->tree().setValueOn(openvdb::Coord(1, 1, 1), openvdb::Vec3f(1.f, 2.f, 3.f));
+
+    SparseTileField field(kVoxel, { 0., 0., 0. }, 1., SparseTileField::Lattices::eScalarOnly);
+    field.addScalarField("density", 0.f);
+    field.setActiveTiles({ { 0, 0, 0 } });
+    std::string error;
+    EXPECT_FALSE(sparseTileImportVelocity(field, vel, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(field.velocityTileCount(), 0u);
+}

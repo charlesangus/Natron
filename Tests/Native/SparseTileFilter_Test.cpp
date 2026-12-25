@@ -451,6 +451,43 @@ TEST(SparseTileFilter, ReachCoversEveryIteration)
     EXPECT_EQ(reach[2], 3);
 }
 
+TEST(SparseTileFilter, CpuBlurStopsWhenAborted)
+{
+    const float background = 0.25f;
+    SparseTileBlurSettings s;
+    s.kernel = SparseTileFilterKernel::eGaussian;
+    s.radius = { 3., 2.5, 2. };
+    s.iterations = 2;
+
+    SparseTileField reference = seamField(background);
+    ASSERT_TRUE(sparseTileBlur(reference, false, reference.scalarData(0), 1, &background, s));
+
+    int calls = 0;
+    SparseTileField polled = seamField(background);
+    ASSERT_TRUE(sparseTileBlur(polled, false, polled.scalarData(0), 1, &background, s, [&] {
+        ++calls;
+
+        return false;
+    }));
+    EXPECT_GT(calls, 1);
+    EXPECT_EQ(worstAbsolute(denseOf(polled, 0), denseOf(reference, 0)), 0.);
+
+    SparseTileField upFront = seamField(background);
+    EXPECT_FALSE(sparseTileBlur(upFront, false, upFront.scalarData(0), 1, &background, s, [] { return true; }));
+
+    int later = 0;
+    SparseTileField midway = seamField(background);
+    EXPECT_FALSE(sparseTileBlur(midway, false, midway.scalarData(0), 1, &background, s, [&] { return ++later > 1; }));
+
+    SparseTileSharpenSettings sharpen;
+    sharpen.blur = s;
+    SparseTileField sharpened = seamField(background);
+    EXPECT_FALSE(sparseTileSharpen(sharpened, false, sharpened.scalarData(0), 1, &background, sharpen, [] { return true; }));
+    int sharpenLater = 0;
+    SparseTileField sharpenedMidway = seamField(background);
+    EXPECT_FALSE(sparseTileSharpen(sharpenedMidway, false, sharpenedMidway.scalarData(0), 1, &background, sharpen, [&] { return ++sharpenLater > 1; }));
+}
+
 TEST(SparseTileFilter, GpuMatchesCpu)
 {
 #ifdef NATRON_HAVE_GPU

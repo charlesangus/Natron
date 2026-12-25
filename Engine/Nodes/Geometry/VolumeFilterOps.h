@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <functional>
+#include <memory>
 #include <string>
 
 #include "Engine/Geo/Sparse/SparseTileFilter.h"
@@ -41,12 +44,23 @@
 #define kVolumeFilterParamIterations "iterations"
 #define kVolumeFilterParamAmount "amount"
 #define kVolumeFilterParamThreshold "threshold"
+#define kVolumeFilterParamUseGpu "useGpu"
+
+namespace gpu {
+class GpuRuntime;
+}
 
 NATRON_NAMESPACE_ENTER
 
 enum VolumeFilterRadiusUnitsEnum {
     eVolumeFilterRadiusUnitsVoxels = 0,
     eVolumeFilterRadiusUnitsWorld,
+};
+
+enum VolumeFilterUseGpuEnum {
+    eVolumeFilterUseGpuAuto = 0,
+    eVolumeFilterUseGpuOn,
+    eVolumeFilterUseGpuOff,
 };
 
 /** @brief What VolumeBlur and VolumeSharpen share: the grids, the blur and the alpha mask. */
@@ -71,6 +85,46 @@ struct VolumeSharpenParams {
     double threshold = 0.;
 };
 
+/** @brief How volumeFilterApply runs. */
+struct VolumeFilterExec {
+    // Asked on the calling thread only, between grids and while one filters; true stops the work.
+    std::function<bool()> aborted;
+    // Null filters every grid on the CPU. The caller keeps it alive and its device from being
+    // recreated for the whole call.
+    gpu::GpuRuntime* runtime = nullptr;
+    // Which grids go to the runtime, by volumeFilterGridWantsGpu().
+    VolumeFilterUseGpuEnum useGpu = eVolumeFilterUseGpuAuto;
+};
+
+/**
+ * @brief Whether a grid of @p activeVoxels goes to the GPU, when there is one, under @p mode: never
+ * Off, always On, and Auto from kGpuRegionMinPixels active voxels.
+ **/
+bool volumeFilterGridWantsGpu(VolumeFilterUseGpuEnum mode,
+                              std::size_t activeVoxels);
+
+/** @brief A runtime held for one cook of a volume filter node. */
+struct VolumeFilterGpu {
+    // Null when the grids filter on the CPU.
+    gpu::GpuRuntime* runtime = nullptr;
+    // Keeps the runtime from being recreated while it is alive.
+    std::shared_ptr<void> hold;
+};
+
+/**
+ * @brief Picks where the grids that @p params selects in @p detail filter under @p mode, holding a
+ * runtime when one of them wants the GPU (volumeFilterGridWantsGpu()) and one is available, and
+ * none when the settings filter nothing (see volumeFilterApply(); @p sharpen null for a blur). With
+ * mode On and no usable GPU, a warning goes to @p notes. @p aborted (may be empty) stops a wait for
+ * the GPU to start.
+ **/
+VolumeFilterGpu volumeFilterChooseGpu(VolumeFilterUseGpuEnum mode,
+                                      const GeoDetail& detail,
+                                      const VolumeFilterParams& params,
+                                      const VolumeSharpenParams* sharpen,
+                                      const std::function<bool()>& aborted,
+                                      VDBNotes* notes);
+
 /**
  * @brief Blurs, or with @p sharpen set sharpens, each float, double, Vec3f or Vec3d grid that
  * params.group selects in @p builder, each a new grid under the same name with the metadata,
@@ -79,14 +133,18 @@ struct VolumeSharpenParams {
  * the voxels it carries values into. A zero radius, zero iterations or, sharpening, a zero amount
  * leaves every grid as it is. SDFs, other value types and grids with no active voxels are left as
  * they are, the first two with a note in @p notes (may be null). False with @p error set for bad
- * settings or an empty mask range.
+ * settings or an empty mask range, and with @p error "aborted" when exec.aborted stops it. A
+ * failure or an abort replaces no grid. With exec.runtime, each grid that
+ * volumeFilterGridWantsGpu() picks under exec.useGpu filters on the GPU; a grid the GPU
+ * fails on, for lack of memory or otherwise, filters on the CPU instead, with a note.
  **/
 bool volumeFilterApply(GeoDetailBuilder& builder,
                        const VolumeFilterParams& params,
                        const VolumeSharpenParams* sharpen,
                        const GeoDetail* mask,
                        VDBNotes* notes,
-                       std::string* error);
+                       std::string* error,
+                       const VolumeFilterExec& exec = VolumeFilterExec());
 
 std::string volumeFilterTr(const char* text);
 
@@ -102,6 +160,7 @@ struct VolumeFilterKnobs {
     KnobBoolWPtr invertAlphaMask;
     KnobDoubleWPtr minMaskCutoff;
     KnobDoubleWPtr maxMaskCutoff;
+    KnobChoiceWPtr useGpu;
 
     void createFilter(KnobHolder* holder,
                       const KnobPagePtr& page,
@@ -111,6 +170,11 @@ struct VolumeFilterKnobs {
 
     void createMask(KnobHolder* holder,
                     const KnobPagePtr& page);
+
+    void createUseGpu(KnobHolder* holder,
+                      const KnobPagePtr& page);
+
+    VolumeFilterUseGpuEnum readUseGpu() const;
 
     void updateVisibility() const;
 

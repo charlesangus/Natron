@@ -68,6 +68,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/KernelCompletion.h"
+#include "Gui/KernelSignaturePopup.h"
 #include "Gui/KernelSyntaxHighlighter.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobWidgetDnD.h"
@@ -254,6 +255,27 @@ completionKindTag(KernelCompletionKind kind)
     return QString();
 }
 
+std::string
+kernelAttributeClassName(KernelAttributeClass c)
+{
+    switch (c) {
+    case KernelAttributeClass::ePoint:
+        return "point";
+    case KernelAttributeClass::ePrimitive:
+        return "primitive";
+    case KernelAttributeClass::eVertex:
+        return "vertex";
+    case KernelAttributeClass::eDetail:
+        return "detail";
+    case KernelAttributeClass::eGrid:
+        return "grid";
+    case KernelAttributeClass::eVariable:
+        return "variable";
+    }
+
+    return std::string();
+}
+
 QString
 leadingWhitespace(const QString& s)
 {
@@ -293,6 +315,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _completionExplicit(false)
     , _completionBegin(0)
     , _completionEnd(0)
+    , _signaturePopup(0)
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -331,6 +354,19 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     };
     QObject::connect(verticalScrollBar(), &QScrollBar::valueChanged, this, followAnchor);
     QObject::connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, followAnchor);
+    _signaturePopup = new KernelSignaturePopup(this);
+    const auto followSignature = [this]() {
+        if (!_signaturePopup->isVisible()) {
+            return;
+        }
+        if (viewport()->rect().contains(cursorRect(_signatureAnchor).topLeft())) {
+            placeSignaturePopup();
+        } else {
+            hideSignatureHelp();
+        }
+    };
+    QObject::connect(verticalScrollBar(), &QScrollBar::valueChanged, this, followSignature);
+    QObject::connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, followSignature);
     QObject::connect(_completionPopup, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item, int) {
         _completionPopup->setCurrentItem(item);
         acceptCompletion();
@@ -369,6 +405,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
         if (!_findPattern.isEmpty()) {
             Q_EMIT findStateChanged();
         }
+        refreshSignatureHelp(eSignatureFollow);
     });
     QObject::connect(this, &QPlainTextEdit::textChanged, this, [this]() {
         if (!_findPattern.isEmpty()) {
@@ -412,6 +449,7 @@ KernelCodeEdit::setSharedFontSize(int size)
 void
 KernelCodeEdit::zoomFont(int step)
 {
+    hideSignatureHelp();
     setSharedFontSize(qBound(kMinFontSize, font().pointSize() + step, kMaxFontSize));
 }
 
@@ -626,7 +664,12 @@ KernelCodeEdit::event(QEvent* e)
                     || key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter
                     || key->key() == Qt::Key_Up || key->key() == Qt::Key_Down
                     || key->key() == Qt::Key_PageUp || key->key() == Qt::Key_PageDown));
-        if (completionKey || isFindKey(key)) {
+        const bool signatureKey = (modCASIsControlShift(key) && key->key() == Qt::Key_Space)
+            || (_signaturePopup->isVisible() && !_completionPopup->isVisible()
+                && (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier
+                && (key->key() == Qt::Key_Escape
+                    || ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) && _signaturePopup->overloadCount() > 1)));
+        if (completionKey || signatureKey || isFindKey(key)) {
             e->accept();
 
             return true;
@@ -640,9 +683,10 @@ bool
 KernelCodeEdit::eventFilter(QObject* watched,
                             QEvent* e)
 {
-    // The popup is its own top-level window, so moving the editor's window leaves it behind.
-    if (watched == window() && _completionPopup->isVisible() && (e->type() == QEvent::Move || e->type() == QEvent::Resize)) {
+    // The popups are their own top-level windows, so moving the editor's window leaves them behind.
+    if (watched == window() && (e->type() == QEvent::Move || e->type() == QEvent::Resize)) {
         hideCompletion();
+        hideSignatureHelp();
     }
 
     return LineNumberedPlainTextEdit::eventFilter(watched, e);
@@ -915,6 +959,7 @@ KernelCodeEdit::setReadOnlyNatron(bool ro)
         }
         if (ro) {
             hideCompletion();
+            hideSignatureHelp();
             _diagnosisTimer->stop();
             ++_diagnosisGeneration;
             _hasDiagnosedText = false;
@@ -1068,8 +1113,162 @@ KernelCodeEdit::viewportEvent(QEvent* e)
             return true;
         }
     }
+    if (e->type() == QEvent::ToolTip) {
+        QHelpEvent* help = static_cast<QHelpEvent*>(e);
+        QRect wordRect;
+        const QString tip = hoverDocumentation(help->pos(), &wordRect);
+        if (tip.isEmpty()) {
+            QToolTip::hideText();
+            e->ignore();
+        } else {
+            QToolTip::showText(help->globalPos(), tip, viewport(), wordRect);
+        }
+
+        return true;
+    }
 
     return LineNumberedPlainTextEdit::viewportEvent(e);
+}
+
+QString
+KernelCodeEdit::hoverDocumentation(const QPoint& pos,
+                                   QRect* wordRect)
+{
+    // cursorForPosition gives the nearest gap between characters; the character hovered is the one
+    // whose box holds pos.
+    const QTextCursor nearest = cursorForPosition(pos);
+    int hit = nearest.position();
+    if (cursorRect(nearest).left() > pos.x()) {
+        --hit;
+    }
+    const int last = document()->characterCount() - 1;
+    if (hit < 0 || hit >= last) {
+        return QString();
+    }
+    QTextCursor left(document());
+    left.setPosition(hit);
+    QTextCursor right(document());
+    right.setPosition(hit + 1);
+    const QRect leftRect = cursorRect(left);
+    if (right.block() != left.block() || pos.x() < leftRect.left() || pos.x() >= cursorRect(right).left()
+        || pos.y() < leftRect.top() || pos.y() > leftRect.bottom()) {
+        return QString();
+    }
+
+    // The last cook's tables are what the completion list reads too; while it is open it keeps them.
+    if (!_completionPopup->isVisible()) {
+        refreshCompletionSources();
+    }
+    const KernelCompletionSources& sources = *_completionSources;
+    const QString text = toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    const std::string source(utf8.constData(), std::size_t(utf8.size()));
+    const KernelHoverTarget target = hoverTarget(source, std::size_t(text.left(hit).toUtf8().size()), sources);
+    if (target.kind == KernelHoverKind::eNone) {
+        return QString();
+    }
+    const KernelCatalogue& catalogue = KernelCatalogue::instance();
+    const QString word = QString::fromStdString(target.word).toHtmlEscaped();
+    const auto html = [](const std::string& s) {
+        return QString::fromStdString(s).toHtmlEscaped();
+    };
+    const QString pre = QString::fromUtf8("<p style=\"margin:0; white-space:pre\">");
+    const QString para = QString::fromUtf8("<p style=\"margin:0\">");
+    const QString end = QString::fromUtf8("</p>");
+    QString tip;
+
+    switch (target.kind) {
+    case KernelHoverKind::eNone:
+        break;
+    case KernelHoverKind::eFunction: {
+        const KernelCatalogueFunction* function = catalogue.function(target.word);
+        const std::vector<const KernelCatalogueOverload*> overloads = catalogue.overloadsFor(target.word, _kernelContext);
+        if (!function || overloads.empty()) {
+            break;
+        }
+        tip = pre + KernelSignaturePopup::signatureHtml(*function, *overloads.front(), -1) + end;
+        if (!function->summary.empty()) {
+            tip += para + html(function->summary) + end;
+        }
+        tip += para + QString::fromUtf8("<i>") + tr("see Help for all overloads").toHtmlEscaped() + QString::fromUtf8("</i>") + end;
+        break;
+    }
+    case KernelHoverKind::eVariable: {
+        for (const KernelInputAttribute& a : sources.input0) {
+            if (a.attributeClass == KernelAttributeClass::eVariable && a.name == target.word) {
+                tip = pre + html(kernelTypeName(a.type)) + QLatin1Char(' ') + word + end
+                    + para + tr("Variable carried by the input").toHtmlEscaped() + end;
+                break;
+            }
+        }
+        if (!tip.isEmpty()) {
+            break;
+        }
+        for (const KernelCatalogueVariable& v : catalogue.variablesFor(_kernelContext)) {
+            if (v.name == target.word) {
+                tip = pre + html(kernelTypeName(v.type)) + QLatin1Char(' ') + word + end;
+                if (!v.description.empty()) {
+                    tip += para + html(v.description) + end;
+                }
+                break;
+            }
+        }
+        break;
+    }
+    case KernelHoverKind::eAttribute: {
+        const bool secondInput = target.prefix.find("opinput1_") != std::string::npos;
+        const std::vector<KernelInputAttribute>& input = secondInput ? sources.input1 : sources.input0;
+        const QString name = html(target.prefix) + word;
+        for (const KernelInputAttribute& a : input) {
+            if (a.name == target.word) {
+                tip = pre + name + end + para
+                    + tr("%1, %2 attribute of input %3")
+                          .arg(QString::fromStdString(kernelTypeName(a.type)))
+                          .arg(QString::fromStdString(kernelAttributeClassName(a.attributeClass)))
+                          .arg(secondInput ? 1 : 0)
+                          .toHtmlEscaped()
+                    + end;
+                break;
+            }
+        }
+        for (const KernelCatalogueAttribute& a : catalogue.attributes()) {
+            if (a.name == target.word) {
+                if (tip.isEmpty()) {
+                    tip = pre + name + end + para + tr("%1, standard attribute").arg(QString::fromStdString(kernelTypeName(a.type))).toHtmlEscaped() + end;
+                }
+                if (!a.description.empty()) {
+                    tip += para + html(a.description) + end;
+                }
+                break;
+            }
+        }
+        break;
+    }
+    case KernelHoverKind::eKeyword:
+    case KernelHoverKind::eType: {
+        const std::vector<KernelCatalogueWord>& words = target.kind == KernelHoverKind::eKeyword ? catalogue.keywords() : catalogue.types();
+        for (const KernelCatalogueWord& w : words) {
+            if (w.name == target.word) {
+                tip = para + QString::fromUtf8("<b>") + word + QString::fromUtf8("</b>");
+                if (!w.description.empty()) {
+                    tip += QString::fromUtf8(": ") + html(w.description);
+                }
+                tip += end;
+                break;
+            }
+        }
+        break;
+    }
+    }
+    if (!tip.isEmpty() && wordRect) {
+        QTextCursor begin(document());
+        begin.setPosition(QString::fromUtf8(utf8.constData(), int(target.begin)).size());
+        QTextCursor finish(document());
+        finish.setPosition(QString::fromUtf8(utf8.constData(), int(target.end)).size());
+        *wordRect = cursorRect(begin).united(cursorRect(finish));
+    }
+
+    return tip;
 }
 
 void
@@ -1092,6 +1291,7 @@ KernelCodeEdit::setCodeText(const QString& text)
         return;
     }
     hideCompletion();
+    hideSignatureHelp();
     QTextCursor cursor = textCursor();
     const int selectionStart = cursor.selectionStart();
     const int selectionEnd = cursor.selectionEnd();
@@ -1302,7 +1502,7 @@ void
 KernelCodeEdit::keyPressEvent(QKeyEvent* e)
 {
     _dnd->keyPress(e);
-    if (handleCompletionKey(e)) {
+    if (handleCompletionKey(e) || handleSignatureKey(e)) {
         e->accept();
 
         return;
@@ -1310,6 +1510,9 @@ KernelCodeEdit::keyPressEvent(QKeyEvent* e)
     const bool wasShown = _completionPopup->isVisible();
     handleEditorKey(e);
     updateCompletionAfterKey(e, wasShown);
+    const bool typedParen = e->text() == QString::fromUtf8("(")
+        && (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier;
+    refreshSignatureHelp(typedParen ? eSignatureTypedParen : eSignatureFollow);
 }
 
 bool
@@ -1526,6 +1729,9 @@ KernelCodeEdit::acceptCompletion()
     cursor.endEditBlock();
     setTextCursor(cursor);
     ensureCursorVisible();
+    if (insert.endsWith(QLatin1Char('('))) {
+        refreshSignatureHelp(eSignatureTypedParen);
+    }
 }
 
 void
@@ -1537,10 +1743,166 @@ KernelCodeEdit::hideCompletion()
     _completionExplicit = false;
 }
 
+bool
+KernelCodeEdit::handleSignatureKey(QKeyEvent* e)
+{
+    if (modCASIsControlShift(e) && e->key() == Qt::Key_Space) {
+        refreshSignatureHelp(eSignatureExplicit);
+
+        return true;
+    }
+    if (!_signaturePopup->isVisible() || _completionPopup->isVisible()
+        || (e->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier) {
+        return false;
+    }
+    if (e->key() == Qt::Key_Escape) {
+        hideSignatureHelp();
+
+        return true;
+    }
+    if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) && _signaturePopup->overloadCount() > 1) {
+        _signaturePopup->cycle(e->key() == Qt::Key_Up ? -1 : 1);
+        placeSignaturePopup();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
+{
+    if (!_signaturePopup) {
+        return;
+    }
+    const bool wasShown = _signaturePopup->isVisible();
+    if (trigger == eSignatureFollow && !wasShown) {
+        return;
+    }
+    if (isReadOnly() || textCursor().hasSelection()) {
+        hideSignatureHelp();
+
+        return;
+    }
+    const QString text = toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    const std::string source(utf8.constData(), std::size_t(utf8.size()));
+    const int cursor = qBound(0, textCursor().position(), text.size());
+    const std::size_t cursorByte = std::size_t(text.left(cursor).toUtf8().size());
+    const KernelCatalogue& catalogue = KernelCatalogue::instance();
+    const auto isKnown = [&](const KernelCallSite& site) {
+        return !catalogue.overloadsFor(site.name, _kernelContext).empty();
+    };
+
+    // The opening parentheses of every call around the cursor, innermost first.
+    std::vector<std::size_t> enclosing;
+    KernelCallSite shown;
+    for (KernelCallSite site = findCallSite(source, cursorByte); !site.name.empty(); site = findCallSite(source, site.openParen)) {
+        enclosing.push_back(site.openParen);
+        if (shown.name.empty() && isKnown(site)) {
+            shown = site;
+        }
+    }
+    if (trigger == eSignatureTypedParen && (shown.name.empty() || enclosing.front() != shown.openParen || shown.openParen + 1 != cursorByte)) {
+        // A grouping parenthesis or an unknown call opens nothing, but an open popup follows it.
+        if (!wasShown) {
+            return;
+        }
+        trigger = eSignatureFollow;
+    }
+    if (shown.name.empty()) {
+        hideSignatureHelp();
+
+        return;
+    }
+    if (trigger == eSignatureFollow) {
+        // Moving into a call nested in the one shown, or back out to one around it, keeps the
+        // popup; any other call is one the cursor left for.
+        const int anchor = _signatureAnchor.isNull() ? -1 : _signatureAnchor.position();
+        bool related = false;
+        if (anchor >= 0 && anchor < text.size() && text.at(anchor) == QLatin1Char('(')) {
+            const std::size_t anchorByte = std::size_t(text.left(anchor).toUtf8().size());
+            related = std::find(enclosing.begin(), enclosing.end(), anchorByte) != enclosing.end();
+            for (KernelCallSite outer = findCallSite(source, anchorByte); !related && !outer.name.empty();
+                 outer = findCallSite(source, outer.openParen)) {
+                related = outer.openParen == shown.openParen;
+            }
+        }
+        if (!related) {
+            hideSignatureHelp();
+
+            return;
+        }
+    }
+
+    const KernelCatalogueFunction* function = catalogue.function(shown.name);
+    const std::vector<const KernelCatalogueOverload*> valid = catalogue.overloadsFor(shown.name, _kernelContext);
+    std::vector<const KernelCatalogueOverload*> ranked;
+    if (function) {
+        for (const KernelCatalogueOverload* o : rankOverloads(*function, shown.argCount)) {
+            if (std::find(valid.begin(), valid.end(), o) != valid.end()) {
+                ranked.push_back(o);
+            }
+        }
+    }
+    if (ranked.empty()) {
+        hideSignatureHelp();
+
+        return;
+    }
+    if (!wasShown) {
+        _signaturePopup->reset();
+    }
+    _signatureAnchor = QTextCursor(document());
+    _signatureAnchor.setPosition(QString::fromUtf8(utf8.constData(), int(shown.openParen)).size());
+    _signaturePopup->setCall(*function, ranked, shown.argIndex);
+    placeSignaturePopup();
+    if (!wasShown) {
+        window()->installEventFilter(this);
+        _signaturePopup->show();
+        _signaturePopup->raise();
+    }
+}
+
+void
+KernelCodeEdit::hideSignatureHelp()
+{
+    if (!_signaturePopup) {
+        return;
+    }
+    if (_signaturePopup->isVisible()) {
+        _signaturePopup->hide();
+    }
+    _signaturePopup->reset();
+}
+
+void
+KernelCodeEdit::placeSignaturePopup()
+{
+    const QRect rect = cursorRect(_signatureAnchor);
+    const QSize size = _signaturePopup->size();
+    const QPoint top = viewport()->mapToGlobal(rect.topLeft());
+    QPoint pos(top.x(), top.y() - size.height());
+    QScreen* screen = QGuiApplication::screenAt(top);
+    if (!screen) {
+        screen = this->screen();
+    }
+    if (screen) {
+        const QRect area = screen->availableGeometry();
+        if (pos.y() < area.top()) {
+            pos.setY(viewport()->mapToGlobal(rect.bottomLeft()).y());
+        }
+        pos.setX(qBound(area.left(), pos.x(), qMax(area.left(), area.right() - size.width())));
+    }
+    _signaturePopup->move(pos);
+}
+
 void
 KernelCodeEdit::hideEvent(QHideEvent* e)
 {
     hideCompletion();
+    hideSignatureHelp();
     LineNumberedPlainTextEdit::hideEvent(e);
 }
 
@@ -1632,6 +1994,7 @@ KernelCodeEdit::focusOutEvent(QFocusEvent* e)
 {
     _dnd->focusOut();
     hideCompletion();
+    hideSignatureHelp();
     commitIfChanged();
     QPlainTextEdit::focusOutEvent(e);
 }

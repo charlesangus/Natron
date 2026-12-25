@@ -166,8 +166,10 @@ fluid2DEstimateMemoryBytes(int width,
     const std::size_t stateFloats = 4 * cells + cellCount(width + 1, height) + cellCount(width, height + 1);
     const std::size_t levelFloats = kLevelFloatsPerCell * cells * (1 + kCoarseLevelsCellRatio);
     const std::size_t finestFloats = (kFinestFloatsPerCell + kFinestOtherPerCell) * cells;
+    // Each step works on a copy of the state and keeps the expansion's divergence beside it.
+    const std::size_t stepFloats = stateFloats + cells;
 
-    return (stateFloats + levelFloats + finestFloats) * sizeof(float);
+    return (stateFloats + stepFloats + levelFloats + finestFloats) * sizeof(float);
 }
 
 namespace {
@@ -435,8 +437,8 @@ Fluid2D::initializeKnobs()
                                     "and the Force Layer's accelerations by its square.")));
         addChoice(velocity, &_vectorUnits, kFluid2DParamVectorUnits, tr("Vector Units"),
                   tr("The unit of the Velocity image, Source Velocity Layer, Force Layer and Collider Velocity Layer, "
-                     "in full-resolution pixels of each image. The Force Layer is in pixels per frame, or per second, "
-                     "per frame. Substeps need no conversion: each substep moves its share of the frame."),
+                     "in full-resolution pixels of each image. The Force Layer is in pixels per frame per frame, or per "
+                     "second per second. Substeps need no conversion: each substep moves its share of the frame."),
                   options, (int)eFluid2DVectorUnitsPixelsPerFrame);
     }
     {
@@ -470,7 +472,7 @@ Fluid2D::initializeKnobs()
         options.push_back(option("semiLagrangian", tr("Semi-Lagrangian"), tr("The fastest and most stable way to carry the fluid along, but it smooths fine detail away.")));
         options.push_back(option("macCormack", tr("MacCormack"), tr("Keeps more detail than Semi-Lagrangian, with a limiter that stops overshoot.")));
         options.push_back(option("bfecc", tr("BFECC"), tr("Also keeps detail by correcting the error of a forward and backward pass; slightly softer than MacCormack but steadier.")));
-        addChoice(solver, &_advection, kFluid2DParamAdvection, tr("Advection"), tr("How density, temperature and velocity are carried along by the flow."), options, (int)eFluid2DAdvectionMacCormack);
+        addChoice(solver, &_advection, kFluid2DParamAdvection, tr("Advection"), tr("How density, temperature, fuel, flame and velocity are carried along by the flow."), options, (int)eFluid2DAdvectionMacCormack);
     }
     addDouble(solver, &_tolerance, kFluid2DParamTolerance, tr("Tolerance"),
               tr("How much squeezing or stretching of the fluid the pressure solve may leave behind. Smaller values keep the fluid more incompressible but need more V Cycles."),
@@ -552,8 +554,8 @@ Fluid2D::initializeKnobs()
         cacheFile->setAnimationEnabled(false);
         cacheFile->setHintToolTip(tr("The EXR sequence Bake writes the frames to and Load From Cache reads them from, "
                                      "its frame number written #### or %04d, as in smoke.####.exr. Each file holds the "
-                                     "whole simulation state of a frame, one pixel wider than the grid and two pixels more "
-                                     "than twice its height, and is not an image to view.")
+                                     "whole simulation state of a frame, one pixel wider and taller than the grid, or two "
+                                     "pixels more than twice its height once there is fuel or flame, and is not an image to view.")
                                       .toStdString());
         cache->addKnob(cacheFile);
         _cacheFile = cacheFile;
@@ -1717,6 +1719,11 @@ Fluid2D::pullInputs(int frame,
     const std::string colliderName = chosenLayer(_colliderVelocityLayer);
     const KnobDoublePtr sourceVelocityScaleKnob = _sourceVelocityScale.lock();
     const double sourceVelocityScale = sourceVelocityScaleKnob ? sourceVelocityScaleKnob->getValueAtTime(time, 0, view) : 1.;
+    auto sourceScaleOf = [&](const KnobDoubleWPtr& weak) {
+        const KnobDoublePtr knob = weak.lock();
+
+        return (float)std::max(0., knob ? knob->getValueAtTime(time, 0, view) : 1.);
+    };
     // Each substep integrates its share of the frame, so frames are the only time unit to meet.
     double perFrame = 1.;
     if (channelOf(_vectorUnits, (int)eFluid2DVectorUnitsPixelsPerFrame) == (int)eFluid2DVectorUnitsPixelsPerSecond) {
@@ -1830,11 +1837,20 @@ Fluid2D::pullInputs(int frame,
                 planes->fuel = inGrid(src, fuelChannel);
             }
             if (!sourceVelocityName.empty()) {
-                // The fluid takes on the source's motion where the source adds anything.
+                // The fluid takes on the source's motion where the source adds anything, as much as
+                // the Source Scale knobs let it add.
                 planes->sourceWeight.assign((std::size_t)width * (std::size_t)height, 0.f);
-                for (const std::vector<float>* field : { &planes->density, &planes->temperature, &planes->fuel }) {
-                    for (std::size_t k = 0; k < field->size(); ++k) {
-                        planes->sourceWeight[k] = std::max(planes->sourceWeight[k], (*field)[k]);
+                const std::pair<const std::vector<float>*, float> fields[] = {
+                    { &planes->density, sourceScaleOf(_densitySourceScale) },
+                    { &planes->temperature, sourceScaleOf(_temperatureSourceScale) },
+                    { &planes->fuel, sourceScaleOf(_fuelSourceScale) },
+                };
+                for (const std::pair<const std::vector<float>*, float>& field : fields) {
+                    if (field.second <= 0.f) {
+                        continue;
+                    }
+                    for (std::size_t k = 0; k < field.first->size(); ++k) {
+                        planes->sourceWeight[k] = std::max(planes->sourceWeight[k], field.second * (*field.first)[k]);
                     }
                 }
                 vectorsInGrid(imageOf(sourceVelocityLayer), sourceVelocityScale * perFrame, &planes->sourceVelocityX, &planes->sourceVelocityY);

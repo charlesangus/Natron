@@ -1178,6 +1178,93 @@ TEST(Fluid2DKernelsGpu, StepsCarryNegativeFuelLikeTheCpu)
     checkSteps(*runtime, "negative fuel", start, inputs, stepParams(eFluid2DBoundaryOpen), 0.5f);
 }
 
+// Every input and fire control at once, so the device's fire gating, the expansion source of the
+// projection and the moving-collider pass must line up with the CPU across substeps.
+TEST(Fluid2DKernelsGpu, StepsMatchTheCpuOnABurningSceneWithEveryInput)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const Size size = { 40, 36 };
+    const std::size_t cells = (std::size_t)size.width * size.height;
+    const std::vector<float> collision = blockCollision(size);
+    std::vector<float> colliderX(cells, 0.f);
+    std::vector<float> colliderY(cells, 0.f);
+    for (std::size_t k = 0; k < cells; ++k) {
+        if (collision[k] > 0.f) {
+            colliderX[k] = 1.2f;
+            colliderY[k] = -0.6f;
+        }
+    }
+    std::vector<float> sourceDensity(cells, 0.f);
+    std::vector<float> sourceTemperature(cells, 0.f);
+    std::vector<float> sourceFuel(cells, 0.f);
+    std::vector<float> sourceVelocityX(cells, 0.f);
+    std::vector<float> sourceVelocityY(cells, 0.f);
+    std::vector<float> sourceWeight(cells, 0.f);
+    std::vector<float> forceX(cells, 0.f);
+    std::vector<float> forceY(cells, 0.f);
+    for (int j = 2; j < 9; ++j) {
+        for (int i = 22; i < 32; ++i) {
+            const std::size_t k = (std::size_t)j * size.width + i;
+            sourceDensity[k] = 0.4f;
+            sourceTemperature[k] = 1.1f;
+            sourceFuel[k] = 0.9f;
+            sourceVelocityX[k] = -1.5f;
+            sourceVelocityY[k] = 2.f;
+            sourceWeight[k] = 0.7f;
+        }
+    }
+    for (int j = 14; j < 26; ++j) {
+        for (int i = 26; i < 36; ++i) {
+            const std::size_t k = (std::size_t)j * size.width + i;
+            forceX[k] = -0.8f;
+            forceY[k] = 0.5f;
+        }
+    }
+    Fluid2DGrid start = blobGrid(size);
+    for (int j = 6; j < 14; ++j) {
+        for (int i = 14; i < 26; ++i) {
+            start.fuel[(std::size_t)j * size.width + i] = 0.7f;
+        }
+    }
+    Fluid2DInputs inputs;
+    inputs.width = size.width;
+    inputs.height = size.height;
+    inputs.sourceDensity = sourceDensity.data();
+    inputs.sourceTemperature = sourceTemperature.data();
+    inputs.sourceFuel = sourceFuel.data();
+    inputs.sourceVelocityX = sourceVelocityX.data();
+    inputs.sourceVelocityY = sourceVelocityY.data();
+    inputs.sourceWeight = sourceWeight.data();
+    inputs.forceX = forceX.data();
+    inputs.forceY = forceY.data();
+    inputs.collision = collision.data();
+    inputs.colliderX = colliderX.data();
+    inputs.colliderY = colliderY.data();
+    Fluid2DParams params = stepParams(eFluid2DBoundaryOpen);
+    params.substeps = 3;
+    params.ignitionTemperature = 0.5f;
+    params.burnRate = 0.9f;
+    params.flameLifetime = 2.f;
+    params.heatOutput = 1.2f;
+    params.smokeOutput = 0.3f;
+    params.expansion = 0.5f;
+    params.windX = 0.9f;
+    params.windY = 0.3f;
+    params.windStrength = 0.6f;
+    params.forceScale = 1.3f;
+    params.turbulence = 1.5f;
+    params.turbulenceScale = 10.f;
+    params.turbulenceMedium = 0.8f;
+    params.turbulenceMediumScale = 5.f;
+    params.turbulenceSmall = 0.4f;
+    params.turbulenceSmallScale = 2.f;
+    params.turbulenceSeed = 9u;
+    checkSteps(*runtime, "burning scene", start, inputs, params, 0.5f);
+}
+
 TEST(Fluid2DKernelsGpu, AnAbortMidChainCancelsAndLeavesTheStateAlone)
 {
     std::unique_ptr<GpuParityRuntime> runtime;

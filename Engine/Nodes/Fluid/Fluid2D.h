@@ -40,6 +40,7 @@
 #include <QtCore/QMutex>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Fluid/Fluid2DLayers.h"
 #include "Engine/Nodes/Fluid/Fluid2DSolver.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/RectI.h"
@@ -99,12 +100,6 @@
 #define kFluid2DParamLoadFromCache "loadFromCache"
 #define kFluid2DParamClearCache "clearCache"
 
-#define kFluid2DLayerDensity "density"
-#define kFluid2DLayerTemperature "temperature"
-#define kFluid2DLayerVelocity "vel"
-#define kFluid2DLayerFuel "fuel"
-#define kFluid2DLayerFlame "flame"
-
 NATRON_NAMESPACE_ENTER
 
 class LoopFrameCache;
@@ -127,16 +122,18 @@ enum Fluid2DVectorUnitsEnum {
 };
 
 /**
- * @brief Bytes the simulation holds for a width x height domain: the state grid plus the
- * pressure hierarchy and its solver vectors. An estimate within a few percent, not an
- * allocator's count.
+ * @brief Bytes the simulation holds for a width x height domain: the state grid, the step's
+ * working copy and divergence, and the pressure hierarchy with its solver vectors. It leaves
+ * out the resampled input planes and the GPU solver's own copies, so a sim fed by many input
+ * layers, or run on the GPU, holds more; not an allocator's count.
  **/
 std::size_t fluid2DEstimateMemoryBytes(int width,
                                        int height);
 
 /**
- * @brief A 2D smoke solver: Source, Velocity and Collision images drive a simulated density,
- * temperature and velocity field, output as the density, temperature and vel layers.
+ * @brief A 2D smoke and fire solver: Source, Velocity and Collision images drive simulated
+ * density, temperature, fuel, flame and velocity fields, output as the density, temperature,
+ * fuel, flame and vel layers.
  **/
 class Fluid2D
     : public NativeEffectBase {
@@ -154,11 +151,14 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_FLUID2D,
         .label = "Fluid2D",
-        .description = "Simulates smoke on a 2D grid. Source adds density and temperature, Velocity pushes "
-                       "the fluid, and Collision (an alpha mask) marks cells the fluid cannot enter. The "
+        .description = "Simulates smoke and fire on a 2D grid. Source adds density, temperature and fuel, "
+                       "and its vector layers can impose a velocity or a force; fuel burns into flame, heat "
+                       "and smoke where it is hot enough. Velocity pushes the fluid, and Collision (an alpha "
+                       "mask, optionally with a velocity layer) marks cells the fluid cannot enter. The "
                        "simulation runs frame by frame from Start Frame, at the size of the Format times "
                        "Resolution Scale, whatever the viewer's proxy scale or region of interest. It "
-                       "outputs the density, temperature and vel layers; vel is in pixels per frame.",
+                       "outputs the density, temperature, fuel, flame and vel layers; vel is in pixels per "
+                       "frame. Connect Fluid2DShade after it to turn the layers into a picture.",
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = 1,
         .minorVersion = 0,

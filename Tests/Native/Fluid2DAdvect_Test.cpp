@@ -247,3 +247,30 @@ TEST(Fluid2DGridTest, PackAndUnpackRoundTripExactly)
         EXPECT_TRUE(grid == back);
     }
 }
+
+TEST(Fluid2DGridTest, ASmokeOnlyGridPacksWithoutTheFireBlock)
+{
+    Fluid2DGrid grid(13, 7);
+    std::uint32_t state = 7u;
+    for (std::vector<float>* field : { &grid.density, &grid.temperature, &grid.u, &grid.v }) {
+        for (float& value : *field) {
+            value = pseudoRandom(&state) * 8.f - 4.f;
+        }
+    }
+    const ImagePtr image = fluid2DPack(grid, -3, 4);
+    ASSERT_TRUE(image.get() != nullptr);
+    EXPECT_TRUE(fluid2DPackedBounds(13, 7, -3, 4, false) == image->getBounds());
+    EXPECT_EQ(14, image->getBounds().width());
+    EXPECT_EQ(8, image->getBounds().height());
+    Fluid2DGrid back;
+    ASSERT_TRUE(fluid2DUnpack(*image, &back));
+    EXPECT_TRUE(grid == back);
+
+    // Fuel in a single cell brings the fire block back.
+    grid.fuel[0] = 0.5f;
+    const ImagePtr withFuel = fluid2DPack(grid);
+    ASSERT_TRUE(withFuel.get() != nullptr);
+    EXPECT_EQ(16, withFuel->getBounds().height());
+    ASSERT_TRUE(fluid2DUnpack(*withFuel, &back));
+    EXPECT_TRUE(grid == back);
+}

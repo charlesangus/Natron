@@ -30,7 +30,7 @@ All three inputs are read over the whole Format, whatever the viewer shows, and 
   - Max (the default): the field is raised to the Source's value where it is lower and left alone where it is higher, so a steady source holds its level.
   - Replace: the field is set to the Source's value wherever Source is above 0, lower or higher, so the inside of the source always shows exactly the Source.
 - Density Source Scale, Temperature Source Scale and Fuel Source Scale: multiply what Source supplies. In Add mode the scale is the amount added per frame.
-- Source Velocity Layer: a layer of Source, such as `forward`, whose first two channels are the source's own velocity. Where the source is, the fluid takes on that velocity in proportion to how much the Source adds there (density, temperature or fuel, whichever is highest), up to 1, so a moving source leaves a trail that follows it rather than a static column. None (the default) adds no velocity. Without a Source image the layer is ignored and the node shows a note saying so.
+- Source Velocity Layer: a layer of Source, such as `forward`, whose first two channels are the source's own velocity. Where the source is, the fluid takes on that velocity in proportion to how much the Source adds there (density, temperature or fuel after its Source Scale, whichever is highest), up to 1, so a moving source leaves a trail that follows it rather than a static column. None (the default) adds no velocity. Without a Source image the layer is ignored and the node shows a note saying so.
 - Source Velocity Scale: multiplies the velocity read from Source Velocity Layer. Negative values reverse it.
 
 **Fire group.** Fuel burns wherever the temperature reaches Ignition Temperature.
@@ -45,7 +45,7 @@ All three inputs are read over the whole Format, whatever the viewer shows, and 
 - Velocity Mode: Add pushes the fluid by the Velocity image each frame; Set replaces the fluid's velocity wherever the input is connected.
 - Velocity Scale: multiplies the Velocity image. Negative values reverse it.
 - Vector Units: the unit of every image vector the node reads: the Velocity image, Source Velocity Layer, Force Layer and Collider Velocity Layer, in full-resolution pixels of each image. Pixels Per Frame (the default) matches motion vectors. Pixels Per Second divides velocities by the project's frame rate and Force Layer accelerations by its square, and changing the frame rate then simulates the frames again. Substeps need no conversion: each substep moves its share of the frame.
-- Collider Velocity Layer: a layer of the Collision image, such as `forward`, whose first two channels are how fast the colliders move. Their walls then push the fluid along at that velocity instead of holding it still, so a collider moving right sweeps smoke to the right. None (the default) keeps the colliders at rest. Without a Collision image the layer is ignored and the node shows a note saying so.
+- Collider Velocity Layer: a layer of the Collision image, such as `forward`, whose first two channels are how fast the colliders move. Their walls then push the fluid along at that velocity instead of holding it still, so a collider moving right sweeps smoke to the right. None (the default) keeps the colliders at rest. Without a Collision image the layer is ignored and the node shows a note saying so. Colliders whose shape changes from frame to frame make the pressure solver rebuild its grid hierarchy every frame and start from zero pressure, so such sims step more slowly and may need a higher Max V Cycles.
 - Force Layer: a layer of Source whose first two channels are an acceleration added to the fluid's velocity each frame wherever it is not 0. None (the default) adds nothing. Without a Source image the layer is ignored and the node shows a note saying so.
 - Force Scale: multiplies the acceleration read from Force Layer. Negative values reverse it.
 
@@ -87,6 +87,8 @@ A Source Velocity Layer, Collider Velocity Layer or Force Layer that its image d
 | `vel` | Two channels, x and y: the velocity in pixels per frame, ready to drive a vector blur as a motion layer. |
 | RGBA | A preview of the density in every channel, so the node shows smoke when viewed. |
 
+Connect Fluid2DShade after Fluid2D to shade the density, flame and temperature layers into a coloured picture of smoke and fire.
+
 ## How frames are simulated
 
 The simulation runs one frame after another from Start Frame. Asking for frame 40 runs frames 1 to 40 in order unless some are already known; a progress bar shows long runs and cancelling stops them within a moment. Each frame, once simulated, is kept in memory, so:
@@ -100,7 +102,7 @@ Memory use grows with the grid and the number of frames kept; Clear Cache forget
 
 ## Baking
 
-Bake simulates Start Frame to Bake End in order, in the background, and writes each frame to Cache File as a float EXR (use `####` or `%04d` for the frame number, for example `smoke.####.exr`). The files hold the whole simulation state, one pixel wider and taller than the grid, and are not images to view. The progress panel shows the bake and cancels it; frames already written stay.
+Bake simulates Start Frame to Bake End in order, in the background, and writes each frame to Cache File as a float EXR (use `####` or `%04d` for the frame number, for example `smoke.####.exr`). The files hold the whole simulation state, one pixel wider and taller than the grid, or two pixels more than twice its height once there is fuel or flame, and are not images to view. The progress panel shows the bake and cancels it; frames already written stay.
 
 With Load From Cache on, the node reads baked frames instead of simulating them, and simulates on from the last baked frame if you go past it. Frames baked with other settings are not used: the node warns and simulates instead. Bake again after changing settings. Clear Cache forgets the RAM frames only; the files stay.
 
@@ -114,6 +116,6 @@ Each frame's steps run on the GPU when it is available and the grid is large eno
 - For a source that runs only on some frames, animate the Source image; the simulation adds it every frame.
 - Lower Resolution Scale while setting up a look, then raise it for the final; the shapes change with the grid, so check the final scale before delivering.
 - If the node warns that the pressure solve did not converge, raise Max V Cycles or loosen Tolerance.
-- For fire, choose a Fuel Channel, give Source enough temperature to reach Ignition Temperature, and colour the `flame` layer over the smoke.
+- For fire, choose a Fuel Channel, give Source enough temperature to reach Ignition Temperature, and connect Fluid2DShade after Fluid2D to shade the smoke and flame.
 - Feed a render's `forward` vectors to Source Velocity Layer so a moving emitter drags its smoke along.
 - Feed `vel` to a vector blur to smear a render along the smoke's motion.

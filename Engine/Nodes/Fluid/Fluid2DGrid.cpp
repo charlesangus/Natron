@@ -61,10 +61,37 @@ RectI
 fluid2DPackedBounds(int width,
                     int height,
                     int originX,
-                    int originY)
+                    int originY,
+                    bool withFire)
 {
-    return RectI(originX, originY, originX + width + 1, originY + 2 * (height + 1));
+    return RectI(originX, originY, originX + width + 1, originY + (withFire ? 2 : 1) * (height + 1));
 }
+
+namespace {
+bool
+anyNonZero(const std::vector<float>& values)
+{
+    for (float value : values) {
+        if (value != 0.f) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The lower block's top-right pixel holds no face in its A channel, so it can flag the upper block.
+bool
+firePresentAt(const Image::ReadAccess& access,
+              const RectI& bounds,
+              int w,
+              int h)
+{
+    const float* corner = (const float*)access.pixelAt(bounds.x1 + w, bounds.y1 + h);
+
+    return corner && (corner[3] == 1.f);
+}
+} // anon namespace
 
 ImagePtr
 fluid2DPack(const Fluid2DGrid& grid,
@@ -74,7 +101,8 @@ fluid2DPack(const Fluid2DGrid& grid,
     if ((grid.width <= 0) || (grid.height <= 0)) {
         return ImagePtr();
     }
-    const RectI bounds = fluid2DPackedBounds(grid.width, grid.height, originX, originY);
+    const bool withFire = anyNonZero(grid.fuel) || anyNonZero(grid.flame);
+    const RectI bounds = fluid2DPackedBounds(grid.width, grid.height, originX, originY, withFire);
     const RectD rod(bounds.x1, bounds.y1, bounds.x2, bounds.y2);
     const ImagePtr image = std::make_shared<Image>(ImageLayerDesc::getRGBAComponents(), rod, bounds, 0 /*mipmapLevel*/, 1. /*par*/,
                                                    eImageBitDepthFloat, eImageFieldingOrderNone, false /*useBitmap*/);
@@ -87,6 +115,12 @@ fluid2DPack(const Fluid2DGrid& grid,
             row[4 * i + 1] = cell ? grid.temperature[(std::size_t)j * grid.cellStride() + i] : 0.f;
             row[4 * i + 2] = (j < grid.height) ? grid.u[(std::size_t)j * grid.uStride() + i] : 0.f;
             row[4 * i + 3] = (i < grid.width) ? grid.v[(std::size_t)j * grid.vStride() + i] : 0.f;
+        }
+        if (!withFire) {
+            continue;
+        }
+        if (j == grid.height) {
+            row[4 * grid.width + 3] = 1.f;
         }
         float* upper = (float*)access.pixelAt(originX, originY + grid.height + 1 + j);
         for (int i = 0; i <= grid.width; ++i) {
@@ -110,13 +144,15 @@ fluid2DUnpack(const Image& image,
     }
     const RectI bounds = image.getBounds();
     const int w = bounds.width() - 1;
-    const int h = bounds.height() / 2 - 1;
-    if ((w < 1) || (h < 1) || (bounds.height() % 2 != 0)) {
+    if ((w < 1) || (bounds.height() < 2)) {
         return false;
     }
+    Image::ReadAccess access(&image);
+    const int fireHeight = bounds.height() / 2 - 1;
+    const bool withFire = (bounds.height() % 2 == 0) && (fireHeight >= 1) && firePresentAt(access, bounds, w, fireHeight);
+    const int h = withFire ? fireHeight : bounds.height() - 1;
     Fluid2DGrid out(w, h);
     {
-        Image::ReadAccess access(&image);
         for (int j = 0; j <= h; ++j) {
             const float* row = (const float*)access.pixelAt(bounds.x1, bounds.y1 + j);
             for (int i = 0; i <= w; ++i) {
@@ -131,7 +167,7 @@ fluid2DUnpack(const Image& image,
                     out.v[(std::size_t)j * out.vStride() + i] = row[4 * i + 3];
                 }
             }
-            if (j < h) {
+            if (withFire && (j < h)) {
                 const float* upper = (const float*)access.pixelAt(bounds.x1, bounds.y1 + h + 1 + j);
                 for (int i = 0; i < w; ++i) {
                     out.fuel[(std::size_t)j * out.cellStride() + i] = upper[4 * i + 0];

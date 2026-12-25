@@ -98,19 +98,22 @@ struct Fluid2DGrid {
 
 /**
  * @brief The bounds of the image fluid2DPack() writes for a grid of this size: one pixel wider
- * than the grid, to hold the extra faces, and two blocks of height + 1 rows tall, with its
- * lower-left corner at origin.
+ * than the grid, to hold the extra faces, and one block of height + 1 rows tall, or two with
+ * withFire, with its lower-left corner at origin.
  **/
 RectI fluid2DPackedBounds(int width,
                           int height,
                           int originX = 0,
-                          int originY = 0);
+                          int originY = 0,
+                          bool withFire = true);
 
 /**
- * @brief The grid as one four-channel float image of two blocks. In the lower block pixel (i, j)
- * holds R density, G temperature of the cell (i, j) and B u(i, j), A v(i, j); the extra column
- * and row hold only faces, their cell channels zero. The upper block, height + 1 rows up, holds
- * R fuel and G flame of the cell (i, j), the rest zero. Returns null for an empty grid.
+ * @brief The grid as one four-channel float image of one or two blocks. In the lower block pixel
+ * (i, j) holds R density, G temperature of the cell (i, j) and B u(i, j), A v(i, j); the extra
+ * column and row hold only faces, their cell channels zero. Only when fuel or flame is non-zero
+ * anywhere, an upper block, height + 1 rows up, holds R fuel and G flame of the cell (i, j), the
+ * rest zero, and the lower block's top-right pixel has A 1 to say so; without it fuel and flame
+ * unpack as zero. Returns null for an empty grid.
  **/
 ImagePtr fluid2DPack(const Fluid2DGrid& grid,
                      int originX = 0,
@@ -118,7 +121,7 @@ ImagePtr fluid2DPack(const Fluid2DGrid& grid,
 
 /**
  * @brief The inverse of fluid2DPack(), exact. Fails, leaving grid untouched, if image is not a
- * four-channel float image at least two pixels wide and an even number, at least four, tall.
+ * four-channel float image at least two pixels wide and two tall.
  **/
 bool fluid2DUnpack(const Image& image,
                    Fluid2DGrid* grid);

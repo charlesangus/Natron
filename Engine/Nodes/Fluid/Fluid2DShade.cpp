@@ -45,6 +45,7 @@
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Fluid/Fluid2DLayers.h"
 #include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
@@ -67,7 +68,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kXyzD65Role = "cie_xyz_d65_interchange";
 
-const char* const kLayerNames[3] = { "density", "flame", "temperature" };
+const char* const kLayerNames[3] = { kFluid2DLayerDensity, kFluid2DLayerFlame, kFluid2DLayerTemperature };
 const int kLayerDensity = 0;
 const int kLayerFlame = 1;
 const int kLayerTemperature = 2;

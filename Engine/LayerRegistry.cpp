@@ -32,6 +32,8 @@
 
 #include <QMutexLocker>
 
+#include "Engine/Nodes/Fluid/Fluid2DLayers.h"
+
 NATRON_NAMESPACE_ENTER
 
 static bool
@@ -242,17 +244,17 @@ LayerRegistry::LayerRegistry()
 
     {
         // Fluid2D's smoke density, temperature, velocity, fuel and flame fields.
-        static const char* densityChannels[1] = { "density" };
+        static const char* densityChannels[1] = { kFluid2DLayerDensity };
         LayerRegistryEntry e;
-        e.desc = ImageLayerDesc("density", densityChannels, 1);
+        e.desc = ImageLayerDesc(kFluid2DLayerDensity, densityChannels, 1);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }
 
     {
-        static const char* temperatureChannels[1] = { "temperature" };
+        static const char* temperatureChannels[1] = { kFluid2DLayerTemperature };
         LayerRegistryEntry e;
-        e.desc = ImageLayerDesc("temperature", temperatureChannels, 1);
+        e.desc = ImageLayerDesc(kFluid2DLayerTemperature, temperatureChannels, 1);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }
@@ -260,23 +262,23 @@ LayerRegistry::LayerRegistry()
     {
         static const char* velChannels[2] = { "x", "y" };
         LayerRegistryEntry e;
-        e.desc = ImageLayerDesc("vel", velChannels, 2);
+        e.desc = ImageLayerDesc(kFluid2DLayerVelocity, velChannels, 2);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }
 
     {
-        static const char* fuelChannels[1] = { "fuel" };
+        static const char* fuelChannels[1] = { kFluid2DLayerFuel };
         LayerRegistryEntry e;
-        e.desc = ImageLayerDesc("fuel", fuelChannels, 1);
+        e.desc = ImageLayerDesc(kFluid2DLayerFuel, fuelChannels, 1);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }
 
     {
-        static const char* flameChannels[1] = { "flame" };
+        static const char* flameChannels[1] = { kFluid2DLayerFlame };
         LayerRegistryEntry e;
-        e.desc = ImageLayerDesc("flame", flameChannels, 1);
+        e.desc = ImageLayerDesc(kFluid2DLayerFlame, flameChannels, 1);
         e.origin = LayerRegistryEntry::eOriginUser;
         initial.push_back(e);
     }

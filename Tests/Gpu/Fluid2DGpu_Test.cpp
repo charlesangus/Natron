@@ -176,11 +176,34 @@ protected:
         return node ? dynamic_cast<Fluid2D*>(node->getEffectInstance().get()) : 0;
     }
 
+    // The buoyant fluid with the disc's alpha as fuel too, wind and every turbulence band.
+    NodePtr addBurningFluid()
+    {
+        NodePtr node = addBuoyantFluid();
+        if (!node) {
+            return node;
+        }
+        EXPECT_TRUE(setKnobValue(node, kFluid2DParamFuelChannel, std::string("alpha")));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamWindDirection, { 30. }));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamWindSpeed, { 1.5 }));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamWindStrength, { 0.5 }));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamTurbulence, { 1. }));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamTurbulenceMedium, { 0.5 }));
+        EXPECT_TRUE(setKnobValues(node, kFluid2DParamTurbulenceSmall, { 0.25 }));
+
+        return node;
+    }
+
     // Frames 1 to kLastFrame in order, then each layer of the last, as the viewer's playback does.
     static bool renderRun(const NodePtr& node,
-                          std::vector<RenderedPlane>* layers)
+                          std::vector<RenderedPlane>* layers,
+                          bool withFire = false)
     {
-        const char* const names[] = { kFluid2DLayerDensity, kFluid2DLayerTemperature, kFluid2DLayerVelocity };
+        std::vector<const char*> names = { kFluid2DLayerDensity, kFluid2DLayerTemperature, kFluid2DLayerVelocity };
+        if (withFire) {
+            names.push_back(kFluid2DLayerFuel);
+            names.push_back(kFluid2DLayerFlame);
+        }
         std::list<ImageLayerDesc> wanted;
         for (const char* name : names) {
             wanted.push_back(layerNamed(name));
@@ -229,6 +252,51 @@ TEST_F(Fluid2DGpuTest, ForcedGpuPlacementMatchesTheCpuRun)
         Fluid2D* fluid = fluidOf(node);
         ASSERT_TRUE(fluid != NULL);
         ASSERT_TRUE(renderRun(node, &gpu));
+        EXPECT_EQ(kLastFrame, fluid->stepCount());
+        EXPECT_GT(fluid->gpuStepCount(), 0);
+    }
+
+    ASSERT_EQ(cpu.size(), gpu.size());
+    for (std::size_t i = 0; i < cpu.size(); ++i) {
+        const std::string name = cpu[i].layer.getLayerID();
+        ASSERT_EQ(cpu[i].pixels.size(), gpu[i].pixels.size()) << name;
+        const double scale = maxAbs(cpu[i].pixels);
+        EXPECT_GT(scale, 0.) << name << " is empty, the comparison proves nothing";
+        double worst = 0.;
+        for (std::size_t p = 0; p < cpu[i].pixels.size(); ++p) {
+            worst = std::max(worst, (double)std::fabs(cpu[i].pixels[p] - gpu[i].pixels[p]));
+        }
+        EXPECT_LE(worst, kRelativeTolerance * scale) << name;
+    }
+}
+
+TEST_F(Fluid2DGpuTest, ForcedGpuPlacementBurnsLikeTheCpuRun)
+{
+    ForcedGpuContext context;
+    if (!context.installed()) {
+        reportNoGpu("no Vulkan device");
+
+        return;
+    }
+
+    std::vector<RenderedPlane> cpu;
+    {
+        NodePtr node = addBurningFluid();
+        ASSERT_TRUE(node != NULL);
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+        ASSERT_TRUE(renderRun(node, &cpu, true));
+        EXPECT_EQ(0, fluid->gpuStepCount());
+    }
+
+    std::vector<RenderedPlane> gpu;
+    {
+        ForcedGpuPlacement placement;
+        NodePtr node = addBurningFluid();
+        ASSERT_TRUE(node != NULL);
+        Fluid2D* fluid = fluidOf(node);
+        ASSERT_TRUE(fluid != NULL);
+        ASSERT_TRUE(renderRun(node, &gpu, true));
         EXPECT_EQ(kLastFrame, fluid->stepCount());
         EXPECT_GT(fluid->gpuStepCount(), 0);
     }

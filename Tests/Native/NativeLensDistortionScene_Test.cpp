@@ -50,6 +50,7 @@
 #include "WarpChainSampling.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -130,13 +131,14 @@ bool
 renderRGBA(const NodePtr& node,
            double time,
            const RectI& window,
-           RenderedPlane* plane)
+           RenderedPlane* plane,
+           bool byPassCache = true)
 {
     std::list<ImageLayerDesc> layers;
     layers.push_back(ImageLayerDesc::getRGBAComponents());
     std::vector<RenderedPlane> planes;
     std::string error;
-    const bool ok = renderNodePlanesDirect(node, time, ViewIdx(0), 0, window, layers, &planes, &error);
+    const bool ok = renderNodePlanesDirect(node, time, ViewIdx(0), 0, window, layers, &planes, &error, byPassCache);
     EXPECT_TRUE(ok) << node->getScriptName() << ": " << error;
     if (!ok || (planes.size() != 1)) {
         return false;
@@ -792,10 +794,13 @@ TEST_F(NativeLensDistortionSceneMapTest, ALiveMapWarpsAsItsFileDoes)
     RenderedPlane actual;
     ASSERT_TRUE(renderRGBA(source, kTime, window, &plain));
     ASSERT_TRUE(renderRGBA(fromFile, kTime, window, &expected));
-    // A live map is only ever rendered on a render thread.
+    // A live map is only ever rendered on a render thread, and clearing the caches purges every
+    // node, which only the main thread may do.
     bool rendered = false;
-    std::thread renderThread([&]() { rendered = renderRGBA(live, kTime, window, &actual); });
+    appPTR->clearAllCaches();
+    std::thread renderThread([&]() { rendered = renderRGBA(live, kTime, window, &actual, false); });
     renderThread.join();
+    appPTR->clearAllCaches();
     ASSERT_TRUE(rendered);
     EXPECT_FALSE(hasWarning(live));
     EXPECT_FALSE(plain.pixels == actual.pixels);

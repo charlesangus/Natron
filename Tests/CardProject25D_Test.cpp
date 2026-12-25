@@ -51,6 +51,7 @@
 #include "RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -361,11 +362,12 @@ protected:
     static bool renderRGBA(const NodePtr& node,
                            double time,
                            RenderedPlane* plane,
-                           std::string* error)
+                           std::string* error,
+                           bool byPassCache = true)
     {
         const std::list<ImageLayerDesc> rgba(1, ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
-        if (!renderNodePlanesDirect(node, time, ViewIdx(0), 0, RectI(0, 0, (int)kFrameWidth, (int)kFrameHeight), rgba, &planes, error)
+        if (!renderNodePlanesDirect(node, time, ViewIdx(0), 0, RectI(0, 0, (int)kFrameWidth, (int)kFrameHeight), rgba, &planes, error, byPassCache)
             || (planes.size() != 1)) {
             return false;
         }
@@ -1189,10 +1191,13 @@ TEST_F(CardProject25DTest, ALiveLensMapRendersAsItsFileDoes)
     connectNodes(sceneLens, card, kCardProject25DInputRender, true);
     ASSERT_TRUE(setKnobValue(card, kCardProject25DParamProjectionLens, first));
     RenderedPlane live;
-    // A live map is only ever rendered on a render thread.
+    // A live map is only ever rendered on a render thread, and clearing the caches purges every
+    // node, which only the main thread may do.
     bool rendered = false;
-    std::thread renderThread([&]() { rendered = renderRGBA(card, 1., &live, &error); });
+    appPTR->clearAllCaches();
+    std::thread renderThread([&]() { rendered = renderRGBA(card, 1., &live, &error, false); });
     renderThread.join();
+    appPTR->clearAllCaches();
     ASSERT_TRUE(rendered) << error;
     EXPECT_LE(maxInteriorDifference(fromFile, live, 2), 1e-4) << describeInteriorDifference(fromFile, live, 2, 1e-4);
 }

@@ -43,6 +43,8 @@ RENDER_MS = 1500
 IMAGE_W, IMAGE_H = 128, 96
 OBJECT = (24, 8, 104, 88)
 HOLE = (52, 36, 76, 60)
+# The tool's message is drawn 40 px below the viewport's top; its glyphs stay above this row.
+MESSAGE_BAND_PX = 52
 BRIGHT, DARK = 235, 20
 
 SEGNEXT_ID = "test-seg-segnext"
@@ -57,12 +59,15 @@ try:
     with open(os.path.join(gt.ROOT, "Engine", "Ai", "data", "ai_models.json")) as f:
         manifest = json.load(f)
 
+    fixture_sha256 = "0" * 64
+
     def fixture_entry(model_id, name):
         return {
-            "id": model_id, "task": "mask-object", "name": name, "package": model_id,
-            "files": ["encoder.onnx", "decoder.onnx"],
-            "url": "file://" + os.path.join(work, model_id + ".dtmodel"),
-            "sha256": "0" * 64, "size": 1, "weightsLicence": "MIT", "trainingDataLicence": "none",
+            "id": model_id, "task": "mask-object", "name": name,
+            "packages": {"onnx": {"package": model_id, "files": ["encoder.onnx", "decoder.onnx"],
+                                  "url": "file://" + os.path.join(work, model_id + ".dtmodel"),
+                                  "sha256": fixture_sha256, "size": 1}},
+            "weightsLicence": "MIT", "trainingDataLicence": "none",
             "osaid": "Open Source AI", "cardUrl": "https://example.invalid/card", "default": False,
         }
 
@@ -95,11 +100,19 @@ try:
         config = {"id": model_id, "name": model_id, "task": "mask", "arch": arch, "backend": "onnx",
                   "version": "1.0", "model_card": {"license": "MIT", "training_data_license": "none"},
                   "attributes": {"input_size": 64}}
+        if arch == "segnext":
+            config["attributes"]["click_radius"] = 5
+        else:
+            config["attributes"].update({"prompt_points": 32, "prompt_encoder": "prompt_encoder.bin"})
+            shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "%s-prompt-encoder.bin" % prefix),
+                            os.path.join(folder, "prompt_encoder.bin"))
         with open(os.path.join(folder, "config.json"), "w") as f:
             json.dump(config, f, indent=1)
         for part in ("encoder", "decoder"):
             shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "%s-%s.onnx" % (prefix, part)),
                             os.path.join(folder, part + ".onnx"))
+        with open(os.path.join(folder, ".installed"), "w") as f:
+            f.write(fixture_sha256 + "\n")
         return folder
 
     def write_still(path):
@@ -162,16 +175,16 @@ try:
         return (min(xs), min(ys), max(xs), max(ys))
 
     def outline_pixels(gl, box, margin=12):
-        """How many pixels of the preview's orange outline the viewer shows around the still's
-        bright box. Only that area counts: the tool's messages are drawn in the same orange at the
-        viewport's top left."""
+        """How many pixels of the preview's orange outline (1, 0.7, 0.1) the viewer shows around the
+        still's bright box, below the message band. The tool's message is a paler orange
+        (1, 0.8, 0.3) drawn at the viewport's top left, over the same area when the still reaches it."""
         origin = gl.mapToGlobal(QPoint(0, 0))
         img = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), gl.width(), gl.height()).toImage()
         n = 0
-        for y in range(max(0, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
+        for y in range(max(MESSAGE_BAND_PX, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
             for x in range(max(0, box[0] - margin), min(img.width(), box[2] + margin + 1), 2):
                 c = img.pixelColor(x, y)
-                if c.red() > 200 and 120 < c.green() < 210 and c.blue() < 90:
+                if c.red() > 230 and 160 < c.green() < 195 and c.blue() < 55:
                     n += 1
         return n
 

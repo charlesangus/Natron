@@ -20,17 +20,17 @@ Three small fixes the user found during F52 - Geometry Groups And Cleanup's UAT 
 
 ## Phase 1067.1: Fixes
 
-- [ ] M1067.P1.T1 — Kernel graph nodes connect to the selected node on creation
+- [x] M1067.P1.T1 — Kernel graph nodes connect to the selected node on creation (e819c469c8; unbuilt)
   - files: the kernel-graph node creation path (GeoKernelGraph and the other kernel-graph types; find where creation skips the usual connect-to-selection), plus a test
   - approach: find why kernel-graph nodes are created unconnected (likely a custom creation path that bypasses the normal auto-connect), and route every kernel-graph type through the normal one.
   - verify: a test or GUI-script check that each kernel-graph type created with a node selected has that node on its first input.
   - size: M
-- [ ] M1067.P1.T2 — Viewer group selection only fills nodes created from the viewer
+- [x] M1067.P1.T2 — Viewer group selection only fills nodes created from the viewer (e819c469c8; unbuilt)
   - files: the code that fills a new geometry node's group field from the viewer selection, plus a test
   - approach: fill the group only when the node is created from the viewer's Tab menu; creation from the node graph leaves it empty.
   - verify: a check that a geo node created from the node graph with a viewer selection active has an empty group field, and one created from the viewer has it filled.
   - size: M
-- [ ] M1067.P1.T3 — Rename wrangle nodes to kernel, with hidden aliases
+- [x] M1067.P1.T3 — Rename wrangle nodes to kernel, with hidden aliases (e819c469c8; unbuilt)
   - files: every *Wrangle node (plugin IDs, labels, class/file names, docs, tests, GUI scripts, menus), the plugin alias mechanism
   - approach: rename each wrangle node to kernel (IDs, labels, docs); register hidden aliases for the old wrangle names and VOP-style names for the kernel graphs (e.g. geovop → geokernelgraph) that create the new node without a menu entry. If no hidden-alias mechanism exists, add a minimal one.
   - verify: grep shows no remaining user-facing "wrangle" names; a test that creating by each alias yields the new node and the aliases don't appear in the node menus.
@@ -41,3 +41,4 @@ Three small fixes the user found during F52 - Geometry Groups And Cleanup's UAT 
 ## Decisions
 
 - 2026-12-25 — **No UAT (user):** mechanical changes, verified mechanically; merge when ready.
+- 2026-12-25 — **Builder auto-connect covers every builder:** the fix calls onGroupCreationFinished for every graph builder, so KernelGroup and USDMaterialBuilder now auto-connect to the selected node too, like plain Groups. **Aliases:** a minimal case-insensitive registry alias (AppManager::registerPluginAlias), used only for creation by name, never when loading a saved node: GeoWrangle, ImageWrangle, VolumeWrangle, ParticleWrangle → the Kernel nodes; geovop → GeoKernelGraph, particlevop → ParticleKernelGraph.

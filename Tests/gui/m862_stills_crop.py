@@ -430,12 +430,12 @@ try:
                 continue
         return True
 
-    def check_loaded_take():
+    def check_loaded_take(source):
         """A saved Read > StillsCrop > Viewer take whose StillsCrop panel was never opened, loaded again."""
         path = os.path.join(gt.OUT, "m862-closed-crop-take.ntpz")
         closed_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
         viewer = viewer_node()
-        read = app.createReader(write_source())
+        read = app.createReader(source)
         gt.require(read is not None, "create a Read for the saved take")
         crop = app.createNode(PLUGIN_CROP, -1, None, closed_props)
         gt.require(crop is not None, "create a StillsCrop for the saved take", gt.plugin_problem(PLUGIN_CROP))
@@ -464,9 +464,12 @@ try:
         yield ("sleep", SETTLE_MS)
 
     def setup():
-        yield from check_loaded_take()
+        # Written once: rewriting it would leave the file stamped by the first Read changed on disk,
+        # and a Read pinned to that stamp refuses the new file until Reload.
+        source = write_source()
+        yield from check_loaded_take(source)
         viewer = viewer_node()
-        read = app.createReader(write_source())
+        read = app.createReader(source)
         gt.require(read is not None, "create a Read on the generated source")
         gt.close_all_panels()
         closed_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}

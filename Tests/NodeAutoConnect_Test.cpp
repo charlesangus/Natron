@@ -25,11 +25,13 @@
 
 #include "Global/Macros.h"
 
+#include <fstream>
 #include <optional>
 
 #include <gtest/gtest.h>
 
 #include <QtCore/QString>
+#include <QtCore/QTemporaryDir>
 
 #include "BaseTest.h"
 #include "DataKindTestEffect.h"
@@ -217,9 +219,16 @@ TEST_F(NodeAutoConnectTest, TheReadBackStatusFollowsTheFile)
     EXPECT_NE(std::string::npos, effect->readBackStatusText().find("Needs render"));
 }
 
-TEST_F(NodeAutoConnectTest, ReloadMovesTheNodeHashButNotTheOutputHash)
+TEST_F(NodeAutoConnectTest, ReloadMovesTheNodeHashButNotTheOutputHashForAChangedFile)
 {
-    const NodePtr write = createWrite(getApp(), "autoconnect-reload.exr", true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string file = (tmp.path() + QLatin1String("/autoconnect-reload.exr")).toStdString();
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << "x";
+    }
+    const NodePtr write = createWrite(getApp(), file, true);
     ASSERT_TRUE(write != nullptr);
     NativeWrite* effect = dynamic_cast<NativeWrite*>(write->getEffectInstance().get());
     ASSERT_TRUE(effect != nullptr);
@@ -230,6 +239,15 @@ TEST_F(NodeAutoConnectTest, ReloadMovesTheNodeHashButNotTheOutputHash)
     const U64 outputHashBefore = effect->getOutputContentHash();
     std::string path;
     const NativeWrite::ReadBackStatusEnum statusBefore = effect->readBackStatus(1., ViewIdx(0), &path);
+
+    reload->trigger();
+    EXPECT_EQ(nodeHashBefore, write->getHashValue());
+
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "changed";
+    }
+    EXPECT_EQ(nodeHashBefore, write->getHashValue());
 
     reload->trigger();
 

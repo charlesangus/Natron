@@ -87,7 +87,7 @@ try:
         root.centerOn(centre)
         QApplication.processEvents()
         pos = QPointF(root.mapFromScene(centre))
-        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
+        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, root.viewport().mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
         QApplication.sendEvent(root.viewport(), event)
         QApplication.processEvents()
         return show_graph_tab(group.getLabel())
@@ -147,7 +147,7 @@ try:
         return (item.data(3) or "") if item is not None else None
 
     def send_mouse(widget, etype, pos, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def press(widget, pos):

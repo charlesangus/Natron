@@ -70,7 +70,7 @@ try:
         return visible[0] if visible else None
 
     def send_mouse(widget, etype, pos, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def press(widget, pos):
@@ -304,6 +304,8 @@ try:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, roto), "the Viewer shows the Roto")
         QApplication.processEvents()
+        ok = yield from gt.wait_viewer_interface(roto)
+        require(ok, "the Roto viewer interface is up")
         yield ("sleep", RENDER_MS)
 
         gl = viewer_gl()

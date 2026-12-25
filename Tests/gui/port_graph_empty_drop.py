@@ -53,7 +53,7 @@ try:
         QCursor.setPos(graph.viewport().mapToGlobal(QPointF(end).toPoint()))
         QApplication.processEvents()
         QApplication.sendEvent(graph.viewport(), QMouseEvent(
-            QEvent.MouseButtonRelease, QPointF(end), Qt.LeftButton, Qt.NoButton, Qt.ShiftModifier))
+            QEvent.MouseButtonRelease, QPointF(end), graph.viewport().mapToGlobal(QPointF(end)), Qt.LeftButton, Qt.NoButton, Qt.ShiftModifier))
         QApplication.processEvents()
 
     def children_of(builder, plugin_id):

@@ -93,15 +93,15 @@ void
 createKnobs(KnobHolder* holder,
             const KnobPagePtr& page)
 {
-    KnobBoolPtr flag = AppManager::createKnob<KnobBool>(holder, "Export");
+    KnobBoolPtr flag = AppManager::createKnob<KnobBool>(holder, std::string("Export"));
     flag->setName(kCurveNetNodeParamExport);
-    flag->setHintToolTip(kExportHint);
+    flag->setHintToolTip(std::string(kExportHint));
     flag->setDefaultValue(false);
     page->addKnob(flag);
 
-    KnobStringPtr prefix = AppManager::createKnob<KnobString>(holder, "Export Prefix");
+    KnobStringPtr prefix = AppManager::createKnob<KnobString>(holder, std::string("Export Prefix"));
     prefix->setName(kCurveNetNodeParamExportPrefix);
-    prefix->setHintToolTip(kExportPrefixHint);
+    prefix->setHintToolTip(std::string(kExportPrefixHint));
     page->addKnob(prefix);
 }
 

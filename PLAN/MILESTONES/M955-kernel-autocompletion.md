@@ -52,3 +52,7 @@ Completion in the kernel code editor from M954 - Kernel Code Editor And Highligh
 **Verification gate:**
 - A remote `build.sh fast --tests --gui Tests/gui/m955_kernel_completion.py` gate passes, including `ctest -R 'KernelCompletion|Kernel|GeoWrangle'`.
 - Screenshots of the three popups shared with the user, one file each; UAT is collected on F54 - Kernel Code Editor.
+
+## Decisions
+
+- 2026-12-24 — Claim-time overlap: P1.T1 takes the `Engine/Kernel/KernelDiagnostics.h` option, not `Engine/EffectInstance.h`, because M492 - Image-Driven Warp Providers is editing `EffectInstance.h`. `Gui/CMakeLists.txt` globs its sources, so it needs no edit. The VolumeWrangle overlap with M825 - Icons For Remaining Native Nodes is a single `.icon` line.

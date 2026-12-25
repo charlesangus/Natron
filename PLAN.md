@@ -1032,7 +1032,7 @@ future core work has solid ground to build on.
 | M952 | Kernel Function Catalogue | done | - | natron-executor-2 | E32 |  |  | [M952-kernel-function-catalogue.md](PLAN/MILESTONES/M952-kernel-function-catalogue.md) |
 | M953 | Kernel Language Reference | todo | M952 |  | E32 |  |  | [M953-kernel-language-reference.md](PLAN/MILESTONES/M953-kernel-language-reference.md) |
 | M954 | Kernel Code Editor And Highlighting | done | M952 | natron-executor-2 | E32 | F54 |  | [M954-kernel-code-editor-and-highlighting.md](PLAN/MILESTONES/M954-kernel-code-editor-and-highlighting.md) |
-| M955 | Kernel Autocompletion | todo | M954 |  | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |
+| M955 | Kernel Autocompletion | doing | M954 | natron-executor-2 | E32 | F54 |  | [M955-kernel-autocompletion.md](PLAN/MILESTONES/M955-kernel-autocompletion.md) |
 | M956 | Kernel Signature Help And Hover Docs | todo | M955 |  | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
 | M974 | Wrangle Shared Group Selection | todo | M483, M633 |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |

@@ -366,6 +366,7 @@ try:
 
         section("Press and drag a new pin")
         one_pin_text = pins_text()
+        one_pin_uvs = vertex_uvs()
         anchor = pins()[0]
         candidates = [(n, uv) for n, uv in enumerate(vertex_uvs()) if uv is not None and n != int(anchor[3])]
         require(candidates, "an unpinned vertex has a uv")
@@ -383,6 +384,9 @@ try:
         check(edit_undo(), "Edit > Undo is available after the press and drag")
         ok = yield ("until", lambda: pins_text() == one_pin_text and idle(), POLL_TIMEOUT_S)
         check(ok, "one undo takes back both the new pin and its move (%r)" % (pins_text(),))
+        # The next press aims at the vertex's uv from before the drag, so the view must show that layout again.
+        ok = yield ("until", lambda: idle() and same_uvs(vertex_uvs(), one_pin_uvs, RESTORE_TOLERANCE), POLL_TIMEOUT_S)
+        check(ok, "the uvs return to those from before the press and drag")
 
         section("Escape")
         mouse(QEvent.MouseButtonPress, fresh_path[0], Qt.LeftButton, Qt.LeftButton)
@@ -390,7 +394,7 @@ try:
         for p in fresh_path[1:]:
             mouse(QEvent.MouseMove, p, Qt.NoButton, Qt.LeftButton)
             QApplication.processEvents()
-        check(pins_text() != one_pin_text, "the press on an unpinned vertex wrote a pin")
+        check(pins_text() != one_pin_text, "the press on an unpinned vertex wrote a pin (%r)" % (pins_text(),))
         key(Qt.Key_Escape)
         mouse(QEvent.MouseButtonRelease, fresh_path[-1], Qt.LeftButton, Qt.NoButton)
         QApplication.processEvents()

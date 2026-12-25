@@ -484,11 +484,11 @@ SceneToolBar::makeSnapButton()
             menu->addSeparator();
             if (SettingsPtr settings = appPTR->getCurrentSettings()) {
                 const QSignalBlocker spacingBlocker(_snapUVGridSpacing);
-                _snapUVGridSpacing->setValue(settings->getViewer3DUVSnapGridSpacing());
+                _snapUVGridSpacing->setValue(settings->getViewerUVSnapGridSpacing());
                 const QSignalBlocker widthBlocker(_snapUVPixelWidth);
-                _snapUVPixelWidth->setValue(settings->getViewer3DUVSnapPixelWidth());
+                _snapUVPixelWidth->setValue(settings->getViewerUVSnapPixelWidth());
                 const QSignalBlocker heightBlocker(_snapUVPixelHeight);
-                _snapUVPixelHeight->setValue(settings->getViewer3DUVSnapPixelHeight());
+                _snapUVPixelHeight->setValue(settings->getViewerUVSnapPixelHeight());
             }
             menu->addAction(uvFieldsAction);
 

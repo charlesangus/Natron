@@ -2252,7 +2252,7 @@ public:
     void setSnapHeld(bool held);
 
     /**
-     * @brief What drags in UV mode snap to while snapping is on, as the Viewer 3D UV Snap
+     * @brief What drags in UV mode snap to while snapping is on, as the Viewer UV Snap
      * preferences. A move snaps the handle's pivot; a turn or scale snaps the selected uv that
      * lies farthest from the pivot, and the whole selection follows it. @p target is "grid",
      * "pixel", "tileEdge" or "point"; setUVSnapTarget() is false, changing nothing, for any other.

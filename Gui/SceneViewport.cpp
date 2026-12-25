@@ -14182,17 +14182,17 @@ uvHandleName(int handle)
 const double kUVSnapTolerancePixels = 8.;
 
 struct UVSnapTargetName {
-    Settings::Viewer3DUVSnapTargetEnum target;
+    Settings::ViewerUVSnapTargetEnum target;
     const char* name;
     const char* actionName;
     const char* label;
 };
 
 const UVSnapTargetName kUVSnapTargets[] = {
-    { Settings::eViewer3DUVSnapTargetGrid, "grid", "snapUVGrid", QT_TRANSLATE_NOOP("SceneViewport", "Grid") },
-    { Settings::eViewer3DUVSnapTargetPixel, "pixel", "snapUVPixel", QT_TRANSLATE_NOOP("SceneViewport", "Pixel") },
-    { Settings::eViewer3DUVSnapTargetTileEdge, "tileEdge", "snapUVTileEdge", QT_TRANSLATE_NOOP("SceneViewport", "Tile Edge") },
-    { Settings::eViewer3DUVSnapTargetPoint, "point", "snapUVPoint", QT_TRANSLATE_NOOP("SceneViewport", "UV Point") },
+    { Settings::eViewerUVSnapTargetGrid, "grid", "snapUVGrid", QT_TRANSLATE_NOOP("SceneViewport", "Grid") },
+    { Settings::eViewerUVSnapTargetPixel, "pixel", "snapUVPixel", QT_TRANSLATE_NOOP("SceneViewport", "Pixel") },
+    { Settings::eViewerUVSnapTargetTileEdge, "tileEdge", "snapUVTileEdge", QT_TRANSLATE_NOOP("SceneViewport", "Tile Edge") },
+    { Settings::eViewerUVSnapTargetPoint, "point", "snapUVPoint", QT_TRANSLATE_NOOP("SceneViewport", "UV Point") },
 };
 
 QString
@@ -27477,7 +27477,7 @@ SceneViewport::syncDisplayActions()
         check(_imp->snapActions[2], snapMode == (int)Settings::eViewer3DSnapModeIncrements);
     }
     for (int i = 0; (i < _imp->uvSnapActions.size()) && (i < int(std::size(kUVSnapTargets))); ++i) {
-        check(_imp->uvSnapActions[i], settings && settings->getViewer3DUVSnapTarget(kUVSnapTargets[i].target));
+        check(_imp->uvSnapActions[i], settings && settings->getViewerUVSnapTarget(kUVSnapTargets[i].target));
     }
 
     const QString snapshot = QStringList {
@@ -27573,8 +27573,8 @@ SceneViewport::setUVSnapTarget(const QString& target,
             continue;
         }
         if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
-            if (settings->getViewer3DUVSnapTarget(entry.target) != on) {
-                settings->setViewer3DUVSnapTarget(entry.target, on);
+            if (settings->getViewerUVSnapTarget(entry.target) != on) {
+                settings->setViewerUVSnapTarget(entry.target, on);
             }
         }
         publishSnapState();
@@ -27590,8 +27590,8 @@ void
 SceneViewport::setUVSnapGridSpacing(double spacing)
 {
     if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
-        if (settings->getViewer3DUVSnapGridSpacing() != spacing) {
-            settings->setViewer3DUVSnapGridSpacing(spacing);
+        if (settings->getViewerUVSnapGridSpacing() != spacing) {
+            settings->setViewerUVSnapGridSpacing(spacing);
         }
     }
     publishSnapState();
@@ -27602,8 +27602,8 @@ SceneViewport::setUVSnapPixelResolution(int width,
                                         int height)
 {
     if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
-        if ((settings->getViewer3DUVSnapPixelWidth() != width) || (settings->getViewer3DUVSnapPixelHeight() != height)) {
-            settings->setViewer3DUVSnapPixelResolution(std::max(0, width), std::max(0, height));
+        if ((settings->getViewerUVSnapPixelWidth() != width) || (settings->getViewerUVSnapPixelHeight() != height)) {
+            settings->setViewerUVSnapPixelResolution(std::max(0, width), std::max(0, height));
         }
     }
     publishSnapState();
@@ -27617,19 +27617,19 @@ SceneViewport::uvSnapSettings() const
     if (!settings) {
         return snap;
     }
-    snap.grid = settings->getViewer3DUVSnapTarget(Settings::eViewer3DUVSnapTargetGrid);
-    snap.gridSpacing = settings->getViewer3DUVSnapGridSpacing();
-    snap.pixel = settings->getViewer3DUVSnapTarget(Settings::eViewer3DUVSnapTargetPixel);
-    snap.pixelWidth = settings->getViewer3DUVSnapPixelWidth();
-    snap.pixelHeight = settings->getViewer3DUVSnapPixelHeight();
+    snap.grid = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetGrid);
+    snap.gridSpacing = settings->getViewerUVSnapGridSpacing();
+    snap.pixel = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPixel);
+    snap.pixelWidth = settings->getViewerUVSnapPixelWidth();
+    snap.pixelHeight = settings->getViewerUVSnapPixelHeight();
     if ((snap.pixelWidth <= 0) || (snap.pixelHeight <= 0)) {
         const SceneUVTexture& texture = _imp->uvView.getTexture();
         const bool shown = (_imp->uvTextureInput > 0) && texture.pixels && (texture.width > 0) && (texture.height > 0);
         snap.pixelWidth = shown ? texture.width : 0;
         snap.pixelHeight = shown ? texture.height : 0;
     }
-    snap.tileEdge = settings->getViewer3DUVSnapTarget(Settings::eViewer3DUVSnapTargetTileEdge);
-    snap.point = settings->getViewer3DUVSnapTarget(Settings::eViewer3DUVSnapTargetPoint);
+    snap.tileEdge = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetTileEdge);
+    snap.point = settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPoint);
     snap.tolerance = kUVSnapTolerancePixels / std::max(1e-12, _imp->uvView.getPixelsPerUnit());
 
     return snap;
@@ -27777,7 +27777,7 @@ SceneViewport::publishSnapState()
     setProperty("natronSceneSnapMode", QString::fromUtf8(increments ? "increments" : "grid"));
     QStringList targets;
     for (const UVSnapTargetName& entry : kUVSnapTargets) {
-        if (settings && settings->getViewer3DUVSnapTarget(entry.target)) {
+        if (settings && settings->getViewerUVSnapTarget(entry.target)) {
             targets.push_back(QString::fromLatin1(entry.name));
         }
     }
@@ -29361,7 +29361,7 @@ SceneViewport::beginUVHandleDrag(const QPointF& pos)
     _imp->uvSnapPoints.reset();
     setProperty("natronSceneUVSnapped", QStringList());
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (settings && settings->getViewer3DUVSnapTarget(Settings::eViewer3DUVSnapTargetPoint)) {
+    if (settings && settings->getViewerUVSnapTarget(Settings::eViewerUVSnapTargetPoint)) {
         const UVEditMesh& mesh = *_imp->uvHandleMesh;
         // One flag per element, so a uv shared by many corners is a target once.
         std::vector<char> taken(std::size_t(std::max<GeoIndex>(0, mesh.detail->indexMap(mesh.attributeClass).size())), 0);

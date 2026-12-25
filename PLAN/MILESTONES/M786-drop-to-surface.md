@@ -41,18 +41,23 @@ Code (origin/main, 2026-12-05):
 ## Phase 786.1: Solver and node
 
 - [ ] M786.P1.T1 — Drop solver
-  - files: `Engine/Scene/SceneDrop.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/SceneDrop_Test.cpp` (new)
-  - approach: Given a `SceneRayCaster`, a list of targets (prim world matrix plus bounds, or instance matrix plus prototype bounds) and the settings above, cast from the contact point (from above the bounds top when Search From Above is on) along the direction. Return the new world matrices, applying Offset and the Align To Normal shortest-arc rotation blended by Align Amount. Exclude each target from its own hits.
+  - files: `Engine/Nodes/Scene/SceneDrop.{h,cpp}` (new; Engine sources are globbed, `Engine/CMakeLists.txt:45`), `Tests/Scene/SceneDrop_Test.cpp` (new; tests globbed, `Tests/CMakeLists.txt:419`)
+  - approach: Take a `std::shared_ptr<const SceneRayCaster>` from `SceneRayCaster::get(stage, time, SceneCollisionPurposeEnum)` (`SceneRayCaster.h:~147`; the enum maps one to one to Collision Purpose). For each target (prim world matrix plus bounds, or instance matrix plus prototype bounds) cast from the contact point (from above the bounds top when Search From Above is on) along the direction with `intersect(Ray{origin, direction, maxDistance}, Filter)`: exclude a prim target with `Filter.exclude = {path}`, an instancer's own instances with `Filter.skipInstancesOf`, and narrow the ground with Collision Pattern in `Filter.include`. Return the new world matrices, applying Offset along the hit normal and the Align To Normal shortest-arc rotation (`Hit::geometricNormal`) blended by Align Amount.
   - verify: gtests. A cube above a tilted plane lands with its bounds bottom on the plane. With Align on it is tilted to the plane normal, and with Align Amount 0.5 halfway. A miss beyond Max Distance returns unchanged. A sunk cube with Search From Above rises to the surface.
   - size: M
-- [ ] M786.P1.T2 — USDDropToSurface node
-  - files: `Engine/Nodes/Scene/USDDropToSurface.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDDropToSurface.md` (new), `Engine/CMakeLists.txt`, `Tests/USDDropToSurface_Test.cpp` (new)
-  - approach: Knobs as listed under In, with labels matching script names. Match prims and instances, gather targets, run the solver per sample frame, and author Replace-form matrices on prims and `positions`/`orientations` on instancers. Miss Action is handled, and the memo is keyed on the result digest.
-  - verify: gtests on in-memory stages. Ten cubes and a 100-instance instancer above a displaced grid all end on it. Moving the grid upstream re-drops them. A static input authors no time samples. Miss Action Hide authors invisibility, or `invisibleIds` for instances.
-  - size: L
+- [ ] M786.P1.T2 — USDDropToSurface node: prims
+  - files: `Engine/Nodes/Scene/USDDropToSurface.{h,cpp,reg.inc}` (new), `Engine/Nodes/Scene/docs/USDDropToSurface.md` (new), `Engine/CMakeLists.txt` (docs list ~:301), `Tests/gui/usd_toolbar_menu.py:35` (Edit list, between USDAssignPrototypes and USDEditPrim), `Tests/Scene/USDDropToSurface_Test.cpp` (new)
+  - approach: Knobs as listed under In, labels matching script names. Copy `USDEditTransform::renderScene` (`USDEditTransform.cpp:691`): `SceneNodeAuthoring::matchPattern` (:716), `getFreeOpName` (:59, file-local: hoist into SceneNodeAuthoring or copy), `reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts` (:816) with `reads.factsDigest` = the result digest (`SceneLayerMemo.h:70`, pattern `USDInstanceOverlap.cpp:1242`), `SceneNodeAuthoring::authorValue` over `getSampleFrames`, `emitSceneLayer` (:876). Split `primPattern` with `InstanceSelector::split` (`InstanceSelector.h:89`). Prims get USDEditTransform's own Replace form: an `xformOp:transform:<name>` Matrix4d holding the world matrix with `resetXformStack` in front of it (`USDEditTransform.cpp:858-866`). Only the topmost matched ancestor drops. Miss Action: Hide authors visibility, Deactivate authors active.
+  - verify: gtests on in-memory stages. Ten cubes above a displaced grid all end on it. Moving the grid upstream re-drops them. A static input authors no time samples. Miss Action Hide authors invisibility. An upstream edit that moves nothing keeps the layer (memo).
+  - size: M
+- [ ] M786.P1.T4 — USDDropToSurface node: point instances
+  - files: `Engine/Nodes/Scene/USDDropToSurface.{h,cpp}`, `Engine/Nodes/Scene/docs/USDDropToSurface.md`, `Tests/Scene/USDDropToSurface_Test.cpp`
+  - approach: Resolve `/instancer[...]` entries with `InstanceSelector::resolve`/`resolveOverTime` (`InstanceSelector.h:136/:169`); read with `PointInstanceEdit::read`, take each instance's world matrix with `getTransform`, write with `setTransforms` (and `setHidden` for Hide), collecting per frame with `EditCollector::add`/`finish`, then `PointInstanceEdit::author` and `computeDigest` (`PointInstanceEdit.h:~240-300`). Deactivate has no per-instance form: it hides (`invisibleIds`), documented.
+  - verify: gtests. A 100-instance instancer above a displaced grid ends on it; time-sampled input `positions` author samples at every `getSampleFrames()` frame; Hide authors `invisibleIds`.
+  - size: M
 - [ ] M786.P1.T3 — Drop Selection viewer command
-  - files: `Gui/SceneViewport.cpp`, `Gui/SceneSelectionActions.{h,cpp}`, `Gui/ActionShortcuts.{h,cpp}`, `Tests/gui/m786_drop_to_surface.py` (new)
-  - approach: Add the command with the End shortcut and a toolbar menu entry. It runs `SceneDrop` on the selection against the displayed stage and writes the result through the same knob path the M603 handle drag uses (USDEditTransform). For instance selections it writes into M788 - Modify Point Instances' uniform values when that node is current, and otherwise reports that a Modify Point Instances node is needed. One undo step.
+  - files: `Gui/ActionShortcuts.h` (new `kShortcutIDActionViewer3DDropToSurface` ~:480), `Gui/ActionShortcuts.cpp` (`getViewer3DDefaultKeyBindings()` ~:653, End — free), `Gui/SceneViewport.cpp` (shortcut-override ~:26984, `keyPressEvent` ~:27286, menu action ~:28341), `Gui/SceneSelectionActions.{h,cpp}`, `Tests/gui/m786_drop_to_surface.py` (new)
+  - approach: The cast runs on a worker (a first BVH build would stall the viewer; copy the `startSelectionAction`/`SceneMenuJob` pattern, `USDModifyPointInstances.h:286-293`) and the result is applied on the main thread in one undo step. Instances: `USDModifyPointInstances::applyInstanceDeltas(instancer, keys, deltas, undoText)` (`USDModifyPointInstances.h:231`) on the node from `instanceEditNodeProvider` (`SceneViewport.cpp:22083`); none current → report that a Modify Point Instances node is needed. Prims: see the open question on per-prim deltas.
   - verify: Xvfb script. Select two floating cubes over a ground mesh, press End: both rest on the ground, and one Ctrl+Z restores them.
   - size: M
 
@@ -61,3 +66,4 @@ Code (origin/main, 2026-12-05):
 ## Decisions
 - 2026-12-05 — A live node plus a viewer command, not a one-shot command only (user, grill).
 - 2026-12-05 — The node also drops point instances (user, grill).
+- 2026-12-25 — Freshness check against F50: M577 is not on F50, so prims use USDEditTransform's own Replace form; paths moved to Engine/Nodes/Scene and Tests/Scene; T2 split into T2 (prims) and T4 (instances); the viewer command uses applyInstanceDeltas, not "uniform values"; T3 waits on the per-prim delta question.

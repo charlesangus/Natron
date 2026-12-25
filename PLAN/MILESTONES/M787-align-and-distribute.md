@@ -29,14 +29,19 @@ Code (origin/main, 2026-12-05):
 ## Phase 787.1: Arrange commands
 
 - [ ] M787.P1.T1 — Arrange maths
-  - files: `Gui/SceneArrange.{h,cpp}` (new), `Gui/CMakeLists.txt` or the Gui sources list, `Tests/SceneArrange_Test.cpp` (new)
-  - approach: Pure functions taking world bounds and matrices and returning new world matrices: align (min, centre or max to a reference), distribute (centres or gaps), and randomize (seeded `std::mt19937_64`, deterministic per path, so re-applying with the same seed and inputs gives the same result).
+  - files: `Gui/SceneArrange.{h,cpp}` (new; picked up by the glob at `Gui/CMakeLists.txt:22`, add to the `-UPy_LIMITED_API` list at `:25` only if it includes pxr), `Tests/SceneArrange_Test.cpp` (new; `GuiTests_SOURCES` at `Tests/CMakeLists.txt:533`, plus the pxr property list at `:627` if it includes pxr)
+  - approach: Pure functions over items `{key, world bounds min/max, world matrix (row-vector double[16], the SceneTransformDrag convention)}` returning a world delta per item (W -> W*delta), the form `SceneTransformDrag::primDeltas` and the instance writer take. Align (min/centre/max on an axis, to the combined bounds or to the last item); distribute (by centres or by gaps, the two end items fixed); randomize (`std::mt19937_64` seeded by Seed mixed with an FNV-1a hash of the item key, so results match across builds; instance keys are instancer + id/copy, never the renumbering `<index>` path).
   - verify: gtests. Three boxes aligned Min X share bounds-min X. Distribute by gaps gives equal gaps. Randomize with seed 1 is identical on two runs and stays within the ranges.
   - size: M
-- [ ] M787.P1.T2 — Menu, popup and writing the result
-  - files: `Gui/SceneToolBar.cpp`, `Gui/SceneViewport.cpp`, `Gui/SceneArrangeDialog.{h,cpp}` (new), `Tests/gui/m787_align_and_distribute.py` (new)
-  - approach: Add the Arrange menu and the Randomize popup. Apply results to prims through the USDEditTransform knob path and to instances through Modify Point Instances' recorded-edits API, all inside one undo macro.
-  - verify: Xvfb script. Select five cubes, Align Min Y then Distribute X: positions match expectations, and one Ctrl+Z each restores them. Repeat with five picked instances and a Modify Point Instances node. Screenshot of the menu and the popup.
+- [ ] M787.P1.T2 — Arrange the selection
+  - files: `Gui/SceneViewport.{h,cpp}`, `Tests/SceneArrange_Test.cpp` (or a GuiTests file beside the M603/M784 viewer tests)
+  - approach: Public `SceneViewport::arrangeSelection(const SceneArrange::Command&)`. (1) Gather items without blocking the GUI: prims from `getSelectionTransformPrims` (`SceneViewport.cpp:10784`, try-lock, report busy) with a world bound per prim from `UsdGeomBBoxCache::ComputeWorldBound` as `computeFrameBounds` does (`:9821`); instances from `readInstancePicks` (`:15574`), instance world transform times the prototype bound. (2) Run the T1 functions. (3) Write inside one `UndoHistory::openStep(label, true)` … `closeStep()` (nested steps join it, `Gui/UndoHistory.h:191-201`): prims as one `SceneTransformDrag` with `primDeltas` to `transformTarget->commit` (`:15251`; policy target `SceneTransformTarget.h:260`); instances converted to instancer space, merged per instancer with `USDModifyPointInstances::mergeInstanceDeltas` (`USDModifyPointInstances.h:217`), written with one `commitRecordedEdits` (`:241`), following `writeInstanceDrag` (`SceneViewport.cpp:15711-15774`). (4) Instances picked and no `instanceEditor()` (`:15540`): warn, write nothing.
+  - verify: GuiTests gtest with `SceneTransformRecorder` (`SceneTransformTarget.h:171`) for prims and a Modify Point Instances node for instances: one undo entry; Recorded Edits match the expected text; a mixed selection writes both in one step.
+  - size: M
+- [ ] M787.P1.T3 — Arrange menu and Randomize popup
+  - files: `Gui/SceneToolBar.cpp` (one more entry in the `menus[]` loop at `:126-159`, filled from a new `getArrangeActions()`), `Gui/SceneViewport.{h,cpp}` (Arrange actions incl. Align To / Distribute By choices; an "Arrange" submenu in `showContextMenu` after Snapping, `:28365`), `Gui/SceneArrangeDialog.{h,cpp}` (new), `Tests/gui/m787_align_and_distribute.py` (new)
+  - approach: Actions call `arrangeSelection`. Align and Distribute are disabled with fewer than two items. The popup: translate ± per axis, rotate ± per axis plus Up Axis Only, uniform-scale range, Seed; Apply and Re-roll; each Apply is one undo step. Labels follow script names. The toolbar still fits 1920x1080.
+  - verify: Xvfb script. Select five cubes, Align Min Y then Distribute X: positions match expectations, and one Ctrl+Z each restores them. Repeat with five picked instances and a Modify Point Instances node. Screenshots of the menu and the popup.
   - size: M
 
 **Verification gate:** CI green. Release gate green with `--gui` running `Tests/gui/m787_align_and_distribute.py`. `SceneArrange_Test` passes. Screenshots are shared and collected for F50 - Set Dressing Tools' UAT.
@@ -44,3 +49,4 @@ Code (origin/main, 2026-12-05):
 ## Decisions
 - 2026-12-05 — Commands bake into USDEditTransform. There are no live arrangement nodes (user, grill).
 - 2026-12-05 — The commands also work on point instances, through Modify Point Instances (user, grill).
+- 2026-12-25 — Freshness check against F50: prim writes go through SceneTransformTarget::commit (not getTransformNode/GeoNodeHandle); instance writes through mergeInstanceDeltas + commitRecordedEdits (not applySelectionAction); T2 split into T2 (arrange the selection) and T3 (menu and popup).

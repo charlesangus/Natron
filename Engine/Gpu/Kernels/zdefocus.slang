@@ -1669,6 +1669,200 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
     }
 }
 
+// The FFT gather of a traced lens's slices, a block of one cell of one channel group at a time:
+// zdefocus_fft_stage lays the layer's planes past the block's output rect by the caps, the weights
+// then the group's channels, as BokehFftKernel::convolvePrefix() reads them; zdefocus_fft_kernel
+// lays the cell's kernel, built into its slot by zdefocus_traced.slang, in a plane of the caps'
+// size; zdefocus_fft.slang convolves the planes with it in place; then zdefocus_fft_blend adds
+// each output pixel's share of the cell, moved as lensBlendGatherRow() moves it, to the slice's
+// FFT sums, which zdefocus_composite reads for the groups that gather by FFT. Each entry reads the
+// block's record of kFftRecordWords uints from metaBuf[params.runCount]; with kLens the
+// composite's metaBuf[params.runCount] is instead the slice's mask of groups gathering by FFT,
+// and the next uint the offset of its sums, laid out as the composite's.
+static const uint kFftGroup = 0;
+// The cell's column and row in the grid's held cells.
+static const uint kFftCellI = 1;
+static const uint kFftCellJ = 2;
+// The slot of the grid's held cell (i, j) of the group is at kFftSlots + (j * columns + i) * kFftSlotStride.
+static const uint kFftSlots = 3;
+static const uint kFftSlotStride = 4;
+static const uint kFftCapX = 5;
+static const uint kFftCapY = 6;
+// The block's output rect in domain pixels, as ints.
+static const uint kFftOutX = 7;
+static const uint kFftOutY = 8;
+static const uint kFftOutWidth = 9;
+static const uint kFftOutHeight = 10;
+// The planes' row stride, the transform's width.
+static const uint kFftNx = 11;
+static const uint kFftPlanes = 12;
+static const uint kFftPlaneStride = 13;
+// The kernel's plane, 2 * capX + 1 floats a row.
+static const uint kFftKernel = 14;
+// The output rect, from the output's origin, of the cell's blend, as the band clips it.
+static const uint kFftBlendX = 15;
+static const uint kFftBlendY = 16;
+static const uint kFftBlendWidth = 17;
+static const uint kFftBlendHeight = 18;
+static const uint kFftSums = 19;
+static const uint kFftRecordWords = 20;
+
+static const uint kSlotHeader = 8;
+
+int fftInt(uint r, uint i)
+{
+    return int(metaBuf[r + i]);
+}
+
+// The layer channel of the block's plane p: the weights, channel `channels`, then the group's.
+uint fftChannel(uint g, uint p)
+{
+    uint channel = params.channels;
+    uint seen = 0u;
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < params.channels && groupOf(c) == g) {
+            seen += 1u;
+            if (seen == p)
+                channel = c;
+        }
+    }
+    return channel;
+}
+
+uint fftPlaneCount(uint g)
+{
+    uint planes = 1u;
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < params.channels && groupOf(c) == g)
+            planes += 1u;
+    }
+    return planes;
+}
+
+// Thread (x, y) of the block's input, its output rect widened by the caps: each plane's pixel of
+// the layer, the nearest pixel's past the domain's edges under Stretch and 0 under Black.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
+{
+    const uint r = params.runCount;
+    const int capX = fftInt(r, kFftCapX);
+    const int capY = fftInt(r, kFftCapY);
+    const uint width = metaBuf[r + kFftOutWidth] + 2u * uint(capX);
+    const uint height = metaBuf[r + kFftOutHeight] + 2u * uint(capY);
+    if (tid.x >= width || tid.y >= height || !sliceUsed(params.slice))
+        return;
+    const int w = int(params.domWidth);
+    const int h = int(params.domHeight);
+    const bool stretch = (params.flags & kEdgeBlackFlag) == 0u && w > 0 && h > 0;
+    int sx = fftInt(r, kFftOutX) - capX + int(tid.x);
+    int sy = fftInt(r, kFftOutY) - capY + int(tid.y);
+    const bool inside = sx >= 0 && sy >= 0 && sx < w && sy < h;
+    sx = clamp(sx, 0, max(0, w - 1));
+    sy = clamp(sy, 0, max(0, h - 1));
+    const bool reads = inside || stretch;
+    const uint g = metaBuf[r + kFftGroup];
+    const uint planes = fftPlaneCount(g);
+    const uint at = metaBuf[r + kFftPlanes] + tid.y * metaBuf[r + kFftNx] + tid.x;
+    const uint stride = metaBuf[r + kFftPlaneStride];
+    for (uint p = 0; p < 5; ++p) {
+        if (p < planes)
+            workBuf[at + p * stride] = reads ? rangeSum(fftChannel(g, p), uint(sy), uint(sx), uint(sx) + 1u) : 0.0;
+    }
+}
+
+// Thread (x, y) of the kernel's plane: the weight at (x - capX, y - capY) of the cell's slot,
+// whose halo the build cropped within the caps, and 0 past it.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
+{
+    const uint r = params.runCount;
+    const int capX = fftInt(r, kFftCapX);
+    const int capY = fftInt(r, kFftCapY);
+    const uint kw = 2u * uint(capX) + 1u;
+    if (tid.x >= kw || tid.y >= 2u * uint(capY) + 1u)
+        return;
+    const uint columns = metaBuf[params.runOffset];
+    const uint slot = metaBuf[r + kFftSlots] + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * metaBuf[r + kFftSlotStride];
+    const int hx = int(workBuf[slot]);
+    const int hy = int(workBuf[slot + 1]);
+    const int dx = int(tid.x) - capX;
+    const int dy = int(tid.y) - capY;
+    float v = 0.0;
+    if (hx >= 0 && hy >= 0 && abs(dx) <= hx && abs(dy) <= hy)
+        v = workBuf[slot + kSlotHeader + uint(dy + hy) * uint(2 * hx + 1) + uint(dx + hx)];
+    workBuf[metaBuf[r + kFftKernel] + tid.y * kw + tid.x] = v;
+}
+
+// Thread (x, y) of the cell's blend: blendGatherRuns()'s share of the cell at the output pixel,
+// the convolved planes read where the cells' interpolated centres move it to, when that lies in
+// the block, added to the slice's FFT sums. The gathers reading nothing of the slice add nothing,
+// so that every cell a pixel blends was built.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
+{
+    const uint r = params.runCount;
+    if (tid.x >= metaBuf[r + kFftBlendWidth] || tid.y >= metaBuf[r + kFftBlendHeight] || !sliceUsed(params.slice))
+        return;
+    const uint ox = metaBuf[r + kFftBlendX] + tid.x;
+    const uint oy = metaBuf[r + kFftBlendY] + tid.y;
+    const int x = params.outX1 + int(ox) - params.domX1;
+    const int y = params.outY1 + int(oy) - params.domY1;
+    const uint g = metaBuf[r + kFftGroup];
+    if (ox >= params.outWidth || oy >= params.outHeight || x < 0 || y < 0 || x >= int(params.domWidth) || y >= int(params.domHeight) || !tileNeeded(g, x, y))
+        return;
+    const uint columns = metaBuf[params.runOffset];
+    const uint colMap = metaBuf[params.runOffset + 2] + 3 * ox;
+    const uint rowMap = metaBuf[params.runOffset + 3] + 3 * oy;
+    const int i0 = int(metaBuf[colMap]);
+    const float tx = asfloat(metaBuf[colMap + 1]);
+    const float bx = asfloat(metaBuf[colMap + 2]);
+    const int j0 = int(metaBuf[rowMap]);
+    const float ty = asfloat(metaBuf[rowMap + 1]);
+    const float by = asfloat(metaBuf[rowMap + 2]);
+    const int a = fftInt(r, kFftCellI) - i0;
+    const int b = fftInt(r, kFftCellJ) - j0;
+    const float w = (a == 1 ? bx : 1.0 - bx) * (b == 1 ? by : 1.0 - by);
+    if (a < 0 || a > 1 || b < 0 || b > 1 || !(w > 0.0))
+        return;
+    const uint slots = metaBuf[r + kFftSlots];
+    const uint slotStride = metaBuf[r + kFftSlotStride];
+    float sx = 0.0;
+    float sy = 0.0;
+    [ForceUnroll]
+    for (uint q = 0; q < 4; ++q) {
+        const uint qa = q & 1u;
+        const uint qb = q >> 1;
+        const uint slot = slots + ((uint(j0) + qb) * columns + uint(i0) + qa) * slotStride;
+        const float qw = (qa != 0u ? tx : 1.0 - tx) * (qb != 0u ? ty : 1.0 - ty);
+        sx += qw * workBuf[slot + 2];
+        sy += qw * workBuf[slot + 3];
+    }
+    const uint own = slots + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * slotStride;
+    const int moveX = clamp(roundHalfAway(sx - workBuf[own + 2]), int(workBuf[own + 4]), int(workBuf[own + 5]));
+    const int moveY = clamp(roundHalfAway(sy - workBuf[own + 3]), int(workBuf[own + 6]), int(workBuf[own + 7]));
+    const int u = x - moveX - fftInt(r, kFftOutX);
+    const int v = y - moveY - fftInt(r, kFftOutY);
+    if (u < 0 || v < 0 || u >= fftInt(r, kFftOutWidth) || v >= fftInt(r, kFftOutHeight))
+        return;
+    const uint n = params.channels;
+    const uint planes = fftPlaneCount(g);
+    const uint stride = metaBuf[r + kFftPlaneStride];
+    const uint at = metaBuf[r + kFftPlanes] + uint(v + 2 * fftInt(r, kFftCapY)) * metaBuf[r + kFftNx] + uint(u + 2 * fftInt(r, kFftCapX));
+    const uint sums = metaBuf[r + kFftSums] + (oy * params.outWidth + ox) * (n + groupCount());
+    for (uint p = 0; p < 5; ++p) {
+        if (p < planes) {
+            const uint c = fftChannel(g, p);
+            const uint to = sums + ((c == n) ? n + g : c);
+            workBuf[to] = workBuf[to] + w * workBuf[at + p * stride];
+        }
+    }
+}
+
 // compositeWorker() and lensCompositeWorker(): the slice's defocused layer, and its coverage,
 // each channel group's on its own, added to its occlusion group; when the group closes, the group
 // laid over what the groups behind it left. With kSharp the layer is its weighted colours, as with
@@ -1710,6 +1904,8 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
             const uint rows = metaBuf[params.runOffset + 1];
             const uint col = (columns > 1u) ? metaBuf[metaBuf[params.runOffset + 2] + ox] : 0u;
             const uint row = (rows > 1u) ? metaBuf[metaBuf[params.runOffset + 3] + oy] : 0u;
+            const uint fftGroups = (params.runCount != 0u) ? metaBuf[params.runCount] : 0u;
+            const uint fftSums = (params.runCount != 0u) ? metaBuf[params.runCount + 1] : 0u;
             for (uint g = 0; g < 4; ++g) {
                 uint mask = 0u;
                 [ForceUnroll]
@@ -1724,7 +1920,15 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 bool gathers = false;
                 if (blurs)
                     gathers = tileNeeded(g, x, y);
-                if (gathers && (params.flags & kBlend) != 0u) {
+                if (gathers && (fftGroups & (1u << g)) != 0u) {
+                    const uint sums = fftSums + outPixel;
+                    [ForceUnroll]
+                    for (uint c = 0; c < 4; ++c) {
+                        if ((mask & (1u << c)) != 0u)
+                            partColours[c] = workBuf[sums + c];
+                    }
+                    partWeights = workBuf[sums + n + g];
+                } else if (gathers && (params.flags & kBlend) != 0u) {
                     blendGatherRuns(g, mask | (1u << n), ox, oy, x, y, partColours, partWeights);
                 } else if (gathers) {
                     const uint entry = params.runOffset + kGridHeaderWords + 2 * ((g * rows + row) * columns + col);

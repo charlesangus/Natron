@@ -4146,6 +4146,67 @@ ZDefocus::tracedSliceDense(const ZDefocusParams& params,
 namespace {
 
 /**
+ * @brief Whether a slice's kernels of one group, capped at capX x capY, gather by FFT rather than
+ * over runs: in Auto, where ZDefocus::useFftGather() finds it cheaper for the kernel of the cell at
+ * the format's centre, which dense and runs build, so that every window of a frame, and the CPU and
+ * the GPU, choose alike. The caps, then the dense kernel's rows and taps, bound the runs, so the
+ * runs are only built where those leave it open.
+ **/
+bool
+tracedGathersByFft(const LensAberration& lens,
+                   int formatWidth,
+                   int formatHeight,
+                   int capX,
+                   int capY,
+                   const std::function<BokehRunCache::Dense()>& dense,
+                   const std::function<BokehRunCache::Runs()>& runs)
+{
+    const int cellWidth = std::max(1, lens.columnStart(1) - lens.columnStart(0));
+    const int cellHeight = std::max(1, lens.rowStart(1) - lens.rowStart(0));
+    // Per pixel a cell's blend reads: the blend spans kLensBlendBand cells past each of the cell's
+    // edges, and its gather the moves on top.
+    const auto cost = [&](int haloX, int haloY, int moveX, int moveY) {
+        const int w = std::min(formatWidth, (int)std::ceil((1. + 2. * kLensBlendBand) * cellWidth));
+        const int h = std::min(formatHeight, (int)std::ceil((1. + 2. * kLensBlendBand) * cellHeight));
+        const int mw = w + std::max(0, moveX);
+        const int mh = h + std::max(0, moveY);
+
+        return bokehFftCostPerPixel(bokehFftBlockSide(mw, haloX), bokehFftBlockSide(mh, haloY), haloX, haloY) * ((double)mw * mh) / ((double)w * h);
+    };
+    if (!ZDefocus::useFftGather((2. * capX + 1.) * (2. * capY + 1.), cost(capX, capY, 0, 0))) {
+        return false;
+    }
+    if (ZDefocus::fftMode() == ZDefocusFftMode::Always) {
+        return true;
+    }
+    const BokehRunCache::Dense kernel = dense();
+    if (!kernel) {
+        return false;
+    }
+    const double fft = cost(kernel->haloX, kernel->haloY, kernel->centre.hiX - kernel->centre.loX, kernel->centre.hiY - kernel->centre.loY);
+    const int width = kernel->width();
+    std::size_t rows = 0;
+    std::size_t taps = 0;
+    for (std::size_t r = 0; r * (std::size_t)width < kernel->weights.size(); ++r) {
+        const std::size_t before = taps;
+        for (int x = 0; x < width; ++x) {
+            taps += (kernel->weights[r * (std::size_t)width + (std::size_t)x] != 0.f) ? 1 : 0;
+        }
+        rows += (taps > before) ? 1 : 0;
+    }
+    // Every row with a weight has a run, and no run is shorter than one weight.
+    if (ZDefocus::useFftGather((double)rows, fft)) {
+        return true;
+    }
+    if (!ZDefocus::useFftGather((double)taps, fft)) {
+        return false;
+    }
+    const BokehRunCache::Runs built = runs();
+
+    return built && ZDefocus::useFftGather((double)built->size(), fft);
+} // tracedGathersByFft
+
+/**
  * @brief The NATRON_ZDEFOCUS_STATS line of one GPU recording of a gather, written as it goes out
  * of scope so that every return reports: whether it recorded, else why the frame falls back to
  * the CPU, and its kernel build.
@@ -5724,10 +5785,7 @@ setUpLens(const ZDefocusParams& params,
 } // setUpLens
 
 /**
- * @brief Whether slice k's kernels of group gather by FFT rather than over runs: in Auto, where
- * ZDefocus::useFftGather() finds it cheaper for the kernel of the cell at the format's centre,
- * so that every window of a frame chooses alike. The caps, then the dense kernel's rows and taps,
- * bound the runs, so the runs are only built where those leave it open.
+ * @brief tracedGathersByFft() for slice k's kernels of group, with the state's caps and kernels.
  **/
 bool
 fftGathers(const ZDefocusState& s,
@@ -5735,54 +5793,12 @@ fftGathers(const ZDefocusState& s,
            int group,
            const std::function<bool()>& cancelled)
 {
-    const LensAberration& lens = *s.sliceLens[(std::size_t)k];
-    const int cellWidth = std::max(1, lens.columnStart(1) - lens.columnStart(0));
-    const int cellHeight = std::max(1, lens.rowStart(1) - lens.rowStart(0));
-    // Per pixel a cell's blend reads: the blend spans kLensBlendBand cells past each of the cell's
-    // edges, and its gather the moves on top.
-    const auto cost = [&](int haloX, int haloY, int moveX, int moveY) {
-        const int w = std::min(s.formatWidth, (int)std::ceil((1. + 2. * kLensBlendBand) * cellWidth));
-        const int h = std::min(s.formatHeight, (int)std::ceil((1. + 2. * kLensBlendBand) * cellHeight));
-        const int mw = w + std::max(0, moveX);
-        const int mh = h + std::max(0, moveY);
-
-        return bokehFftCostPerPixel(bokehFftBlockSide(mw, haloX), bokehFftBlockSide(mh, haloY), haloX, haloY) * ((double)mw * mh) / ((double)w * h);
-    };
     int capX = 0;
     int capY = 0;
     s.caps(k, group, &capX, &capY);
-    if (!ZDefocus::useFftGather((2. * capX + 1.) * (2. * capY + 1.), cost(capX, capY, 0, 0))) {
-        return false;
-    }
-    if (ZDefocus::fftMode() == ZDefocusFftMode::Always) {
-        return true;
-    }
-    const BokehRunCache::Dense dense = s.dense(k, group, 0, 0, cancelled);
-    if (!dense) {
-        return false;
-    }
-    const double fft = cost(dense->haloX, dense->haloY, dense->centre.hiX - dense->centre.loX, dense->centre.hiY - dense->centre.loY);
-    const int width = dense->width();
-    std::size_t rows = 0;
-    std::size_t taps = 0;
-    for (std::size_t r = 0; r * (std::size_t)width < dense->weights.size(); ++r) {
-        const std::size_t before = taps;
-        for (int x = 0; x < width; ++x) {
-            taps += (dense->weights[r * (std::size_t)width + (std::size_t)x] != 0.f) ? 1 : 0;
-        }
-        rows += (taps > before) ? 1 : 0;
-    }
-    // Every row with a weight has a run, and no run is shorter than one weight.
-    if (ZDefocus::useFftGather((double)rows, fft)) {
-        return true;
-    }
-    if (!ZDefocus::useFftGather((double)taps, fft)) {
-        return false;
-    }
-    const BokehRunCache::Runs runs = s.kernel(k, group, 0, 0, cancelled);
 
-    return runs && ZDefocus::useFftGather((double)runs->size(), fft);
-} // fftGathers
+    return tracedGathersByFft(*s.sliceLens[(std::size_t)k], s.formatWidth, s.formatHeight, capX, capY, [&]() { return s.dense(k, group, 0, 0, cancelled); }, [&]() { return s.kernel(k, group, 0, 0, cancelled); });
+}
 
 } // anon namespace
 

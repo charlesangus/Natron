@@ -35,13 +35,13 @@ When you type a function call in the kernel code editor — `removepoint(` — a
 
 ## Phase 956.2: Popups
 
-- [ ] M956.P2.T1 — Signature help popup
+- [x] M956.P2.T1 — Signature help popup (10da83d0d5)
   - files: `Gui/KernelCodeEdit.h`, `Gui/KernelCodeEdit.cpp`, new `Gui/KernelSignaturePopup.{h,cpp}`
   - approach: a non-focus widget positioned above (or below near the top edge) the call's opening paren, rendering the ranked overloads from the catalogue as rich text with the current parameter bold, the summary and the parameter description; opened/updated/closed per Scope In; coexists with the completion popup (completion takes keys while open).
   - verify: `Tests/gui/m956_kernel_signature.py` (new): type `removepoint(` in a GeoWrangle and check the popup text contains its signature with the first parameter bold; type `0, ` and check the second parameter is bold and its description shown; type `)` and check it closes; check a multi-overload function lists all overloads. Screenshot.
   - size: M
 
-- [ ] M956.P2.T2 — Hover documentation tooltips
+- [x] M956.P2.T2 — Hover documentation tooltips (10da83d0d5)
   - files: `Gui/KernelCodeEdit.cpp`
   - approach: on `QEvent::ToolTip` in the viewport, use `hoverTarget` and show the catalogue text (or input attribute info) via `QToolTip::showText`; an error mark's tooltip (M954.P2.T2) takes precedence over the word's doc on the marked span.
   - verify: GUI script case: hover `removepoint`, `@P`, `Frame` and `vector` and check tooltip text for each; hover inside a comment shows none. Screenshot of one tooltip.
@@ -50,3 +50,6 @@ When you type a function call in the kernel code editor — `removepoint(` — a
 **Verification gate:**
 - A remote `build.sh fast --tests --gui Tests/gui/m956_kernel_signature.py` gate passes, including `ctest -R 'KernelCompletion|Kernel'`.
 - Screenshots (signature popup, a tooltip) shared with the user, one file each; UAT is collected on F54 - Kernel Code Editor.
+
+## Decisions
+- 2026-12-25 — P2.T1 and P2.T2 were done by one implementer as one unit (10da83d0d5), because both edit KernelCodeEdit.cpp. The syntax-check script can't reconfigure in the running natron-dev container (no glslang), so TUs were checked with direct -fsyntax-only compiles.

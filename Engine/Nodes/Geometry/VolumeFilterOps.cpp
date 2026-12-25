@@ -32,10 +32,12 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <QtCore/QCoreApplication>
 
+#include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/KnobTypes.h"
@@ -70,19 +72,19 @@ resolveMask(const VolumeFilterParams& params,
     return mask;
 }
 
-// Grows the active tiles by @p reach voxels along each axis, one axis at a time, so the tiles a
-// blur can carry values into exist before it runs.
-void
-dilateTiles(SparseTileField& field,
+// Grows @p coords by @p reach voxels along each axis, one axis at a time, so the tiles a blur can
+// carry values into exist before it runs.
+std::vector<SparseTileCoord>
+dilateTiles(std::vector<SparseTileCoord> coords,
             const std::array<int, 3>& reach)
 {
-    std::vector<SparseTileCoord> coords = field.topology().coords();
     for (std::size_t axis = 0; axis < 3; ++axis) {
         const std::int64_t tiles = (static_cast<std::int64_t>(reach[axis]) + kSparseTileDim - 1) / kSparseTileDim;
         if (tiles == 0) {
             continue;
         }
         std::vector<SparseTileCoord> grown;
+        grown.reserve(coords.size() * static_cast<std::size_t>(2 * tiles + 1));
         for (const SparseTileCoord& c : coords) {
             const std::int64_t centre = (axis == 0) ? c.x : ((axis == 1) ? c.y : c.z);
             const std::int64_t lo = std::max<std::int64_t>(centre - tiles, kSparseTileCoordMin);
@@ -104,7 +106,8 @@ dilateTiles(SparseTileField& field,
         grown.erase(std::unique(grown.begin(), grown.end()), grown.end());
         coords.swap(grown);
     }
-    field.addTiles(coords);
+
+    return coords;
 }
 
 float
@@ -116,40 +119,6 @@ maskWeight(float value,
     t = t * t * (3. - 2. * t);
 
     return float(params.invertAlphaMask ? 1. - t : t);
-}
-
-// Blends the filtered @p data back towards @p before by the mask sampled at each voxel's centre;
-// field index space is the grid's, so @p transform places the voxels.
-void
-applyMask(const SparseTileField& field,
-          float* data,
-          const std::vector<float>& before,
-          int stride,
-          const openvdb::FloatGrid& mask,
-          const openvdb::math::Transform& transform,
-          const VolumeFilterParams& params)
-{
-    const std::size_t width = static_cast<std::size_t>(stride);
-    field.forEachTile([&](std::int32_t slot) {
-        openvdb::FloatGrid::ConstAccessor accessor = mask.getConstAccessor();
-        const SparseTileCoord tile = field.topology().coordOf(slot);
-        for (int x = 0; x < kSparseTileDim; ++x) {
-            for (int y = 0; y < kSparseTileDim; ++y) {
-                for (int z = 0; z < kSparseTileDim; ++z) {
-                    const openvdb::Vec3d index(double(tile.x) * kSparseTileDim + x, double(tile.y) * kSparseTileDim + y,
-                                               double(tile.z) * kSparseTileDim + z);
-                    const openvdb::Vec3d world = transform.indexToWorld(index);
-                    float m = 0.f;
-                    openvdb::tools::BoxSampler::sample(accessor, mask.transform().worldToIndex(world), m);
-                    const float a = maskWeight(m, params);
-                    const std::size_t at = (static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z))) * width;
-                    for (std::size_t c = 0; c < width; ++c) {
-                        data[at + c] = before[at + c] + a * (data[at + c] - before[at + c]);
-                    }
-                }
-            }
-        }
-    });
 }
 
 SparseTileBlurSettings
@@ -167,128 +136,228 @@ blurSettings(const VolumeFilterParams& params,
     return s;
 }
 
-// The filter reads only active values, so an inactive voxel holding something other than the
-// background counts as background, as an inactive tile already does.
-template <typename GridT>
-GeoVDBGridBaseConstPtr
-activeValuesOnly(const GeoVDBGridBaseConstPtr& base)
+template <typename T>
+struct ValueTraits;
+
+template <>
+struct ValueTraits<float> {
+    static constexpr int kWidth = 1;
+    static void toFloats(float v, float* out) { out[0] = v; }
+    static float fromFloats(const float* v) { return v[0]; }
+};
+
+template <>
+struct ValueTraits<double> {
+    static constexpr int kWidth = 1;
+    static void toFloats(double v, float* out) { out[0] = static_cast<float>(v); }
+    static double fromFloats(const float* v) { return double(v[0]); }
+};
+
+template <>
+struct ValueTraits<openvdb::Vec3f> {
+    static constexpr int kWidth = 3;
+    static void toFloats(const openvdb::Vec3f& v, float* out)
+    {
+        out[0] = v[0];
+        out[1] = v[1];
+        out[2] = v[2];
+    }
+    static openvdb::Vec3f fromFloats(const float* v) { return openvdb::Vec3f(v[0], v[1], v[2]); }
+};
+
+template <>
+struct ValueTraits<openvdb::Vec3d> {
+    static constexpr int kWidth = 3;
+    static void toFloats(const openvdb::Vec3d& v, float* out)
+    {
+        out[0] = static_cast<float>(v[0]);
+        out[1] = static_cast<float>(v[1]);
+        out[2] = static_cast<float>(v[2]);
+    }
+    static openvdb::Vec3d fromFloats(const float* v) { return openvdb::Vec3d(double(v[0]), double(v[1]), double(v[2])); }
+};
+
+bool
+differsFrom(const float* value,
+            const float* background,
+            int width)
 {
-    using LeafT = typename GridT::TreeType::LeafNodeType;
-    const typename GridT::ConstPtr grid = openvdb::gridConstPtrCast<GridT>(base);
-    const typename GridT::Ptr out = grid->deepCopy();
-    out->tree().voxelizeActiveTiles(true);
-    const typename GridT::ValueType background = out->background();
-    for (auto leaf = out->tree().beginLeaf(); leaf; ++leaf) {
-        for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
-            if (!leaf->isValueOn(n)) {
-                leaf->setValueOnly(n, background);
-            }
+    for (int c = 0; c < width; ++c) {
+        if (value[c] != background[c]) {
+            return true;
         }
     }
 
-    return out;
+    return false;
 }
 
-// The export activates voxels by their values alone; this puts back the input's own active voxels
-// and its inactive values, adding the voxels a blur (@p grow) carried values into.
+enum class FilterOutcome {
+    eFiltered,
+    eAborted,
+    eFailed,
+};
+
+/**
+ * @brief Filters @p base into @p out, a copy of it under the same name with its metadata, class
+ * and transform. The grid is read straight into a field of its own index space and the result
+ * written into the copy, so beside the grid only the field and the copy are ever held.
+ **/
 template <typename GridT>
-GeoVDBGridBaseConstPtr
-withInputTopology(const GeoVDBGridBaseConstPtr& inputBase,
-                  const GeoVDBGridBaseConstPtr& filteredBase,
-                  bool grow)
-{
-    const typename GridT::ConstPtr input = openvdb::gridConstPtrCast<GridT>(inputBase);
-    const typename GridT::ConstPtr filtered = openvdb::gridConstPtrCast<GridT>(filteredBase);
-    const typename GridT::Ptr out = input->deepCopy();
-    out->tree().voxelizeActiveTiles(true);
-    if (grow) {
-        out->tree().topologyUnion(filtered->tree());
-    }
-    const typename GridT::ConstAccessor accessor = filtered->getConstAccessor();
-    for (auto v = out->tree().beginValueOn(); v; ++v) {
-        v.setValue(accessor.getValue(v.getCoord()));
-    }
-
-    return out;
-}
-
-/** @brief The filtered copy of @p grid, null with @p error set when it cannot be made. */
-GeoVDBGridBaseConstPtr
-filterGrid(const GeoVDBGridBaseConstPtr& grid,
+FilterOutcome
+filterGrid(const GeoVDBGridBaseConstPtr& base,
            const VolumeFilterParams& params,
            const VolumeSharpenParams* sharpen,
            const openvdb::FloatGrid* mask,
+           const SparseTileAbortCheck& aborted,
+           GeoVDBGridBaseConstPtr* out,
            std::string* error)
 {
-    const bool vector = grid->isType<openvdb::Vec3fGrid>() || grid->isType<openvdb::Vec3dGrid>();
-    const bool wide = grid->isType<openvdb::DoubleGrid>() || grid->isType<openvdb::Vec3dGrid>();
-    GeoVDBGridBaseConstPtr narrow = grid;
-    if (wide) {
-        narrow = geoVDBConvertValues(grid, eGeoVDBValueTypeSame, eGeoVDBPrecision32, error);
-        if (!narrow) {
-            return GeoVDBGridBaseConstPtr();
-        }
-    }
+    using ValueT = typename GridT::ValueType;
+    using LeafT = typename GridT::TreeType::LeafNodeType;
+    using Traits = ValueTraits<ValueT>;
+    constexpr int kWidth = Traits::kWidth;
+    const std::size_t width = static_cast<std::size_t>(kWidth);
+    const typename GridT::ConstPtr grid = openvdb::gridConstPtrCast<GridT>(base);
 
-    // Filtering in the grid's own index space, on a lattice of unit voxels at the origin, copies
-    // the grid leaf to leaf whatever its transform; the transform is put back on the result.
-    const GeoVDBGridBaseConstPtr indexed = narrow->copyGridReplacingTransform(openvdb::math::Transform::createLinearTransform(1.));
-    SparseTileField field(1., SparseTileVec3d { 0., 0., 0. });
-    int index = 0;
-    int stride = 1;
-    bool imported = false;
-    if (vector) {
-        const openvdb::Vec3f bg = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(indexed)->background();
-        index = field.addVectorField("value", SparseTileVec3f { bg.x(), bg.y(), bg.z() });
-        stride = 3;
-        imported = sparseTileImportVector(field, index, activeValuesOnly<openvdb::Vec3fGrid>(indexed), error);
-    } else {
-        index = field.addScalarField("value", openvdb::gridConstPtrCast<openvdb::FloatGrid>(indexed)->background());
-        imported = sparseTileImportScalar(field, index, activeValuesOnly<openvdb::FloatGrid>(indexed), error);
-    }
-    if (!imported) {
-        return GeoVDBGridBaseConstPtr();
-    }
-
+    float background[3] = { 0.f, 0.f, 0.f };
+    Traits::toFloats(grid->background(), background);
+    SparseTileField field(1., SparseTileVec3d { 0., 0., 0. }, 1., SparseTileField::Lattices::eScalarOnly);
+    const int index = (kWidth == 3) ? field.addVectorField("value", SparseTileVec3f { background[0], background[1], background[2] })
+                                    : field.addScalarField("value", background[0]);
     const SparseTileBlurSettings blur = blurSettings(params, *grid);
-    if (!sharpen) {
-        dilateTiles(field, sparseTileFilterReach(blur));
+    {
+        std::vector<SparseTileCoord> tiles;
+        if (!sparseTileActiveIndexTiles(base, tiles, error)) {
+            return FilterOutcome::eFailed;
+        }
+        if (!sharpen) {
+            tiles = dilateTiles(std::move(tiles), sparseTileFilterReach(blur));
+        }
+        field.setActiveTiles(tiles);
     }
-    float* data = vector ? field.vectorData(index) : field.scalarData(index);
-    const std::size_t count = field.tileCount() * kSparseTileVoxels * static_cast<std::size_t>(stride);
-    std::vector<float> before;
-    if (mask) {
-        before.assign(data, data + count);
+    if (!sparseTileImportActiveIndexValues(field, index, base, error)) {
+        return FilterOutcome::eFailed;
     }
-    const SparseTileVec3f background = vector ? field.vectorBackground(index) : SparseTileVec3f { field.scalarBackground(index), 0.f, 0.f };
+
+    float* data = (kWidth == 3) ? field.vectorData(index) : field.scalarData(index);
+    bool finished = false;
     if (sharpen) {
         SparseTileSharpenSettings s;
         s.blur = blur;
         s.amount = sharpen->amount;
         s.threshold = sharpen->threshold;
-        sparseTileSharpen(field, false, data, stride, background.data(), s);
+        finished = sparseTileSharpen(field, false, data, kWidth, background, s, aborted);
     } else {
-        sparseTileBlur(field, false, data, stride, background.data(), blur);
+        finished = sparseTileBlur(field, false, data, kWidth, background, blur, aborted);
     }
-    if (mask) {
-        applyMask(field, data, before, stride, *mask, grid->transform(), params);
+    if (!finished || (aborted && aborted())) {
+        return FilterOutcome::eAborted;
     }
 
-    const GeoVDBGridBaseConstPtr exported = vector ? sparseTileExportVector(field, index) : sparseTileExportScalar(field, index, SparseTileVDBClass::eUnknown);
-    GeoVDBGridBaseConstPtr out = vector ? withInputTopology<openvdb::Vec3fGrid>(indexed, exported, !sharpen)
-                                        : withInputTopology<openvdb::FloatGrid>(indexed, exported, !sharpen);
-    if (wide) {
-        out = geoVDBConvertValues(out, eGeoVDBValueTypeSame, eGeoVDBPrecision64, error);
-        if (!out) {
-            return GeoVDBGridBaseConstPtr();
+    const typename GridT::Ptr result = grid->deepCopy();
+    result->tree().voxelizeActiveTiles(true);
+    const bool grow = !sharpen;
+    const SparseTileTopology& topology = field.topology();
+    std::vector<LeafT*> leafOfSlot(field.tileCount(), nullptr);
+    for (auto leaf = result->tree().beginLeaf(); leaf; ++leaf) {
+        const openvdb::Coord o = leaf->origin();
+        const std::int32_t slot = topology.slotOf(sparseTileOfVoxel(o.x(), o.y(), o.z()));
+        if (slot >= 0) {
+            leafOfSlot[static_cast<std::size_t>(slot)] = &*leaf;
         }
     }
-    // The copy shares its tree with the local @c out, so only its metadata and transform are mutable here.
-    const openvdb::GridBase::Ptr placed = std::const_pointer_cast<openvdb::GridBase>(out->copyGridReplacingTransform(grid->transform().copy()));
-    placed->insertMeta(*grid);
-    placed->setName(grid->getName());
 
-    return placed;
+    // A voxel ends as the input blended towards the filtered value by the mask sampled at its centre;
+    // an inactive voxel's input is the background. Tiles the copy has no leaf for keep their result
+    // in the field until a leaf is made for them.
+    std::vector<char> needsLeaf(field.tileCount(), 0);
+    const openvdb::math::Transform& transform = grid->transform();
+    field.forEachTile([&](std::int32_t slot) {
+        const std::size_t at = static_cast<std::size_t>(slot);
+        LeafT* leaf = leafOfSlot[at];
+        float* tile = data + at * kSparseTileVoxels * width;
+        std::unique_ptr<openvdb::FloatGrid::ConstAccessor> maskAccessor;
+        if (mask) {
+            maskAccessor.reset(new openvdb::FloatGrid::ConstAccessor(mask->getConstAccessor()));
+        }
+        const SparseTileCoord c = topology.coordOf(slot);
+        const openvdb::Coord origin(c.x << kSparseTileLog2, c.y << kSparseTileLog2, c.z << kSparseTileLog2);
+        bool any = false;
+        for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
+            float* value = tile + static_cast<std::size_t>(n) * width;
+            const bool on = leaf && leaf->isValueOn(n);
+            if (mask) {
+                float before[3] = { background[0], background[1], background[2] };
+                if (on) {
+                    Traits::toFloats(leaf->getValue(n), before);
+                }
+                const openvdb::Coord ijk = origin + LeafT::offsetToLocalCoord(n);
+                float m = 0.f;
+                openvdb::tools::BoxSampler::sample(*maskAccessor, mask->transform().worldToIndex(transform.indexToWorld(ijk)), m);
+                const float a = maskWeight(m, params);
+                for (std::size_t k = 0; k < width; ++k) {
+                    value[k] = before[k] + a * (value[k] - before[k]);
+                }
+            }
+            if (on) {
+                leaf->setValueOnly(n, Traits::fromFloats(value));
+            } else if (grow && differsFrom(value, background, kWidth)) {
+                if (leaf) {
+                    leaf->setValueOn(n, Traits::fromFloats(value));
+                } else {
+                    any = true;
+                }
+            }
+        }
+        if (any) {
+            needsLeaf[at] = 1;
+        }
+    });
+
+    std::vector<std::int32_t> grown;
+    for (std::size_t slot = 0; slot < needsLeaf.size(); ++slot) {
+        if (needsLeaf[slot]) {
+            const SparseTileCoord c = topology.coordOf(static_cast<std::int32_t>(slot));
+            leafOfSlot[slot] = result->tree().touchLeaf(openvdb::Coord(c.x << kSparseTileLog2, c.y << kSparseTileLog2, c.z << kSparseTileLog2));
+            grown.push_back(static_cast<std::int32_t>(slot));
+        }
+    }
+    geoParallelFor(grown.size(), [&](std::size_t g) {
+        const std::size_t at = static_cast<std::size_t>(grown[g]);
+        LeafT* leaf = leafOfSlot[at];
+        const float* tile = data + at * kSparseTileVoxels * width;
+        for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
+            const float* value = tile + static_cast<std::size_t>(n) * width;
+            if (differsFrom(value, background, kWidth)) {
+                leaf->setValueOn(n, Traits::fromFloats(value));
+            }
+        } }, 2);
+
+    *out = result;
+
+    return FilterOutcome::eFiltered;
+}
+
+FilterOutcome
+filterAnyGrid(const GeoVDBGridBaseConstPtr& grid,
+              const VolumeFilterParams& params,
+              const VolumeSharpenParams* sharpen,
+              const openvdb::FloatGrid* mask,
+              const SparseTileAbortCheck& aborted,
+              GeoVDBGridBaseConstPtr* out,
+              std::string* error)
+{
+    if (grid->isType<openvdb::FloatGrid>()) {
+        return filterGrid<openvdb::FloatGrid>(grid, params, sharpen, mask, aborted, out, error);
+    }
+    if (grid->isType<openvdb::DoubleGrid>()) {
+        return filterGrid<openvdb::DoubleGrid>(grid, params, sharpen, mask, aborted, out, error);
+    }
+    if (grid->isType<openvdb::Vec3fGrid>()) {
+        return filterGrid<openvdb::Vec3fGrid>(grid, params, sharpen, mask, aborted, out, error);
+    }
+
+    return filterGrid<openvdb::Vec3dGrid>(grid, params, sharpen, mask, aborted, out, error);
 }
 
 } // anonymous namespace
@@ -299,7 +368,8 @@ volumeFilterApply(GeoDetailBuilder& builder,
                   const VolumeSharpenParams* sharpen,
                   const GeoDetail* maskDetail,
                   VDBNotes* notes,
-                  std::string* error)
+                  std::string* error,
+                  const VolumeFilterExec& exec)
 {
     VDBNotes scratch;
     if (!notes) {
@@ -329,11 +399,16 @@ volumeFilterApply(GeoDetailBuilder& builder,
     if ((params.radius == 0.) || (params.iterations == 0) || (sharpen && (sharpen->amount == 0.))) {
         return true;
     }
+    const SparseTileAbortCheck& aborted = exec.aborted;
+    if (aborted && aborted()) {
+        return vdbFail(error, "aborted");
+    }
     openvdb::FloatGrid::ConstPtr mask;
     if (params.useAlphaMask) {
         mask = resolveMask(params, maskDetail, *notes);
     }
 
+    std::vector<std::pair<GeoOffset, GeoVDBGridBaseConstPtr>> replacements;
     for (const VDBSelected& s : vdbSelect(builder.detail(), params.group)) {
         const bool supported = s.grid->isType<openvdb::FloatGrid>() || s.grid->isType<openvdb::DoubleGrid>()
             || s.grid->isType<openvdb::Vec3fGrid>() || s.grid->isType<openvdb::Vec3dGrid>();
@@ -351,19 +426,26 @@ volumeFilterApply(GeoDetailBuilder& builder,
             continue;
         }
         GeoVDBGridBaseConstPtr filtered;
+        FilterOutcome outcome = FilterOutcome::eFailed;
         try {
-            filtered = filterGrid(s.grid, params, sharpen, mask.get(), error);
+            outcome = filterAnyGrid(s.grid, params, sharpen, mask.get(), aborted, &filtered, error);
         } catch (const std::invalid_argument& e) {
             return vdbFail(error, s.name + ": " + e.what());
         }
-        if (!filtered) {
+        if (outcome == FilterOutcome::eAborted) {
+            return vdbFail(error, "aborted");
+        }
+        if (outcome == FilterOutcome::eFailed) {
             if (error) {
                 *error = s.name + ": " + *error;
             }
 
             return false;
         }
-        geoReplaceVDBGrid(builder, s.primitive, filtered);
+        replacements.emplace_back(s.primitive, filtered);
+    }
+    for (const auto& r : replacements) {
+        geoReplaceVDBGrid(builder, r.first, r.second);
     }
 
     return true;

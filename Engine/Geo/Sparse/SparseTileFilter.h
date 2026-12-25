@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <vector>
 
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -97,24 +98,33 @@ std::vector<float> sparseTileFilterWeights(SparseTileFilterKernel kernel,
 std::array<int, 3> sparseTileFilterReach(const SparseTileBlurSettings& settings);
 
 /**
+ * @brief True when a filter should stop. Called only on the thread that started the filter, between
+ * passes and once per tile that thread filters, so it may read that thread's render state.
+ **/
+typedef std::function<bool()> SparseTileAbortCheck;
+
+/**
  * @brief Blurs @p data, @p stride (1 or 3) interleaved floats per voxel of the scalar lattice
  * (@p velocity false) or the velocity lattice (true) of @p field, reading @p background (stride
  * floats) outside the active tiles. Throws std::invalid_argument for bad settings or stride.
+ * Returns false, leaving @p data undefined, when @p aborted (may be empty) stops it.
  **/
-void sparseTileBlur(const SparseTileField& field,
+bool sparseTileBlur(const SparseTileField& field,
                     bool velocity,
                     float* data,
                     int stride,
                     const float* background,
-                    const SparseTileBlurSettings& settings);
+                    const SparseTileBlurSettings& settings,
+                    const SparseTileAbortCheck& aborted = SparseTileAbortCheck());
 
 /** @brief As sparseTileBlur(), sharpening. */
-void sparseTileSharpen(const SparseTileField& field,
+bool sparseTileSharpen(const SparseTileField& field,
                        bool velocity,
                        float* data,
                        int stride,
                        const float* background,
-                       const SparseTileSharpenSettings& settings);
+                       const SparseTileSharpenSettings& settings,
+                       const SparseTileAbortCheck& aborted = SparseTileAbortCheck());
 
 // By field: a scalar field, a vector field per component, one velocity component.
 

@@ -41,6 +41,8 @@
 
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
+#include "Engine/Geo/GeoPage.h"
+
 #include "Engine/Geo/GeoVDBConvert.h"
 
 NATRON_NAMESPACE_ENTER
@@ -362,6 +364,143 @@ buildGrid(std::size_t count,
     return grid;
 }
 
+void
+toFloats(float v,
+         float* out)
+{
+    out[0] = v;
+}
+
+void
+toFloats(double v,
+         float* out)
+{
+    out[0] = static_cast<float>(v);
+}
+
+void
+toFloats(const openvdb::Vec3f& v,
+         float* out)
+{
+    out[0] = v[0];
+    out[1] = v[1];
+    out[2] = v[2];
+}
+
+void
+toFloats(const openvdb::Vec3d& v,
+         float* out)
+{
+    out[0] = static_cast<float>(v[0]);
+    out[1] = static_cast<float>(v[1]);
+    out[2] = static_cast<float>(v[2]);
+}
+
+template <typename GridT>
+void
+activeIndexTiles(const GridT& grid,
+                 std::vector<SparseTileCoord>& tiles)
+{
+    using TreeT = typename GridT::TreeType;
+    static_assert(TreeT::LeafNodeType::DIM == kSparseTileDim, "a tile is one leaf");
+    const std::size_t first = tiles.size();
+    for (auto leaf = grid.tree().cbeginLeaf(); leaf; ++leaf) {
+        if (!leaf->isEmpty()) {
+            const openvdb::Coord o = leaf->origin();
+            tiles.push_back(sparseTileOfVoxel(o.x(), o.y(), o.z()));
+        }
+    }
+    auto it = grid.tree().cbeginValueOn();
+    it.setMaxDepth(it.getLeafDepth() - 1);
+    for (; it; ++it) {
+        const openvdb::CoordBBox box = it.getBoundingBox();
+        const SparseTileCoord lo = sparseTileOfVoxel(box.min().x(), box.min().y(), box.min().z());
+        const SparseTileCoord hi = sparseTileOfVoxel(box.max().x(), box.max().y(), box.max().z());
+        for (std::int64_t x = lo.x; x <= hi.x; ++x) {
+            for (std::int64_t y = lo.y; y <= hi.y; ++y) {
+                for (std::int64_t z = lo.z; z <= hi.z; ++z) {
+                    tiles.push_back({ static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), static_cast<std::int32_t>(z) });
+                }
+            }
+        }
+    }
+    std::sort(tiles.begin() + static_cast<std::ptrdiff_t>(first), tiles.end());
+    tiles.erase(std::unique(tiles.begin() + static_cast<std::ptrdiff_t>(first), tiles.end()), tiles.end());
+}
+
+// Grid index space is the field's, so every leaf is exactly one tile and the leaf offset of a
+// voxel is its offset in the tile.
+template <typename GridT>
+void
+importActiveIndexValues(SparseTileField& field,
+                        float* dst,
+                        int components,
+                        const GridT& grid)
+{
+    using TreeT = typename GridT::TreeType;
+    using LeafT = typename TreeT::LeafNodeType;
+    const SparseTileTopology& topology = field.topology();
+    const std::size_t width = static_cast<std::size_t>(components);
+
+    std::vector<const LeafT*> leaves;
+    leaves.reserve(grid.tree().leafCount());
+    for (auto leaf = grid.tree().cbeginLeaf(); leaf; ++leaf) {
+        if (!leaf->isEmpty()) {
+            leaves.push_back(&*leaf);
+        }
+    }
+    geoParallelFor(leaves.size(), [&](std::size_t l) {
+        const LeafT& leaf = *leaves[l];
+        const openvdb::Coord o = leaf.origin();
+        const std::int32_t slot = topology.slotOf(sparseTileOfVoxel(o.x(), o.y(), o.z()));
+        if (slot < 0) {
+            return;
+        }
+        float* tile = dst + static_cast<std::size_t>(slot) * kSparseTileVoxels * width;
+        for (openvdb::Index n = 0; n < LeafT::SIZE; ++n) {
+            if (leaf.isValueOn(n)) {
+                toFloats(leaf.getValue(n), tile + static_cast<std::size_t>(n) * width);
+            }
+        } }, 2);
+
+    auto it = grid.tree().cbeginValueOn();
+    it.setMaxDepth(it.getLeafDepth() - 1);
+    for (; it; ++it) {
+        float value[3] = { 0.f, 0.f, 0.f };
+        toFloats(*it, value);
+        const openvdb::CoordBBox box = it.getBoundingBox();
+        const SparseTileCoord lo = sparseTileOfVoxel(box.min().x(), box.min().y(), box.min().z());
+        const SparseTileCoord hi = sparseTileOfVoxel(box.max().x(), box.max().y(), box.max().z());
+        for (std::int64_t tx = lo.x; tx <= hi.x; ++tx) {
+            for (std::int64_t ty = lo.y; ty <= hi.y; ++ty) {
+                for (std::int64_t tz = lo.z; tz <= hi.z; ++tz) {
+                    const SparseTileCoord c { static_cast<std::int32_t>(tx), static_cast<std::int32_t>(ty), static_cast<std::int32_t>(tz) };
+                    const std::int32_t slot = topology.slotOf(c);
+                    if (slot < 0) {
+                        continue;
+                    }
+                    float* tile = dst + static_cast<std::size_t>(slot) * kSparseTileVoxels * width;
+                    const std::int64_t base[3] = { tx * kSparseTileDim, ty * kSparseTileDim, tz * kSparseTileDim };
+                    for (int x = 0; x < kSparseTileDim; ++x) {
+                        for (int y = 0; y < kSparseTileDim; ++y) {
+                            for (int z = 0; z < kSparseTileDim; ++z) {
+                                const openvdb::Coord ijk(static_cast<openvdb::Int32>(base[0] + x), static_cast<openvdb::Int32>(base[1] + y), static_cast<openvdb::Int32>(base[2] + z));
+                                if (!box.isInside(ijk)) {
+                                    continue;
+                                }
+                                float* voxel = tile + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z)) * width;
+                                for (std::size_t c3 = 0; c3 < width; ++c3) {
+                                    voxel[c3] = value[c3];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 float*
 scalarDataOf(SparseTileField& field,
              int fieldIndex)
@@ -448,6 +587,9 @@ sparseTileImportVelocity(SparseTileField& field,
                          std::string* error)
 {
     geoInitializeOpenVDB();
+    if (!field.hasVelocityLattice()) {
+        return fail(error, "The field has no velocity lattice to read a velocity grid into.");
+    }
     if (!base) {
         return fail(error, "The grid is null.");
     }
@@ -527,6 +669,64 @@ sparseTileImportVelocity(SparseTileField& field,
 
     return true;
 } // sparseTileImportVelocity
+
+bool
+sparseTileActiveIndexTiles(const GeoVDBGridBaseConstPtr& grid,
+                           std::vector<SparseTileCoord>& tiles,
+                           std::string* error)
+{
+    geoInitializeOpenVDB();
+    if (!grid) {
+        return fail(error, "The grid is null.");
+    }
+    if (const openvdb::FloatGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid)) {
+        activeIndexTiles(*g, tiles);
+    } else if (const openvdb::DoubleGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(grid)) {
+        activeIndexTiles(*g, tiles);
+    } else if (const openvdb::Vec3fGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid)) {
+        activeIndexTiles(*g, tiles);
+    } else if (const openvdb::Vec3dGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::Vec3dGrid>(grid)) {
+        activeIndexTiles(*g, tiles);
+    } else {
+        return fail(error, "The grid holds neither float nor double numbers or vectors.");
+    }
+
+    return true;
+}
+
+bool
+sparseTileImportActiveIndexValues(SparseTileField& field,
+                                  int fieldIndex,
+                                  const GeoVDBGridBaseConstPtr& grid,
+                                  std::string* error)
+{
+    geoInitializeOpenVDB();
+    if (!grid) {
+        return fail(error, "The grid is null.");
+    }
+    const bool scalar = grid->isType<openvdb::FloatGrid>() || grid->isType<openvdb::DoubleGrid>();
+    const bool vector = grid->isType<openvdb::Vec3fGrid>() || grid->isType<openvdb::Vec3dGrid>();
+    if (!scalar && !vector) {
+        return fail(error, "The grid holds neither float nor double numbers or vectors.");
+    }
+    if (scalar && ((fieldIndex < 0) || (fieldIndex >= field.scalarFieldCount()))) {
+        return fail(error, "The scalar field index is out of range.");
+    }
+    if (vector && ((fieldIndex < 0) || (fieldIndex >= field.vectorFieldCount()))) {
+        return fail(error, "The vector field index is out of range.");
+    }
+    if (const openvdb::FloatGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid)) {
+        importActiveIndexValues(field, field.scalarData(fieldIndex), 1, *g);
+    } else if (const openvdb::DoubleGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::DoubleGrid>(grid)) {
+        importActiveIndexValues(field, field.scalarData(fieldIndex), 1, *g);
+    } else if (const openvdb::Vec3fGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid)) {
+        importActiveIndexValues(field, field.vectorData(fieldIndex), 3, *g);
+    } else if (const openvdb::Vec3dGrid::ConstPtr g = openvdb::gridConstPtrCast<openvdb::Vec3dGrid>(grid)) {
+        importActiveIndexValues(field, field.vectorData(fieldIndex), 3, *g);
+    }
+
+    return true;
+}
 
 GeoVDBGridBaseConstPtr
 sparseTileExportScalar(const SparseTileField& field,
@@ -621,7 +821,7 @@ sparseTileImportFromDetail(SparseTileField& field,
             return false;
         }
     }
-    const auto velocity = byName.find(velocityName);
+    const auto velocity = field.hasVelocityLattice() ? byName.find(velocityName) : byName.end();
     if ((velocity != byName.end()) && !sparseTileImportVelocity(field, velocity->second, error)) {
         return false;
     }
@@ -642,7 +842,9 @@ sparseTileExportToDetail(const SparseTileField& field,
     for (int f = 0; f < field.vectorFieldCount(); ++f) {
         prims.push_back(geoAppendVDB(builder, sparseTileExportVector(field, f), field.vectorFieldName(f)));
     }
-    prims.push_back(geoAppendVDB(builder, sparseTileExportVelocity(field), velocityName));
+    if (field.hasVelocityLattice()) {
+        prims.push_back(geoAppendVDB(builder, sparseTileExportVelocity(field), velocityName));
+    }
 
     return prims;
 }

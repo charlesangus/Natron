@@ -26,6 +26,9 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <iostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,6 +111,40 @@ expectedDelta(const SparseTileBlurSettings& s,
     }
 
     return out;
+}
+
+// Peak resident set size of this process in bytes, or 0 when /proc cannot be read.
+std::size_t
+peakResidentBytes()
+{
+    std::FILE* f = std::fopen("/proc/self/status", "r");
+
+    if (!f) {
+        return 0;
+    }
+    char line[256];
+    std::size_t kb = 0;
+    while (std::fgets(line, sizeof(line), f)) {
+        if (std::sscanf(line, "VmHWM: %zu kB", &kb) == 1) {
+            break;
+        }
+    }
+    std::fclose(f);
+
+    return kb * 1024;
+}
+
+// Sets the peak resident set size back to the current one (Linux 4.0 and later). When it fails the
+// peak keeps what came before, so the growth measured over it can only be smaller than the real one.
+void
+resetPeakResident()
+{
+    std::FILE* f = std::fopen("/proc/self/clear_refs", "w");
+
+    if (f) {
+        std::fputs("5", f);
+        std::fclose(f);
+    }
 }
 
 } // anonymous namespace
@@ -405,6 +442,98 @@ TEST(VolumeFilterNodesTest, EmptyGridsAndOtherTypesPassThrough)
     params.radius = -1.;
     GeoDetailBuilder c(input);
     EXPECT_FALSE(VolumeBlur::apply(c, params, nullptr, nullptr, &error));
+}
+
+TEST(VolumeFilterNodesTest, BlurPeakMemoryIsAboutOneCopy)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr density = openvdb::FloatGrid::create(0.f);
+    density->setGridClass(openvdb::GRID_FOG_VOLUME);
+    density->setName("density");
+    const int side = 320;
+    density->tree().fill(openvdb::CoordBBox(openvdb::Coord(0), openvdb::Coord(side - 1)), 1.f, true);
+    density->tree().voxelizeActiveTiles(true);
+    const std::size_t gridBytes = static_cast<std::size_t>(density->memUsage());
+    ASSERT_GT(gridBytes, std::size_t(120) << 20);
+    const GeoDetail input = detailWith({ { "density", density } });
+
+    VolumeFilterParams params;
+    params.radius = 1.;
+    std::string error;
+    GeoDetailBuilder b(input);
+    resetPeakResident();
+    const std::size_t before = peakResidentBytes();
+    ASSERT_TRUE(VolumeBlur::apply(b, params, nullptr, nullptr, &error)) << error;
+    const std::size_t peak = peakResidentBytes();
+    ASSERT_GT(before, 0u);
+    const double ratio = double(peak - before) / double(gridBytes);
+    std::cout << "[ peak     ] VolumeBlur peak growth " << ((peak - before) >> 20) << " MB over a " << (gridBytes >> 20)
+              << " MB grid, " << ratio << "x" << std::endl;
+    EXPECT_LE(ratio, 2.6);
+
+    const GeoDetail out = b.finish();
+    const openvdb::FloatGrid::ConstPtr blurred = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(out, "density"));
+    ASSERT_TRUE(blurred != nullptr);
+    EXPECT_NEAR(blurred->tree().getValue(openvdb::Coord(side / 2)), 1.f, 1e-5);
+    EXPECT_TRUE(blurred->tree().isValueOn(openvdb::Coord(-1, side / 2, side / 2)));
+    EXPECT_GT(blurred->tree().getValue(openvdb::Coord(-1, side / 2, side / 2)), 0.f);
+}
+
+TEST(VolumeFilterNodesTest, CpuAbortReplacesNothing)
+{
+    const openvdb::FloatGrid::Ptr a = fog({ { openvdb::Coord(3, 4, 5), 2.f }, { openvdb::Coord(20, 4, 5), 1.f } });
+    const openvdb::FloatGrid::Ptr c = fog({ { openvdb::Coord(-9, 0, 2), 3.f } });
+    const GeoDetail input = detailWith({ { "a", a }, { "c", c } });
+    VolumeFilterParams params;
+    params.radius = 2.;
+
+    VolumeFilterExec always;
+    always.aborted = [] { return true; };
+    GeoDetailBuilder first(input);
+    std::string error;
+    EXPECT_FALSE(VolumeBlur::apply(first, params, nullptr, nullptr, &error, always));
+    EXPECT_EQ(error, "aborted");
+    const GeoDetail firstOut = first.finish();
+    EXPECT_EQ(findVDB(firstOut, "a"), GeoVDBGridBaseConstPtr(a));
+    EXPECT_EQ(findVDB(firstOut, "c"), GeoVDBGridBaseConstPtr(c));
+
+    int calls = 0;
+    VolumeFilterExec midway;
+    midway.aborted = [&] { return ++calls > 2; };
+    GeoDetailBuilder second(input);
+    error.clear();
+    EXPECT_FALSE(VolumeBlur::apply(second, params, nullptr, nullptr, &error, midway));
+    EXPECT_EQ(error, "aborted");
+    const GeoDetail secondOut = second.finish();
+    EXPECT_EQ(findVDB(secondOut, "a"), GeoVDBGridBaseConstPtr(a));
+    EXPECT_EQ(findVDB(secondOut, "c"), GeoVDBGridBaseConstPtr(c));
+
+    VolumeSharpenParams sharpen;
+    sharpen.filter = params;
+    GeoDetailBuilder third(input);
+    error.clear();
+    EXPECT_FALSE(VolumeSharpen::apply(third, sharpen, nullptr, nullptr, &error, always));
+    EXPECT_EQ(error, "aborted");
+    const GeoDetail thirdOut = third.finish();
+    EXPECT_EQ(findVDB(thirdOut, "a"), GeoVDBGridBaseConstPtr(a));
+
+    VolumeFilterExec never;
+    never.aborted = [] { return false; };
+    GeoDetailBuilder fourth(input);
+    EXPECT_TRUE(VolumeBlur::apply(fourth, params, nullptr, nullptr, &error, never)) << error;
+    GeoDetailBuilder fifth(input);
+    EXPECT_TRUE(VolumeBlur::apply(fifth, params, nullptr, nullptr, &error)) << error;
+    const GeoDetail fourthOut = fourth.finish();
+    const GeoDetail fifthOut = fifth.finish();
+    const openvdb::FloatGrid::ConstPtr polled = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(fourthOut, "a"));
+    const openvdb::FloatGrid::ConstPtr plain = openvdb::gridConstPtrCast<openvdb::FloatGrid>(findVDB(fifthOut, "a"));
+    ASSERT_TRUE(polled != nullptr);
+    ASSERT_TRUE(plain != nullptr);
+    EXPECT_NE(polled, openvdb::FloatGrid::ConstPtr(a));
+    EXPECT_EQ(polled->activeVoxelCount(), plain->activeVoxelCount());
+    for (auto it = plain->cbeginValueOn(); it; ++it) {
+        EXPECT_EQ(polled->tree().getValue(it.getCoord()), *it);
+    }
 }
 
 class VolumeFilterNodeTest

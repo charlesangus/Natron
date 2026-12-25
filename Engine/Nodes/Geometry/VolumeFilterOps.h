@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 
 #include "Engine/Geo/Sparse/SparseTileFilter.h"
@@ -71,6 +72,12 @@ struct VolumeSharpenParams {
     double threshold = 0.;
 };
 
+/** @brief How volumeFilterApply runs. */
+struct VolumeFilterExec {
+    // Asked on the calling thread only, between grids and while one filters; true stops the work.
+    std::function<bool()> aborted;
+};
+
 /**
  * @brief Blurs, or with @p sharpen set sharpens, each float, double, Vec3f or Vec3d grid that
  * params.group selects in @p builder, each a new grid under the same name with the metadata,
@@ -79,14 +86,16 @@ struct VolumeSharpenParams {
  * the voxels it carries values into. A zero radius, zero iterations or, sharpening, a zero amount
  * leaves every grid as it is. SDFs, other value types and grids with no active voxels are left as
  * they are, the first two with a note in @p notes (may be null). False with @p error set for bad
- * settings or an empty mask range.
+ * settings or an empty mask range, and with @p error "aborted" when exec.aborted stops it. A
+ * failure or an abort replaces no grid.
  **/
 bool volumeFilterApply(GeoDetailBuilder& builder,
                        const VolumeFilterParams& params,
                        const VolumeSharpenParams* sharpen,
                        const GeoDetail* mask,
                        VDBNotes* notes,
-                       std::string* error);
+                       std::string* error,
+                       const VolumeFilterExec& exec = VolumeFilterExec());
 
 std::string volumeFilterTr(const char* text);
 

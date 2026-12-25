@@ -1796,6 +1796,15 @@ public:
         return std::vector<ChoiceOption>();
     }
 
+    /**
+     * @brief The values a free-text cell of column "col" offers in a menu beside its text; picking
+     * one writes its id to the cell, and any other text may still be typed. Empty means no menu.
+     **/
+    virtual std::vector<ChoiceOption> getColumnSuggestions(int /*col*/) const
+    {
+        return std::vector<ChoiceOption>();
+    }
+
     virtual bool useEditButton() const
     {
         return true;
@@ -1991,6 +2000,27 @@ public:
         return ((col >= 0) && (col < (int)_columns.size())) ? _columns[col].choices : std::vector<ChoiceOption>();
     }
 
+    virtual std::vector<ChoiceOption> getColumnSuggestions(int col) const OVERRIDE FINAL
+    {
+        return ((col >= 0) && (col < (int)_suggestions.size())) ? _suggestions[col] : std::vector<ChoiceOption>();
+    }
+
+    /**
+     * @brief Sets the menu of column col's free-text cells (getColumnSuggestions()), which the
+     * holder refreshes as its inputs change; empty removes the menu. Main thread.
+     **/
+    void setColumnSuggestions(int col,
+                              const std::vector<ChoiceOption>& suggestions)
+    {
+        if (col < 0) {
+            return;
+        }
+        if ((int)_suggestions.size() <= col) {
+            _suggestions.resize(col + 1);
+        }
+        _suggestions[col] = suggestions;
+    }
+
     virtual bool useEditButton() const OVERRIDE FINAL
     {
         return false;
@@ -2011,6 +2041,7 @@ private:
     }
 
     std::vector<Column> _columns;
+    std::vector<std::vector<ChoiceOption>> _suggestions;
     static const std::string _typeNameStr;
 };
 

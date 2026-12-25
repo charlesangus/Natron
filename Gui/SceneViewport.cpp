@@ -152,6 +152,7 @@
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDModifyPointInstances.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Scene/USDTexturePaintCache.h"
@@ -1174,6 +1175,14 @@ instancesAtTime(const UsdStageRefPtr& stage,
     }
 
     return result;
+}
+
+// Delete or Backspace, alone: what prunes the picked instances of an open Modify Point Instances.
+bool
+isInstancePruneKey(Qt::KeyboardModifiers modifiers,
+                   int key)
+{
+    return ((key == Qt::Key_Delete) || (key == Qt::Key_Backspace)) && ((modifiers & ~Qt::KeypadModifier) == Qt::NoModifier);
 }
 
 // The instancer and index of a single instance entry such as /World/inst<3>; false for any other
@@ -11466,6 +11475,12 @@ SceneViewportRenderer::setInstanceIndexFrame(double frame)
     _imp->instanceIndexFrame = frame;
 }
 
+double
+SceneViewportRenderer::getInstanceIndexTimeCode() const
+{
+    return _imp->instanceIndexTimeCode();
+}
+
 std::string
 SceneViewportRenderer::pick(int x,
                             int y,
@@ -14523,6 +14538,7 @@ struct SceneViewport::Implementation {
 
     std::function<NodePtr()> transformNodeProvider;
     std::function<NodePtr()> paintNodeProvider;
+    std::function<NodePtr()> instanceEditNodeProvider;
     // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
     NodeWPtr paintNode;
     bool painting = false;
@@ -15332,6 +15348,35 @@ struct SceneViewport::Implementation {
     std::vector<std::vector<std::array<double, 3>>> componentPeakNormals;
     SceneGizmo::Frame componentHandleFrame;
     QTimer* componentWriteTimer = nullptr;
+    // A picked instance of the open Modify Point Instances node, as its recorded edits name it.
+    struct InstancePick {
+        std::string instancer;
+        std::int64_t key = 0;
+        int copy = -1;
+        GfMatrix4d instancerWorld { 1. };
+    };
+    // The component handles stand at the picked instances' centre, for the open node's edits.
+    bool instanceHandles = false;
+    // The drag under way is of those handles, and copies the instances when Shift began it.
+    bool instanceDrag = false;
+    bool instanceDragDuplicates = false;
+    // A live write turned Add Duplicates on, so that the copies show; the commit turns it on
+    // again in its undo step.
+    bool instanceDragAddedDuplicates = false;
+    std::string instanceBaseText;
+    // instanceBaseText decoded once, rather than on every move of the drag.
+    std::vector<USDModifyPointInstances::RecordedEdit> instanceBaseEdits;
+    std::vector<InstancePick> instancePicks;
+    // The centre last found, worked out again only when the selection, the stage or the time
+    // change, as each paint asks for it and an instancer may hold millions of instances.
+    std::vector<std::string> instanceCentreSelection;
+    const void* instanceCentreStage = nullptr;
+    U64 instanceCentreEdits = 0;
+    U64 instanceCentrePreview = 0;
+    double instanceCentreTime = 0.;
+    double instanceCentreIndexTime = 0.;
+    bool instanceCentreFound = false;
+    GfVec3d instanceCentre { 0. };
     // Writing while the last write's sync is still out only queues cooks the next one supersedes.
     SceneDragWritePacer dragWritePacer { kComponentDragWriteMs, kDragWriteSyncTimeoutMs };
     // The drag has moved since its last live write.
@@ -15488,6 +15533,279 @@ struct SceneViewport::Implementation {
     {
         return attribPaint && isNodeHandleOf(attribPaint->target());
     }
+
+    // The open panel's Modify Point Instances node while the selection level is Instances.
+    USDModifyPointInstances* instanceEditor(const SceneViewport* q,
+                                            NodePtr* node) const
+    {
+        if (q->getSelectionLevel() != (int)Settings::eViewer3DSelectionLevelInstances) {
+            return nullptr;
+        }
+        const NodePtr open = instanceEditNodeProvider ? instanceEditNodeProvider() : NodePtr();
+        USDModifyPointInstances* editor = open ? dynamic_cast<USDModifyPointInstances*>(open->getEffectInstance().get()) : nullptr;
+        if (editor && node) {
+            *node = open;
+        }
+
+        return editor;
+    }
+
+    // The picked instances, by instancer, as indices at the instance index time.
+    std::map<std::string, std::vector<std::int64_t>> pickedInstances() const
+    {
+        std::map<std::string, std::vector<std::int64_t>> picked;
+        for (const std::string& path : renderer.getSelectedPrims()) {
+            std::string instancer;
+            std::int64_t index = 0;
+            if (parseInstancePath(path, &instancer, &index)) {
+                picked[instancer].push_back(index);
+            }
+        }
+
+        return picked;
+    }
+
+    /**
+     * @brief How editor's recorded edits name the picked instances, with where their instancers
+     * stand in the shown stage. An instance editor's last cook placed is named as it placed it;
+     * any other by its id when its instancer has ids, else by its index. False when the stage is
+     * busy or nothing is picked.
+     **/
+    bool readInstancePicks(const USDModifyPointInstances* editor,
+                           std::vector<InstancePick>* picks) const
+    {
+        const std::map<std::string, std::vector<std::int64_t>> picked = pickedInstances();
+        if (picked.empty()) {
+            return false;
+        }
+        const UsdTimeCode shown(renderer.getTimeCode());
+        const UsdTimeCode indexTime(renderer.getInstanceIndexTimeCode());
+        const bool read = renderer.tryReadStage([&](const SceneStage* sceneStage) {
+            const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+            if (!stage) {
+                return;
+            }
+            for (const std::pair<const std::string, std::vector<std::int64_t>>& named : picked) {
+                const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath(named.first)));
+                if (!instancer) {
+                    continue;
+                }
+                const GfMatrix4d world = instancer.ComputeLocalToWorldTransform(shown);
+                VtInt64Array ids;
+                const bool hasIds = instancer.GetIdsAttr().HasAuthoredValue() && instancer.GetIdsAttr().Get(&ids, indexTime);
+                for (std::int64_t index : named.second) {
+                    InstancePick pick;
+                    pick.instancer = named.first;
+                    pick.instancerWorld = world;
+                    const bool hasId = hasIds && (index >= 0) && ((std::size_t)index < ids.size());
+                    const bool placed = editor->resolveOutputInstance(named.first, index, &pick.key, &pick.copy)
+                        && ((pick.copy >= 0) || !hasIds || (hasId && (ids[(std::size_t)index] == pick.key)));
+                    if (!placed) {
+                        pick.key = hasId ? ids[(std::size_t)index] : index;
+                        pick.copy = -1;
+                    }
+                    picks->push_back(pick);
+                }
+            }
+        });
+
+        return read && !picks->empty();
+    }
+
+    // Puts the component handles at the picked instances' centre when the open node records
+    // their transforms; false, leaving the handles alone, otherwise.
+    bool refreshInstanceHandles(const SceneViewport* q)
+    {
+        instanceHandles = false;
+        const USDModifyPointInstances* editor = instanceEditor(q, nullptr);
+        if (!editor || !editor->recordsTransforms()) {
+            return false;
+        }
+        const std::vector<std::string> selection = renderer.getSelectedPrims();
+        const std::map<std::string, std::vector<std::int64_t>> picked = pickedInstances();
+        if (picked.empty()) {
+            return false;
+        }
+        const double shownTime = renderer.getTimeCode();
+        const double indexTime = renderer.getInstanceIndexTimeCode();
+        bool stale = true;
+        renderer.tryReadStage([&](const SceneStage* sceneStage) {
+            const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+            if (!stage) {
+                instanceCentreFound = false;
+                stale = false;
+
+                return;
+            }
+            const void* stageKey = get_pointer(stage);
+            const U64 edits = sceneStage->getEditCount();
+            const U64 preview = sceneStage->getPreviewGeneration();
+            stale = (selection != instanceCentreSelection) || (stageKey != instanceCentreStage) || (edits != instanceCentreEdits)
+                || (preview != instanceCentrePreview) || (shownTime != instanceCentreTime) || (indexTime != instanceCentreIndexTime);
+            if (!stale) {
+                return;
+            }
+            instanceCentreSelection = selection;
+            instanceCentreStage = stageKey;
+            instanceCentreEdits = edits;
+            instanceCentrePreview = preview;
+            instanceCentreTime = shownTime;
+            instanceCentreIndexTime = indexTime;
+            GfVec3d sum(0.);
+            std::size_t count = 0;
+            for (const std::pair<const std::string, std::vector<std::int64_t>>& named : picked) {
+                const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath(named.first)));
+                if (!instancer) {
+                    continue;
+                }
+                InstanceSelector::Entry entry;
+                entry.path = named.first;
+                std::vector<std::int64_t> indices = named.second;
+                std::sort(indices.begin(), indices.end());
+                for (std::int64_t index : indices) {
+                    if (entry.ranges.empty() || (index > entry.ranges.back().last + 1)) {
+                        entry.ranges.push_back({ index, index });
+                    } else {
+                        entry.ranges.back().last = std::max(entry.ranges.back().last, index);
+                    }
+                }
+                const std::vector<InstanceSelector::Entry> atShown = instancesAtTime(stage, UsdTimeCode(indexTime), UsdTimeCode(shownTime), { entry });
+                if (atShown.empty()) {
+                    continue;
+                }
+                // An instance's transform without its prototype's ends in its position, so the
+                // positions alone place the centre; composing every instance's transform would
+                // cost each paint and frame of playback as much as the instancer is large.
+                VtVec3fArray positions;
+                if (!instancer.GetPositionsAttr().Get(&positions, UsdTimeCode(shownTime))) {
+                    continue;
+                }
+                const GfMatrix4d world = instancer.ComputeLocalToWorldTransform(UsdTimeCode(shownTime));
+                for (const InstanceSelector::IndexRange& range : atShown.front().ranges) {
+                    for (std::int64_t index = std::max<std::int64_t>(range.first, 0); (index <= range.last) && ((std::size_t)index < positions.size()); ++index) {
+                        sum += world.Transform(GfVec3d(positions.cdata()[(std::size_t)index]));
+                        ++count;
+                    }
+                }
+            }
+            instanceCentreFound = count > 0;
+            instanceCentre = instanceCentreFound ? sum / double(count) : GfVec3d(0.);
+        });
+        // A busy stage keeps the last centre for the same selection.
+        if ((stale && (selection != instanceCentreSelection)) || !instanceCentreFound) {
+            return false;
+        }
+        const double origin[3] = { instanceCentre[0], instanceCentre[1], instanceCentre[2] };
+        const double axes[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+        renderer.setComponentHandles(origin, axes, false);
+        instanceHandles = true;
+
+        return true;
+    } // refreshInstanceHandles
+
+    /**
+     * @brief Writes the instance drag under way, by change, to the open node's recorded edits:
+     * each instance moves, or with Shift a copy of it is recorded, by the handles' world delta
+     * taken into its instancer's space. With @p commit as one undo step, else as a live preview.
+     **/
+    bool writeInstanceDrag(const SceneTransform::Change& change,
+                           bool commit)
+    {
+        const NodePtr node = handleNode.lock();
+        USDModifyPointInstances* editor = node ? dynamic_cast<USDModifyPointInstances*>(node->getEffectInstance().get()) : nullptr;
+        const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+        const KnobBoolPtr addDuplicates = node ? std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kUSDModifyPointInstancesParamAddDuplicates)) : KnobBoolPtr();
+        if (!knob) {
+            return false;
+        }
+        const bool moved = (change.value != 0.) || (change.second != 0.) || change.snapped;
+        std::string text = instanceBaseText;
+        if (moved) {
+            const GfMatrix4d delta = change.snapped ? SceneTransformWidget::loadMatrix(change.delta)
+                                                    : SceneTransformWidget::computeDelta(componentHandleFrame, handle, change.value, change.second);
+            std::map<std::string, std::vector<USDModifyPointInstances::InstanceDelta>> byInstancer;
+            for (const InstancePick& pick : instancePicks) {
+                // Row vectors: the instance's world is its own transform, then its instancer's.
+                const GfMatrix4d local = pick.instancerWorld * delta * pick.instancerWorld.GetInverse();
+                USDModifyPointInstances::InstanceDelta step;
+                step.key = pick.key;
+                step.copy = pick.copy;
+                step.kind = instanceDragDuplicates ? USDModifyPointInstances::eInstanceDeltaDuplicate : USDModifyPointInstances::eInstanceDeltaMove;
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        step.delta[r * 4 + c] = local[r][c];
+                    }
+                }
+                byInstancer[pick.instancer].push_back(step);
+            }
+            std::vector<USDModifyPointInstances::RecordedEdit> edits = instanceBaseEdits;
+            for (const std::pair<const std::string, std::vector<USDModifyPointInstances::InstanceDelta>>& named : byInstancer) {
+                edits = USDModifyPointInstances::mergeInstanceDeltas(edits, named.first, named.second);
+            }
+            text = USDModifyPointInstances::encodeRecordedEdits(edits);
+        }
+        if (!commit) {
+            if (moved && instanceDragDuplicates && addDuplicates && !addDuplicates->getValue()) {
+                addDuplicates->setValue(true, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+                instanceDragAddedDuplicates = true;
+            }
+            if (knob->getValue() != text) {
+                knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+            }
+
+            return false;
+        }
+        if (instanceDragAddedDuplicates && addDuplicates) {
+            addDuplicates->setValue(false, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+        }
+        instanceDragAddedDuplicates = false;
+        if (text == instanceBaseText) {
+            if (knob->getValue() != text) {
+                knob->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
+            }
+
+            return false;
+        }
+        const QString label = QString::fromUtf8(node->getLabel().c_str());
+        editor->commitRecordedEdits(instanceBaseText, text,
+                                    (instanceDragDuplicates ? SceneViewport::tr("Copy instances of %1") : SceneViewport::tr("Move instances of %1")).arg(label).toStdString());
+
+        return true;
+    } // writeInstanceDrag
+
+    // Records the picked instances as pruned, hidden or deleted as getDeleteKeyPrune() says, in
+    // one undo step. False when the open node is no instance editor or nothing is picked.
+    bool prunePickedInstances(const SceneViewport* q)
+    {
+        NodePtr node;
+        USDModifyPointInstances* editor = instanceEditor(q, &node);
+        const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+        std::vector<InstancePick> picks;
+        if (!knob || !readInstancePicks(editor, &picks)) {
+            return false;
+        }
+        const USDModifyPointInstances::RecordedPruneEnum prune = editor->getDeleteKeyPrune();
+        std::map<std::string, std::vector<USDModifyPointInstances::InstanceDelta>> byInstancer;
+        for (const InstancePick& pick : picks) {
+            USDModifyPointInstances::InstanceDelta change;
+            change.key = pick.key;
+            change.copy = pick.copy;
+            change.kind = USDModifyPointInstances::eInstanceDeltaPrune;
+            change.prune = prune;
+            byInstancer[pick.instancer].push_back(change);
+        }
+        const std::string before = knob->getValue();
+        std::vector<USDModifyPointInstances::RecordedEdit> edits = USDModifyPointInstances::decodeRecordedEdits(before);
+        for (const std::pair<const std::string, std::vector<USDModifyPointInstances::InstanceDelta>>& named : byInstancer) {
+            edits = USDModifyPointInstances::mergeInstanceDeltas(edits, named.first, named.second);
+        }
+        const std::string after = USDModifyPointInstances::encodeRecordedEdits(edits);
+        if (after != before) {
+            editor->commitRecordedEdits(before, after, SceneViewport::tr("Prune instances of %1").arg(QString::fromUtf8(node->getLabel().c_str())).toStdString());
+        }
+
+        return true;
+    } // prunePickedInstances
 
     /**
      * @brief The GeoEdit the view shows, while components are picked on geometry its edits
@@ -17030,6 +17348,9 @@ SceneViewport::SceneViewport(QWidget* parent)
     // and how the last one taken off the queue went: "picked", "missed", "handle" or "view moved".
     setProperty("natronSceneDeferredClicks", 0);
     setProperty("natronSceneDeferredClickOutcome", QString());
+    // Whether a released handle drag still waits for the stage to measure its last move; its edit
+    // and undo step are written once this is false.
+    setProperty("natronSceneHandleEndOwed", false);
     setProperty("natronSceneArmedPick", QString());
     // Per selected prim of viewed geometry: its path and the primitive numbers it is made of.
     setProperty("natronGeoPick", QVariantList());
@@ -18860,6 +19181,7 @@ SceneViewport::serviceDeferredInput()
                     _imp->deferredSelections.pop_front();
                     publishDeferred("handle");
                     _imp->dragModifiers = deferred.modifiers;
+                    _imp->instanceDragDuplicates = _imp->instanceDrag && (deferred.modifiers & Qt::ShiftModifier);
                     if (deferred.releasePos != deferred.pos) {
                         dragHandle(deferred.releasePos);
                     }
@@ -21755,6 +22077,13 @@ SceneViewport::getHandleNode() const
     return _imp->transformNodeProvider ? _imp->transformNodeProvider() : NodePtr();
 }
 
+void
+SceneViewport::setInstanceEditNodeProvider(const std::function<NodePtr()>& provider)
+{
+    _imp->instanceEditNodeProvider = provider;
+    update();
+}
+
 // Whether node paints in the view, which is its Node Handle.
 static bool
 paintsAsNodeHandle(const NodePtr& node)
@@ -22857,8 +23186,11 @@ SceneViewport::refreshComponentHandles()
     const GeoEdit* effect = found ? dynamic_cast<const GeoEdit*>(node->getEffectInstance().get()) : nullptr;
     const std::vector<GeoEditIsland> none;
     const std::vector<GeoEditIsland>& islands = effect ? _imp->findIslands(detail, effect->getOptions()) : none;
+    _imp->instanceHandles = false;
     if (islands.empty()) {
-        _imp->renderer.clearComponentHandles();
+        if (!_imp->refreshInstanceHandles(this)) {
+            _imp->renderer.clearComponentHandles();
+        }
 
         return;
     }
@@ -25272,12 +25604,14 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         return;
     }
     // Ctrl alone may be down: it asks for increments, and a press that misses every handle still
-    // goes on as the Ctrl binding it is.
-    if ((e->button() == Qt::LeftButton) && ((e->modifiers() & ~Qt::ControlModifier) == Qt::NoModifier) && !_imp->spaceHeld) {
+    // goes on as the Ctrl binding it is. Shift on instance handles copies what they drag.
+    const Qt::KeyboardModifiers handleModifiers = _imp->instanceHandles ? (Qt::ControlModifier | Qt::ShiftModifier) : Qt::ControlModifier;
+    if ((e->button() == Qt::LeftButton) && ((e->modifiers() & ~handleModifiers) == Qt::NoModifier) && !_imp->spaceHeld) {
         if (queued) {
             handleOwed = true;
         } else if (beginHandleDrag(e->position().toPoint(), &handleOwed)) {
             _imp->dragModifiers = e->modifiers();
+            _imp->instanceDragDuplicates = _imp->instanceDrag && (e->modifiers() & Qt::ShiftModifier);
             e->accept();
 
             return;
@@ -25867,7 +26201,30 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
         return false;
     }
     NodePtr node;
-    if (_imp->renderer.hasComponentHandles()) {
+    _imp->instanceDrag = false;
+    _imp->instanceDragDuplicates = false;
+    _imp->instanceDragAddedDuplicates = false;
+    if (_imp->renderer.hasComponentHandles() && _imp->instanceHandles) {
+        USDModifyPointInstances* editor = _imp->instanceEditor(this, &node);
+        const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+        _imp->instancePicks.clear();
+        if (!knob || !_imp->readInstancePicks(editor, &_imp->instancePicks)) {
+            return false;
+        }
+        const double origin[3] = { _imp->instanceCentre[0], _imp->instanceCentre[1], _imp->instanceCentre[2] };
+        const double axes[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+        GeoEditFrame frame;
+        for (int i = 0; i < 3; ++i) {
+            frame.origin[i] = origin[i];
+            for (int j = 0; j < 3; ++j) {
+                frame.axes[i][j] = axes[i * 3 + j];
+            }
+        }
+        _imp->componentHandleFrame = Implementation::toGizmoFrame(frame);
+        _imp->instanceBaseText = knob->getValue();
+        _imp->instanceBaseEdits = USDModifyPointInstances::decodeRecordedEdits(_imp->instanceBaseText);
+        _imp->instanceDrag = true;
+    } else if (_imp->renderer.hasComponentHandles()) {
         KnobStringPtr knob;
         GeoEditTargets targets;
         if (!_imp->findComponentEdit(&node, &knob, &_imp->componentBase, &_imp->componentDetail, &targets)) {
@@ -25909,6 +26266,8 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
         }
     }
     if (!_imp->renderer.beginTransformDrag(handle, pixel[0], pixel[1], w, h, busy)) {
+        _imp->instanceDrag = false;
+        _imp->instancePicks.clear();
         _imp->componentDetail.reset();
         _imp->componentIslands.clear();
         _imp->componentPeakNormals.clear();
@@ -25946,6 +26305,7 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     _imp->handleMoveOwed = false;
     _imp->handleChangeStale = false;
     _imp->handleEndOwed = false;
+    setProperty("natronSceneHandleEndOwed", false);
     _imp->previewTimer->stop();
     _imp->previewAwaitsSync = false;
     _imp->handle = handle;
@@ -26055,12 +26415,14 @@ SceneViewport::endHandleDrag()
         // The drag can't be written until its last move is measured; it ends when that can be.
         if (_imp->handleChangeStale) {
             _imp->handleEndOwed = true;
+            setProperty("natronSceneHandleEndOwed", true);
 
             return;
         }
     }
     _imp->handleMoveOwed = false;
     _imp->handleEndOwed = false;
+    setProperty("natronSceneHandleEndOwed", false);
     const SceneTransform::Change change = _imp->handleChange;
     const bool changed = _imp->handleChanged;
     // Before any write, which may request the scene that has it before returning.
@@ -26126,6 +26488,9 @@ SceneViewport::endHandleDrag()
     _imp->componentDetail.reset();
     _imp->componentIslands.clear();
     _imp->componentPeakNormals.clear();
+    _imp->instanceDrag = false;
+    _imp->instanceDragDuplicates = false;
+    _imp->instancePicks.clear();
     _imp->geoDragEdits.clear();
     _imp->geoDragDetail.reset();
     _imp->geoDragSelection = GeoComponentSelection();
@@ -26215,6 +26580,9 @@ bool
 SceneViewport::writeComponentDrag(const SceneTransform::Change& change,
                                   bool commit)
 {
+    if (_imp->instanceDrag) {
+        return _imp->writeInstanceDrag(change, commit);
+    }
     NodePtr node = _imp->handleNode.lock();
     GeoEdit* effect = node ? dynamic_cast<GeoEdit*>(node->getEffectInstance().get()) : nullptr;
     KnobStringPtr knob = effect ? effect->getEditsKnob() : KnobStringPtr();
@@ -26625,6 +26993,7 @@ SceneViewport::event(QEvent* e)
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
             || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || (isInstancePruneKey(k->modifiers(), k->key()) && _imp->instanceEditor(this, nullptr) && !_imp->pickedInstances().empty())
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
             || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
@@ -26729,6 +27098,13 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     NodePtr paintNode;
     if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPanelPaintNode(&paintNode)) {
         closePaintSession();
+        e->accept();
+
+        return;
+    }
+    if (isInstancePruneKey(e->modifiers(), e->key()) && (_imp->handle == SceneGizmo::kNoHandle) && _imp->prunePickedInstances(this)) {
+        // Deleted instances leave their indices to others, which must not stay picked.
+        setSelection(QStringList());
         e->accept();
 
         return;

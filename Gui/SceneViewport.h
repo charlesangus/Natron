@@ -1447,6 +1447,9 @@ public:
      **/
     void setInstanceIndexFrame(double frame);
 
+    // The time code setInstanceIndexFrame() counts instance indices at. Any thread.
+    double getInstanceIndexTimeCode() const;
+
     /**
      * @brief The paths of the prims and guides drawn in the rectangle with corners (x0, y0) and
      * (x1, y1), pixels of a width x height view counted from the top left, sorted. Needs the context of
@@ -2164,6 +2167,13 @@ public:
 
     // The node the provider names now, null for none.
     NodePtr getHandleNode() const;
+
+    /**
+     * @brief Sets the function that names the USDModifyPointInstances whose settings panel is
+     * open, or null for none. While it names one and the selection level is Instances, the picked
+     * instances get the component handles, and dragging or deleting them records the edit on it.
+     **/
+    void setInstanceEditNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
      * @brief Whether the view can draw and drag @p node's handle, which a provider checks before

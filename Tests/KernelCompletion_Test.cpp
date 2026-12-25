@@ -43,8 +43,8 @@ const char kCatalogueJson[] = R"({
     { "id": "geometry", "label": "Geometry", "variables": [
       { "name": "ptnum", "type": "int", "description": "Point number." } ] }
   ],
-  "types": [ { "name": "float", "description": "A float." } ],
-  "keywords": [ { "name": "return", "description": "Returns." } ],
+  "types": [ { "name": "float", "description": "A float." }, { "name": "vector", "description": "Three floats." } ],
+  "keywords": [ { "name": "return", "description": "Returns." }, { "name": "if", "description": "Branches." } ],
   "attributes": [
     { "name": "P", "type": "vector", "description": "Position." },
     { "name": "Cd", "type": "vector", "description": "Colour." },
@@ -57,7 +57,16 @@ const char kCatalogueJson[] = R"({
       { "result": "int", "params": [ { "name": "prim", "type": "int" } ] } ] },
     { "name": "fit", "contexts": ["*"], "overloads": [
       { "result": "float", "params": [ { "name": "v", "type": "float" },
-                                       { "name": "lo", "type": "float", "default": "0" } ] } ] }
+                                       { "name": "lo", "type": "float", "default": "0" } ] } ] },
+    { "name": "clamp", "contexts": ["*"], "overloads": [
+      { "result": "float", "params": [ { "name": "value", "type": "float" },
+                                       { "name": "min", "type": "float" },
+                                       { "name": "max", "type": "float" } ] } ] },
+    { "name": "atan", "contexts": ["*"], "overloads": [
+      { "result": "float", "params": [ { "name": "value", "type": "float" } ] },
+      { "result": "float", "params": [ { "name": "y", "type": "float" }, { "name": "x", "type": "float" } ] } ] },
+    { "name": "sprintf", "contexts": ["*"], "overloads": [
+      { "result": "string", "variadic": true, "params": [ { "name": "format", "type": "string" } ] } ] }
   ]
 })";
 
@@ -244,3 +253,174 @@ TEST(KernelCompletion, CodeNodeVariablesAreIdentifiers)
     EXPECT_EQ(std::string("src"), r.candidates[0].name);
     EXPECT_EQ(static_cast<int>(KernelCompletionKind::eVariable), static_cast<int>(r.candidates[0].kind));
 }
+
+namespace {
+
+struct CallCase {
+    const char* text; // '|' marks the cursor
+    const char* name;
+    std::size_t argIndex;
+    std::size_t argCount;
+};
+
+std::ostream&
+operator<<(std::ostream& os, const CallCase& c)
+{
+    return os << c.text;
+}
+
+class KernelCallSiteTable : public ::testing::TestWithParam<CallCase> { };
+
+TEST_P(KernelCallSiteTable, FindsCall)
+{
+    const CallCase& c = GetParam();
+    std::string text = c.text;
+    const std::size_t cursor = text.find('|');
+    text.erase(cursor, 1);
+    const KernelCallSite site = findCallSite(text, cursor);
+    EXPECT_EQ(std::string(c.name), site.name);
+    if (c.name[0] != '\0') {
+        EXPECT_EQ(c.argIndex, site.argIndex);
+        EXPECT_EQ(c.argCount, site.argCount);
+        EXPECT_EQ('(', text[site.openParen]);
+    }
+}
+
+const CallCase kCallCases[] = {
+    { "removepoint(|", "removepoint", 0, 0 },
+    { "removepoint(0|", "removepoint", 0, 1 },
+    { "removepoint(0, |", "removepoint", 1, 1 },
+    { "removepoint(0, 1|", "removepoint", 1, 2 },
+    { "clamp(fit(x, |", "fit", 1, 1 },
+    { "clamp(fit(x, 0, 1, 2, 3), |", "clamp", 1, 1 },
+    { "clamp(fit(x, 0), 1, |", "clamp", 2, 2 },
+    { "f(\"a,b\", |", "f", 1, 1 },
+    { "f(\"a,b|", "", 0, 0 },
+    { "f('a)', |", "f", 1, 1 },
+    { "f(\"a\\\",b\", |", "f", 1, 1 },
+    { "f(/* , */ 1, |", "f", 1, 1 },
+    { "f(1, // , (\n 2, |", "f", 2, 2 },
+    { "f(a,\n  b,\n  |", "f", 2, 2 },
+    { "f(a,\n  g(b),\n  c|", "f", 2, 3 },
+    { "removepoint(0);\n|", "", 0, 0 },
+    { "x = (1 + |", "", 0, 0 },
+    { "if (a) { f(1, |", "f", 1, 1 },
+    { "f((a + b), |", "f", 1, 1 },
+    { "f((a, |", "f", 0, 1 },
+    { "f({1, 2}, |", "f", 1, 1 },
+    { "f(a[1, 2], |", "f", 1, 1 },
+    { "if (|", "", 0, 0 },
+    { "v@f(|", "", 0, 0 },
+    { "// removepoint(|", "", 0, 0 },
+    { "/* removepoint(|", "", 0, 0 },
+    { "removepoint(1) // , |", "", 0, 0 },
+    { "removepoint(0, |)", "removepoint", 1, 1 },
+};
+
+INSTANTIATE_TEST_CASE_P(Calls, KernelCallSiteTable, ::testing::ValuesIn(kCallCases));
+
+std::vector<std::vector<std::string>>
+paramNames(const std::vector<const KernelCatalogueOverload*>& overloads)
+{
+    std::vector<std::vector<std::string>> out;
+    for (const KernelCatalogueOverload* o : overloads) {
+        std::vector<std::string> names;
+        for (const KernelCatalogueParameter& p : o->params) {
+            names.push_back(p.name);
+        }
+        out.push_back(names);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(KernelSignatureHelp, MatchingOverloadComesFirst)
+{
+    const KernelCatalogueFunction* atan = catalogue().function("atan");
+    ASSERT_NE(nullptr, atan);
+    const std::vector<std::string> one = { "value" };
+    const std::vector<std::string> two = { "y", "x" };
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), paramNames(rankOverloads(*atan, 1)));
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ two, one }), paramNames(rankOverloads(*atan, 2)));
+}
+
+TEST(KernelSignatureHelp, NoMatchKeepsCatalogueOrder)
+{
+    const KernelCatalogueFunction* atan = catalogue().function("atan");
+    ASSERT_NE(nullptr, atan);
+    const std::vector<std::string> one = { "value" };
+    const std::vector<std::string> two = { "y", "x" };
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), paramNames(rankOverloads(*atan, 0)));
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), paramNames(rankOverloads(*atan, 3)));
+}
+
+TEST(KernelSignatureHelp, VariadicOverloadAcceptsAnyCount)
+{
+    const KernelCatalogueFunction* sprintf = catalogue().function("sprintf");
+    ASSERT_NE(nullptr, sprintf);
+    for (std::size_t n : { 1, 2, 7 }) {
+        const std::vector<const KernelCatalogueOverload*> ranked = rankOverloads(*sprintf, n);
+        ASSERT_EQ(std::size_t(1), ranked.size());
+        EXPECT_TRUE(ranked[0]->variadic);
+    }
+}
+
+namespace {
+
+struct HoverCase {
+    const char* text; // '|' marks the position
+    KernelHoverKind kind;
+    const char* word;
+    const char* prefix;
+};
+
+std::ostream&
+operator<<(std::ostream& os, const HoverCase& c)
+{
+    return os << c.text;
+}
+
+class KernelHoverTable : public ::testing::TestWithParam<HoverCase> { };
+
+TEST_P(KernelHoverTable, Classifies)
+{
+    const HoverCase& c = GetParam();
+    std::string text = c.text;
+    const std::size_t position = text.find('|');
+    text.erase(position, 1);
+    const KernelHoverTarget t = hoverTarget(text, position, sources());
+    EXPECT_EQ(static_cast<int>(c.kind), static_cast<int>(t.kind));
+    if (c.kind != KernelHoverKind::eNone) {
+        EXPECT_EQ(std::string(c.word), t.word);
+        EXPECT_EQ(std::string(c.prefix), t.prefix);
+        EXPECT_EQ(c.word, text.substr(t.begin, t.end - t.begin));
+    }
+}
+
+const HoverCase kHoverCases[] = {
+    { "x = remo|vepoint(1);", KernelHoverKind::eFunction, "removepoint", "" },
+    { "x = |removepoint (1);", KernelHoverKind::eFunction, "removepoint", "" },
+    { "x = removepoint|(1);", KernelHoverKind::eNone, "", "" },
+    { "x = removepoint(1)|;", KernelHoverKind::eNone, "", "" },
+    { "x = @|P;", KernelHoverKind::eAttribute, "P", "@" },
+    { "x = @P|;", KernelHoverKind::eAttribute, "P", "@" },
+    { "x = v@fo|o;", KernelHoverKind::eAttribute, "foo", "v@" },
+    { "x = |v@foo;", KernelHoverKind::eAttribute, "foo", "v@" },
+    { "x = @opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "@opinput1_" },
+    { "x = f@opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "f@opinput1_" },
+    { "x = pt|num;", KernelHoverKind::eVariable, "ptnum", "" },
+    { "re|turn x;", KernelHoverKind::eKeyword, "return", "" },
+    { "ve|ctor v;", KernelHoverKind::eType, "vector", "" },
+    { "x = v.re|movepoint;", KernelHoverKind::eNone, "", "" },
+    { "x = 12|3;", KernelHoverKind::eNone, "", "" },
+    { "x = unkn|own(1);", KernelHoverKind::eNone, "", "" },
+    { "// removepoin|t(1)", KernelHoverKind::eNone, "", "" },
+    { "/* @|P */", KernelHoverKind::eNone, "", "" },
+    { "s = \"removepoin|t\";", KernelHoverKind::eNone, "", "" },
+    { "x = 1; // note\nremovepoin|t(1);", KernelHoverKind::eFunction, "removepoint", "" },
+};
+
+INSTANTIATE_TEST_CASE_P(Words, KernelHoverTable, ::testing::ValuesIn(kHoverCases));
+
+} // namespace

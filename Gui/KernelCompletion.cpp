@@ -55,10 +55,14 @@ struct LexicalState {
     std::size_t stringBegin = 0;
 };
 
+// When code is given it is sized to cursor: 1 marks code, 2 a string's opening quote, 0 the rest.
 LexicalState
-scanState(const std::string& text, std::size_t cursor)
+scanState(const std::string& text, std::size_t cursor, std::vector<char>* code = nullptr)
 {
     LexicalState state;
+    if (code) {
+        code->assign(cursor, 0);
+    }
     char quote = 0;
     for (std::size_t i = 0; i < cursor; ++i) {
         const char c = text[i];
@@ -74,6 +78,11 @@ scanState(const std::string& text, std::size_t cursor)
                 state.lexical = Lexical::eString;
                 state.stringBegin = i;
                 quote = c;
+                if (code) {
+                    (*code)[i] = 2;
+                }
+            } else if (code) {
+                (*code)[i] = 1;
             }
             break;
         case Lexical::eLineComment:
@@ -318,7 +327,237 @@ addAttributes(Ranker& ranker, const KernelCompletionSources& s, const std::vecto
     }
 }
 
+bool
+isControlKeyword(const std::string& name)
+{
+    return name == "if" || name == "while" || name == "for" || name == "switch" || name == "return";
+}
+
+std::size_t
+requiredParameters(const KernelCatalogueOverload& o)
+{
+    std::size_t n = 0;
+    for (const KernelCatalogueParameter& p : o.params) {
+        if (!p.optional()) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// The identifier ending just before end, skipping whitespace; empty when it is a member or
+// attribute name, which is not a callable.
+std::string
+calleeBefore(const std::string& text, std::size_t end)
+{
+    while (end > 0 && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+        --end;
+    }
+    std::size_t begin = end;
+    while (begin > 0 && isIdentChar(text[begin - 1])) {
+        --begin;
+    }
+    if (begin == end || std::isdigit(static_cast<unsigned char>(text[begin]))) {
+        return std::string();
+    }
+    if (begin > 0 && (text[begin - 1] == '@' || text[begin - 1] == '.')) {
+        return std::string();
+    }
+    std::string name = text.substr(begin, end - begin);
+    return isControlKeyword(name) ? std::string() : name;
+}
+
+struct CallFrame {
+    std::string name; // empty for grouping parentheses and for brackets
+    std::size_t open = 0;
+    std::size_t argIndex = 0;
+    bool argHasContent = false;
+    bool paren = false;
+};
+
 } // namespace
+
+KernelCallSite
+findCallSite(const std::string& text, std::size_t cursor)
+{
+    cursor = std::min(cursor, text.size());
+    std::vector<char> code;
+    const LexicalState state = scanState(text, cursor, &code);
+    if (state.lexical != Lexical::eCode) {
+        return KernelCallSite();
+    }
+
+    std::vector<CallFrame> stack;
+    for (std::size_t i = 0; i < cursor; ++i) {
+        if (code[i] != 1) {
+            if (code[i] == 2 && !stack.empty()) {
+                stack.back().argHasContent = true;
+            }
+            continue;
+        }
+        const char c = text[i];
+        if (c == '(' || c == '[' || c == '{') {
+            if (!stack.empty()) {
+                stack.back().argHasContent = true;
+            }
+            CallFrame f;
+            f.open = i;
+            f.paren = c == '(';
+            if (f.paren) {
+                f.name = calleeBefore(text, i);
+            }
+            stack.push_back(std::move(f));
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (!stack.empty()) {
+                stack.pop_back();
+            }
+        } else if (c == ',') {
+            if (!stack.empty()) {
+                ++stack.back().argIndex;
+                stack.back().argHasContent = false;
+            }
+        } else if (!std::isspace(static_cast<unsigned char>(c)) && !stack.empty()) {
+            stack.back().argHasContent = true;
+        }
+    }
+
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (!it->name.empty()) {
+            KernelCallSite site;
+            site.name = it->name;
+            site.openParen = it->open;
+            site.argIndex = it->argIndex;
+            site.argCount = it->argIndex + (it->argHasContent ? 1 : 0);
+            return site;
+        }
+    }
+    return KernelCallSite();
+}
+
+std::vector<const KernelCatalogueOverload*>
+rankOverloads(const KernelCatalogueFunction& function, std::size_t argCount)
+{
+    std::vector<const KernelCatalogueOverload*> accepting, needMore, rest;
+    for (const KernelCatalogueOverload& o : function.overloads) {
+        const std::size_t required = requiredParameters(o);
+        const bool roomFor = o.variadic || argCount <= o.params.size();
+        if (roomFor && argCount >= required) {
+            accepting.push_back(&o);
+        } else if (roomFor) {
+            needMore.push_back(&o);
+        } else {
+            rest.push_back(&o);
+        }
+    }
+    accepting.insert(accepting.end(), needMore.begin(), needMore.end());
+    accepting.insert(accepting.end(), rest.begin(), rest.end());
+    return accepting;
+}
+
+KernelHoverTarget
+hoverTarget(const std::string& text, std::size_t position, const KernelCompletionSources& sources)
+{
+    KernelHoverTarget none;
+    if (position >= text.size() || !isIdentChar(text[position])) {
+        return none;
+    }
+    std::vector<char> code;
+    scanState(text, text.size(), &code);
+    if (code[position] != 1) {
+        return none;
+    }
+
+    std::size_t begin = position;
+    while (begin > 0 && isIdentChar(text[begin - 1])) {
+        --begin;
+    }
+    std::size_t end = position;
+    while (end < text.size() && isIdentChar(text[end])) {
+        ++end;
+    }
+
+    // A type prefix is at most two characters, such as v or i2.
+    constexpr std::size_t kMaxTypePrefix = 2;
+    std::size_t typeBegin = begin;
+    if (begin > 0 && text[begin - 1] == '@') {
+        typeBegin = begin - 1;
+        while (typeBegin > 0 && isIdentChar(text[typeBegin - 1]) && begin - 1 - typeBegin < kMaxTypePrefix) {
+            --typeBegin;
+        }
+    } else if (end + 1 < text.size() && text[end] == '@' && end - begin <= kMaxTypePrefix && isIdentChar(text[end + 1])) {
+        typeBegin = begin;
+        begin = end + 1;
+        end = begin;
+        while (end < text.size() && isIdentChar(text[end])) {
+            ++end;
+        }
+    }
+
+    if (typeBegin != begin) {
+        static const char kSecondInput[] = "opinput1_";
+        const std::size_t secondLen = sizeof(kSecondInput) - 1;
+        KernelHoverTarget t;
+        t.kind = KernelHoverKind::eAttribute;
+        t.prefix = text.substr(typeBegin, begin - typeBegin);
+        if (end - begin > secondLen && text.compare(begin, secondLen, kSecondInput) == 0) {
+            t.prefix += kSecondInput;
+            begin += secondLen;
+        }
+        t.begin = begin;
+        t.end = end;
+        t.word = text.substr(begin, end - begin);
+        return t;
+    }
+
+    if (std::isdigit(static_cast<unsigned char>(text[begin])) || (begin > 0 && text[begin - 1] == '.')) {
+        return none;
+    }
+
+    KernelHoverTarget t;
+    t.begin = begin;
+    t.end = end;
+    t.word = text.substr(begin, end - begin);
+
+    std::size_t after = end;
+    while (after < text.size() && std::isspace(static_cast<unsigned char>(text[after]))) {
+        ++after;
+    }
+    const bool called = after < text.size() && text[after] == '(';
+
+    const bool inputVariable = std::any_of(sources.input0.begin(), sources.input0.end(), [&](const KernelInputAttribute& a) {
+        return a.attributeClass == KernelAttributeClass::eVariable && a.name == t.word;
+    });
+    if (!sources.catalogue) {
+        if (inputVariable && !called) {
+            t.kind = KernelHoverKind::eVariable;
+            return t;
+        }
+        return none;
+    }
+    const KernelCatalogue& cat = *sources.catalogue;
+    const auto hasWord = [&](const std::vector<KernelCatalogueWord>& words) {
+        return std::any_of(words.begin(), words.end(), [&](const KernelCatalogueWord& w) { return w.name == t.word; });
+    };
+    if (hasWord(cat.keywords())) {
+        t.kind = KernelHoverKind::eKeyword;
+    } else if (hasWord(cat.types())) {
+        t.kind = KernelHoverKind::eType;
+    } else if (called && !cat.overloadsFor(t.word, sources.contextId).empty()) {
+        t.kind = KernelHoverKind::eFunction;
+    } else if (inputVariable) {
+        t.kind = KernelHoverKind::eVariable;
+    } else {
+        const std::vector<KernelCatalogueVariable>& vars = cat.variablesFor(sources.contextId);
+        if (std::any_of(vars.begin(), vars.end(), [&](const KernelCatalogueVariable& v) { return v.name == t.word; })) {
+            t.kind = KernelHoverKind::eVariable;
+        } else if (!cat.overloadsFor(t.word, sources.contextId).empty()) {
+            t.kind = KernelHoverKind::eFunction;
+        } else {
+            return none;
+        }
+    }
+    return t;
+}
 
 KernelCompletionResult
 kernelComplete(const std::string& text,

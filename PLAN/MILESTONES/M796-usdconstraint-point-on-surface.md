@@ -44,3 +44,4 @@ Code (2026-12-05):
 
 ## Decisions
 - 2026-12-05 — Closest point at the reference frame, plus a UV mode (user, grill).
+- 2026-12-24 — Waiting: its Dep M577 - USDConstraint Node is merged into F38's branch (8a583e98f5), not main, so F50 lacks USDConstraint. Resumes once F38 lands on main and F50 syncs from main. Claimed by natron-executor-5; no code written.

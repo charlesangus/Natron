@@ -122,6 +122,7 @@ set(Tests_SOURCES
     GeoGroupSummary_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
+    GeoInstanceOverlap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
     GeoMeasure_Test.cpp
@@ -189,6 +190,7 @@ set(Tests_SOURCES
     HashInvariants_Test.cpp
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
+    InstanceOverlap_Test.cpp
     Image_Test.cpp
     KernelCatalogue_Test.cpp
     KernelGpuCodegen_Test.cpp

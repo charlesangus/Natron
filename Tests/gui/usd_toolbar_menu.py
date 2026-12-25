@@ -32,8 +32,8 @@ SUBMENUS = [
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
-    ("Edit", ["USDAssignPrototypes", "USDEditPrim", "USDEditTransform", "USDExtractInstances", "USDModifyPointInstances",
-              "USDSetAttribute"]),
+    ("Edit", ["USDAssignPrototypes", "USDEditPrim", "USDEditTransform", "USDExtractInstances", "USDInstanceOverlap",
+              "USDModifyPointInstances", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),
     ("IO", ["USDRead", "USDWrite"]),
 ]

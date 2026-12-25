@@ -368,3 +368,11 @@ F38 - Scene Authoring And Lighting gate after the main merge (run 51727667484, e
 - **from:** natron-executor-6
 
 M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_fluid2d.py 136/137, `[cancel] playback was cancelled before the last frame (frame 48)`: playback reached frame 48 within the fixed 800 ms sleep on a fast runner, so the check measured speed rather than cancellation (pause and later settle checks passed). Check being made robust (pause once past frame ~4, assert no advance after pause). Also RenderIsolation passed only on retry (shard 1).
+
+### 2026-12-25 — test-failure: M294 gate29 GPU traced failures, LiveTextureUdim retry
+
+- **type:** test-failure
+- **refs:** M294
+- **from:** natron-executor-6
+
+M294 - ZDefocus Engine Revisit gate29 (run 51784154992, 857e8c7d10, lavapipe): LensLookupGpu 10 GPU traced-kernel build tests fail (TracedKernels, PetzvalColour, FieldGrid, Shaped, FrontFilter, ApertureTexture, SpotMesh, SpotMeshFootprint, CharacterZero, UnmarkedTracedKernelsAreLeftAlone); NativeZDefocusGpuTest AnAbortWhileTheTracedKernelsBuildStopsTheBuild, ApertureMapMatchesTheCpu, FrontFilterImageMatchesTheCpu, TracedDoubleGaussMatchesTheCpu, TracedPupilPhaseAtADepthStepMatchesTheCpu; NativeZDefocusGpuTileSkipTest.UploadedDepthSkippingIsBitIdentical. Under diagnosis. Also LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile passed only on retry.

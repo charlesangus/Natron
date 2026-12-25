@@ -24,7 +24,7 @@ A panel must respect the pane it sits in and show what it can in the space it is
 
 ## Phase 871.1: Overflow bar widget
 
-- [ ] M871.P1.T1 — Add an `OverflowBar` that folds trailing buttons into a `»` menu
+- [x] M871.P1.T1 — Add an `OverflowBar` that folds trailing buttons into a `»` menu (38a52a4aa8)
   - files: new `Gui/OverflowBar.h`, `Gui/OverflowBar.cpp`, `Gui/CMakeLists.txt` (or the Gui sources list), new `Tests/OverflowBar_Test.cpp` (offscreen Qt, as the other `Gui` widget tests are)
   - approach: a `QWidget` taking an orientation, holding an ordered list of entries (a `QAction` shown as a tool button through `SceneBar::makeIconButton`'s sizing, a separator, a stretch, or a `QWidget` with an optional `QWidgetAction` stand-in). On resize it lays out entries in order and, when they do not fit, hides the trailing ones and shows a `»` tool button at the end whose menu lists the hidden entries (actions directly, buttons with menus as submenus, widgets through their `QWidgetAction`). `minimumSizeHint()` is one button plus the overflow button along the bar's axis, and the bar's thickness across it. `sizeHint()` is the full content. Entries keep their order; nothing reorders by priority.
   - verify: the gtest builds a vertical bar of 12 checkable actions and a separator, resizes it to the full height, then to the height of 5 buttons, and checks the number of visible buttons, that the `»` button appears only in the second case, that its menu holds exactly the hidden actions in order, and that triggering a hidden checkable action from the menu toggles the action and, after growing the bar back, its button shows checked; the same for a horizontal bar; `minimumSizeHint()` along the axis is two buttons' length.
@@ -59,3 +59,7 @@ A panel must respect the pane it sits in and show what it can in the space it is
 **Phase 871.3 gate:** `m871_panels_shrink.py` green in a remote GUI gate.
 
 **Verification gate:** `OverflowBar*` green; both GUI scripts green in one remote GUI gate; the screenshots approved by the user; PR CI green.
+
+## Decisions
+
+- 2026-12-24 — OverflowBar: a widget added without a `QWidgetAction` stand-in cannot fold. It keeps its place and clips, with the entries before it, and only the entries after it fold, so order is preserved. The phase 1 gate (`OverflowBar*` gtest) is batched into the phase 2 remote gate to save a runner cycle.

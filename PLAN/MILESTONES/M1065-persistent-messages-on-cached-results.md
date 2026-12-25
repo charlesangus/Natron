@@ -9,3 +9,5 @@ Context (from M737 - UV Pins And Interactive Flatten, 2026-12-24):
 - A framework fix would store the message with the cached result and replay it, or clear it, on a cache hit.
 
 To elaborate: audit which nodes set persistent messages in their cook, then choose between storing messages per cache entry and clearing them on every hash change.
+
+M737's local fix (clearing on a pin edit) leaves two cases a framework fix must cover: undoing back to a cached state that had a warning shows none, and the clear also drops the node's other warnings on the next cache hit. A suggested design: remember the message text for each node hash at cook time, and restore it when the hash changes.

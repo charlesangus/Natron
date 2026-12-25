@@ -61,6 +61,8 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -907,4 +909,227 @@ TEST_F(GeoPinTest, CameraModeDraggedPinsSolveTheCamera)
         EXPECT_NEAR(targetRotate[d], cameraRotate->getValueAtTime(frame, d), 0.1) << "camera rotate " << d;
     }
     EXPECT_NEAR(0.85, focalLength->getValueAtTime(frame, 0) / (lens.focalLength * millimetres), 1e-3);
+}
+
+namespace {
+
+void
+keyVector(const KnobDoublePtr& knob,
+          double frame,
+          const std::array<double, 3>& values)
+{
+    for (int d = 0; d < 3; ++d) {
+        knob->setValueAtTimeFromPlugin(frame, values[d], ViewSpec::all(), d);
+    }
+}
+
+bool
+primToWorldAt(const NodePtr& node,
+              double frame,
+              double framesPerSecond,
+              const std::string& path,
+              PXR_NS::GfMatrix4d* out,
+              std::string* error)
+{
+    ScenePayload payload;
+    if (node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0)), &payload, error) != EffectInstance::eRenderRoIRetCodeOk) {
+        return false;
+    }
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), error);
+    if (!lease.isValid()) {
+        return false;
+    }
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        return false;
+    }
+    const PXR_NS::UsdGeomXformable prim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+    if (!prim) {
+        *error = "no xformable prim at " + path;
+
+        return false;
+    }
+    *out = prim.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(payload, frame, framesPerSecond)));
+
+    return true;
+}
+
+} // namespace
+
+// The knobs are keyed at different frames each, so the export has to follow each one's curve.
+TEST_F(GeoPinTest, ExportTransformMatchesTheOutputGeometry)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamTranslate));
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamRotate));
+    KnobDoublePtr scale = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamScale));
+    KnobDoublePtr uniformScale = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamUniformScale));
+    KnobDoublePtr pivot = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamPivot));
+    KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamRotateOrder));
+    KnobBoolPtr solveScale = std::dynamic_pointer_cast<KnobBool>(_pin->getKnobByName(kGeoPinParamSolveScale));
+    ASSERT_TRUE(translate && rotate && scale && uniformScale && pivot && rotateOrder && solveScale);
+    solveScale->setValue(true);
+    rotateOrder->setValue((int)eGeoRotateOrderZXY);
+    keyVector(translate, 1., { 0.4, -0.3, 0.6 });
+    keyVector(translate, 5., { -0.2, 0.5, -0.4 });
+    keyVector(rotate, 1., { 12., -18., 7. });
+    keyVector(rotate, 3., { -4., 9., 22. });
+    keyVector(rotate, 5., { 30., 2., -11. });
+    uniformScale->setValueAtTimeFromPlugin(1., 0.8, ViewSpec::all(), 0);
+    uniformScale->setValueAtTimeFromPlugin(5., 1.3, ViewSpec::all(), 0);
+    for (int d = 0; d < 3; ++d) {
+        scale->setValue(1. + 0.25 * d, ViewSpec::all(), d);
+        pivot->setValue(0.1 * (d + 1), ViewSpec::all(), d);
+    }
+
+    NodePtr exported;
+    std::string error;
+    ASSERT_TRUE(effect->exportTransform(&exported, &error)) << error;
+    ASSERT_TRUE(bool(exported));
+    _nodes.push_back(exported);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_GEOTRANSFORM), exported->getPluginID());
+    EXPECT_TRUE(exported->getInput(0) == _cube);
+
+    KnobDoublePtr exportedRotate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kGeoTransformParamRotate));
+    KnobDoublePtr exportedScale = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kGeoTransformParamScale));
+    KnobChoicePtr exportedOrder = std::dynamic_pointer_cast<KnobChoice>(exported->getKnobByName(kGeoTransformParamRotateOrder));
+    ASSERT_TRUE(exportedRotate && exportedScale && exportedOrder);
+    EXPECT_EQ(3, exportedRotate->getKeyFramesCount(ViewSpec(0), 0));
+    EXPECT_EQ(0, exportedScale->getKeyFramesCount(ViewSpec(0), 0));
+    EXPECT_EQ((int)eGeoRotateOrderZXY, exportedOrder->getValue());
+
+    for (double frame : { 1., 2., 3., 4.5, 5., 8. }) {
+        const GeoDetailConstPtr expected = cook(_pin, frame);
+        const GeoDetailConstPtr actual = cook(exported, frame);
+        ASSERT_TRUE(expected && actual);
+        ASSERT_EQ(expected->pointCount(), actual->pointCount());
+        for (GeoIndex i = 0; i < expected->pointCount(); ++i) {
+            const std::array<double, 3> e = expected->pointPosition(expected->pointMap().offsetFromIndex(i));
+            const std::array<double, 3> a = actual->pointPosition(actual->pointMap().offsetFromIndex(i));
+            for (int d = 0; d < 3; ++d) {
+                EXPECT_NEAR(e[d], a[d], 1e-9) << "point " << i << " axis " << d << " at frame " << frame;
+            }
+        }
+    }
+}
+
+TEST_F(GeoPinTest, ExportTransformWithoutKeysIsStatic)
+{
+    makeSetup(true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamTranslate));
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamRotate));
+    ASSERT_TRUE(translate && rotate);
+    for (int d = 0; d < 3; ++d) {
+        translate->setValue(0.3 - 0.2 * d, ViewSpec::all(), d);
+        rotate->setValue(5. + 10. * d, ViewSpec::all(), d);
+    }
+
+    NodePtr exported;
+    std::string error;
+    ASSERT_TRUE(effect->exportTransform(&exported, &error)) << error;
+    ASSERT_TRUE(bool(exported));
+    _nodes.push_back(exported);
+    KnobDoublePtr exportedTranslate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kGeoTransformParamTranslate));
+    ASSERT_TRUE(bool(exportedTranslate));
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_EQ(0, exportedTranslate->getKeyFramesCount(ViewSpec(0), d));
+        EXPECT_DOUBLE_EQ(translate->getValue(d), exportedTranslate->getValue(d));
+    }
+    const GeoDetailConstPtr expected = cook(_pin, 1.);
+    const GeoDetailConstPtr actual = cook(exported, 1.);
+    ASSERT_TRUE(expected && actual);
+    ASSERT_EQ(expected->pointCount(), actual->pointCount());
+    for (GeoIndex i = 0; i < expected->pointCount(); ++i) {
+        const std::array<double, 3> e = expected->pointPosition(expected->pointMap().offsetFromIndex(i));
+        const std::array<double, 3> a = actual->pointPosition(actual->pointMap().offsetFromIndex(i));
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR(e[d], a[d], 1e-9) << "point " << i << " axis " << d;
+        }
+    }
+
+    KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamMode));
+    ASSERT_TRUE(bool(mode));
+    mode->setValue((int)eGeoPinModeCamera);
+    const std::size_t nodesBefore = _pin->getGroup()->getNodes().size();
+    NodePtr refused;
+    EXPECT_FALSE(effect->exportTransform(&refused, &error));
+    EXPECT_FALSE(bool(refused));
+    EXPECT_EQ(nodesBefore, _pin->getGroup()->getNodes().size());
+}
+
+// The Source prim already has its own transform, so the exported op has to act under it as GeoPin's does.
+TEST_F(GeoPinTest, ExportTransformMatchesTheOutputPrim)
+{
+    NodePtr xform = make(PLUGINID_NATRON_USDXFORMPRIM);
+    ASSERT_TRUE(bool(xform));
+    KnobStringPtr xformPath = std::dynamic_pointer_cast<KnobString>(xform->getKnobByName(kSceneParamPrimPath));
+    KnobDoublePtr xformTranslate = std::dynamic_pointer_cast<KnobDouble>(xform->getKnobByName(kSceneParamTranslate));
+    KnobDoublePtr xformRotate = std::dynamic_pointer_cast<KnobDouble>(xform->getKnobByName(kSceneParamRotate));
+    ASSERT_TRUE(xformPath && xformTranslate && xformRotate);
+    xformPath->setValue(std::string("/Thing"));
+    for (int d = 0; d < 3; ++d) {
+        xformTranslate->setValue(1. + d, ViewSpec::all(), d);
+        xformRotate->setValue(15. * (d + 1), ViewSpec::all(), d);
+    }
+    _pin = make(PLUGINID_NATRON_GEOPIN);
+    ASSERT_TRUE(bool(_pin));
+    connectNodes(xform, _pin, kGeoPinInputSource, true);
+    _camera = make(PLUGINID_NATRON_USDCAMERA);
+    ASSERT_TRUE(bool(_camera));
+    connectNodes(_camera, _pin, kGeoPinInputCamera, true);
+    GeoPinNode* effect = effectOf(_pin);
+    ASSERT_TRUE(effect != NULL);
+
+    KnobStringPtr primPath = std::dynamic_pointer_cast<KnobString>(_pin->getKnobByName(kGeoPinParamPrimPath));
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamTranslate));
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamRotate));
+    KnobDoublePtr uniformScale = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamUniformScale));
+    KnobDoublePtr pivot = std::dynamic_pointer_cast<KnobDouble>(_pin->getKnobByName(kGeoPinParamPivot));
+    KnobChoicePtr rotateOrder = std::dynamic_pointer_cast<KnobChoice>(_pin->getKnobByName(kGeoPinParamRotateOrder));
+    ASSERT_TRUE(primPath && translate && rotate && uniformScale && pivot && rotateOrder);
+
+    NodePtr exported;
+    std::string error;
+    EXPECT_FALSE(effect->exportTransform(&exported, &error));
+    EXPECT_FALSE(bool(exported));
+
+    primPath->setValue(std::string("/Thing"));
+    rotateOrder->setValue((int)eGeoRotateOrderYZX);
+    keyVector(translate, 1., { 0.4, -0.3, 0.6 });
+    keyVector(translate, 6., { -0.7, 0.2, 1.1 });
+    keyVector(rotate, 1., { 12., -18., 7. });
+    keyVector(rotate, 6., { -20., 35., 4. });
+    uniformScale->setValueAtTimeFromPlugin(1., 1.2, ViewSpec::all(), 0);
+    uniformScale->setValueAtTimeFromPlugin(6., 0.7, ViewSpec::all(), 0);
+    for (int d = 0; d < 3; ++d) {
+        pivot->setValue(0.5 - 0.3 * d, ViewSpec::all(), d);
+    }
+
+    ASSERT_TRUE(effect->exportTransform(&exported, &error)) << error;
+    ASSERT_TRUE(bool(exported));
+    _nodes.push_back(exported);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_USDEDITTRANSFORM), exported->getPluginID());
+    EXPECT_TRUE(exported->getInput(0) == xform);
+    KnobStringPtr pattern = std::dynamic_pointer_cast<KnobString>(exported->getKnobByName(kUSDEditTransformParamPrimPattern));
+    KnobDoublePtr exportedTranslate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(kSceneParamTranslate));
+    ASSERT_TRUE(pattern && exportedTranslate);
+    EXPECT_EQ(std::string("/Thing"), pattern->getValue());
+    EXPECT_EQ(2, exportedTranslate->getKeyFramesCount(ViewSpec(0), 0));
+
+    const double framesPerSecond = getApp()->getProjectFrameRate();
+    for (double frame : { 1., 2.5, 4., 6. }) {
+        PXR_NS::GfMatrix4d expected;
+        PXR_NS::GfMatrix4d actual;
+        ASSERT_TRUE(primToWorldAt(_pin, frame, framesPerSecond, "/Thing", &expected, &error)) << error;
+        ASSERT_TRUE(primToWorldAt(exported, frame, framesPerSecond, "/Thing", &actual, &error)) << error;
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_NEAR(expected[r][c], actual[r][c], 1e-9) << "frame " << frame << " element " << r << "," << c;
+            }
+        }
+    }
 }

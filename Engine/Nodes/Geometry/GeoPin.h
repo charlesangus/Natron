@@ -58,6 +58,7 @@
 #define kGeoPinParamClearPins "clearPins"
 #define kGeoPinParamRemoveKey "removeKey"
 #define kGeoPinParamExportCamera "exportCamera"
+#define kGeoPinParamExportTransform "exportTransform"
 #define kGeoPinParamTranslate "translate"
 #define kGeoPinParamRotate "rotate"
 #define kGeoPinParamScale "scale"
@@ -330,6 +331,18 @@ public:
     bool exportCamera(NodePtr* created,
                       std::string* errorMessage);
 
+    /**
+     * @brief Geometry mode: makes a node beside this one that transforms the Source as this node
+     * outputs it, its input on the Source input's node. Native geometry gets a GeoTransform, a USD
+     * scene a USDEditTransform in Append mode matching Prim Path. Translate, Rotate, Scale, Uniform
+     * Scale and Pivot are copied with their animation, keys and interpolation as they are, and
+     * set as constants where they have none; the rotate order is copied too. Fails, making
+     * nothing, with *errorMessage set without a Source, or with a scene and no Prim Path.
+     * *created gets the new node.
+     **/
+    bool exportTransform(NodePtr* created,
+                         std::string* errorMessage);
+
     /** @brief What the last solve reported, shown as the node's warning until the next one. */
     std::string getSolveReport() const;
     void setSolveReport(const std::string& report);
@@ -522,6 +535,7 @@ private:
     KnobButtonWPtr _clearPins;
     KnobButtonWPtr _removeKey;
     KnobButtonWPtr _exportCamera;
+    KnobButtonWPtr _exportTransform;
     KnobDoubleWPtr _translate;
     KnobDoubleWPtr _rotate;
     KnobDoubleWPtr _scale;

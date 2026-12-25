@@ -55,6 +55,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/Format.h"
 #include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -69,6 +70,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -657,6 +659,13 @@ GeoPinNode::initializeKnobs()
                                  tr("Camera mode: makes a USDCamera beside this node with the solved camera keyed on "
                                     "it, at every frame Camera Translate, Camera Rotate or Focal Length is keyed at. "
                                     "Its aperture and clipping are the Camera input's."));
+    _exportTransform = createButton(this, page, tr("Export Transform"), kGeoPinParamExportTransform,
+                                    tr("Geometry mode: makes a node beside this one, its input on the Source input's "
+                                       "node, that moves the Source as this node does: a GeoTransform for native "
+                                       "geometry, or for a USD scene a USDEditTransform appending the transform to "
+                                       "the prim at Prim Path. Translate, Rotate, Scale, Uniform Scale and Pivot keep "
+                                       "their keys, or their values where they have none, and the rotate order is "
+                                       "copied."));
 
     _translate = createVectorKnob(this, page, tr("Translate"), kGeoPinParamTranslate,
                                   tr("The move along the X, Y and Z axes, applied last. Solved."), 3, 0.);
@@ -712,7 +721,7 @@ void
 GeoPinNode::refreshModeKnobs()
 {
     const bool camera = getMode() == eGeoPinModeCamera;
-    const KnobIPtr geometryKnobs[] = { _solveScale.lock(), _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _rotateOrder.lock(), _pivot.lock() };
+    const KnobIPtr geometryKnobs[] = { _exportTransform.lock(), _solveScale.lock(), _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _rotateOrder.lock(), _pivot.lock() };
     for (const KnobIPtr& knob : geometryKnobs) {
         if (knob) {
             knob->setSecret(camera);
@@ -2063,6 +2072,112 @@ GeoPinNode::exportCamera(NodePtr* created,
     return true;
 } // GeoPinNode::exportCamera
 
+namespace {
+void
+copyKnob(const KnobDoublePtr& from,
+         const KnobDoublePtr& to)
+{
+    for (int d = 0; d < std::min(from->getDimension(), to->getDimension()); ++d) {
+        to->setValue(from->getValue(d, ViewSpec(0)), ViewSpec::all(), d);
+        const CurvePtr curve = from->getCurve(ViewSpec(0), d);
+        if (curve && (curve->getKeyFramesCount() > 0)) {
+            to->cloneCurve(ViewSpec::all(), d, *curve);
+        }
+    }
+}
+} // anon namespace
+
+bool
+GeoPinNode::exportTransform(NodePtr* created,
+                            std::string* errorMessage)
+{
+    const KnobDoublePtr translate = _translate.lock();
+    const KnobDoublePtr rotate = _rotate.lock();
+    const KnobDoublePtr scale = _scale.lock();
+    const KnobDoublePtr uniformScale = _uniformScale.lock();
+    const KnobDoublePtr pivot = _pivot.lock();
+    const KnobStringPtr primPathKnob = _primPath.lock();
+    const NodePtr node = getNode();
+    if (!translate || !rotate || !scale || !uniformScale || !pivot || !primPathKnob || !node) {
+        *errorMessage = tr("The transform knobs are missing.").toStdString();
+
+        return false;
+    }
+    if (getMode() != eGeoPinModeGeometry) {
+        *errorMessage = tr("Export Transform needs the Geometry mode.").toStdString();
+
+        return false;
+    }
+    const EffectInstancePtr sourceEffect = getInput(kGeoPinInputSource);
+    const NodePtr sourceNode = node->getRealInput(kGeoPinInputSource);
+    if (!sourceEffect || !sourceNode) {
+        *errorMessage = tr("Connect geometry or a USD scene to the Source input.").toStdString();
+
+        return false;
+    }
+    const bool scene = sourceEffect->producesSceneData();
+    const std::string primPath = primPathKnob->getValue();
+    if (scene && primPath.empty()) {
+        *errorMessage = tr("Set Prim Path to the prim the transform applies to.").toStdString();
+
+        return false;
+    }
+    const NodeCollectionPtr group = node->getGroup();
+    if (!group) {
+        *errorMessage = tr("The node is in no graph.").toStdString();
+
+        return false;
+    }
+    double x = 0.;
+    double y = 0.;
+    double width = 0.;
+    double height = 0.;
+    node->getPosition(&x, &y);
+    node->getSize(&width, &height);
+    const char* pluginID = scene ? PLUGINID_NATRON_USDEDITTRANSFORM : PLUGINID_NATRON_GEOTRANSFORM;
+    CreateNodeArgs args(pluginID, group);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, x + width + 50., 0);
+    args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, y, 1);
+    const NodePtr exported = getApp()->createNode(args);
+    if (!exported) {
+        *errorMessage = tr("The %1 node could not be made.").arg(QString::fromUtf8(pluginID)).toStdString();
+
+        return false;
+    }
+    const KnobDoublePtr toTranslate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(scene ? kSceneParamTranslate : kGeoTransformParamTranslate));
+    const KnobDoublePtr toRotate = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(scene ? kSceneParamRotate : kGeoTransformParamRotate));
+    const KnobDoublePtr toScale = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(scene ? kSceneParamScale : kGeoTransformParamScale));
+    const KnobDoublePtr toUniformScale = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(scene ? kSceneParamUniformScale : kGeoTransformParamUniformScale));
+    const KnobChoicePtr toRotateOrder = std::dynamic_pointer_cast<KnobChoice>(exported->getKnobByName(scene ? kSceneParamRotateOrder : kGeoTransformParamRotateOrder));
+    const KnobDoublePtr toPivot = std::dynamic_pointer_cast<KnobDouble>(exported->getKnobByName(scene ? kUSDEditTransformParamPivot : kGeoTransformParamPivot));
+    const KnobStringPtr toPattern = scene ? std::dynamic_pointer_cast<KnobString>(exported->getKnobByName(kUSDEditTransformParamPrimPattern)) : KnobStringPtr();
+    const KnobChoicePtr toMode = scene ? std::dynamic_pointer_cast<KnobChoice>(exported->getKnobByName(kUSDEditTransformParamMode)) : KnobChoicePtr();
+    if (!toTranslate || !toRotate || !toScale || !toUniformScale || !toRotateOrder || !toPivot || (scene && (!toPattern || !toMode))) {
+        exported->destroyNode(true, false);
+        *errorMessage = tr("The %1 node lacks a knob the export sets.").arg(QString::fromUtf8(pluginID)).toStdString();
+
+        return false;
+    }
+    if (scene) {
+        toPattern->setValue(primPath);
+        toMode->setValue((int)USDEditTransform::eModeAppend);
+    }
+    toRotateOrder->setValue(valueAt<int>(_rotateOrder, (int)eGeoRotateOrderXYZ, getCurrentTime(), ViewSpec(0)));
+    copyKnob(translate, toTranslate);
+    copyKnob(rotate, toRotate);
+    copyKnob(scale, toScale);
+    copyKnob(uniformScale, toUniformScale);
+    copyKnob(pivot, toPivot);
+    exported->connectInput(sourceNode, 0);
+    if (created) {
+        *created = exported;
+    }
+
+    return true;
+} // GeoPinNode::exportTransform
+
 bool
 GeoPinNode::knobChanged(KnobI* k,
                         ValueChangedReasonEnum /*reason*/,
@@ -2087,6 +2202,9 @@ GeoPinNode::knobChanged(KnobI* k,
     } else if (k == _exportCamera.lock().get()) {
         NodePtr created;
         ok = exportCamera(&created, &error);
+    } else if (k == _exportTransform.lock().get()) {
+        NodePtr created;
+        ok = exportTransform(&created, &error);
     } else if (k == _mode.lock().get()) {
         refreshModeKnobs();
         if (const NodePtr node = getNode()) {

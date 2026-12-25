@@ -60,3 +60,7 @@ The output is a USD scene holding a single camera, at **Output Camera Path**, wh
 ## Output
 
 In Geometry mode, native geometry is transformed as GeoTransform transforms it, with the same knobs. A USD scene gets a transform op appended to the prim's own ops, named after the node, so the prim moves in its own space. A solve on a scene works in that space too, and fails when the prim's transform in the scene (its own ops and its parents') shears or scales unevenly.
+
+## Export
+
+**Export Transform**, shown in Geometry mode, makes a node beside GeoPin that moves the Source as GeoPin does, with its input on the node feeding GeoPin's Source. For native geometry it is a GeoTransform; for a USD scene it is a USDEditTransform in Append mode whose Prim Pattern is the Prim Path, so the transform goes after the prim's own ops as GeoPin's does. **Translate**, **Rotate**, **Scale**, **Uniform Scale** and **Pivot** are copied with their keys and interpolation, so the new node matches GeoPin at the solved frames and between them; a knob with no keys is copied as its value, so a transform never solved exports as it stands. The rotate order is copied too. One undo removes the node. It is refused while the Source is not connected, or while it is a scene and Prim Path is empty.

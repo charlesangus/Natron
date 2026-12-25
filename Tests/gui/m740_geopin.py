@@ -7,7 +7,8 @@ Plate; GeoPin into Viewer1. GeoPin starts at a start pose in front of the camera
 three visible faces of the cube are projected through the camera under the start pose and clicked
 to add pins, then each pin is dragged to where its point projects under a known target pose. The
 script checks the solved translate and rotate against the target, the solve status and RMS, the
-keys on the frame, that Delete removes a pin and that Undo brings it back. Last it moves the view to
+keys on the frame, that Delete removes a pin and that Undo brings it back, and that Export Transform
+adds a GeoTransform on the cube keyed with the solved transform. Last it moves the view to
 the free camera, checks that the tool stops taking presses, and picks GeoPin's camera in the view
 control's menu to look through it again.
 
@@ -388,6 +389,37 @@ try:
         check(all(abs(a - b) < 1e-9 for a, b in zip(restored, solved_t + solved_r)),
               "Undo of the delete leaves the solved transform as it was (%r)" % (restored,))
 
+    def export_section(frame):
+        section("export transform")
+        before = set(n.getScriptName() for n in app.getChildren() if n.getPluginID() == "GeoTransform")
+        param(geopin, "exportTransform").trigger()
+        ok = yield ("until",
+                    lambda: any(n.getPluginID() == "GeoTransform" and n.getScriptName() not in before
+                                for n in app.getChildren()),
+                    POLL_TIMEOUT_S)
+        require(ok, "Export Transform adds a GeoTransform node")
+        made = [hold(n) for n in app.getChildren() if n.getPluginID() == "GeoTransform" and n.getScriptName() not in before]
+        check(len(made) == 1, "Export Transform adds one GeoTransform (%d)" % len(made))
+        exported = made[0]
+        source = hold(exported.getInput(0))
+        check(source is not None and source.getScriptName() == cube.getScriptName(),
+              "the exported GeoTransform reads the cube")
+        e_translate = param(exported, "translate")
+        e_rotate = param(exported, "rotate")
+        check(all(e_translate.getKeyIndex(frame, d) >= 0 for d in range(3)),
+              "the exported translate is keyed on frame %r" % frame)
+        check(all(e_rotate.getKeyIndex(frame, d) >= 0 for d in range(3)),
+              "the exported rotate is keyed on frame %r" % frame)
+        got = [float(e_translate.getValueAtTime(frame, d)) for d in range(3)] + \
+              [float(e_rotate.getValueAtTime(frame, d)) for d in range(3)]
+        want = [float(translate.getValueAtTime(frame, d)) for d in range(3)] + \
+               [float(rotate.getValueAtTime(frame, d)) for d in range(3)]
+        check(all(abs(a - b) < 1e-9 for a, b in zip(got, want)),
+              "the exported transform is GeoPin's (%r, GeoPin %r)" % (got, want))
+        check(int(param(exported, "rotateOrder").getValue()) == int(param(geopin, "rotateOrder").getValue()),
+              "the exported rotate order is GeoPin's")
+        yield settle()
+
     def leave_section():
         section("leave and return")
         shown = [p for p in pins() if p.get("keyWidget")]
@@ -448,6 +480,7 @@ try:
 
         ids, solved_t, solved_r = yield from solve_section(frame)
         yield from delete_section(ids, solved_t, solved_r, frame)
+        yield from export_section(frame)
         yield from leave_section()
 
     run(steps())

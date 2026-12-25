@@ -1311,28 +1311,15 @@ const char* const kStillsMenuPluginIDs[] = {
 
 /**
  * @brief The grouping, without the plug-in ID, under which the plug-in is also listed, and in
- * iconPaths one icon per element of it. Empty when the plug-in has no alias. The Raw stage
- * nodes keep their Raw sub-grouping below Stills.
+ * iconPaths one icon per element of it. Empty when the plug-in has no alias.
  **/
 QStringList
 pluginMenuAliasGrouping(const Plugin* plugin,
                         QStringList* iconPaths)
 {
-    const QStringList& groups = plugin->getGrouping();
     QStringList alias;
 
     iconPaths->clear();
-    if (!groups.isEmpty() && groups[0] == QString::fromUtf8(PLUGIN_GROUP_RAW)) {
-        alias.push_back(QString::fromUtf8(kNodesMenuGroupStills));
-        alias.append(groups);
-        iconPaths->push_back(QString::fromUtf8(NATRON_ICONS_PATH "lucide/camera.svg"));
-        iconPaths->push_back(QString::fromUtf8(NATRON_ICONS_PATH "lucide/aperture.svg"));
-        while (iconPaths->size() < alias.size()) {
-            iconPaths->push_back(QString());
-        }
-
-        return alias;
-    }
     const QString pluginID = plugin->getPluginID();
     for (const char* id : kStillsMenuPluginIDs) {
         if (pluginID == QString::fromUtf8(id)) {

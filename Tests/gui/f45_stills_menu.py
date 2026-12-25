@@ -4,13 +4,14 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/f45_stills_
 
 Asserts:
   - the toolbox has a Stills button with an icon;
-  - its menu lists exactly the photo tools in STILLS_IDS and, in a Raw submenu, every node of the
-    Raw menu;
+  - its menu lists exactly the photo tools in STILLS_IDS and has no submenu, so no Raw submenu;
+  - the top-level Raw menu still lists the Raw stages in RAW_STAGE_IDS, and none of its nodes is
+    listed under Stills;
   - every one of those nodes is still listed in its own menu outside Stills;
   - the tab menu lists none of the Stills entries, so each node shows there once;
   - choosing StillsOrient from the Stills menu creates a StillsOrient node.
 
-Shots: stills_menu.png (the open Stills menu), stills_raw_menu.png (its open Raw submenu).
+Shot: stills_menu.png (the open Stills menu).
 """
 import os
 import sys
@@ -33,6 +34,9 @@ RAW = "Raw"
 STILLS_IDS = [
     "ColorBalanceRGB", "ColorEqualizer", "ToneEqualizer", "AutoStraighten", "LensCorrect",
     "NeuralUpscale", "StillsCrop", "StillsOrient", "RenderOutput",
+]
+RAW_STAGE_IDS = [
+    "RawPrepare", "RawTemperature", "RawHighlights", "RawDemosaic", "RawInputColor", "RawColorCalibration",
 ]
 
 try:
@@ -136,11 +140,14 @@ try:
         raw_ids = sorted(set(a.property(PROP_ID) for a in leaves_of(raw_menu)))
         require(bool(raw_ids), "the Raw menu lists nodes")
 
-        stills_raw = submenu_of(stills_menu, RAW)
-        require(stills_raw is not None, "the Stills menu has a Raw submenu")
-        listed_raw = sorted(set(a.property(PROP_ID) for a in leaves_of(stills_raw)))
-        check(listed_raw == raw_ids, "Stills > Raw lists every Raw node (extra %r, missing %r)" %
-              (sorted(set(listed_raw) - set(raw_ids)), sorted(set(raw_ids) - set(listed_raw))))
+        missing_stages = sorted(set(RAW_STAGE_IDS) - set(raw_ids))
+        check(not missing_stages, "the Raw menu lists the Raw stages (missing %r)" % missing_stages)
+
+        check(submenu_of(stills_menu, RAW) is None, "the Stills menu has no Raw submenu")
+        submenus = [a.property(PROP_GROUPING) for a in stills_menu.actions() if gt.menu_of(a) is not None]
+        check(not submenus, "the Stills menu has no submenu (%r)" % submenus)
+        raw_in_stills = sorted(set(a.property(PROP_ID) for a in leaves_of(stills_menu)) & set(raw_ids))
+        check(not raw_in_stills, "the Stills menu lists no Raw node (%r)" % raw_in_stills)
 
         direct = sorted(a.property(PROP_ID) for a in stills_menu.actions()
                         if gt.menu_of(a) is None and a.property(PROP_ID))
@@ -180,9 +187,6 @@ try:
         yield ("sleep", SETTLE_MS)
         check(stills_menu.isVisible(), "the Stills menu opens from its button")
         gt.shot("stills_menu.png")
-        stills_raw.popup(stills_menu.mapToGlobal(stills_menu.rect().topRight()))
-        yield ("sleep", SETTLE_MS)
-        gt.shot("stills_raw_menu.png")
         close_popups()
         yield ("sleep", SETTLE_MS)
 

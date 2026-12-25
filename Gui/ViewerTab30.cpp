@@ -656,8 +656,11 @@ ViewerTab::setPluginViewerInterface(const NodeGuiPtr& n)
     if ( it == _imp->nodesContext.end() ) {
         return;
     }
-    // A new viewer and a finished panel build also land here; the top bar holds only open panels' tool options.
-    if (showsToolOptions(n) && !n->isSettingsPanelVisible()) {
+    /*
+     * A new viewer passes every node of the graph, and a panel built closed (project load, a node created
+     * without its panel) lands here too: the viewer holds only the interfaces of open panels.
+     */
+    if (!n->isSettingsPanelVisible()) {
         return;
     }
 

@@ -4,6 +4,8 @@ The source is a generated 360x240 landscape PNG of coloured 60-pixel blocks (no 
 Read node. The viewer shows the StillsCrop output at 100% in the Un-tone-mapped view, with the
 node's settings panel open; positions come from the viewer's natronCanonicalToWidget property.
 Show Context is off for the sections that read the output's coordinates, and on where named.
+Before any section, a take saved with its StillsCrop panel never opened is reopened, and the viewer
+must show no node toolbar for it.
 Sections (all by default; M862_GUI_SECTIONS selects some, comma-separated):
     edge        Aspect Free: dragging the right edge in grows marginRight and shrinks the format
     square      Aspect 1:1: dragging a corner keeps the crop square
@@ -417,7 +419,52 @@ try:
             viewer.setPosition(0, 600)
         return viewer
 
+    def no_node_toolbar():
+        if tool_action("crop") is not None or tool_action("straighten") is not None:
+            return False
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                if button.isVisible():
+                    return False
+            except RuntimeError:
+                continue
+        return True
+
+    def check_loaded_take():
+        """A saved Read > StillsCrop > Viewer take whose StillsCrop panel was never opened, loaded again."""
+        path = os.path.join(gt.OUT, "m862-closed-crop-take.ntpz")
+        closed_props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
+        viewer = viewer_node()
+        read = app.createReader(write_source())
+        gt.require(read is not None, "create a Read for the saved take")
+        crop = app.createNode(PLUGIN_CROP, -1, None, closed_props)
+        gt.require(crop is not None, "create a StillsCrop for the saved take", gt.plugin_problem(PLUGIN_CROP))
+        gt.require(crop.connectInput(0, read), "connect the saved take's StillsCrop to its Read")
+        if viewer.getInput(0) is not None:
+            viewer.disconnectInput(0)
+        gt.require(viewer.connectInput(0, crop), "connect the viewer to the saved take's StillsCrop")
+        crop_name = crop.getScriptName()
+        read_name = read.getScriptName()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        gt.require(app.saveProjectAs(path), "save the take to " + path)
+        gt.require(app.resetProject(), "reset the project (close it, keep the window)")
+        yield ("sleep", SETTLE_MS)
+        gt.require(app.loadProject(path) is not None, "reopen " + path)
+        ok = yield ("until", lambda: app.getNode(crop_name) is not None and gt.viewer_up(), POLL_TIMEOUT_S)
+        gt.require(ok, "the reopened take has its StillsCrop and a viewer")
+        yield ("sleep", SETTLE_MS)
+        check(not gt.any_panel_open(), "the reopened take opens no settings panel")
+        check(no_node_toolbar(), "a reopened take whose StillsCrop panel was never opened shows no viewer toolbar")
+        gt.shot("m862-reopened-take-no-toolbar.png")
+        for name in (crop_name, read_name):
+            node = app.getNode(name)
+            if node is not None:
+                node.destroy()
+        yield ("sleep", SETTLE_MS)
+
     def setup():
+        yield from check_loaded_take()
         viewer = viewer_node()
         read = app.createReader(write_source())
         gt.require(read is not None, "create a Read on the generated source")

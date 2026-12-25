@@ -87,9 +87,9 @@ extern "C" {
                         setrlimit(RLIMIT_NOFILE, &rl);
                     }
 #             endif
+                }
             }
         }
-    }
 #endif
 
     CLArgs args(argc, argv, true);

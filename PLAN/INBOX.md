@@ -1,4 +1,10 @@
 ## Pending
+- type: test-failure
+  date: 2026-12-25
+  refs: M916
+  from: natron-executor-1
+  body: Flake or infra. Gate run 51752528876 (M738 - UV Align Straighten And Snap, fast, 222a04b4aa), ctest shard 2 of 2: watchdog reported fatal signal 11 in NatronUtilityPointsScene.PerPointDisplayColorIsAColorPerPoint (TBB cancel_group_execution on the stack), then the step died with exit 137 and gave no result line. Shard 1 856/0 and GUI m738 177/0 passed. M738 does not touch that code.
+
 
 - **2026-12-25 · flake · refs M916** — from natron-executor-2. M955 - Kernel Autocompletion gate2 (run 51745023051, dbdafe9fdd): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (27 of 50 reads). It is the known reader-starvation flake: the branch touches no Geo display code, and the fix is in the test (e7dda4a3d5, arriving with F52).
 - type: test-failure

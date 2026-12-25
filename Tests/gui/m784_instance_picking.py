@@ -143,10 +143,20 @@ try:
         event = QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, modifiers)
         QApplication.sendEvent(v, event)
 
+    def deferred_clicks(v):
+        return int(v.property("natronSceneDeferredClicks") or 0)
+
     def click(v, pos, modifiers=Qt.NoModifier):
+        """Clicks pos and returns the selection once the click is picked. A click the stage could
+        not pick at once (stage busy, or a draw still filling) waits in natronSceneDeferredClicks
+        and selects later, so reading the selection straight away returns an earlier click's."""
         mouse(v, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton, modifiers)
         mouse(v, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
+        if deferred_clicks(v):
+            ok = yield ("until", lambda: deferred_clicks(v) == 0, POLL_TIMEOUT_S)
+            require(ok, "the click at (%d, %d) is picked within %ds (%d click(s) still waiting)"
+                    % (pos.x(), pos.y(), POLL_TIMEOUT_S, deferred_clicks(v)))
         return selection()
 
     def key(v, k, modifiers=Qt.NoModifier):
@@ -385,7 +395,7 @@ try:
 
         section("prims")
         centre = QPoint(v.width() // 2, v.height() // 2)
-        check(click(v, centre) == [INSTANCER], "in Prims a click on the centre cube selects the instancer (got %r)" % (selection(),))
+        check((yield from click(v, centre)) == [INSTANCER], "in Prims a click on the centre cube selects the instancer (got %r)" % (selection(),))
 
         section("instances")
         instances_button.click()
@@ -403,7 +413,7 @@ try:
         for row in range(GRID_ROWS):
             for column in range(GRID_COLUMNS):
                 p = QPoint(sx // 2 + column * sx, sy // 2 + row * sy)
-                picked = click(v, p)
+                picked = (yield from click(v, p))
                 hits.setdefault(picked[0] if len(picked) == 1 else "", []).append(p)
             yield ("sleep", 0)
         report("NOTE grid hits: %r" % dict((k, len(p)) for k, p in hits.items()))
@@ -419,12 +429,12 @@ try:
               "instance row * 3 + column runs left to right and top to bottom (%r)"
               % dict((i, (p.x(), p.y())) for i, p in centres.items()))
         empty = nearest(hits[""], QPoint(0, 0))
-        check(click(v, empty) == [], "a click on empty space clears the selection (got %r)" % (selection(),))
+        check((yield from click(v, empty)) == [], "a click on empty space clears the selection (got %r)" % (selection(),))
         before = crop()
         check(all(red_at(before, centres[i]) for i in range(9)), "every instance is drawn before the prune")
 
-        first = click(v, centres[PICKED[0]])
-        both = click(v, centres[PICKED[1]], SHIFT)
+        first = (yield from click(v, centres[PICKED[0]]))
+        both = (yield from click(v, centres[PICKED[1]], SHIFT))
         check(both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "a click on instance %d and a Shift+click on "
               "instance %d select both (got %r, then %r)" % (PICKED[0], PICKED[1], first, both))
 
@@ -438,7 +448,7 @@ try:
               % (PICKED, [mean_colour(image, centres[i]) for i in PICKED], UNSELECTED, mean_colour(image, centres[UNSELECTED])))
         yield ("sleep", SETTLE_MS)
         save_view("m784-viewer-instance-highlight.png")
-        check(click(v, empty) == [], "a click on empty space clears the instance selection (got %r)" % (selection(),))
+        check((yield from click(v, empty)) == [], "a click on empty space clears the instance selection (got %r)" % (selection(),))
 
         section("prune")
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
@@ -457,11 +467,11 @@ try:
         check(ok, "the view draws every instance through the USDPrune with an empty pattern")
         v = view()
 
-        first = click(v, centres[PICKED[0]])
+        first = (yield from click(v, centres[PICKED[0]]))
         check(first == ["%s<%d>" % (INSTANCER, PICKED[0])], "a click on instance %d selects it (got %r)" % (PICKED[0], first))
         ok = yield ("until", lambda: pattern.getValue() == "%s<%d>" % (INSTANCER, PICKED[0]), POLL_TIMEOUT_S)
         check(ok, "the click writes %s<%d> into the Prim Pattern (%r)" % (INSTANCER, PICKED[0], pattern.getValue()))
-        both = click(v, centres[PICKED[1]], SHIFT)
+        both = (yield from click(v, centres[PICKED[1]], SHIFT))
         check(both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "Shift+click on instance %d adds it (got %r)"
               % (PICKED[1], both))
         ok = yield ("until", lambda: pattern.getValue() == PATTERN, POLL_TIMEOUT_S)
@@ -481,7 +491,7 @@ try:
         save_view("m784-viewer-instance-selection.png")
 
         section("undo")
-        check(click(v, empty) == [], "a click on empty space clears the selection (got %r)" % (selection(),))
+        check((yield from click(v, empty)) == [], "a click on empty space clears the selection (got %r)" % (selection(),))
         check(pattern.getValue() == PATTERN, "the click on empty space leaves the Prim Pattern %s (%r)" % (PATTERN, pattern.getValue()))
         undo()
         ok = yield ("until", lambda: pattern.getValue() == "%s<%d>" % (INSTANCER, PICKED[0]), POLL_TIMEOUT_S)
@@ -492,8 +502,8 @@ try:
         ok = yield ("until", lambda: scene_drawn() and all(red_at(crop(), centres[i]) for i in range(9)), POLL_TIMEOUT_S)
         check(ok, "the view draws every instance again")
         v = view()
-        click(v, centres[PICKED[0]])
-        both = click(v, centres[PICKED[1]], SHIFT)
+        yield from click(v, centres[PICKED[0]])
+        both = (yield from click(v, centres[PICKED[1]], SHIFT))
         ok = yield ("until", lambda: pattern.getValue() == PATTERN, POLL_TIMEOUT_S)
         check(ok and both == sorted("%s<%d>" % (INSTANCER, i) for i in PICKED), "picking instances %r again writes %s (%r, %r)"
               % (PICKED, PATTERN, both, pattern.getValue()))

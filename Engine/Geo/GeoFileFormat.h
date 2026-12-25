@@ -148,6 +148,13 @@ GeoDetail geoFileRead(const std::string& path,
 /** @brief Reads only the header. Throws GeoFileError, including for another format version. */
 GeoFileInfo geoFileReadInfo(const std::string& path);
 
+/**
+ * @brief The root detail's detail attributes, in a detail with no elements, without decoding
+ * any other column or grid: a cheap read of the values a file is stamped with. The content hash
+ * is not verified. Throws GeoFileError.
+ **/
+GeoDetail geoFileReadDetailAttributes(const std::string& path);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Geo_GeoFileFormat_h

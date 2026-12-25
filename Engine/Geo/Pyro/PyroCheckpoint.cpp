@@ -147,6 +147,58 @@ detailAttribute(const GeoDetail& detail,
     return attribute;
 }
 
+struct CheckpointStamps {
+    int frame = 0;
+    U64 solveHash = 0;
+    const GeoAttribute* tiles = nullptr;
+};
+
+// The stamps of @p detail, read from @p path, false when they do not make it a checkpoint of this format.
+bool
+checkpointStamps(const GeoDetail& detail,
+                 const std::string& path,
+                 CheckpointStamps* stamps,
+                 std::string* error)
+{
+    const GeoAttribute* format = detailAttribute(detail, kPyroCheckpointFormatAttr, eGeoStorageInt64, 1, false);
+    const GeoAttribute* frame = detailAttribute(detail, kPyroCheckpointFrameAttr, eGeoStorageInt64, 1, false);
+    const GeoAttribute* hash = detailAttribute(detail, kPyroCheckpointSolveHashAttr, eGeoStorageInt64, 1, false);
+    const GeoAttribute* tiles = detailAttribute(detail, kPyroCheckpointTilesAttr, eGeoStorageInt32, 3, true);
+    if (!format || !frame || !hash || !tiles) {
+        return fail(error, path + " is not a simulation checkpoint");
+    }
+    if (format->get<std::int64_t>(0) != kPyroCheckpointFormat) {
+        return fail(error, path + " is a checkpoint of another format");
+    }
+    stamps->frame = (int)frame->get<std::int64_t>(0);
+    stamps->solveHash = static_cast<U64>(hash->get<std::int64_t>(0));
+    stamps->tiles = tiles;
+
+    return true;
+}
+
+// The frame and solve hash @p path is stamped with, reading nothing else of it.
+bool
+readStamps(const std::string& path,
+           int* frame,
+           U64* solveHash,
+           std::string* error)
+{
+    try {
+        const GeoDetail detail = geoFileReadDetailAttributes(path);
+        CheckpointStamps read;
+        if (!checkpointStamps(detail, path, &read, error)) {
+            return false;
+        }
+        *frame = read.frame;
+        *solveHash = read.solveHash;
+    } catch (const std::exception& e) {
+        return fail(error, e.what());
+    }
+
+    return true;
+}
+
 } // anonymous namespace
 
 U64
@@ -265,21 +317,16 @@ pyroReadCheckpoint(const std::string& path,
         GeoFileReadOptions options;
         options.aborted = aborted;
         GeoDetail read = geoFileRead(path, options);
-        const GeoAttribute* format = detailAttribute(read, kPyroCheckpointFormatAttr, eGeoStorageInt64, 1, false);
-        const GeoAttribute* frame = detailAttribute(read, kPyroCheckpointFrameAttr, eGeoStorageInt64, 1, false);
-        const GeoAttribute* hash = detailAttribute(read, kPyroCheckpointSolveHashAttr, eGeoStorageInt64, 1, false);
-        const GeoAttribute* tiles = detailAttribute(read, kPyroCheckpointTilesAttr, eGeoStorageInt32, 3, true);
-        if (!format || !frame || !hash || !tiles) {
-            return fail(error, path + " is not a simulation checkpoint");
-        }
-        if (format->get<std::int64_t>(0) != kPyroCheckpointFormat) {
-            return fail(error, path + " is a checkpoint of another format");
+        CheckpointStamps stamps;
+        if (!checkpointStamps(read, path, &stamps, error)) {
+            return false;
         }
         PyroCheckpoint out;
-        out.frame = (int)frame->get<std::int64_t>(0);
-        out.solveHash = static_cast<U64>(hash->get<std::int64_t>(0));
+        out.path = path;
+        out.frame = stamps.frame;
+        out.solveHash = stamps.solveHash;
         std::vector<std::int32_t> flat;
-        tiles->getArray<std::int32_t>(0, flat);
+        stamps.tiles->getArray<std::int32_t>(0, flat);
         out.tiles.reserve(flat.size() / 3);
         for (std::size_t i = 0; i + 2 < flat.size(); i += 3) {
             SparseTileCoord c;
@@ -368,6 +415,95 @@ pyroFindCheckpoint(const PyroCheckpointSettings& settings,
     }
 
     return search;
+}
+
+std::vector<PyroCheckpointFile>
+pyroListCheckpoints(const PyroCheckpointSettings& settings,
+                    U64 identity,
+                    const std::function<bool()>& aborted)
+{
+    std::vector<PyroCheckpointFile> listed;
+    for (const std::pair<const int, std::string>& found : checkpointFiles(settings)) {
+        if (aborted && aborted()) {
+            break;
+        }
+        PyroCheckpointFile file;
+        file.frame = found.first;
+        file.path = found.second;
+        std::error_code ec;
+        const std::uintmax_t bytes = std::filesystem::file_size(file.path, ec);
+        file.bytes = ec ? 0 : bytes;
+        int frame = 0;
+        U64 hash = 0;
+        if (!readStamps(file.path, &frame, &hash, &file.error)) {
+            file.state = PyroCheckpointFileState::eUnreadable;
+        } else if (frame != file.frame) {
+            file.state = PyroCheckpointFileState::eUnreadable;
+            file.error = file.path + " holds frame " + std::to_string(frame);
+        } else {
+            file.state = (hash == identity) ? PyroCheckpointFileState::eMatching : PyroCheckpointFileState::eStale;
+        }
+        listed.push_back(std::move(file));
+    }
+
+    return listed;
+}
+
+std::string
+pyroCheckpointStatus(const PyroCheckpointSettings& settings,
+                     const PyroCheckpointWritten& last,
+                     U64 identity,
+                     const std::function<bool()>& aborted)
+{
+    std::string status;
+    if (!settings.save) {
+        status += "Save Checkpoints is off; ";
+    }
+    if (last.written) {
+        status += "Last written: frame " + std::to_string(last.frame) + " \u2192 " + last.path;
+    } else {
+        status += "None written yet";
+    }
+    const std::vector<PyroCheckpointFile> files = settings.folder.empty() ? std::vector<PyroCheckpointFile>() : pyroListCheckpoints(settings, identity, aborted);
+    if (files.empty()) {
+        return status + "; none on disk";
+    }
+    std::vector<int> stale;
+    std::vector<int> unreadable;
+    for (const PyroCheckpointFile& file : files) {
+        if (file.state == PyroCheckpointFileState::eStale) {
+            stale.push_back(file.frame);
+        } else if (file.state == PyroCheckpointFileState::eUnreadable) {
+            unreadable.push_back(file.frame);
+        }
+    }
+    const auto frameList = [](const std::vector<int>& frames) {
+        std::string text;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            text += (i ? ", " : "") + std::to_string(frames[i]);
+        }
+
+        return text;
+    };
+    const auto framesText = [&frameList](const std::vector<int>& frames) {
+        return std::string(frames.size() == 1 ? "frame " : "frames ") + frameList(frames);
+    };
+    std::vector<int> all;
+    for (const PyroCheckpointFile& file : files) {
+        all.push_back(file.frame);
+    }
+    status += "; " + std::to_string(files.size()) + " on disk (frames " + frameList(all) + ")";
+    if (stale.size() == files.size()) {
+        return status + (files.size() == 1 ? ", stale: the solve changed since it was written" : ", stale: the solve changed since they were written");
+    }
+    if (!stale.empty()) {
+        status += "; stale: " + framesText(stale);
+    }
+    if (!unreadable.empty()) {
+        status += "; unreadable: " + framesText(unreadable);
+    }
+
+    return status;
 }
 
 NATRON_NAMESPACE_EXIT

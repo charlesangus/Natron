@@ -77,6 +77,7 @@ Checkpoints are files holding the whole state of the simulation, so a long solve
 - **Checkpoint Version** is the version number in the file name. Raise it to keep an earlier set. Default 1.
 - **Checkpoint Trail Length** is how many of the newest checkpoints to keep. 0 keeps them all. Default 2.
 - **Checkpoint Interval** is how many frames go between checkpoints. Default 5.
+- **Checkpoint Status** shows the last checkpoint written in this session and the checkpoint frames on disk under the current Base Name and Version, for example `Last written: frame 20 → /sim/pyro.v1.0020.ngeo; 2 on disk (frames 15, 20)`. When none of them can be resumed from because the solve has changed since they were written, it ends in `stale: the solve changed since they were written`. When only some can, it names the stale frames, and any unreadable files, after the list, as in `; stale: frame 10; unreadable: frame 15`. Stale checkpoints are never resumed from.
 
 ## Bounds
 

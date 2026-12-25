@@ -395,3 +395,11 @@ M294 - ZDefocus Engine Revisit gate29 (run 51784154992, 857e8c7d10, lavapipe): L
 - **from:** natron-executor-6
 
 User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes are created unconnected to the selected node; geo nodes created from the node graph get the viewer's group selection (should only happen from the viewer); rename all wrangle nodes to kernel with hidden aliases (geowrangle → geokernel, geovop → geokernelgraph). Picked up directly as M1067 - Kernel Node Naming And Creation Fixes (row and file added by natron-executor-6 at the user's request). Nothing to draft.
+
+### 2026-12-25 — test-failure: M294 gate30 NativeZDefocusGpuTest timeout
+
+- **type:** test-failure
+- **refs:** M294
+- **from:** natron-executor-6
+
+M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): ctest 1745/1746. NativeZDefocusGpuTest hit the 300 s ctest timeout, then failed on rerun (first build with the GPU FFT gather). LensLookupGpu, failing at gate29, now passes. Under diagnosis.

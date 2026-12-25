@@ -124,31 +124,31 @@ Applies on top of each task's approach; implementers read this section.
 
 ## Phase 487.4: Driven State In The GUI
 
-- [ ] M487.P4.T1 — Driven colour and read-only fields
+- [x] M487.P4.T1 — Driven colour and read-only fields
   - files: `Engine/Settings.{h,cpp}` (`drivenColor`, Driven Color, beside `_exprColor` ~901), `Gui/Gui20.cpp` (~163-232: new `%14`), `Gui/Resources/Stylesheets/mainstyle.qss` (`[animation="4"]` for `ClickableLabel`, `SpinBox`, `LineEdit`, combo and check box, mirroring the `="3"` rules ~265-273, 626-628, 654), `Gui/KnobGui.{h,cpp}` (~312), `Gui/KnobGui20.cpp` (~543, ~680), `Gui/KnobGuiValue.cpp` (`setBoxAnimation`/`setBoxReadOnly` ~244-260), `Gui/KnobGuiBool.cpp`, `Gui/KnobGuiChoice.cpp`, `Gui/KnobGuiPrivate.h`
   - approach: Animation value 4 means driven, and it wins over 3 (expression) and the key levels. KnobGui connects `s_valueOverrideChanged` and reflects it per dimension: colour 4, read-only fields, and a tooltip line "Driven by <net>/<node>". Clearing the override restores the previous level from `getAnimationLevel` and expression state. The default colour is distinct from expression, keyframe and link colours. Engine values are shown exactly.
   - verify: new GuiTests `DrivenKnobGui.ColourAndReadOnlyFollowOverride`, `.ClearRestoresExpressionColour` (test-only override; the property `animation` reads 4 and then 3).
   - size: M
 
-- [ ] M487.P4.T2 — Go To Curve Network action
+- [x] M487.P4.T2 — Go To Curve Network action
   - files: `Gui/KnobGui.cpp` (`createAnimationMenu` ~559, beside "Show in curve editor" ~689), `Gui/KnobGui.h`
   - approach: Shown only for a driven dimension. It selects the driving node inside its network, opens the network in the node graph as entering a group does, and opens the node's settings panel. Driven dimensions also hide or disable the keyframe and expression menu items that would edit.
   - verify: GuiTests `DrivenKnobGui.MenuHasGoToNetworkOnlyWhenDriven`, `.GoToSelectsDriver`.
   - size: M
 
-- [ ] M487.P4.T3 — Curve editor shows the driven curve over inactive keys
+- [x] M487.P4.T3 — Curve editor shows the driven curve over inactive keys
   - files: `Gui/CurveGui.{h,cpp}` (`KnobCurveGui`), `Gui/CurveWidget.cpp`, `Gui/CurveNetCurveGui.{h,cpp}` (reuse `buildCurveNetPlot`), `Gui/CurveEditor.cpp`
   - approach: For a driven dimension, `KnobCurveGui` draws the pinned curve with `buildCurveNetPlot` in the driven colour, and draws the knob's own keys and segments dimmed (the M486 dimmed-plot treatment). `isEditable()` returns false while driven, so key selection, moves, adds and deletes skip it, as for read-only plots. Repaint on `s_valueOverrideChanged` and on pin swaps.
   - verify: GuiTests `DrivenKnobGui.CurveEditorKeysNotEditableWhileDriven`, `.CurveEditorEvaluateIsDriven` (sampled y equals `getValueAtTime`).
   - size: L
 
-- [ ] M487.P4.T4 — Dope Sheet treats driven keys as inactive
+- [x] M487.P4.T4 — Dope Sheet treats driven keys as inactive
   - files: `Gui/DopeSheetView.cpp`, `Gui/DopeSheet.{h,cpp}` (`DSKnob`), `Gui/DopeSheetEditorUndoRedo.cpp`
   - approach: A driven dimension's row label takes the driven colour. Its keys draw dimmed and are skipped by selection, move, warp and delete commands, as locked rows are. The keys are still shown, untouched.
   - verify: GuiTests `DrivenKnobGui.DopeSheetMoveSkipsDrivenKeys` (select all, move; driven keys unchanged).
   - size: M
 
-- [ ] M487.P4.T5 — End-to-end GUI script and screenshots
+- [x] M487.P4.T5 — End-to-end GUI script and screenshots
   - files: new `Tests/gui/curve_export_driven.py`
   - approach: Under the GUI harness at 1920x1080: build CurveNetwork → Noise → Export targeting `Transform1.translate.x`. Assert the spin box property `animation` is 4 and read-only. Assert the viewer overlay handle position equals the driven value at two frames. Check that a drag on the handle is refused and the keys are unchanged. Check the curve editor and Dope Sheet rows. Check that Go To Curve Network enters the network. Set Active off and confirm the keys are bitwise restored. Delete the network and check for one status message. Undo and check the knob is driven again. Save one screenshot per state (knob panel driven, curve editor, Dope Sheet, context menu) as separate files for F32's UAT. Do not use `parentItem()`, and use `.set(x, y)` for 2D knobs.
   - verify: the script passes in the gate with explicit `--gui Tests/gui/curve_export_driven.py`; four screenshots produced.
@@ -158,3 +158,4 @@ Applies on top of each task's approach; implementers read this section.
 - 2026-12-24 — Phase 487.1 landed in 76d075a828 (unbuilt). Tests run as KnobValueOverrideTest.* (the fixture name KnobValueOverride clashes with the engine class). Plug-in overlay writes are refused on driven dims only during an overlay drag.
 - 2026-12-25 — Phase 487.2 landed (unbuilt). curve_Output gets no Export knobs (it has no Curve page; the task text wins over the freshness note). A flag export's targets are known only after the node first publishes, so a render before that doesn't wait for it.
 - 2026-12-25 — Phase 487.3 landed (unbuilt). Open for review: curveNet path resolution calls main-thread-documented lookups (CurveNetKnobPaths::findNode, getNodeByFullySpecifiedName) from render threads; a cycle through a third knob is refused only when exports recompute.
+- 2026-12-25 — Phase 487.4 landed in 2cb1d90e1e (unbuilt). GuiTests' DopeSheetMoveSkipsDrivenKeys became DopeSheetSelectionSkipsDrivenKeys (the move command needs a real Dope Sheet editor; the GUI script covers the edit path).

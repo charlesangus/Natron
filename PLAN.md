@@ -1015,7 +1015,7 @@ future core work has solid ground to build on.
 | M950 | Background Take Thumbnails | done | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
 | M951 | Photo Print Colour Management Research | done | M950 | natron-executor-networked-1 | E29 | F64 |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 | M959 | RenderScheduler Concurrent Test Latch | done | - | natron-executor-4 | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
-| M960 | Volume Filter Memory And GPU Path | doing | - | natron-executor-8 | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
+| M960 | Volume Filter Memory And GPU Path | done | - | natron-executor-8 | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | todo | - |  | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
 | M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | done | - | natron-executor-7 | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |

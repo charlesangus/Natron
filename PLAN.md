@@ -873,7 +873,7 @@ future core work has solid ground to build on.
 | M789 | Paint Instances Brush Set | todo | M584, M788 |  | E30 | F50 | | [M789-paint-instances-brush-set.md](PLAN/MILESTONES/M789-paint-instances-brush-set.md) |
 | M790 | Assign Prototypes | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |
 | M791 | Retime Instances | doing | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
-| M792 | Instance Overlap Removal | doing | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
+| M792 | Instance Overlap Removal | done | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
 | M793 | USD Scatter Instances | todo | M745, M783, M792 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
 | M794 | Attribute From Map | todo | - |  | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
 | M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |

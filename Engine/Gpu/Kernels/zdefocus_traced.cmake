@@ -1,0 +1,1 @@
+slang_add_kernel(zdefocus_traced_lookup_test Kernels/zdefocus_traced.slang ENTRY zdefocus_traced_lookup_test REGISTRY NatronGpu FLAGS -fp-mode precise)

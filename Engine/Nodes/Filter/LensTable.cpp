@@ -30,8 +30,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -39,6 +41,10 @@
 
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
+
+// Header-only and defined only in this translation unit so the XXH symbols stay internal.
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 
 namespace Natron {
 namespace LensTrace {
@@ -2849,6 +2855,7 @@ namespace LensTrace {
             return baked;
         }
         std::shared_ptr<LensTable> view = std::make_shared<LensTable>(*baked);
+        view->_gpuLayout = std::make_shared<GpuLayoutCache>();
         view->_p.terms.lobeAngle = terms.lobeAngle;
         view->_p.terms.lobesFaceCenter = terms.lobesFaceCenter;
         if (!samePhase) {
@@ -3765,6 +3772,174 @@ namespace LensTrace {
         }
 
         return true;
+    }
+
+    namespace {
+        uint32_t
+        floatWord(double v)
+        {
+            return std::bit_cast<uint32_t>((float)v);
+        }
+
+        // Appends n floats, returning where they start.
+        uint32_t
+        appendFloats(std::vector<uint32_t>* words,
+                     const float* v,
+                     size_t n)
+        {
+            const size_t at = words->size();
+            words->resize(at + n);
+            std::memcpy(words->data() + at, v, n * sizeof(float));
+
+            return (uint32_t)at;
+        }
+    } // namespace
+
+    bool
+    LensTable::appendGpuBlock(std::vector<uint32_t>* words) const
+    {
+        namespace G = LensTableGpu;
+        const size_t nU = _u.size();
+        const std::vector<double>& axis = _fieldGrid ? _field : _rho;
+        const size_t nA = axis.size();
+        if ((nU < 2) || (nU > G::kMaxAxis) || (nA < 2) || (nA > G::kMaxAxis) || (_k->size() != 3 * nU * _perU)) {
+            return false;
+        }
+        const size_t meshFloats = 2 * (size_t)_meshN * (size_t)_meshN;
+        const size_t block = words->size();
+        words->resize(block + G::kBlockWords, 0u);
+        (*words)[block + G::kBlkU] = (uint32_t)nU;
+        (*words)[block + G::kBlkAxis] = (uint32_t)nA;
+        (*words)[block + G::kBlkPerU] = (uint32_t)_perU;
+        (*words)[block + G::kBlkRings] = (uint32_t)_rings;
+        (*words)[block + G::kBlkMeshN] = (uint32_t)_meshN;
+        (*words)[block + G::kBlkRInf] = floatWord(_rInfMm);
+        (*words)[block + G::kBlkGrid] = _fieldGrid ? 1u : 0u;
+        (*words)[block + G::kBlkBeyond] = (!_fieldGrid && (_rho.back() > 1.)) ? 1u : 0u;
+
+        (*words)[block + G::kBlkUOffset] = (uint32_t)words->size();
+        for (double u : _u) {
+            words->push_back(floatWord(u));
+        }
+        (*words)[block + G::kBlkAxisOffset] = (uint32_t)words->size();
+        for (double a : axis) {
+            words->push_back(floatWord(a));
+        }
+        (*words)[block + G::kBlkLastLit] = (uint32_t)words->size();
+        for (int ch = 0; ch < 3; ++ch) {
+            for (size_t iu = 0; iu < nU; ++iu) {
+                int ir = _fieldGrid ? -1 : (int)_rho.size() - 1;
+                while ((ir >= 0) && !(at(ch, (int)iu, ir).valid && (at(ch, (int)iu, ir).energy > 0.))) {
+                    --ir;
+                }
+                words->push_back(std::bit_cast<uint32_t>((int32_t)ir));
+            }
+        }
+        (*words)[block + G::kBlkDirections] = (uint32_t)words->size();
+        if (_fieldGrid) {
+            // In double, as the CPU's frame turn takes the angle, so that only the lookup's own
+            // direction rounds on the device.
+            for (size_t iy = 0; iy < nA; ++iy) {
+                for (size_t ix = 0; ix < nA; ++ix) {
+                    const double angle = std::atan2(_field[iy], _field[ix]);
+                    words->push_back(floatWord(std::cos(angle)));
+                    words->push_back(floatWord(std::sin(angle)));
+                }
+            }
+        }
+
+        const size_t entries = words->size();
+        (*words)[block + G::kBlkEntries] = (uint32_t)entries;
+        words->resize(entries + _k->size() * G::kEntryWords, 0u);
+        for (size_t e = 0; e < _k->size(); ++e) {
+            const TracedKernel& k = (*_k)[e];
+            const size_t w = entries + e * G::kEntryWords;
+            for (int i = 0; i < 4; ++i) {
+                (*words)[w + G::kEntA + i] = floatWord(k.a[i]);
+            }
+            (*words)[w + G::kEntShift] = floatWord(k.shift);
+            (*words)[w + G::kEntCentroid] = floatWord(k.centroid);
+            (*words)[w + G::kEntEnergy] = floatWord(k.energy);
+            (*words)[w + G::kEntRimCx] = floatWord(k.rim.cx);
+            (*words)[w + G::kEntRimCuts] = k.rim.cuts ? 1u : 0u;
+            for (int i = 0; i < TracedKernel::kMaxRings; ++i) {
+                (*words)[w + G::kEntDensity + i] = floatWord(k.density[i]);
+            }
+            for (int i = 0; i < RimOutline::kSamples; ++i) {
+                (*words)[w + G::kEntRimR + i] = std::bit_cast<uint32_t>(k.rim.r[i]);
+                (*words)[w + G::kEntRimRLow + i] = std::bit_cast<uint32_t>(k.rim.rLow[i]);
+            }
+            const std::vector<float>* fields[3] = { &k.mesh, &k.footprint, &k.slope };
+            const uint32_t slots[3] = { G::kEntMesh, G::kEntFootprint, G::kEntSlope };
+            for (int f = 0; f < 3; ++f) {
+                if (fields[f]->empty()) {
+                    (*words)[w + slots[f]] = G::kNone;
+                    continue;
+                }
+                if (fields[f]->size() != meshFloats) {
+                    return false;
+                }
+                const uint32_t at = appendFloats(words, fields[f]->data(), meshFloats);
+                (*words)[w + slots[f]] = at;
+            }
+        }
+
+        return true;
+    }
+
+    const LensTableGpuLayout&
+    LensTable::gpuLayout() const
+    {
+        std::call_once(_gpuLayout->once, [this] {
+            namespace G = LensTableGpu;
+            std::vector<uint32_t> words(G::kHeaderWords, 0u);
+            const Optics::PupilTerms& terms = _p.terms;
+            const bool lobes = _lobeCos && _lobeSin;
+            const bool phase = terms.phase.active() && (_rInfMm > 0.);
+            const double m = terms.lobeCount;
+            bool ok = !lobes || ((m == std::floor(m)) && (m >= 0.) && (m <= G::kMaxLobeCount));
+            words[G::kHdrMagic] = G::kMagic;
+            words[G::kHdrFlags] = (_fieldGrid ? G::kFlagGrid : 0u) | (lobes ? G::kFlagLobes : 0u) | (terms.lobesFaceCenter ? G::kFlagFaceCenter : 0u) | (phase ? G::kFlagPhase : 0u);
+            words[G::kHdrLobeCount] = (ok && lobes) ? (uint32_t)m : 0u;
+            words[G::kHdrLobeX] = floatWord(std::cos(m * terms.lobeAngle));
+            words[G::kHdrLobeY] = floatWord(std::sin(m * terms.lobeAngle));
+            words[G::kHdrRInf] = floatWord(_rInfMm);
+            words[G::kHdrCos] = G::kNone;
+            words[G::kHdrSin] = G::kNone;
+            words[G::kHdrPhaseImage] = G::kNone;
+            words[G::kHdrPlain] = (uint32_t)words.size();
+            ok = ok && appendGpuBlock(&words);
+            if (ok && lobes) {
+                // The device reads a 2D table's lobe entries at the plain table's indices, as
+                // lookupPlain() does, and blends every block's meshes vertex for vertex.
+                const auto sameShape = [this](const LensTable& t) {
+                    return (t._meshN == _meshN) && (t._fieldGrid == _fieldGrid) && (!_fieldGrid || ((t._u.size() == _u.size()) && (t._field.size() == _field.size()) && (t._perU == _perU)));
+                };
+                ok = sameShape(*_lobeCos) && sameShape(*_lobeSin);
+                words[G::kHdrCos] = (uint32_t)words.size();
+                ok = ok && _lobeCos->appendGpuBlock(&words);
+                words[G::kHdrSin] = (uint32_t)words.size();
+                ok = ok && _lobeSin->appendGpuBlock(&words);
+            }
+            if (ok && phase) {
+                const Optics::PupilPhase& image = terms.phase;
+                words[G::kHdrPhaseStrength] = floatWord(image.strength);
+                words[G::kHdrPhaseSize] = floatWord(image.size);
+                words[G::kHdrPhaseMean] = floatWord(image.mean);
+                words[G::kHdrPhaseWidth] = (uint32_t)image.width;
+                words[G::kHdrPhaseHeight] = (uint32_t)image.height;
+                words[G::kHdrPhaseImage] = appendFloats(&words, image.image->data(), (size_t)image.width * (size_t)image.height);
+            }
+            ok = ok && (words.size() <= (size_t)UINT32_MAX);
+            LensTableGpuLayout& layout = _gpuLayout->layout;
+            if (ok) {
+                words[G::kHdrWords] = (uint32_t)words.size();
+                layout.hash = XXH3_64bits(words.data(), words.size() * sizeof(uint32_t));
+                layout.words = std::move(words);
+            }
+        });
+
+        return _gpuLayout->layout;
     }
 
 } // namespace LensTrace

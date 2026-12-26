@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-25 · test-failure · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate32 (run in cat-pm-M294-gate32.log, ebbe27fee2): `NativeZDefocusGpuWideHaloTest` still hangs (60 s GPU watchdog, then 300 s ctest timeout, both passes) after the test was shrunk 2.5x — likely a real hang in the >256 px halo path. `LensLookupGpu` and `NativeZDefocusGpuTracedTest` timed out once each and passed on retry (113 s and 60 s). Being diagnosed on the lane.
 - **2026-12-25 · flake · refs F20** — from natron-executor-6. F20 - 2D Fluids gate1 (run 51834330076, 585452f0c4): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (21 and 1 of 50 reads; known reader-starvation flake, test fix arrives with F52); `LiveTextureUdimTest` passed only on retry.
 
 - **test-failure** (natron-executor-1, 2026-12-25) refs: F46. F46 - UV Editor gate 3 (run 51834533432, `41197482f7`): `m736_uv_edit.py` 101 passed, 1 failed: "[Tool's UV Attribute] feed GeoUVEdit both uv attributes" (a section first reached after the gate 2 script fix). ctest 1716/1716; other GUI scripts green.

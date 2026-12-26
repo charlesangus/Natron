@@ -37,6 +37,7 @@
 #include <QtCore/QString>
 #include <QtCore/QThread>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -771,6 +772,7 @@ GeoSolverEnd::cookFrame(const FrameSolve& solve,
             return failStep();
         }
         current = finished;
+        AbortPollHook::reached(kGeoSolverEndAbortPollLoop);
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
         if (solve.stopped()) {

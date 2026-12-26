@@ -1,40 +1,50 @@
 # NeuralUpscale
 
-Enlarges the image 2 or 4 times with a learned model, run through ONNX Runtime on the CPU. The
-models are darktable 5.6's neural restore upscale models (RealPLKSR, BSRGAN), installed through
-the AI model manager (Preferences > AI Models, or the node's Download Model button).
+Enlarges the image 2 or 4 times with a learned model, run with ncnn on a Vulkan GPU or with
+OpenVINO on the CPU (Preferences > AI > AI Device). The models (RealPLKSR, BSRGAN) are installed through the AI model
+manager (Preferences > AI Models, or the node's Download Model button).
 
 Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| NeuralUpscale | AI model | `1e-4` in the test | the nearest-neighbour test models through the sRGB Model Colourspace, at full and proxy scale; the alpha filter within `1e-5` of `Resampler` cubic under both edge modes; the real models are checked only where installed (PSNR above cubic, highlights within 2%) |
+| NeuralUpscale | AI model | `1e-4` in the test | the nearest-neighbour test models through the tone map, clamp and sRGB Model Colourspace, at full and proxy scale; colours from mid grey to a 12.0 highlight and an ACEScg green outside Rec.709 come back within `1e-3` (`0.03` for the green) with the model's input within 0 to 1; the alpha filter within `1e-5` of `Resampler` cubic under both edge modes; the real models are checked only where installed (PSNR above cubic, highlights within 2%) |
 
-1. **Into the model's space.** The RGB of the processed layer is converted by OpenColorIO from the
-   project's working space into `modelColourspace`, the space the model was trained in.
-2. **Model.** The Source is cut into tiles of `tileSize` (0: the size the model asks for, else
-   512) that overlap by 16 Source pixels (a quarter of the tile at most), darktable's upscale
-   overlap. Each tile is run through the model, which returns it `scale` times larger, and the
+1. **Tone map.** With `toneMap` on (the default), the working-space RGB is related to
+   ACES2065-1 (through the config's `aces_interchange` role, or else OpenColorIO's identification
+   of the working space against its built-in ACES config) and put through the ACES 2.0 SDR 100 nit
+   Rec.709 output transform. Highlights far above 1 and colours outside the display gamut come out
+   compressed into display light, which is then read as ACES2065-1 and converted by OpenColorIO
+   into `modelColourspace`, the space the model was trained in. With `toneMap` off, the RGB goes
+   straight from the working space into `modelColourspace`.
+2. **Clamp.** The model's input is clamped to 0 to 1, the range the models were trained on, with
+   or without the tone map.
+3. **Model.** The Source is cut into tiles of `tileSize` (0: the size the model asks for, else
+   512) that overlap by 16 Source pixels (a quarter of the tile at most). Each tile is run through the model, which returns it `scale` times larger, and the
    overlaps are blended away. Edges are padded by reflection. A large window runs in bands of
    rows, so at most about 256 MB of model output is held at once.
-3. **Back.** The model's RGB is converted from `modelColourspace` back to the working space.
-4. **Alpha filter.** Alpha, an unchecked R, G or B, and every channel of a one- or two-channel
+4. **Back.** The model's RGB goes back through the exact inverse of step 1. The inverse output
+   transform restores the highlights and the saturation the tone map compressed: colours within
+   what the transform shows round-trip within about `1e-3`, colours far outside it (a bright,
+   fully saturated green) come back less saturated. Model output near 1 in display light becomes
+   the transform's peak, about 128 in ACES2065-1.
+5. **Alpha filter.** Alpha, an unchecked R, G or B, and every channel of a one- or two-channel
    layer, are enlarged separably with `alphaFilter`: Natron's cubic filter (the one Transform's
    Cubic uses, which never overshoots) or Lanczos-3 (sharper, rings a little past 0 and 1). Past
    the Source the filter reads as `edgeMode` says: its edge pixels under Stretch, 0 under Black.
    The model's tiles stay inside the Source, so `edgeMode` leaves the model's RGB alone.
 
-Nothing else is done to the values: no clamp and no automatic range handling. The models were
-trained on sRGB encoded values in [0, 1]. The default space, "sRGB Encoded Rec.709 (sRGB)",
-round-trips exactly, but values above 1 reach the model through the sRGB curve, beyond anything it
-saw. To keep highlights, pick a log space such as ACEScct, which holds scene-linear values up to
-several stops over 1 within the model's range.
+The models were trained on sRGB encoded values in [0, 1]. Converted straight into sRGB,
+scene-linear highlights land far above 1 and saturated working-space colours far below 0, beyond
+anything the models saw, which is why the tone map is on by default. Alpha is never tone mapped or
+clamped.
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `scale` | 2x | The factor, 2x or 4x |
 | `model` | the registry's default `upscale-2x` model | The model; `upscale-2x` models first, then `upscale-4x` |
 | `modelColourspace` | Project default, which follows the model | The OpenColorIO space the model runs in |
+| `toneMap` | on | Compress the range and gamut with the ACES 2.0 SDR Rec.709 output transform before the clamp, and expand them back after the model |
 | `alphaFilter` | Cubic | How alpha and unchecked channels are enlarged: Cubic or Lanczos |
 | `tileSize` | 0 | Tile size in Source pixels; 0 is the model's own size, or 512 |
 | `edgeMode` | Input | What the alpha filter reads past the Source: the Source's own mode (Input), 0 (Black) or its edge pixels (Stretch) |
@@ -61,7 +71,7 @@ format does not change. It is not a downscaled full-resolution render: the model
 merge across it.
 
 **Large outputs.** The node logs a warning once per output size when the output reaches 60
-megapixels (darktable's threshold), or when one image of it is larger than the RAM cache
+megapixels, or when one image of it is larger than the RAM cache
 (Preferences > Caching), in which case it is rendered again whenever it is needed.
 
 **Per-frame.** Each frame is upscaled alone; the result can flicker between frames.
@@ -70,30 +80,3 @@ megapixels (darktable's threshold), or when one image of it is larger than the R
 cropped render tiles differently from a full one. With the overlap, the difference is small for
 these models, but it is not bit-exact; only a model that looks at each pixel alone (such as the
 nearest-neighbour test models) matches exactly.
-
-## darktable controls
-
-Ported from darktable 5.6 (`src/libs/neural_restore.c`, `src/common/ai/restore*.c`). Every
-control of the neural restore module's upscale tab:
-
-| darktable control | Default | Natron knob | Notes |
-|---|---|---|---|
-| scale (upscale 2x / 4x) | 2x | `scale` | denoise is NeuralDenoise's |
-| model (upscale) | darktable-ai's default | `model` | the `upscale-2x` and `upscale-4x` models |
-| tile size (from the model's `input_sizes`) | the model's | `tileSize` | 0 takes the model's size; may be set |
-| large-output warning (`LARGE_OUTPUT_MP`) | 60 MP | none | always on: a log warning |
-| preserve wide gamut colors | | none | darktable applies it at scale 1 only (denoise) |
-| strength | | none | darktable's denoise only |
-| output bit depth, compression, ICC profile, output pattern, add to library | | none | the Write node and OCIO |
-| preview, preview size | | none | the Viewer |
-| AI provider, device, model folder (preferences) | | Preferences > AI | shared by every AI node |
-
-Where Natron differs, because the darktable behaviour is tied to its export pipeline or to a
-decision of this port:
-
-- **Space.** darktable converts its linear Rec.2020 export to sRGB itself. Here the model space is
-  `modelColourspace`.
-- **No clamp.** darktable clamps the model's input at 1 before the sRGB curve. Nothing is clamped
-  here; the range is the user's.
-- **Alpha.** darktable writes no alpha. Here alpha is enlarged with `alphaFilter`.
-- **Output.** darktable writes a TIFF; here the result is a node output, rendered tiled.

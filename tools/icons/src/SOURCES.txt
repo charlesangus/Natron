@@ -5,3 +5,12 @@ GeoFileCache.svg | cylinder after Lucide database (commit 70562c1ee1c4fdcf736fe9
 GeoMountain.svg | outline after Lucide mountain (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoPython.svg | prompt after Lucide square-terminal (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoSolverBegin.svg, GeoSolverEnd.svg | circular arrow after Lucide rotate-cw (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+MetadataCompare.svg, MetadataContribute.svg, MetadataModify.svg, MetadataRemove.svg, MetadataTimeCode.svg, MetadataView.svg | tag outline after Lucide tag; MetadataModify and MetadataView marks after Lucide pencil and eye (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+MetadataCopy.svg | tag pair after Lucide tags (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+OCIOCDLTransform.svg, OCIOColorSpace.svg, OCIODisplay.svg, OCIOFileTransform.svg, OCIOLookTransform.svg | monitor, file and eye outlines after Lucide monitor, file and eye; OCIOCDLTransform sliders after Lucide sliders-vertical (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+AddLayers.svg, RemoveLayers.svg | stacked layers after Lucide layers (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+Shuffle.svg, ShuffleCopy.svg | crossing arrows after Lucide shuffle (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+Read.svg | arrow into a frame after Lucide log-in (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+LoopBegin.svg, LoopEnd.svg | loop arrows after Lucide repeat (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+VDBAnalysis.svg, VDBCombine.svg, VDBConvert.svg, VDBFromParticles.svg, VDBFromPolygons.svg, VDBRead.svg, VDBRename.svg, VDBResample.svg, VDBReshapeSDF.svg, VDBSmoothSDF.svg, VDBWrite.svg, VolumeWrangle.svg | marks after Lucide chart, circle, arrow, triangle, square, grid, wave and braces primitives on the Natron-drawn vdb.svg cloud (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+GeoTexturePaint.svg, USDTexturePaint.svg, USDLayerTexturePaint.svg | brush after Lucide brush (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934); the base is Lucide box (GeoTexturePaint), the Natron usd.svg grouping icon (USDTexturePaint) or Lucide layers (USDLayerTexturePaint) | ISC (Lucide parts)

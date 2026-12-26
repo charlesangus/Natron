@@ -2313,6 +2313,17 @@ Node::Implementation::lockRenderStarts(bool* rendering)
     return renderStarts;
 }
 
+std::unique_lock<QMutex>
+Node::Implementation::lockOutputEditStarts(bool* queued)
+{
+    std::unique_lock<QMutex> renderStarts(nodeIsDequeuingMutex);
+    QMutexLocker k(&nodeIsRenderingMutex);
+
+    *queued = nodeIsRendering > 0;
+
+    return renderStarts;
+}
+
 void
 Node::flushHashDirtyMarksBeforeRead(const Node* reader)
 {
@@ -5793,6 +5804,7 @@ walkDownstreamUntil(const Node* start,
 thread_local int removalBatchDepth = 0;
 thread_local std::unordered_set<const Node*> removalBatchOutputWalkVisited;
 thread_local std::unordered_set<const Node*> removalBatchStaleCookWalkVisited;
+thread_local std::unordered_set<const Node*> removalBatchViewerWalkVisited;
 
 int pythonDeclarationBatchDepth = 0;
 // Each deactivated node with the name its variable was deleted under, and the script deleting all.
@@ -5866,6 +5878,7 @@ Node::RemovalBatch::~RemovalBatch()
     if (--removalBatchDepth == 0) {
         removalBatchOutputWalkVisited.clear();
         removalBatchStaleCookWalkVisited.clear();
+        removalBatchViewerWalkVisited.clear();
     }
 }
 
@@ -6310,6 +6323,38 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 }
 
 void
+Node::abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart)
+{
+    abortCooksStaleAfterEditDownstream();
+    // getDownstreamOutputs() also goes through a pass-through group's input nodes and from a
+    // paint-tree node to its paint node's outputs, which the walk below does not follow, so the
+    // writers and viewers only reached that way are found here.
+    std::list<ViewerInstance*> viewers;
+    _imp->effect->abortWriterRendersReadingThis(&viewers);
+    if (couldReachConnectedViewer()) {
+        // Removing nodes only takes edges away, so a viewer an earlier walk of the batch reached
+        // had its render stopped then.
+        std::unordered_set<const Node*> visited;
+        std::vector<const Node*> ends;
+        walkDownstreamUntil(this, (removalBatchDepth > 0) ? &removalBatchViewerWalkVisited : &visited, [&viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
+            return collectViewer(&viewers, node);
+        });
+        // A viewer of a body node shows the solve, so it reads this node though not below it.
+        appendViewersOfBodies(ends, &viewers);
+    }
+    viewers.sort();
+    viewers.unique();
+    for (ViewerInstance* viewer : viewers) {
+        // Not a stop: a playback goes on with the graph left, as after any other edit.
+        if (viewer->getRenderEngine()->abortRenderingAutoRestart()) {
+            viewersToRestart->push_back(viewer->getNode());
+        }
+    }
+}
+
+void
 Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
@@ -6422,6 +6467,31 @@ Node::getInputReconnectedOnDelete() const
     return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
 }
 
+bool
+Node::destroyLeavesGraphRunning() const
+{
+    if (AppManager::isTearingDown() || weak_from_this().expired()) {
+        return false;
+    }
+    const AppInstancePtr app = getApp();
+    if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
+        return false;
+    }
+    for (NodeCollectionPtr collection = getGroup(); collection;) {
+        const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
+        if (!group) {
+            break;
+        }
+        const NodePtr groupNode = group->getNode();
+        if (!groupNode || groupNode->isBeingDestroyed()) {
+            return false;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return true;
+}
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6450,14 +6520,19 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         beingDestroyed = _imp->isBeingDestroyed;
     }
 
-
-    ///kill any thread it could have started
-    ///Commented-out: If we were to undo the deactivate we don't want all threads to be
-    ///exited, just exit them when the effect is really deleted instead
-    //quitAnyProcessing();
+    // A current-frame render can only be asked for on the main thread, and a viewer's own render
+    // has nothing to restart into.
+    std::vector<NodeWPtr> viewersToRestart;
+    const bool restartViewers = qApp && (QThread::currentThread() == qApp->thread()) && !isEffectViewer();
     if (!beingDestroyed) {
-        _imp->effect->abortAllRendersReadingThis();
+        if (restartViewers) {
+            abortRendersForRemoval(&viewersToRestart);
+        } else {
+            _imp->effect->abortAllRendersReadingThis();
+        }
         _imp->abortPreview_non_blocking();
+    } else if (restartViewers && destroyLeavesGraphRunning()) {
+        abortRendersForRemoval(&viewersToRestart);
     }
 
     NodeCollectionPtr parentCol = getGroup();
@@ -6754,6 +6829,14 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         deleteNodeVariableToPython(getFullyQualifiedName());
     }
     _imp->notifyLayerReferencesChanged();
+    // Queued, so it renders the graph this removal and the rest of its batch leave.
+    for (const NodeWPtr& weak : viewersToRestart) {
+        const NodePtr viewerNode = weak.lock();
+        ViewerInstance* viewer = viewerNode ? viewerNode->isEffectViewer() : NULL;
+        if (viewer && viewerNode->isActivated()) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
 } // deactivate
 
 void
@@ -7978,15 +8061,19 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
-    // Renders repeat the same info, which a batch log should show once.
-    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
-        return;
+    postPersistentMessage(eMessageTypeInfo, content, false, 0, NULL);
+}
+
+bool
+Node::forwardedMessageReplacesHeld(MessageTypeEnum forwarded,
+                                   bool groupHasMessage,
+                                   int groupType)
+{
+    if ((forwarded != eMessageTypeInfo) || !groupHasMessage) {
+        return true;
     }
-    if (appPTR->isBackground()) {
-        std::cout << "Persistent message: " << content << std::endl;
-    } else {
-        Q_EMIT persistentMessageChanged();
-    }
+
+    return (groupType != (int)eMessageTypeError) && (groupType != (int)eMessageTypeWarning);
 }
 
 void
@@ -8058,24 +8145,26 @@ Node::postPersistentMessage(MessageTypeEnum type,
         // Some nodes may be hidden from the user but may still report errors (such that the group is in fact hidden to the user)
         if ( !isPartOfProject() && getGroup() ) {
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>( getGroup().get() );
-            if (isGroup) {
-                isGroup->setPersistentMessage(type, content);
+            NodePtr groupNode = isGroup ? isGroup->getNode() : NodePtr();
+            if (groupNode) {
+                QString held;
+                int heldType = (int)eMessageTypeInfo;
+                groupNode->getPersistentMessage(&held, &heldType, false);
+                if (forwardedMessageReplacesHeld(type, !held.isEmpty(), heldType)) {
+                    isGroup->setPersistentMessage(type, content);
+                }
             }
-        }
-
-        if (type == eMessageTypeInfo) {
-            message(type, content);
-
-            return;
         }
 
         if (storePersistentMessage(type, content, fromChannelSelector, renderSequence, render)) {
             Q_EMIT persistentMessageChanged();
         }
     } else {
-        std::cout << "Persistent message: " << content << std::endl;
-
-        storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        const bool changed = storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        // Renders repeat the same info, which a batch log should show once.
+        if (changed || (type != eMessageTypeInfo)) {
+            std::cout << "Persistent message: " << content << std::endl;
+        }
     }
 }
 

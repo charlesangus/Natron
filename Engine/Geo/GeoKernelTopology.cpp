@@ -236,7 +236,14 @@ GeoKernelTopology::apply(GeoDetailBuilder& builder, std::vector<GeoKernelEditQue
             continue;
         }
         const GeoAttribClassEnum cls = _groups[std::size_t(e->a)].first;
-        const GeoOffset offset = cls == eGeoAttribClassPrimitive ? resolvePrimitive(e->b) : resolvePoint(e->b);
+        GeoOffset offset = GeoIndexMap::kInvalidOffset;
+        if (cls == eGeoAttribClassPrimitive) {
+            offset = resolvePrimitive(e->b);
+        } else if (cls == eGeoAttribClassVertex) {
+            offset = e->b >= 0 && e->b < _input.vertexCount() ? _input.vertexMap().offsetFromIndex(e->b) : GeoIndexMap::kInvalidOffset;
+        } else {
+            offset = resolvePoint(e->b);
+        }
         if (offset < 0) {
             continue;
         }

@@ -113,6 +113,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDTexturePaint.png",
         .outputKind = eDataKindImage,
         .inputs = kInputs,
         .primPathKnob = kUSDTexturePaintParamPrimPattern,

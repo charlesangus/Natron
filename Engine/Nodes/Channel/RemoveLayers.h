@@ -157,6 +157,7 @@ public:
         .grouping = PLUGIN_GROUP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/RemoveLayers.png",
         .inputs = kRemoveLayersInputs,
     };
 

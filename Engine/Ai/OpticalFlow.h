@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Flow/FlowField.h"
@@ -45,13 +47,39 @@ struct OpticalFlowSpec {
     int minSize = 128;
     // What the wrapped pixel value 1 becomes at the model's input. RAFT-class models take 0..255.
     float inputScale = 255.f;
-    // The refinement iterations fed to a model that has an `iterations` input; a model without one
-    // ignores it.
+    // The refinement iterations fed to a model that has an `iterations` input. A model without one
+    // runs a fixed count and ignores it: opticalFlowModelFile() picks the model for a count.
     int iterations = 4;
 };
 
 // The name of a flow model's optional third input: a float32 [1] tensor holding the iteration count.
 #define kOpticalFlowIterationsInput "iterations"
+
+// The config.json attribute giving the refinement iterations a fixed-count flow model runs.
+#define kOpticalFlowIterationsAttribute "iterations"
+
+// What opticalFlowFileIterations() gives a file whose config.json entry has no iteration count.
+#define kOpticalFlowNoIterations (-1)
+
+/**
+ * @brief The refinement iterations each of a package's files runs, in files order, or
+ * kOpticalFlowNoIterations. A package of fixed-count models, unrolled at export, keys each file's
+ * count by its stem in config.json (attributes.model_i4.iterations for model_i4.onnx and
+ * model_i4.ncnn.param), read from packageDirectory. Throws AiError when config.json cannot be read.
+ **/
+std::vector<int> opticalFlowFileIterations(const std::string& packageDirectory,
+                                           const std::vector<std::string>& files);
+
+/**
+ * @brief Which of a flow model's files to open for iterations refinement steps, given the counts
+ * from opticalFlowFileIterations(): the file of that count is picked, else the one with the
+ * smallest count above it, else the one with the largest count. When no file has a count, the model
+ * takes kOpticalFlowIterationsInput and the first file is picked. Throws AiError when files is
+ * empty or fileIterations does not match it.
+ **/
+std::string opticalFlowModelFile(const std::vector<std::string>& files,
+                                 const std::vector<int>& fileIterations,
+                                 int iterations);
 
 /**
  * @brief A frame of three colour planes of equal size, already in the colour space the model wants.

@@ -35,8 +35,11 @@
 
 #include "Engine/EngineFwd.h"
 
+class QAction;
+class QComboBox;
 class QFrame;
 class QHBoxLayout;
+class QSlider;
 class QToolButton;
 class QWidgetAction;
 
@@ -72,6 +75,18 @@ public:
     Button* getRenderEverythingButton() const;
     Label* getRefineSamplesLabel() const;
 
+    // The plate controls, enabled only while the view looks through a camera.
+    Button* getPlateButton() const;
+    QComboBox* getPlateInputBox() const;
+    QSlider* getPlateOpacitySlider() const;
+
+    /**
+     * @brief The label of the node whose plate source override is in force, empty when none is.
+     * While one is, the plate button and input choice are disabled and the button's tooltip
+     * names the node.
+     **/
+    void setPlateOverrideOwner(const QString& owner);
+
     /**
      * @brief Adds the viewer controls of node to the tool options, after a divider and node's
      * label, which follows renames. The divider and label show while container does; the area
@@ -100,10 +115,19 @@ private:
 
     void refreshToolOptions();
     void refreshView();
+    void refreshPlateEnabled();
 
     QPointer<SceneViewport> _viewport;
     OverflowBar* _bar;
     QToolButton* _menus[3];
+    Button* _plate;
+    QWidgetAction* _plateItem;
+    QComboBox* _plateInput;
+    QAction* _plateInputItem;
+    QSlider* _plateOpacity;
+    QWidgetAction* _plateOpacityItem;
+    QString _plateOverrideOwner;
+    bool _active;
     SpinBox* _maxSamples;
     QWidgetAction* _maxSamplesItem;
     QWidgetAction* _refinementPausedItem;

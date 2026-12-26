@@ -25,10 +25,12 @@
 
 #include "SceneTopBar.h"
 
+#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QSlider>
 #include <QToolButton>
 #include <QWidgetAction>
 
@@ -93,6 +95,49 @@ private:
     QPointer<SpinBox> _box;
 };
 
+// The Plate Opacity slider as the overflow menu shows it: a slider of its own that drives the bar's slider.
+class SliderStandIn
+    : public QWidgetAction {
+public:
+    SliderStandIn(QSlider* slider,
+                  const QString& label,
+                  QObject* parent)
+        : QWidgetAction(parent)
+        , _slider(slider)
+    {
+        setText(label);
+    }
+
+protected:
+    QWidget* createWidget(QWidget* parent) override
+    {
+        QWidget* row = new QWidget(parent);
+        QHBoxLayout* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1), TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(1));
+        layout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+        layout->addWidget(new Label(text(), row));
+        QSlider* copy = new QSlider(Qt::Horizontal, row);
+        if (_slider) {
+            copy->setRange(_slider->minimum(), _slider->maximum());
+            copy->setValue(_slider->value());
+            copy->setFixedWidth(_slider->width());
+            copy->setToolTip(_slider->toolTip());
+        }
+        layout->addWidget(copy);
+        QPointer<QSlider> slider(_slider);
+        QObject::connect(copy, &QSlider::valueChanged, row, [slider](int value) {
+            if (slider) {
+                slider->setValue(value);
+            }
+        });
+
+        return row;
+    }
+
+private:
+    QPointer<QSlider> _slider;
+};
+
 // A plain menu entry standing in for a checkable text button: it shows the button's state and clicks it.
 QWidgetAction*
 makeButtonStandIn(Button* button,
@@ -117,6 +162,13 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
     , _viewport()
     , _bar(0)
+    , _plate(0)
+    , _plateItem(0)
+    , _plateInput(0)
+    , _plateInputItem(0)
+    , _plateOpacity(0)
+    , _plateOpacityItem(0)
+    , _active(false)
     , _maxSamples(0)
     , _maxSamplesItem(0)
     , _refinementPausedItem(0)
@@ -164,6 +216,47 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         _menus[i] = button;
         _bar->addButton(button);
     }
+
+    _plate = new Button(tr("Plate"), _bar);
+    _plate->setObjectName(QString::fromUtf8("scenePlate"));
+    _plate->setFocusPolicy(Qt::NoFocus);
+    _plate->setCheckable(true);
+    _plate->setChecked(false);
+    _plate->setDown(false);
+    _plateItem = makeButtonStandIn(_plate, this);
+    _bar->addWidget(_plate, _plateItem);
+
+    _plateInput = new QComboBox(_bar);
+    _plateInput->setObjectName(QString::fromUtf8("scenePlateInput"));
+    _plateInput->setFocusPolicy(Qt::NoFocus);
+    _plateInput->setToolTip(tr("Plate Input: the viewer input whose image is the plate."));
+    QPointer<QComboBox> plateInput(_plateInput);
+    _plateInputItem = makeChoiceStandIn(tr("Plate Input"), [plateInput]() {
+        QStringList items;
+        if (plateInput) {
+            for (int i = 0; i < plateInput->count(); ++i) {
+                items.push_back(plateInput->itemText(i));
+            }
+        }
+
+        return items;
+    }, [plateInput]() { return plateInput ? plateInput->currentIndex() : -1; }, [plateInput](int index) {
+        if (plateInput) {
+            plateInput->setCurrentIndex(index);
+            // The viewer applies a pick only on activated(), which setCurrentIndex() does not emit.
+            Q_EMIT plateInput->activated(index);
+        }
+    }, this);
+    _bar->addWidget(_plateInput, _plateInputItem);
+
+    _plateOpacity = new QSlider(Qt::Horizontal, _bar);
+    _plateOpacity->setObjectName(QString::fromUtf8("scenePlateOpacity"));
+    _plateOpacity->setRange(0, 100);
+    _plateOpacity->setValue(100);
+    _plateOpacity->setFixedWidth(TO_DPIX(70));
+    _plateOpacity->setToolTip(tr("Plate Opacity: how opaque the plate is behind the scene, from 0 to 1."));
+    _plateOpacityItem = new SliderStandIn(_plateOpacity, tr("Plate Opacity"), this);
+    _bar->addWidget(_plateOpacity, _plateOpacityItem);
 
     _bar->addSeparator();
 
@@ -222,6 +315,11 @@ SceneTopBar::SceneTopBar(QWidget* parent)
 
     // The menu's copies of the buttons' states and of the samples text are read as it opens.
     QObject::connect(_bar->overflowMenu(), &QMenu::aboutToShow, this, [this]() {
+        _plateItem->setChecked(_plate->isChecked());
+        _plateItem->setEnabled(_plate->isEnabled());
+        _plateItem->setToolTip(_plate->toolTip());
+        _plateInputItem->setEnabled(_plateInput->isEnabled());
+        _plateOpacityItem->setEnabled(_plateOpacity->isEnabled());
         _refinementPausedItem->setChecked(_refinementPaused->isChecked());
         _renderEverythingItem->setChecked(_renderEverything->isChecked());
         _refineSamplesItem->setText(_refineSamples->text());
@@ -288,18 +386,64 @@ SceneTopBar::refreshView()
     }
     SceneBar::setIcon(_menus[1], icon);
     _menus[1]->setToolTip(tr("View: %1").arg(view));
+    refreshPlateEnabled();
+}
+
+void
+SceneTopBar::refreshPlateEnabled()
+{
+    const bool enabled = _active && _viewport && !_viewport->getRenderer().getLookThroughCamera().empty();
+    const bool overridden = !_plateOverrideOwner.isEmpty();
+    // The override shows its source whatever Plate Enabled and Plate Input say, so they are shown
+    // as in force and left alone while it lasts.
+    _plate->setEnabled(enabled && !overridden);
+    _plateInput->setEnabled(enabled && !overridden);
+    _plateOpacity->setEnabled(enabled);
+    const QString tip = overridden ? tr("Plate: shown for %1 while its settings panel is open").arg(_plateOverrideOwner)
+                                   : tr("Plate: show the plate input behind the scene while looking through a camera");
+    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tip, NATRON_NAMESPACE::WhiteSpaceNormal));
+}
+
+void
+SceneTopBar::setPlateOverrideOwner(const QString& owner)
+{
+    if (owner == _plateOverrideOwner) {
+        return;
+    }
+    _plateOverrideOwner = owner;
+    refreshPlateEnabled();
 }
 
 void
 SceneTopBar::setActive(bool shown,
                        bool progressive)
 {
+    _active = shown;
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
+    refreshPlateEnabled();
     _maxSamplesItem->setVisible(progressive);
     _refinementPausedItem->setVisible(progressive);
     _refineSamplesItem->setVisible(progressive);
+}
+
+Button*
+SceneTopBar::getPlateButton() const
+{
+    return _plate;
+}
+
+QComboBox*
+SceneTopBar::getPlateInputBox() const
+{
+    return _plateInput;
+}
+
+QSlider*
+SceneTopBar::getPlateOpacitySlider() const
+{
+    return _plateOpacity;
 }
 
 SpinBox*

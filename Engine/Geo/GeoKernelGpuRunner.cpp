@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "Engine/Geo/GeoGroup.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/GpuWeight.h"
 
@@ -370,7 +371,7 @@ public:
     KernelGpuForm bindingForm(const KernelProgramBinding& b, std::string* why) const override
     {
         if (b.input == 1 && b.variable.kind == KernelVariableKind::eAttribute && !b.type.array
-            && b.type.base != KernelBaseType::eString) {
+            && b.type.base != KernelBaseType::eString && geoGroupAttributeName(b.name).empty()) {
             return KernelGpuForm::ePerElement;
         }
         return geoKernelGpuTarget().bindingForm(b, why);

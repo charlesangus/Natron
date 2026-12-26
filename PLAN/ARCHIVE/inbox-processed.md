@@ -4216,3 +4216,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M736 - GeoUVEdit Select And Transform gate 2 (run 51652712826, 878fdd3ab4): `USDRenderMoonRayTest` failed once in shard 2 and passed on retry. Same gate: `Tests/gui/node_icons_present.py` failed on main's iconless nodes (EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear, USDMaterialSettings, USDRenderGeometrySettings), already filed as the change-request "node_icons_present fails on main's nodes". The branch's own failures (GeoUVEditTest, KnobLabelsTest, m736_uv_edit.py Rotate) are being fixed on the M736 lane.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782); icons drawn by M825 - Icons For Remaining Native Nodes.
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes gate 2 (run 51652490618, 4014605a0b): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (38506 ms), passed on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

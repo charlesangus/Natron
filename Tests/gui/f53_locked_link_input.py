@@ -1,9 +1,10 @@
 """A GUI test of locked link inputs: a Link's and a Local Link's input follows the node it names, so
 no user gesture rewires it. Picking up the pipe's arrowhead and dropping it elsewhere, dropping
 another node's output stub on the link, a Ctrl cut line across the pipe, dragging a node onto the
-pipe to splice it in, and Python connectInput/disconnectInput all leave the input as it was and add
-no undo entry. The anchor commands still rewire it: renaming the anchor keeps the link on it, and a
-new Local Link is made by Create Local Link.
+pipe to splice it in, Extract on the link's source or on the link's anchor, and Python
+connectInput/disconnectInput all leave the input as it was and add no undo entry. The anchor commands
+still rewire it: renaming the anchor keeps the link on it, and a new Local Link is made by Create
+Local Link. A script may still wire a new, unwired Link to an anchor and a new Local Link to a node.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -195,6 +196,32 @@ def steps():
               "%s: Python is told why (warnings %r)" % (name, [str(w.message) for w in caught]))
         unchanged("Python connectInput/disconnectInput on %s" % name, before)
 
+    gt.section("Extract")
+    for picked, what in (((anchor,), "the anchor"), ((plate,), "the Local Link's source"), ((plate, anchor), "the source and its anchor")):
+        fa.select(*picked)
+        yield from fa.activate()
+        before = fa.undo_text()
+        QMetaObject.invokeMethod(graph, "extractSelectedNode")
+        yield ("sleep", fa.SETTLE_MS)
+        unchanged("Extract of %s" % what, before)
+        check(fa.input_name(anchor) == plate.getScriptName(), "Extract of %s: the anchor keeps its source" % what)
+    fa.select()
+
+    gt.section("Python wires a new link")
+    fresh = fa.create(fa.LINK_ID, 3 * COLUMN, 0)
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        check(not fresh.connectInput(0, other), "a new Link is not wired to a node that is not an anchor")
+        check(fresh.connectInput(0, anchor), "a new Link is wired to an anchor")
+        check(not fresh.connectInput(0, other), "once wired, it is locked")
+    check(fa.input_name(fresh) == anchor.getScriptName(), "the new Link shows the anchor (shows %r)" % (fa.input_name(fresh),))
+    fresh_local = fa.create(fa.LOCAL_LINK_ID, 4 * COLUMN, 0)
+    check(fresh_local.connectInput(0, other), "a new Local Link is wired to a node")
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        check(not fresh_local.connectInput(0, plate), "once wired, it is locked")
+    check(fa.input_name(fresh_local) == other.getScriptName(), "the new Local Link shows that node")
+
     gt.section("anchor commands still rewire")
     fa.select(anchor)
     yield from fa.activate()
@@ -207,11 +234,12 @@ def steps():
     ok = yield ("until", lambda: app.getNode("Hero") is not None, 5.0)
     check(ok, "the anchor is renamed")
     check(fa.input_name(link) == "Hero", "the Link still shows the renamed anchor (shows %r)" % (fa.input_name(link),))
+    hero_links = len(fa.links_of("Hero"))
     fa.select(app.getNode("Hero"))
     yield from fa.activate()
     QMetaObject.invokeMethod(graph, "createAnchorLink")
-    ok = yield ("until", lambda: len(fa.links_of("Hero")) == 2, 5.0)
-    check(ok, "Create Link makes a second link to the anchor")
+    ok = yield ("until", lambda: len(fa.links_of("Hero")) == hero_links + 1, 5.0)
+    check(ok, "Create Link makes another link to the anchor")
     for n in fa.links_of("Hero"):
         check(fa.input_name(n) == "Hero", "%s shows the anchor" % n.getScriptName())
     report("NOTE links %r" % ([n.getScriptName() for n in fa.links_of("Hero")],))

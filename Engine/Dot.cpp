@@ -74,6 +74,7 @@ Dot::initializeKnobs()
     jumpOnly->setDefaultValue(false);
     jumpOnly->setAnimationEnabled(false);
     jumpOnly->setEvaluateOnChange(false);
+    jumpOnly->setHashExempt(true);
     jumpOnly->setSecretByDefault(true);
     jumpOnly->setSecret(true);
     page->addKnob(jumpOnly);

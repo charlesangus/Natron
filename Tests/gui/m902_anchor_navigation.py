@@ -212,7 +212,7 @@ try:
         yield ("sleep", SETTLE_MS)
         return [n for n in children(LINK_ID) if n.getScriptName() not in before][0]
 
-    def open_picker(key, modifiers, what):
+    def open_picker(key, modifiers, what, clear=True):
         yield from activate()
         press(key, modifiers)
 
@@ -223,8 +223,9 @@ try:
         require(ok, "%s opens the anchor menu" % what)
         yield ("sleep", 200)
         # The menu opens on the query the last choice left, selected so that typing replaces it.
-        picker_filter().clear()
-        QApplication.processEvents()
+        if clear:
+            picker_filter().clear()
+            QApplication.processEvents()
 
     def picker():
         for w in QApplication.topLevelWidgets():
@@ -417,13 +418,22 @@ try:
         check(ok, "a single click jumps to the anchor and closes the menu (selected %r)" % (selected_names(),))
         check(in_view(charlie), "the clicked anchor is in view")
 
+        yield from open_picker(Qt.Key_A, Qt.AltModifier, "Alt+A")
+        type_filter("hero")
+        require(picker_items()[:1] == [BACKDROP_LABEL], "'hero' ranks the Backdrop first (got %r)" % (picker_items(),))
+        accept_picker()
+        ok = yield ("until", lambda: picker() is None and BACKDROP_NAME in selected_names(), 5.0)
+        check(ok, "Enter jumps to the Backdrop and closes the menu (selected %r)" % (selected_names(),))
+
         gt.section("5 link to anchor")
         count = len(children(LINK_ID))
         centre_view_on(node_centre(app.getNode("Alpha")))
         QCursor.setPos(graph.mapToGlobal(QPoint(graph.width() // 2, graph.height() // 2)))
         QApplication.processEvents()
         scene_pos = graph.mapToScene(graph.mapFromGlobal(QCursor.pos()))
-        yield from open_picker(Qt.Key_A, Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+A")
+        yield from open_picker(Qt.Key_A, Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+A", clear=False)
+        check(picker_filter().text() == "", "the link menu does not keep the Backdrop query Find left (%r)" % (picker_filter().text(),))
+        check(all(name in picker_items() for name in ANCHOR_NAMES), "the link menu lists every anchor (got %r)" % (picker_items(),))
         check(BACKDROP_LABEL not in picker_items(), "the link menu lists anchors only (got %r)" % (picker_items(),))
         type_filter("cha")
         check(picker_items() == ["Charlie"], "'cha' finds only Charlie (got %r)" % (picker_items(),))

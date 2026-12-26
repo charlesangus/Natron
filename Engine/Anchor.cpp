@@ -214,6 +214,7 @@ Anchor::initializeKnobs()
     jumpOnly->setDefaultValue(false);
     jumpOnly->setAnimationEnabled(false);
     jumpOnly->setEvaluateOnChange(false);
+    jumpOnly->setHashExempt(true);
     page->addKnob(jumpOnly);
 }
 

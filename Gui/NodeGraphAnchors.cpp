@@ -986,6 +986,24 @@ labelStateOf(const NodePtr& node)
     return state;
 }
 
+void
+orphanLinksFedBy(const NodeGuiPtr& dot)
+{
+    const NodePtr dotNode = dot ? dot->getNode() : NodePtr();
+
+    if (!dotNode) {
+        return;
+    }
+    const NodesWList outputs = dotNode->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        const NodePtr output = it->lock();
+        Link* link = output ? dynamic_cast<Link*>(output->getEffectInstance().get()) : nullptr;
+        if (link && !link->isLocal() && (output->getRealInput(0) == dotNode)) {
+            link->restoreOrphan(link->getOrphanState());
+        }
+    }
+}
+
 class LabelCommand
     : public QUndoCommand {
     Q_DECLARE_TR_FUNCTIONS(LabelCommand)
@@ -1007,6 +1025,11 @@ public:
     {
         // Before the label goes back, which the adopted links would otherwise follow.
         _adoptions.restoreOrphans();
+        if (_after.dotAnchor && !_before.dotAnchor) {
+            // Links can reach the dot anchor outside this command (a panel edit of its label adopts
+            // orphans), and a plain Dot must feed none; redo's promotion adopts them back.
+            orphanLinksFedBy(_node.lock());
+        }
         apply(_before);
     }
 
@@ -1172,6 +1195,12 @@ NodeGraph::promptLabel(const NodeGuiPtr& node,
         const LabelState before = labelStateOf(targetNode);
         LabelState after = before;
 
+        // A dot anchor is named by its label, so its links would be left showing no name.
+        if (isDot && before.dotAnchor && plain.trimmed().isEmpty()) {
+            Notifications::warning(tr("Label").toStdString(), tr("A dot anchor needs a label: its links are named after it.").toStdString());
+
+            return;
+        }
         after.label = composeLabel(current, plain, labelFontSize(isDot, size)).toStdString();
         // Each label size names a Dot, which makes it a dot anchor; an unnamed one has nothing
         // for its links to show.

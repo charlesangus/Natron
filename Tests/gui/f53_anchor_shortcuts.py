@@ -2,7 +2,8 @@
 with nothing selected, opens Link To Anchor; Alt+A finds an anchor, Alt+Shift+A links to one, Alt+J
 jumps from a link to its anchor, Alt+Z and Alt+Shift+Z step back and forward through the view
 history, Alt+L cycles an anchor's links and Alt+H toggles a node's hidden inputs. Every anchor
-shortcut is bound once among the Global and NodeGraph shortcuts of the Preferences.
+and label shortcut is bound once among the Global, NodeGraph and Nodes (plugin) shortcuts of the
+Preferences, and no plugin keeps Shift+M or Shift+B.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -36,10 +37,17 @@ ANCHOR_SHORTCUTS = (
     ("Navigate Back", "Alt+Z"),
     ("Navigate Forward", "Alt+Shift+Z"),
     ("Hide inputs", "Alt+H"),
+    ("Label Large", "Shift+M"),
+    ("Label Medium", "Shift+N"),
+    ("Label Small", "Shift+B"),
+    ("Append To Label", "Ctrl+M"),
 )
 # Create Link is reached through A with nothing selected, so it has no key of its own.
 UNBOUND = ("Create Anchor", "Create Link")
-CHECKED_GROUPS = ("Global", "NodeGraph")
+# Plugin shortcuts (Nodes) fire in the node graph too, so they are where a new graph key collides.
+CHECKED_GROUPS = ("Global", "NodeGraph", "Nodes")
+# Label Large and Label Small took these from Merge and Blur.
+TAKEN_FROM_PLUGINS = ("Shift+M", "Shift+B")
 
 
 def native(text):
@@ -174,8 +182,10 @@ def steps():
     report("NOTE shortcut groups: %r" % (groups,))
     checked = [r for r in rows if r[0] in CHECKED_GROUPS]
     check(bool(checked), "the table lists the %r groups" % (CHECKED_GROUPS,))
+    # A plugin can share an action's name (the Anchor node), so actions are looked up outside Nodes.
+    actions = [r for r in checked if r[0] != "Nodes"]
     for description, expected in ANCHOR_SHORTCUTS:
-        mine = [r for r in checked if r[1] == description]
+        mine = [r for r in actions if r[1] == description]
         check(len(mine) == 1, "%r is listed once (found %d)" % (description, len(mine)))
         if not mine:
             continue
@@ -183,8 +193,13 @@ def steps():
         check(mine[0][2] == key, "%r is bound to %s (got %r)" % (description, key, mine[0][2]))
         users = [(r[0], r[1]) for r in checked if key in (r[2], r[3])]
         check(len(users) == 1, "%s is used once among %r (used by %r)" % (key, CHECKED_GROUPS, users))
+    check(any(r[0] == "Nodes" and (r[2] or r[3]) for r in checked), "the table lists bound plugin shortcuts under Nodes")
+    for text in TAKEN_FROM_PLUGINS:
+        key = native(text)
+        plugins = [r[1] for r in checked if r[0] == "Nodes" and key in (r[2], r[3])]
+        check(not plugins, "no plugin is bound to %s (bound: %r)" % (key, plugins))
     for description in UNBOUND:
-        mine = [r for r in checked if r[1] == description]
+        mine = [r for r in actions if r[1] == description]
         check(len(mine) == 1 and not mine[0][2] and not mine[0][3],
               "%r has no key of its own (got %r)" % (description, mine))
     gt.shot("f53_shortcuts_preferences.png")

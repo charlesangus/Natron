@@ -26,19 +26,21 @@
 #include "NodeGraph.h"
 #include "NodeGraphPrivate.h"
 
+#include <list>
 #include <map>
-#include <vector>
 #include <stdexcept>
+#include <vector>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QThread>
-#include <QVBoxLayout>
-#include <QKeyEvent>
 #include <QApplication>
 #include <QCheckBox>
+#include <QKeyEvent>
 #include <QRegularExpression>
+#include <QThread>
+#include <QUndoCommand>
+#include <QVBoxLayout>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -73,6 +75,44 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+class HideInputsKnobCommand
+    : public QUndoCommand {
+public:
+    HideInputsKnobCommand(const NodePtr& node,
+                          bool hidden,
+                          QUndoCommand* parent)
+        : QUndoCommand(parent)
+        , _node(node)
+        , _hidden(hidden)
+    {
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        set(!_hidden);
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        set(_hidden);
+    }
+
+private:
+    void set(bool hidden)
+    {
+        const NodePtr node = _node.lock();
+
+        if (node) {
+            node->setHideInputsKnobValue(hidden);
+        }
+    }
+
+    NodeWPtr _node;
+    bool _hidden;
+};
+} // anonymous namespace
+
 void
 NodeGraph::toggleHideInputs()
 {
@@ -87,8 +127,8 @@ NodeGraph::toggleHideInputs()
 
     QUndoCommand* replaceDots = new QUndoCommand(tr("Hide Inputs"));
     NodesGuiList touched;
+    std::list<std::pair<NodeGuiPtr, bool>> toggled;
 
-    // Each node toggles on its own, so a selection that mixes Links and wired Dots swaps them.
     for (NodesGuiList::const_iterator it = selectedNodes.begin(); it != selectedNodes.end(); ++it) {
         const NodePtr node = (*it)->getNode();
         const std::string pluginID = node->getPluginID();
@@ -104,8 +144,14 @@ NodeGraph::toggleHideInputs()
             continue;
         }
         node->setHideInputsKnobValue(hidden);
+        toggled.push_back(std::make_pair(*it, hidden));
     }
     if (replaceDots->childCount() > 0) {
+        // Undo must restore the whole selection, not only the swapped Dots and links.
+        for (std::list<std::pair<NodeGuiPtr, bool>>::const_iterator it = toggled.begin(); it != toggled.end(); ++it) {
+            new HideInputsKnobCommand(it->first->getNode(), it->second, replaceDots);
+            touched.push_back(it->first);
+        }
         pushUndoCommand(replaceDots, touched);
     } else {
         delete replaceDots;
@@ -611,16 +657,33 @@ NodeGraph::extractSelectedNode()
     if (_imp->_selection.empty()) {
         return;
     }
-    // Extracting cuts the selection's inputs from nodes outside it, a locked input included.
+    // Extracting cuts every pipe between the selection and the rest of the graph, both its inputs and
+    // the outputs it feeds, so a locked input on either side of the cut refuses the whole gesture.
     std::set<NodePtr> selected;
     for (NodesGuiList::const_iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
         selected.insert((*it)->getNode());
     }
     for (NodesGuiList::const_iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
         NodePtr node = (*it)->getNode();
-        NodePtr input = node ? node->getRealInput(0) : NodePtr();
+        if (!node) {
+            continue;
+        }
+        NodePtr input = node->getRealInput(0);
         if (input && !selected.count(input) && refuseLockedInput(*it, 0)) {
             return;
+        }
+        const NodesWList outputs = node->getGuiOutputs();
+        for (NodesWList::const_iterator o = outputs.begin(); o != outputs.end(); ++o) {
+            NodePtr output = o->lock();
+            if (!output || selected.count(output)) {
+                continue;
+            }
+            const std::vector<NodeWPtr> outputInputs = output->getGuiInputs();
+            for (std::size_t i = 0; i < outputInputs.size(); ++i) {
+                if ((outputInputs[i].lock() == node) && refuseLockedInput(std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()), (int)i)) {
+                    return;
+                }
+            }
         }
     }
     pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);

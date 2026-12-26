@@ -26,6 +26,7 @@ DOT_ID = "Dot"
 
 ANCHOR_MENU = "anchorTabMenu"
 ANCHOR_MENU_FILTER = "anchorTabMenuFilter"
+ANCHOR_MENU_LIST = "anchorTabMenuList"
 
 
 def natron_app():

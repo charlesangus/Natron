@@ -677,6 +677,8 @@ def set_storage_dir(path):
     popup = _live_popup()
     if popup is not None and hasattr(popup, "set_weights_file"):
         popup.set_weights_file(_plugin.get_weights_file())
+    if _is_alive(_anchor_popup):
+        _anchor_popup.set_weights_file(_anchor_plugin.get_weights_file())
 
 
 def flush_weights():
@@ -927,6 +929,7 @@ class AnchorPlugin(TabTabTabPlugin):
 
 _anchor_plugin = AnchorPlugin()
 _anchor_popup = None
+_anchor_popup_find_mode = None
 
 
 def _anchor_items(window):
@@ -942,7 +945,8 @@ def _anchor_items(window):
         if group:
             items.append({'menuobj': action,
                           'menupath': "%s/%s" % (group, _path_element(_action_text(action)))})
-    return items
+    # Dot anchors may share a label and Backdrops a first line.
+    return _make_menupaths_unique(items)
 
 
 def launch_anchors(app, find_mode):
@@ -951,7 +955,7 @@ def launch_anchors(app, find_mode):
     link to. Clicking an item or pressing Enter acts and closes, as in the
     tab menu, and the ranking learns from the choices in a weights file of
     its own."""
-    global _anchor_popup
+    global _anchor_popup, _anchor_popup_find_mode
     window = _window_for(app)
     _anchor_plugin.set_items(_anchor_items(window))
     space_mode_order, scroll_enabled = _preferences()
@@ -976,6 +980,10 @@ def launch_anchors(app, find_mode):
             pass
         popup.things_model._space_mode_order = list(space_mode_order)
         popup.things_model.set_scroll_enabled(scroll_enabled)
+    # The query the last choice left can name an item only the other mode lists, such as a Backdrop.
+    if _anchor_popup_find_mode is not None and bool(find_mode) != _anchor_popup_find_mode:
+        popup.prefill("")
+    _anchor_popup_find_mode = bool(find_mode)
     popup.input.setPlaceholderText("Find anchor" if find_mode else "Link to anchor")
     popup.under_cursor()
     popup.show()

@@ -21,7 +21,8 @@ import sys
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 from PySide6.QtCore import QMetaObject, Qt
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMenu
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QListView, QMenu
 
 import guitest as gt
 from guitest import check, report, require
@@ -33,6 +34,8 @@ LABEL = "Label"
 APPEND = "Append To Label"
 HIDDEN_ANCHOR_MENU = "natronAnchorMenu"
 GROUP_PROPERTY = "natronAnchorGroup"
+TWIN = "Twin"
+SHARED_BACKDROP = "Comp Area"
 
 
 def plain(html):
@@ -81,6 +84,44 @@ def menu_entries():
     return [(a.text(), a.property(GROUP_PROPERTY), a) for a in menu.actions()]
 
 
+menu_keepalive = []
+
+
+def menu_rows():
+    """The rows the anchor menu lists, as the core shows them."""
+    menu = fa.anchor_menu()
+    if menu is None:
+        return []
+    # A child wrapper dies with the parent wrapper, so the menu wrapper must outlive the list.
+    menu_keepalive[:] = [menu]
+    model = menu.findChild(QListView, fa.ANCHOR_MENU_LIST).model()
+    return [model.data(model.index(i, 0)) for i in range(model.rowCount())]
+
+
+def pick_row(query, row):
+    """Opens Find Anchor, filters on query and clicks the given row; returns the rows it listed."""
+    fa.select()
+    yield from fa.activate()
+    QMetaObject.invokeMethod(fa.root_graph(), "findAnchor")
+    ok = yield ("until", lambda: fa.anchor_menu() is not None, 10.0)
+    require(ok, "Find Anchor opens the anchor menu")
+    yield ("sleep", 200)
+    menu = fa.anchor_menu()
+    menu_keepalive[:] = [menu]
+    field = menu.findChild(QLineEdit, fa.ANCHOR_MENU_FILTER)
+    field.clear()
+    QTest.keyClicks(field, query)
+    QApplication.processEvents()
+    rows = menu_rows()
+    require(len(rows) > row, "the menu lists row %d for %r (%r)" % (row, query, rows))
+    lst = menu.findChild(QListView, fa.ANCHOR_MENU_LIST)
+    QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, lst.visualRect(lst.model().index(row, 0)).center())
+    QApplication.processEvents()
+    ok = yield ("until", lambda: fa.anchor_menu() is None, 5.0)
+    require(ok, "a click acts and closes the menu")
+    return rows
+
+
 def steps():
     app = fa.natron_app()
     yield from fa.wait_for_graph()
@@ -100,11 +141,12 @@ def steps():
     fa.select()
     yield from fa.activate()
     before = sorted(n.getScriptName() for n in app.getChildren())
-    QMetaObject.invokeMethod(fa.root_graph(), "appendToLabel")
-    fa.press(Qt.Key_M, Qt.ControlModifier)
-    yield ("sleep", 300)
-    check(no_dialog(), "Append To Label with nothing selected opens no prompt")
-    check(sorted(n.getScriptName() for n in app.getChildren()) == before, "and creates no node")
+    for name, trigger in (("Ctrl+M", key(Qt.Key_M, Qt.ControlModifier)), ("Append To Label", invoke("appendToLabel"))):
+        yield from fa.activate()
+        trigger()
+        yield ("sleep", 300)
+        check(no_dialog(), "%s with nothing selected opens no prompt" % name)
+        check(sorted(n.getScriptName() for n in app.getChildren()) == before, "%s with nothing selected creates no node" % name)
 
     def new_nodes():
         return [n for n in app.getChildren() if n.getScriptName() not in before]
@@ -277,6 +319,24 @@ def steps():
     fa.undo()
     ok = yield ("until", lambda: app.getNode(wired_name) is not None and fa.input_name(out) == wired_name, 5.0)
     check(ok, "a second undo brings the first Dot back")
+
+    gt.section("dot anchors sharing a label, Backdrops sharing a first line")
+    twins = [fa.create(fa.DOT_ID, 3000 + i * 400, GAP) for i in range(2)]
+    for twin in twins:
+        fa.select(twin)
+        yield from label_with(invoke("labelSmall"), TWIN)
+        check(is_dot_anchor(twin), "%s is a dot anchor" % twin.getScriptName())
+    shared = fa.create("Backdrop", 3000, 3 * GAP)
+    fa.select(shared)
+    yield from label_with(invoke("labelLarge"), SHARED_BACKDROP)
+    for text, nodes in ((TWIN, twins), (SHARED_BACKDROP, [backdrop, shared])):
+        names = sorted(n.getScriptName() for n in nodes)
+        picked = []
+        for row in range(2):
+            rows = yield from pick_row(text.split()[0], row)
+            check(len([r for r in rows if r.startswith(text)]) == 2, "both %r items are listed (%r)" % (text, rows))
+            picked += fa.selected_names()
+        check(sorted(picked) == names, "each %r item can be chosen (picked %r, want %r)" % (text, picked, names))
 
     gt.section("a dot anchor keeps its input on Alt+H")
     dot_name = dot.getScriptName()

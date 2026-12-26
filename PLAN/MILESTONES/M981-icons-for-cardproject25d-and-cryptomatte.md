@@ -18,3 +18,7 @@ CardProject25D (F25) and Cryptomatte (M290) were added without a node icon, so t
 - F11 - Texture Painting release gate rerun 51363616289 (bbc58f4d8b): node_icons_present, same two nodes.
 - F11 - Texture Painting release gate 51318715457 (e1ff48da06): node_icons_present, same two nodes.
 - F11 - Texture Painting release gate 51224338280 (04d6f34e14): node_icons_present, same two nodes.
+
+## Decisions
+
+- 2026-12-25 (natron-executor-2): cancelled as covered. M825 - Icons For Remaining Native Nodes (#824, merged into F51) added all four icons (CardProject25D, Cryptomatte, USDMaterialSettings, USDRenderGeometrySettings), removed KNOWN_MISSING, and made node_icons_present.py check every native NodeSpec icon statically.

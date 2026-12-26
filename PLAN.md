@@ -1041,7 +1041,7 @@ future core work has solid ground to build on.
 | M977 | Stage Variable Paths In USDReference | todo | M565 |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
 | M978 | Prim Patterns Drop Text After A Newline | todo | - |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |
 | M980 | Cancel Loads In Inspector Compare Mode | todo | M578 |  |  |  |  | [M980-cancel-loads-in-inspector-compare-mode.md](PLAN/MILESTONES/M980-cancel-loads-in-inspector-compare-mode.md) |
-| M981 | Icons For CardProject25D And Cryptomatte | todo | M879 |  |  | F51 |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
+| M981 | Icons For CardProject25D And Cryptomatte | cancelled | M879 | natron-executor-2 |  | F51 |  | [M981-icons-for-cardproject25d-and-cryptomatte.md](PLAN/MILESTONES/M981-icons-for-cardproject25d-and-cryptomatte.md) |
 | M979 | GeoSolverEnd Reports A Cache-Served Frame As Kept | todo | - |  |  |  |  | [M979-geosolverend-cache-served-frame-kept.md](PLAN/MILESTONES/M979-geosolverend-cache-served-frame-kept.md) |
 | M982 | Three-Way Merge Of Project User Pages | todo | M103 |  |  |  |  | [M982-three-way-merge-project-user-pages.md](PLAN/MILESTONES/M982-three-way-merge-project-user-pages.md) |
 | M983 | Viewer Float Slowdown | todo | M879 |  |  |  |  | [M983-viewer-float-slowdown.md](PLAN/MILESTONES/M983-viewer-float-slowdown.md) |

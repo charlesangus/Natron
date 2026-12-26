@@ -44,7 +44,7 @@ Whatever the space, each primitive records what was baked into it, so GeoToUSD c
 - `usdxform`: 16 values, the matrix from the source prim's own space to the geometry's.
 - `usdrootxform`: 16 values, the matrix from the geometry's space to world space at the time it was read.
 
-`usdxform` times `usdrootxform` is always the source prim's world transform. These are primitive attributes, or point attributes on the points of a points prim, and they are not transformed with the geometry, so a GeoTransform after USDToGeo is an edit GeoToUSD writes back. The detail string array `usdreadprims` lists every prim read. GeoMerge joins the lists of its inputs, and GeoToUSD uses it to find prims whose geometry was deleted.
+`usdxform` times `usdrootxform` is always the source prim's world transform. These are primitive attributes, or point attributes on the points of a points prim, and they are not transformed with the geometry, so a GeoTransform after USDToGeo is an edit GeoToUSD writes back. The detail string array `usdreadprims` lists every prim read. GeoMerge joins the lists of its inputs, and GeoToUSD uses it to find prims whose geometry was deleted. The detail string array `usdreadattributes` lists every attribute read, each as the USD property and the attribute name it became, such as `normals N` or `primvars:st uv`; GeoMerge joins these lists too, and GeoToUSD uses it to block attributes that were deleted.
 
 ## Packed primitives
 
@@ -74,7 +74,7 @@ With **Unpack** on, the default, meshes, points and curves are read as polygons,
 - **Translate ST To UV**: reads the `st` primvar as `uv`. Off, it stays `st`.
 - **Import Material Path**: writes the path of the material bound to each prim as the `usdmaterialpath` primitive attribute. Faces of a GeomSubset with its own binding get the subset's material.
 
-GeoToUSD never writes `usdsourcepath`, `usdrootpath`, `usdxform`, `usdrootxform`, `usdreadprims` or `usdmaterialpath` back as primvars.
+GeoToUSD never writes `usdsourcepath`, `usdrootpath`, `usdxform`, `usdrootxform`, `usdreadprims`, `usdreadattributes` or `usdmaterialpath` back as primvars.
 
 ### When prims store an attribute differently
 

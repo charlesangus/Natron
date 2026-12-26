@@ -52,6 +52,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -928,6 +929,23 @@ protected:
         return out;
     }
 
+    // GeoMerge(first, second).
+    NodePtr merged(const NodePtr& first,
+                   const NodePtr& second)
+    {
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOMERGE));
+
+        EXPECT_TRUE(bool(merge));
+        if (!merge) {
+            return NodePtr();
+        }
+        _nodes.insert(_nodes.begin(), merge);
+        connectNodes(first, merge, 0, true);
+        connectNodes(second, merge, 1, true);
+
+        return merge;
+    }
+
     static std::string messageOf(const NodePtr& node)
     {
         QString message;
@@ -1773,4 +1791,108 @@ TEST_F(USDToGeoControlsTest, CombiningReadClassesFollowsTheFinestClass)
     EXPECT_EQ(combine({ mesh(eGeoAttribClassPrimitive), mesh(eGeoAttribClassPrimitive) }), -1);
     EXPECT_EQ(combine({ mesh(eGeoAttribClassDetail), mesh(eGeoAttribClassDetail) }), -1);
     EXPECT_EQ(combine({ points, mesh(eGeoAttribClassPoint) }), -1);
+}
+
+namespace {
+std::vector<std::string>
+readAttributeRecord(const GeoDetail& detail)
+{
+    std::vector<std::string> out;
+    const GeoAttribute* record = detail.findAttribute(eGeoAttribClassDetail, kGeoUsdReadAttributesAttr);
+    EXPECT_TRUE(record != nullptr);
+    if (record) {
+        EXPECT_TRUE(record->isArray());
+        record->getStringArray(0, out);
+    }
+
+    return out;
+}
+} // anonymous namespace
+
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordListsEachPropertyWithItsAttribute)
+{
+    const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const std::vector<std::string> expected = { "primvars:displayColor Cd", "primvars:foo foo", "primvars:rest rest", "primvars:st uv" };
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
+}
+
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordFollowsTranslateStToUv)
+{
+    const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    setBool(toGeo, kUSDToGeoParamTranslateStToUv, false);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const std::vector<std::string> expected = { "primvars:displayColor Cd", "primvars:foo foo", "primvars:rest rest", "primvars:st st" };
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
+}
+
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordLeavesOutWhatImportPrimvarsLeftOut)
+{
+    const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    setString(toGeo, kUSDToGeoParamImportPrimvars, "* ^displayColor ^st");
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const std::vector<std::string> expected = { "primvars:foo foo", "primvars:rest rest" };
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
+}
+
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordListsInheritedPrimvarsAndCustomAttributesWhenRead)
+{
+    const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    setBool(toGeo, kUSDToGeoParamImportInheritedPrimvars, true);
+    setString(toGeo, kUSDToGeoParamImportAttributes, "weight");
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const std::vector<std::string> expected = { "primvars:displayColor Cd", "primvars:foo foo", "primvars:rest rest", "primvars:shade shade", "primvars:st uv", "weight weight" };
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
+}
+
+TEST_F(USDToGeoControlsTest, MergingTwoReadsJoinsTheirReadAttributeRecords)
+{
+    const NodePtr first = chain(kDataScene, "/Geo/Bound");
+    const NodePtr second = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(first && second);
+    readUnpacked(first);
+    readUnpacked(second);
+    setBool(second, kUSDToGeoParamTranslateStToUv, false);
+    const NodePtr merge = merged(first, second);
+    ASSERT_TRUE(merge != nullptr);
+    const GeoDetailConstPtr detail = evaluate(merge);
+    ASSERT_TRUE(detail != nullptr);
+    std::vector<std::string> joined = readAttributeRecord(*detail);
+    std::sort(joined.begin(), joined.end());
+    const std::vector<std::string> expected = { "primvars:displayColor Cd", "primvars:foo foo", "primvars:rest rest", "primvars:st st", "primvars:st uv" };
+    EXPECT_EQ(expected, joined);
+}
+
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordIsNeverWrittenToUsd)
+{
+    const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    ASSERT_FALSE(readAttributeRecord(*detail).empty());
+    for (GeoUsdModeEnum mode : { eGeoUsdModeEditSourcePrims, eGeoUsdModeCreatePrims }) {
+        GeoUsdConvertOptions options;
+        options.mode = mode;
+        const GeoUsdConvert convert(detail, options);
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        std::string error;
+        ASSERT_TRUE(convert.author(layer, PXR_NS::UsdTimeCode::Default(), &error)) << error;
+        std::string text;
+        ASSERT_TRUE(layer->ExportToString(&text));
+        EXPECT_EQ(std::string::npos, text.find(kGeoUsdReadAttributesAttr)) << (int)mode;
+        EXPECT_NE(std::string::npos, text.find("primvars:foo")) << (int)mode;
+    }
 }

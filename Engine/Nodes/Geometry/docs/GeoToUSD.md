@@ -65,6 +65,20 @@ USDToGeo also lists every prim it read in the detail attribute `usdreadprims`; G
 
 The deactivation is an `over` that holds nothing else. It applies only in Edit Source Prims mode, and not while **Group** is set, since a group leaves the rest of the geometry out of the conversion without removing it. `active` cannot vary over time, so a prim deleted on any frame of the range is deactivated on every frame. The node message lists the deactivated prims.
 
+## Blocking removed attributes
+
+USDToGeo also lists every attribute it read in the detail attribute `usdreadattributes`, each as the USD property and the attribute it became (`normals N`, `primvars:st uv`); GeoMerge joins the lists of its inputs. **Block Removed Attributes** (on) blocks each listed property whose attribute the geometry no longer has on any class, on every prim geometry goes back to that authors the property itself. Deleting `N` with GeoAttribDelete then deletes the normals from the scene, instead of letting the prim's own normals show through. Without it, a deleted attribute is simply not written, and the scene keeps its value.
+
+- The block is a default value block of the property's own type. It hides the value and every time sample of the layers below; the source file is untouched.
+- An indexed primvar has its `:indices` blocked too.
+- An attribute moved to another class, or made again (by GeoNormals, say), still exists by name and is not blocked.
+- A renamed attribute is a removal: the old property is blocked and the new name written.
+- An attribute **Attributes** leaves out is never blocked, whether or not it still exists.
+- A primvar the prim inherits from an ancestor, without authoring it, is not blocked.
+- Attributes USDToGeo did not read, because **Import Primvars** or **Import Attributes** left them out, are not listed and never blocked. Neither is geometry with no list, such as a cache written before the list existed.
+
+Blocking applies only in Edit Source Prims mode with a Scene input: without one, GeoToUSD cannot tell which prims author the attribute, so it blocks nothing. Groups and face subsets are not blocked.
+
 ## Without a Scene input
 
 With no Scene input in Edit Source Prims mode, geometry read from USD is an `over` of its `usdsourcepath`, in that prim's own space, and the prims above it are plain `over`s: the prims the geometry records reading from (its `usdsourcepath` and `usdrootpath` prims, the `usdreadprims` list, packed USD paths) and their ancestors. Prims it does not record are defined with **Parent Primitive Type**, so new geometry on new paths still shows once composed.

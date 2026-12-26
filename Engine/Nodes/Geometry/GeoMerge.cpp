@@ -701,13 +701,16 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
 
     const GeoForEachBench::ScopedTimer finishTimer(GeoForEachBench::eCounterMergeFinish);
 
-    // Detail values come from one input, but the prims read are those every input read.
-    GeoAttribute* readPrims = builder.attributeForWriting(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
-    if (readPrims && (readPrims->storage() == eGeoStorageString) && readPrims->isArray()) {
+    // Detail values come from one input, but the prims and attributes read are those every input read.
+    for (const char* listName : { kGeoUsdReadPrimsAttr, kGeoUsdReadAttributesAttr }) {
+        GeoAttribute* readList = builder.attributeForWriting(eGeoAttribClassDetail, listName);
+        if (!readList || (readList->storage() != eGeoStorageString) || !readList->isArray()) {
+            continue;
+        }
         std::vector<std::string> all;
         std::set<std::string> seen;
         for (const GeoDetail* in : details) {
-            const GeoAttribute* listed = in->findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+            const GeoAttribute* listed = in->findAttribute(eGeoAttribClassDetail, listName);
             if (!listed || (listed->storage() != eGeoStorageString) || !listed->isArray()) {
                 continue;
             }
@@ -719,7 +722,7 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
                 }
             }
         }
-        readPrims->setStringArray(0, std::span<const std::string>(all.data(), all.size()));
+        readList->setStringArray(0, std::span<const std::string>(all.data(), all.size()));
     }
 
     return builder.finish();

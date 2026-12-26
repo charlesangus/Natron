@@ -34,6 +34,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -49,6 +50,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoAttribDelete.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -296,6 +298,164 @@ expectClose(const std::vector<PXR_NS::GfVec3d>& expected,
     for (std::size_t i = 0; i < expected.size(); ++i) {
         EXPECT_TRUE(PXR_NS::GfIsClose(expected[i], actual[i], 1e-5)) << i << ": expected " << expected[i] << ", actual " << actual[i];
     }
+}
+
+// /World/A authors normals with time samples below their default, an indexed st, foo and a
+// custom weight; /World/B authors foo only; both inherit shade from /World.
+const char* const kBlockScene = "#usda 1.0\n"
+                                "(\n"
+                                "    metersPerUnit = 0.01\n"
+                                "    upAxis = \"Y\"\n"
+                                ")\n"
+                                "\n"
+                                "def Xform \"World\"\n"
+                                "{\n"
+                                "    float primvars:shade = 2 (\n"
+                                "        interpolation = \"constant\"\n"
+                                "    )\n"
+                                "\n"
+                                "    def Mesh \"A\"\n"
+                                "    {\n"
+                                "        int[] faceVertexCounts = [4]\n"
+                                "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                "        normal3f[] normals = [(0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1)] (\n"
+                                "            interpolation = \"vertex\"\n"
+                                "        )\n"
+                                "        normal3f[] normals.timeSamples = {\n"
+                                "            1: [(0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1)],\n"
+                                "            2: [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)],\n"
+                                "        }\n"
+                                "        texCoord2f[] primvars:st = [(0, 0), (1, 1)] (\n"
+                                "            interpolation = \"faceVarying\"\n"
+                                "        )\n"
+                                "        int[] primvars:st:indices = [0, 1, 1, 0]\n"
+                                "        float[] primvars:foo = [1, 2, 3, 4] (\n"
+                                "            interpolation = \"vertex\"\n"
+                                "        )\n"
+                                "        custom float[] weight = [0, 1, 2, 3]\n"
+                                "    }\n"
+                                "\n"
+                                "    def Mesh \"B\"\n"
+                                "    {\n"
+                                "        int[] faceVertexCounts = [4]\n"
+                                "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                "        float[] primvars:foo = [1, 2, 3, 4] (\n"
+                                "            interpolation = \"vertex\"\n"
+                                "        )\n"
+                                "    }\n"
+                                "}\n";
+
+struct ReadAttribute {
+    GeoAttribClassEnum cls;
+    std::string name;
+    int tupleSize;
+};
+
+// One unit quad per path, each read from the prim at its path, holding @p attributes and listing
+// @p record as the attributes read (no list when empty).
+GeoDetailConstPtr
+readQuads(const std::vector<std::string>& paths,
+          const std::vector<std::string>& record,
+          const std::vector<ReadAttribute>& attributes)
+{
+    GeoDetailBuilder b;
+    std::vector<GeoOffset> primitives;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const GeoOffset first = b.appendPoints(4);
+        b.setPointPosition(first, 0., 0., 0.);
+        b.setPointPosition(first + 1, 1., 0., 0.);
+        b.setPointPosition(first + 2, 1., 1., 0.);
+        b.setPointPosition(first + 3, 0., 1., 0.);
+        const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+        primitives.push_back(b.appendPrimitive(eGeoPrimitivePolygon, corners));
+    }
+    for (const char* name : { "path", kGeoUsdSourcePathAttr }) {
+        GeoAttributeDesc desc;
+        desc.name = name;
+        desc.storage = eGeoStorageString;
+        GeoAttribute& attribute = b.addAttribute(eGeoAttribClassPrimitive, desc);
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            attribute.setString(std::size_t(primitives[i]), paths[i]);
+        }
+    }
+    for (const ReadAttribute& read : attributes) {
+        GeoAttributeDesc desc;
+        desc.name = read.name;
+        desc.tupleSize = read.tupleSize;
+        b.addAttribute(read.cls, desc);
+    }
+    if (!record.empty()) {
+        GeoAttributeDesc desc;
+        desc.name = kGeoUsdReadAttributesAttr;
+        desc.storage = eGeoStorageString;
+        desc.isArray = true;
+        b.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(record.data(), record.size()));
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A layer authored from a detail over kBlockScene, with that scene.
+struct AuthoredOverBlockScene {
+    PXR_NS::SdfLayerRefPtr scene;
+    PXR_NS::SdfLayerRefPtr geo;
+
+    // geo composed over the scene.
+    PXR_NS::UsdStageRefPtr composed() const
+    {
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        root->SetSubLayerPaths({ geo->GetIdentifier(), scene->GetIdentifier() });
+
+        return PXR_NS::UsdStage::Open(root);
+    }
+};
+
+AuthoredOverBlockScene
+authorOverBlockScene(const GeoDetailConstPtr& detail,
+                     GeoUsdConvertOptions options,
+                     bool withScene = true)
+{
+    AuthoredOverBlockScene out;
+    out.scene = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    EXPECT_TRUE(out.scene->ImportFromString(kBlockScene));
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(out.scene);
+    options.otherPrimitives = eGeoUsdOtherOverlay;
+    const GeoUsdDetailPaths paths = geoUsdDetailPaths(*detail, options);
+    options.placeAtSource = true;
+    if (withScene) {
+        std::vector<PXR_NS::SdfPath> transformOnly = paths.sourcePaths;
+        transformOnly.insert(transformOnly.end(), paths.readPrims.begin(), paths.readPrims.end());
+        options.inputScene = geoUsdCaptureInputScene(stage, PXR_NS::UsdTimeCode::Default(), paths.paths, transformOnly, paths.materialTargets, paths.siblingParents, paths.removedAttributes);
+    }
+    const GeoUsdConvert convert(detail, options);
+    out.geo = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    std::string error;
+    EXPECT_TRUE(convert.author(out.geo, PXR_NS::UsdTimeCode::Default(), &error)) << error;
+
+    return out;
+}
+
+// The attributes @p layer blocks by default.
+std::set<std::string>
+blockedAttributes(const PXR_NS::SdfLayerRefPtr& layer)
+{
+    std::set<std::string> out;
+    if (!layer) {
+        return out;
+    }
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (!path.IsPropertyPath()) {
+            return;
+        }
+        const PXR_NS::SdfAttributeSpecHandle attribute = layer->GetAttributeAtPath(path);
+        if (attribute && attribute->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>()) {
+            out.insert(path.GetString());
+        }
+    });
+
+    return out;
 }
 
 } // anonymous namespace
@@ -748,4 +908,163 @@ TEST_F(GeoToSceneOverridesTest, AFlattenedUnpackRoundTripKeepsNormalsAndVectors)
         SCOPED_TRACE("round-trip vectors");
         expectClose(asVec3d(vectors), asVec3d(newVectors));
     }
+}
+
+TEST_F(GeoToSceneOverridesTest, RemovedNormalsAndAnIndexedStAreBlockedWithTheirOwnTypes)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:foo foo", "primvars:st uv" }, { { eGeoAttribClassPoint, "foo", 1 } }), GeoUsdConvertOptions());
+    const std::set<std::string> expected = { "/World/A.normals", "/World/A.primvars:st", "/World/A.primvars:st:indices" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+    const PXR_NS::SdfAttributeSpecHandle normals = authored.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.normals"));
+    const PXR_NS::SdfAttributeSpecHandle st = authored.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.primvars:st"));
+    const PXR_NS::SdfAttributeSpecHandle indices = authored.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.primvars:st:indices"));
+    ASSERT_TRUE(normals && st && indices);
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Normal3fArray, normals->GetTypeName());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->TexCoord2fArray, st->GetTypeName());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->IntArray, indices->GetTypeName());
+}
+
+TEST_F(GeoToSceneOverridesTest, BlockedAttributesHaveNoValueOnTheComposedPrimAtAnyTime)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:foo foo", "primvars:st uv" }, { { eGeoAttribClassPoint, "foo", 1 } }), GeoUsdConvertOptions());
+    const PXR_NS::UsdStageRefPtr stage = authored.composed();
+    ASSERT_TRUE(stage);
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"));
+    ASSERT_TRUE(prim.IsValid());
+    const PXR_NS::UsdAttribute normals = PXR_NS::UsdGeomMesh(prim).GetNormalsAttr();
+    EXPECT_FALSE(normals.HasValue());
+    for (double time : { 1., 2. }) {
+        PXR_NS::VtVec3fArray value;
+        EXPECT_FALSE(normals.Get(&value, PXR_NS::UsdTimeCode(time))) << time;
+    }
+    const PXR_NS::UsdGeomPrimvar st = PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("st"));
+    EXPECT_FALSE(st.HasValue());
+    EXPECT_FALSE(prim.GetAttribute(PXR_NS::TfToken("primvars:st:indices")).HasValue());
+    EXPECT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("foo")).HasValue());
+}
+
+TEST_F(GeoToSceneOverridesTest, AnAttributeMovedToAnotherClassOrMadeAgainIsNotBlocked)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:st uv" }, { { eGeoAttribClassPrimitive, "N", 3 }, { eGeoAttribClassPoint, "uv", 2 } }), GeoUsdConvertOptions());
+    EXPECT_TRUE(blockedAttributes(authored.geo).empty());
+}
+
+TEST_F(GeoToSceneOverridesTest, ARenamedAttributeBlocksTheOldNameAndWritesTheNewOne)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "primvars:foo foo" }, { { eGeoAttribClassPoint, "bar", 1 } }), GeoUsdConvertOptions());
+    const std::set<std::string> expected = { "/World/A.primvars:foo" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+    const PXR_NS::SdfAttributeSpecHandle bar = authored.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.primvars:bar"));
+    ASSERT_TRUE(bar);
+    EXPECT_FALSE(bar->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>());
+}
+
+TEST_F(GeoToSceneOverridesTest, AnAttributeTheAttributesPatternExcludesIsNotBlocked)
+{
+    GeoUsdConvertOptions options;
+    options.attributes = "* ^foo";
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:foo foo" }, {}), options);
+    const std::set<std::string> expected = { "/World/A.normals" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+}
+
+TEST_F(GeoToSceneOverridesTest, OnlyAPrimThatAuthorsARemovedAttributeIsBlocked)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A", "/World/B" }, { "normals N" }, {}), GeoUsdConvertOptions());
+    const std::set<std::string> expected = { "/World/A.normals" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+}
+
+TEST_F(GeoToSceneOverridesTest, AMergedReadBlocksAPropertyOnlyWhenNoAttributeItWasReadIntoIsLeft)
+{
+    const AuthoredOverBlockScene kept = authorOverBlockScene(readQuads({ "/World/A", "/World/B" }, { "normals N", "primvars:st st", "primvars:st uv" }, { { eGeoAttribClassPoint, "st", 2 } }), GeoUsdConvertOptions());
+    const std::set<std::string> onlyNormals = { "/World/A.normals" };
+    EXPECT_EQ(onlyNormals, blockedAttributes(kept.geo));
+
+    const AuthoredOverBlockScene removed = authorOverBlockScene(readQuads({ "/World/A", "/World/B" }, { "primvars:foo foo", "primvars:st st", "primvars:st uv" }, {}), GeoUsdConvertOptions());
+    const std::set<std::string> both = { "/World/A.primvars:foo", "/World/A.primvars:st", "/World/A.primvars:st:indices", "/World/B.primvars:foo" };
+    EXPECT_EQ(both, blockedAttributes(removed.geo));
+}
+
+TEST_F(GeoToSceneOverridesTest, AnInheritedPrimvarIsNotBlockedOnAPrimThatDoesNotAuthorIt)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "primvars:shade shade" }, {}), GeoUsdConvertOptions());
+    EXPECT_TRUE(blockedAttributes(authored.geo).empty());
+    const PXR_NS::UsdStageRefPtr stage = authored.composed();
+    ASSERT_TRUE(stage);
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"));
+    EXPECT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(prim).FindPrimvarWithInheritance(PXR_NS::TfToken("shade")).HasValue());
+}
+
+TEST_F(GeoToSceneOverridesTest, GeometryWithNoReadAttributeRecordBlocksNothing)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, {}, {}), GeoUsdConvertOptions());
+    EXPECT_TRUE(blockedAttributes(authored.geo).empty());
+}
+
+TEST_F(GeoToSceneOverridesTest, CreatePrimsModeAndNoSceneInputBlockNothing)
+{
+    const GeoDetailConstPtr detail = readQuads({ "/World/A" }, { "normals N", "primvars:st uv" }, {});
+    GeoUsdConvertOptions create;
+    create.mode = eGeoUsdModeCreatePrims;
+    EXPECT_TRUE(blockedAttributes(authorOverBlockScene(detail, create).geo).empty());
+    EXPECT_TRUE(blockedAttributes(authorOverBlockScene(detail, GeoUsdConvertOptions(), false).geo).empty());
+}
+
+TEST_F(GeoToSceneOverridesTest, BlockRemovedAttributesOffAuthorsAsWithoutARecord)
+{
+    GeoUsdConvertOptions off;
+    off.blockRemovedAttributes = false;
+    const AuthoredOverBlockScene withRecord = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:st uv" }, {}), off);
+    const AuthoredOverBlockScene withoutRecord = authorOverBlockScene(readQuads({ "/World/A" }, {}, {}), GeoUsdConvertOptions());
+    EXPECT_TRUE(blockedAttributes(withRecord.geo).empty());
+    std::string withText;
+    std::string withoutText;
+    ASSERT_TRUE(withRecord.geo->ExportToString(&withText));
+    ASSERT_TRUE(withoutRecord.geo->ExportToString(&withoutText));
+    EXPECT_EQ(withoutText, withText);
+}
+
+TEST_F(GeoToSceneOverridesTest, DeletingReadNormalsBlocksThemUnlessBlockRemovedAttributesIsOff)
+{
+    build("/World/N", true);
+    const NodePtr remove = make(PLUGINID_NATRON_GEOATTRIBDELETE);
+    ASSERT_TRUE(remove != nullptr);
+    KnobString* pointAttributes = knob<KnobString>(remove, kGeoAttribDeleteParamPointAttributes);
+    ASSERT_TRUE(pointAttributes != NULL);
+    pointAttributes->setValue(std::string("N"));
+    disconnectNodes(_transform, _toUSD, true);
+    connectNodes(_transform, remove, 0, true);
+    connectNodes(remove, _toUSD, kGeoToUSDInputGeometry, true);
+
+    {
+        const ScenePayload result = evaluate(_toUSD);
+        const std::set<std::string> expected = { "/World/N.normals" };
+        EXPECT_EQ(expected, blockedAttributes(geometryLayer(result)));
+        SceneQueryPool::Lease lease;
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+        ASSERT_TRUE(after);
+        EXPECT_FALSE(PXR_NS::UsdGeomMesh(after->GetPrimAtPath(PXR_NS::SdfPath("/World/N"))).GetNormalsAttr().HasValue());
+    }
+
+    KnobBool* block = knob<KnobBool>(_toUSD, kGeoToUSDParamBlockRemovedAttributes);
+    ASSERT_TRUE(block != NULL);
+    block->setValue(false);
+    {
+        const ScenePayload result = evaluate(_toUSD);
+        EXPECT_TRUE(blockedAttributes(geometryLayer(result)).empty());
+        SceneQueryPool::Lease lease;
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+        ASSERT_TRUE(after);
+        EXPECT_TRUE(PXR_NS::UsdGeomMesh(after->GetPrimAtPath(PXR_NS::SdfPath("/World/N"))).GetNormalsAttr().HasValue());
+    }
+}
+
+TEST_F(GeoToSceneOverridesTest, AnUneditedAttributeRoundTripBlocksNothing)
+{
+    build("/World/N", true);
+    const ScenePayload result = evaluate(_toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(geo);
+    EXPECT_TRUE(blockedAttributes(geo).empty());
 }

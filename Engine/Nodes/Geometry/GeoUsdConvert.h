@@ -239,6 +239,16 @@ struct GeoUsdInputPrim {
     std::vector<MaterialSubset> materialSubsets;
     // A volume's OpenVDB field relationships, namespace stripped, and the field prims they target.
     std::vector<std::pair<PXR_NS::TfToken, PXR_NS::SdfPath>> fields;
+    // Of the properties geoUsdCaptureInputScene() was asked to capture for blocking, those the
+    // prim authors a value for itself, with how they are declared.
+    struct BlockableProperty {
+        PXR_NS::SdfValueTypeName typeName;
+        PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
+        bool custom = false;
+        // Whether the prim authors <property>:indices, at any time.
+        bool indexed = false;
+    };
+    std::unordered_map<PXR_NS::TfToken, BlockableProperty, PXR_NS::TfToken::HashFunctor> blockable;
     U64 hash = 0;
 };
 
@@ -318,6 +328,11 @@ struct GeoUsdConvertOptions {
     // still comes back to are deactivated: those the input holds, or with placeAtSource and no
     // input scene, all of them.
     bool deactivateRemovedPrimitives = true;
+    // With mode eGeoUsdModeEditSourcePrims and an input scene, the attributes
+    // kGeoUsdReadAttributesAttr lists that no class of the detail holds any more, and that
+    // `attributes` matches, are blocked on each prim geometry goes back to that authors them:
+    // a primvar's indices too.
+    bool blockRemovedAttributes = true;
     // Meshes get the catmullClark subdivision scheme instead of none. With subdivisionGroup set,
     // only polygons in a primitive group it matches (a geoNameMatchesPattern() pattern) do, and
     // the others become a sibling mesh. A mesh the input scene already gives another subdivision
@@ -392,6 +407,8 @@ struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> siblingParents;
     // The prims kGeoUsdReadPrimsAttr lists that paths does not, when removed prims are deactivated.
     std::vector<PXR_NS::SdfPath> readPrims;
+    // The USD properties of the removed attributes options.blockRemovedAttributes blocks, sorted.
+    std::vector<PXR_NS::TfToken> removedAttributes;
 };
 GeoUsdDetailPaths geoUsdDetailPaths(const GeoDetail& detail,
                                     const GeoUsdConvertOptions& options);
@@ -418,14 +435,17 @@ PXR_NS::SdfPath geoUsdPlacedPath(const PXR_NS::SdfPath& requested,
 /**
  * @brief Captures @p stage at @p paths and all their ancestors at @p time. Values are read for
  * @p paths only, minus @p transformOnly. The prims of @p materialTargets that exist are captured
- * with what they resolve to as a binding, and the children's names of @p siblingParents.
+ * with what they resolve to as a binding, and the children's names of @p siblingParents. Of
+ * @p blockable (GeoUsdDetailPaths::removedAttributes), the properties each prim of @p paths
+ * authors a value for are captured as GeoUsdInputPrim::blockable.
  **/
 GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& stage,
                                                  PXR_NS::UsdTimeCode time,
                                                  const std::vector<PXR_NS::SdfPath>& paths,
                                                  const std::vector<PXR_NS::SdfPath>& transformOnly,
                                                  const std::vector<PXR_NS::SdfPath>& materialTargets = std::vector<PXR_NS::SdfPath>(),
-                                                 const std::vector<PXR_NS::SdfPath>& siblingParents = std::vector<PXR_NS::SdfPath>());
+                                                 const std::vector<PXR_NS::SdfPath>& siblingParents = std::vector<PXR_NS::SdfPath>(),
+                                                 const std::vector<PXR_NS::TfToken>& blockable = std::vector<PXR_NS::TfToken>());
 
 /**
  * @brief The translation between a GeoDetail and USD scene description.
@@ -466,7 +486,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * (options.deactivateRemovedPrimitives); both when the input holds the prim, or whatever the prim
  * without an input scene, the result then being meant to compose over the scene the geometry was
  * read from. In eGeoUsdModeCreatePrims without an input scene, such a partition is defined and
- * carries its source's world transform as one matrix op.
+ * carries its source's world transform as one matrix op. Such an over of a prim the input holds
+ * also blocks the attributes read from it that are gone (options.blockRemovedAttributes).
  *
  * Meshes, curves and points are defs, or overs by options.otherPrimitives; intermediate prims
  * are defs of options.parentPrimitiveType where the input lacks them, typeless defs where it holds
@@ -505,8 +526,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * pscale is a radius and widths a diameter, so widths are twice pscale, and halved when read
  * back), the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
  * `path`, `name`, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr,
- * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdReadPrimsAttr and the packed intrinsics
- * are not exported. Primitive groups matching options.subsetGroups
+ * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdReadPrimsAttr, kGeoUsdReadAttributesAttr
+ * and the packed intrinsics are not exported. Primitive groups matching options.subsetGroups
  * become UsdGeomSubsets on meshes and bool uniform primvars on curves; point groups become bool
  * vertex primvars; vertex and edge groups are dropped with a warning, as are array attributes.
  *
@@ -777,6 +798,8 @@ private:
     void authorPrimState(Partition& partition,
                          std::size_t index);
     void trimInputOverrides(Partition& partition);
+    // Blocks the removed attributes the input's prim authors, on a partition that edits its source.
+    void planRemovedAttributeBlocks(Partition& partition);
     void addPartitionSpecs(std::size_t index);
     void addViewportLod(const PXR_NS::SdfPath& primPath,
                         const std::string& lod,
@@ -833,6 +856,8 @@ private:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
     std::vector<PXR_NS::SdfPath> _deactivated;
     std::set<PXR_NS::SdfPath> _recordedPrims;
+    // The USD properties of the attributes options.blockRemovedAttributes blocks.
+    std::vector<PXR_NS::TfToken> _removedAttributes;
     std::vector<std::string> _volumeNotes;
     std::vector<std::string> _volumeWriteFailures;
     std::vector<std::unique_ptr<Partition>> _partitions;
@@ -991,6 +1016,8 @@ struct GeoUsdReadClass {
     GeoAttribClassEnum cls = eGeoAttribClassDetail;
     // Read from a points prim, which has neither vertices nor primitives.
     bool points = false;
+    // The USD properties read into the attribute ("normals", "primvars:st").
+    std::set<std::string> properties;
 };
 
 /**
@@ -1014,6 +1041,13 @@ std::optional<std::map<std::string, GeoUsdReadClass>> geoUsdReadClasses(const PX
  **/
 std::map<std::string, GeoAttribClassEnum> geoUsdCombineReadClasses(const std::vector<std::map<std::string, GeoUsdReadClass>>& perPrim,
                                                                    const GeoUsdReadOptions& options);
+
+/**
+ * @brief The kGeoUsdReadAttributesAttr entries of what geoUsdReadClasses() found on @p perPrim:
+ * one "<property> <attribute>" per USD property and the attribute it is read into, sorted and
+ * without repeats.
+ **/
+std::vector<std::string> geoUsdReadAttributeRecord(const std::vector<std::map<std::string, GeoUsdReadClass>>& perPrim);
 
 /** @brief The geometry attribute name a primvar is read under: st may become uv, displayColor becomes Cd. */
 std::string geoUsdPrimvarAttributeName(const std::string& usdName,

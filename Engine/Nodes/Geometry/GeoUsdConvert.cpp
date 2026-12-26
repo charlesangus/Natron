@@ -1403,6 +1403,55 @@ recordedScenePrims(const GeoDetail& d,
     return out;
 }
 
+// The USD properties listed in kGeoUsdReadAttributesAttr that options blocks: those whose
+// attributes no class of the detail still holds and that options.attributes matches. Sorted.
+std::vector<TfToken>
+removedReadAttributes(const GeoDetail& d,
+                      const GeoUsdConvertOptions& options)
+{
+    std::vector<TfToken> out;
+    if ((options.mode != eGeoUsdModeEditSourcePrims) || !options.blockRemovedAttributes) {
+        return out;
+    }
+    const GeoAttribute* read = d.findAttribute(eGeoAttribClassDetail, kGeoUsdReadAttributesAttr);
+    if (!read || (read->storage() != eGeoStorageString) || !read->isArray() || (d.elementOffsetSize(eGeoAttribClassDetail) == 0)) {
+        return out;
+    }
+    std::vector<std::string> entries;
+    read->getStringArray(0, entries);
+    // A property two reads took into different attributes stays while either attribute does.
+    std::map<std::string, bool> removed;
+    for (const std::string& entry : entries) {
+        const std::size_t space = entry.find(' ');
+        if ((space == std::string::npos) || (space == 0) || (space + 1 == entry.size())) {
+            continue;
+        }
+        const std::string property = entry.substr(0, space);
+        const std::string name = entry.substr(space + 1);
+        if (!SdfPath::IsValidNamespacedIdentifier(property)) {
+            continue;
+        }
+        bool held = false;
+        for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail }) {
+            held = held || (d.findAttribute(cls, name) != nullptr);
+        }
+        const bool blocks = !held && geoNameMatchesPattern(options.attributes, name);
+        const auto it = removed.find(property);
+        if (it == removed.end()) {
+            removed.emplace(property, blocks);
+        } else {
+            it->second = it->second && blocks;
+        }
+    }
+    for (const auto& [property, blocks] : removed) {
+        if (blocks) {
+            out.emplace_back(property);
+        }
+    }
+
+    return out;
+}
+
 // Whether two transforms differ by no more than rounding.
 bool
 sameTransform(const GfMatrix4d& a,
@@ -2001,6 +2050,9 @@ GeoUsdConvert::build(bool nested)
 {
     const Tokens& tk = tokens();
 
+    if (!nested && _options.inputScene) {
+        _removedAttributes = removedReadAttributes(*_detail, _options);
+    }
     std::vector<std::string> readPrims;
     if (!nested && (_options.mode == eGeoUsdModeEditSourcePrims) && _options.deactivateRemovedPrimitives) {
         const GeoAttribute* read = _detail->findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
@@ -2549,6 +2601,7 @@ GeoUsdConvert::build(bool nested)
         planProperties(p);
         planAttributeSubsets(p);
         trimInputOverrides(p);
+        planRemovedAttributeBlocks(p);
         planMaterials(p);
         planPrimState(p);
         if (!geoNameMatchesPattern(_options.attributes, GeoDetail::kPositionName)) {
@@ -3235,7 +3288,7 @@ GeoUsdConvert::planProperties(Partition& p)
             if (cls == eGeoAttribClassPrimitive && (isPathAttributeName(_options.pathAttributes, name) || isPackedIntrinsic(name) || (isBezierKind(p.kind) && (name == kGeoBezierOrderAttr || name == kGeoBezierClosedAttr)))) {
                 continue;
             }
-            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdSourcePathAttr || name == kGeoUsdRootPathAttr || name == kGeoUsdRootXformAttr)) || (cls == eGeoAttribClassDetail && name == kGeoUsdReadPrimsAttr)) {
+            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdSourcePathAttr || name == kGeoUsdRootPathAttr || name == kGeoUsdRootXformAttr)) || (cls == eGeoAttribClassDetail && (name == kGeoUsdReadPrimsAttr || name == kGeoUsdReadAttributesAttr))) {
                 continue;
             }
             // Records of where geometry was read from and of the prim's state, which a primvar
@@ -4178,6 +4231,42 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
     p.values = values;
 }
 
+void
+GeoUsdConvert::planRemovedAttributeBlocks(Partition& p)
+{
+    if (_removedAttributes.empty() || !p.editsSource || !p.onInput) {
+        return;
+    }
+    const GeoUsdInputPrim* input = inputPrim(p.path);
+    if (!input) {
+        return;
+    }
+    const auto planned = [&](const TfToken& name) {
+        return std::any_of(p.properties.begin(), p.properties.end(), [&](const PropertyPlan& plan) { return plan.name == name; });
+    };
+    const auto block = [&](const TfToken& name, const SdfValueTypeName& typeName, SdfVariability variability, bool custom) {
+        PropertyPlan plan;
+        plan.name = name;
+        plan.typeName = typeName;
+        plan.variability = variability;
+        plan.custom = custom;
+        plan.source = eGeoUsdSourceStatic;
+        plan.staticDefault = VtValue(SdfValueBlock());
+        p.properties.push_back(std::move(plan));
+    };
+    for (const TfToken& property : _removedAttributes) {
+        const auto it = input->blockable.find(property);
+        if ((it == input->blockable.end()) || planned(property)) {
+            continue;
+        }
+        block(property, it->second.typeName, it->second.variability, it->second.custom);
+        const TfToken indices(property.GetString() + ":indices");
+        if (it->second.indexed && !planned(indices)) {
+            block(indices, SdfValueTypeNames->IntArray, SdfVariabilityVarying, false);
+        }
+    }
+}
+
 const GeoUsdInputPrim*
 GeoUsdConvert::inputPrim(const SdfPath& path) const
 {
@@ -4798,6 +4887,10 @@ GeoUsdConvert::structureSignature(const Partition& p) const
     }
     if (const GeoUsdInputPrim* input = inputPrim(p.path)) {
         h.append(input->hash);
+    }
+    h.append(U64(_options.blockRemovedAttributes));
+    for (const TfToken& removed : _removedAttributes) {
+        h.append(U64(TfToken::HashFunctor()(removed)));
     }
     if (p.kind == eGeoUsdPrimOverride) {
         hashMatrix(h, overrideParent(p));
@@ -7238,18 +7331,19 @@ geoUsdReadClasses(const UsdPrim& prim,
     const bool isPoints = prim.IsA<UsdGeomPoints>();
     std::map<std::string, GeoUsdReadClass> classes;
     // A name read both as a constant and with an interpolation is placed by the latter.
-    const auto add = [&](const std::string& name, GeoAttribClassEnum cls) {
+    const auto add = [&](const std::string& name, GeoAttribClassEnum cls, const std::string& property) {
         GeoUsdReadClass& entry = classes[name];
         if (entry.cls == eGeoAttribClassDetail) {
             entry.cls = cls;
         }
         entry.points = isPoints;
+        entry.properties.insert(property);
     };
-    const auto addInterpolated = [&](const std::string& name, const TfToken& interpolation) {
+    const auto addInterpolated = [&](const std::string& name, const TfToken& interpolation, const std::string& property) {
         if (interpolation == UsdGeomTokens->constant) {
-            add(name, eGeoAttribClassDetail);
+            add(name, eGeoAttribClassDetail, property);
         } else if (const std::optional<GeoAttribClassEnum> cls = interpolationClass(interpolation, prim)) {
-            add(name, *cls);
+            add(name, *cls, property);
         }
     };
     const UsdGeomPrimvarsAPI primvars(prim);
@@ -7259,7 +7353,7 @@ geoUsdReadClasses(const UsdPrim& prim,
         if (!pv.HasValue() || (pv.GetTypeName().GetScalarType() == SdfValueTypeNames->Bool) || !geoNameMatchesPattern(options.importPrimvars, usdName)) {
             continue;
         }
-        addInterpolated(geoUsdPrimvarAttributeName(usdName, options), pv.GetInterpolation());
+        addInterpolated(geoUsdPrimvarAttributeName(usdName, options), pv.GetInterpolation(), pv.GetName().GetString());
     }
     if (!options.importAttributes.empty()) {
         const ReadElementCounts counts = elementCountsOf(topology);
@@ -7270,21 +7364,42 @@ geoUsdReadClasses(const UsdPrim& prim,
             }
             VtValue value;
             if (attribute.Get(&value, time)) {
-                add(name, customAttributeClass(value, counts));
+                add(name, customAttributeClass(value, counts), name);
             }
         }
     }
     const UsdGeomPointBased pointBased(prim);
     if (pointBased.GetNormalsAttr().HasAuthoredValue()) {
-        addInterpolated("N", pointBased.GetNormalsInterpolation());
+        addInterpolated("N", pointBased.GetNormalsInterpolation(), UsdGeomTokens->normals.GetString());
     }
     if (prim.IsA<UsdGeomBasisCurves>() && UsdGeomCurves(prim).GetWidthsAttr().HasAuthoredValue()) {
-        addInterpolated("pscale", UsdGeomCurves(prim).GetWidthsInterpolation());
+        addInterpolated("pscale", UsdGeomCurves(prim).GetWidthsInterpolation(), UsdGeomTokens->widths.GetString());
     } else if (isPoints && UsdGeomPoints(prim).GetWidthsAttr().HasAuthoredValue()) {
-        addInterpolated("pscale", UsdGeomPoints(prim).GetWidthsInterpolation());
+        addInterpolated("pscale", UsdGeomPoints(prim).GetWidthsInterpolation(), UsdGeomTokens->widths.GetString());
+    }
+    if (pointBased.GetVelocitiesAttr().HasAuthoredValue()) {
+        add("v", eGeoAttribClassPoint, UsdGeomTokens->velocities.GetString());
+    }
+    if (pointBased.GetAccelerationsAttr().HasAuthoredValue()) {
+        add("accel", eGeoAttribClassPoint, UsdGeomTokens->accelerations.GetString());
     }
 
     return classes;
+}
+
+std::vector<std::string>
+geoUsdReadAttributeRecord(const std::vector<std::map<std::string, GeoUsdReadClass>>& perPrim)
+{
+    std::set<std::string> entries;
+    for (const auto& classes : perPrim) {
+        for (const auto& [name, entry] : classes) {
+            for (const std::string& property : entry.properties) {
+                entries.insert(property + " " + name);
+            }
+        }
+    }
+
+    return std::vector<std::string>(entries.begin(), entries.end());
 }
 
 std::map<std::string, GeoAttribClassEnum>
@@ -7804,6 +7919,7 @@ geoUsdDetailPaths(const GeoDetail& d,
         out.siblingParents.assign(parents.begin(), parents.end());
     }
 
+    out.removedAttributes = removedReadAttributes(d, options);
     if ((options.mode == eGeoUsdModeEditSourcePrims) && options.deactivateRemovedPrimitives) {
         const GeoAttribute* read = d.findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
         if (read && (read->storage() == eGeoStorageString) && read->isArray() && (d.elementOffsetSize(eGeoAttribClassDetail) > 0)) {
@@ -7870,7 +7986,8 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                         const std::vector<SdfPath>& paths,
                         const std::vector<SdfPath>& transformOnly,
                         const std::vector<SdfPath>& materialTargets,
-                        const std::vector<SdfPath>& siblingParents)
+                        const std::vector<SdfPath>& siblingParents,
+                        const std::vector<TfToken>& blockable)
 {
     auto scene = std::make_shared<GeoUsdInputScene>();
     if (!stage) {
@@ -7960,6 +8077,18 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 input.values[TfToken(primvar.GetAttr().GetName().GetString() + ":indices")] = VtValue(indices);
             }
         }
+        // An inherited primvar has no attribute on the prim, so it is never blocked here.
+        for (const TfToken& name : blockable) {
+            const UsdAttribute attribute = prim.GetAttribute(name);
+            if (attribute && attribute.HasAuthoredValue()) {
+                GeoUsdInputPrim::BlockableProperty& entry = input.blockable[name];
+                entry.typeName = attribute.GetTypeName();
+                entry.variability = attribute.GetVariability();
+                entry.custom = attribute.IsCustom();
+                const UsdAttribute indices = prim.GetAttribute(TfToken(name.GetString() + ":indices"));
+                entry.indexed = indices && indices.HasAuthoredValue();
+            }
+        }
         if (prim.IsA<UsdGeomGprim>()) {
             if (const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial()) {
                 input.primMaterial = bound.GetPath();
@@ -8039,6 +8168,17 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         for (const auto& [name, target] : input.fields) {
             h.append(U64(TfToken::HashFunctor()(name)));
             h.append(U64(SdfPath::Hash()(target)));
+        }
+        std::vector<TfToken> blockableNames;
+        for (const auto& entry : input.blockable) {
+            blockableNames.push_back(entry.first);
+        }
+        std::sort(blockableNames.begin(), blockableNames.end());
+        for (const TfToken& name : blockableNames) {
+            const GeoUsdInputPrim::BlockableProperty& entry = input.blockable.at(name);
+            h.append(U64(TfToken::HashFunctor()(name)));
+            h.append(U64(entry.typeName.GetHash()));
+            h.append(U64(entry.variability) | (U64(entry.custom) << 8) | (U64(entry.indexed) << 9));
         }
         h.computeHash();
         input.hash = h.value();

@@ -71,17 +71,18 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 void
-writeReadPrims(GeoDetailBuilder& builder,
-               const std::vector<std::string>& readPrims)
+writeReadList(GeoDetailBuilder& builder,
+              const char* name,
+              const std::vector<std::string>& entries)
 {
-    if (readPrims.empty()) {
+    if (entries.empty()) {
         return;
     }
     GeoAttributeDesc desc;
-    desc.name = kGeoUsdReadPrimsAttr;
+    desc.name = name;
     desc.storage = eGeoStorageString;
     desc.isArray = true;
-    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(readPrims.data(), readPrims.size()));
+    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(entries.data(), entries.size()));
 }
 
 bool
@@ -1400,7 +1401,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }
-            writeReadPrims(builder, readPrims);
+            writeReadList(builder, kGeoUsdReadPrimsAttr, readPrims);
 
             return eStatusOK;
         }
@@ -1475,7 +1476,24 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         }
         readOptions.rootXform = nullptr;
         readOptions.attributeClasses = nullptr;
-        writeReadPrims(builder, readPrims);
+        writeReadList(builder, kGeoUsdReadPrimsAttr, readPrims);
+        // A value of a type geometry cannot hold is skipped with a warning; listing it would block
+        // it on a round trip that never touched it.
+        std::vector<std::string> readAttributes;
+        {
+            const GeoDetail& read = builder.detail();
+            for (std::string& entry : geoUsdReadAttributeRecord(perPrimClasses)) {
+                const std::string name = entry.substr(entry.find(' ') + 1);
+                bool held = false;
+                for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail }) {
+                    held = held || (read.findAttribute(cls, name) != nullptr);
+                }
+                if (held) {
+                    readAttributes.push_back(std::move(entry));
+                }
+            }
+        }
+        writeReadList(builder, kGeoUsdReadAttributesAttr, readAttributes);
 
         return eStatusOK;
     },

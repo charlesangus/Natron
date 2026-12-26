@@ -22,11 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24T10:30:00Z — flake
-- refs: none
-- from: natron-executor-7
-- F45 - Stills Library gate (run 51517297327, 40425c74be): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (`reads >= 50` got 14 in 466 ms on the optimised build). The branch touches no Geo code; the test's writer holds the mutex across serve and sync, so the reader starves on an unfair `std::mutex`. Needs a fairer handoff in the test (from M720 - Level-Set Isosurface Display). `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` passed only on retry again. Recurred in M779 - USD Light Filters gate7 (run 51588712426: 1 and 21 reads of 50). Fixed in the test on the M873 - Solver Re-Solve On Node Delete lane (e7dda4a3d5), reaches main with F52.
-
 ### 2026-12-24T07:17:17-05:00 — info
 - refs: none
 - Flaky tests, all passed on the serial retry in PR CI for M1028 - ICC Engine (run 51540251591, debug, 7f3e5aa3ff), which touches no USD code: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed again (second run in one day, also in run 51516316964); USDTexturePaintPrepareTest timed out (BaseReadFromResidentTilesMatchesTheFile had failed at 19 s); USDTexturePaintTest timed out. For the current flakes milestone.

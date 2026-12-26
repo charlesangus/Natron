@@ -4204,3 +4204,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M736 - GeoUVEdit Select And Transform gate 3 (run 51674906489, ec43e60b34): `LiveTextureUdimTest` and `USDRenderMoonRayTest` each failed once in shard 2 and passed on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · change-request · refs M1064, F13** — from natron-executor-networked-1. New follow-up row M1064 - Sub-Pixel Traced Lens Kernel Placement: suggest Epic E24, Deps M294 (same kernel code) and, if its owner agrees, Feature F13 - ZDefocus Rework.
+- drained 2026-12-26 by /cat-plan: M1064 - Sub-Pixel Traced Lens Kernel Placement tagged E24 with Deps M294; left out of F13 - ZDefocus Rework so it does not hold that landing.

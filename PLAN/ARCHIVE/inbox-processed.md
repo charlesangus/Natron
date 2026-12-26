@@ -4100,3 +4100,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   - the Geometry Spreadsheet's minimum height is 176.
   All four are being fixed on the lane.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M871 - Panels Shrink To Their Pane is done.
+
+- type: test-failure
+  date: 2026-12-25
+  refs: F47
+  from: natron-executor-1
+  body: F47 - Geometry Pin Alignment gate 2 (run 51771670284, 44208ecf73, release, review fixes): Tests/gui/m741_geopin_camera.py failed "[solve] pin 0 is dragged" (132 passed, 1 failed, then the script stopped; 222 checks before the fixes). ctest 1708/0, m739 79/0 and m740 160/0 passed. Likely caused by the new rule that the tool is inactive off the GeoPin camera; being fixed on the Feature branch.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: F47 - Geometry Pin Alignment is landed.

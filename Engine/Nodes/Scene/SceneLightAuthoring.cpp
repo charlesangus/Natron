@@ -47,47 +47,13 @@ NATRON_NAMESPACE_ENTER
 namespace SceneLightAuthoring {
 namespace {
     /**
-     * @brief The light filters expression names; *skipped names the first prim that is no
-     * LightFilter and how many were left out. inputsHoldFilters: whether the Filter inputs give the
-     * light filters of their own, so that matching none here does not leave it without any.
-     **/
-    bool
-    resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
-                   const std::string& expression,
-                   bool inputsHoldFilters,
-                   std::vector<PXR_NS::SdfPath>* targets,
-                   std::string* skipped,
-                   std::string* errorMessage)
-    {
-        std::size_t skippedCount = 0;
-        std::string firstSkipped;
-        bool matchedOnStage = false;
-        if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
-            return false;
-        }
-        if (skippedCount > 0) {
-            *skipped = EffectInstance::tr("Filters matches %n prim(s) that are not light filters, starting with %1; the light leaves them out of its filters.", "", (int)skippedCount)
-                           .arg(QString::fromStdString(firstSkipped))
-                           .toStdString();
-        } else if (targets->empty() && matchedOnStage) {
-            *skipped = (inputsHoldFilters ? EffectInstance::tr("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")
-                                          : EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters."))
-                           .toStdString();
-        }
-
-        return true;
-    }
-
-    /**
-     * @brief Writes group, without its line breaks, as the light group of the light prim, under the
-     * shared input and each renderer's own; an empty group writes nothing.
+     * @brief Writes group as the light group of the light prim, under the shared input and each
+     * renderer's own; an empty group writes nothing.
      **/
     bool
     authorLightGroup(const PXR_NS::UsdPrim& prim,
-                     std::string group)
+                     const std::string& group)
     {
-        // USDRenderSettings keeps its ticked groups one a line, so it could never offer a group holding a break.
-        group.erase(std::remove_if(group.begin(), group.end(), [](char c) { return (c == '\n') || (c == '\r'); }), group.end());
         if (group.empty()) {
             return true;
         }
@@ -156,6 +122,51 @@ resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
     return true;
 }
 
+std::string
+getLightGroup(const SceneLightKnobs& knobs)
+{
+    KnobStringPtr lightGroup = knobs.lightGroup.lock();
+    std::string group = lightGroup ? lightGroup->getValue() : std::string();
+
+    // USDRenderSettings keeps its ticked groups one a line, so it could never offer a group holding a break.
+    group.erase(std::remove_if(group.begin(), group.end(), [](char c) { return (c == '\n') || (c == '\r'); }), group.end());
+
+    return group;
+}
+
+bool
+resolveLightFilters(const SceneLightKnobs& knobs,
+                    const PXR_NS::UsdStageRefPtr& stage,
+                    bool inputsHoldFilters,
+                    std::vector<PXR_NS::SdfPath>* filters,
+                    std::string* warning,
+                    std::string* errorMessage)
+{
+    warning->clear();
+
+    std::size_t skippedCount = 0;
+    std::string firstSkipped;
+    bool matchedOnStage = false;
+    if (!resolveRelTargets(stage, knobs.filters.getExpression(), [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, filters, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
+        return false;
+    }
+    if (skippedCount > 0) {
+        *warning = EffectInstance::tr("Filters matches %n prim(s) that are not light filters, starting with %1; the light leaves them out of its filters.", "", (int)skippedCount)
+                       .arg(QString::fromStdString(firstSkipped))
+                       .toStdString();
+    } else if (filters->empty() && matchedOnStage) {
+        if (knobs.kind == SceneLightKnobs::eKindGeometry) {
+            *warning = EffectInstance::tr("Filters matches no light filter on the input stage, so the lights have no filters.").toStdString();
+        } else {
+            *warning = (inputsHoldFilters ? EffectInstance::tr("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")
+                                          : EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters."))
+                           .toStdString();
+        }
+    }
+
+    return true;
+}
+
 bool
 authorLightInputs(const SceneLightKnobs& knobs,
                   const PXR_NS::UsdPrim& prim,
@@ -166,8 +177,31 @@ authorLightInputs(const SceneLightKnobs& knobs,
                   std::string* warning,
                   std::string* errorMessage)
 {
-    warning->clear();
+    std::vector<PXR_NS::SdfPath> filters;
+    std::string filterError;
+    if (!resolveLightFilters(knobs, filterStage, !extraFilters.empty(), &filters, warning, &filterError)) {
+        *errorMessage = EffectInstance::tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
 
+        return false;
+    }
+    for (const std::string& extraFilter : extraFilters) {
+        const PXR_NS::SdfPath filter(extraFilter);
+        if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
+            filters.push_back(filter);
+        }
+    }
+
+    return authorLightInputs(knobs, prim, edit, filters, shapeable, errorMessage);
+}
+
+bool
+authorLightInputs(const SceneLightKnobs& knobs,
+                  const PXR_NS::UsdPrim& prim,
+                  const SceneLayerEdit& edit,
+                  const std::vector<PXR_NS::SdfPath>& filters,
+                  bool shapeable,
+                  std::string* errorMessage)
+{
     KnobColorPtr color = knobs.color.lock();
     KnobDoublePtr intensity = knobs.intensity.lock();
     KnobDoublePtr exposure = knobs.exposure.lock();
@@ -197,7 +231,7 @@ authorLightInputs(const SceneLightKnobs& knobs,
 
     using SceneNodeAuthoring::authorValue;
     using SceneNodeAuthoring::isAnimated;
-    bool authored = authorLightGroup(prim, lightGroup->getValue());
+    bool authored = authorLightGroup(prim, getLightGroup(knobs));
 
     const PXR_NS::UsdLuxLightAPI light(prim);
     authored = authored
@@ -213,22 +247,7 @@ authorLightInputs(const SceneLightKnobs& knobs,
         authored = authorValue(light.CreateColorTemperatureAttr(), edit, isAnimated(colorTemperature), floatAt(colorTemperature));
     }
 
-    if (authored) {
-        std::vector<PXR_NS::SdfPath> filters;
-        std::string filterError;
-        if (!resolveFilters(filterStage, knobs.filters.getExpression(), !extraFilters.empty(), &filters, warning, &filterError)) {
-            *errorMessage = EffectInstance::tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
-
-            return false;
-        }
-        for (const std::string& extraFilter : extraFilters) {
-            const PXR_NS::SdfPath filter(extraFilter);
-            if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
-                filters.push_back(filter);
-            }
-        }
-        authored = filters.empty() || light.CreateFiltersRel().SetTargets(filters);
-    }
+    authored = authored && (filters.empty() || light.CreateFiltersRel().SetTargets(filters));
 
     if (authored && shapeable && enableShaping->getValue()) {
         const PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(prim);

@@ -123,18 +123,23 @@ SceneLightKnobs::createInputs(KnobHolder* holder,
         ? EffectInstance::tr("Divides the light's power by its area (for a distant light, its angular size), so resizing it keeps its "
                              "brightness and Intensity alone sets it (inputs:normalize). Off, the power grows with the area: a "
                              "distant light of the default 0.53 degrees then gives about 7e-5 of its Intensity.")
-        : EffectInstance::tr("Divides the light's power by the size of the surface or volume that emits it, so resizing the geometry "
-                             "keeps its brightness and Intensity alone sets it (inputs:normalize). Off, the power grows with the "
-                             "size of the surface or volume.");
+        : EffectInstance::tr("Divides the light's power by the size of the geometry that emits it, a mesh's surface area or a "
+                             "volume's extent, so scaling or reshaping the geometry keeps its brightness and Intensity alone sets "
+                             "it (inputs:normalize). Off, a larger mesh or volume emits more light.");
     KnobBoolPtr normalizeKnob = makeBoolKnob(holder, EffectInstance::tr("Normalize"), kUSDLightParamNormalize, normalizeToolTip, true);
     page->addKnob(normalizeKnob);
     normalize = normalizeKnob;
 
     KnobStringPtr lightGroupKnob = AppManager::createKnob<KnobString>(holder, EffectInstance::tr("Light Group"));
     lightGroupKnob->setName(kUSDLightParamLightGroup);
-    lightGroupKnob->setHintToolTip(EffectInstance::tr("The light group the light belongs to. Renderers that split lighting by group render this "
-                                                      "light's contribution into the group's own AOV, which USDRenderSettings lists for every group "
-                                                      "on its input stage. Line breaks are dropped. Empty, the light is in no group and nothing is authored."));
+    const QString lightGroupToolTip = EffectInstance::tr("The light group the light belongs to. Renderers that split lighting by group render this "
+                                                         "light's contribution into the group's own AOV, which USDRenderSettings lists for every group "
+                                                         "on its input stage. Line breaks are dropped. Empty, the light is in no group and nothing is authored.");
+    lightGroupKnob->setHintToolTip((kind == eKindLight)
+                                       ? lightGroupToolTip
+                                       : lightGroupToolTip + QLatin1Char(' ')
+                                           + EffectInstance::tr("Each mesh or volume also gets the group as its primvars:cycles:lightgroup "
+                                                                "primvar, from which Cycles groups the light of emissive geometry."));
     lightGroupKnob->setAnimationEnabled(false);
     page->addKnob(lightGroupKnob);
     lightGroup = lightGroupKnob;
@@ -192,17 +197,24 @@ void
 SceneLightKnobs::createShapingAndShadow(KnobHolder* holder,
                                         const KnobPagePtr& page)
 {
-    page->addKnob(filters.createDetached(holder, kUSDLightParamFilters, EffectInstance::tr("Filters"),
-                                         EffectInstance::tr("The light filters that modify this light (the light:filters relationship). "
-                                                            "Plain paths are authored as given, for filters other nodes author; a "
-                                                            "pattern is matched against this node's own light. A match that is not a "
-                                                            "light filter is left out, with a warning. The filters connected to the "
-                                                            "Filter inputs follow these, each listed once.")));
+    const QString filtersToolTip = (kind == eKindLight)
+        ? EffectInstance::tr("The light filters that modify this light (the light:filters relationship). "
+                             "Plain paths are authored as given, for filters other nodes author; a "
+                             "pattern is matched against this node's own light. A match that is not a "
+                             "light filter is left out, with a warning. The filters connected to the "
+                             "Filter inputs follow these, each listed once.")
+        : EffectInstance::tr("The light filters that modify the light of each matched mesh or volume (the light:filters "
+                             "relationship). Plain paths are authored as given, for filters other nodes author; a pattern "
+                             "is matched against the input stage. A match that is not a light filter is left out, with a "
+                             "warning.");
+    page->addKnob(filters.createDetached(holder, kUSDLightParamFilters, EffectInstance::tr("Filters"), filtersToolTip));
 
     KnobGroupPtr shaping = makeGroup(holder, page, EffectInstance::tr("Shaping"), kUSDLightParamShapingGroup, true);
     shaping->setHintToolTip((kind == eKindLight)
                                 ? EffectInstance::tr("Narrows the light into a spotlight or an IES profile (ShapingAPI). Area lights only.")
-                                : EffectInstance::tr("Narrows the light the surface or volume emits into a spotlight or an IES profile (ShapingAPI)."));
+                                : EffectInstance::tr("Narrows the light each mesh or volume emits into a spotlight or an IES profile (ShapingAPI). "
+                                                     "The cone and the profile point along the prim's own -Z axis, whatever way its "
+                                                     "surface faces. Renderers may ignore shaping on geometry lights."));
     shapingGroup = shaping;
 
     KnobBoolPtr enableKnob = makeBoolKnob(holder, EffectInstance::tr("Enable Shaping"), kUSDLightParamEnableShaping,

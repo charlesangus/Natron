@@ -272,6 +272,26 @@ bundledWithout(bool (*honours)(const std::string& id))
 }
 
 std::string
+describeIgnoring(bool (*honours)(const std::string& id),
+                 const std::string& what)
+{
+    const std::vector<std::string> names = bundledWithout(honours);
+
+    if (names.empty()) {
+        return std::string();
+    }
+    std::string list;
+    for (const std::string& name : names) {
+        list += (list.empty() ? "" : ", ") + name;
+    }
+
+    const std::string consequence = "The inputs are authored all the same; these renderers light the scene only with the "
+                                    "bound material's emission, if they light it from the geometry at all.";
+
+    return "Renderers that ignore the light inputs of " + what + ": " + list + ". " + consequence;
+}
+
+std::string
 unavailableMessage(const std::string& id)
 {
     Delegate delegate;

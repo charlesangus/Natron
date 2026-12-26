@@ -75,6 +75,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/StormSettings.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Scene/USDGeometryLight.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPrune.h"
@@ -1781,6 +1782,41 @@ TEST_F(USDRenderSettingsTest, TheLightGroupsListsHoldTheInputStagesGroupsPerRend
         ASSERT_TRUE(ticked != nullptr);
         EXPECT_TRUE(ticked->getIsSecret());
         EXPECT_TRUE(ticked->getIsPersistent());
+    }
+}
+
+// A mesh light's group reaches Cycles through its primvar and the Utility renderer through its light attributes.
+TEST_F(USDRenderSettingsTest, TheLightGroupsListsHoldTheGroupOfAGeometryLight)
+{
+    const ChecklistRenderers renderers;
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = tmp.path().toStdString() + "/geometry-light.usda";
+    {
+        std::ofstream out(path.c_str());
+        out << "#usda 1.0\ndef Mesh \"Card\"\n{\n}\n";
+        ASSERT_TRUE(bool(out)) << "cannot write " << path;
+    }
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    ASSERT_TRUE(file != nullptr);
+    file->setValue(path);
+    NodePtr light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDGEOMETRYLIGHT));
+    ASSERT_TRUE(bool(light));
+    ASSERT_TRUE(light->connectInput(reader, 0));
+    KnobString* pattern = knob<KnobString>(light, kUSDGeometryLightParamPrimPattern);
+    KnobString* group = knob<KnobString>(light, kUSDLightParamLightGroup);
+    ASSERT_TRUE(pattern && group);
+    pattern->setValue(std::string("/Card"));
+    group->setValue(std::string("panel"));
+    NodePtr node = settings(light);
+    ASSERT_TRUE(bool(node));
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    listLightGroups(effect);
+
+    for (const char* rendererId : { kRenderDelegateCyclesId, kRenderDelegateUtilityId }) {
+        EXPECT_EQ(std::vector<std::string>({ "panel" }), listedGroups(effect->lightGroupTicks(rendererId))) << rendererId;
     }
 }
 

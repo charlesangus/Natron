@@ -60,6 +60,33 @@ bool resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
                        bool* matchedOnStage,
                        std::string* errorMessage);
 
+// The Light Group knob's value without its line breaks; empty for no group.
+std::string getLightGroup(const SceneLightKnobs& knobs);
+
+/**
+ * @brief The light filters the Filters expression names on stage, a plain path as given. *warning
+ * names what Filters matched that is no light filter, or that it matched none; it is cleared
+ * otherwise. inputsHoldFilters: whether the node adds light filters of its own after these, so that
+ * matching none does not leave the light without any. Returns false with *errorMessage set when the
+ * expression does not parse.
+ **/
+bool resolveLightFilters(const SceneLightKnobs& knobs,
+                         const PXR_NS::UsdStageRefPtr& stage,
+                         bool inputsHoldFilters,
+                         std::vector<PXR_NS::SdfPath>* filters,
+                         std::string* warning,
+                         std::string* errorMessage);
+
+/**
+ * @brief authorLightInputs() with the light filters already resolved, as filters.
+ **/
+bool authorLightInputs(const SceneLightKnobs& knobs,
+                       const PXR_NS::UsdPrim& prim,
+                       const SceneLayerEdit& edit,
+                       const std::vector<PXR_NS::SdfPath>& filters,
+                       bool shapeable,
+                       std::string* errorMessage);
+
 /**
  * @brief Authors knobs onto prim, which already has or will be given the LightAPI: the light
  * group, the LightAPI inputs, the light filters, ShapingAPI when shapeable and Enable Shaping is

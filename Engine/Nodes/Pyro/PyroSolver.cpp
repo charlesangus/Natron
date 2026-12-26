@@ -1415,6 +1415,35 @@ PyroSolver::addRemapKnobs(const KnobPagePtr& page,
 } // PyroSolver::addRemapKnobs
 
 void
+PyroSolver::addControlKnobs(const KnobPagePtr& page,
+                            ControlKnobs& group,
+                            const char* useName,
+                            const char* fieldName,
+                            const char* rangeName,
+                            const char* computeName,
+                            const char* remapName,
+                            const char* rampName,
+                            const std::string& scaled)
+{
+    const QString what = QString::fromUtf8(scaled.c_str());
+    const QString field = QString::fromUtf8(labelOf(fieldName).c_str());
+    const PyroControlSettings defaults;
+    group.use = geoAddBoolKnob(this, page, labelOf(useName), useName,
+                               tr("Scales %1 in each voxel by %2, mapped from %3 and, when %4 is on, passed through %5.")
+                                   .arg(what, field, QString::fromUtf8(labelOf(rangeName).c_str()), QString::fromUtf8(labelOf(remapName).c_str()),
+                                        QString::fromUtf8(labelOf(rampName).c_str()))
+                                   .toStdString(),
+                               defaults.use);
+    group.field = geoAddStringKnob(this, page, labelOf(fieldName), fieldName,
+                                   tr("The scalar field that scales %1, read before this step changes any field. A field the "
+                                      "solve does not hold, or a vector field, leaves %1 at full strength.")
+                                       .arg(what)
+                                       .toStdString(),
+                                   defaults.field);
+    addRemapKnobs(page, group.remap, rangeName, computeName, remapName, rampName, labelOf(fieldName));
+}
+
+void
 PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
 {
     const PyroCombustionPassSettings defaults;
@@ -1441,6 +1470,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                              tr("Scales the density emitted from flame.").toStdString(), defaults.densityScale, 0., 10.);
     addRemapKnobs(page, _densityFlame, kPyroSolverParamDensityFlameRange, kPyroSolverParamComputeDensityFlameRange,
                   kPyroSolverParamRemapDensityFlameRange, kPyroSolverParamDensityFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _densityControl, kPyroSolverParamUseDensityControlField, kPyroSolverParamDensityControlField,
+                    kPyroSolverParamDensityControlRange, kPyroSolverParamComputeDensityControlRange,
+                    kPyroSolverParamRemapDensityControlField, kPyroSolverParamDensityControlRamp,
+                    tr("the density emitted from flame").toStdString());
 
     _emitTemperatureFromFlame = geoAddBoolKnob(this, page, tr("Emit Temperature From Flame").toStdString(), kPyroSolverParamEmitTemperatureFromFlame,
                                                tr("Makes burning flame heat the air: flame mapped through Temperature Flame Range, "
@@ -1463,6 +1496,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                                  tr("Scales the temperature emitted from flame.").toStdString(), defaults.temperatureScale, 0., 10.);
     addRemapKnobs(page, _temperatureFlame, kPyroSolverParamTemperatureFlameRange, kPyroSolverParamComputeTemperatureFlameRange,
                   kPyroSolverParamRemapTemperatureFlameRange, kPyroSolverParamTemperatureFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _temperatureControl, kPyroSolverParamUseTemperatureControlField, kPyroSolverParamTemperatureControlField,
+                    kPyroSolverParamTemperatureControlRange, kPyroSolverParamComputeTemperatureControlRange,
+                    kPyroSolverParamRemapTemperatureControlField, kPyroSolverParamTemperatureControlRamp,
+                    tr("the temperature emitted from flame").toStdString());
 
     _addExpansion = geoAddBoolKnob(this, page, tr("Add Expansion").toStdString(), kPyroSolverParamAddExpansion,
                                    tr("Makes burning gas push outward: flame mapped through Expansion Flame Range, times "
@@ -1475,6 +1512,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                            defaults.flame.expansionRate, 0., 5.);
     addRemapKnobs(page, _expansionFlame, kPyroSolverParamExpansionFlameRange, nullptr,
                   kPyroSolverParamRemapExpansionFlameRange, kPyroSolverParamExpansionFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _expansionControl, kPyroSolverParamUseExpansionControlField, kPyroSolverParamExpansionControlField,
+                    kPyroSolverParamExpansionControlRange, kPyroSolverParamComputeExpansionControlRange,
+                    kPyroSolverParamRemapExpansionControlField, kPyroSolverParamExpansionControlRamp,
+                    tr("the expansion of burning gas").toStdString());
 } // PyroSolver::initializeCombustionKnobs
 
 void
@@ -1694,6 +1735,7 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_densityOperation, densityEmits);
     setKnobEnabled(_densityEmissionScale, densityEmits);
     enableRemapKnobs(_densityFlame, densityEmits);
+    enableControlKnobs(_densityControl, densityEmits);
 
     const bool temperatureEmits = flame && on(_emitTemperatureFromFlame);
     const KnobChoicePtr temperatureOperation = _temperatureOperation.lock();
@@ -1703,12 +1745,14 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_temperatureStrength, temperatureEmits && pulls);
     setKnobEnabled(_temperatureEmissionScale, temperatureEmits);
     enableRemapKnobs(_temperatureFlame, temperatureEmits);
+    enableControlKnobs(_temperatureControl, temperatureEmits);
 
     const bool expands = flame && on(_addExpansion);
     setKnobEnabled(_flameLifespan, flame);
     setKnobEnabled(_addExpansion, flame);
     setKnobEnabled(_flameExpansionRate, expands);
     enableRemapKnobs(_expansionFlame, expands);
+    enableControlKnobs(_expansionControl, expands);
 
     const bool divergenceScaled = on(_hourglassScaleByDivergence);
     setKnobEnabled(_hourglassUseRelativeDivergence, divergenceScaled);
@@ -1762,6 +1806,17 @@ PyroSolver::enableRemapKnobs(const RemapKnobs& group,
     setKnobEnabled(group.compute, enabled);
     setKnobEnabled(group.remap, enabled);
     setKnobEnabled(group.ramp, enabled && remap && remap->getValue());
+}
+
+void
+PyroSolver::enableControlKnobs(const ControlKnobs& group,
+                               bool outputOn)
+{
+    const KnobBoolPtr use = group.use.lock();
+    const bool controlled = outputOn && use && use->getValue();
+    setKnobEnabled(group.use, outputOn);
+    setKnobEnabled(group.field, controlled);
+    enableRemapKnobs(group.remap, controlled);
 }
 
 void
@@ -1846,6 +1901,18 @@ PyroSolver::knobChanged(KnobI* k,
             return true;
         }
     }
+    for (const ControlKnobs* group : { &_densityControl, &_temperatureControl, &_expansionControl }) {
+        const KnobButtonPtr button = group->remap.compute.lock();
+        if (button && (k == button.get())) {
+            const KnobStringPtr field = group->field.lock();
+            const std::vector<std::string> names = pyroSplitNames(field ? field->getValue() : std::string());
+            if (!names.empty()) {
+                computeFieldRange(names.front(), group->remap.range, button);
+            }
+
+            return true;
+        }
+    }
     const KnobIPtr checkpointNaming[] = {
         _saveCheckpoints.lock(),
         _checkpointBaseName.lock(),
@@ -1864,11 +1931,17 @@ PyroSolver::knobChanged(KnobI* k,
         _createFlameField.lock(),
         _emitDensityFromFlame.lock(),
         _densityFlame.remap.lock(),
+        _densityControl.use.lock(),
+        _densityControl.remap.remap.lock(),
         _emitTemperatureFromFlame.lock(),
         _temperatureOperation.lock(),
         _temperatureFlame.remap.lock(),
+        _temperatureControl.use.lock(),
+        _temperatureControl.remap.remap.lock(),
         _addExpansion.lock(),
         _expansionFlame.remap.lock(),
+        _expansionControl.use.lock(),
+        _expansionControl.remap.remap.lock(),
         _hourglassScaleByDivergence.lock(),
         _limitCollisionRange.lock(),
         _collisionRangeType.lock(),
@@ -2026,6 +2099,21 @@ PyroSolver::readRemap(const RemapKnobs& group,
     return r;
 }
 
+PyroControlSettings
+PyroSolver::readControl(const ControlKnobs& group,
+                        double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroControlSettings c;
+    c.use = geoKnobValueAt<bool>(group.use, c.use, time, view);
+    const std::vector<std::string> names = pyroSplitNames(geoKnobValueAt<std::string>(group.field, c.field, time, view));
+    // An empty field names no field, which leaves the output at full strength.
+    c.field = names.empty() ? std::string() : names.front();
+    c.remap = readRemap(group.remap, time);
+
+    return c;
+}
+
 PyroCombustionPassSettings
 PyroSolver::readCombustionSettings(double time) const
 {
@@ -2039,12 +2127,14 @@ PyroSolver::readCombustionSettings(double time) const
     c.flame.addExpansion = flame && geoKnobValueAt<bool>(_addExpansion, c.flame.addExpansion, time, view);
     c.flame.expansionRate = geoKnobValueAt<double>(_flameExpansionRate, c.flame.expansionRate, time, view);
     c.flame.expansionFlame = readRemap(_expansionFlame, time);
+    c.flame.expansionControl = readControl(_expansionControl, time);
 
     c.emitDensity = flame && geoKnobValueAt<bool>(_emitDensityFromFlame, c.emitDensity, time, view);
     const int densityOperation = geoKnobValueAt<int>(_densityOperation, (int)c.densityOperation, time, view);
     c.densityOperation = (PyroDensityEmission)std::clamp(densityOperation, 0, (int)PyroDensityEmission::eAdd);
     c.densityScale = geoKnobValueAt<double>(_densityEmissionScale, c.densityScale, time, view);
     c.densityFlame = readRemap(_densityFlame, time);
+    c.densityControl = readControl(_densityControl, time);
 
     c.emitTemperature = flame && geoKnobValueAt<bool>(_emitTemperatureFromFlame, c.emitTemperature, time, view);
     const int temperatureOperation = geoKnobValueAt<int>(_temperatureOperation, (int)c.temperatureOperation, time, view);
@@ -2052,6 +2142,7 @@ PyroSolver::readCombustionSettings(double time) const
     c.temperatureStrength = geoKnobValueAt<double>(_temperatureStrength, c.temperatureStrength, time, view);
     c.temperatureScale = geoKnobValueAt<double>(_temperatureEmissionScale, c.temperatureScale, time, view);
     c.temperatureFlame = readRemap(_temperatureFlame, time);
+    c.temperatureControl = readControl(_temperatureControl, time);
 
     return c;
 }

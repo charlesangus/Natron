@@ -1789,6 +1789,12 @@ TEST_F(PyroSolverTest, EveryKnobIsOnItsPageUnderItsReadableName)
         { "Combustion", "computeDensityFlameRange", "Compute Density Flame Range" },
         { "Combustion", "remapDensityFlameRange", "Remap Density Flame Range" },
         { "Combustion", "densityFlameRamp", "Density Flame Ramp" },
+        { "Combustion", "useDensityControlField", "Use Density Control Field" },
+        { "Combustion", "densityControlField", "Density Control Field" },
+        { "Combustion", "densityControlRange", "Density Control Range" },
+        { "Combustion", "computeDensityControlRange", "Compute Density Control Range" },
+        { "Combustion", "remapDensityControlField", "Remap Density Control Field" },
+        { "Combustion", "densityControlRamp", "Density Control Ramp" },
         { "Combustion", "emitTemperatureFromFlame", "Emit Temperature From Flame" },
         { "Combustion", "temperatureOperation", "Temperature Operation" },
         { "Combustion", "temperatureStrength", "Temperature Strength" },
@@ -1797,11 +1803,23 @@ TEST_F(PyroSolverTest, EveryKnobIsOnItsPageUnderItsReadableName)
         { "Combustion", "computeTemperatureFlameRange", "Compute Temperature Flame Range" },
         { "Combustion", "remapTemperatureFlameRange", "Remap Temperature Flame Range" },
         { "Combustion", "temperatureFlameRamp", "Temperature Flame Ramp" },
+        { "Combustion", "useTemperatureControlField", "Use Temperature Control Field" },
+        { "Combustion", "temperatureControlField", "Temperature Control Field" },
+        { "Combustion", "temperatureControlRange", "Temperature Control Range" },
+        { "Combustion", "computeTemperatureControlRange", "Compute Temperature Control Range" },
+        { "Combustion", "remapTemperatureControlField", "Remap Temperature Control Field" },
+        { "Combustion", "temperatureControlRamp", "Temperature Control Ramp" },
         { "Combustion", "addExpansion", "Add Expansion" },
         { "Combustion", "flameExpansionRate", "Flame Expansion Rate" },
         { "Combustion", "expansionFlameRange", "Expansion Flame Range" },
         { "Combustion", "remapExpansionFlameRange", "Remap Expansion Flame Range" },
         { "Combustion", "expansionFlameRamp", "Expansion Flame Ramp" },
+        { "Combustion", "useExpansionControlField", "Use Expansion Control Field" },
+        { "Combustion", "expansionControlField", "Expansion Control Field" },
+        { "Combustion", "expansionControlRange", "Expansion Control Range" },
+        { "Combustion", "computeExpansionControlRange", "Compute Expansion Control Range" },
+        { "Combustion", "remapExpansionControlField", "Remap Expansion Control Field" },
+        { "Combustion", "expansionControlRamp", "Expansion Control Ramp" },
         { "Simulation", "timeScale", "Time Scale" },
         { "Simulation", "calculateSpeedField", "Calculate Speed Field" },
         { "Simulation", "viscosity", "Viscosity" },
@@ -1906,6 +1924,124 @@ TEST_F(PyroSolverTest, CombustionMakesSmokeFromFlameByDefault)
     EXPECT_FALSE(read.flame.addExpansion);
 }
 
+namespace {
+
+// The knobs of one combustion control set and the settings they fill.
+struct CombustionControlNames {
+    const char* use;
+    const char* field;
+    const char* range;
+    const char* compute;
+    const char* remap;
+    const char* ramp;
+    const PyroControlSettings& (*of)(const PyroCombustionPassSettings&);
+};
+
+const CombustionControlNames kCombustionControls[] = {
+    { kPyroSolverParamUseDensityControlField, kPyroSolverParamDensityControlField, kPyroSolverParamDensityControlRange,
+      kPyroSolverParamComputeDensityControlRange, kPyroSolverParamRemapDensityControlField, kPyroSolverParamDensityControlRamp,
+      [](const PyroCombustionPassSettings& c) -> const PyroControlSettings& { return c.densityControl; } },
+    { kPyroSolverParamUseTemperatureControlField, kPyroSolverParamTemperatureControlField, kPyroSolverParamTemperatureControlRange,
+      kPyroSolverParamComputeTemperatureControlRange, kPyroSolverParamRemapTemperatureControlField, kPyroSolverParamTemperatureControlRamp,
+      [](const PyroCombustionPassSettings& c) -> const PyroControlSettings& { return c.temperatureControl; } },
+    { kPyroSolverParamUseExpansionControlField, kPyroSolverParamExpansionControlField, kPyroSolverParamExpansionControlRange,
+      kPyroSolverParamComputeExpansionControlRange, kPyroSolverParamRemapExpansionControlField, kPyroSolverParamExpansionControlRamp,
+      [](const PyroCombustionPassSettings& c) -> const PyroControlSettings& { return c.flame.expansionControl; } },
+};
+
+} // namespace
+
+TEST_F(PyroSolverTest, CombustionControlDefaultsMatchTheEngine)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    const PyroCombustionPassSettings read = solver(node)->readStepSettings(1.).combustion;
+    const PyroControlSettings defaults;
+    for (const CombustionControlNames& names : kCombustionControls) {
+        const PyroControlSettings& c = names.of(read);
+        EXPECT_EQ(defaults.use, c.use) << names.use;
+        EXPECT_EQ(defaults.field, c.field) << names.field;
+        EXPECT_EQ(defaults.remap.range[0], c.remap.range[0]) << names.range;
+        EXPECT_EQ(defaults.remap.range[1], c.remap.range[1]) << names.range;
+        EXPECT_EQ(defaults.remap.remap, c.remap.remap) << names.remap;
+        ASSERT_EQ((std::size_t)kPyroControlRampSamples, c.remap.ramp.size()) << names.ramp;
+        EXPECT_NEAR(0., c.remap.ramp.front(), 1e-6) << names.ramp;
+        EXPECT_NEAR(0.5, c.remap.ramp[kPyroControlRampSamples / 2], 0.01) << names.ramp;
+        EXPECT_NEAR(1., c.remap.ramp.back(), 1e-6) << names.ramp;
+    }
+}
+
+TEST_F(PyroSolverTest, CombustionControlKnobsReachTheStepSettings)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    double low = 0.1;
+    for (const CombustionControlNames& names : kCombustionControls) {
+        setBool(node, names.use, true);
+        setString(node, names.field, "temperature  smoke2");
+        setDouble(node, names.range, low, 0);
+        setDouble(node, names.range, low + 0.5, 1);
+        setBool(node, names.remap, true);
+        low += 0.1;
+    }
+    const PyroCombustionPassSettings read = solver(node)->readStepSettings(1.).combustion;
+    low = 0.1;
+    for (const CombustionControlNames& names : kCombustionControls) {
+        const PyroControlSettings& c = names.of(read);
+        EXPECT_TRUE(c.use) << names.use;
+        EXPECT_EQ(std::string("temperature"), c.field) << names.field;
+        EXPECT_DOUBLE_EQ(low, c.remap.range[0]) << names.range;
+        EXPECT_DOUBLE_EQ(low + 0.5, c.remap.range[1]) << names.range;
+        EXPECT_TRUE(c.remap.remap) << names.remap;
+        low += 0.1;
+    }
+}
+
+TEST_F(PyroSolverTest, CombustionControlKnobsFollowTheirOutput)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+    ASSERT_TRUE(node != NULL);
+    const auto enabled = [&node](const char* name) {
+        const KnobIPtr knob = node->getKnobByName(name);
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob && knob->isEnabled(0);
+    };
+    const auto expectSet = [&](const CombustionControlNames& names, bool use, bool controlled, bool ramp) {
+        EXPECT_EQ(use, enabled(names.use)) << names.use;
+        for (const char* name : { names.field, names.range, names.compute, names.remap }) {
+            EXPECT_EQ(controlled, enabled(name)) << name;
+        }
+        EXPECT_EQ(ramp, enabled(names.ramp)) << names.ramp;
+    };
+    const CombustionControlNames& density = kCombustionControls[0];
+    const CombustionControlNames& temperature = kCombustionControls[1];
+    const CombustionControlNames& expansion = kCombustionControls[2];
+
+    expectSet(density, true, false, false);
+    setBool(node, density.use, true);
+    expectSet(density, true, true, false);
+    setBool(node, density.remap, true);
+    expectSet(density, true, true, true);
+    setBool(node, kPyroSolverParamEmitDensityFromFlame, false);
+    expectSet(density, false, false, false);
+
+    expectSet(temperature, false, false, false);
+    setBool(node, temperature.use, true);
+    expectSet(temperature, false, false, false);
+    setBool(node, kPyroSolverParamEmitTemperatureFromFlame, true);
+    expectSet(temperature, true, true, false);
+
+    setBool(node, expansion.use, true);
+    setBool(node, expansion.remap, true);
+    expectSet(expansion, false, false, false);
+    setBool(node, kPyroSolverParamAddExpansion, true);
+    expectSet(expansion, true, true, true);
+    setBool(node, kPyroSolverParamCreateFlameField, false);
+    expectSet(expansion, false, false, false);
+    expectSet(temperature, false, false, false);
+}
+
 TEST_F(PyroSolverTest, HourglassKnobsReachTheStepSettings)
 {
     NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
@@ -1975,6 +2111,24 @@ TEST_F(PyroSolverRangeTest, WithNoSolvedFrameTheRangeIsKept)
     node->getPersistentMessage(&message, &type, false);
     EXPECT_FALSE(message.isEmpty());
     EXPECT_EQ((int)eMessageTypeInfo, type);
+}
+
+TEST_F(PyroSolverRangeTest, ComputeControlRangeWithNoSolvedFrameKeepsTheRange)
+{
+    NodePtr node = burning(0., 1.);
+    ASSERT_TRUE(node != NULL);
+    for (const CombustionControlNames& names : kCombustionControls) {
+        setDouble(node, names.range, 0.25, 0);
+        setDouble(node, names.range, 0.75, 1);
+        const KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(names.compute));
+        const KnobDoublePtr range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(names.range));
+        ASSERT_TRUE(compute != NULL) << names.compute;
+        ASSERT_TRUE(range != NULL) << names.range;
+        compute->trigger();
+        QCoreApplication::processEvents();
+        EXPECT_DOUBLE_EQ(0.25, range->getValue(0)) << names.range;
+        EXPECT_DOUBLE_EQ(0.75, range->getValue(1)) << names.range;
+    }
 }
 
 TEST_F(PyroSolverRangeTest, TheRangeIsSetOnceTheWorkerIsDone)

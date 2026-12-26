@@ -75,9 +75,11 @@ struct PyroCombustionSettings {
     // Goal divergence, per second, where the remapped flame is 1; negative draws the gas inward.
     double expansionRate = 1.;
     PyroRemapSettings expansionFlame;
+    // Scales the goal divergence by the remapped control field.
+    PyroControlSettings expansionControl;
 };
 
-/** @brief Throws std::invalid_argument for a non-positive lifespan or a non-finite rate or range. */
+/** @brief Throws std::invalid_argument for a non-positive lifespan or a non-finite rate, range or ramp. */
 void pyroValidateCombustionSettings(const PyroCombustionSettings& settings);
 
 /** @brief The flame burnt over @p dt: dt / lifespan, or 0 when the flame field is not created. */
@@ -86,7 +88,8 @@ double pyroFlameBurn(double dt,
 
 /*
  * The expansion and the emission read the flame before it burns. Without a flame field the emission
- * does nothing and the divergence is 0.
+ * does nothing and the divergence is 0. Each output is scaled by the remap of its control field,
+ * read before the pass writes anything; without a scalar control field it runs at full strength.
  */
 
 struct PyroCombustionPassSettings {
@@ -95,12 +98,14 @@ struct PyroCombustionPassSettings {
     PyroDensityEmission densityOperation = PyroDensityEmission::eMax;
     double densityScale = 0.5;
     PyroRemapSettings densityFlame;
+    PyroControlSettings densityControl;
     bool emitTemperature = false;
     PyroTemperatureEmission temperatureOperation = PyroTemperatureEmission::ePull;
     // The rate, per second, of the pull.
     double temperatureStrength = 1.;
     double temperatureScale = 1.;
     PyroRemapSettings temperatureFlame;
+    PyroControlSettings temperatureControl;
 };
 
 /** @brief Throws std::invalid_argument for a setting pyroValidateCombustionSettings() or a non-finite scale refuses. */

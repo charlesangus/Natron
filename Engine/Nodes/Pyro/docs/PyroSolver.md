@@ -188,6 +188,16 @@ Each of the three reads the flame through its own range:
 - **Compute Density Flame Range** and **Compute Temperature Flame Range** set the range from the flame of the last solved frame. With no such frame the range stays as it is.
 - **Remap Density Flame Range**, **Remap Temperature Flame Range** and **Remap Expansion Flame Range** shape what lies between with **Density Flame Ramp**, **Temperature Flame Ramp** and **Expansion Flame Ramp**. Default off.
 
+**Control fields**
+
+Each of the three can also be scaled voxel by voxel by another field of the simulation, for example to give off smoke only where the air is hot. A control does nothing while its effect is off.
+
+- **Use Density Control Field**, **Use Temperature Control Field** and **Use Expansion Control Field** turn the control on for the smoke from flame, the heat from flame and the expansion. Default off.
+- **Density Control Field**, **Temperature Control Field** and **Expansion Control Field** name the scalar field that does the scaling. Default `density`. The field is read before this step emits or burns anything, so naming `density`, `temperature` or `flame` uses its value from before the step. A field the simulation does not hold, a vector field or an empty name leaves the effect at full strength, and the node says so.
+- **Density Control Range**, **Temperature Control Range** and **Expansion Control Range** are the control values that give none and all of the effect; values outside are clamped. With both equal, values from that number up give all of it and the rest none. Default 0 to 1.
+- **Compute Density Control Range**, **Compute Temperature Control Range** and **Compute Expansion Control Range** set the range from the control field of the last solved frame. With no such frame the range stays as it is.
+- **Remap Density Control Field**, **Remap Temperature Control Field** and **Remap Expansion Control Field** shape what lies between with **Density Control Ramp**, **Temperature Control Ramp** and **Expansion Control Ramp**, a straight line from 0 to 1 by default. Default off.
+
 ## Simulation
 
 - **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1.

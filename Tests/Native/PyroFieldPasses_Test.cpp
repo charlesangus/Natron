@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -252,6 +253,17 @@ expectedWeight(const PyroRemapSettings& s,
     return s.ramp[below] * (1. - f) + s.ramp[below + 1] * f;
 }
 
+// 1 without a scalar control field.
+double
+expectedControl(const SparseTileField& field,
+                const PyroControlSettings& c,
+                std::size_t i)
+{
+    const int index = c.use ? field.scalarFieldIndex(c.field) : -1;
+
+    return (index >= 0) ? expectedWeight(c.remap, field.scalarData(index)[i]) : 1.;
+}
+
 void
 expectCombustion(SparseTileField& field,
                  double dt,
@@ -262,14 +274,17 @@ expectCombustion(SparseTileField& field,
     float* flame = field.scalarData(field.scalarFieldIndex(kPyroFlameField));
     std::vector<float> goal(field.tileCount() * kSparseTileVoxels);
     for (std::size_t i = 0; i < goal.size(); ++i) {
+        const double densityWeight = expectedControl(field, s.densityControl, i);
+        const double temperatureWeight = expectedControl(field, s.temperatureControl, i);
+        const double expansionWeight = expectedControl(field, s.flame.expansionControl, i);
         const double fuel = flame[i];
-        goal[i] = (float)(s.flame.expansionRate * expectedWeight(s.flame.expansionFlame, fuel));
+        goal[i] = (float)(s.flame.expansionRate * expectedWeight(s.flame.expansionFlame, fuel) * expansionWeight);
         if (s.emitDensity) {
-            const double emitted = s.densityScale * expectedWeight(s.densityFlame, fuel);
+            const double emitted = s.densityScale * expectedWeight(s.densityFlame, fuel) * densityWeight;
             density[i] = (float)((s.densityOperation == PyroDensityEmission::eMax) ? std::max((double)density[i], emitted) : density[i] + emitted * dt);
         }
         if (s.emitTemperature) {
-            const double emitted = s.temperatureScale * expectedWeight(s.temperatureFlame, fuel);
+            const double emitted = s.temperatureScale * expectedWeight(s.temperatureFlame, fuel) * temperatureWeight;
             if (s.temperatureOperation == PyroTemperatureEmission::eAdd) {
                 temperature[i] = (float)(temperature[i] + emitted * dt);
             } else if (emitted > temperature[i]) {
@@ -395,6 +410,67 @@ combustionStep(const PyroCombustionPassSettings& settings)
     return std::make_shared<PyroCombustionStep>(settings);
 }
 
+// Every output a control can scale is on.
+PyroCombustionPassSettings
+controlledCombustion()
+{
+    PyroCombustionPassSettings s = emissionSettings(PyroDensityEmission::eAdd, PyroTemperatureEmission::eAdd);
+    s.flame.addExpansion = true;
+    s.flame.expansionRate = 2.;
+
+    return s;
+}
+
+PyroControlSettings
+linearControl()
+{
+    PyroControlSettings control;
+    control.use = true;
+    control.field = kControl;
+    control.remap.range = { 0.25, 0.75 };
+
+    return control;
+}
+
+PyroControlSettings
+stepControl()
+{
+    PyroControlSettings control = linearControl();
+    control.remap.range = { 0.5, 0.5 };
+
+    return control;
+}
+
+constexpr int kControlledOutputs = 3;
+constexpr const char* kControlledFields[kControlledOutputs] = { kPyroDensityField, kPyroTemperatureField, kPyroDivergenceField };
+constexpr const char* kControlledNames[kControlledOutputs] = { "density emission", "temperature emission", "expansion" };
+
+PyroControlSettings&
+controlOf(PyroCombustionPassSettings& s,
+          int output)
+{
+    if (output == 0) {
+        return s.densityControl;
+    }
+
+    return (output == 1) ? s.temperatureControl : s.flame.expansionControl;
+}
+
+double
+scalarDifference(const SparseTileField& a,
+                 const SparseTileField& b,
+                 const char* name)
+{
+    const float* x = a.scalarData(a.scalarFieldIndex(name));
+    const float* y = b.scalarData(b.scalarFieldIndex(name));
+    double worst = 0.;
+    for (std::size_t i = 0; i < a.tileCount() * kSparseTileVoxels; ++i) {
+        worst = std::max(worst, std::abs((double)x[i] - (double)y[i]));
+    }
+
+    return worst;
+}
+
 std::shared_ptr<const PyroMicrosolverStep>
 dissipateStep(const PyroDissipateSettings& settings)
 {
@@ -458,6 +534,85 @@ TEST_F(PyroFieldPasses, ExpansionReadsTheFlameBeforeItBurns)
         runCpu(combustionStep(s), pass, kStep);
         EXPECT_LT(worstDifference(expected, pass), kReferenceTolerance) << burns;
     }
+}
+
+TEST_F(PyroFieldPasses, EachCombustionControlScalesOnlyItsOwnOutput)
+{
+    const PyroControlSettings controls[] = { linearControl(), rampedControl(), stepControl() };
+    SparseTileField uncontrolled = makeField();
+    runCpu(combustionStep(controlledCombustion()), uncontrolled, kStep);
+    for (int output = 0; output < kControlledOutputs; ++output) {
+        for (int kind = 0; kind < 3; ++kind) {
+            PyroCombustionPassSettings s = controlledCombustion();
+            controlOf(s, output) = controls[kind];
+            SparseTileField expected = makeField();
+            expectCombustion(expected, kStep, s);
+            SparseTileField pass = makeField();
+            runCpu(combustionStep(s), pass, kStep);
+            EXPECT_LT(worstDifference(expected, pass), kReferenceTolerance) << output << " " << kind;
+            for (int other = 0; other < kControlledOutputs; ++other) {
+                const double d = scalarDifference(pass, uncontrolled, kControlledFields[other]);
+                if (other == output) {
+                    EXPECT_GT(d, 1e-3) << output << " " << kind;
+                } else {
+                    EXPECT_EQ(d, 0.) << output << " " << kind << " " << other;
+                }
+            }
+        }
+    }
+}
+
+TEST_F(PyroFieldPasses, AMissingCombustionControlRunsAtFullStrengthWithANote)
+{
+    SparseTileField uncontrolled = makeField();
+    (void)pyroApplyCombustion(uncontrolled, kStep, controlledCombustion());
+    for (const std::string& name : { std::string("missing"), std::string(kColorField), std::string() }) {
+        for (int output = 0; output < kControlledOutputs; ++output) {
+            PyroCombustionPassSettings s = controlledCombustion();
+            controlOf(s, output) = linearControl();
+            controlOf(s, output).field = name;
+            SparseTileField field = makeField();
+            const std::string note = pyroApplyCombustion(field, kStep, s);
+            const std::string missing = name.empty() ? std::string("there is no control field") : "there is no scalar " + name + " field";
+            EXPECT_NE(note.find(missing + ", so the " + kControlledNames[output] + " is not scaled"), std::string::npos) << note;
+            EXPECT_EQ(worstDifference(field, uncontrolled), 0.) << name << " " << output;
+        }
+    }
+
+    PyroCombustionPassSettings off = quietCombustion();
+    off.flame.createFlame = true;
+    for (int output = 0; output < kControlledOutputs; ++output) {
+        controlOf(off, output) = linearControl();
+        controlOf(off, output).field = "missing";
+    }
+    SparseTileField field = makeField();
+    const std::string note = pyroApplyCombustion(field, kStep, off);
+    EXPECT_EQ(note.find("not scaled"), std::string::npos) << note;
+}
+
+TEST_F(PyroFieldPasses, ACombustionControlReadsItsFieldBeforeThePassWrites)
+{
+    PyroCombustionPassSettings s = controlledCombustion();
+    s.densityControl = linearControl();
+    s.densityControl.field = kPyroDensityField;
+    s.densityControl.remap.range = { 0.2, 1.2 };
+    s.temperatureControl = stepControl();
+    s.temperatureControl.field = kPyroTemperatureField;
+    s.flame.expansionControl = linearControl();
+    s.flame.expansionControl.field = kPyroFlameField;
+    SparseTileField expected = makeField();
+    expectCombustion(expected, kStep, s);
+    SparseTileField pass = makeField();
+    runCpu(combustionStep(s), pass, kStep);
+    EXPECT_LT(worstDifference(expected, pass), kReferenceTolerance);
+
+    const SparseTileField before = makeField();
+    const double d0 = before.scalarValue(before.scalarFieldIndex(kPyroDensityField), 3, 4, 5);
+    const double f0 = before.scalarValue(before.scalarFieldIndex(kPyroFlameField), 3, 4, 5);
+    const double density = d0 + s.densityScale * expectedWeight(s.densityFlame, f0) * std::clamp(d0 - 0.2, 0., 1.) * kStep;
+    EXPECT_NEAR(pass.scalarValue(pass.scalarFieldIndex(kPyroDensityField), 3, 4, 5), density, 1e-6);
+    const double divergence = s.flame.expansionRate * f0 * std::clamp((f0 - 0.25) / 0.5, 0., 1.);
+    EXPECT_NEAR(pass.scalarValue(pass.scalarFieldIndex(kPyroDivergenceField), 3, 4, 5), divergence, 1e-6);
 }
 
 TEST_F(PyroFieldPasses, DensityDissipatesAndClampsBelowTheThreshold)
@@ -756,6 +911,24 @@ TEST_F(PyroFieldPasses, InvalidSettingsAreRefused)
     c.flame.createFlame = true;
     c.flame.flameLifespan = 0.;
     EXPECT_THROW(PyroCombustionStep step(c), std::invalid_argument);
+
+    const char* const controlNames[kControlledOutputs] = { "density control", "temperature control", "expansion control" };
+    for (int output = 0; output < kControlledOutputs; ++output) {
+        for (bool badRamp : { false, true }) {
+            PyroCombustionPassSettings bad;
+            if (badRamp) {
+                controlOf(bad, output).remap.ramp = { 0.f, std::numeric_limits<float>::quiet_NaN() };
+            } else {
+                controlOf(bad, output).remap.range = { 0., std::numeric_limits<double>::infinity() };
+            }
+            try {
+                PyroCombustionStep step(bad);
+                ADD_FAILURE() << output << " " << badRamp;
+            } catch (const std::invalid_argument& e) {
+                EXPECT_NE(std::string(e.what()).find(controlNames[output]), std::string::npos) << e.what();
+            }
+        }
+    }
 }
 
 TEST_F(PyroFieldPasses, GpuMatchesCpu)
@@ -774,6 +947,19 @@ TEST_F(PyroFieldPasses, GpuMatchesCpu)
         s.densityOperation = PyroDensityEmission::eMax;
         s.temperatureOperation = PyroTemperatureEmission::eAdd;
         EXPECT_LT(cpuGpuDifference(*rt, combustionStep(s)), 1e-5) << "combustion max/add";
+    }
+    {
+        PyroCombustionPassSettings s = controlledCombustion();
+        s.densityOperation = PyroDensityEmission::eMax;
+        s.temperatureOperation = PyroTemperatureEmission::ePull;
+        s.densityControl = rampedControl();
+        s.temperatureControl = stepControl();
+        s.flame.expansionControl = linearControl();
+        s.flame.expansionControl.field = kPyroDensityField;
+        EXPECT_LT(cpuGpuDifference(*rt, combustionStep(s)), 1e-5) << "combustion controls";
+        s.densityControl.field = kPyroDensityField;
+        s.temperatureControl.field = kPyroFlameField;
+        EXPECT_LT(cpuGpuDifference(*rt, combustionStep(s)), 1e-5) << "combustion controls on written fields";
     }
     {
         PyroControlSettings threshold;

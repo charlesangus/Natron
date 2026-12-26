@@ -189,6 +189,24 @@
 #define kPyroSolverParamExpansionFlameRange "expansionFlameRange"
 #define kPyroSolverParamRemapExpansionFlameRange "remapExpansionFlameRange"
 #define kPyroSolverParamExpansionFlameRamp "expansionFlameRamp"
+#define kPyroSolverParamUseDensityControlField "useDensityControlField"
+#define kPyroSolverParamDensityControlField "densityControlField"
+#define kPyroSolverParamDensityControlRange "densityControlRange"
+#define kPyroSolverParamComputeDensityControlRange "computeDensityControlRange"
+#define kPyroSolverParamRemapDensityControlField "remapDensityControlField"
+#define kPyroSolverParamDensityControlRamp "densityControlRamp"
+#define kPyroSolverParamUseTemperatureControlField "useTemperatureControlField"
+#define kPyroSolverParamTemperatureControlField "temperatureControlField"
+#define kPyroSolverParamTemperatureControlRange "temperatureControlRange"
+#define kPyroSolverParamComputeTemperatureControlRange "computeTemperatureControlRange"
+#define kPyroSolverParamRemapTemperatureControlField "remapTemperatureControlField"
+#define kPyroSolverParamTemperatureControlRamp "temperatureControlRamp"
+#define kPyroSolverParamUseExpansionControlField "useExpansionControlField"
+#define kPyroSolverParamExpansionControlField "expansionControlField"
+#define kPyroSolverParamExpansionControlRange "expansionControlRange"
+#define kPyroSolverParamComputeExpansionControlRange "computeExpansionControlRange"
+#define kPyroSolverParamRemapExpansionControlField "remapExpansionControlField"
+#define kPyroSolverParamExpansionControlRamp "expansionControlRamp"
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
@@ -410,6 +428,13 @@ private:
         KnobParametricWPtr ramp;
     };
 
+    // Use, the field it names and the remap of its value, scaling one output.
+    struct ControlKnobs {
+        KnobBoolWPtr use;
+        KnobStringWPtr field;
+        RemapKnobs remap;
+    };
+
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
     static void dropPartialFrame(Resident& resident);
@@ -465,6 +490,20 @@ private:
                                 double time) const WARN_UNUSED_RETURN;
     void enableRemapKnobs(const RemapKnobs& group,
                           bool enabled);
+    // @p scaled says what the control scales, as in "the density emitted from flame".
+    void addControlKnobs(const KnobPagePtr& page,
+                         ControlKnobs& group,
+                         const char* useName,
+                         const char* fieldName,
+                         const char* rangeName,
+                         const char* computeName,
+                         const char* remapName,
+                         const char* rampName,
+                         const std::string& scaled);
+    PyroControlSettings readControl(const ControlKnobs& group,
+                                    double time) const WARN_UNUSED_RETURN;
+    void enableControlKnobs(const ControlKnobs& group,
+                            bool outputOn);
     using RangeCompute = std::function<bool(const GeoDetail& solved,
                                             const Settings& settings,
                                             const std::atomic<bool>* cancelled,
@@ -668,16 +707,19 @@ private:
     KnobChoiceWPtr _densityOperation;
     KnobDoubleWPtr _densityEmissionScale;
     RemapKnobs _densityFlame;
+    ControlKnobs _densityControl;
     KnobBoolWPtr _emitTemperatureFromFlame;
     KnobChoiceWPtr _temperatureOperation;
     KnobDoubleWPtr _temperatureStrength;
     KnobDoubleWPtr _temperatureEmissionScale;
     RemapKnobs _temperatureFlame;
+    ControlKnobs _temperatureControl;
     KnobBoolWPtr _createFlameField;
     KnobDoubleWPtr _flameLifespan;
     KnobBoolWPtr _addExpansion;
     KnobDoubleWPtr _flameExpansionRate;
     RemapKnobs _expansionFlame;
+    ControlKnobs _expansionControl;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
     KnobDoubleWPtr _hourglassAmount;

@@ -22,7 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `RenderIsolation.LoweringParallelRendersMidRenderFinishes`, `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each failed once and passed on ctest retry; the branch touches none of them.
 

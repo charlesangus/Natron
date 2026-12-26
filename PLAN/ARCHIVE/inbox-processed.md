@@ -4389,3 +4389,6 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M596 - Remove Old User Knob Dialogs gate 2 (run 51510649104, 942f45f500): `Backends/NatronUtilityAovFilm` failed on shard 2 and passed only on retry.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

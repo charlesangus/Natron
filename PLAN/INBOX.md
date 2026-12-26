@@ -335,6 +335,8 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 ### 2026-12-26 — test-failure: M1067 gate1 GUI failures
 - **test-failure** (refs: M1067) — Remote gate run 51877447423 (M1067 - Kernel Node Naming And Creation Fixes, gate1). ctest 1720/1720. GUI: kernel_graph_auto_connect.py 10/11 ("GeoKernelGraph created with nothing selected: the Tab menu opens" FAIL); kernel_search_aliases.py 74/75 ("tab menu: particlevop: the Tab menu opens" FAIL) — both right after a Tab-created kernel graph; m404_geo_solver.py 151/153 ([seek] kept frame 3 within 1 s; GUI stall 131.3 ms — known base regression, see M873 entry). Fixer dispatched for the Tab-menu failures.
 
+### 2026-12-26 — test-failure: M1067 gate2 GUI failures
+- **test-failure** (refs: M1067) — GUI regate run 51905488667 (M1067 - Kernel Node Naming And Creation Fixes, 36c3572310): kernel_graph_auto_connect.py 33/35 — "[GeoKernelGraph created with nothing selected] input 0 is free (it holds GeoPrimitive1)" and the same for ParticleKernelGraph (GeoPrimitive2). kernel_search_aliases.py 88/88. Fixer diagnosing whether the builders connect to a stale selection.
 
 ## Applied
 

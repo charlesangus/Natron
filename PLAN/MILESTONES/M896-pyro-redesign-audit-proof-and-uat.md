@@ -16,7 +16,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - New features found by the audit (new members via /cat-plan).
 
 ## Phase 896.1: Audit and proof
-- [ ] M896.P1.T1 — Control audit
+- [x] M896.P1.T1 — Control audit
   - files: all Pyro node sources (read), `.local/docs/houdini/nodes/dop/{pyrosolver_sparse,gasbuoyancy,gaswind,gasdissipate,gasdiffuse,gasdisturb,gasturbulence,gasshred,gasvortexconfinement,gaslimit,gasfieldwrangle,fieldforce}.md` (read), `.local/tmp/f35/redesign-audit.md` (PR body only, never committed)
   - approach: Mark each control present, missing, or dropped with a reason. Check that every label equals the readable script name.
   - verify: every knob-map row is resolved, and nothing is missing without a reason.
@@ -66,3 +66,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 - 2026-12-25: T5 in 1feb415497 (milestone/m896-pyro-redesign-audit-proof-and-uat): group resolved as points in PyroRasterize.cpp via geoSelectGroupAs; unbuilt, gated with T2/T4.
 - 2026-12-25: T1 audit (.local/tmp/f35/redesign-audit.md): 315 present, 102 dropped with reason, 10 gaps without reason, 0 label mismatches. User: add all gaps to F35 → M1070-M1075; restore VolumeVisualize Compute Range and divisions (M1074); the other planner-only look drops (Enable Smoke, Enable Scatter, fire/scatter masks, Hot Core Scale, scatter ramp set) await a detailed description for the user. M896 now depends on M1070-M1075.
+- 2026-12-25: planner-only look drops accepted as dropped (user: "We're ok without those"): Enable Smoke, Enable Scatter, the fire/second/scatter mask sets, Hot Core Scale, Scatter Color Mode / Source Range / Compute / Color Ramp. Record them as user decisions in the audit; no UAT step needed.

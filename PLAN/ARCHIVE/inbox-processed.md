@@ -4071,3 +4071,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs M906** — M960 - Volume Filter Memory And GPU Path PR CI 51828983029 (debug): passed only on retry: LiveTextureUdimTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDTexturePaintPrepareTest, USDTexturePaintTest. None touched by M960.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51815123031, cd080af1ec): NodeAutoConnectTest.ReloadMovesTheNodeHashButNotTheOutputHash and Tests/gui/m862_stills_crop.py (4 viewer-pixel checks) failed — regressions from the review-round-2 fixes, being fixed on the F45 branch.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: F45 - Stills Library is landed.

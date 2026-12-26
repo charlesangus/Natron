@@ -4050,3 +4050,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs M906** — combined gate gate/f35-batch-2 (M1070 - Pyro Combustion Control Fields + M1072 - Pyro Dissipate Modes And Goals), run 51879751360 (fast): RenderIsolation.LoweringParallelRendersMidRenderFinishes failed once and passed on retry. Not touched by either milestone.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+- **2026-12-25 · flake · refs M916** — from natron-executor-1. F46 - UV Editor gate 6 (run 51862027617, `1282069738`, shard 1): `WarpChainAbortLatencyTest.SplineWarpReturnsPromptlyAfterAnAbort` (3489 ms) and `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` failed once and passed on retry. Shards also left 11 watchdog stall logs under build/remote/release/stall-shard{1,2}.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

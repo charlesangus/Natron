@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 change-request (refs M906)
-Tests/gui/m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed again on the M873 - Solver Re-Solve On Node Delete gate (run 51497206770, af9842db08), second time in a row — runner timing. Third and fourth times: runs 51529123361 and 51601228127 (d99af17adc). Every M873 gate hits it, so it is likely a real seek-back latency regression or a too-tight bound, not runner jitter.
 - **2026-12-24 · flake · refs M906** — from natron-executor-5. M785 - Viewer Surface Snapping gate 6 (run 51501495695, b2dabb825d): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (56 s), passed on ctest retry.
 
 ### 2026-12-24 change-request (refs M873)

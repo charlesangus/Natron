@@ -4410,3 +4410,7 @@ M294 - ZDefocus Engine Revisit gate22 (run 51500576661, 0bfdd27a61) hit the runn
 - refs: none
 - Flaky test, seen at the M478 - Cinema And Vintage Lens Prescriptions gate (run 51496740466, fast, 7b2e54e89e): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed at USDRenderMoonRay_Test.cpp:3517 and passed on the serial retry. That branch touches no USD code. For the current flakes milestone.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+### 2026-12-24 change-request (refs M906)
+Tests/gui/m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed again on the M873 - Solver Re-Solve On Node Delete gate (run 51497206770, af9842db08), second time in a row — runner timing. Third and fourth times: runs 51529123361 and 51601228127 (d99af17adc). Every M873 gate hits it, so it is likely a real seek-back latency regression or a too-tight bound, not runner jitter.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

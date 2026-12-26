@@ -4311,3 +4311,11 @@ Deferred review finding from PR #791 (M873 - Solver Re-Solve On Node Delete): `G
 
 Deferred review finding from PR #791: M873's Scope says the fix must not rely on cook registration for renders that are not userInteraction or run in draft mode. The fix doesn't, but no headless test reaches the viewer render-engine path or draft mode (GUI-only, during drags). Add a GUI-script check that cuts a body node during a draft-mode drag and confirms the re-solve.
 - drained 2026-12-26 by /cat-plan: filed as M1090 - Solver Draft Render Check.
+
+### 2026-12-24 — test-failure: m404 [seek] timing flake again
+- type: test-failure
+- refs: M873
+- from: natron-executor-6
+
+Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789): m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed (152/153). Third occurrence on loaded runners; the 1 s bound is tight for shared runners.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

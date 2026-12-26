@@ -22,13 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — test-failure: m404 [seek] timing flake again
-- type: test-failure
-- refs: M873
-- from: natron-executor-6
-
-Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789): m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed (152/153). Third occurrence on loaded runners; the 1 s bound is tight for shared runners.
-
 - 2026-12-24 · test-failure · refs M1034 · natron-executor-3
   M1034 - Edit Mode Rename gate 51538892332 (rerun): 4 BaseTest.ColorTrackballSettings* gtests in Tests/SettingsColorTrackball_Test.cpp fail at `bool(feedback)` (feedback setting not found after the editModeFeedback rename). Real failure, fix in progress. GUI 7/7 passed.
 

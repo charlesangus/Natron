@@ -4198,3 +4198,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile failed (7 ms), passed on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-24 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): ThumbnailRendererFixture.ABusyViewerStopsABackgroundRenderAndClearingEndsTheStoppedChild failed twice (take rendered before the busy stop); test race being fixed on the F45 branch.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: F45 - Stills Library is landed.
